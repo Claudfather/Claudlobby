@@ -21,7 +21,7 @@ import yaml
 
 log = logging.getLogger(__name__)
 
-from . import claudron_compat, dotenv, tool_resolve
+from . import claudron_compat, connectors, dotenv, tool_resolve
 from .claudron_compat import CLAUDRON_INTEGRATION_URL, MigrationReader
 from .config import (
     _RETIRED_BOT_KEYS,
@@ -363,12 +363,12 @@ class _Fold:
             report.warn(kind, f"{message} — affects {_name_bots(bots)}", bots=bots, key=key)
 
 
-def _available_names(paths: Paths, kind: str, ext: str = ".md") -> set[str]:
+def _available_names(paths: Paths, kind: str) -> set[str]:
     """Scan library search dirs for available file stems of a given kind."""
     names: set[str] = set()
     for d in paths.library_search_dirs(kind):
         if d.is_dir():
-            names |= {p.stem for p in d.glob(f"*{ext}")}
+            names |= {p.stem for p in d.glob("*.md")}
     return names
 
 
@@ -477,21 +477,13 @@ def _warn_grant_shapes(
 GITHUB_APP_WRAPPER = "github-app-mcp-wrapper.py"
 
 
-def _starts_the_app_wrapper_itself(frag_path: Path) -> bool:
+def _starts_the_app_wrapper_itself(fragment: connectors.Server) -> bool:
     """Whether a fragment's server names the GitHub App token wrapper in its
     ``command`` or ``args``: github-app.json's shape before 1e
     (``/bin/sh -c 'exec .../github-app-mcp-wrapper.py'``). The wrapper now
     takes the server's command from the launcher, so started that way it gets
-    none and exits at every start. False on missing or malformed JSON."""
-    try:
-        frag = json.loads(frag_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return False
-    if not isinstance(frag, dict):
-        return False
-    for key, server in frag.items():
-        if key.startswith("_") or not isinstance(server, dict):
-            continue
+    none and exits at every start."""
+    for server in fragment.entries.values():
         args = server.get("args")
         words = [server.get("command"), *(args if isinstance(args, list) else [])]
         if any(isinstance(w, str) and GITHUB_APP_WRAPPER in w for w in words):
@@ -499,18 +491,12 @@ def _starts_the_app_wrapper_itself(frag_path: Path) -> bool:
     return False
 
 
-def _mcp_contract(frag_path: Path) -> dict:
-    """An MCP fragment's ``_permissions_contract`` (``{}`` on missing/malformed).
-
-    Remove with the P8 ``_permissions_contract`` cut of the wildcard path — it
-    only exists to power the migration-gap warning below, which is dead once
-    the legacy contract's grant role is gone.
-    """
-    try:
-        frag = json.loads(frag_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return frag.get("_permissions_contract") or {}
+def _each_file_once(found: list) -> list:
+    """What the reader found, without the second name of any file."""
+    by_file: dict[Path, object] = {}
+    for service in found:
+        by_file.setdefault(service.path.resolve(), service)
+    return list(by_file.values())
 
 
 def _env_contract_errors(contract: object, where: str) -> list[str]:
@@ -641,53 +627,27 @@ def _validate_env_contracts(paths: Paths, report: ValidationReport) -> None:
     a library file is held to the same rule — which is what makes the registry
     closed "at any tier" rather than only in this repo.
     """
-    from .loader import parse_frontmatter
-
-    seen: set[Path] = set()
     labels: dict[str, list[tuple[str, bool]]] = {}
 
-    def _record(contract: dict, where: str) -> None:
+    # A guide in a folder is not checked here. The install's files come first.
+    top = [guide for guide in connectors.all_guides(paths) if "/" not in guide.name]
+    found = [*_each_file_once(connectors.servers(paths)), *_each_file_once(top)]
+    for service in sorted(found, key=lambda s: not s.path.is_relative_to(paths.base_library)):
+        is_server = isinstance(service, connectors.Server)
+        try:
+            contract = service.keys
+        except ValueError as exc:
+            # compose refuses a broken fragment, but validate exists to say so
+            # first. A guide's broken header is _validate_library_frontmatter's to
+            # report; saying it twice would read as two unrelated defects.
+            if is_server:
+                report.errors.append(str(exc))
+            continue
+        where = f"{'mcp fragment' if is_server else 'integration'} '{service.path.name}'"
+        report.errors.extend(_env_contract_errors(contract, where))
         for var, meta in contract.items():
             if isinstance(meta, dict) and isinstance(meta.get("secret"), bool):
                 labels.setdefault(var, []).append((where, meta["secret"]))
-
-    for root in (paths.base_library, paths.overlay_library):
-        if root is None:
-            continue
-
-        for frag_path in sorted((root / "mcp").glob("*.json")):
-            resolved = frag_path.resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            try:
-                frag = json.loads(frag_path.read_text())
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-                # Malformed JSON is reported here rather than deferred: compose
-                # raises on it, but validate exists to say so first.
-                report.errors.append(f"invalid JSON in MCP fragment {frag_path}: {exc}")
-                continue
-            rel = f"mcp fragment '{frag_path.name}'"
-            report.errors.extend(_env_contract_errors(frag.get("_env_contract"), rel))
-            _record(frag.get("_env_contract") or {}, rel)
-
-        for doc in sorted((root / "integrations").glob("*.md")):
-            resolved = doc.resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            try:
-                fm, _ = parse_frontmatter(doc.read_text())
-            except (OSError, ValueError, KeyError):
-                # Malformed frontmatter is _validate_library_frontmatter's to
-                # report; saying it twice would read as two unrelated defects.
-                continue
-            if not isinstance(fm, dict):
-                continue
-            rel = f"integration '{doc.name}'"
-            report.errors.extend(_env_contract_errors(fm.get("env_contract"), rel))
-            contract = fm.get("env_contract")
-            _record(contract if isinstance(contract, dict) else {}, rel)
 
     for var, decls in sorted(labels.items()):
         values = {secret for _, secret in decls}
@@ -722,7 +682,7 @@ def _validate_bots(
         migration_reader = claudron_compat.vault_migration_reader()
     # Pre-compute available names for suggestion hints (avoids per-bot re-scan)
     avail_expertise = _available_names(paths, "expertise")
-    avail_mcp = _available_names(paths, "mcp", ext=".json")
+    avail_mcp = {server.name for server in connectors.servers(paths)}
     avail_tools = set(paths.library_dir_names("tools", "tool.yaml"))
 
     # The claudron CLI door is host state, not per-bot state — probe once.
@@ -755,10 +715,8 @@ def _validate_bots(
 
     # Grant-contract readers (folder-aware; shared with the P2 composer resolvers).
     from .loader import (
-        integration_tool_grants,
         iter_expertise_permissions,
         iter_guardrail_permissions,
-        iter_integration_grants,
         iter_skill_grants,
         skill_copy_lacks,
     )
@@ -773,7 +731,6 @@ def _validate_bots(
     from .composer import (
         GITHUB_SIGNATURE_FILENAME,
         _load_bot_fragments,
-        _mcp_deprecation,
         compose_settings_local,
     )
     from .path_audit import audit_bot_sources
@@ -911,32 +868,31 @@ def _validate_bots(
         # on disk is named after .name regardless of how many instances the
         # entry composes into .mcp.json.
         for mcp in bot.mcp:
-            frag_path = paths.find_library_file("mcp", mcp.name, ".json")
-            if frag_path is None:
+            server = connectors.find_server(paths, mcp.name)
+            if server is None:
                 report.warn(
                     "mcp-missing",
                     f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured"
                     f"{hint(mcp.name, avail_mcp)}"
                 )
             else:
-                if _starts_the_app_wrapper_itself(frag_path):
+                if _starts_the_app_wrapper_itself(server):
                     # A fleet's own copy of github-app.json from before 1e.
                     shared.add(
                         "github-app",
-                        f"mcp fragment '{frag_path}' starts {GITHUB_APP_WRAPPER} itself, "
+                        f"mcp fragment '{server.path}' starts {GITHUB_APP_WRAPPER} itself, "
                         "but the wrapper now takes the server's command from the connector "
                         "launcher, so started this way it exits at every start. Give the "
                         "fragment the shipped shape: the npx server plus "
                         f'"_wrapper": "{GITHUB_APP_WRAPPER}" (library/mcp/README.md)',
                         bot_name,
                     )
-                note = _mcp_deprecation(paths, mcp.name)
-                if note is not None:
+                if server.deprecated is not None:
                     # One fragment, one line: every bot that lists it folds in. Its
                     # grants are not meant to migrate, so the gap check is skipped.
                     shared.add(
                         "mcp-deprecated",
-                        f"mcp fragment '{mcp.name}.json' is deprecated: {note}",
+                        f"mcp fragment '{mcp.name}.json' is deprecated: {server.deprecated}",
                         bot_name,
                     )
                     continue
@@ -945,13 +901,11 @@ def _validate_bots(
                 # been given covering tool_grants would be dropped by the eventual
                 # cut. A read-only-split fragment must NOT be covered by a wildcard —
                 # the hint mirrors what compose will actually accept.
-                contract = _mcp_contract(frag_path)
-                if contract.get("tools") and not integration_tool_grants(
-                    paths, mcp.name
-                ):
+                guide = connectors.find_guide(paths, mcp.name)
+                if server.tools and not (guide and guide.tool_grants):
                     remedy = (
                         f"mirror its read_only_tools as exact mcp__{mcp.name}__<tool> entries"
-                        if contract.get("read_only_tools") is not None
+                        if server.read_only is not None
                         else f'add tool_grants: ["mcp__{mcp.name}__*"]'
                     )
                     report.warn(
@@ -1080,13 +1034,12 @@ def _validate_bots(
         # Integrations (warn). Accepts `name`, `dir/name`, or `dir/`.
         for integ in bot.integrations:
             if integ.endswith("/"):
-                dir_name = integ.rstrip("/")
-                if not paths.expand_library_folder("integrations", dir_name):
+                if not connectors.guides(paths, [integ]):
                     report.warn(
                         "integration-missing",
                         f"bot '{bot_name}': integration folder '{integ}' empty or missing in any library/integrations/ — skipped"
                     )
-            elif paths.find_library_file("integrations", integ, ".md") is None:
+            elif connectors.find_guide(paths, integ) is None:
                 report.warn(
                     "integration-missing",
                     f"bot '{bot_name}': integration '{integ}' not in any library/integrations/ — skipped"
@@ -1096,7 +1049,7 @@ def _validate_bots(
         # permissions:), integrations (additive tool_grants), skills (additive
         # tool_grants), guardrails (deny-capable permissions:) — all validated
         # against the single F3(a) grammar via _warn_grant_shapes.
-        # iter_integration_grants folder-expands dir/ equips so a contract nested in
+        # connectors.guides folder-expands dir/ equips so a contract nested in
         # an expanded folder is not silently skipped (same guarantee as skills).
         #
         # Expertise is checked here because it was the ONE grant-declaring source
@@ -1131,9 +1084,8 @@ def _validate_bots(
                     "Bash(<cmd> *) grant composed beside it"
                 )
 
-        for name, grants in iter_integration_grants(
-            paths, resolve_effective_integrations(bot, paths)
-        ):
+        guides = connectors.guides(paths, resolve_effective_integrations(bot, paths))
+        for name, grants in [(guide.name, guide.tool_grants) for guide in guides]:
             _warn_grant_shapes(
                 report, bot_name, "integration", name, grants, allow_side=True
             )
@@ -1178,12 +1130,12 @@ def _validate_bots(
         # is held to the path rule tool_grants are; a bare 'Bash' is legitimate in
         # either (ask about, or refuse, every shell command) and is not flagged.
         for key in ("ask_grants", "deny_grants"):
-            for kind, iterate, equipped in (
-                ("integration", iter_integration_grants, resolve_effective_integrations(bot, paths)),
-                ("skill", iter_skill_grants, effective_skills),
+            for kind, declare in (
+                ("integration", lambda: [(guide.name, getattr(guide, key)) for guide in guides]),
+                ("skill", lambda: iter_skill_grants(paths, effective_skills, key=key)),
             ):
                 try:
-                    declared = iterate(paths, equipped, key=key)
+                    declared = declare()
                 except ValueError as exc:
                     refusal = f"bot '{bot_name}': {exc}"
                     if refusal not in report.errors:
@@ -2739,62 +2691,54 @@ def _validate_library_requires(paths: Paths, report: ValidationReport) -> None:
     fleet where several bots equip it gets one message, not several.
 
     Also reports a non-string entry (``requires: {skills: [3]}``) — one error
-    per file, same rule. ``loader.library_requires`` drops a non-string entry
+    per file, same rule. ``loader.requires_in`` drops a non-string entry
     rather than raising (the ``_read_tool_grants`` posture), which means the
     filtered dict this function otherwise reads has already lost the fact that
     something was dropped; catching it here means reading the RAW frontmatter
-    block again rather than the filtered one, or the drop stays silent.
+    block beside the filtered one, or the drop stays silent.
     """
-    from .loader import library_requires, parse_frontmatter
+    from .loader import parse_frontmatter, requires_in
 
-    roots = [paths.base_library, paths.overlay_library]
+    heads: list[tuple[str, object, dict]] = []  # library kind, file, frontmatter
     seen: set[Path] = set()
-    for kind, read_keys in _REQUIRES_READ.items():
-        for root in roots:
-            if root is None or not root.is_dir():
+    for root in (paths.base_library, paths.overlay_library):
+        for md in sorted((root / "protocols").rglob("*.md")):
+            if md.name.startswith("README") or md.resolve() in seen:
                 continue
-            kind_dir = root / kind
-            if not kind_dir.is_dir():
+            seen.add(md.resolve())
+            try:
+                fm, _ = parse_frontmatter(md.read_text(encoding="utf-8"))
+            except OSError:
                 continue
-            for md in sorted(kind_dir.rglob("*.md")):
-                if md.name.startswith("README"):
-                    continue
-                resolved = md.resolve()
-                if resolved in seen:
-                    continue
-                seen.add(resolved)
-                try:
-                    rel = md.relative_to(root)
-                except ValueError:
-                    rel = md
+            heads.append(("protocols", md.relative_to(root), fm))
+    for guide in _each_file_once(connectors.all_guides(paths)):
+        try:
+            heads.append(("integrations", f"integrations/{guide.name}.md", guide.head))
+        except ValueError:
+            continue
 
-                try:
-                    raw_fm, _ = parse_frontmatter(md.read_text(encoding="utf-8"))
-                except OSError:
-                    raw_fm = {}
-                raw_requires = (
-                    raw_fm.get("requires") if isinstance(raw_fm, dict) else None
-                )
-                if isinstance(raw_requires, dict) and any(
-                    isinstance(v, list) and any(not isinstance(x, str) for x in v)
-                    for v in raw_requires.values()
-                ):
+    for kind, rel, fm in heads:
+        raw_requires = fm.get("requires")
+        if isinstance(raw_requires, dict) and any(
+            isinstance(v, list) and any(not isinstance(x, str) for x in v)
+            for v in raw_requires.values()
+        ):
+            report.errors.append(
+                f"{kind[:-1]} '{rel}' requires: block holds a non-string "
+                "entry — every name in a requires.<kind> list must be a "
+                "string; the non-string entry was dropped"
+            )
+
+        requires = requires_in(fm)
+        for read_key in _REQUIRES_READ[kind]:
+            for name in requires.get(read_key, []):
+                if not _requirement_resolvable(paths, read_key, name):
                     report.errors.append(
-                        f"{kind[:-1]} '{rel}' requires: block holds a non-string "
-                        "entry — every name in a requires.<kind> list must be a "
-                        "string; the non-string entry was dropped"
+                        f"{kind[:-1]} '{rel}' requires {read_key[:-1]} "
+                        f"'{name}', which is not in any "
+                        f"library/{read_key}/ — the requirement cannot "
+                        "be satisfied"
                     )
-
-                requires = library_requires(md)
-                for read_key in read_keys:
-                    for name in requires.get(read_key, []):
-                        if not _requirement_resolvable(paths, read_key, name):
-                            report.errors.append(
-                                f"{kind[:-1]} '{rel}' requires {read_key[:-1]} "
-                                f"'{name}', which is not in any "
-                                f"library/{read_key}/ — the requirement cannot "
-                                "be satisfied"
-                            )
 
 
 # Literal placeholder tokens shipped in fleet.yaml.seed (three of them). Reaching
@@ -2933,7 +2877,7 @@ def _validate_mcp_packages(
     # Is there anything to check at all? Asked BEFORE reaching for the grammar:
     # a fleet that declares no MCP server has nothing to check, and announcing
     # that a check of nothing did not run is noise, not disclosure.
-    if not _mp.declared_fragments(fleet, paths):
+    if not _mp.declared_servers(fleet, paths):
         return
 
     try:

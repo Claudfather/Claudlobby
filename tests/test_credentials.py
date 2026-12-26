@@ -120,22 +120,6 @@ def _shape(findings, n):
     return [f for f in findings if f.shape == n]
 
 
-class TestFrontmatter:
-    def test_parses_env_contract(self):
-        got = creds.parse_frontmatter_block(INTEGRATION, "env_contract")
-        assert "ACME_TOKEN" in got
-        assert got["ACME_TOKEN"]["default_tier"] == "fleet"
-
-    def test_absent_key_is_empty_not_error(self):
-        assert creds.parse_frontmatter_block(INTEGRATION, "consumer_contract") == {}
-
-    def test_malformed_frontmatter_is_empty_not_raise(self):
-        assert (
-            creds.parse_frontmatter_block("no frontmatter here", "env_contract") == {}
-        )
-        assert creds.parse_frontmatter_block("---\nunterminated", "env_contract") == {}
-
-
 class TestShapeOne:
     def test_value_present_is_ok(self, estate):
         _root, fleet_dir, fleet, paths = estate
@@ -280,6 +264,20 @@ class TestShapeThreeIsNeverSilent:
         row = _shape(findings, 3)[0]
         assert row.verdict == "OK"
         assert "ACME_TOKEN" in row.detail
+
+    @pytest.mark.parametrize("own, published", [
+        (True, "consumer_contract:\n  ACME_TOKEN:\n    read_by: acme-cli\n---\n\n# Acme"),
+        (False, "consumer_contract: acme-cli\n---\n\n# Acme"),
+        (False, "\udcff"),
+    ], ids=["a-fleets-own-guide", "not-a-table", "not-text"])
+    def test_what_publishes_nothing_stays_unknown(self, estate, own, published):
+        root, fleet_dir, fleet, paths = estate
+        guide = (fleet_dir if own else root) / "library" / "integrations" / "acme.md"
+        guide.parent.mkdir(parents=True, exist_ok=True)
+        guide.write_text(INTEGRATION.replace("---\n\n# Acme", published), errors="surrogateescape")
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x")
+        findings, _ = creds.reconcile(paths, fleet)
+        assert [r.verdict for r in _shape(findings, 3)] == ["UNKNOWN"]
 
     def test_a_failing_run_still_exits_nonzero(self, estate):
         _root, fleet_dir, fleet, paths = estate

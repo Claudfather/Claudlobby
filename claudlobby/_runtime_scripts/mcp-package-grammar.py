@@ -24,9 +24,7 @@ flag.
 
 from __future__ import annotations
 
-import json
 import re
-from pathlib import Path
 
 #: Package managers that fetch on demand, each with the toolchain an operator
 #: installs to get it. A `command` absent from here downloads nothing at boot
@@ -222,13 +220,14 @@ def pinned_version(command: str, spec: str) -> str | None:
 
 
 def declared_packages(
-    paths: list[str],
+    fragments: list[tuple[str, dict[str, dict]]],
 ) -> list[tuple[str, str, str, str, str, bool, list[str]]]:
     """Every server declaration that names an npx or uvx package, KEYED BY THE
     FRAGMENT THAT MADE IT.
 
-    Rows are (fragment path, server key, runtime, display spec, bare name,
-    pinned, download argv). Not deduped: a reader reporting a finding has to
+    Takes each fragment as (path, its servers by name), already read. Rows are
+    (fragment path, server key, runtime, display spec, bare name, pinned,
+    download argv). Not deduped: a reader reporting a finding has to
     name the FILE an operator would edit, and two fragments sharing
     `mcp-remote@0.1.38` are two declarations.
 
@@ -237,48 +236,23 @@ def declared_packages(
     is reported against, rather than from a second read that could disagree.
     """
     out: list[tuple[str, str, str, str, str, bool, list[str]]] = []
-    for p in paths:
-        path = Path(p)
-        files = sorted(path.glob("*.json")) if path.is_dir() else [path]
-        for frag_path in files:
-            try:
-                frag = json.loads(frag_path.read_text())
-            except (OSError, ValueError):
+    for path, servers in fragments:
+        for key, server in servers.items():
+            runtime = server.get("command")
+            if runtime not in WARM_RUNTIMES or "args" not in server:
                 continue
-            if not isinstance(frag, dict):
+            spec = package_spec(runtime, server["args"])
+            if spec is None:
                 continue
-            for key, server in servers_in(frag):
-                runtime = server.get("command")
-                if runtime not in WARM_RUNTIMES or "args" not in server:
-                    continue
-                spec = package_spec(runtime, server["args"])
-                if spec is None:
-                    continue
-                out.append(
-                    (
-                        str(frag_path),
-                        key,
-                        runtime,
-                        spec,
-                        bare_name(runtime, spec),
-                        is_pinned(runtime, spec),
-                        download_argv(runtime, spec),
-                    )
+            out.append(
+                (
+                    path,
+                    key,
+                    runtime,
+                    spec,
+                    bare_name(runtime, spec),
+                    is_pinned(runtime, spec),
+                    download_argv(runtime, spec),
                 )
+            )
     return sorted(out)
-
-
-def servers_in(fragment: dict) -> list[tuple[str, dict]]:
-    """The real server entries of a fragment — `_`-prefixed keys are contracts
-    (`_env_contract`, `_permissions_contract`), never servers.
-
-    TWO copies still stand and are named rather than quietly left: `composer.py`'s
-    `compose_mcp_json` (which `break`s at the first server where this returns
-    all — latent only because every shipped fragment holds exactly one) and
-    `doctor.py`'s fragment walk. Routing those through here would make ALL
-    composition load this file, which `mcp_grammar` refuses rather than
-    falling back on, so it is a rollout decision and a follow-up."""
-
-    return [
-        (k, v) for k, v in fragment.items() if not k.startswith("_") and isinstance(v, dict)
-    ]

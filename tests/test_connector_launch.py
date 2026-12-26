@@ -36,6 +36,7 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby import connectors
 from claudlobby.commands.core import cmd_warm_cache
 from tests.conftest import (
     SubprocessRecorder,
@@ -308,7 +309,7 @@ class TestEveryShippedLocalServerIsPinnedAndDated:
     @staticmethod
     def lacks(frag: dict, launch, g) -> list[str]:
         out = []
-        local = [(k, v) for k, v in g.servers_in(frag) if v.get("command") in g.WARM_RUNTIMES]
+        local = [(k, v) for k, v in frag.items() if not k.startswith("_") and v.get("command") in g.WARM_RUNTIMES]
         for key, server in local:
             # Any date will do here: it asks only whether the pin has a copy.
             if launch.copy_pin(g, server["command"], server.get("args", []), "2000-01-01") is None:
@@ -341,7 +342,7 @@ class TestEveryShippedLocalServerIsPinnedAndDated:
         dates: dict[tuple[str, str], dict[str, object]] = {}
         for name in self.SHIPPED:
             frag = json.loads((REPO / "library" / "mcp" / name).read_text())
-            for _key, server in g.servers_in(frag):
+            for server in (v for k, v in frag.items() if not k.startswith("_")):
                 pin = launch.copy_pin(g, server.get("command"), server.get("args", []), "2000-01-01")
                 if pin is not None:
                     dates.setdefault((server["command"], pin[0]), {})[name] = frag.get("_resolve_as_of")
@@ -401,8 +402,9 @@ class TestTheArgumentsAreTheComposersShape:
     def test_the_composer_and_the_launcher_agree_on_a_date(self, launch, value, fleet_dir):
         from claudlobby.mcp_direct import fragment_as_of
 
-        frag = {} if value is None else {"_resolve_as_of": value}
-        assert bool(fragment_as_of(frag, make_paths(fleet_dir))) == launch.is_date(value)
+        paths = make_paths(fleet_dir)
+        (fleet_dir / "library" / "mcp" / "demo.json").write_text(json.dumps({"_resolve_as_of": value}))
+        assert bool(fragment_as_of(connectors.find_server(paths, "demo"), paths)) == launch.is_date(value)
 
     def test_the_cutoff_is_the_end_of_the_day_in_utc(self, launch):
         # npm reads a bare date as the START of the day; uv as its end, locally.
