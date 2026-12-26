@@ -300,9 +300,6 @@ def format_table(results: dict, window: str = "24h") -> str:
 
     for bot_name, win_data in sorted(results.items()):
         m = win_data.get(window, {})
-        overlap = m.get("update_overlap_seconds")
-        if overlap is not None:
-            notes.append(f"{bot_name}: {overlap}s of unobserved time overlapped verified update pauses.")
         if not m or m.get("entries_in_window", 0) == 0:
             lines.append(
                 f"{bot_name:<15} {em:>8} {em:>8} {em:>9} {em:>10} {em:>8} {em:>8} {em:<20}"
@@ -338,8 +335,6 @@ def format_table(results: dict, window: str = "24h") -> str:
         " the window with a keepalive sample on record. Unobserved time is neither up nor down."
     )
     lines.extend(notes)
-    if not any(data.get(window, {}).get("update_overlap_seconds") is not None for data in results.values()):
-        lines.append("Overlap with pauses in the current update is unknown.")
     return "\n".join(lines)
 
 
