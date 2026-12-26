@@ -146,8 +146,8 @@ def test_a_time_gets_the_version_that_was_there_then_to_the_second(computer):
                     "during_update": None, "unread": []}
     assert computer.read("--as-of", told("00:00:00", 9)) == [
         f"{B}  from 2026-05-08T07:44:02Z to 2026-05-09T18:05:11Z", "Whether an update was at work then is not on record."]
-    by_hand = computer.read("--as-of", told("20:00:00", 9))[1]
-    assert by_hand.startswith("It was changed by hand (commit). After a change by hand, bots that ran kept the version")
+    assert computer.read("--as-of", told("20:00:00", 9))[1] == (
+        "Changed by hand (commit): bots that ran kept the version from before until they started again.")
 
 
 def test_a_time_is_refused_in_the_words_of_the_task_list(computer):
@@ -315,10 +315,13 @@ def test_it_reads_a_real_checkout_and_writes_nothing_into_the_installation(compu
         return {str(path): (path.lstat().st_mtime_ns, path.lstat().st_size, path.read_bytes() if path.is_file() else None)
                 for path in sorted(computer.app.rglob("*"))}
 
+    started, run = [], subprocess.run
+    computer.monkeypatch.setattr(subprocess, "run", lambda command, **options: (started.append(command), run(command, **options))[1])
     before = everything()
     data = computer.ask()
     computer.ask("--as-of", data["versions"][-1]["since"])
     assert everything() == before
+    assert {command[command.index("-C") + 2] for command in started} == {"rev-parse"}, "the only Git command"
     assert [(one["version"], one["by"], one["action"]) for one in data["versions"]] == [
         (first, "hand", "reset"), (second, "update", None), (first, "install", None)]
     assert data["version_now"] == first and data["unread"] == []

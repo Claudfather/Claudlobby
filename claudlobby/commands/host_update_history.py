@@ -9,7 +9,7 @@ from pathlib import Path
 from ..command_result import CommandFailure, CommandOutput
 
 _BY = {"install": "installed", "update": "update"}
-_BY_HAND = "After a change by hand, bots that ran kept the version from before until they started again."
+_KEPT = "bots that ran kept the version from before until they started again."
 
 
 def _how(one) -> str:
@@ -34,7 +34,7 @@ def _listed(history, visible) -> tuple[str, ...]:
         elif one.until is not None and one.until < one.since:
             lines.append(f"  The clock of this computer went back here, from {one.since} to {one.until} or earlier.")
     if any(one.by == "hand" for one in history.versions):
-        lines.append(_BY_HAND)
+        lines.append(f"After a change by hand, {_KEPT}")
     lines += map(_update_line, history.updates)
     if history.closed:
         lines.append("Closed, nothing changed:")
@@ -49,7 +49,7 @@ def _listed(history, visible) -> tuple[str, ...]:
 def _then(one, during) -> tuple[str, ...]:
     lines = [f"{one.version}  from {one.since}" + (f" to {one.until}" if one.until else "")]
     if one.by == "hand":
-        lines.append(f"It was changed by hand ({one.action}). {_BY_HAND}")
+        lines.append(f"Changed by hand ({one.action}): {_KEPT}")
     if during is None:
         lines.append("Whether an update was at work then is not on record.")
     elif during and during["ended"]:

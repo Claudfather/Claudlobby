@@ -7,7 +7,7 @@ lock, starts no Git command that writes, and does not need the Plane.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
 
@@ -44,7 +44,7 @@ class History:
     older: str | None              # the version before the first line, when older lines are gone
     updates: tuple[dict, ...]
     closed: tuple[dict, ...]
-    unread: tuple[str, ...] = field(default=())
+    unread: tuple[str, ...]
 
     @property
     def starts(self) -> str:
@@ -170,10 +170,9 @@ def version_at(history: History, asked: str) -> tuple[str, Version]:
 def update_at(history: History, moment: str) -> dict | bool | None:
     """The update that was at work at *moment*. False when none was, None when that is not on record: the updater keeps only
     its newest update, and an earlier one can have changed settings without a new version."""
-    for one in history.updates:
-        if one["started"] is None or moment < _key(one["started"]):
-            return None
-        if one["ended"] is None:
-            return one if one["result"] == "unfinished" else None
-        return one if moment <= _key(one["ended"]) else False
-    return None
+    newest = history.updates[0] if history.updates else None
+    if newest is None or newest["started"] is None or moment < _key(newest["started"]):
+        return None
+    if newest["ended"] is None:
+        return newest if newest["result"] == "unfinished" else None
+    return newest if moment <= _key(newest["ended"]) else False
