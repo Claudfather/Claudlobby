@@ -26,7 +26,7 @@ def dispatch(args) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..activation_state import ActivationError
     from ..application_questions import answers_on_their_way
-    from ..brief import ALERT_WINDOW_H, _alerts_section, plane_session
+    from ..brief import ALERT_WINDOW_H, Degradation, _alerts_section, plane_session
     from ..active_config import runtime_read_stamp
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
@@ -40,6 +40,7 @@ def dispatch(args) -> CommandOutput:
     from ..releases import ReleaseError
     from ..task_queries import TaskQueryError, read_instructions
     from ..task_state import TaskStateError
+    from ..waiting_messages import message_ids
     from .report_read import _item as report_item
     from .task_read import _task_page
 
@@ -100,9 +101,16 @@ def dispatch(args) -> CommandOutput:
             page = project_inbox(session.conn, session.pr, root=destination.paths.root, fleet=destination.fleet.name,
                                  fleet_uid=bindings["fleet_uid"], viewer_uids=entry["uids"],
                                  scope=scope, limit=args.limit, cursor=args.cursor)
-            instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
-                session.conn, [task.current_assignment for task in page.work
-                               if task.current_assignment is not None]).items()}
+            degraded = []
+            try:
+                instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
+                    session.conn, [task.current_assignment for task in page.work if task.current_assignment is not None],
+                    message_ids(destination.paths.root)).items()}
+            except sqlite3.Error as exc:  # the work itself was read: only this field is unknown
+                instructions = {}
+                degraded.append(Degradation(
+                    field="work.instructions_states", mode="labeled", issue="#3578",
+                    reason=f"how far the instructions of open assignments got could not be read: {exc}"))
             questions = answerable_now(session.conn, destination.paths.root, destination.fleet.name,
                                        bindings["fleet_uid"], page.recorded_escalations)
             from ..workstreams import blocked_waits
@@ -111,7 +119,6 @@ def dispatch(args) -> CommandOutput:
                 lease_days=destination.fleet.workstreams.lease_days,
                 tasks=page.snapshot.tasks)["workstreams"],
                 int(datetime.now(timezone.utc).timestamp()))
-            degraded = []
             on_their_way = answers_on_their_way(
                 session.conn, destination, bot_uids=bindings["bots"], host_uid=bindings["host_uid"],
                 fleet_uid=bindings["fleet_uid"])
@@ -150,7 +157,7 @@ def dispatch(args) -> CommandOutput:
                  f"critical alerts in last {ALERT_WINDOW_H}h: "
                  f"{'unavailable' if alert_omitted else len(alerts)}")
         # Until a bot accepts its assignment, the row also says how far its instructions got.
-        fresh = {task.task_id: instructions[task.current_assignment.assignment_id] for task in page.work
+        fresh = {task.task_id: instructions.get(task.current_assignment.assignment_id) for task in page.work
                  if task.state == "assigned" and task.current_assignment is not None}
         lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}"
                        + (f"\tinstructions {fresh[task.task_id]}" if fresh.get(task.task_id) else "")

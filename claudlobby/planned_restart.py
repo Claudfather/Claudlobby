@@ -93,7 +93,7 @@ def holding(bot_dir: Path, root: Path) -> bool:
 
 def held_by_update(bot_dir: Path, root: Path) -> bool:
     """Must a stop wait, because the update stops this bot and starts it again itself? Its
-    restore then finds the stop on record and leaves the bot down."""
+    restore then finds the stop on record and leaves the bot down, unless it has asked for its start already."""
     return active(bot_dir, root) is not None or holding(bot_dir, root)
 
 
@@ -168,15 +168,18 @@ def held_message_ids(root: Path) -> set[str]:
     return ids
 
 
-def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_message_id: str | None, body: str) -> dict:
+def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_message_id: str | None, body: str,
+                 assignment_id: str | None = None) -> dict:
     """What redelivery needs. The frozen parties come back from the request itself; the
-    text is kept only where the fleet keeps message bodies (the caller checks)."""
+    text is kept only where the fleet keeps message bodies (the caller checks).
+    ``assignment_id`` names the assignment whose instructions these are."""
     return {"request_id": request_id, "message_id": message_id, "kind": kind, "parent_message_id": parent_message_id, "body": body,
             "fleet_uid": route.selected_fleet_uid, "selected_fleet": route.selected.fleet.name,
             "sender_fleet": route.origin.fleet.name if route.origin is not None else None,
             "sender_bot": route.origin.bot_id if route.origin is not None else None,
             "human_alias": route.caller.alias if route.origin is None else None,
-            "recipient": route.peer.alias, "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "recipient": route.peer.alias, "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **({} if assignment_id is None else {"assignment_id": assignment_id})}
 
 
 def held_record(route, *, marker: dict, **message) -> dict:

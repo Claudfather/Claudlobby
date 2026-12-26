@@ -8,6 +8,7 @@ existing database migrations remain outside this operation.
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import os
 import socket
@@ -42,7 +43,8 @@ from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
-    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, unload_again,
+    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, ask_again, asks_first, boot_delay,
+    unload_again,
 )
 
 
@@ -1287,15 +1289,23 @@ def _save_tried(store, record, key):
     store.save(record)
 
 
-def _restore_one(store, key, adapter, current, progress):
-    starting, ready = _epoch(), None
+def _restore_one(store, key, adapter, current, progress, *, ask=False, asked=None):
+    """Put one unit back, and save what became of it.
+
+    With `ask`, a bot is only asked to start, and what the watch of that start has to know is returned: hand it in as
+    `asked` when the bot's turn comes. None is returned when it is settled already, because it failed or runs.
+    """
+    before, starting = asked or (progress, _epoch())
+    ready = None
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
-            restore_consumer(store, key, adapter, current)
-        ready = _epoch()
+            restore_consumer(store, key, adapter, current, **({"ask": True} if ask else {}))
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
+        if ask and now.get("restore") != "done":
+            return before, starting
+        ready = _epoch()
         # Of a bot left down this update resumed no session; one started since may have a new one.
         resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
             proof is not None and proof.get("kind") != "native-session-v1"))
@@ -1310,13 +1320,13 @@ def _restore_one(store, key, adapter, current, progress):
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
                                         first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
-        _note_start(latest["consumers"][key], progress, starting, ready)
+        _note_start(latest["consumers"][key], before, starting, ready)
         _save_tried(store, latest, key)
     else:
         latest = store.load()
         for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
-        _note_start(latest["consumers"][key], progress, starting, ready)
+        _note_start(latest["consumers"][key], before, starting, ready)
         if latest.get("phase") == "done" and _is_asked(latest, progress["intent"]):  # It has not answered yet.
             latest["consumers"][key]["restore_error"] = _SILENT
         _save_tried(store, latest, key)
@@ -1466,6 +1476,45 @@ def _record_changed_teams(store, record, current):
                     note(each, "recorded")
 
 
+#: The bots' turn in the order of a restore: after every service, and before the timed jobs.
+_BOTS = 3
+
+
+def _place(key, row):
+    """How long a bot's unit waits before it starts: a team's leads come first. The one that starts first is also the
+    first to be watched, so the times on the record are close to those at which each was back, unless one before it
+    doesn't come up."""
+    unit = row.get("candidate") or row.get("generated")
+    if not row["bot_binding"] or not unit:
+        return 0
+    try:
+        return boot_delay(key, base64.b64decode(unit["content"]["base64"]))
+    except (KeyError, ValueError, RuntimeError):
+        return 0  # its own turn says what is wrong with it
+
+
+def _ask_bots(store, adapter, current, keys):
+    """On Linux, ask for the start of every bot that is to run before the first one is waited for (`asks_first`).
+
+    Each unit waits its own few seconds before it starts, so they come up one shortly after the other, as after a
+    restart of the computer. One start after the other would add up all of these waits, and each bot's own time.
+
+    What an update that is cut off here has asked for stays "pending", so `continue` watches it and asks for the rest,
+    and for one that is neither up nor on its way by then (`ask_again`).
+    """
+    asked = {}
+    for key in keys:
+        ask_again(store, key, adapter)
+        if not asks_first(store.load()["consumers"][key]):
+            continue
+        with undivided():
+            _asked_to_stop(store, key, getattr(adapter, "package", None))
+            progress = store.load()["consumers"][key]
+            if asks_first(progress):
+                asked[key] = _restore_one(store, key, adapter, current, progress, ask=True)
+    return asked
+
+
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
@@ -1476,21 +1525,27 @@ def restore_operation(store, adapter):
         return record
     if record["phase"] == "done":
         _not_asked_yet(store)
-    def order(key):
+    def turn(key):
         row = record["consumers"][key]["intent"]
         if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
-            return 5 if key.endswith(".timer") else 6, key
-        return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
-                else 1 if _owner(row) else 2, key)
-    for key in sorted(record["consumers"], key=order):
-        progress = store.load()["consumers"][key]
-        if progress.get("restore") == "done" and not progress.get("restore_error"):
-            continue
-        if progress.get("restore") == "done" and _is_asked(record, progress["intent"]):
-            continue  # below
-        with undivided():
-            _asked_to_stop(store, key, getattr(adapter, "package", None))
-            _restore_one(store, key, adapter, current, progress)
+            return 5 if key.endswith(".timer") else 6
+        return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
+                else 1 if _owner(row) else 2)
+    keys = sorted(record["consumers"], key=lambda key: (turn(key), _place(key, record["consumers"][key]["intent"]), key))
+    for which, keys in groupby(keys, key=turn):
+        keys = list(keys)
+        asked = _ask_bots(store, adapter, current, keys) if which == _BOTS else {}
+        for key in keys:
+            progress = store.load()["consumers"][key]
+            if progress.get("restore") == "done" and not progress.get("restore_error"):
+                continue
+            if progress.get("restore") == "done" and _is_asked(record, progress["intent"]):
+                continue  # below
+            if key in asked and asked[key] is None:
+                continue  # settled when it was asked for
+            with undivided():
+                _asked_to_stop(store, key, getattr(adapter, "package", None))
+                _restore_one(store, key, adapter, current, progress, asked=asked.get(key))
     _ask_first_services(store, adapter, current)
     record = store.load()
     record["health_errors"] = _restore_errors(record)

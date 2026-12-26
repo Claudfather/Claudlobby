@@ -612,6 +612,10 @@ two bots may share one.
 the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
 compare the two; an empty `crew` means that none is on record.
 
+`host.version` in `overview` is the commit of Claudlobby that this computer runs, 40 or 64 hexadecimal digits, for a page that
+offers an update. Null means that the computer doesn't know it, and one that was not updated leaves the field out: both are
+"can't tell", never "up to date". The answer says nothing about newer versions; which one is offered is the page's to know.
+
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
 
@@ -630,7 +634,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a task's `state` | `queued`, `assigned`, `active`, `blocked`, `completed`, `failed`, `cancelled`; *null* on a card in `tasks` whose records can't be made out, which then has only `task_id`, `state`, `resolved`, `issues`, `attention`, `attention_reason` and `current_assignment` |
 | an assignment's `state` | `assigned`, `active`, `blocked`, `closed` |
 | `attention_reason`, for the person | `escalated` (a question), `permission_pending` (an approval) |
-| `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`*, *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
+| `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`* (never while the instructions still wait), *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
 | a question's `cannot_answer` | null, `start_team_first`, *`not_proven`* (offer to send the bot a message instead) |
 | a question's `state` in `tasks/ID` | `waiting`, `answered`, *`withdrawn`* (by `withdrawn_by`), *`passed`* (the task moved on; only a question asked before questions stayed), *`task_ended`* |
 | an answer's `status` | `answered`, `already_answered`, `closed`, `not_found`, `not_proven`, `start_team_first`, `busy`, `unknown` |
@@ -641,13 +645,14 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `stale_tier` | null, *`amber`*, *`red`*: how long a `stale_task` has been quiet |
 | a message's `delivery` | `delivered`, `unconfirmed`, `truncated`, `altered`, or null when nothing was sent to a terminal |
 | a task card's `delivery` | null, or *`message_id` and `integrity`*, which holds one of the values above |
-| `instructions_state` of a `current_assignment`: how far its instructions got | `none` (no delivery is on record), *`typed`* (typed, or perhaps typed, and nothing shows yet that they arrived), *`received`*, *`not_in`* (every attempt failed, or they arrived cut or altered), *null* (the record can't tell, or a person holds the assignment) |
+| `instructions_state` of a `current_assignment`: how far its instructions got; the newest delivery counts | `none` (no delivery is on record), *`waits`* (nothing was typed yet; they go in by themselves once the bot is free), *`typed`* (typed, or perhaps typed, and nothing shows yet that they arrived), *`received`*, *`not_in`* (every attempt failed, or they arrived cut or altered), *null* (the record can't tell, or a person holds the assignment) |
 | `delivery_state` | null, or ready words for a message's `delivery`: "Delivered", "sent, not yet confirmed", "ARRIVED ALTERED", "ARRIVED SHORT by 44 bytes", *"Waiting — teammate restarting"*, *"Waiting — until it is free"*. Branch on `delivery`. |
 | a message's `recheck.state` | *`sent`*, *`not_sent`*, *`unknown`*; most messages have no `recheck` |
 | a message's `report.state` | `captured`; *`withheld`*, *`truncated`*, *`legacy`*, *`invalid`*, *`unsupported`*: its words can't be shown, or only in part |
 | `presence`'s `live` | `up`, `down`, *`sampling`* |
 | `presence`'s `step` | `running`, `none`, `cant_tell` |
 | a check-in's `action` | `ask`, `nothing`, *`dispatch`* |
+| `host.version` in `overview` | a commit, *null*: can't tell |
 | `live_poll` in `overview` | `ok`, *`degraded`*, *`unavailable`* |
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
