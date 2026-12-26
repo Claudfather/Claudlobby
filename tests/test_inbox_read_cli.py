@@ -194,7 +194,18 @@ def test_inbox_work_prints_each_event_once_and_keeps_every_fact(active, monkeypa
     # assignment's and under its current assignment.
     (hexed,) = [e["event_id"] for e in work["events"] if e["task_id"] == TASK_HEX]
     assert _events_printed(old).count(hexed) == 3
+    # Beside the items, by the ID of each current assignment: how far its instructions got.
+    current = [item["current_assignment_id"] for item in work["items"] if item["current_assignment_id"]]
+    assert current and work.pop("instructions_states") == dict.fromkeys(current, "none")
     # The open work is the page task list prints, in the same shape.
     assert main(["--root", str(root), "--json", "task", "list"]) == 0
     listed = json.loads(capsys.readouterr().out)["data"]
     assert work == {key: listed[key] for key in ("items", "events", "issues")}
+    # The text names it while the assignment is not accepted, and leaves every other row as it was.
+    assert main(["--root", str(root), "fleet", "inbox"]) == 0
+    rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("task wi_")]
+    states = {item["task_id"]: item["state"] for item in work["items"]}
+    assert "assigned" in states.values()
+    for row in rows:
+        assert row.endswith("\tinstructions none") is (
+            states[row.split("\t")[0].removeprefix("task ")] == "assigned")

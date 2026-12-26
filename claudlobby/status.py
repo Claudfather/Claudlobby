@@ -32,6 +32,7 @@ from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
 from . import first_use, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
+from .task_queries import read_instructions
 from .task_work_queries import CurrentWork, read_fleet_work
 from .uptime import _fmt_duration
 
@@ -85,6 +86,12 @@ def _bold(t: str) -> str:
 _SVC_UNDETERMINED = "undetermined"
 
 
+@dataclass(frozen=True)
+class OpenAssignment(CurrentWork):
+    #: How far its instructions got (task_queries.read_instructions); None when the record can't tell.
+    instructions_state: str | None = None
+
+
 @dataclass
 class BotStatus:
     name: str
@@ -94,7 +101,7 @@ class BotStatus:
     # first by state, then latest transition, of several (#2179).
     open_assignments: int | None = None
     last_completed: str | None = None
-    work_assignments: tuple[CurrentWork, ...] = ()
+    work_assignments: tuple[OpenAssignment, ...] = ()
     work_issues: tuple[dict, ...] = ()
     work_unavailable: str = ""
 
@@ -534,8 +541,11 @@ def collect_fleet_status(
         except Exception as exc:                 # a schema the reader cannot use: say so, never blank
             plane_unreachable = f"the plane could not answer: {exc}"
         try:
-            work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
+            read = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
                                    fleet=plane.fleet, bot_names=list(fleet.bots))
+            instructions = read_instructions(plane.conn, [task.current_assignment for task in read.tasks
+                                                          if task.open and task.current_assignment is not None])
+            work = read
         except Exception as exc:
             work_unavailable = f"the Task snapshot could not answer: {exc}"
         finally:
@@ -554,7 +564,9 @@ def collect_fleet_status(
             bs.current_task = bot_work.current_task
             bs.open_assignments = bot_work.open_assignments
             bs.last_completed = bot_work.last_completed
-            bs.work_assignments = bot_work.assignments
+            bs.work_assignments = tuple(
+                OpenAssignment(**asdict(one), instructions_state=instructions[one.assignment_id].state)
+                for one in bot_work.assignments)
             bs.work_issues = tuple(asdict(issue) for issue in work.issues)
             bs.work_unavailable = bot_work.unavailable
         else:
@@ -1031,7 +1043,9 @@ def format_bot_detail(bs: BotStatus) -> str:
               if bs.open_assignments and bs.open_assignments > 1 else "")
         lines.append(f"  Task:       {bs.current_task}{of}")
     for assignment in bs.work_assignments:
-        lines.append(f"  Assignment: {assignment.assignment_id} / {assignment.task_id} ({assignment.state})")
+        told = (f", instructions {assignment.instructions_state}"
+                if assignment.state == "assigned" and assignment.instructions_state else "")
+        lines.append(f"  Assignment: {assignment.assignment_id} / {assignment.task_id} ({assignment.state}{told})")
     if bs.last_completed:
         lines.append(f"  Last:       {bs.last_completed}")
     if bs.work_unavailable:

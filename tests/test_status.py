@@ -688,8 +688,8 @@ class TestCollectFleetStatus:
             busy = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                         if bs.name == "alice")
         assert busy.state == "working" and busy.current_task == "Canonical work"
-        assert [(a.task_id, a.assignment_id, a.state) for a in busy.work_assignments] == [
-            ("wi_canonical", "asg_canonical", "blocked")]
+        assert [(a.task_id, a.assignment_id, a.state, a.instructions_state) for a in busy.work_assignments] == [
+            ("wi_canonical", "asg_canonical", "blocked", "none")]
 
         _land_heartbeats(mock_paths.root, "test-fleet", "alice", ["IDLE", "IDLE"])
         with (
