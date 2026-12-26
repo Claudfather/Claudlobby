@@ -329,10 +329,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             "projects": {"path": str(c.paths.projects_yaml), "sha256": source_digests[c.fleet.name]["projects.yaml"]},
         } for c in contexts},
         "restart_bots": [f"{c.fleet.name}/{bot}" for c in contexts for bot in c.fleet.bots],
-        # Activation never reads restart_bots: it pauses every installed unit
-        # and starts every planned one, so the list is every bot (#2449).
-        "restart_reason": "host activate stops each enrolled bot and starts each declared one, "
-                          "whatever the plan changes",
+        # No update reads restart_bots: one that applies something restarts every
+        # running bot, whatever changed, so the list is every declared bot (#2449).
+        "restart_reason": "an update that has something to apply stops every running bot and "
+                          "starts it again; a stopped bot stays stopped",
         "bot_paths": {},
         "reload_supervision": True,
         "coverage": "declared fleets; activation must reconcile enrolled consumers",
