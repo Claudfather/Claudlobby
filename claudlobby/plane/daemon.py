@@ -723,6 +723,10 @@ class PlaneDaemon:
                 events = json.loads(content)["events"]
                 if not isinstance(events, list) or not events:
                     raise ValueError("staged events must be a non-empty list")
+                # As on the socket, check the entire batch before emit_batch
+                # reads event fields to select the capture policy (#1657).
+                if not all(isinstance(event, dict) for event in events):
+                    raise ValueError("staged events must be JSON objects")
                 outcomes = emit_batch(self.root, events,
                                       conn_factory=self.writer.connection,
                                       **({"require_commit": True} if approved is not None else {}))
