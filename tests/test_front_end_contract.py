@@ -282,7 +282,8 @@ def connected(root, profile, panes):  # noqa: F811
     store = OwnerAccess.initialize(root, clock=lambda: clock[0])
     owner = store.confirm_pairing(store.begin_pairing(OWNER).token, expected_principal=OWNER)
     store.workspace().initialize(expected_owner=owner)
-    app, fixture = setup_door._link_app(SimpleNamespace(access=store, clock=clock, approval=None), profile)
+    app, fixture = setup_door._link_app(SimpleNamespace(access=store, clock=clock, approval=None), profile,
+                                        replace(source_package(), source_revision="a" * 40))
     app.read_app.app.state.sampler._panes = panes
     store.connected().initialize(expected_owner=reads_door.approve_workspace(fixture[:5]))
     with TestClient(app, base_url=HOST) as client:

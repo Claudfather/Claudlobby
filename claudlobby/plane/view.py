@@ -2009,7 +2009,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       let one future-stamped row pin a fleet at "0s ago" forever).
     * `capture` — the recorder's policy through `capture_mode`, the ONE
       rule, as /api/trust reads it.
-    The host row is recorder state plus ingest lag and latest samples; `totals` is
+    The host row is recorder state plus ingest lag, latest samples and the installed version; `totals` is
     those rows summed once for the header — with the disclosures a sum
     swallows (`_totals`)."""
     from datetime import datetime, timedelta, timezone
@@ -2161,6 +2161,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         # the WAL ceiling's verdict is the API's (#1905), like the lag state:
         # a screen only renders it. None when the probe never recorded one.
         "wal_state": _wal_state(samples),
+        # The installed commit, for a page that says whether an update is there. None: this copy doesn't know it.
+        "version": paths.package.source_revision or None,
     }
     return {"fleets": rows, "default": fl["default"], "host": host,
             "capture_config": capture_state,

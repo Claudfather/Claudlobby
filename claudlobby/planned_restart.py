@@ -93,7 +93,7 @@ def holding(bot_dir: Path, root: Path) -> bool:
 
 def held_by_update(bot_dir: Path, root: Path) -> bool:
     """Must a stop wait, because the update stops this bot and starts it again itself? Its
-    restore then finds the stop on record and leaves the bot down."""
+    restore then finds the stop on record and leaves the bot down, unless it has asked for its start already."""
     return active(bot_dir, root) is not None or holding(bot_dir, root)
 
 

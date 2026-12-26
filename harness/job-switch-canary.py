@@ -11,7 +11,7 @@ itself is a command that writes one line. No team is installed, and no bot, Clau
               and no timer, service, link or file is left
     on, off   once more, without a cut, and with a job whose last run failed
 
-On Linux, five things more that only a real systemd can show:
+On Linux, six things more that only a real systemd can show:
 
     a job whose files were deleted by hand while the link that enabled it stayed: turning it on is refused with the
     link's name, systemd lists the job until the link is gone and a daemon-reload is done, and then it can be turned on
@@ -20,6 +20,8 @@ On Linux, five things more that only a real systemd can show:
     four units are stopped at the same time by the pass that stops an update's bots, and each comes to its end
     a unit whose file was moved away reads as not found once systemd reads the units again: so that pass has to wait for
     each unit's mask before it goes on to the next
+    four units that wait a few seconds more each, as those of a team's bots do, come up one after the other, and then
+    together, as after an update: both times are printed
 
 For a machine that is thrown away afterwards, and no other: it writes to this account's own unit folder and restarts
 its service manager. It refuses anywhere but on a machine of GitHub's own. Linux runs it in
@@ -369,6 +371,46 @@ def check_stops_together(computer):
     switch(computer, False)
 
 
+def check_starts_together(computer):
+    waits = {f"com.{TEAM}.bot{wait}.service": wait for wait in (0, 3, 6, 9)}  # as the composer sets them for four bots
+    names = list(waits)
+    for name, wait in waits.items():
+        (computer.root / "bots" / name / "data").mkdir(parents=True)
+        (computer.directory / name).write_text(
+            f"[Service]\nExecStartPre=/bin/sleep {wait}\nExecStart=/bin/sleep 600\n[Install]\nWantedBy=default.target\n")
+    user("daemon-reload")
+
+    def states():
+        return user("show", "--property=ActiveState", "--value", *names).split()
+
+    def start(*ask):
+        """Start all as an update does. The seconds until the last one runs, and how each was after the last call."""
+        user("enable", *names)
+        user("stop", *names)
+        began = time.monotonic()
+        for name in names:
+            folder = computer.root / "bots" / name
+            computer.adapter.read("svc_activation_resume", computer.directory / name, name, "enabled loaded active",
+                                  folder, "update", *ask)
+            assert "update" in (folder / "data/.start-cause").read_text(), name
+        called = states()
+        while states() != ["active"] * len(names):
+            assert time.monotonic() - began < 60, states()
+            time.sleep(0.2)
+        return time.monotonic() - began, called
+    try:
+        one_by_one, called = start()
+        assert called == ["active"] * len(names) and one_by_one >= sum(waits.values()), (called, one_by_one)
+        together, called = start("ask")
+        assert "activating" in called and max(waits.values()) <= together < sum(waits.values()), (called, together)
+        step(f"four units came up one after the other in {one_by_one:.1f} s, and together in {together:.1f} s")
+    finally:
+        user("disable", "--now", *names)
+        for name in names:
+            (computer.directory / name).unlink()
+        user("daemon-reload")
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("job-switch-canary: only for a machine of GitHub's own, which is thrown away afterwards")
@@ -383,6 +425,7 @@ def main():
                 "type": "calendar", "expression": f"*-*-* {hour:02}:00:00"}, persistent=True))
             check_stops_together(Computer(folder / "several", "first", {
                 "type": "interval", "seconds": 10, "startup": 1}, beside=("second", "third", "fourth")))
+            check_starts_together(computer)
     finally:
         if not LINUX:  # other tests of this Mac still run
             subprocess.run(["launchctl", "bootout", f"{computer.domain}/{computer.stem}"], capture_output=True)

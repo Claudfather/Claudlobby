@@ -58,7 +58,7 @@ class Computer:
         monkeypatch.setattr(update_operation, "_resume_restarted", lambda *_: self.trace.append("told"))
         activation_identity.scan_registry(self._plan(), package=self.package)
 
-    def _back(self, store, key, *_):
+    def _back(self, store, key, *_, **__):
         current = store.load()
         current["consumers"][key]["restore"] = "done"
         store.save(current)

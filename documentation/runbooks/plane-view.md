@@ -118,7 +118,8 @@ scoped to one.
   `last_activity_at` (ledger time) and the capture policy. The host card: recorder
   up/down, spool, rows, ingest lag with its state (`none` / `ok` / `warn` past
   120s, stamped by the API), and the host probe's newest facets (load, RAM, disk,
-  thermal, under-voltage) — `null` until `plane-host-probe` has ever recorded.
+  thermal, under-voltage) — `null` until `plane-host-probe` has ever recorded. `version`
+  is the installed commit, `null` when this copy doesn't know it.
   A figure whose source is absent is `null` with a reason, never `0`.
 - **Unacked reports (chunk K).** A generated viewer runs
   `claudlobby --json fleet reports list --unacknowledged` and then

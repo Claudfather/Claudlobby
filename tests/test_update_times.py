@@ -31,7 +31,8 @@ class Clock:
 def scene(tmp_path, monkeypatch):
     """A lead and a worker whose unit steps the test names: each takes its seconds, then ends or raises.
 
-    A start has a readiness fence of its own, as from update_services.py. Without one, a step started nothing."""
+    A start has a readiness fence of its own, as from update_services.py. Without one, a step started nothing. All
+    starts are asked for in no time, and a step takes its seconds when its bot is watched."""
     data = _two_bots(tmp_path)
     clock, store = Clock(1000), Store(data)
     monkeypatch.setattr(operation, "_epoch", clock, raising=False)
@@ -53,11 +54,14 @@ def scene(tmp_path, monkeypatch):
         return {"original": True}
 
     def step(field, steps):
-        def run(store, key, *_args):
+        def run(store, key, *_args, ask=False):
             fence = {"readiness": "fence"} if field == "restore" else {}
+            current = store.load()
+            if ask and "readiness" in (it := steps[key][0][2] if steps.get(key) else fence):
+                current["consumers"][key].update(restore="pending", **it)
+                return store.save(current)
             seconds, error, says = steps.get(key, []).pop(0) if steps.get(key) else (30, None, fence)
             clock.now += seconds
-            current = store.load()
             current["consumers"][key].update({field: "pending" if error else "done"}, **says)
             store.save(current)
             if error:
@@ -105,10 +109,19 @@ def test_a_row_keeps_the_whole_wait_the_first_stop_and_the_last_start(scene):
     worker = scene.times("a-worker")
     assert (worker["stopping"], worker["starting"], worker["ready"]) == (worker_stops, again, again + 40)
     lead = scene.times("bot")
-    assert lead["stopping"] == lead_stops and lead["ready"] == lead["starting"] + 30
+    # Asked for together with the worker, and seen once the worker's 20 seconds were over.
+    assert lead["stopping"] == lead_stops and lead["ready"] == lead["starting"] + 20 + 30
     assert not any(scene.times(key) for key in ("timer", "job", "owner", "recorder"))
     assert updater.away_words(scene.store.record).endswith(
         "The longest wait was 13 minutes, for example/worker to finish its turn.")
+
+
+def test_bots_that_are_asked_for_together_start_together(scene):
+    """Each is away until it was seen, so the times don't add up the starts of the others."""
+    scene.quiesce()
+    scene.restore()
+    worker, lead = scene.times("a-worker"), scene.times("bot")
+    assert worker["starting"] == lead["starting"] == worker["ready"] - 30 == lead["ready"] - 60
 
 
 def _one_time_of_two(scene):

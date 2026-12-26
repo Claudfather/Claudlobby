@@ -203,7 +203,7 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
 
     if planned_restart.held_by_update(scope.bot_dir, scope.root):
         # The update stops this bot and brings it back itself: a stop of ours would break it.
-        # Its restore finds this one on record and leaves the bot down.
+        # Its restore finds this one on record and leaves the bot down, unless it has asked for the bot's start already.
         raise updating()
     try:
         result = bot_operations.set_bot_running(root=scope.root, fleet=scope.fleet, bot=scope.bot, running=False,
