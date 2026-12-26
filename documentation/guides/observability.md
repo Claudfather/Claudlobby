@@ -16,6 +16,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Did a script fail? | Script error events | `claudlobby event list --type script_error` |
 | Is a service down? | systemd journal | `journalctl --user -u <BOT_SERVICE> -n 30` |
 | What's the bot doing right now? | tmux pane | `tmux -L "$(tmux_socket_for_bot runtime/bots/<bot>)" capture-pane -t <bot> -p \| tail -10` |
+| Which version of Claudlobby was here at a given time? | Git's log of the installation and what the updater keeps | `claudlobby host update history` lists them all; `claudlobby host update history --as-of 2026-05-03T00:00:00+02:00` names one |
 | How long has the fleet been up? | Uptime metrics | `claudlobby fleet uptime` |
 | What work completed? | The plane's fleet reports | `claudlobby --json fleet reports list --status completed --since "$CUTOFF"` (`CUTOFF` must be an offset-bearing RFC3339 instant derived for the intended window; follow `next_cursor`) |
 | What did a manager decide at its last check-in, and why? | The plane (the check-in's `checkin_decision` rows, joined through `checkin_dispatch` to the task's status) | `claudlobby --json --fleet <F> checkin list --bot <b> --last`; inspect `data.items[0]` |
@@ -27,6 +28,27 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 > Every bot runs its own private tmux server (`-L <socket>`, the socket name is the bot's `BOT_SERVICE`/`TMUX_SOCKET`) since per-bot-tmux-socket isolation shipped. A bare `tmux -t <bot>` targets the shared *default* server, which has none of your bots on it. For the read-only pane inspection above, source `claudlobby/_runtime_scripts/lib-common.sh` from the repository root to resolve `tmux_socket_for_bot <bot-dir>`. To send work, use the public CLI's separate `task admit`, `task assign`, and `assignment deliver` operations; ordinary messages use `message send`. See [the CLI examples](../advanced-patterns.md#5-inter-bot-communication-and-reports) and `/fleet-ops` for arguments and receipt handling.
 
 > **The plane is the fleet's only record.** `emit_fleet_event` and fleet doors land on `state/plane/plane.db`; `claudlobby event list` / `fleet reports list` / `fleet uptime` / `fleet status` / `brief` read it; `plane prune` ages its metric samples. Health: `claudlobby plane status` / `plane doctor`.
+
+## Which version ran
+
+`claudlobby host update history` lists the versions of Claudlobby that this computer had, the newest first. With `--as-of TIME`
+it names the one that was there then. A bot, a job or a command that started at that time got this version. `--json` has the
+same for a script.
+
+- **While an update is at work** it stops the bots, switches the files and starts the bots again. No bot runs across the switch,
+  so there is one version for each moment, but some bots were not back yet. The answer says so (`during_update`). The updater
+  keeps these times for its newest update only. For an earlier time the answer says that this is not on record (`null`).
+- **A change by hand** shows with the kind of Git command: `commit`, `reset`, `checkout`, `merge` or `other`. Bots that ran then
+  kept the version from before until they started again. An edit of a file without a commit is not in the list. The updater's
+  own `git merge` typed by hand looks like an update.
+- **A time without one clear version is refused:** before the record starts, where lines are missing in Git's log, or where
+  more than one version fits because the clock went back. The log does not say which of its two times is wrong, so this lasts
+  until a change that is not earlier than both.
+- **What Git's log does not show, the read can't know.** A commit by hand that was undone again and that no branch holds can
+  drop out of the log after 30 days, when somebody runs Git by hand in the installation. Nothing marks the place, and the time
+  when it was there gets the version from before. The times are those of the computer's clock: if it was wrong when a version
+  changed, a time between the real one and the noted one can get the wrong version.
+- **What it could not read** is named under `unread`. It needs no Plane, and it changes nothing.
 
 ## Event Data Flow
 

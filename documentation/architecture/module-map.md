@@ -12,6 +12,7 @@ claudlobby/
   installation.py    — Explicit Git installation/data-root binding and stable stdlib launcher outside src/env; current native/CLI admission observes maintenance before importing application code.
   darwin_runtime.py — Pure-stdlib managed Apple Silicon macOS 15+ runtime for the fixed Python/Git/tmux/jq tool profile; account-derived paths, exact-artifact readmission, sealed components and original-request staging/discard, reused through exact embeds. No provider, service or fleet authority.
   git_update.py      — One locked current-update record, frozen Git/dependency preparation, supervised dispatch and resumable fast-forward/environment cutover; installed status inspection survives unavailable application code.
+  update_history.py   — `host update history` (#2811, words in commands/host_update_history.py): which version was on this computer when, from Git's log of the installation, the updater's record and the closed updates. It writes nothing and needs no Plane.
   update_operation.py — Application half of the shared Git updater: rendered scope, context-preserving lifecycle, configuration publication and post-start health. First-team setup uses this same operation.
   update_services.py — Exact native inventory, parking, quiet observation and restoration; timers retain their schedules rather than firing every job on update.
   update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding.
