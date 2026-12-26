@@ -247,6 +247,21 @@ def test_each_earlier_update_has_its_own_times(computer):
         assert (during["request_id"] if during else during) == at_work, moment
 
 
+def test_between_two_updates_whose_versions_do_not_fit_it_is_not_known_whether_one_was_at_work(computer):
+    """An older updater keeps no times, so its updates are missing. The next one on record starts from the version they left."""
+    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, B, at("07:44:02", 8), f"merge {B}: Fast-forward"),
+                 (B, C, at("12:00:00", 10), f"merge {C}: Fast-forward"), (C, D, at("09:12:40", 14), f"merge {D}: Fast-forward"))
+    first = computer.ended(A, B, at("07:31:00", 8), at("07:58:00", 8))
+    newest = computer.record(C, D, started=at("09:01:12", 14), ended=at("09:28:33", 14))
+    for moment, at_work in ((told("07:40:00", 8), first), (told("08:00:00", 8), None), (told("12:00:00", 10), None),
+                            (told("09:01:11", 14), None), (told("09:05:00", 14), newest), (told("09:28:34", 14), False)):
+        during = computer.ask("--as-of", moment)["during_update"]
+        assert (during["request_id"] if during else during) == at_work, moment
+    computer.record(C, D, phase="quiesce")  # one that has not stopped a bot yet shows the hole as well
+    assert computer.ask()["unread"] == [] and computer.ask()["updates"][0]["result"] == "unfinished"
+    assert computer.ask("--as-of", told("12:00:00", 10))["during_update"] is None
+
+
 def test_an_update_that_stands_again_after_the_next_one_was_closed_is_listed_once(computer):
     computer.log((NONE, A, at("10:00:00"), "checkout"))
     request = computer.record(A, A, started=at("09:00:00", 14), ended=at("09:10:00", 14))

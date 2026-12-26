@@ -1228,12 +1228,12 @@ def _first_call_row(bot, ts, session="s1", tokens=40000):
 
 class TestFirstCallInContext:
     def test_the_newest_row_per_bot_wins_whatever_the_bot_case(self):
-        from claudlobby.status import _newest_first_calls
+        from claudlobby.status import _newest_by_bot
 
         rows = [_first_call_row("Alice", "2026-10-06T21:00:00Z", tokens=2),
                 _first_call_row("alice", "2026-10-06T20:00:00Z", tokens=1),
                 _first_call_row("bob", "2026-10-06T19:00:00Z", tokens=3)]
-        newest = _newest_first_calls(rows)
+        newest = _newest_by_bot(rows)
         assert newest["alice"]["data"]["tokens"] == 2
         assert newest["bob"]["data"]["tokens"] == 3
 
