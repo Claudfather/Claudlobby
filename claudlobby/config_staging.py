@@ -270,7 +270,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     missing = unnamed_team_files(root, manifests)
     if missing:
         raise PlanError("host plan omits local fleet declarations: " + ", ".join(map(str, missing)))
-    builder.input(host_override_path())
+    policy = host_override_path()
+    builder.input(policy)
     builder.input(Path.home() / ".gitconfig")
     contexts = []
     guard_manifests = []
@@ -323,6 +324,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     levels[None] = _levels(_tiers(contexts[0].paths if contexts else Paths(root, package=package)), "host")
     switches = {scope: compose._switch_env(found, found) for scope, found in levels.items()}
     builder.effects = {
+        "host_policy_path": os.path.abspath(policy),
         "fleet_manifests": {c.fleet.name: str(c.paths.fleet_yaml) for c in contexts},
         "fleet_sources": {c.fleet.name: {
             "fleet": {"path": str(c.paths.fleet_yaml), "sha256": source_digests[c.fleet.name]["fleet.yaml"]},

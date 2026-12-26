@@ -60,8 +60,11 @@ def _retire_unconsented_render(store):
     if record.get("candidate_render") not in (None, fingerprint):
         raise UpdateError("candidate render cleanup intent changed")
     _retire_render(store, record, fingerprint, "candidate")
+    if closed and record.get("promotion") is not None:
+        return  # Keep the frozen fingerprint and cleanup intent until the refusal receipt replaces them.
     record = store.load()
     record.pop("candidate_render", None)
+    record.pop("awaiting_review", None)
     record.pop("render_retirement", None)
     store.save(record)
 
