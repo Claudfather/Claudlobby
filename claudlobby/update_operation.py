@@ -264,17 +264,25 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     # asked then, and no later change of a switch refuses what was approved (#3401).
     approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
 
-    def check_inputs():
+    def check_inputs(*, final=False):
         try:
+            rendered.check_inputs()
             if existing and existing.get("awaiting_review"):
                 from .config import host_override_path
-                from .context import declared_paths
+                from .git_update import _held_switch_moved
+                from .paths import unnamed_team_files
+
+                # The file walk excludes switches. The switch check only knows the held fleets.
+                if final and _held_switch_moved(store, existing):
+                    del existing["awaiting_review"]
+                    store.save(existing)
+                    if existing.get("mission_edit") is not None:
+                        raise MissionConflict("a switch changed during review; preview the change again")
+                    raise UpdateError("a switch changed during review; continue to render again")
                 if os.path.abspath(host_override_path()) != rendered.effects.get("host_policy_path"):
                     raise UpdateError("select the original host policy in effects.host_policy_path or decline the render")
-                manifests = {Path(name).resolve() for name in rendered.effects["fleet_manifests"].values()}
-                if any(paths.fleet_yaml.resolve() not in manifests for paths in declared_paths(store.root, adapter.package)):
+                if unnamed_team_files(store.root, rendered.effects["fleet_manifests"].values()):
                     raise ConfigInputChanged("fleet declarations changed during review")
-            rendered.check_inputs()
         except ConfigInputChanged as exc:
             if existing and existing.pop("awaiting_review", None):
                 store.save(existing)

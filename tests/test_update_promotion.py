@@ -226,7 +226,7 @@ def test_an_operator_can_decline_a_held_render_and_prepare_another_request(tmp_p
     assert read_update(case.installation)["request_id"] != first["request_id"]
 
 
-@pytest.mark.parametrize("changed", ["selection", "tracked input", "new declaration"])
+@pytest.mark.parametrize("changed", ["selection", "tracked input", "new declaration", "late declaration"])
 def test_review_rechecks_which_policy_and_fleets_would_be_read(tmp_path, monkeypatch, changed):
     from claudlobby.config_plan import ConfigInputChanged
 
@@ -241,10 +241,24 @@ def test_review_rechecks_which_policy_and_fleets_would_be_read(tmp_path, monkeyp
         other = case.home / ".gitconfig"
         assert str(other) in read_rendered(case.root, held["candidate_render"]).inputs
         monkeypatch.setattr(config, "host_override_path", lambda: other)
-    if changed == "new declaration":
+    if changed in {"new declaration", "late declaration"}:
         path = case.root / "local/new-team/fleet.yaml"
         path.parent.mkdir(parents=True)
-        path.write_text("name: new-team\n")
+        if changed == "new declaration":
+            path.write_text("name: new-team\n")
+        else:
+            compare = git_update._changed_switches
+            calls = 0
+
+            def declare(*args, **kwargs):
+                nonlocal calls
+                result = compare(*args, **kwargs)
+                calls += 1
+                if calls == 2:  # The first comparison decides whether to reuse the held render.
+                    path.write_text("name: new-team\n")
+                return result
+
+            monkeypatch.setattr(git_update, "_changed_switches", declare)
         with pytest.raises(ConfigInputChanged, match="fleet declarations"):
             _as_the_script_runs(case, monkeypatch, "continue")
         assert "awaiting_review" not in read_update(case.installation)
