@@ -30,6 +30,13 @@ records the decision `nothing`. A team without a fleet mission is normal: at a
 check-in, record `mission` as unavailable, as the skill says, and don't raise it
 with the owner.
 
+When an open task can't go on until the owner decides, put the question on that
+task, besides writing it in the thread. A question that is only in the thread
+doesn't show as waiting for them, and the team stands still:
+`claudlobby --json task escalate TASK_ID --question "One question, with its options" --request-id UUID`
+Ask it once. If they answer in the thread, take it back with
+`task question withdraw`, then go on. A merge has its own request, below.
+
 ### Handing out work
 
 To see who is the engineer and who reviews, run `claudlobby --json bot show BOT`

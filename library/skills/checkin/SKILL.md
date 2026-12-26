@@ -15,6 +15,7 @@ tool_grants:
   - "Bash(python3 *issue-intake.py* list *)"
   - "Bash(claudlobby --json task admit *)"
   - "Bash(claudlobby --json task assign *)"
+  - "Bash(claudlobby --json task escalate *)"
   - "Bash(claudlobby --json assignment deliver *)"
   - "Bash(claudlobby --json request show *)"
   - "Bash(*tg-post.sh*)"
@@ -184,7 +185,7 @@ It is `null` when you did not ask (no vault, or no `dispatch`), and `null` with
 | action | when | through |
 |---|---|---|
 | **dispatch** | an open or backlog item fits an idle worker (step 1b); you choose the worker and the rationale says why | Record the decision first. For new intake, `task admit` with its project key; for an existing queued task, use its canonical ID. Then `task assign TASK_ID --bot WORKER --checkin CHECKIN_ID` joins the assignment to this decision; finally `assignment deliver ASSIGNMENT_ID --file FILE` sends the prepared instructions. Each mutation needs its own retained request UUID. `/fleet-ops` owns the detailed command and recovery contract. |
-| **ask** | the surfacing judgment (below) concludes the operator should hear something — a fork only they can resolve, or the backlog holds nothing worth starting ("ask for tasks") | one Telegram post in the shape chunk 2's protocol will fix (one line, one ask with named options, one pointer): `bash "$CLAUDLOBBY_NATIVE_DIR/tg-post.sh" "<the post>"`, since your own context holds no chat to reply to, even when a person asked for this check-in on Telegram (the invoking session answers them from your Return). It is recorded as your communication |
+| **ask** | the surfacing judgment (below) concludes the operator should hear something — a fork only they can resolve, an open task that waits for their answer with no question recorded on it, or the backlog holds nothing worth starting ("ask for tasks") | When it is about an open task and `fleet inbox` lists no waiting question on that task, record it there first: `claudlobby --json task escalate TASK_ID --question "One question, with its options" --request-id UUID`. Then one Telegram post in the shape chunk 2's protocol will fix (one line, one ask with named options, one pointer): `bash "$CLAUDLOBBY_NATIVE_DIR/tg-post.sh" "<the post>"`, since your own context holds no chat to reply to, even when a person asked for this check-in on Telegram (the invoking session answers them from your Return). It is recorded as your communication |
 | **nothing** | all work in flight, nothing worthwhile — **recorded**, so "checked and chose nothing" is a fact, not silence | — |
 
 **The surfacing judgment.** Its default answer is **no**. Weigh, at minimum: does
@@ -248,8 +249,10 @@ not act without exact committed proof. After the request is proved unrecorded,
 retry the same decision with the same request UUID; retain that UUID across a
 release switch. Never claim an unknown recording was rolled back or retry it
 with a new UUID blindly.
-For `ask`, post only after recording. If
-notification fails, disclose that failure and retain the recorded decision. For `nothing`, stop after recording.
+For `ask`, record the question and post only after recording the decision. If
+notification fails, disclose that failure and retain the recorded decision. A
+fleet without a Telegram chat can't post (`tg-post.sh` exits 2): a question
+recorded on its task still reaches the operator in the workspace. For `nothing`, stop after recording.
 
 For `dispatch`, keep the returned `CHECKIN_ID`, then perform these distinct
 steps, inspecting each result before starting the next:
@@ -281,7 +284,7 @@ To re-read one recorded decision with the assignments joined to it
 
 Under `--dry-run`, pass the same file and request UUID to `checkin record --dry-run`.
 Its `validated: true` output has no committed check-in ID. Print the
-planned steps and do not admit, assign, deliver, or post.
+planned steps and do not admit, assign, escalate, deliver, or post.
 
 ## Return
 
