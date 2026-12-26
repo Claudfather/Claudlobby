@@ -1695,8 +1695,8 @@ def test_stopped_native_checkpoint_retains_prefix_and_exact_identity(cold, monke
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
 def test_a_bot_whose_session_is_unknown_is_stopped_and_then_started(cold, monkeypatch, capsys, manager):  # noqa: F811
-    """`bot start` refuses an enrolled bot whose session answers "unknown". Neither `bot stop --now` nor the
-    start after it asks for the session: the two commands `host doctor` names."""
+    """`bot start` refuses an enrolled bot whose session answers "unknown". `bot stop --now` does not ask for
+    the session, and the start after it starts the bot without asking: the two commands `host doctor` names."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     native = worker.native
     if manager == "Darwin":  # an enrolled job whose launcher has ended
@@ -1714,11 +1714,19 @@ def test_a_bot_whose_session_is_unknown_is_stopped_and_then_started(cold, monkey
     assert worker.call("bot", "start", "worker", expected=6)["error"]["code"] == "unavailable"
     assert native.actions == []
 
+    answer = native.call
+
+    def call(function, *args, **kwargs):
+        if function == "svc_bot_enroll_exact":
+            native.session = "ready"  # the new session; a Mac's start confirms it once the bot runs
+        return answer(function, *args, **kwargs)
+
+    native.call = call
     native.calls.clear()
     assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
     started = worker.call("bot", "start", "worker")["data"]
     assert started["changed"] is True and started["readiness"] == "bridge_ready"
-    assert "svc_bot_session_observe" not in native.calls
+    assert "svc_bot_session_observe" not in native.calls[:native.calls.index("svc_bot_enroll_exact")]
     assert native.actions == ["stop", "start"]
 
 
