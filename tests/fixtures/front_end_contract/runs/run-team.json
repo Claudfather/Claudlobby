@@ -360,6 +360,56 @@
           }
         ]
       }
+    },
+    "a-bot-cannot-be-stopped": {
+      "about": "`failed`: this try didn't prove the engineer down. Its lead waits. The computer tries again by itself while `presence` has the engineer `stopping`; `stop_now` cuts it off.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [
+        {
+          "action": "stop_team",
+          "scope": {
+            "fleet": "web-app",
+            "now": false,
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "running",
+                "step": "running"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "running",
+                "step": "none"
+              }
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_stopping",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "failed",
+            "waits_for": null
+          },
+          {
+            "bot": "lead",
+            "state": "stopping",
+            "waits_for": "team"
+          }
+        ]
+      }
     }
   }
 }
