@@ -227,7 +227,7 @@ def test_keep_says_which_stop_it_could_not_take_back(press, monkeypatch):
 def test_a_yes_to_what_has_changed_meanwhile_stops_nothing(press, monkeypatch, change):
     def during():
         if change == "a-start":
-            monkeypatch.setattr(team_running, "_starting", lambda root, fleet: True)
+            monkeypatch.setattr(team_running, "_starting", lambda root: "example")
             return
         if change == "configuration":
             path = press.team.root / "state/config.json"
@@ -306,11 +306,19 @@ def starts(press, monkeypatch, tmp_path):  # noqa: F811
 
     def ends():
         end.touch()
-        waits(lambda: not team_running._starting(press.team.root, "example"))
+        waits(lambda: team_running._starting(press.team.root) is None)
         end.unlink()
     yield SimpleNamespace(ends=ends, log=log, says=lambda: (
         waits(lambda: log.read_text().endswith("\n")), json.loads(log.read_text()))[1])
     end.touch()
+
+
+def _another_team_starts(root):
+    """As if a start of another team were under way here."""
+    alive = team_running._private(root, team_running.ALIVE, os.O_RDWR | os.O_CREAT)
+    assert not team_running._held(alive, team_running.fcntl.LOCK_EX)
+    os.pwrite(alive, b"other", 0)
+    return alive
 
 
 STARTING = {"state": "team_starting", "fleet": "example"}
@@ -333,7 +341,7 @@ def test_a_start_runs_the_command_in_a_process_that_holds_nothing_of_the_page(pr
     cli = press.package.installation.cli
     assert said["argv"] == ["-I", "-S", "-B", str(cli), "--root", str(press.team.root), "--fleet", "example",
                             "fleet", "start"]
-    alive = press.team.root / "state/team-start-example.alive"
+    alive = press.team.root / "state/team-start.alive"
     null, log, held = (os.stat(path) for path in (os.devnull, starts.log, alive))
     assert said["fds"] == [[file.st_dev, file.st_ino] for file in (null, log, log, held)]
     assert log.st_mode & 0o777 == held.st_mode & 0o777 == 0o600
@@ -353,7 +361,7 @@ def test_while_a_start_is_under_way_another_has_nothing_to_approve_and_a_stop_is
     press.run("stop")
     press.run("start")
     assert press.run("start") == STARTING and press.channel.cards == []
-    for do in ("stop", "stop_now"):  # it would bring up the bots it has not reached yet
+    for do in ("stop", "stop_now"):
         press.refuses("starting", do)
         assert press.channel.cards == []
     press.refuses("none_waiting", "keep")
@@ -380,7 +388,7 @@ def test_a_team_that_is_stopping_can_be_started(press, starts):
 
 @pytest.mark.parametrize("how, code", [
     ({"decline": True}, "declined"), ({"during": "owner"}, "preview_lapsed"), ({"fails": True}, "not_handed_over"),
-    ({"linked": True}, "not_handed_over")])
+    ({"linked": os.symlink}, "not_handed_over"), ({"linked": os.link}, "not_handed_over")])
 def test_a_start_not_approved_or_not_handed_over_starts_nothing(press, starts, monkeypatch, tmp_path,  # noqa: F811
                                                                 how, code):
     press.run("stop")
@@ -388,12 +396,48 @@ def test_a_start_not_approved_or_not_handed_over_starts_nothing(press, starts, m
         def refuses(_installation):
             raise installation.InstallationError("private detail")
         monkeypatch.setattr(installation, "_entry_python", refuses)
-    if how.pop("linked", None):
+    if link := how.pop("linked", None):
         (tmp_path / "elsewhere").write_text("kept")
-        starts.log.symlink_to(tmp_path / "elsewhere")
+        link(tmp_path / "elsewhere", starts.log)
     if "during" in how:
         how["during"] = lambda: setattr(press, "owner", ("another", "binding"))
     press.refuses(code, "start", **how)
-    assert not team_running._starting(press.team.root, "example")
+    assert team_running._starting(press.team.root) is None
     assert not starts.log.exists() or starts.log.read_text() == "kept"
     assert press.team.down() == list(BOTS)
+
+
+@pytest.mark.parametrize("change", ["a-stop", "an-update", "another-team"])
+def test_a_start_undoes_no_later_stop_and_does_not_run_into_what_began_meanwhile(press, starts, monkeypatch, change):
+    from claudlobby import git_update
+    press.up, alive = {"worker"}, []
+    (press.team.dir("worker") / "data/.stopped").unlink(missing_ok=True)
+
+    def during():
+        if change == "a-stop":
+            press.team.looks["worker"] = "step"
+            fleet_stop.stop_fleet(root=press.team.root, fleet="example")
+        elif change == "an-update":
+            monkeypatch.setattr(git_update, "read_update", lambda installation: {"phase": "quiesce"})
+        else:
+            alive.append(_another_team_starts(press.team.root))
+    press.refuses("preview_lapsed", "start", during=during)
+    assert not starts.log.exists()
+    for fd in alive:
+        # Asked again, it says why before any card; that team can still be stopped.
+        press.refuses("starting", "start")
+        assert press.channel.cards == []
+        press.refuses("declined", decline=True)
+        os.close(fd)
+    if change == "a-stop":  # the new card has the stop on it, and its yes takes it back
+        assert press.run("start") == STARTING
+        assert press.card["bots"][0] == {"bot": "worker", "lead": False, "state": "stopping"}
+
+
+def test_two_cards_and_two_yeses_are_one_start(press, starts):
+    press.run("stop")
+    assert press.run("start", during=lambda: press.run("start") == STARTING) == STARTING
+    assert starts.says()["argv"][-1] == "start"
+    with pytest.raises(AccessUnavailable):  # and another team's yes in that same moment starts nothing
+        team_running._start_alone(press.team.root, press.package.installation, "other")
+    assert not (press.team.root / "state/team-start-other.log").exists()

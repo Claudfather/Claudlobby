@@ -453,14 +453,19 @@ has the cards, the answers and one whole exchange.
   `stopping_looked_at` in `presence` to see that the computer still looks after the stop.
 - **A start's card is `start_again`.** It names every bot with its `state`, which here can also be `down`: no session
   answers, and nobody stopped it. Its `decide` carries no `now`. The answer is `team_starting` as soon as the computer has
-  handed the start to a process of its own, so it goes on without the page. `presence` shows each bot come up.
-- **A start under way** answers `team_starting` again with no card, and refuses a stop as `starting`. It ends when every
-  bot is up, or at the first one that doesn't come up. The next `start` then has a card again, which shows who is up and
-  who isn't, and starts the rest; or it answers `team_running` when all are up. A line that broke: send `start` again.
+  handed the start to a process of its own. That process is made to go on without the page; no real computer has shown it
+  yet. `presence` shows each bot come up.
+- **A start under way** answers `team_starting` again with no card. A stop of that team is refused as `starting`, and so
+  is a start of another team: a computer starts its bots one at a time.
+- **A start ends** when every bot is up, or at the first one that doesn't come up. It can also end at once, when another
+  command changes a bot of that computer at that moment. Nothing says why, so go by `presence`. The next `start` then has a
+  card again, which shows who is up and who isn't, and starts the rest; or it answers `team_running` when every bot's
+  window answers. A bot that waits at one of Claude's first screens counts as up there. A line that broke: send `start`
+  again.
 - **Refused,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `busy` while an update hasn't ended;
-  `starting` for a stop while a start is under way; `not_handed_over` when a start couldn't get its process, and then
+  `starting` while a start is under way, as above; `not_handed_over` when a start couldn't get its process, and then
   nothing was started; `none_waiting` for a `keep` with nothing to take back; `preview_lapsed` when something changed
-  before the yes, and `not_recorded` when the stop couldn't be written down. Neither of the last two stopped anything; a
+  before the yes, and `not_recorded` when the stop couldn't be written down. Neither of the last two stopped or started anything; a
   stop that waited before still waits. While an update hasn't ended, most starts are refused before that:
   `use_full_guide` for a start with no binding, `installation_changed` once the update has moved the computer on. An
   update that stopped halfway is `busy` until somebody finishes it; `fleet stop` in a terminal still works.

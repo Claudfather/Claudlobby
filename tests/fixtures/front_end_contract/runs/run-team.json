@@ -497,7 +497,7 @@
       }
     },
     "a-stop-while-it-starts": {
-      "about": "A stop while a start is under way is refused before any card: the start would bring up the bots it hasn't reached yet.",
+      "about": "A stop of that team while its start is under way: refused before any card. Try again when the start is over.",
       "world": "run_team",
       "request": {
         "run_team": {
@@ -559,6 +559,21 @@
       "answer": {
         "state": "team_running",
         "fleet": "web-app"
+      }
+    },
+    "another-team-starts": {
+      "about": "A start while another team of that computer is being started: refused before any card, because a computer starts its bots one at a time. Try again when that start is over.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "start"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "starting",
+        "data": {}
       }
     }
   }

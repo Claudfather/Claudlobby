@@ -17,8 +17,10 @@ is left to approve.
 
 A start shows one card, ``start_again``, and then runs the command itself in a process of its own: a team
 takes minutes, and a page that goes to sleep must not leave half of it down. That process holds a lock until
-it ends, however it ends, which is how a later press knows that a start is under way: another start then has
-nothing to approve, and a stop is refused, because the start would bring up the bots it has not reached yet.
+it ends, however it ends, which is how a later press knows that a start is under way. Another start of that
+team then has nothing to approve. A stop of it is refused: a bot that is down already could be started right
+after its stop was carried out. A start of another team is refused too: bots start one at a time on a computer,
+and a start that finds another at work ends there.
 As in a terminal, a start ends at the first bot that does not come up; asking again starts the rest.
 """
 from __future__ import annotations
@@ -44,6 +46,8 @@ BOT_KEYS = ("bot", "lead", "state", "step")
 #: The start card's, where a bot is also ``down``: no session answers and nobody stopped it.
 START_KEYS = ("bots", "expires_at", "fleet")
 START_BOT_KEYS = ("bot", "lead", "state")
+#: Held by the one start that is under way on this computer; in ``state/``, with that team's name in it.
+ALIVE = "team-start.alive"
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,11 @@ def _looked_at(root, fleet, bots):
     return seen
 
 
+def _halted(bots):
+    """The bots that somebody stopped, or whose stop still waits."""
+    return {bot.name for bot in bots if bot.state != "running"}
+
+
 def _busy(installation):
     """Whether an update of this computer has not ended: it stops and starts the bots itself."""
     from ..git_update import UpdateError, read_update
@@ -112,10 +121,9 @@ def _busy(installation):
     return record is not None and record["phase"] != "done"
 
 
-def _private(root, fleet, suffix, flags):
+def _private(root, name, flags):
     """One of a start's two files in ``state/``: this account's own plain file, never a link."""
-    fd = os.open(Path(root) / "state" / f"team-start-{fleet}.{suffix}",
-                 flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    fd = os.open(Path(root) / "state" / name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
         os.close(fd)
@@ -135,14 +143,14 @@ def _held(fd, how):
     return True
 
 
-def _starting(root, fleet):
-    """Whether a start of this team from the workspace is under way."""
+def _starting(root):
+    """The team whose start from the workspace is under way on this computer, or None."""
     try:
-        fd = _private(root, fleet, "alive", os.O_RDONLY)
+        fd = _private(root, ALIVE, os.O_RDONLY)
     except FileNotFoundError:
-        return False
+        return None
     try:
-        return _held(fd, fcntl.LOCK_SH)
+        return os.pread(fd, 256, 0).decode(errors="replace") if _held(fd, fcntl.LOCK_SH) else None
     finally:
         os.close(fd)
 
@@ -151,15 +159,21 @@ def _start_alone(root, installation, fleet):
     """Run ``fleet start`` for this team in a process of its own, as setup's own finish is started
     (``host_owner_setup._start_waiter``): its own session, ``/``, no terminal, what it says in a private log,
     and nothing that would hold the page's line open. One descriptor more, on purpose: the lock ``_starting``
-    asks for. When another press was faster, its start is the one."""
+    asks for, in a file that says whose start it is. When another press for this team was faster, its start
+    is the one."""
     from ..installation import _entry_python
-    alive = _private(root, fleet, "alive", os.O_RDWR | os.O_CREAT)
+    alive = _private(root, ALIVE, os.O_RDWR | os.O_CREAT)
     try:
         if _held(alive, fcntl.LOCK_EX):
+            if _starting(root) != fleet:
+                raise AccessUnavailable("another team is being started")
             return
+        os.ftruncate(alive, 0)
+        os.pwrite(alive, fleet.encode(), 0)
         python, _ = _entry_python(installation)
-        log = _private(root, fleet, "log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        log = _private(root, f"team-start-{fleet}.log", os.O_WRONLY | os.O_CREAT)
         try:
+            os.ftruncate(log, 0)
             subprocess.Popen([str(python), "-I", "-S", "-B", str(installation.cli), "--root", str(root),
                               "--fleet", fleet, "fleet", "start"],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd="/", start_new_session=True,
@@ -183,10 +197,10 @@ def plan_running(access, package, fleet, do):
 
     ``setup_denied`` (the owner or the workspace binding is not active) and ``no_team`` (not a team this
     computer runs); for ``keep`` then ``none_waiting``, and it has no card. A stop is ``starting`` while a
-    start of the team is under way. Where nothing is left to approve there is no card either, but the answer
+    start of that team is under way. Where nothing is left to approve there is no card either, but the answer
     (``said``): for a stop when every bot is stopped or stopping, and for ``stop_now`` none of them still waits
-    for its step; for a start when one is under way or every bot is up. Otherwise ``busy`` while an update has
-    not ended."""
+    for its step; for a start when that team's is under way or every bot is up. Otherwise ``busy`` while an
+    update has not ended, and for a start ``starting`` while another team's is under way."""
     from ..active_config import runtime_read_stamp
     from .owner_setup import PLAN_SECONDS
     from .team_answer import _owner
@@ -202,7 +216,8 @@ def plan_running(access, package, fleet, do):
         if all(bot.waits is None for bot in bots):
             raise AccessDenied("none_waiting")
         return plan
-    if _starting(root, fleet):
+    halted, starting = _halted(bots), _starting(root)
+    if starting == fleet:
         if do != START:
             raise AccessDenied("starting")
         plan.said = {"state": "team_starting", "fleet": fleet}
@@ -218,7 +233,9 @@ def plan_running(access, package, fleet, do):
         return plan
     if _busy(package.installation):
         raise AccessDenied("busy")
-    plan.expires_at = access._now() + PLAN_SECONDS
+    if do == START and starting is not None:
+        raise AccessDenied("starting")
+    plan.halted, plan.expires_at = halted, access._now() + PLAN_SECONDS
     plan.card = {"fleet": fleet, "expires_at": plan.expires_at}
     if do == START:
         plan.card["bots"] = [{"bot": bot.name, "lead": bot.lead,
@@ -236,17 +253,27 @@ class TeamRun:
         self.access, self.package, self.fleet, self.do = access, package, fleet, do
         self._owner, self._stamp = owner, stamp
         self.card = self.expires_at = self.said = None
+        self.halted = set()
 
     def stands(self):
         """When the yes arrives: ``preview_lapsed`` unless the owner, the workspace binding and the computer's
-        committed configuration, so also the team and its bots, are what they were for the card. For a stop also
-        when somebody started the team meanwhile."""
+        committed configuration, so also the team and its bots, are what they were for the card. A stop lapses
+        too when somebody started the team meanwhile. So does a start when somebody stopped a bot that ran, when
+        an update began or when another team is being started: it would undo the first and end at the others."""
         from ..command_result import CommandFailure
         from .team_answer import _owner
+        root = self.access.root
         try:
-            if _owner(self.access) != self._owner or self.do != START and _starting(self.access.root, self.fleet):
+            if _owner(self.access) != self._owner:
                 raise AccessDenied("preview_lapsed")
-            self._stamp.check(self.access.root, package=self.package)
+            self._stamp.check(root, package=self.package)
+            if self.do == START:
+                moved = (_starting(root) not in (None, self.fleet) or _busy(self.package.installation)
+                         or _halted(_bots(root, self.package, self.fleet)) - self.halted)
+            else:
+                moved = _starting(root) == self.fleet
+            if moved:
+                raise AccessDenied("preview_lapsed")
         except (AccessDenied, CommandFailure):
             raise AccessDenied("preview_lapsed") from None
 

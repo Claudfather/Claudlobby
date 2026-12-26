@@ -1435,9 +1435,11 @@ def run_team(cold, monkeypatch, capsys):  # noqa: F811
     run("started-again", "start")
     assert len(started) == 1
     with monkeypatch.context() as under_way:
-        under_way.setattr("claudlobby.plane.team_running._starting", lambda root, fleet: True)
+        under_way.setattr("claudlobby.plane.team_running._starting", lambda root: "example")
         run("pressed-again-while-it-starts", "start")
         run("a-stop-while-it-starts", "stop")
+        under_way.setattr("claudlobby.plane.team_running._starting", lambda root: "another")
+        run("another-team-starts", "start")
     (team.dir("worker") / "data/.stopped").unlink()
     press.up = {"worker"}
     run("only-the-engineer-came-up", "start", decline=True)
