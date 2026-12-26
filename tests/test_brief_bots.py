@@ -84,7 +84,7 @@ def test_the_section_reads_as_a_manager_needs_it():
         "task": {"task_id": "wi_engineer0", "title": "Fix the export"}, "context_tokens": 310_000,
         "stopping": None, "stopping_since": None, "stopping_by": None, "stopping_now": None,
         "stopping_waits_for": None, "stopping_waits_on": None, "stopping_looked_at": None,
-        "stopping_nobody_looks": None, "unreadable": {}}
+        "stopping_nobody_looks": None, "stopping_begun": None, "unreadable": {}}
 
 
 #: What one bot is, the group it stands in and what its line says. In the order of the section.
@@ -291,12 +291,16 @@ def test_a_bot_that_went_down_in_a_turn_comes_first(computer):
 
 
 def _stop(computer, mode="after_step", *, waits_for="step"):
-    """A stop asked for alice that the every-minute job looks at, as `bot stop` records it."""
+    """A stop asked for alice that the every-minute job looks at, as `bot stop` records it. One that waits for
+    nothing any more has begun."""
     (computer.data.parent / "bot.conf").write_text("BOT_SERVICE=com.test.alice\n")
     (computer.paths.root / "state").mkdir(exist_ok=True)
     stop_request.ask(computer.paths.root, "com.test.alice", request_id="1", fleet="test-fleet", bot="alice",
                      mode=mode, by="operator", team=waits_for == "team")
-    stop_request.looked(computer.paths.root, "com.test.alice", request_id="1", waits_for=waits_for)
+    if waits_for is None:
+        stop_request.begin(computer.paths.root, "com.test.alice", request_id="1", mode=mode)
+    else:
+        stop_request.looked(computer.paths.root, "com.test.alice", request_id="1", waits_for=waits_for)
     (computer.data / ".observed").touch()
 
 
@@ -314,11 +318,12 @@ def _alice(computer):
 
 @pytest.mark.parametrize("mode, waits_for, said", [
     ("after_step", "step", "stopping after this step"), ("now", "failed_try", "stopping as soon as it can"),
-    ("after_step", "team", "stopping after its team")])
+    ("after_step", "team", "stopping after its team"), ("after_step", None, "being stopped now")])
 def test_a_bot_that_is_to_stop_says_so_and_keeps_its_place(computer, mode, waits_for, said):
     _stop(computer, mode, waits_for=waits_for)
     row, first, line = _alice(computer)
     assert (row["group"], row["stopping"], row["stopping_nobody_looks"]) == ("idle", "waiting", False)
+    assert row["stopping_begun"] is (waits_for is None)
     assert first == "BOTS (2): 1 idle, 1 working"
     assert line.startswith(f"  alice  idle 6m, nothing open; {said}; context ")
 

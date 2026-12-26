@@ -195,7 +195,7 @@ def _stop(row: dict) -> str:
     """The stop on record for it, in the words of ``stop_request``."""
     if row["stopping"] == UNREADABLE:
         return "a stop is on record but can't be read, and new messages to it are refused"
-    said = stopping_when(now=row["stopping_now"], waits_for=row["stopping_waits_for"])
+    said = stopping_when(now=row["stopping_now"], waits_for=row["stopping_waits_for"], begun=row["stopping_begun"])
     return said + (", but nothing on this computer is finishing this stop" if row["stopping_nobody_looks"] else "")
 
 

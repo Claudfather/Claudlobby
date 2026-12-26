@@ -1159,8 +1159,8 @@ def format_bot_detail(bs: BotStatus) -> str:
 
 
 def stopping_facts(bs: BotStatus) -> dict:
-    """The stop that waits for its step to end, as `presence` names it, for the `--json` of `fleet status` and of
-    the brief. null for every other bot, and all but `stopping` when it is `unreadable`."""
+    """The stop on record, for the `--json` of `fleet status` and of the brief, under the names that `presence` has
+    for it. null for every other bot, and all but `stopping` when it is `unreadable`."""
     stop = bs.stopping if isinstance(bs.stopping, stop_request.StopRequest) else None
     return {
         "stopping": "waiting" if stop else bs.stopping,
@@ -1170,7 +1170,8 @@ def stopping_facts(bs: BotStatus) -> dict:
         "stopping_waits_for": stop and stop.waits_for,
         "stopping_waits_on": stop and stop.waits_on,
         "stopping_looked_at": stop and stop_request.iso(stop.looked_ns),
-        "stopping_nobody_looks": stop and bs.stopping_nobody_looks}
+        "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
+        "stopping_begun": stop and stop.begun}
 
 
 def format_json(statuses: list[BotStatus], fleet_name: str,
