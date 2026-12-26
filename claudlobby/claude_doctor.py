@@ -12,7 +12,7 @@ failed doctor run of its own.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,9 @@ _PINNED = {
 }
 _REPAIR = {"env": "set CLAUDE_BIN to a program that runs", "setup": "run website setup again"}
 _RANK = {"pass": 0, "warn": 1, "fail": 2}
+#: A run of the daily update that reached its end has had its chance to bring the
+#: bots' copy up.
+_ENDED = ("updated", "unchanged", "failed", "blocked")
 
 
 def _number(version: str) -> tuple[int, ...]:
@@ -62,21 +65,48 @@ def read_record(path) -> tuple[dict | None, bool]:
     return record, False
 
 
-def _program(starts, others) -> tuple[str, list[str]]:
+def _landed(path) -> datetime | None:
+    """When a program was put here: its change time, because the dates a package
+    gives its own files can be old. None when it cannot be read."""
+    try:
+        return datetime.fromtimestamp(os.stat(path).st_ctime, timezone.utc)
+    except OSError:
+        return None
+
+
+def _missed(newer, record, updates_on) -> list:
+    """The newer installs the daily update did not bring the bots up to.
+
+    With the update off it is all of them. With it on, only those that were
+    there before its last run ended: the next run takes care of the others.
+    """
+    if not updates_on:
+        return newer
+    if record is None or record["outcome"] not in _ENDED:
+        return []
+    ran = datetime.fromisoformat(record["at"])
+    return [other for other in newer if (landed := _landed(other.path)) and landed < ran]
+
+
+def _program(starts, others, record, updates_on) -> tuple[str, list[str]]:
     """What a start runs, when it runs, beside what else is installed."""
     head = f"bots start {starts.version} ({starts.path})"
     pinned = _PINNED.get(starts.source)
-    newer = max((other for other in others
-                 if other.version and _number(other.version) > _number(starts.version)),
-                key=lambda other: _number(other.version), default=None)
+    newer = [other for other in others
+             if other.version and _number(other.version) > _number(starts.version)]
     status, parts = "pass", []
     if pinned:
         parts.append(f"{head}, {pinned}")
     elif newer:
-        status = "warn"
-        parts += [f"{head}, but {newer.version} is also installed ({newer.path})",
-                  f"Update the copy bots start: {RETRY}"]
-        others = [other for other in others if other is not newer]
+        missed = _missed(newer, record, updates_on)
+        named = max(missed or newer, key=lambda other: _number(other.version))
+        parts.append(f"{head}, but {named.version} is also installed ({named.path})")
+        if missed:
+            status = "warn"
+            parts.append(f"Update the copy bots start: {RETRY}")
+        else:
+            parts.append("The next daily update brings the bots' copy up")
+        others = [other for other in others if other is not named]
     else:
         parts.append(head)
     if others:
@@ -125,7 +155,7 @@ def host_line(starts, others, record, *, record_broken, updates_on, log, now) ->
     elif starts.state != "measured":
         status, parts = "warn", [f"could not read the version bots start: {starts.why}"]
     else:
-        status, parts = _program(starts, others)
+        status, parts = _program(starts, others, record, updates_on)
     update, sentence = _update(record, record_broken=record_broken, updates_on=updates_on, log=log, now=now)
     status = max(status, update, key=_RANK.__getitem__)
     return status, ". ".join(part.rstrip(".") for part in [*parts, sentence] if part)

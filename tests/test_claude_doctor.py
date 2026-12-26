@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -45,6 +46,28 @@ def line(starts=None, others=(), last=None, *, broken=False, updates_on=True):
                                    updates_on=updates_on, log=LOG, now=NOW)
 
 
+def installed(folder, version="2.1.358", name="claude"):
+    """Another install, on disk as of now: its change time is when it landed."""
+    program = folder / name
+    program.write_text("")
+    return seen(version, source=None, path=str(program))
+
+
+def beside(others, outcome="updated", *, ran=timedelta(hours=1), at=None, source="path",
+           updates_on=True):
+    """The computer's line when bots start 2.1.240 and ``others`` are installed too.
+
+    The last run of the update ended at ``at``, else ``ran`` from now (negative
+    is before the installs landed). An outcome of None is no record at all.
+    """
+    at = at or datetime.now(timezone.utc) + ran
+    last = None if outcome is None else {"at": at.isoformat(), "outcome": outcome,
+                                         "from": "2.1.240", "to": "2.1.240", "why": None}
+    return claude_doctor.host_line(
+        seen("2.1.240", source=source, path="/usr/bin/claude"), list(others), last,
+        record_broken=False, updates_on=updates_on, log=LOG, now=at + timedelta(minutes=5))
+
+
 # --- the computer's line -------------------------------------------------------
 
 
@@ -68,18 +91,56 @@ def test_a_newer_program_that_bots_start_leaves_an_older_install_as_information(
 
 
 @pytest.mark.parametrize("source", ["path", "staged"])
-def test_an_older_program_that_bots_start_beside_a_newer_one_is_a_warning(source):
-    other = seen("2.1.358", source=None, path="/home/x/.npm-global/bin/claude")
-    status, text = line(seen("2.1.240", source=source, path="/usr/bin/claude"), [other], record())
+def test_an_older_program_that_bots_start_beside_a_newer_one_is_a_warning(tmp_path, source):
+    other = installed(tmp_path)
+    status, text = beside([other], source=source)
     assert status == "warn"
     assert "bots start 2.1.240 (/usr/bin/claude), but 2.1.358 is also installed" in text
     assert f"Update the copy bots start: {RETRY}" in text
     assert "Remove" not in text
 
 
-def test_versions_are_compared_as_numbers_not_as_text():
-    other = seen("2.1.1000", source=None, path="/home/x/bin/claude")
-    assert line(seen("2.1.999", source="path"), [other], record())[0] == "warn"
+@pytest.mark.parametrize("outcome", ["updated", "unchanged", "failed", "blocked"])
+def test_every_way_a_run_ends_counts_as_a_run_since_the_copy_landed(tmp_path, outcome):
+    status, text = beside([installed(tmp_path)], outcome)
+    assert status == "warn" and f"Update the copy bots start: {RETRY}" in text
+
+
+def test_a_newer_copy_that_landed_after_the_last_update_is_information(tmp_path):
+    status, text = beside([installed(tmp_path)], ran=timedelta(hours=-1))
+    assert status == "pass"
+    assert f"but 2.1.358 is also installed ({tmp_path / 'claude'})" in text
+    assert "The next daily update brings the bots' copy up" in text
+    assert RETRY not in text
+
+
+@pytest.mark.parametrize("outcome", [None, "running"])
+def test_until_a_run_has_ended_a_newer_copy_is_information(tmp_path, outcome):
+    status, text = beside([installed(tmp_path)], outcome)
+    assert status == "pass" and "The next daily update brings the bots' copy up" in text
+    assert f"Update the copy bots start: {RETRY}" not in text
+
+
+def test_with_the_daily_update_off_a_newer_copy_is_a_warning_however_new(tmp_path):
+    status, text = beside([installed(tmp_path)], ran=timedelta(hours=-1), updates_on=False)
+    assert status == "warn" and f"Update the copy bots start: {RETRY}" in text
+    assert "The next daily update" not in text
+
+
+def test_the_warning_names_the_copy_the_last_run_had_already_seen(tmp_path):
+    missed = installed(tmp_path, "2.1.300", "claude-a")
+    time.sleep(0.05)  # a file's change time moves in steps of a few milliseconds
+    between = datetime.now(timezone.utc)
+    time.sleep(0.05)
+    late = installed(tmp_path, "2.1.358", "claude-b")
+    status, text = beside([late, missed], at=between)
+    assert status == "warn" and "but 2.1.300 is also installed" in text
+    assert f"Also installed, started by no bot: 2.1.358 ({late.path})" in text
+
+
+def test_versions_are_compared_as_numbers_not_as_text(tmp_path):
+    other = installed(tmp_path, "2.1.1000")
+    assert beside([other])[0] == "warn"
 
 
 @pytest.mark.parametrize("source,words", [
