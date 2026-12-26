@@ -87,7 +87,7 @@ def _alert_tiers(route):
 
 
 def waits_answer(route, data) -> ApplicationOutcome:
-    """What the sender of a message that waits until its recipient is free reads (#3578)."""
+    """What the sender of a message, or of an assignment's instructions, reads while it waits for its recipient (#3578)."""
     from .planned_restart import bot_of
     from .waiting_messages import FOLDER, standing
 
@@ -98,12 +98,106 @@ def waits_answer(route, data) -> ApplicationOutcome:
         note = "the framework is delivering this message now; its receipt says whether it arrived"
     else:
         data.update(waits)
-        note = (f"this message waits until {bot} is free, at the latest until {waits['held_until']}, "
+        latest = waits["held_until"] + (" or its assignment's deadline" if "assignment_id" in data else "")
+        note = (f"this message waits until {bot} is free, at the latest until {latest}, "
                 f"with {waits['waiting_before']} before it; if it does not go in, the framework tries for a day to tell you why")
+        if "replaces" in data:
+            note += f". It takes the place of {data['replaces']}, which waited with older instructions"
         if not route.caller.alias.startswith(f"bot:{team}/"):
             data["held_in"] = f"{FOLDER}/{team}/{bot}"
             note += f". Until then its text lies on this computer in {data['held_in']}, which only this user can read"
     return ApplicationOutcome({**data, "delivery_note": note}, release_id=route.release_id)
+
+
+def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, retry_uncertain=False, keep=None,
+                             waiting=False, ended=None) -> ApplicationOutcome:
+    """Deliver an assignment's instructions over an authorized, frozen route, and observe their receipt.
+
+    The caller holds runtime mutation admission and proved that the route's worker is the assignment's.
+    ``keep``, ``waiting`` and ``ended`` are assignment_delivery.deliver's, for instructions that wait until their
+    worker is free (application_waiting).
+    """
+    from .assignment_delivery import deliver
+    from .message_operations import read_recipient_box, repair_held_delivery
+    from .message_queries import MessageQueryError, receipt
+    from .operation_context import OperationContextError, OperationContextUnavailableError
+    from .plane.migrations import DowngradeError
+    from .plane.schema_state import PendingMigrationError
+    from .runtime_admission import runtime_provenance
+
+    package, release_id = route.selected.paths.package, route.release_id
+    # The box just before the send, for the chip repair (#2105).
+    box_before = None if keep is not None or ended is not None else read_recipient_box(route, package)
+    result = deliver(ctx, route, package, request_id, assignment_id, body, retry_uncertain=retry_uncertain,
+                     keep=keep, waiting=waiting, ended=ended)
+    data = {"fleet": route.selected.fleet.name, "task_id": result.task_id,
+            "assignment_id": result.assignment_id, "message_id": result.message_id,
+            "sender": {"uid": route.caller.uid, "alias": route.caller.alias},
+            "destination": {"uid": route.peer.uid, "alias": route.peer.alias},
+            "recording": result.recording, "transmission_recording": result.transmission_recording,
+            "request_persisted": result.request_persisted, "transport": result.delivery,
+            "delivery": result.delivery, "replayed": result.replayed,
+            "attempt_no": result.attempt_no, "receipt_observation": None,
+            "integrity_verdict": None, "reason": result.reason, **runtime_provenance(route),
+            **({} if result.replaces is None else {"replaces": result.replaces})}
+    if result.delivery == "held":
+        return waits_answer(route, data)
+    # rc 3 (#1236): the box never showed the payload and the transport
+    # withheld its Enter; the receipt wait and held-box repair decide (#2105).
+    withheld = result.delivery == "unknown" and result.native_returncode == 3
+    sent = _sent("assignment", withheld, result.reason)
+    if result.delivery != "submitted" and not withheld:
+        code = "delivery_failed" if result.delivery == "failed" else "delivery_unknown"
+        raise _effect_failure(code,
+                             "assignment intent recorded; native delivery was not confirmed; inspect request",
+                             data=data, request_id=request_id, release_id=release_id)
+    try:
+        observed = receipt(ctx, result.message_id, destination=route.peer.alias,
+                           wait=_RECEIPT_WAIT_S)
+        repair, observed = repair_held_delivery(
+            route, package, result.message_id, first=observed,
+            box_before=box_before,
+            observe=lambda wait: receipt(ctx, result.message_id,
+                                         destination=route.peer.alias, wait=wait))
+        if repair is not None:
+            data["enter_repair"] = repair.as_dict()
+            sent = _sent("assignment", withheld, result.reason, repair.pressed)
+    except (OperationContextUnavailableError, OperationContextError,
+            MessageQueryError, PendingMigrationError, DowngradeError,
+            OSError, sqlite3.Error) as exc:
+        data["receipt_observation"] = "unavailable"
+        data["integrity_verdict"] = "unknown"
+        raise _effect_failure("delivery_unknown",
+                             f"{sent}; final receipt proof is unavailable",
+                             data=data, request_id=request_id, release_id=release_id) from exc
+    data["receipt_observation"] = observed.receipt_observation
+    data["integrity_verdict"] = observed.integrity_verdict
+    if (observed.sender is None or observed.destination is None
+            or observed.sender.uid != route.caller.uid
+            or observed.sender.alias != route.caller.alias
+            or observed.destination.uid != route.peer.uid
+            or observed.destination.alias != route.peer.alias):
+        data["integrity_verdict"] = "unknown"
+        raise _effect_failure("delivery_unknown",
+                             f"{sent}; receipt identities differ from the frozen route",
+                             data=data, request_id=request_id, release_id=release_id)
+    if (observed.exit_code == 0 and observed.receipt_observation == "received"
+            and observed.integrity_verdict == "delivered"):
+        data["delivery"] = "received"
+    elif observed.integrity_verdict in {"truncated", "altered"}:
+        data["delivery"] = "failed"
+        raise _effect_failure("delivery_failed",
+                             "assignment receiver proof shows a byte mismatch; inspect request",
+                             data=data, request_id=request_id, release_id=release_id)
+    else:
+        raise _effect_failure("delivery_unknown",
+                             f"{sent}; final receiver proof is incomplete",
+                             data=data, request_id=request_id, release_id=release_id)
+    if result.request_persisted is not True:
+        raise _effect_failure("delivery_unknown",
+                             "assignment received; request history was not retained reliably; inspect request",
+                             data=data, request_id=request_id, release_id=release_id)
+    return ApplicationOutcome(data, release_id=release_id)
 
 
 def deliver_bound_message(route, *, body=None, report=None, request_id,

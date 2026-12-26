@@ -186,6 +186,14 @@ def register_task_write_subparsers(task_children, assignment_children):
     content.add_argument("--text", metavar="TEXT", help="Assignment instructions as one argument")
     content.add_argument("--file", metavar="FILE", help="Read assignment instructions from a UTF-8 file")
     delivering.add_argument("--retry-uncertain", action="store_true")
+    from ..task_defaults import WHEN_IDLE_MINUTES, WHEN_IDLE_MOST_MINUTES
+    delivering.add_argument(
+        "--when-idle", nargs="?", type=int, const=WHEN_IDLE_MINUTES, metavar="MINUTES",
+        help="Let the instructions wait until the worker is free and its input box is empty, at most this many minutes "
+             f"(without a number {WHEN_IDLE_MINUTES}, at most {WHEN_IDLE_MOST_MINUTES}) and never past the assignment's "
+             "deadline. The command returns at once. They go in once, behind older messages that wait for the same bot. The "
+             "wait ends when the assignment ends or newer instructions for it are delivered. If they do not go in, the "
+             "framework tries for a day to give you a message that says why; it sends none when newer ones took their place.")
 
     rescheduling = _route(assignment_children, "reschedule", "assignment.reschedule",
                           "Move an open assignment's deadline, recorded on the same assignment")

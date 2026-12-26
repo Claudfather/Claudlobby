@@ -90,6 +90,7 @@ def _read(args) -> CommandOutput:
     from ..task_queries import (TaskQueryError, assignment_delivery, list_tasks, read_instructions,
                                 show_assignment, show_task)
     from ..task_state import TaskStateError
+    from ..waiting_messages import standing
 
     try:
         if args.seed:
@@ -159,10 +160,14 @@ def _read(args) -> CommandOutput:
                 view = show_assignment(conn, args.assignment_id, fleet_uid=bindings["fleet_uid"], prefix=True)
                 # The delivery, from the rows `assignment deliver` recorded (#2379).
                 delivery = assignment_delivery(conn, view.assignment)
-                state = read_instructions(conn, [view.assignment])[view.assignment.assignment_id].state
+                waits = standing(destination.paths.root, delivery.message_id) if delivery else None
+                state = read_instructions(conn, [view.assignment], {delivery.message_id} if waits else ())[
+                    view.assignment.assignment_id].state
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         **_assignment_show_data(view),
                         "delivery": asdict(delivery) if delivery else None, "instructions_state": state}
+                if state == "waits":
+                    data["delivery"]["waiting"] = waits
                 lines = (f"{view.assignment.assignment_id}\t{view.assignment.state}\t"
                          f"{view.task.task_id}",)
                 if delivery:
@@ -170,6 +175,8 @@ def _read(args) -> CommandOutput:
                               f"{delivery.integrity_verdict}",)
                 if state:
                     lines += (f"instructions_state\t{state}",)
+                if state == "waits":
+                    lines += (f"waiting\t{waits['held_until']}\t{waits['waiting_before']}",)
                 lines = note_prefix(data, lines, args.assignment_id, view.assignment.assignment_id)
         if args.public_command == "task.show":
             # Release the local read snapshot before waiting for remote PRs.

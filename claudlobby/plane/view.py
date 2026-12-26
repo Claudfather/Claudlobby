@@ -1021,7 +1021,15 @@ def _task_attention_reasons(arm, escalation):
         if name != "escalated" and arm and arm[name]]
 
 
-def _detail_attention(conn, task, asked):
+def _without_refused_tries(conn, arms: dict, assignments, waiting) -> dict:
+    """The arms of these assignments, by ID. While instructions wait until their bot is free, a try that was refused typed
+    nothing and the next one follows by itself: that is no failed send."""
+    tried = [one for one in assignments if waiting and one.assignment_id in arms and arms[one.assignment_id]["send_failed"]]
+    told = read_instructions(conn, tried, waiting) if tried else {}
+    return arms | {aid: {**arms[aid], "send_failed": 0} for aid, one in told.items() if one.state == "waits"}
+
+
+def _detail_attention(conn, task, asked, waiting=frozenset()):
     # ``asked`` are the task's waiting questions, oldest first, from the full canonical reduction: one
     # still counts when its event is outside the display.
     escalation = next(iter(asked), None)
@@ -1029,6 +1037,8 @@ def _detail_attention(conn, task, asked):
     if task.open and task.current_assignment and not task.blockers:
         arm = conn.execute(ATTENTION_ARMS_SQL + " AND a.assignment_id=?",
             (*attention_arms_params(_now_iso()), task.current_assignment.assignment_id)).fetchone()
+        if arm:
+            arm, = _without_refused_tries(conn, {arm["assignment_id"]: arm}, [task.current_assignment], waiting).values()
     reasons = _task_attention_reasons(arm, escalation)
     lead = reasons[0] if reasons and reasons[0] in HUMAN_ARMS else None
     return {"attention": bool(reasons) or bool(task.blockers), "attention_reason": reasons,
@@ -1123,11 +1133,12 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         issues_window=_detail_window(task.issues, _TASK_DETAIL_ISSUES),
         display_ids_window=_detail_window(task.display_ids, _TASK_DETAIL_ISSUES))
     asked = [item for item in waiting_questions(conn, snapshot, root=root)[0] if item.task_id == task.task_id]
-    result.update(_detail_attention(conn, task, asked))
+    waiting = waiting_message_ids(root)
+    result.update(_detail_attention(conn, task, asked, waiting))
     _add_permission_attention(conn, root, task, result)
     result["delivery"] = None
     if task.current_assignment:
-        told = read_instructions(conn, [task.current_assignment])[task.current_assignment.assignment_id]
+        told = read_instructions(conn, [task.current_assignment], waiting)[task.current_assignment.assignment_id]
         result["current_assignment"]["instructions_state"] = told.state
         if told.message_id:
             result["delivery"] = {"message_id": told.message_id, "integrity": told.integrity}
@@ -1172,6 +1183,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
     Summary reads share this selection and canonical reduction, but stop before
     presentation-only aliases, delivery/nudge evidence and card formatting.
     """
+    waiting = waiting_message_ids(root)
     own_snapshot = not conn.in_transaction
     if own_snapshot:
         conn.execute("BEGIN")
@@ -1232,6 +1244,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             arms = {row["assignment_id"]: row for row in conn.execute(
                 ATTENTION_ARMS_SQL + f" AND a.assignment_id IN ({ph})",
                 (*attention_arms_params(now), *ids))}
+            arms = _without_refused_tries(conn, arms, [task.current_assignment for task in current.values()], waiting)
         # Only a candidate filter: raw events never establish permission state.
         # Batch once so tasks without requests do not repeat canonical reduction.
         permission_tasks = set()
@@ -1289,7 +1302,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
         if ids:
             nudges = {row["assignment_id"]: row for row in conn.execute(
                 NUDGE_STATE_SQL + f" AND a.assignment_id IN ({ph})", ids)}
-            instructions = read_instructions(conn, [task.current_assignment for task in current.values()])
+            instructions = read_instructions(conn, [task.current_assignment for task in current.values()], waiting)
         cards = []
         for task_id, _uid in candidates:
             task = by_id.get(task_id)

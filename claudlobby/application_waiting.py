@@ -1,4 +1,4 @@
-"""Send a message once its recipient is free, or tell its sender why it did not go in (#3578).
+"""Send a message, or an assignment's instructions, once the recipient is free, or tell the sender why not (#3578).
 
 The command writes the copy (waiting_messages) and tries by itself when nothing waits before it and the bot is free. After
 that the framework goes on: while a team has copies, keepalive's every-minute job starts ``watch``, which looks once a
@@ -8,13 +8,16 @@ free, and the send looks once more under the lock of the bot's screen.
 What the request has on record decides everything, so a process that is killed at any point changes nothing: an attempt
 recorded as failed typed nothing and the message goes on waiting; after any other attempt it is never typed again.
 
+Instructions wait only while they are the newest for an assignment that is still their worker's, and until its deadline:
+the look asks for that once a minute, and the delivery again right before it types (assignment_delivery.no_longer_wanted).
+
 A message that ends without being in for certain leaves a notice for its sender in place of its text. The notice is typed
 once the sender's session takes it, and is tried once a minute for a day.
 """
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import os
 from pathlib import Path
@@ -111,15 +114,43 @@ def _may_be_in(root: Path, item: dict) -> bool:
     return any(one.transport is None or one.transport.status != "failed" for one in request.transmissions)
 
 
+def _send(route, *, assignment_id: str | None, kind: str, parent_message_id: str | None, **options):
+    """A message goes through the ordinary send, the instructions of an assignment through its delivery."""
+    from .application_messages import deliver_bound_assignment, deliver_bound_message
+    from .operation_context import bind_task_context
+
+    if assignment_id is None:
+        return deliver_bound_message(route, kind=kind, parent_message_id=parent_message_id, require_durable_request=True,
+                                     **options)
+    return deliver_bound_assignment(bind_task_context(route.selected, origin=route.origin), route,
+                                    assignment_id=assignment_id, **options)
+
+
 def _deliver(route, item: dict, *, ended: str | None = None):
-    """One attempt through the ordinary send. ``ended`` types nothing and is the failed attempt's reason."""
-    from .application_messages import deliver_bound_message
+    """One attempt. ``ended`` types nothing and is the failed attempt's reason."""
     from .message_payload import MessageBody
 
-    return deliver_bound_message(
-        route, body=MessageBody.from_input(item["body"]), request_id=item["request_id"], kind=item["kind"],
-        parent_message_id=item["parent_message_id"], retry_uncertain=True, require_durable_request=True, waiting=True,
-        ended=ended)
+    return _send(route, assignment_id=item.get("assignment_id"), body=MessageBody.from_input(item["body"]),
+                 request_id=item["request_id"], kind=item["kind"], parent_message_id=item["parent_message_id"],
+                 retry_uncertain=True, waiting=True, ended=ended)
+
+
+def _over(root: Path, path: Path, item: dict, now: float) -> str | None:
+    """Why the instructions in this copy must not go in any more, or None. A read that fails ends no wait."""
+    from . import assignment_delivery
+    from .plane.db import connect_ro, db_file
+    from .task_queries import show_assignment
+
+    if "assignment_id" not in item:
+        return None
+    try:
+        with closing(connect_ro(db_file(root))) as conn:
+            return assignment_delivery.no_longer_wanted(
+                conn, show_assignment(conn, item["assignment_id"], fleet_uid=item["fleet_uid"]), item["message_id"],
+                since=waiting_messages.named(path).at, now=now)
+    except Exception as exc:
+        _log(f"{path}: {type(exc).__name__}: {exc}")
+        return None
 
 
 def _free_twice(root: Path, package, bot_dir: Path, destination, now, sleep) -> bool:
@@ -131,18 +162,19 @@ def _free_twice(root: Path, package, bot_dir: Path, destination, now, sleep) -> 
     return True
 
 
-def send_when_free(route, *, body, request_id: str, kind: str, minutes: int, parent_message_id: str | None = None,
-                   now=time.time, sleep=time.sleep):
+def send_when_free(route, *, body, request_id: str, minutes: int, kind: str = "chat", parent_message_id: str | None = None,
+                   assignment=None, now=time.time, sleep=time.sleep):
     """The command's part, for a bot's message: keep it, put it in now when the recipient is free, else answer that it
     waits. The same request again answers for the message as it stands and sends nothing. When the first run was killed
-    before the message was on record, it is the first run."""
-    from .application_messages import deliver_bound_message, waits_answer
+    before the message was on record, it is the first run. With ``assignment`` the message is its instructions."""
+    from .application_messages import waits_answer
+    from .assignment_delivery import past_deadline
     from .request_queries import RequestNotFoundError, read_request
-    from .request_receipts import ReceiptBusy
 
     package, root = route.selected.paths.package, route.selected.paths.root
     team, bot = route.peer_context.fleet.name, planned_restart.bot_of(route.peer.alias)
     kind = "answer" if parent_message_id is not None else kind
+    assignment_id = None if assignment is None else assignment.assignment_id
     try:
         known = read_request(root, route.selected_fleet_uid, request_id).message_id
         # Read again after the look for the copy: the message may have gone in between the two.
@@ -153,18 +185,23 @@ def send_when_free(route, *, body, request_id: str, kind: str, minutes: int, par
                                       "If it did not arrive and is still needed, send it under a new request ID.",
                                  release_id=route.release_id)
     except RequestNotFoundError:
-        if why := _cannot_wait(route, now()):
+        why, hint = _cannot_wait(route, now()), "Send it without --when-idle."
+        if why is None and assignment is not None and past_deadline(assignment, now()):
+            why = "its assignment's deadline has passed"
+            hint = "Move the deadline with claudlobby assignment reschedule, then deliver the instructions."
+        if why:
             raise CommandFailure("conflict", f"the message cannot wait: {why}. Nothing was recorded or sent",
-                                 hint="Send it without --when-idle.", release_id=route.release_id) from None
+                                 hint=hint, release_id=route.release_id) from None
     new = []
 
     def keep(message_id):
         record = planned_restart.message_copy(route, request_id=request_id, message_id=message_id, kind=kind,
-                                              parent_message_id=parent_message_id, body=body.text)
+                                              parent_message_id=parent_message_id, body=body.text,
+                                              assignment_id=assignment_id)
         new.append(waiting_messages.keep(root, record, team=team, bot=bot, minutes=minutes, now=now()))
 
-    answer = deliver_bound_message(route, body=body, request_id=request_id, kind=kind,
-                                   parent_message_id=parent_message_id, require_durable_request=True, keep=keep)
+    answer = _send(route, assignment_id=assignment_id, body=body, request_id=request_id, kind=kind,
+                   parent_message_id=parent_message_id, keep=keep)
     if not new or waiting_messages.waiting(root, team).get(bot, new)[0] != new[0]:
         return answer
     path = new[0]
@@ -174,7 +211,7 @@ def send_when_free(route, *, body, request_id: str, kind: str, minutes: int, par
             item = waiting_messages.read(path)
             try:
                 answer = _deliver(route, item)
-            except (CommandFailure, ReceiptBusy):
+            except Exception:
                 if _may_be_in(root, item):
                     path.unlink(missing_ok=True)
                     raise  # this answer tells the sender
@@ -208,9 +245,11 @@ def _outcome(selected, item: dict, ended: str | None) -> str:
     return "in" if seen.integrity_verdict == "delivered" else "unclear"
 
 
-def _end(path: Path, what: str, now: float) -> None:
+def _end(path: Path, what: str, now: float, assignment_id: str | None = None) -> None:
     """This copy's message has ended: its text goes now, and its sender is told as soon as that is possible."""
     name = waiting_messages.named(path)
+    if assignment_id is not None:
+        what = f"with the instructions of assignment {assignment_id} {what}"
     waiting_messages.end(path, {
         "sender_fleet": name.sender_fleet, "sender_bot": name.sender_bot, "notice_id": None, "until": int(now) + _TELL_S,
         "text": f"Your message {name.message_id} to {path.parent.parent.name}/{path.parent.name} {what}"})
@@ -224,10 +263,13 @@ def _see_receipt(path: Path) -> str:
 def _take(selected, path: Path, item: dict, ended: str | None, now: float) -> str:
     """Deliver this copy's message, or end it. The copy goes unless its message goes on waiting. With ``ended`` this never
     fails for what the message needs: its record, its route or its team's settings."""
+    from .assignment_delivery import PAST_DEADLINE, REPLACED, NoLongerWanted
     from .request_queries import RequestNotFoundError
 
     try:
         came = _outcome(selected, item, ended)
+    except NoLongerWanted as exc:
+        return _take(selected, path, item, str(exc), now)
     except RequestNotFoundError:
         if now - waiting_messages.named(path).at < _STILL_AT_IT_S:
             return "waits"
@@ -242,10 +284,16 @@ def _take(selected, path: Path, item: dict, ended: str | None, now: float) -> st
     if came == "in":
         path.unlink(missing_ok=True)
         return came
-    if came == "out":
-        _end(path, f"did not go in: {ended}. Nothing was typed, and it is not tried again.", now)
+    if came == "out" and ended == REPLACED:  # the answer to the newer ones named this message
+        path.unlink(missing_ok=True)
         return "ended"
-    _end(path, "may have been typed, but nothing shows yet that it arrived. It is not typed again. " + _see_receipt(path), now)
+    if came == "out":
+        more = (" Move the deadline with claudlobby assignment reschedule and deliver the instructions again, or reassign the "
+                "task." if ended == PAST_DEADLINE else "")
+        _end(path, f"did not go in: {ended}. Nothing was typed, and it is not tried again.{more}", now, item.get("assignment_id"))
+        return "ended"
+    _end(path, "may have been typed, but nothing shows yet that it arrived. It is not typed again. " + _see_receipt(path), now,
+         item.get("assignment_id"))
     return came
 
 
@@ -304,8 +352,7 @@ def _copies(root: Path, team: str, items: dict, now: float) -> dict[str, list[Pa
                 except (OSError, ValueError) as exc:
                     items[path] = None
                     _log(f"{path}: {type(exc).__name__}: {exc}")
-                    name = waiting_messages.named(path)
-                    if name and (isinstance(exc, ValueError) or now - name.at >= WHEN_IDLE_MOST_MINUTES * 60):
+                    if isinstance(exc, ValueError) or now - waiting_messages.named(path).at >= WHEN_IDLE_MOST_MINUTES * 60:
                         _each([path], lambda path: _end(path, "is not tried any more: its copy cannot be read. "
                                                         + _see_receipt(path), now))
         if whole := [path for path in paths if items[path] is not None]:
@@ -320,7 +367,7 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
     from .message_context import _transport
 
     root, team, package = selected.paths.root, selected.fleet.name, selected.paths.package
-    items, free, again, told, said = {}, set(), {}, set(), []
+    items, free, again, asked, told, said = {}, set(), {}, set(), set(), []
     end = clock() + seconds
 
     def tell(notice):
@@ -341,6 +388,11 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
                     stopped = stop_record.read_stop(bot_dir) is not None
                     ended = {path: f"{bot} was stopped" if stopped else "its time was up"
                              for path in paths if stopped or now() >= items[path]["until"]}
+                    for path in paths:
+                        if path not in ended and path not in asked:
+                            asked.add(path)
+                            if why := _over(root, path, items[path], now()):
+                                ended[path] = why
                     todo = list(ended)
                     if not todo and clock() >= again.get(bot, 0):
                         destination = _transport(selected, bot)
