@@ -1,0 +1,187 @@
+"""The doctor names a key or credential file that a vault's repository holds or would take (#1968).
+
+Made-up repositories only.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import doctor, project_folder_scan, vault_key_files
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+def repository(folder, *, new=(), committed=()):
+    folder.mkdir(parents=True, exist_ok=True)
+    git(folder, "init", "-q")
+    write(folder, *committed, "notes.md")
+    git(folder, "add", "-A", "-f")
+    git(folder, "commit", "-qm", "made up")
+    write(folder, *new)
+    return folder
+
+
+def write(folder, *names):
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("made up\n")
+
+
+def rows(*vaults, engine=None):
+    return vault_key_files.rows([str(vault) for vault in vaults], lambda vault: engine)
+
+
+def test_a_clean_vault_is_said_to_be_clean(tmp_path):
+    vault = repository(tmp_path / "vault", new=("ideas.md", ".env.example", "config/.env.sample"))
+    assert rows(vault) == [("pass", f"{vault}: no file is named like a key or credential file")]
+
+
+def test_new_and_committed_files_are_named_on_one_line(tmp_path):
+    vault = repository(tmp_path / "vault", committed=("id_rsa", "old.pem"), new=(".env", "secrets.yaml"))
+    (vault / "old.pem").unlink()  # gone from the folder, still in history and in the index
+    write(vault, ".gitignore")
+    (vault / ".gitignore").write_text(".netrc\n")
+    write(vault, ".netrc")
+    (row,) = rows(vault)
+    assert row == ("warn", f"{vault}: .env has the name of a key or credential file and git does not ignore it. "
+                           "secrets.yaml may hold a key and git does not ignore it. "
+                           "Move them out of the vault or add them to the vault's .gitignore. "
+                           "id_rsa is committed. old.pem is committed and may hold a key. "
+                           "Removing them leaves them in history, so replace the keys.")
+
+
+@pytest.mark.parametrize("engine, said", [("0.6.1", True), ("0.10.9", True), ("0.11.0", False), ("1.0", False),
+                                          (None, False), ("unknown", False)])
+def test_the_next_sync_is_named_only_for_an_engine_that_commits_everything(tmp_path, engine, said):
+    vault = repository(tmp_path / "vault", new=(".env",))
+    (row,) = rows(vault, engine=engine)
+    assert row[1].endswith(" The next vault sync would commit it.") is said
+
+
+def test_the_engine_is_asked_only_when_a_file_waits_to_be_committed(tmp_path):
+    vault = repository(tmp_path / "vault", committed=("id_rsa",))
+
+    def never(path):
+        raise AssertionError("asked")
+
+    assert vault_key_files.rows([str(vault)], never)[0][0] == "warn"
+
+
+def test_the_whole_repository_is_looked_at_and_named_once_for_two_vaults(tmp_path):
+    whole = repository(tmp_path / "whole", new=(".env", "a/notes.md", "b/notes.md"))
+    (row,) = rows(whole / "a", whole / "b")
+    assert row[1].startswith(f"{whole}: .env has the name")
+    assert "out of the repository or add it to its .gitignore" in row[1]
+
+
+def test_a_few_paths_and_then_how_many_more(tmp_path):
+    vault = repository(tmp_path / "vault", new=[f"{letter}/.env" for letter in "abcde"])
+    assert "a/.env, b/.env, c/.env and 2 more have the names of key or credential files" in rows(vault)[0][1]
+
+
+def test_a_folder_outside_git_passes_and_says_why(tmp_path):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    assert rows(folder) == [("pass", f"{folder}: not in a git repository, so nothing there can be committed")]
+
+
+def test_a_repository_git_cannot_find_its_way_into_is_still_a_warning(tmp_path):
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / ".git").write_text(f"gitdir: {tmp_path / 'gone'}\n")
+    assert rows(folder) == [("warn", f"{folder}: not checked: git cannot read it")]
+
+
+@pytest.mark.parametrize("names, said", [
+    (("old.pem",), "Removing it leaves it in history, so replace the key if it holds one."),
+    (("old.pem", "older.pem"), "Removing them leaves them in history, so replace the keys if they hold any."),
+    (("old.pem", "id_rsa"), "Removing them leaves them in history, so replace the keys."),
+])
+def test_a_key_is_only_surely_to_be_replaced_when_a_committed_name_is_surely_one(tmp_path, names, said):
+    vault = repository(tmp_path / "vault", committed=names)
+    assert rows(vault)[0][1].endswith(f" {said}")
+
+
+def test_one_time_limit_covers_the_whole_look_at_a_repository(tmp_path, monkeypatch):
+    vault = repository(tmp_path / "vault", committed=("id_rsa",))
+    clock, given, run = [0.0], [], subprocess.run
+
+    def slow(command, **how):
+        given.append(how["timeout"])
+        clock[0] += 12
+        return run(command, **how)
+
+    monkeypatch.setattr(vault_key_files, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    monkeypatch.setattr(vault_key_files.subprocess, "run", slow)
+    assert rows(vault) == [("warn", f"{vault}: not checked: git did not answer in time")]
+    assert given == [30, 18, 6]
+
+
+@pytest.mark.parametrize("raised, why", [(subprocess.TimeoutExpired("git", 1), "git did not answer in time"),
+                                         (PermissionError(13, "Permission denied"), "git cannot be run")])
+def test_git_that_does_not_answer_is_not_checked(tmp_path, monkeypatch, raised, why):
+    vault = repository(tmp_path / "vault", new=(".env",))
+
+    def fail(*args, **kwargs):
+        raise raised
+
+    monkeypatch.setattr(vault_key_files.subprocess, "run", fail)
+    assert rows(vault) == [("warn", f"{vault}: not checked: {why}")]
+
+
+def test_no_git_is_not_checked(tmp_path, monkeypatch):
+    def refuse():
+        raise project_folder_scan.Refused("no_git")
+
+    monkeypatch.setattr(vault_key_files, "_program", refuse)
+    assert rows(tmp_path) == [("warn", f"{tmp_path}: not checked: git is not installed")]
+
+
+def test_a_folder_git_cannot_open_is_not_checked(tmp_path):
+    vault = repository(tmp_path / "vault", new=("closed/.env",))
+    (vault / "closed").chmod(0)
+    try:
+        if subprocess.run(["ls", str(vault / "closed")], capture_output=True).returncode == 0:
+            pytest.skip("this user can open every folder")
+        assert rows(vault) == [("warn", f"{vault}: not checked: part of it cannot be read")]
+    finally:
+        (vault / "closed").chmod(0o755)
+
+
+def test_nothing_the_repositorys_own_settings_name_is_run(tmp_path):
+    vault = repository(tmp_path / "vault", new=(".env",))
+    marker, hook = tmp_path / "ran", tmp_path / "watch.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    git(vault, "config", "core.fsmonitor", str(hook))
+    git(vault, "config", "core.hooksPath", str(tmp_path))
+    assert rows(vault)[0][0] == "warn"
+    assert not marker.exists()
+
+
+def test_a_name_that_only_shows_what_belongs_in_an_env_file():
+    for name in (".env.example", "app/.env.sample", ".env.template"):
+        assert project_folder_scan.only_shows(name) and project_folder_scan.key_kind(name) == "maybe"
+    for name in (".env", ".env.production", "example.txt"):
+        assert not project_folder_scan.only_shows(name)
+
+
+def test_the_doctor_reads_the_vaults_the_fleets_bots_are_wired_to(tmp_path, monkeypatch):
+    vault = repository(tmp_path / "vault", new=(".env",))
+    bots = {name: SimpleNamespace(claudron_vault_path=path)
+            for name, path in (("a", str(vault)), ("b", str(vault)), ("c", str(tmp_path / "elsewhere")), ("d", None))}
+    which = doctor.shutil.which
+    monkeypatch.setattr(doctor.shutil, "which",
+                        lambda name, **how: None if name == "claudron" else which(name, **how))
+    report = doctor.DoctorReport()
+    doctor.check_vault_key_files(SimpleNamespace(bots=bots), report)
+    assert [(check.name, check.status) for check in report.checks] == [("vault key files", "warn")]
+    assert "check_vault_key_files(fleet, report)" in Path(doctor.__file__).read_text()

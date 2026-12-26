@@ -108,6 +108,13 @@ def place(path: str, home: str, private) -> str | None:
     return None
 
 
+def only_shows(path: str) -> bool:
+    """Whether the name says the file only shows what belongs in an `.env` file, as `.env.example` does."""
+    last = path.lower().rstrip("/").split("/")[-1].strip()
+    words = [word for word in re.split(r"[^a-z]+", last) if word not in ("", "env", "copy")]
+    return bool(_ENV.fullmatch(last) and words and words[-1] in _SHOWS)
+
+
 def key_kind(path: str) -> str | None:
     """Whether the names on *path* say that it holds keys: "key", "maybe" or None."""
     parts = [part.strip() for part in path.lower().rstrip("/").split("/")]
@@ -115,8 +122,7 @@ def key_kind(path: str) -> str | None:
     if any(part in _KEY_FOLDERS for part in parts):
         return "key"
     if _ENV.fullmatch(last):
-        words = [word for word in re.split(r"[^a-z]+", last) if word not in ("", "env", "copy")]
-        return "maybe" if words and words[-1] in _SHOWS else "key"
+        return "maybe" if only_shows(last) else "key"
     if _KEYS.fullmatch(last):
         return "key"
     if ".aws" in parts:
