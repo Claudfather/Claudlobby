@@ -588,6 +588,24 @@ def asks_first(progress):
             and progress.get("restore") in (None, "files"))
 
 
+def ask_again(store, key, adapter):
+    """An earlier run asked for this bot's start and was cut off before it looked at it. When the bot neither runs nor
+    starts by now, that start is lost, as after a restart of the computer when nothing else starts its unit. The bot
+    then gets a start of its own again, with a fence from right before it."""
+    record, progress, row = _row(store, key)
+    if (progress.get("restore") != "pending" or "restore_error" in progress or progress.get("stop_asked")
+            or not asks_first({**progress, "restore": "files"})):
+        return
+    try:
+        observed = _native(adapter, row, "svc_inventory_state",
+                           row["destination"] if row.get("kind") == "added" else _file(row), row["target"])
+    except (OSError, ValueError, RuntimeError):
+        return  # its turn says what is wrong with it
+    if observed.split()[1:] == ["loaded", "inactive"]:
+        progress.update(restore="files", readiness=None)
+        store.save(record)
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
     """Observe the original fenced start using the shared lifecycle's full budget. What the unit waits before its start
     comes on top: a start that was only asked for may still have all of it ahead."""

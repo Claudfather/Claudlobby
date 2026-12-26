@@ -2566,9 +2566,10 @@ def test_a_stages_reason_outlives_a_failed_save_of_it(update, monkeypatch, capsy
     ([("running", "done", None), ("running", "done", "files")], "The team is stopped"),
     ([("running", "done", None), ("running", "done", "done")], "1 of 2 bots are stopped"),
     ([("running", "done", None), ("stopped", "done", None)], "The team is stopped"),  # the second never ran
+    ([("running", "done", None), ("running", "done", "pending")], "1 of 2 bots are stopped"),
     ([("running", "done", "done"), ("running", "done", "done")], ""),
     ([("running", None, None)], ""),
-], ids=["all", "some", "one-was-paused", "back", "before-the-stop"])
+], ids=["all", "some", "one-was-paused", "one-on-its-way", "back", "before-the-stop"])
 def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, said):
     """#3529: in status after a refusal and after a killed run, and in the notice."""
     from claudlobby import git_update as updater

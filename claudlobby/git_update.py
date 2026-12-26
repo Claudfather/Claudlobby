@@ -3931,13 +3931,15 @@ def _stage_reason(record, detail):
 def _bots_down(record):
     """Which bots an unfinished update stopped and has not brought back, in words, or "" for none (#3529).
 
-    Only the bots that ran before it count: it leaves any other as it was.
+    Only the bots that ran before it count: it leaves any other as it was. One whose start was asked for, and that nobody
+    has looked at since, may be up or on its way: it is not called stopped.
     """
     rows = record.get("consumers")
     bots = [row for row in (rows.values() if isinstance(rows, dict) else ())
             if isinstance(row.get("intent"), dict) and row["intent"].get("bot_binding")
             and row["intent"].get("disposition") == "running" and row["intent"].get("kind") != "added"]
-    down = sum(row.get("stop") == "done" and not _unit_done(row, "restore") for row in bots)
+    down = sum(row.get("stop") == "done" and not _unit_done(row, "restore")
+               and (row.get("restore") != "pending" or "restore_error" in row) for row in bots)
     if not down:
         return ""
     return "The team is stopped" if down == len(bots) else f"{down} of {len(bots)} bots are stopped"

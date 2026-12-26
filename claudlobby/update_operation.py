@@ -43,7 +43,7 @@ from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
-    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, asks_first, boot_delay,
+    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, ask_again, asks_first, boot_delay,
     unload_again,
 )
 
@@ -1482,7 +1482,8 @@ _BOTS = 3
 
 def _place(key, row):
     """How long a bot's unit waits before it starts: a team's leads come first. The one that starts first is also the
-    first to be watched, so the times on the record are close to those at which each was back."""
+    first to be watched, so the times on the record are close to those at which each was back, unless one before it
+    doesn't come up."""
     unit = row.get("candidate") or row.get("generated")
     if not row["bot_binding"] or not unit:
         return 0
@@ -1498,10 +1499,12 @@ def _ask_bots(store, adapter, current, keys):
     Each unit waits its own few seconds before it starts, so they come up one shortly after the other, as after a
     restart of the computer. One start after the other would add up all of these waits, and each bot's own time.
 
-    What an update that is cut off here has asked for stays "pending", so `continue` watches it and asks for the rest.
+    What an update that is cut off here has asked for stays "pending", so `continue` watches it and asks for the rest,
+    and for one that is neither up nor on its way by then (`ask_again`).
     """
     asked = {}
     for key in keys:
+        ask_again(store, key, adapter)
         if not asks_first(store.load()["consumers"][key]):
             continue
         with undivided():
