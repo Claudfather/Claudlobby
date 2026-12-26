@@ -61,6 +61,11 @@ def _started(case, bot, ago=0):
         os.utime(stamp, (time() - ago,) * 2)
 
 
+def _account():
+    """The folder of the Claude account that the made-up team runs with, as its file names it."""
+    return Path(os.environ["HOME"]) / "account"
+
+
 def _look(case):
     return nothing_to_do.something_to_do(case.root)
 
@@ -254,9 +259,7 @@ def test_a_file_that_changed_shortly_before_the_start_is_something_to_do(case, m
     and Claude Code's settings are read by the session alone."""
     path, bot = _env_files(case, case.bots[0])["home"], case.bots[0]
     path.write_text("SOME_KEY=made-up-value\n")
-    settings = Path(os.environ["HOME"]) / ".claude/settings.json"
-    settings.parent.mkdir(exist_ok=True)
-    settings.write_text("{}\n")
+    (_account() / "settings.json").write_text("{}\n")
     for one in case.bots:
         _started(case, one)
     assert _bots(case) is None
@@ -268,7 +271,7 @@ def test_a_file_that_changed_shortly_before_the_start_is_something_to_do(case, m
 
 def test_a_bot_that_started_before_claudes_own_settings_changed_is_something_to_do(case, tmp_path, monkeypatch):
     """The account's, those in the bot's folder, and what an administrator sets for the whole computer."""
-    bot, account, managed = case.bots[0], Path(os.environ["HOME"]) / ".claude", tmp_path / "all/managed-settings.json"
+    bot, account, managed = case.bots[0], _account(), tmp_path / "all/managed-settings.json"
     for module in (nothing_to_do, connector_changes):
         monkeypatch.setattr(module, "managed_settings_path", lambda: managed, raising=False)
     for path in (account / "settings.json", account / "CLAUDE.md", case.folder(bot) / ".claude/settings.json", managed,
