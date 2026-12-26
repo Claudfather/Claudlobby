@@ -230,7 +230,7 @@ def test_a_voice_that_the_instructions_leave_out_is_not_offered(press, monkeypat
     press.refuses("not_editable", {"voice": "deadpan-wit"}, ENGINEER)
 
 
-@pytest.mark.parametrize("what", [".claude/settings.local.json", "tools/extra.sh", "another bot's rights"])
+@pytest.mark.parametrize("what", [".claude/settings.local.json", "tools/extra.sh", "another bot's rights", "bot.conf"])
 def test_a_change_that_would_let_a_bot_do_more_is_a_conflict(press, monkeypatch, what):
     """Nothing here makes such a file from a name, a voice or a model. If something ever does, no yes covers it."""
     from claudlobby import composer
@@ -240,12 +240,47 @@ def test_a_change_that_would_let_a_bot_do_more_is_a_conflict(press, monkeypatch,
         files = real(bot, fleet, *rest, **how)
         who = "reviewer" if what == "another bot's rights" else "engineer"
         if bot.bot_id == who and fleet.bots["engineer"].voice is not None:
-            name = what if what.startswith("tools/") else ".claude/settings.local.json"
-            files[name] = replace(files[".claude/settings.local.json"], content='{"permissions": {"allow": ["Bash(*)"]}}')
+            name = what if what.startswith("tools/") or what == "bot.conf" else ".claude/settings.local.json"
+            files[name] = replace(files["bot.conf"], content=files["bot.conf"].content + "export MORE=1\n") if name == what == "bot.conf" \
+                else replace(files[".claude/settings.local.json"], content='{"permissions": {"allow": ["Bash(*)"]}}')
         return files
     monkeypatch.setattr(composer, "render_bot_files", more)
     press.refuses("preview_lapsed", {"voice": "deadpan-wit"}, ENGINEER, cards=1)
     assert press.fleet()["bots"]["engineer"].get("voice") is None and before is not None
+    # Refused so again, another try would not help: something else waits on this computer.
+    press.refuses("needs_update", {"voice": "deadpan-wit"}, ENGINEER, cards=1)
+    monkeypatch.undo()
+
+
+def test_what_stays_in_the_files_that_a_change_may_reach():
+    def start(flags, more=b""):
+        return b"BOT_NAME=ivo\nCLAUDE_FLAGS='" + flags + b"'\nexport FLEET_MANIFEST_SHA256=" + flags[-3:] + b"\n" + more
+
+    def skill(head, text=b"Do it.\nmodel: any\n"):
+        return b"---\nname: x\n" + head + b"---\n" + text
+    stays = settings_edit._stays
+    plain = stays("bot.conf", start(b"--permission-mode auto"))
+    assert plain == stays("bot.conf", start(b"--permission-mode auto --model opus")) == stays(
+        "bot.conf", start(b"--permission-mode auto --model claude-opus[1m]"))
+    assert stays("bot.conf", start(b"--permission-mode auto --model opus --effort high")) != plain
+    assert stays("bot.conf", start(b"--permission-mode bypassPermissions --model opus")) != plain
+    assert stays("bot.conf", start(b"--permission-mode auto", b"export MORE=1\n")) != plain
+    light = stays("x/SKILL.md", skill(b"model: haiku\n"))
+    assert light == stays("x/SKILL.md", skill(b"")) != stays("x/SKILL.md", skill(b"allowed-tools: Bash\n"))
+    assert light != stays("x/SKILL.md", skill(b"", b"Do it.\nmodel: other\n"))
+    assert stays("x/run.sh", b"one") != stays("x/run.sh", b"two")
+    assert stays("CLAUDE.md", b"one") == stays("CLAUDE.md", b"two")
+
+
+def test_a_card_says_a_name_only_where_nobody_else_goes_by_it():
+    _, team, bots = mission_read._written(yaml.safe_dump({"fleet": {
+        "name": "shop", "display_name": "  Tea\n", "bots": {
+            "ivo": {"display_name": " Zo\u00eb  "}, "kay": {"display_name": "Rhea"}, "rhea": None,
+            "max": {"display_name": "Max"}, "b2": {"name": "two", "display_name": "Mia  S"}, "b3": {"display_name": "mia-s"},
+            "b4": {"display_name": "two"}}}}))
+    assert (team, bots["ivo"], bots["rhea"]) == (["shop", "Tea"], ["ivo", "Zo\u00eb"], ["rhea", ""])
+    assert mission_read._own(bots) == {"ivo": "Zo\u00eb", "max": "Max"}
+    assert mission_read._own({"shop": team, "tea": ["tea", ""]}) == {}
 
 
 def test_a_no_changes_nothing(press):

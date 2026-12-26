@@ -65,7 +65,8 @@ def plan_settings(access, package, fleet, target, wanted):
 class SettingsChange(CardChange):
     """One planned change, as the run asks it."""
 
-    action = ACTION
+    action, kind, begun = ACTION, "settings", "settings_changing"
+    told = ("busy", "already_set")
 
     def __init__(self, access, package, owner, card, values, review):
         super().__init__(access, package, owner, card)
@@ -83,24 +84,8 @@ class SettingsChange(CardChange):
         yield
 
     def apply(self):
-        """Hand the reviewed change to the updater; returns ``{"state": "settings_changing", "request_id"}`` at once.
-
-        It checks everything again under its lock: anything changed since the card is ``preview_lapsed``, an update
-        begun meanwhile ``busy``. A failure after the change was reserved is ``change_unconfirmed``: the overview
-        read tells where it stands."""
+        """Hand the reviewed change to the updater (``_hand_over``)."""
         from .. import settings_edit
-        from ..mission_edit import MissionError
-        if self.label is None:
-            raise AccessDenied("invalid_request")
-        try:
-            settings_edit.apply_settings(self.package, self.fleet, self.card["target"], self._values, self.request_id,
-                                         self._review(self.label), authorize=self.authority, guard=self._locked, by=BY)
-        except MissionError as exc:
-            raise AccessDenied(exc.code if exc.code in ("busy", "already_set") else "preview_lapsed") from None
-        except AccessDenied:
-            raise
-        except BaseException:  # also a signal: the computer goes on with a change that it took on
-            if self._reserved():
-                raise AccessDenied("change_unconfirmed") from None
-            raise
-        return {"state": "settings_changing", "request_id": self.request_id}
+        return self._hand_over(lambda: settings_edit.apply_settings(
+            self.package, self.fleet, self.card["target"], self._values, self.request_id, self._review(self.label),
+            authorize=self.authority, guard=self._locked, by=BY))

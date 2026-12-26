@@ -14,29 +14,42 @@ NOT_TOLD = {"mission": None, "mission_more": False, "settings_change": None, "pr
 
 @lru_cache(maxsize=64)
 def _written(content):
-    """``(mission, name, {bot: name})`` in a team's committed file: "" for no mission, None for no given name."""
+    """``(mission, [short name, given name], {bot: [short names, given name]})`` in a team's committed file: "" for no
+    mission and for no given name. A given name comes without the spaces at its ends, as everything else reads it."""
     import yaml
     team = (yaml.safe_load(content) or {}).get("fleet") or {}
-    named = {bot: (item or {}).get("display_name") for bot, item in (team.get("bots") or {}).items()}
-    return str(team.get("mission") or ""), team.get("display_name"), named
+
+    def called(item, *short):
+        return [*(str(name) for name in short if name), str(item.get("display_name") or "").strip()]
+    bots = {bot: called(item or {}, bot, (item or {}).get("name")) for bot, item in (team.get("bots") or {}).items()}
+    return str(team.get("mission") or ""), called(team, team.get("name")), bots
+
+
+def _own(called):
+    """``{key: given name}`` of those that have one which no other of them goes by, in the file's words or a person's."""
+    from ..team_choices import spoken
+    words = {key: {spoken(name) for name in names if name} for key, names in called.items()}
+    return {key: names[-1] for key, names in called.items()
+            if names[-1] and not any(spoken(names[-1]) in others for other, others in words.items() if other != key)}
 
 
 def with_names(card, root, installation, bots):
     """The card, with the names that a person gave the teams and the ``(team, bot)`` it shows, where there are any:
     ``names: {"teams": {team: name}, "bots": {"team/bot": name}}``. Everything else on a card goes by the short names,
-    which commands take. A configuration that can't be read gives none."""
+    which commands take. A name that another team there, or another bot of the team, goes by too is left out, so nobody
+    takes one for the other. A configuration that can't be read gives none."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
-    shown = sorted({(card["fleet"], None), *((team, bot) for team, bot in bots), *((team, None) for team, _ in bots)},
-                   key=lambda one: (one[0], one[1] or ""))
+    shown = sorted(set(bots))
     try:
         fleets = read_current_config(root, installation=installation)["fleets"]
-        written = {team: _written(fleets[team]["fleet"]) for team in {team for team, _ in shown} if team in fleets}
+        written = {team: _written(item["fleet"]) for team, item in fleets.items()}
+        given = _own({team: called for team, (_, called, _) in written.items()})
+        of_bots = {team: _own(written[team][2]) for team in {team for team, _ in shown} if team in written}
     except (PlanError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return card
-    teams = {team: written[team][1] for team, bot in shown if bot is None and team in written and written[team][1]}
-    named = {f"{team}/{bot}": written[team][2][bot] for team, bot in shown
-             if bot is not None and team in written and written[team][2].get(bot)}
+    teams = {team: given[team] for team in sorted({card["fleet"], *(team for team, _ in shown)}) if team in given}
+    named = {f"{team}/{bot}": of_bots[team][bot] for team, bot in shown if bot in of_bots.get(team, {})}
     return {**card, "names": {"teams": teams, "bots": named}} if teams or named else card
 
 

@@ -178,6 +178,11 @@ def said(name: str) -> str:
     return "".join(char for char in unicodedata.normalize("NFKC", name).casefold() if char not in "\u200c\u200d\ufe0e\ufe0f")
 
 
+def spoken(name: str) -> str:
+    """The same for two names that a person says alike, also where a dash stands for a space."""
+    return " ".join(said(name).replace("-", " ").replace("_", " ").split())
+
+
 def _whole_bot(value) -> dict:
     """The bot, with every field there and of its kind."""
     raw = _object(value, _BOT_FIELDS)

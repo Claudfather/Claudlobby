@@ -1,0 +1,435 @@
+{
+  "door": "The computer guide with `settings`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. It changes what one team, or one of its bots, is called, its mission, and how a bot talks and thinks. Every bot on the computer restarts.",
+  "command_line": "For a mission `claudlobby config mission preview`, with `--team` or `--bot NAME` and with `--mission TEXT`, then `config mission recompose`. None for the others.",
+  "guesses": {
+    "cards[].scope.bots[].step": "Read from the bot's own marks and one look at its screen when the card is made, so it can be over a moment later. `cant_tell` isn't `none`."
+  },
+  "cases": {
+    "said-no": {
+      "about": "The card: what is set before and after, and every bot that would restart. Nothing changed.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "team",
+          "set": {
+            "mission": "Sell tea to people who like it."
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "change_settings",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "changes": {
+              "mission": {
+                "old": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+                "new": "Sell tea to people who like it.",
+                "more": false
+              }
+            },
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "target": "team"
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "a-teams-mission": {
+      "about": "Under way. Follow `settings_change` in reads/overview.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "team",
+          "set": {
+            "mission": "Sell tea to people who like it."
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "change_settings",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "changes": {
+              "mission": {
+                "old": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+                "new": "Sell tea to people who like it.",
+                "more": false
+              }
+            },
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "target": "team"
+          }
+        }
+      ],
+      "answer": {
+        "state": "settings_changing",
+        "request_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    "a-change-already-runs": {
+      "about": "Refused with no card until every bot is back; try again then.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "team",
+          "set": {
+            "mission": "Sell coffee."
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "busy",
+        "data": {}
+      }
+    },
+    "the-same-words": {
+      "about": "The team has them.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "team",
+          "set": {
+            "mission": "Sell tea to people who like it."
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_set",
+        "data": {}
+      }
+    },
+    "four-things-of-a-bot": {
+      "about": "Everything that can be set of one bot, on one card and with one yes. The same bots restart. Null is what was not set before.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "bot:engineer",
+          "set": {
+            "mission": "Build what the lead asks for.",
+            "name": "Zoë",
+            "voice": "deadpan-wit",
+            "model": "haiku"
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "change_settings",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "changes": {
+              "mission": {
+                "old": "Do the assigned work in the project and show how it was checked.",
+                "new": "Build what the lead asks for.",
+                "more": false
+              },
+              "name": {
+                "old": null,
+                "new": "Zoë"
+              },
+              "voice": {
+                "old": null,
+                "new": "deadpan-wit"
+              },
+              "model": {
+                "old": "sonnet",
+                "new": "haiku"
+              }
+            },
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "target": "bot:engineer"
+          }
+        }
+      ],
+      "answer": {
+        "state": "settings_changing",
+        "request_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "a-name-another-has": {
+      "about": "Another bot of the team is called so, or goes by it in commands.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "bot:engineer",
+          "set": {
+            "name": "Reviewer"
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "same_name",
+        "data": {}
+      }
+    },
+    "a-name-that-reads-like-the-person": {
+      "about": "A bot isn't called what stands for the person.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "bot:engineer",
+          "set": {
+            "name": "You"
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "name_reads_as_person",
+        "data": {}
+      }
+    },
+    "a-teams-name": {
+      "about": "The team had none. `names` on the card has what a person called the bot before.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "team",
+          "set": {
+            "name": "Büro am Markt"
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "change_settings",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "changes": {
+              "name": {
+                "old": null,
+                "new": "Büro am Markt"
+              }
+            },
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "request_id": "00000000-0000-4000-8000-000000000004",
+            "target": "team",
+            "names": {
+              "teams": {},
+              "bots": {
+                "web-app/engineer": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "settings_changing",
+        "request_id": "00000000-0000-4000-8000-000000000004"
+      }
+    },
+    "two-paragraphs": {
+      "about": "A mission is one paragraph.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "team",
+          "set": {
+            "mission": "Sell tea.\n\nSell coffee."
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "mission_text",
+        "data": {}
+      }
+    },
+    "could-not-start": {
+      "about": "Taken on like any other, and what came of it is `refused` below. Null takes the voice off. `names` has what people called the team and the bot.",
+      "world": "settings",
+      "request": {
+        "settings": {
+          "fleet": "web-app",
+          "target": "bot:engineer",
+          "set": {
+            "voice": null
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "change_settings",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "changes": {
+              "voice": {
+                "old": "deadpan-wit",
+                "new": null
+              }
+            },
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "request_id": "00000000-0000-4000-8000-000000000005",
+            "target": "bot:engineer",
+            "names": {
+              "teams": {
+                "web-app": "Büro am Markt"
+              },
+              "bots": {
+                "web-app/engineer": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "settings_changing",
+        "request_id": "00000000-0000-4000-8000-000000000005"
+      }
+    },
+    "what-the-overview-says": {
+      "about": "The team's fields in reads/overview while the first change runs, after it, and after the last one, whose bots never all paused. That one stopped and changed nothing, and the same can be asked for again.",
+      "world": "settings",
+      "changing": {
+        "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+        "mission_more": false,
+        "settings_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "target": "team",
+          "set": {
+            "mission": "Sell tea to people who like it."
+          },
+          "state": "changing",
+          "busy": []
+        },
+        "projects_change": null
+      },
+      "done": {
+        "mission": "Sell tea to people who like it.",
+        "mission_more": false,
+        "settings_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "target": "team",
+          "set": {
+            "mission": "Sell tea to people who like it."
+          },
+          "state": "done",
+          "busy": []
+        },
+        "projects_change": null
+      },
+      "refused": {
+        "mission": "Sell tea to people who like it.",
+        "mission_more": false,
+        "settings_change": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "target": "bot:engineer",
+          "set": {
+            "voice": null
+          },
+          "state": "refused",
+          "busy": [
+            "web-app/engineer"
+          ]
+        },
+        "projects_change": null
+      }
+    }
+  }
+}

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import stat
@@ -27,11 +27,13 @@ from .paths import Paths
 class MissionError(ValueError):
     """A bounded explanation suitable for the CLI. ``code`` is the same in one fixed word, for a page:
     ``mission_text``, ``no_team``, ``no_bot``, ``team_file_edited``, ``already_set``, ``busy``, ``preview_lapsed``, and
-    ``not_editable`` for everything that only the team file can change."""
+    ``not_editable`` for everything that only the team file can change. ``cause`` is the updater's own reason behind one
+    that came under the update lock (``conflict`` for a candidate check's refusal), else None."""
 
-    def __init__(self, message="", code="not_editable"):
+    def __init__(self, message="", code="not_editable", cause=None):
         super().__init__(message)
         self.code = code
+        self.cause = cause
 
 
 class MissionReceiptMissing(MissionError):
@@ -343,23 +345,6 @@ def seen_mission(package, fleet, mission, target):
     _earlier(package, fleet, target)  # a damaged text would stop the change itself, each time
 
 
-def preview_unlabelled(package, fleet, mission, *, target):
-    """``preview_mission`` for an approval whose label is known only once it is given (a card's names that card), and
-    whose card must show all of the text. Returns the preview without its review, and ``review(authority)``, the review that same preview has under that
-    label. Reads only."""
-    seen_mission(package, fleet, mission, target)
-    request_id = str(uuid4())
-    preview, intent = _review(package, fleet, mission, request_id, None, target)
-    if preview["old"].strip() == mission.strip():
-        raise MissionError(_ALREADY_SET, "already_set")
-    frozen = {key: value for key, value in intent.items() if key != "review"}
-
-    def review(authority):
-        return _review_of(request_id, {**frozen, "authority": authority})
-
-    return {key: value for key, value in preview.items() if key != "review"}, review
-
-
 _ALREADY_SET = "This mission is already set."
 
 
@@ -385,15 +370,11 @@ _MISSION_REFUSALS = {
 
 def _mission_refusal(code, detail=None):
     return MissionError(detail if code == "conflict" else _MISSION_REFUSALS[code],
-                        "busy" if code == "busy" else "preview_lapsed")
+                        "busy" if code == "busy" else "preview_lapsed", code)
 
 
-def recompose_mission(package, fleet, mission, request_id, review, *, earlier=None, target=ENGINEER,
-                      authorize=lambda: _OPERATOR, guard=nullcontext, by=_OPERATOR):
-    """Accept the reviewed source under the updater's single writer lock.
-
-    ``authorize()`` returns the label of the approval, the same at both calls under that lock, or raises; ``guard``
-    is what else must hold there, just before the change is reserved; ``by`` is who the history names."""
+def recompose_mission(package, fleet, mission, request_id, review, *, earlier=None, target=ENGINEER):
+    """Accept the reviewed source under the updater's single writer lock."""
     mission, replaced = _wanted(package, fleet, mission, earlier, target), None
 
     def replay(existing):
@@ -415,11 +396,10 @@ def recompose_mission(package, fleet, mission, request_id, review, *, earlier=No
 
     @contextmanager
     def keeping():
-        keep_mission(package, request_id, fleet=fleet, target=target, before=replaced, after=mission, by=by)
-        with guard():
-            yield
+        keep_mission(package, request_id, fleet=fleet, target=target, before=replaced, after=mission, by=_OPERATOR)
+        yield
 
-    return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
+    return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=lambda: _OPERATOR,
                            guard=keeping, status=mission_status, refuse=_mission_refusal)
 
 

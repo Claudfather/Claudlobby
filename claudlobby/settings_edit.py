@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from pathlib import Path
+import re
 from uuid import uuid4
 
 import yaml
@@ -26,15 +26,29 @@ from .mission_edit import (
 )
 from .paths import Paths
 from .projects_edit import _as_published, _render, _team_files, prove_candidate
-from .team_choices import MODELS, VOICES, ChoicesRefused, reads_as_person, said, shown_name
+from .team_choices import MODELS, VOICES, ChoicesRefused, reads_as_person, shown_name, spoken
 
 #: Each field and its key in the team file.
 KEYS = {"mission": "mission", "name": "display_name", "voice": "voice", "model": "model"}
 #: What can be set of a team; a bot has all four.
 OF_A_TEAM = frozenset(("mission", "name"))
 #: The files of each team bot that such a change may change, beside the teams' composed.json stamps: what the bot is
-#: told, how it starts, and the model that a skill of its own asks for. What it may do is in none of them.
+#: told, how it starts, and the model that a skill of its own asks for. ``_stays`` is what may not change in them.
 TEAM_FILES = ("bot.conf", "CLAUDE.md", ".claude/skills")
+
+
+def _stays(name, content):
+    """The part of one of ``TEAM_FILES`` that is the same after a change: of ``bot.conf`` all but the bot's model and the
+    team file's fingerprint, of a skill all but the model it asks for. ``CLAUDE.md`` is what the change is about."""
+    if name == "CLAUDE.md":
+        return None
+    if name == "bot.conf":
+        return [re.sub(rb" --model [^ ']+", b"", line) if line.startswith(b"CLAUDE_FLAGS=") else line
+                for line in content.split(b"\n") if not line.startswith(b"export FLEET_MANIFEST_SHA256=")]
+    if name.endswith("/SKILL.md"):
+        head, _, text = content.partition(b"\n---")
+        return [line for line in head.split(b"\n") if not line.startswith(b"model: ")], text
+    return content
 
 
 def valid(target, wanted):
@@ -64,11 +78,6 @@ def now_set(team, member):
             "model": bot.model}
 
 
-def _said(name):
-    """Two names are one to a person who reads them, also where a dash stands for a space."""
-    return " ".join(said(name).replace("-", " ").replace("_", " ").split())
-
-
 def _free_name(name, team, member, snapshot, fleet):
     """The name as it is written, or the refusal of one that isn't free or doesn't read as a name."""
     what, most = ("The team's name", TEAM_SHOWN_MAX) if member is None else ("A bot's name", BOT_SHOWN_MAX)
@@ -84,7 +93,7 @@ def _free_name(name, team, member, snapshot, fleet):
             raise MissionError(f"A bot can't be called {name}.", "name_reads_as_person")
         # Its short name too: a command that names one bot must not reach another.
         others = [(key, bot.name, bot.display_name) for key, bot in team.bots.items() if key != member]
-    if _said(name) in {_said(str(other)) for names in others for other in names if other}:
+    if spoken(name) in {spoken(str(other)) for names in others for other in names if other}:
         raise MissionError(f"Another one here is called {name}.", "same_name")
     return name
 
@@ -233,4 +242,5 @@ def reviewed_declaration(package, record):
 def check_candidate(current, candidate, rendered, edit, *, package, candidate_source=None):
     """A reviewed change publishes the splice and nothing else; anything more is a conflict."""
     prove_candidate(current, candidate, rendered, edit, package=package, candidate_source=candidate_source,
-                    splice=lambda content: splice_settings(content, edit["target"], edit["set"]), names=TEAM_FILES)
+                    splice=lambda content: splice_settings(content, edit["target"], edit["set"]), names=TEAM_FILES,
+                    stays=_stays)

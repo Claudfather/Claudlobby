@@ -297,9 +297,12 @@ def plan_change(access, package, intent, fleet, name):
 class CardChange:
     """One reviewed edit of a team that a person approves on a card of its own (``action``): the yes binds that very
     card, and the edit is recorded under a label made from it. A subclass sets ``card``, whose ``request_id`` and
-    ``expires_at`` are the edit's, and whose ``bots`` are those that restart (``restarting``)."""
+    ``expires_at`` are the edit's, and whose ``bots`` are those that restart (``restarting``). ``kind`` is the edit's in
+    the update record, ``begun`` what the run says once it was taken on, and ``told`` the edit's refusals after the yes
+    that keep their own word."""
 
-    action = None
+    action = kind = begun = None
+    told = ("busy",)
 
     def __init__(self, access, package, owner, card):
         self.access, self.package, self.owner, self.card = access, package, owner, card
@@ -349,6 +352,43 @@ class CardChange:
         if any((bot["fleet"], bot["bot"]) not in named for bot in now):
             raise AccessDenied("preview_lapsed")
 
+    def _refused_before(self):
+        """Whether the last change on record is one of this team's, of this kind, that the candidate check refused. One
+        that ended while it waited for a bot (stage quiesce) had passed that check."""
+        from ..git_update import read_update
+        try:
+            last = read_update(self.package.installation)
+        except Exception:
+            return False
+        edit = (last or {}).get("mission_edit") or {}
+        return bool(last and last.get("mission_refused") and (edit.get("kind"), edit.get("fleet")) == (self.kind, self.fleet)
+                    and (last.get("stage_error") or {}).get("stage") != "quiesce")
+
+    def _hand_over(self, send):
+        """Hand the reviewed change to the updater with ``send()``; returns ``{"state", "request_id"}`` at once.
+
+        The updater checks everything again under its lock: anything changed since the card is ``preview_lapsed``, an
+        update begun meanwhile ``busy``. A candidate check that refuses such a change of this team a second time in a
+        row is ``needs_update``: something else waits on this computer, and Update publishes it. A failure after the
+        change was reserved is ``change_unconfirmed``: the overview read tells where it stands."""
+        from ..mission_edit import MissionError
+        if self.label is None:
+            raise AccessDenied("invalid_request")
+        refused_before = self._refused_before()
+        try:
+            send()
+        except MissionError as exc:
+            if exc.code in self.told:
+                raise AccessDenied(exc.code) from None
+            raise AccessDenied("needs_update" if exc.cause == "conflict" and refused_before else "preview_lapsed") from None
+        except AccessDenied:
+            raise
+        except BaseException:  # also a signal: the computer goes on with a change that it took on
+            if self._reserved():
+                raise AccessDenied("change_unconfirmed") from None
+            raise
+        return {"state": self.begun, "request_id": self.request_id}
+
     def _reserved(self):
         from ..git_update import read_update
         try:
@@ -360,6 +400,8 @@ class CardChange:
 
 class ProjectChange(CardChange):
     """One planned change, as the run asks it: its card, its expiry and what it stood on."""
+
+    kind, begun = "projects", "projects_changing"
 
     def __init__(self, access, package, intent, path, change, owner, card, review, *, roots=None, bots=None,
                  present=frozenset()):
@@ -459,41 +501,8 @@ class ProjectChange(CardChange):
         yield
 
     def apply(self):
-        """Dispatch the reviewed change; returns ``{"state": "projects_changing", "request_id"}`` at once.
-
-        After the yes the reviewed updater checks everything again under its lock: anything changed is
-        ``preview_lapsed``, an update started meanwhile ``busy``. A candidate check that refuses this
-        team's projects change a second time in a row is ``needs_update``: something else waits on this
-        computer, and Update publishes it. A failure after the change was reserved is
-        ``change_unconfirmed``: the workspace's read shows where it stands.
-        """
+        """Hand the reviewed change to the updater (``_hand_over``)."""
         from .. import projects_edit
-        from ..git_update import read_update
-        try:
-            previous = read_update(self.package.installation)
-        except Exception:
-            previous = None
-        edit = (previous or {}).get("mission_edit") or {}
-        # A change that ended while it waited for a bot (stage quiesce) had passed that check.
-        refused_before = bool(previous and previous.get("mission_refused") and edit.get("kind") == "projects"
-                              and edit.get("fleet") == self.fleet
-                              and (previous.get("stage_error") or {}).get("stage") != "quiesce")
-        if self.label is None:
-            raise AccessDenied("invalid_request")
-        try:
-            projects_edit.apply_projects(self.package, self.fleet, self.change, self.request_id,
-                                         self._review(self.label), authorize=self.authority,
-                                         guard=self._locked)
-        except projects_edit.ProjectsRefused as exc:
-            if exc.code == "busy":
-                raise AccessDenied("busy") from None
-            if exc.cause == "conflict" and refused_before:
-                raise AccessDenied("needs_update") from None
-            raise AccessDenied("preview_lapsed") from None
-        except AccessDenied:
-            raise
-        except BaseException:  # also a signal: the computer goes on with a change that it took on
-            if self._reserved():
-                raise AccessDenied("change_unconfirmed") from None
-            raise
-        return {"state": "projects_changing", "request_id": self.request_id}
+        return self._hand_over(lambda: projects_edit.apply_projects(
+            self.package, self.fleet, self.change, self.request_id, self._review(self.label), authorize=self.authority,
+            guard=self._locked))

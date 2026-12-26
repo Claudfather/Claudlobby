@@ -39,14 +39,10 @@ TEAM_FILES = ("bot.conf", "CLAUDE.md", ".claude/settings.local.json")
 
 
 class ProjectsRefused(MissionError):
-    """A refusal the caller can name: ``code`` is one fixed word (see the module docstring).
-    ``cause`` is the updater's own reason behind a ``preview_lapsed`` or ``busy`` that came under the
-    update lock (``conflict`` for a candidate check's refusal), else None."""
+    """A refusal the caller can name: ``code`` is one fixed word (see the module docstring)."""
 
     def __init__(self, code, cause=None):
-        super().__init__(code)
-        self.code = code
-        self.cause = cause
+        super().__init__(code, code, cause)
 
 
 def _last_end(node):
@@ -397,15 +393,17 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
                     splice=lambda content: splice_projects(content, edit["change"]), names=TEAM_FILES)
 
 
-def prove_candidate(current, candidate, rendered, edit, *, package, candidate_source, splice, names):
+def prove_candidate(current, candidate, rendered, edit, *, package, candidate_source, splice, names, stays=None):
     """The candidate publishes ``splice`` of the team's declaration and nothing else; anything more is a conflict.
 
     Only ``names`` of the team's bots and the teams' stamps may differ from what is published: what a bot may do
-    (its settings and hooks, its tools) is not among them unless ``names`` says so. ``candidate_source`` is the
-    checkout the candidate was rendered from (the record's), when it is not this stage's own.
+    (its settings and hooks, its tools) is not among them unless ``names`` says so. ``stays(name, content)`` gives the
+    part of one of those files that must be the same before and after; a file in a folder of skills goes by its name
+    there. ``candidate_source`` is the checkout the candidate was rendered from (the record's), when it is not this
+    stage's own.
     """
     try:
-        _check(current, candidate, rendered, edit, package, candidate_source, splice, names)
+        _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays)
     except MissionConflict:
         raise
     except (MissionError, ValueError, KeyError, TypeError, OSError, yaml.YAMLError, RecursionError) as exc:
@@ -478,7 +476,14 @@ def _stamp(data, moved=None):
     return stamp
 
 
-def _check(current, candidate, rendered, edit, package, candidate_source, splice, names):
+def _staying(builder, target, stays):
+    """What ``stays`` keeps of one of the team's files, or of each file in its folder of skills."""
+    state = builder.changes[target].after
+    files = state["files"] if state["kind"] == "tree" else {Path(target).name: state}
+    return {name: stays(name, builder.contents[file["sha256"]]) for name, file in files.items()}
+
+
+def _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays):
     from .config_install import change_effect
     from .config_plan import ConfigChange
 
@@ -536,5 +541,7 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
                 raise MissionConflict("team file metadata changed; recompose refused")
             if not as_ours:
                 raise MissionConflict("rendered team files differ from the reviewed change")
+            if stays is not None and _staying(prior, change.target, stays) != _staying(spliced, change.target, stays):
+                raise MissionConflict("the reviewed change reaches further into a team file than it may")
         elif change.after != old or not as_ours:
             raise MissionConflict("other generated settings changed; recompose refused")
