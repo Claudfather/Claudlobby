@@ -162,7 +162,7 @@ def _test_files_of(path):
 
 
 def _called_without_ending(path):
-    """`gmail` for library/integrations/gmail.md. A sample below tests/fixtures/ is read by its folder there."""
+    """`no-push-main` for library/guardrails/no-push-main.md. A sample below tests/fixtures/ is read by its folder there."""
     parts = Path(path).parts
     return parts[2] if parts[:2] == ("tests", "fixtures") and len(parts) > 3 else Path(path).stem
 

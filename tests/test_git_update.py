@@ -1126,6 +1126,59 @@ def test_runner_uses_old_then_fresh_target_process_under_shared_parent_lock(upda
                                     ["publish", "TARGET"], ["restore", "TARGET"]]
 
 
+def test_a_library_file_that_moves_is_there_whenever_a_bot_that_names_it_runs(update):
+    """A bot's composed text names a library file by its path (vercel's guide does, #3402). The file moves only once
+    the bot is stopped, and the bot starts again only on the text that names the new place."""
+    from claudlobby.git_update import run_prepared_update
+    installation, _, _, commit = update
+    old, new = installation.source / "library/integrations/gate.sh", installation.source / "library/connectors/v/gate.sh"
+    text, up = installation.data_root / "composed.txt", installation.data_root / "bot-is-up"
+    old.parent.mkdir(parents=True), old.write_text("exit 0\n"), text.write_text(str(old)), up.touch()
+    entry = f'''import json,pathlib,sys
+from .git_update import UpdateStore,_verify_inherited_lock
+from .installation import read_installation
+VERSION = "OLD"
+TEXT,UP,NEW=pathlib.Path({str(text)!r}),pathlib.Path({str(up)!r}),{str(new)!r}
+def main(args):
+    directory,stage,fd,parent,request,*runtime=args
+    installation=read_installation(pathlib.Path(directory))
+    store=UpdateStore.from_parent(installation,fd=int(fd),parent_pid=int(parent),request_id=request)
+    record=store.load()
+    if stage=="quiesce":
+        UP.unlink()
+        record["consumers"]["example.service"]["stop"]="done"
+    elif stage=="quiet":
+        record["quiet"]={{key:{{"identity":value,"evidence_sha256":"c"*64}} for key,value in record["scope"].items()}}
+    record.setdefault("trace",[]).append([stage,VERSION,UP.exists(),pathlib.Path(TEXT.read_text()).is_file()])
+    if stage=="publish":
+        TEXT.write_text(NEW)
+        record.update(phase="restore",maintenance=False,config_committed=True)
+    elif stage=="restore":
+        UP.touch()
+        record.update(phase="done")
+    store.save(record)
+    store.__exit__()
+    return 0
+'''
+    before, _ = _runner_source(installation, commit, entry=entry)
+    new.parent.mkdir(parents=True), old.rename(new)
+    (installation.source / "claudlobby/update_entry.py").write_text(entry.replace('VERSION = "OLD"', 'VERSION = "TARGET"'))
+    target = commit("The file moves")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
+    assert old.is_file() and not new.exists()
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers={"example.service": {"intent": {
+            "installed": [{"path": str(installation.data_root / "example.service")}], "bot_binding": None}}})
+        record["phase"] = "quiesce"
+        store.save(record)
+        (store.state / "runtime-use.lock").touch()
+        result = run_prepared_update(store)
+    # Stage, whose code, whether the bot is up, and whether the file that its text names is there.
+    assert result["trace"] == [["quiesce", "OLD", False, True], ["quiet", "OLD", False, True],
+                               ["publish", "TARGET", False, False], ["restore", "TARGET", False, True]]
+    assert up.exists() and text.read_text() == str(new) and new.is_file() and not old.exists()
+
+
 def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(update):
     from claudlobby.git_update import run_prepared_update, _prepare_quiet_support
     installation, _, _, commit = update

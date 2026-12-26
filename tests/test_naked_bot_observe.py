@@ -165,10 +165,13 @@ def test_all_twelve_types_have_an_explicit_disposition():
     sys.path.insert(0, str(REPO_ROOT))
     import claudlobby.defaults as registry
 
+    # A service's folder holds its server and its guide, which a fleet lists apart (#3402).
+    held = {"connectors": ("mcp", "integrations")}
     library_types = {
-        p.name
+        etype
         for p in (REPO_ROOT / "library").iterdir()
         if p.is_dir() and p.name != "__pycache__"
+        for etype in held.get(p.name, (p.name,))
     } - set(registry.NON_ENTITY_FOLDERS)
     assert set(registry.REGISTRY) == library_types
     assert len(registry.REGISTRY) == 12
@@ -512,7 +515,7 @@ def test_scrub_record_walks_the_whole_tree_including_sections_and_content():
                 "types": {
                     "protocols": {
                         "composed_instructions": [f"see {root}/library/protocols/x.md"],
-                        "composed_content": [f"{root}/library/mcp/github.json"],
+                        "composed_content": [f"{root}/library/connectors/github/connector.yaml"],
                     }
                 },
             }
@@ -525,7 +528,7 @@ def test_scrub_record_walks_the_whole_tree_including_sections_and_content():
         "see $EXPORT/library/protocols/x.md"
     ]
     assert arm["types"]["protocols"]["composed_content"] == [
-        "$EXPORT/library/mcp/github.json"
+        "$EXPORT/library/connectors/github/connector.yaml"
     ]
     # Fields with nothing to scrub pass through unchanged.
     assert scrubbed["arms"][0]["label"] == "baseline"
@@ -539,7 +542,7 @@ def test_find_unscrubbed_path_names_a_planted_remnant():
     report = {
         "arms": [
             {"label": "baseline", "sections": {"Protocols": ["clean"]}},
-            {"label": "optout:mcp", "sections": {"MCP": [f"{root}/library/mcp/x.json"]}},
+            {"label": "optout:mcp", "sections": {"MCP": [f"{root}/library/connectors/x/connector.yaml"]}},
         ]
     }
     assert (

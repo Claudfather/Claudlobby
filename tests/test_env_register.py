@@ -39,15 +39,17 @@ FLEET = dedent("""\
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch):
     """A root carrying the REAL resolver, so the register reads the real order."""
-    for kind in ("mcp", "expertise", "integrations", "skills"):
+    for kind in ("expertise", "skills"):
         (tmp_path / "library" / kind).mkdir(parents=True)
+    fleet_dir = tmp_path / "local" / "acme"
+    (fleet_dir / "library" / "mcp").mkdir(parents=True)
     (tmp_path / "lib").mkdir()
     # supervisor.sh is a third required sibling: lib-common.sh unconditionally
     # sources it from its own directory (#1573 task 6).
     for f in ("lib-common.sh", "env-tiers.sh", "supervisor.sh"):
         (tmp_path / "lib" / f).write_bytes((REPO_ROOT / "claudlobby/_runtime_scripts" / f).read_bytes())
     (tmp_path / "library" / "expertise" / "x.md").write_text("---\ntitle: x\n---\n# x\n")
-    (tmp_path / "library" / "mcp" / "github.json").write_text(
+    (fleet_dir / "library" / "mcp" / "github.json").write_text(
         json.dumps(
             {
                 "mcpServers": {"github": {"command": "x", "env": {"T": "${GITHUB_PAT}"}}},
@@ -64,8 +66,6 @@ def world(tmp_path: Path, monkeypatch):
     # Real overlay layout: the fleet lives at local/<name>/, which is where the
     # runtime resolver looks. A fixture with root == fleet_dir makes the fleet
     # tier unreachable and would have tested a shape production never has.
-    fleet_dir = tmp_path / "local" / "acme"
-    fleet_dir.mkdir(parents=True)
     (fleet_dir / "fleet.yaml").write_text(FLEET)
     home = tmp_path / "fakehome"
     home.mkdir()

@@ -1,0 +1,23 @@
+title: Neon (Postgres)
+
+keys:
+  NEON_API_KEY:
+    description: Neon API key for neon CLI
+    level: fleet
+    secret: true
+    docs:
+      - https://neon.com/docs/reference/api/projects/list-projects
+      - https://neon.com/docs/manage/api-keys
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET https://console.neon.tech/api/v2/projects?limit=1
+      send: {Authorization: "Bearer ${NEON_API_KEY}"}
+      # A person's key must name an organization, which the bot does on each
+      # call. Neon asks for one only once it has accepted the key.
+      error: message
+      codes:
+        works: ["*org_id is required*"]
+      # A key limited to some projects may be refused the list.
+      lacks_permission: []
+      needs: list the projects whose databases the bot works on

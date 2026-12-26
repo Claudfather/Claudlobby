@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "library"
 GUARDRAIL = LIB / "guardrails" / "claudlobby-dev-in-projects.md"
 CANARY = LIB / "protocols" / "canary-rollout.md"
-INTEGRATIONS = tuple(LIB / "integrations" / f"{name}.md" for name in (
+INTEGRATIONS = tuple(LIB / "connectors" / name / "guide.md" for name in (
     "google-analytics", "google-search-console", "meta-ads", "posthog"))
 ADD_BOT = LIB / "skills" / "add-bot" / "SKILL.md"
 FILES = (GUARDRAIL, CANARY, *INTEGRATIONS, ADD_BOT)

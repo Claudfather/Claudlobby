@@ -27,7 +27,7 @@ from claudlobby import key_checks as kc
 from claudlobby import composer, tool_resolve
 from claudlobby.config import (BotConfig, FleetConfig, FleetPulseConfig, GitProject,
                                GithubAppConfig, TelegramConfig)
-from tests.fixtures.fake_provider import Estate, Fake, decl, endpoints, fake, table  # noqa: F401
+from tests.fixtures.fake_provider import LIBRARY, Estate, Fake, decl, endpoints, fake, table  # noqa: F401
 from tests.conftest import make_paths
 
 MARK = "LEAKMARK7f3a9c"
@@ -885,7 +885,7 @@ def test_declarations_that_cannot_be_read_stop_the_check(estate, monkeypatch):
 
 
 def test_the_shipped_table_loads_and_names_only_known_kinds():
-    rows = kc.load_table()
+    rows = kc.load_table(LIBRARY)
     assert {"github", "github-app", "railway"} <= set(rows)
     assert {row.check["kind"] for service in rows.values() for row in service.values() if row.check} <= kc.KINDS
 
@@ -971,7 +971,7 @@ def test_the_shipped_railway_rows_ask_what_each_token_can_answer(estate, fake):
 
     fake.on("POST", "/backboard/graphql/v2", fn=answer)
     fake.page("/railwaystatus", "railway-operational")
-    rows = kc.load_table()
+    rows = kc.load_table(LIBRARY)
     for row in rows["railway"].values():
         row.check["request"] = f"POST {fake.base}/backboard/graphql/v2"
         row.check["status_page"] = {"url": f"{fake.base}/railwaystatus", "component": "API"}

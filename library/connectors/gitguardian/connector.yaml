@@ -1,0 +1,24 @@
+title: GitGuardian
+
+keys:
+  GITGUARDIAN_API_KEY:
+    description: GitGuardian personal access token with the incidents:read scope only
+    level: bot
+    secret: true
+    docs:
+      - https://api.gitguardian.com/docs
+      - https://docs.gitguardian.com/api-docs/authentication
+    read: 2026-12-19
+    check:
+      kind: http
+      # The address the bot's own helper uses, which takes no other host.
+      request: GET ${GITGUARDIAN_API_URL:-https://api.gitguardian.com}/v1/incidents/secrets?per_page=1
+      only:
+        GITGUARDIAN_API_URL: ["https://api.gitguardian.com", "https://api.eu1.gitguardian.com"]
+      send: {Authorization: "Token ${GITGUARDIAN_API_KEY}"}
+      error: detail
+      needs: list the workspace's secret incidents
+
+requires:
+  skills: [gitguardian]
+  protocols: [secret-incidents]

@@ -82,9 +82,7 @@ def estate(tmp_path: Path, monkeypatch):
     from claudlobby.paths import Paths
 
     root = tmp_path / "claudlobby"
-    (root / "library" / "integrations").mkdir(parents=True)
-    (root / "library" / "mcp").mkdir(parents=True)
-    (root / "library" / "integrations" / "acme.md").write_text(INTEGRATION)
+    (root / "library").mkdir(parents=True)
 
     # The REAL runtime resolver, because this module now answers through it.
     # A stub would let this suite certify a cascade the runtime does not have,
@@ -105,6 +103,8 @@ def estate(tmp_path: Path, monkeypatch):
     fleet_dir = root / "local" / "t"
     fleet_dir.mkdir(parents=True)
     (fleet_dir / "fleet.yaml").write_text(FLEET_YAML)
+    (fleet_dir / "library" / "integrations").mkdir(parents=True)
+    (fleet_dir / "library" / "integrations" / "acme.md").write_text(INTEGRATION)
 
     fleet, _ = load_fleet(fleet_dir / "fleet.yaml")
     package = replace(source_package(), library=root / "library", native=root / "lib")
@@ -250,34 +250,6 @@ class TestShapeThreeIsNeverSilent:
         _write_env(fleet_dir / ".env", ACME_TOKEN="x")
         findings, _ = creds.reconcile(paths, fleet)
         assert not creds.exits_nonzero(findings)
-
-    def test_published_contract_resolves_to_ok(self, estate):
-        root, fleet_dir, fleet, paths = estate
-        (root / "library" / "integrations" / "acme.md").write_text(
-            INTEGRATION.replace(
-                "---\n\n# Acme",
-                "consumer_contract:\n  ACME_TOKEN:\n    read_by: acme-cli\n---\n\n# Acme",
-            )
-        )
-        _write_env(fleet_dir / ".env", ACME_TOKEN="x")
-        findings, _ = creds.reconcile(paths, fleet)
-        row = _shape(findings, 3)[0]
-        assert row.verdict == "OK"
-        assert "ACME_TOKEN" in row.detail
-
-    @pytest.mark.parametrize("own, published", [
-        (True, "consumer_contract:\n  ACME_TOKEN:\n    read_by: acme-cli\n---\n\n# Acme"),
-        (False, "consumer_contract: acme-cli\n---\n\n# Acme"),
-        (False, "\udcff"),
-    ], ids=["a-fleets-own-guide", "not-a-table", "not-text"])
-    def test_what_publishes_nothing_stays_unknown(self, estate, own, published):
-        root, fleet_dir, fleet, paths = estate
-        guide = (fleet_dir if own else root) / "library" / "integrations" / "acme.md"
-        guide.parent.mkdir(parents=True, exist_ok=True)
-        guide.write_text(INTEGRATION.replace("---\n\n# Acme", published), errors="surrogateescape")
-        _write_env(fleet_dir / ".env", ACME_TOKEN="x")
-        findings, _ = creds.reconcile(paths, fleet)
-        assert [r.verdict for r in _shape(findings, 3)] == ["UNKNOWN"]
 
     def test_a_failing_run_still_exits_nonzero(self, estate):
         _root, fleet_dir, fleet, paths = estate
@@ -910,7 +882,7 @@ class TestWhatTheGitRoutingReadsIsDeclared:
 def _with_tool(estate, extra: str = "", *, name: str = "bank", env: str = "[BANK_ACCESS_KEY]", secret: bool = True):
     """The estate's fleet, whose bot has a tool that lists `env` in its tool.yaml, and a connector that says whether
     its own value is a key: the key check takes only those that are."""
-    (estate[0] / "library/integrations/acme.md").write_text(INTEGRATION.replace(
+    (estate[1] / "library/integrations/acme.md").write_text(INTEGRATION.replace(
         "    default_tier: fleet\n", f"    default_tier: fleet\n    secret: {str(secret).lower()}\n"))
     folder = estate[1] / "library/tools" / name
     folder.mkdir(parents=True)

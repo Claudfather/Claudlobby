@@ -10,7 +10,7 @@ Despite the name, this is **not** where Claude Code tool permissions come from. 
 
 **Real Claude Code tool permissions** — which tools a bot can use automatically vs. which need human approval — are composed from two entirely different places:
 - `permissions:` YAML frontmatter (`allow_all`, `bash_allow`, `allow`, `deny`) in `library/expertise/*.md`
-- `_permissions_contract.tools` in `library/mcp/*.json`
+- `server.tools` in `library/connectors/*/connector.yaml`
 
 Both are merged by `composer.py::compose_settings_local` into the bot's `.claude/settings.local.json`. Nothing in this directory feeds that pipeline.
 

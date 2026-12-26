@@ -455,6 +455,7 @@ def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     """No stop, no timer, no mark on a bot, and no record that holds the timed jobs or the next update back."""
     case, before = computer, read_update(computer.installation)
     later, states = case.add_target(), dict(case.native.states)
+    source = case.installation.preflight()  # the library's files, which the bots' composed texts name
     updater.apply_or_continue(case.installation, target=later)
     record, files, asked = read_update(case.installation), _files(case), len(_changes(case))
     stood, bots = record["request_id"], operation._restarting(record)
@@ -463,6 +464,7 @@ def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     said = _run(case)
     assert said == f"{RAN_OUT}. {HELP} {AGAIN}"
     assert case.native.states == states and len(_changes(case)) == asked and _files(case) == files
+    assert case.installation.preflight() == source != later
     assert len(bots) == 3 and not any(marker_path(bot).exists() for bot in bots)
     # The update before this one stands again, so timers fire, bots start, and nothing waits to be continued.
     record = read_update(case.installation)
