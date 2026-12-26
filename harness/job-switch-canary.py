@@ -416,11 +416,13 @@ def check_starts_together(computer):
 
 def check_stop_meets_starts(computer):
     folder = computer.root / "up"
-    units, marks, tmpdir = folder / "units", folder / "marks", folder / "tmux"
-    for made in (units, marks, tmpdir):
+    units, marks, pids, tmpdir = (folder / name for name in ("units", "marks", "pids", "tmux"))
+    for made in (units, marks, pids, tmpdir):
         made.mkdir(parents=True)
-    launcher = folder / "start"  # in place of start-bot.sh: it only says that it ran
-    launcher.write_text('#!/bin/sh\ntouch "$1"\n')
+    # In place of start-bot.sh: it says that it ran and, as that does, ends with a process left running in its unit.
+    # A unit that is active without any process has no answer to whether it hosts the caller, so no stop takes it.
+    launcher = folder / "start"
+    launcher.write_text('#!/bin/sh\ntouch "$1"\nsleep 600 &\necho $! > "$2"\n')
     launcher.chmod(0o755)
     bots = {}
     for number in range(8):  # each waits 3 seconds more than the one before, as the composer sets them
@@ -429,8 +431,9 @@ def check_stop_meets_starts(computer):
         (bot / "data").mkdir(parents=True)
         source = units / f"{label}.service"
         source.write_text(render_systemd_unit(SupervisionSpec(
-            label=label, description=label, bot_dir=bot, launcher=launcher, launcher_args=(str(marks / label),),
-            working_dir=bot, environment={}, launchd_environment_extra={}, stop_command="true", stop_post_command="",
+            label=label, description=label, bot_dir=bot, launcher=launcher,
+            launcher_args=(str(marks / label), str(pids / label)), working_dir=bot, environment={}, launchd_environment_extra={},
+            stop_command=f"xargs kill < {pids / label}", stop_post_command="",
             stdout_log=bot / "out.log", stderr_log=bot / "err.log"), boot_delay_s=3 * number))
         bots[label] = (source, computer.directory / source.name, source.name, bot)
     names = [target for _, _, target, _ in bots.values()]
