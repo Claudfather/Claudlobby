@@ -551,13 +551,15 @@ def _never_added_remedy(fleet: FleetConfig, added: list[str]) -> str:
     """What to do about a bot written into fleet.yaml by hand: an update refuses it, `bot add` adds it."""
     them, each = ("it", "") if len(added) == 1 else ("them", " for each")
     return (f"written in fleet.yaml but never added: {', '.join(added)} — an update refuses a bot written in "
-            f"by hand; take {them} out of fleet.yaml and every team list, then "
-            f"`claudlobby --fleet {fleet.name} bot add --config FILE`{each}")
+            f"by hand; take {them} out of fleet.yaml and every team list, run `{APPLY_SETTINGS}` if anything "
+            f"else there changed, then `claudlobby --fleet {fleet.name} bot add --config FILE`{each}, "
+            f"where FILE holds the new bot's name and settings")
 
 
 def _start_verdict(paths: Paths, label: str) -> str | None:
-    """What the watchdogs' own predicate (lib-common.sh ``service_is_crash_looping``) says of one unit:
-    "looping", "starting", "over" or "none"; None when it cannot be asked."""
+    """What the watchdogs' own predicates (lib-common.sh ``service_is_crash_looping`` and
+    ``service_is_starting``) say of one unit: "looping", "starting", "overdue" (a start past its time),
+    "over" or "none"; None when it cannot be asked."""
     from .supervision_inventory import Adapter, InventoryError
 
     try:
@@ -565,7 +567,7 @@ def _start_verdict(paths: Paths, label: str) -> str | None:
     except (OSError, subprocess.SubprocessError, InventoryError):
         return None
     word = result.stdout.strip()
-    return word if result.returncode == 0 and word in {"looping", "starting", "over", "none"} else None
+    return word if result.returncode == 0 and word in {"looping", "starting", "overdue", "over", "none"} else None
 
 
 # What the service check finds, in the order it says it: each finding's level and first words.
@@ -579,6 +581,7 @@ _SERVICE_FINDINGS = (
     ("unjudged", "warn", "starting, or failing to start (which is not known): "),
     ("beside", "fail", "bot(s) enrolled but not running, beside an open session: "),
     ("down", "fail", "bot(s) enrolled but not running: "),
+    ("stopping", "pass", "stopping now: "),
     ("starting", "pass", "starting now: "),
     ("restarting", "pass", "restarting for an update: "),
     ("stopped", "pass", "stopped on purpose: "),
@@ -625,6 +628,8 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
                 say("unwritten", bot)
             else:
                 say("unset", bot, "start")
+        elif state == "deactivating":  # a stop or a restart runs, and `bot start` refuses until it ends
+            say("stopping", bot)
         elif bot not in live and not (bot_dir / "bot.conf").is_file():
             say("unwritten", bot)
         else:
@@ -634,6 +639,8 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
             if linux and (state == "activating" or (state == "active" and bot not in live)):
                 verdict = _start_verdict(paths, _read_service_label(bot_dir) or f"{fleet.service_prefix}.{bot}")
             failing = (" is failing to start" if verdict == "looping"
+                       else " has been starting longer than a start gets"
+                       if verdict == "overdue" and state == "activating"
                        else "" if bot in live
                        else " failed to start" if state == "failed"
                        else " ended and launchd waits to try again" if not linux and state == "activating"
@@ -643,12 +650,15 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
                 say("cannot_start", bot, look, failing)
             elif verdict == "starting":
                 say("starting", bot)
-            elif linux and state == "activating":
+            elif (linux and state == "activating"
+                  # launchd's launcher runs and no session is there yet: a start looks like a fault.
+                  or not linux and state == "active" and bot not in live):
                 say("unjudged", bot, look)
             elif bot not in live:
                 say("down", bot, "start")
             elif not service_running(seen, True):
-                say("beside", bot, "status")
+                # `bot restart` takes a unit that is only stopped, and saves the session's handoff first.
+                say("beside", bot, "restart" if linux and state == "inactive" else "status")
 
     for finding, level, words in _SERVICE_FINDINGS:
         if finding not in found:
@@ -667,7 +677,7 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
         report.add("services", "warn", _never_added_remedy(fleet, added))
 
     if all(check.status == "pass" for check in report.checks if check.name == "services"):
-        away = sum(len(found.get(key, ())) for key in ("starting", "restarting", "stopped"))
+        away = sum(len(found.get(key, ())) for key in ("stopping", "starting", "restarting", "stopped"))
         stopped = len(found.get("stopped", ()))
         note = f", {stopped} stopped on purpose" if stopped else ""
         report.add("services", "pass",
