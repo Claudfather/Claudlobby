@@ -184,7 +184,12 @@ STOP_RESULT=""
     load=loaded; enabled=enabled; active=active; STOP_RESULT=inactive; : > "$TRACE"
     expect 0 svc_activation_pause "$file" "$target" 'enabled loaded active' "$$" bot-owned "$T/bot" worker "$T"
     [ "$(cat "$TRACE")" = "$(printf 'mask --runtime worker.service\nprivate-server retired\nstop worker.service')" ]
-    STOP_RESULT=failed
+    # Between two tries of a start that is turned away, the unit is masked and stopped too: that ends its tries.
+    load=loaded; enabled=enabled; active=activating; sub=auto-restart; group=""; STOP_RESULT=inactive; : > "$TRACE"
+    expect 0 svc_activation_pause "$file" "$target" 'enabled loaded active' "$$" bot-owned "$T/bot" worker "$T"
+    [ "$(cat "$TRACE")" = "$(printf 'mask --runtime worker.service\nprivate-server retired\nstop worker.service')" ]
+    [ "$load $active" = 'masked inactive' ]
+    sub=""; group=/user.slice/worker.service; STOP_RESULT=failed
     for refusal in main control children unknown mask reset foreign private; do
         load=loaded; enabled=enabled; active=active; main_pid=0; control_pid=0
         CHILDREN=""; CHILD_UNKNOWN=0; PRIVATE_UNKNOWN=0; FAIL_ACTION=""; SHADOW=0; : > "$TRACE"

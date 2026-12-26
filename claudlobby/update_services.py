@@ -812,15 +812,21 @@ def native_state_matches(row, observed, *, stopping=False):
     non-bot service that has gone down to inactive is also as the stop needs it, and so is a failed timer, which
     the pause resets; the restore brings each back as frozen. So is one of the computer's own services that keeps
     stopping: it reads activating between two starts, ends failed once it is masked, and the pause resets it. No
-    other failed or activating service is: the pause does not reset it."""
+    other failed or activating service is: the pause does not reset it.
+
+    A bot whose session is proven gone (``session_gone``) passes whatever its unit is doing. After a restart of the
+    computer the fence turns its launcher away again and again, so the unit alternates between states; the stop that
+    follows takes the unit away and so ends these tries."""
     before, after = row["saved_native"].split(), observed.split()
     if row["scheduled"]:
         return before[:2] == after[:2] and len(after) == 3 and after[2] in {"active", "activating", "inactive", "failed"}
     if observed == row["saved_native"]:
         return True
+    if row["bot_binding"]:
+        return bool(stopping and row.get("session_gone") and before[:2] == after[:2] and len(after) == 3)
     down = ({"inactive", "failed", "activating"} if _host_service(row) else
             {"inactive", "failed"} if row["target"].endswith(".timer") else {"inactive"})
-    return (stopping and not row["bot_binding"] and before[:2] == after[:2] and len(after) == 3
+    return (stopping and before[:2] == after[:2] and len(after) == 3
             and before[2] == "active" and after[2] in down)
 
 
@@ -830,8 +836,9 @@ _NO_BOT_START = "A bot cannot start while the update's fence is up, so no comman
 def _drift_remedy(row, key, observed):
     """What clears a drift. A command is named only where it is known to run no launcher, so it works under the fence."""
     saved, now = row["saved_native"].split(), observed.split()
-    step = f'Put {key} back to "{row["saved_native"]}"'
-    if row["bot_binding"] and saved[2] == "active" and (len(now) != 3 or now[2] != "active"):
+    gone = row.get("session_gone")  # such a bot need not run again for its stop to pass (``native_state_matches``)
+    step = f'Put {key} back to "{" ".join(saved[:2]) if gone else row["saved_native"]}"'
+    if row["bot_binding"] and not gone and saved[2] == "active" and (len(now) != 3 or now[2] != "active"):
         return _NO_BOT_START
     if len(now) == 3 and row["manager"] == "Linux":
         if now[1] == "masked" and saved[1] != "masked":
@@ -879,9 +886,9 @@ def bots_that_went_down(record, adapter):
 
 
 def past_finishing(record, adapter):
-    """Whether this update can't finish any more: the unit of a bot that it froze running, and that nobody stopped, is
-    not as it was, as after a restart of the computer. Its stop refuses that bot (``quiesce_consumer``), and no bot
-    starts while the update stands."""
+    """Whether this update no longer finishes by itself: the unit of a bot that it froze running, and that nobody
+    stopped, is not as it was, as after a restart of the computer. A person could still end it with `continue`, but
+    until then no bot starts. Closed, it lets them start at once, and nobody has to be there."""
     from .stop_record import read_stop
     for key, item in record["consumers"].items():
         row = item["intent"]
@@ -941,6 +948,8 @@ def quiesce_consumer(store, key, adapter):
         progress.update(stop="done", stop_asked=True, session_gone=True)
         store.save(record)
         return progress
+    if progress.get("session_gone"):
+        row = {**row, "session_gone": True}
     _check(row["generated"])
     _darwin(adapter, row)
     if not is_unit_template(key) and progress.get("stop") is None and (progress.get("park") is None or row.get("legacy_parked")):
@@ -1001,6 +1010,19 @@ def quiesce_consumer(store, key, adapter):
     record_coverage(record, "quiet", key)
     store.save(record)
     return progress
+
+
+def unload_again(store, key, adapter):
+    """On a Mac, stop once more what launchd has loaded again since its stop. macOS keeps the file of a stopped job in
+    its place, so the next start of the computer loads it, and the restore would then keep the old definition. A bot
+    whose session answers is left to the quiet check, which refuses it."""
+    _record, progress, row = _row(store, key)
+    if (not progress.get("stop") or row.get("kind") == "added" or not row["installed"]
+            or _native(adapter, row, "svc_inventory_state", _file(row), key).split()[1] != "loaded"
+            or row["bot_binding"] and not session_gone(row, key, adapter)):
+        return
+    _native(adapter, row, "svc_activation_pause", _file(row), key, row["restore_native"], str(os.getpid()),
+            *(("bot-owned", *row["bot_binding"]) if row["bot_binding"] else ()), timeout=120)
 
 
 #: The outcome of a bot that was asked to stop, and that somebody started before the restore ended.
