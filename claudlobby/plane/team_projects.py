@@ -12,7 +12,7 @@ it starts; a removed project's copies and its repository stay where they are.
   Add or a New the bots' copies against the root commits read for the card (git reads them once).
 - ``ProjectChange.prepare`` makes a new project's repository, or puts core's push guard on an added
   one, before the update lock; ``apply`` dispatches the reviewed change and checks again under the
-  update lock: an unsent goal, the copies' shape (no git), and a Remove's open work.
+  update lock: an unsent goal, the bots that restart, the copies' shape (no git), and a Remove's open work.
 
 The card's yes is the only authority: no grant is read or written. The change is recorded under a label
 that binds the owner, the workspace binding, the change's request id and the approved card's digest
@@ -32,8 +32,8 @@ from .owner_access import AccessDenied
 #: Each intent's card is named after it; add and new both add an entry to the team file.
 INTENTS = {"add_project": "add", "new_project": "add", "remove_project": "remove"}
 #: The card's exact keys.
-CARD_KEYS = ("expires_at", "fleet", "name", "origin", "projects", "request_id", "restart")
-#: The most bots a card's restart list names; a computer with more refuses ``too_many_bots``.
+CARD_KEYS = ("bots", "expires_at", "fleet", "name", "origin", "projects", "request_id")
+#: The most bots a card names; a computer with more that would restart refuses ``too_many_bots``.
 RESTART_LIMIT = 64
 #: The most one git command may take while a change is prepared (after the yes, before the update lock).
 GIT_SECONDS = 20
@@ -107,6 +107,21 @@ def _waiting(access, installation):
         raise AccessDenied("busy")
     if finish_waits(access, installation, state):
         raise AccessDenied("goal_unsent")
+
+
+def restarting(access, package, fleet):
+    """The bots that a change may restart, this team's first: all that nobody stopped, each with its step. One of them
+    that is down stays down, unless it comes up before the change stops the first bot. ``too_many_bots`` when a card
+    can't name them all."""
+    from . import team_running
+    from .team_start import _committed
+    fleets = sorted(_committed(access.root, package.installation), key=lambda name: (name != fleet, name))
+    bots = [{"bot": bot.name, "fleet": name, "step": bot.step} for name in fleets
+            for bot in team_running._looked_at(access.root, name, team_running._bots(access.root, package, name))
+            if bot.state != "stopped"]
+    if len(bots) > RESTART_LIMIT:
+        raise AccessDenied("too_many_bots")
+    return bots
 
 
 def _team_bots(access, package, fleet):
@@ -216,7 +231,8 @@ def plan_change(access, package, intent, fleet, name):
     for a New ``project_exists`` or ``project_unavailable``, for both ``copy_differs`` or ``unreadable``,
     and for a Remove ``project_in_use`` or ``unreadable``. Open work and waiting requests refuse only a
     Remove: an Add or a New restarts the bots, and the card says so. The reads after the updater's
-    preview share ``READ_SECONDS``: a budget already spent before a read is ``unreadable``. Within it,
+    preview and after the look at the bots share ``READ_SECONDS``: a budget already spent before a read is
+    ``unreadable``. Within it,
     each git command is capped at the time left when its step starts (``git_timeout`` bounds each
     command, not a running total; the copies' reads take the deadline itself), and a git command that
     times out is ``project_unavailable`` for an Add's repository check or a New's name, else
@@ -242,8 +258,7 @@ def plan_change(access, package, intent, fleet, name):
                                                            origin={"local": str(path)} if op == "add" else None)
     except projects_edit.ProjectsRefused as exc:
         raise AccessDenied(exc.code) from None
-    if len(preview["restart"]) > RESTART_LIMIT:
-        raise AccessDenied("too_many_bots")
+    restart = restarting(access, package, fleet)
     deadline, roots, bots, present = time.monotonic() + READ_SECONDS, None, None, frozenset()
     if intent == "add_project":
         try:
@@ -270,8 +285,9 @@ def plan_change(access, package, intent, fleet, name):
         if title is not None:
             raise ProjectInUse(title)
     expires_at = access._now() + PLAN_SECONDS
-    card = {"expires_at": expires_at, "fleet": fleet, "name": name, "origin": _shown(preview["change"]["origin"]),
-            "projects": preview["projects"], "request_id": preview["request_id"], "restart": preview["restart"]}
+    card = {"bots": restart, "expires_at": expires_at, "fleet": fleet, "name": name,
+            "origin": _shown(preview["change"]["origin"]), "projects": preview["projects"],
+            "request_id": preview["request_id"]}
     return ProjectChange(access, package, intent, path, preview["change"], owner, card, review,
                          roots=roots, bots=bots, present=present)
 
@@ -279,7 +295,7 @@ def plan_change(access, package, intent, fleet, name):
 class CardChange:
     """One reviewed edit of a team that a person approves on a card of its own (``action``): the yes binds that very
     card, and the edit is recorded under a label made from it. A subclass sets ``card``, whose ``request_id`` and
-    ``expires_at`` are the edit's."""
+    ``expires_at`` are the edit's, and whose ``bots`` are those that restart (``restarting``)."""
 
     action = None
 
@@ -319,6 +335,16 @@ class CardChange:
         except AccessDenied:
             raise AccessDenied("preview_lapsed") from None
         if current != self.owner:
+            raise AccessDenied("preview_lapsed")
+
+    def names_all(self):
+        """Under the update lock: ``preview_lapsed`` when a bot restarts that the card didn't name."""
+        named = {(bot["fleet"], bot["bot"]) for bot in self.card["bots"]}
+        try:
+            now = restarting(self.access, self.package, self.fleet)
+        except AccessDenied:
+            raise AccessDenied("preview_lapsed") from None
+        if any((bot["fleet"], bot["bot"]) not in named for bot in now):
             raise AccessDenied("preview_lapsed")
 
     def _reserved(self):
@@ -413,13 +439,15 @@ class ProjectChange(CardChange):
     @contextmanager
     def _locked(self):
         """Under the update lock, just before the change is reserved: no team's goal is waiting to be
-        sent and no start is unfinished; an Add's or a New's copies are as they were read (``_unmoved``); a Remove's project has no
+        sent and no start is unfinished; no bot runs that the card didn't name; an Add's or a New's copies are as
+        they were read (``_unmoved``); a Remove's project has no
         open work (read here, the one read of it after the yes). Work admitted after this is carried
         through the restart by the update's own handoff, as for any update."""
         from .team_start import finish_waits, team_state
         if finish_waits(self.access, self.package.installation,
                         team_state(self.access, self.package.installation)):
             raise AccessDenied("goal_unsent")
+        self.names_all()
         if INTENTS[self.intent] == "add":
             self._unmoved()
         else:
