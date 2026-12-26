@@ -49,11 +49,13 @@ ts=$(ts_iso)
 
 # State directory for the sweep's persistent markers. It is HOST-GLOBAL: every
 # fleet's sweep on this root runs against it, their timers in the same second,
-# so every file kept here names its fleet (`<fleet>.<key>`), its bot
-# (`<bot>.<key>`), or the host (`_host.<key>`, which only the one sweep that
-# reports for the host keeps). A name without one of these is one file shared
-# by every fleet's sweep, which let one fleet's page debounce another fleet's
-# (#1903).
+# so every file kept here names its fleet (`<fleet>.<key>`), its fleet and bot
+# (`<fleet>.<bot>.<key>`: two fleets may have a bot of the same name, #1089), or
+# the host (`_host.<key>`, which only the one sweep that reports for the host
+# keeps). One is named after a manager's pane on purpose, `held-push.<pane>`: it
+# is about that pane, and holds for every sweep that pushes there. Any other name
+# is one file shared by every fleet's sweep, which let one fleet's page debounce
+# another fleet's (#1903).
 state_dir="${CLAUDLOBBY_ROOT}/state/pulse"
 mkdir -p "$state_dir"
 
@@ -192,13 +194,16 @@ _held_push_floor_holds() {
 # submitted (#1236), or not typed because the box held text, showed a menu or
 # the floor is fresh; 1 not sent; 4 not typed because the manager has no
 # session, and nothing else. A non-zero leaves the alert's window open. No
-# manager configured returns 0: there is nobody to send to.
+# manager configured returns 0: there is nobody to send to. With nobody there
+# _NOTICE_LOST is 1, so the notice does not count (episode_open).
 notify_manager() {
     local bot_dir="$1" msg="$2" target="" mgr="" mgr_socket="" rc=0 floor marker pane box_ticks
+    _NOTICE_LOST=1
     target=$(_manager_target "$bot_dir") || return 0
     [ -n "$target" ] || return 0
     mgr_socket="${target%%|*}"; mgr="${target##*|}"
     check_tmux_session "$mgr" "$mgr_socket" || return 4
+    _NOTICE_LOST=0
     floor="${FLEET_PULSE_HELD_PUSH_FLOOR_S:-$_HELD_PUSH_FLOOR_S_DEFAULT}"
     case "$floor" in ''|*[!0-9]*) floor="$_HELD_PUSH_FLOOR_S_DEFAULT" ;; esac
     marker="$state_dir/held-push.$(printf '%s' "$target" | tr -c 'A-Za-z0-9._-' '_')"
@@ -248,31 +253,44 @@ _notify_current_bot() {
     return "$rc"
 }
 
-# _alert_current_bot <suffix> <type> <text>
+# _alert_current_bot <suffix> <type> <text> [since]
 # One alert about the bot in the loop, "<bot> <type> — <text>": the debounced
 # push to its manager, then _page_manager_subject. Every per-bot alert below
 # opens here and closes in _clear_current_bot, except the reminder about a bot
 # stopped on purpose, which is not an alert (#2243), and bot_subreaper_missing,
-# which opens through _push_current_bot.
+# which opens through _push_current_bot. <since> is the start of the problem,
+# where the check knows it (debounce_notify).
 _alert_current_bot() {
-    _push_current_bot "$1" "$2" "$3"
+    _push_current_bot "$1" "$2" "$3" "${4:-}"
     _page_manager_subject "$1" "$2" "$bot_id $2 — $3"
 }
 
-# _push_current_bot <suffix> <type> <text>
+# _push_current_bot <suffix> <type> <text> [since]
 # The alert's debounced push alone, with no post to the fleet's channel: for a
 # notice whose push the manager can act on even when the bot is the manager
 # itself (bot_subreaper_missing, #2892). It closes in _clear_current_bot too.
 _push_current_bot() {
-    debounce_notify "$state_dir" "$bot_id" "$1" _notify_current_bot "$bot_id $2 — $3" "$_mgr_token" "$_RENOTIFY_AFTER_S"
+    debounce_notify "$state_dir" "$fleet.$bot_id" "$1" _notify_current_bot "$bot_id $2 — $3" "$_mgr_token" "$_RENOTIFY_AFTER_S" "${4:-}"
+}
+
+# _turn_waits_on
+# Does the open turn of the bot in the loop wait on a command the bot started itself
+# (#3229)? 0 when such a command still runs, with its program's name (or nothing, when
+# that is not one name). 1 when no turn is open, no such command runs, or nobody can
+# tell. The process list says it, not the screen, whose words change with Claude Code.
+_turn_waits_on() {
+    local _pid
+    [ -e "$_current_bot_dir/data/.turn-open" ] || return 1
+    _pid=$(bot_tmux "$_bot_socket" list-panes -t "=${session_name}:" -F '#{pane_pid}' 2>/dev/null) || return 1
+    svc_background_command "$_pid" || return 1
 }
 
 # _clear_current_bot <suffix>
 # Closes one alert's episode: its debounce marker, and the marker of its post to
 # the fleet's channel (_page_manager_subject), so the next episode posts again.
 _clear_current_bot() {
-    debounce_clear "$state_dir" "$bot_id" "$1"
-    debounce_clear "$state_dir" "$bot_id" "$1.paged"
+    debounce_clear "$state_dir" "$fleet.$bot_id" "$1"
+    debounce_clear "$state_dir" "$fleet.$bot_id" "$1.paged"
 }
 
 # _page_manager_subject <suffix> <type> <message>
@@ -289,7 +307,7 @@ _page_manager_subject() {
     bot_is_manager "$_current_bot_dir" || return 0
     [ -n "$_ESCALATION_CHAT_ID" ] || return 0
     _paged_type="$2"
-    debounce_notify "$state_dir" "$bot_id" "$1.paged" _post_manager_alert "FLEET ALERT (${fleet} manager): $3"
+    debounce_notify "$state_dir" "$fleet.$bot_id" "$1.paged" _post_manager_alert "FLEET ALERT (${fleet} manager): $3"
 }
 
 # debounce_notify's callback for _page_manager_subject: 0 once the post went
@@ -347,13 +365,12 @@ fi
 
 # --- ONE send-and-disclose primitive for every debounced reader-outage page
 # (the fold's F7): `_overdue_page`, `_events_page` and `_esc_task_page` were
-# three hand-typed copies differing only in the printf TAG and which global
-# they flagged on failure — a fourth reader-outage page would have been a
-# fourth copy. `debounce_notify` invokes its callback with exactly ONE
-# argument (the message), so each name below stays a thin wrapper naming its
-# own TAG and forwarding `_READER_PAGE_FAILED` into the flag its OWN caller
-# already reads — the guards themselves are untouched. The post of an alert
-# about the fleet manager goes through it too (_post_manager_alert, #997),
+# three hand-typed copies differing only in the printf TAG — a fourth
+# reader-outage page would have been a fourth copy. `debounce_notify` invokes its
+# callback with exactly ONE argument (the message), so each name below stays a
+# thin wrapper naming its own TAG and returning `_READER_PAGE_FAILED`: a page that
+# did not go out is not marked, so the next sweep sends it again. The post of an
+# alert about the fleet manager goes through it too (_post_manager_alert, #997),
 # which records a failure with tg-post's exit, `_READER_PAGE_RC`.
 _READER_PAGE_FAILED=0
 _READER_PAGE_RC=0
@@ -376,7 +393,7 @@ _reader_page() {  # _reader_page <tag> <message>
 # and this guard pages -- debounced, like every other notice here -- so a dark
 # watchdog is a paged watchdog. rc 0 clears the marker; any other rc is
 # disclosed on stderr and never paged (rc 2 is a call-shape bug, not an outage).
-_overdue_page() { _reader_page overdue_reader_unreachable "$1"; _OVERDUE_PAGE_FAILED=$_READER_PAGE_FAILED; }
+_overdue_page() { _reader_page overdue_reader_unreachable "$1"; return "$_READER_PAGE_FAILED"; }
 
 # A brand-new fleet pages this guard ONCE: its first pulse's pre-sweep runs before
 # the sweep's own emissions mint the fleet's identity, so the matcher refuses
@@ -393,11 +410,9 @@ _overdue_reader_guard() {
     local _why
     _why=$(grep -m1 UNREACHABLE "${_overdue_reader_err:-/dev/null}" 2>/dev/null | cut -c1-200)
     [ -n "$_ESCALATION_CHAT_ID" ] || { echo "fleet-pulse: overdue reader UNREACHABLE and no escalation chat - the watchdog is dark for overdue dispatches: ${_why}" >&2; return 0; }
-    _OVERDUE_PAGE_FAILED=0
     debounce_notify "$state_dir" "$fleet" overdue_reader_unreachable _overdue_page \
         "FLEET ALERT: the overdue reader for ${fleet} is UNREACHABLE - the watchdog cannot see overdue dispatches until the plane is restored. (${_why})" \
-        "" 600 || true
-    [ "${_OVERDUE_PAGE_FAILED:-0}" = "1" ] && debounce_clear "$state_dir" "$fleet" overdue_reader_unreachable
+        "" 600 "" || true
     return 0
 }
 
@@ -417,7 +432,7 @@ _overdue_reader_guard() {
 # Recorded to the event ledger only; deliberately no manager push, because the
 # whole point is that these are not the operator's emergency.
 _emit_new_orphans() {
-    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${2}.orphaned" _oasg _overdict _tid
+    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${fleet}.${2}.orphaned" _oasg _overdict _tid
     [ -s "$_overdue_cache" ] || return 0
     while read -r _ob _oda _oexp _oel _oasg _overdict _tid; do
         [ "$_overdict" = orphaned ] || continue
@@ -527,7 +542,7 @@ _last_turns=$(python3 -I -S -c "$_LAST_TURNS" "$LIB_DIR/lib-common.sh" "$BOTS_DI
 # ended normally: errors that come and go are one post there.
 _check_failed_turn() {
     local _nl=$'\n' _tab=$'\t' _row _ended _error _told="" _text
-    local _marker="$state_dir/$bot_id.turn_failed_alerted"
+    local _marker="$state_dir/$fleet.$bot_id.turn_failed_alerted"
     case "$_nl$_last_turns" in *"$_nl$bot_id$_tab"*) ;; *) return 0 ;; esac
     _row=$_nl$_last_turns$_nl; _row=${_row#*"$_nl$bot_id$_tab"}; _row=${_row%%"$_nl"*}
     _ended=${_row%%"$_tab"*}; _error=${_row#*"$_tab"}
@@ -536,9 +551,11 @@ _check_failed_turn() {
     _text="its last turn ended on an error ($_error) $(( ($(date +%s) - _ended) / 60 )) min ago and nothing has come after it. Send it one message: it carries on from where it stopped."
     if bot_is_manager "$bot_dir"; then
         if [ -f "$_marker" ] && marker_is_newer "$bot_dir/data/.last-tool-call" "$_marker"; then
-            debounce_clear "$state_dir" "$bot_id" turn_failed_alerted
+            debounce_clear "$state_dir" "$fleet.$bot_id" turn_failed_alerted
         fi
-        _alert_current_bot turn_failed_alerted turn_failed "$_text"
+        # Errors that come and go are one episode, which began with the first stop.
+        [ ! -e "$_marker.since" ] || _ended=""
+        _alert_current_bot turn_failed_alerted turn_failed "$_text" "$_ended"
         return 0
     fi
     [ ! -f "$_marker" ] || IFS= read -r _told < "$_marker" || true
@@ -632,8 +649,8 @@ _int_or() {  # _int_or <value> <default>
 # The noise that remains is a READ-side rollup, which #930 already owns -- this
 # event is the top line of its own measurement (6,750 of the rows it counted) --
 # so every tick still emits and a "--since 10m" question stays truthful.
-_wip_payload() {   # <state_dir> <bot_id> <repo_name> <porcelain-text>
-    local state_dir="$1" bot_id="$2" repo_name="$3" porcelain="$4"
+_wip_payload() {   # <state_dir> <fleet>.<bot> <repo_name> <porcelain-text>
+    local state_dir="$1" owner="$2" repo_name="$3" porcelain="$4"
     local total untracked tracked max key hash_file ts_file cur prev_ts now_epoch
     local unchanged=0 paths="" line shown=0 tmp
     total=$(printf '%s\n' "$porcelain" | wc -l | tr -d ' ')
@@ -655,7 +672,7 @@ _wip_payload() {   # <state_dir> <bot_id> <repo_name> <porcelain-text>
     # check 3 already uses for pane_stuck -- one idiom in this file, not two.
     # It is a FLOOR and the skill row says so: it measures since this sweep
     # first saw this state, which on a fresh marker is not when the edit landed.
-    key=$(printf '%s' "${bot_id}.${repo_name}" | tr -c 'A-Za-z0-9._-' '_')
+    key=$(printf '%s' "${owner}.${repo_name}" | tr -c 'A-Za-z0-9._-' '_')
     hash_file="$state_dir/${key}.wip_hash"
     ts_file="$state_dir/${key}.wip_ts"
     cur=$(printf '%s' "$porcelain" | md5sum 2>/dev/null | cut -d' ' -f1 \
@@ -710,7 +727,7 @@ _target_refused_page() { emit_failure_alert "$BOTS_DIR" "alert_target_refused" "
 if [ -n "${_alert_refusal:-}" ]; then
     unset CLAUDLOBBY_JOB_FD
     debounce_notify "$state_dir" "$fleet" alert_target_refused _target_refused_page \
-        "fleet-pulse escalation for ${fleet}: ${_alert_refusal}" "" 86400 || true
+        "fleet-pulse escalation for ${fleet}: ${_alert_refusal}" "" 86400 "" || true
 else
     debounce_clear "$state_dir" "$fleet" alert_target_refused
 fi
@@ -733,7 +750,7 @@ _copies_stuck_page() { emit_failure_alert "$BOTS_DIR" "connector_copies_stuck" "
 _report_stuck() {
     if [ -n "$3" ]; then
         unset CLAUDLOBBY_JOB_FD
-        debounce_notify "$state_dir" "$fleet" "$1" "$2" "$3" "" 86400 || true
+        debounce_notify "$state_dir" "$fleet" "$1" "$2" "$3" "" 86400 "" || true
     else
         debounce_clear "$state_dir" "$fleet" "$1"
     fi
@@ -898,12 +915,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
             _remind_s=$(( _STOPPED_REMIND_DAYS * 86400 ))
             _stopped_for=$(( $(date +%s) - _STOP_EPOCH ))
             if [ "$_stopped_for" -ge "$_remind_s" ]; then
-                debounce_notify "$state_dir" "$bot_id" "stopped_reminded" _notify_current_bot \
+                debounce_notify "$state_dir" "$fleet.$bot_id" "stopped_reminded" _notify_current_bot \
                     "$bot_id stopped — on purpose since $(epoch_to_iso_utc "$_STOP_EPOCH" || true) by $_STOP_BY, $(( _stopped_for / 86400 )) days ago. A reminder, not an outage: if it should run again, the manager runs claudlobby --json bot start $bot_id." "$_mgr_token" "$_remind_s"
             fi
         fi
     else
-        debounce_clear "$state_dir" "$bot_id" "stopped_reminded"
+        debounce_clear "$state_dir" "$fleet.$bot_id" "stopped_reminded"
     fi
     if [ "$_unit_missing" -eq 1 ]; then
         # one cause now: the episodes of the causes it replaces close
@@ -1115,8 +1132,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
         pane_content=$(echo "$_pane_buf" | tail -5)
         if [ -n "$pane_content" ]; then
             current_hash=$(printf '%s' "$pane_content" | md5sum 2>/dev/null | cut -d' ' -f1 || printf '%s' "$pane_content" | md5 2>/dev/null || echo "nohash")
-            hash_file="$state_dir/${bot_id}.pane_hash"
-            ts_file="$state_dir/${bot_id}.pane_ts"
+            hash_file="$state_dir/${fleet}.${bot_id}.pane_hash"
+            ts_file="$state_dir/${fleet}.${bot_id}.pane_ts"
 
             if [ -f "$hash_file" ]; then
                 prev_hash=$(cat "$hash_file")
@@ -1187,7 +1204,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
             if [ -n "$wip" ]; then
                 repo_name=$(basename "$repo_dir")
                 emit_fleet_event "wip_uncommitted" "pulse" \
-                    "$(_wip_payload "$state_dir" "$bot_id" "$repo_name" "$wip")" \
+                    "$(_wip_payload "$state_dir" "$fleet.$bot_id" "$repo_name" "$wip")" \
                     "$bot_dir" "$bot_id"
             fi
         done
@@ -1241,7 +1258,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
             emit_fleet_event "input_held" "pulse" \
                 '{"held_since_epoch":'"$held_since"',"held_seconds":'"$held_for"',"turn":"'"$_held_turn"'"}' "$bot_dir" "$bot_id"
             _alert_current_bot "held_alerted" input_held \
-                "its input box holds text that was never submitted, ${_held_what} (${held_for}s). Remedy: look at its pane first: where a menu shows (numbered options, Enter to confirm), an Enter would choose one, so press nothing. Otherwise an operator presses Enter in its pane, and one more only if the text is still there after about 10 s. If it is still there after that, stop and look: a menu or a modal may be taking the Enter. Never typed text, and do not restart (a restart discards the text)."
+                "its input box holds text that was never submitted, ${_held_what} (${held_for}s). Remedy: look at its pane first: where a menu shows (numbered options, Enter to confirm), an Enter would choose one, so press nothing. Otherwise an operator presses Enter in its pane, and one more only if the text is still there after about 10 s. If it is still there after that, stop and look: a menu or a modal may be taking the Enter. Never typed text, and do not restart (a restart discards the text)." \
+                "$held_since"
         fi
     else
         _clear_current_bot "held_alerted"
@@ -1302,7 +1320,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 *) _l_remedy="send it any prompt (KEEPALIVE_LIMIT_RESUME_ENABLED=1 in its fleet.yaml env lets keepalive do this once per limit)" ;;
             esac
             _alert_current_bot "limit_alerted" usage_limit_held \
-                "stopped by a usage limit (${_l_name:-limit}) since $(epoch_to_iso_utc "$_l_first"); it resets ${_l_text:-at a time keepalive could not read}, and the bot has not resumed. Remedy: if its limit menu is up, first choose \"Stop and wait for limit to reset\" (or \"Wait for limit to reset\") by its label (arrow keys, then Enter), never by position and never usage credits; nothing typed reaches it while it is up. Then $_l_remedy. No restart is needed."
+                "stopped by a usage limit (${_l_name:-limit}) since $(epoch_to_iso_utc "$_l_first"); it resets ${_l_text:-at a time keepalive could not read}, and the bot has not resumed. Remedy: if its limit menu is up, first choose \"Stop and wait for limit to reset\" (or \"Wait for limit to reset\") by its label (arrow keys, then Enter), never by position and never usage credits; nothing typed reaches it while it is up. Then $_l_remedy. No restart is needed." \
+                "$_l_first"
         fi
     else
         _clear_current_bot "limit_alerted"
@@ -1330,7 +1349,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
             emit_fleet_event "pane_unknown" "pulse" \
                 '{"unknown_since_epoch":'"$unknown_since"',"unknown_seconds":'"$unknown_for"'}' "$bot_dir" "$bot_id"
             _alert_current_bot "unknown_alerted" pane_unknown \
-                "keepalive has not been able to read its pane for ${unknown_for}s: no running turn, no prompt, no held box and no usage limit. Remedy: look at its pane before sending it anything. A menu or a dialog may be waiting for a key: choose an option by its label, never by its position, and never usage credits. Do not restart it first: a restart discards what the pane holds."
+                "keepalive has not been able to read its pane for ${unknown_for}s: no running turn, no prompt, no held box and no usage limit. Remedy: look at its pane before sending it anything. A menu or a dialog may be waiting for a key: choose an option by its label, never by its position, and never usage credits. Do not restart it first: a restart discards what the pane holds." \
+                "$unknown_since"
         fi
     else
         _clear_current_bot "unknown_alerted"
@@ -1370,12 +1390,41 @@ for bot_dir in "$BOTS_DIR"/*/; do
                     stall_since=$_since
                 fi
             done
-            gap=$(( now_epoch - stall_since ))
-            if [ "$gap" -ge "$threshold" ]; then
+            gap=$(( now_epoch - stall_since )) charged=$gap
+            # #3229: a turn that waits on a command the bot started (a CI watch, a
+            # wait for a reply) makes no tool call either. It has an hour, or the
+            # bot's own threshold where that is longer: a command that never ends
+            # must not hide a hang for good. Asked from ten minutes on: a command that
+            # a turn runs in the foreground has ended by then (Claude Code's usual limit
+            # for one). state/pulse/<fleet>.<bot>.turn_wait is stamped on each sweep that
+            # sees the wait, so the threshold starts again when the command ends (the alert
+            # still gives the whole gap); it holds the start of the stall whose
+            # activity_waiting row is written.
+            wait_marker="$state_dir/${fleet}.${bot_id}.turn_wait"
+            wait_data=""
+            stuck_why="while not idle (likely hung mid-task)"
+            if [ "$gap" -ge 600 ] && _wait_name=$(_turn_waits_on); then
+                wait_data='"waits_on":null'
+                [ -z "$_wait_name" ] || wait_data='"waits_on":"'"$_wait_name"'"'
+                stuck_why="while a command it started still runs${_wait_name:+ ($_wait_name)}: its turn waits on that, or hangs"
+                _wait_told=$(head -c 20 "$wait_marker" 2>/dev/null || true)
+                if [ "$gap" -ge "$threshold" ] && [ "$gap" -lt 3600 ] && [ "$_wait_told" != "$stall_since" ]; then
+                    emit_fleet_event "activity_waiting" "pulse" \
+                        "{$wait_data"',"last_tool_call_epoch":'"$last_epoch"',"elapsed_seconds":'"$gap"'}' "$bot_dir" "$bot_id"
+                    _wait_told=$stall_since
+                fi
+                printf '%s\n' "$_wait_told" > "$wait_marker" || true
+                wait_data=",$wait_data"
+                [ "$threshold" -ge 3600 ] || threshold=3600
+            else
+                _wait_seen=$(stat_mtime "$wait_marker" 2>/dev/null || echo 0)
+                [ "$_wait_seen" -le "$stall_since" ] || charged=$(( now_epoch - _wait_seen ))
+            fi
+            if [ "$charged" -ge "$threshold" ]; then
                 emit_fleet_event "activity_stuck" "pulse" \
-                    '{"last_tool_call_epoch":'"$last_epoch"',"last_no_turn_epoch":'"$last_no_turn_epoch"',"observed_since_epoch":'"$observed_since_epoch"',"spawn_epoch":'"$spawn_epoch"',"elapsed_seconds":'"$gap"'}' "$bot_dir" "$bot_id"
+                    '{"last_tool_call_epoch":'"$last_epoch"',"last_no_turn_epoch":'"$last_no_turn_epoch"',"observed_since_epoch":'"$observed_since_epoch"',"spawn_epoch":'"$spawn_epoch"',"elapsed_seconds":'"$gap$wait_data"'}' "$bot_dir" "$bot_id"
                 _alert_current_bot "activity_alerted" activity_stuck \
-                    "no tool calls for ${gap}s while not idle (likely hung mid-task)"
+                    "no tool calls for ${gap}s ${stuck_why}" "$stall_since"
             else
                 _clear_current_bot "activity_alerted"
             fi
@@ -1450,7 +1499,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 _ua_tail=""
                 [ "$_ua_tid" != "-" ] && _ua_tail=" (last task: $_ua_tid)"
                 _alert_current_bot "unassigned_alerted" worker_unassigned \
-                    "reported $_ua_status ${_ua_idle}s ago with no dispatch since${_ua_tail}"
+                    "reported $_ua_status ${_ua_idle}s ago with no dispatch since${_ua_tail}" "$_ua_rts"
             else
                 _clear_current_bot "unassigned_alerted"
             fi
@@ -1492,7 +1541,7 @@ if [ -n "$_ks_names" ]; then
     done
     debounce_notify "$state_dir" "$fleet" keepalive_silent _keepalive_silent_page \
         "keepalive for ${fleet} has not watched ${_ks_detail}, so activity_stuck is not judged for them. Remedy: look at this fleet's keepalive timer and its last run, and the keepalive-all log under the root's state/logs. A timer that is stopped or not enrolled is the operator's to start or enroll again." \
-        "" "$_RENOTIFY_AFTER_S" || true
+        "" "$_RENOTIFY_AFTER_S" "" || true
     [ ! -f "$state_dir/${fleet}.keepalive_silent" ] || printf '%s\n' "$_ks_names" > "$_ks_named"
 else
     debounce_clear "$state_dir" "$fleet" keepalive_silent
@@ -1569,18 +1618,16 @@ _ESCALATION_WINDOW="${FLEET_PULSE_ESCALATION_WINDOW:-10}"
 # reached under a declared flip has left the watchdog dark for critical fleet
 # events — paged (debounced), cleared once it reads again. Runs AFTER the
 # escalation and summary reads, which are what discover the outage.
-_events_page() { _reader_page events_reader_unreachable "$1"; _EVENTS_PAGE_FAILED=$_READER_PAGE_FAILED; }
+_events_page() { _reader_page events_reader_unreachable "$1"; return "$_READER_PAGE_FAILED"; }
 _events_reader_guard() {
     if [ "${_EVENTS_SOURCE:-}" != unreachable ]; then
         debounce_clear "$state_dir" "$fleet" events_reader_unreachable
         return 0
     fi
     [ -n "$_ESCALATION_CHAT_ID" ] || { echo "fleet-pulse: events reader UNREACHABLE and no escalation chat - the watchdog is dark for critical fleet events: ${_events_why}" >&2; return 0; }
-    _EVENTS_PAGE_FAILED=0
     debounce_notify "$state_dir" "$fleet" events_reader_unreachable _events_page \
         "FLEET ALERT: the events reader for ${fleet} is UNREACHABLE - critical fleet events cannot be judged until the plane is restored. (${_events_why})" \
-        "" 600 || true
-    [ "${_EVENTS_PAGE_FAILED:-0}" = "1" ] && debounce_clear "$state_dir" "$fleet" events_reader_unreachable
+        "" 600 "" || true
     return 0
 }
 
@@ -1626,7 +1673,7 @@ _seen_keep() {
     done < "$1"
     mv "$_keep" "$1"
 }
-_esc_task_page() { _reader_page task_escalated_reader "$1"; _ESC_TASK_PAGE_FAILED=$_READER_PAGE_FAILED; }
+_esc_task_page() { _reader_page task_escalated_reader "$1"; return "$_READER_PAGE_FAILED"; }
 _esc_task_seen="$state_dir/${fleet}.escalated"
 _task_escalations() {
     [ -n "$_ESCALATION_CHAT_ID" ] || return 0
@@ -1639,11 +1686,9 @@ _task_escalations() {
         _why=$(tail -1 "$_rows_err" 2>/dev/null | cut -c1-200)
         unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: escalated reader UNREACHABLE (rc=$_rc): ${_why} - a manager waiting on the human cannot be seen this pass" >&2
-        _ESC_TASK_PAGE_FAILED=0
         debounce_notify "$state_dir" "$fleet" escalated_reader_unreachable _esc_task_page \
             "FLEET ALERT: the escalated-task reader for ${fleet} is UNREACHABLE - a manager raising a task for you cannot be seen until the plane is restored. (${_why})" \
-            "" 600 || true
-        [ "${_ESC_TASK_PAGE_FAILED:-0}" = "1" ] && debounce_clear "$state_dir" "$fleet" escalated_reader_unreachable
+            "" 600 "" || true
         rm -f "$_rows" "$_rows_err"
         return 0
     fi
@@ -1818,6 +1863,7 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
             fi
             _esc_marker="$state_dir/${fleet}.escalation_${_crit_type}"
             if [ "$_affected_count" -ge "$_ESCALATION_THRESHOLD" ]; then
+                episode_open "$_esc_marker"
                 # Debounce: only fire once per 10 minutes
                 _should_fire=1
                 if [ -f "$_esc_marker" ]; then
@@ -1826,11 +1872,12 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
                 fi
                 if [ "$_should_fire" -eq 1 ]; then
                     _esc_fire_types="$_esc_fire_types $_crit_type"
-                    _esc_fire_parts="${_esc_fire_parts:+$_esc_fire_parts; }$_crit_type on ${_affected_count} bots (${_affected_bots# })"
+                    _esc_words=$(episode_words)
+                    _esc_fire_parts="${_esc_fire_parts:+$_esc_fire_parts; }$_crit_type on ${_affected_count} bots (${_affected_bots# })${_esc_words:+, $_esc_words}"
                 fi
             else
                 # Condition cleared — remove debounce marker
-                rm -f "$_esc_marker" 2>/dev/null || true
+                debounce_clear "$state_dir" "$fleet" "escalation_$_crit_type" 2>/dev/null || true
             fi
         done
         if [ -n "$_esc_fire_types" ]; then
@@ -1843,7 +1890,10 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
                 "$LIB_DIR/tg-post.sh" "$_msg" 2>&1) || _esc_rc=$?
             for _crit_type in $_esc_fire_types; do
                 if [ "$_esc_rc" -eq 0 ]; then
-                    touch "$state_dir/${fleet}.escalation_${_crit_type}"
+                    _esc_marker="$state_dir/${fleet}.escalation_${_crit_type}"
+                    touch "$_esc_marker"
+                    episode_open "$_esc_marker"
+                    episode_said "$_esc_marker"
                 else
                     # DO NOT touch the marker. It is what suppresses re-firing
                     # for the whole debounce window, so touching it on failure
@@ -1930,7 +1980,7 @@ _failed_units() {
         if _claudlobby_runtime_bound && [ -n "$_ESCALATION_CHAT_ID" ]; then
             debounce_notify "$state_dir" "$fleet" failed_units_reader_refused _units_page \
                 "FLEET ALERT: the failed-units read for ${fleet} is refused - a failed job unit cannot be seen until it reads again. (${_why})" \
-                "" "$_RENOTIFY_AFTER_S" || true
+                "" "$_RENOTIFY_AFTER_S" "" || true
         fi
         rm -f "$_json" "$_err" "$_rows"
         return 0

@@ -85,9 +85,36 @@ class OwnerMessages:
         return matches[0]
 
     @admitted_action
-    def send(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
-             recipient_uid: str, request_id: str, text: str,
-             expected_grant: OwnerMessageGrant, provenance: dict | None = None) -> ApplicationOutcome:
+    def send(self, reader: VerifiedReader, **asked) -> ApplicationOutcome:
+        """One ordinary send in an admission of its own (``_send``)."""
+        return self._send(reader, **asked)
+
+    @admitted_action
+    def inspect(self, reader: VerifiedReader, **asked) -> OwnerMessageObservation:
+        """Read an earlier send's proof in an admission of its own (``_inspect``)."""
+        return self._inspect(reader, **asked)
+
+    @admitted_action
+    def send_and_inspect(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
+                         recipient_uid: str, request_id: str, text: str,
+                         expected_grant: OwnerMessageGrant,
+                         provenance: dict | None = None) -> OwnerMessageObservation:
+        """Send, then read that send's proof, both inside this one admission.
+
+        Each of the two still authorizes for itself, selectors included. What
+        changes about the service between them is the next request's to see. A
+        failure of either ends the admission with it: whoever then inspects the
+        original request does so with ``inspect``, in an admission of its own.
+        """
+        original = dict(fleet=fleet, fleet_uid=fleet_uid, recipient_uid=recipient_uid,
+                        request_id=request_id, expected_grant=expected_grant)
+        self._send(reader, **original, text=text, provenance=provenance)
+        with phase("inspect"):
+            return self._inspect(reader, **original)
+
+    def _send(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
+              recipient_uid: str, request_id: str, text: str,
+              expected_grant: OwnerMessageGrant, provenance: dict | None = None) -> ApplicationOutcome:
         """Authorize one ordinary send; reuse canonical idempotency and proof.
 
         Exceptions may follow a committed/native effect. Keep the original
@@ -130,10 +157,9 @@ class OwnerMessages:
             self._authorize(reader, fleet_uid, grant)
             return result
 
-    @admitted_action
-    def inspect(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
-                recipient_uid: str, request_id: str,
-                expected_grant: OwnerMessageGrant) -> OwnerMessageObservation:
+    def _inspect(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
+                 recipient_uid: str, request_id: str,
+                 expected_grant: OwnerMessageGrant) -> OwnerMessageObservation:
         """Read the original request and receiver proof, with no native effect."""
         grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
         recipient = ctx.bots[self._target(ctx, recipient_uid)]

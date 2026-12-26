@@ -17,7 +17,8 @@ and enforces a commit ceiling below that code. For a ceiling, inspect the
 actual installed script and its configured input; a setting in new source is not
 proof. Confirm that expiry keeps holding instead of releasing it, let any running
 pull finish, and prevent concurrent manual pulls. Keep the source hold until
-conversion is verified; it is not permission to cross the ceiling.
+conversion is verified (the managed installation's `host update status` shows how
+far its update got); it is not permission to cross the ceiling.
 
 On Linux, the updater targets `systemctl --user` units. Ordinary system-level
 units, foreign unit ownership or an incomplete roster require a separately

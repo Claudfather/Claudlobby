@@ -439,9 +439,10 @@ SPAWN_CALLS = {("os", "spawn" + suffix) for suffix in EXEC_SUFFIXES}
 # Other callables that take a command first: counted when given an argv literal.
 LIKELY = {"run", "Popen", "check_output", "check_call", "call", "which", "_sh", "_run", "create_subprocess_exec"}
 # Tools that run the command after their options (and, for some, one or more arguments).
-# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call.
-WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "setsid": 0, "nice": 0, "env": 0,
-            "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
+# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call;
+# lib-common.sh's read_changing_folder takes the folder before the command that reads it.
+WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "read_changing_folder": 1,
+            "setsid": 0, "nice": 0, "env": 0, "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
 TOOL = re.compile(r"/?[A-Za-z_][\w.+/-]*")
 
 
@@ -847,8 +848,8 @@ TOOLS = {
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
-        "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
-    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
+        "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uniq", "uptime", "wc")},
+    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
     "bwrap": "refuses",
@@ -893,9 +894,9 @@ UNRESOLVED = {
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
-    # plan also runs the installed environment's Python for inspection, _head runs the Git command that
-    # installation.py's checkout check hands it, and _changed_switches runs the candidate's Python, twice
-    "claudlobby/git_update.py": 7,
+    # plan runs the installed environment's Python for inspection, and _something_to_do for its look; _head runs the
+    # Git command that installation.py's checkout check hands it, and _changed_switches the candidate's Python, twice
+    "claudlobby/git_update.py": 8,
     # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
     "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,

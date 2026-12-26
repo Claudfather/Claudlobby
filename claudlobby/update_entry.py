@@ -300,10 +300,13 @@ def _render_candidate(store, record, package):
     """
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
-    options = {}
+    options, warnings = {}, []
     if record.get("mission_edit"):
-        if record["mission_edit"].get("kind") == "projects":
+        kind = record["mission_edit"].get("kind")
+        if kind == "projects":
             from .projects_edit import reviewed_declaration
+        elif kind == "settings":
+            from .settings_edit import reviewed_declaration
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
@@ -312,12 +315,15 @@ def _render_candidate(store, record, package):
         options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
     try:
-        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)
+        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
+                                            validation_warning=warnings.append, **options)
     except ConfigInputChanged as exc:
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
+    if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
+        record["render_warnings"] = warnings
     store.save(record)
 
 
@@ -376,7 +382,19 @@ def _switches(argv):
     return 0
 
 
+def _something_to_do(argv):
+    """Read-only entry, like `_switches`: what an update to this installed version would take in, in words, or null
+    (nothing_to_do.something_to_do). The updater holds the update lock meanwhile."""
+    from .nothing_to_do import something_to_do
+
+    directory, _ = argv
+    print(json.dumps(something_to_do(read_installation(Path(directory)).data_root)))
+    return 0
+
+
 def main(argv=None):
+    if argv is not None and argv[1:2] == ["something-to-do"]:
+        return _something_to_do(argv)
     if argv is not None and argv[1:2] == ["inspect"]:
         return _inspect(argv)
     if argv is not None and argv[1:2] == ["switches"]:

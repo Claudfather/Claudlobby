@@ -65,6 +65,10 @@ def test_owner_service_keeps_literal_arguments_and_operator_environment(tmp_path
     _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "socket": None}})
     with pytest.raises(ValueError, match="absolute native Tailscale control socket"):
         _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "tailscale_socket": "relative.sock"}})
+    with pytest.raises(ValueError) as refused:
+        _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "script": "/opt/other/claudlobby"}})
+    assert str(refused.value) == ("plane-owner runs the installed claudlobby command; "
+                                  "configure its origin and paths, not script")
 
 
 def test_owner_service_is_dormant_until_configured(tmp_path, monkeypatch):

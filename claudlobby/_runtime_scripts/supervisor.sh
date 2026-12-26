@@ -212,6 +212,18 @@ svc_start_cause_note() {
     return 0
 }
 
+# svc_bot_start_loop <unit>: one word for this unit's start, for the Python readers (host doctor). It is
+# service_is_crash_looping's (lib-common.sh), and `overdue` where that says `starting` and
+# service_is_starting no longer does: a start past its time. The watchdogs ask both. Reads only.
+svc_bot_start_loop() (
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    service_is_crash_looping "$1" || true
+    if [ "$CRASH_LOOP_VERDICT" = starting ] && ! service_is_starting "$1"; then
+        CRASH_LOOP_VERDICT=overdue
+    fi
+    printf '%s\n' "$CRASH_LOOP_VERDICT"
+)
+
 # The note itself, in a subshell that loads lib-common.sh (a no-op where it is
 # already loaded). Every refusal is said here and returns 0, so a nonzero rc
 # means the load itself failed: lib-common.sh exits when it cannot start.
@@ -452,10 +464,11 @@ svc_disenroll() {
 # saved installed placement and target from the active activation journal after
 # checking the complete native inventory. These verbs never discover a label
 # from mutable bot.conf and never remove a differently owned definition.
-# SOURCE INSTALLED TARGET [BOT_DIR CAUSE]: the call that starts the unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# SOURCE INSTALLED TARGET [BOT_DIR CAUSE [ask]]: the call that starts the unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With "ask", on Linux, systemd takes
+# the start and answers at once: the unit may still wait out its delay.
 svc_bot_enroll_exact() {
-    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" state
+    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}" state
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
@@ -478,14 +491,14 @@ svc_bot_enroll_exact() {
     case "$_OS:$state" in
         Linux:*' loaded active')
             systemctl --user enable "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded inactive')
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded failed')
             systemctl --user reset-failed "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin:'unchanged unloaded inactive')
             _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
@@ -788,25 +801,40 @@ _svc_stop_look_locked() {
 
 # svc_background_name <pane_pid>
 # The name of the program a bot left running in the background, or nothing when that
-# is not one name. Claude Code runs a command in a shell that loads its own snapshot
-# file; the program is that shell's child. Only the name is printed, never the
-# arguments, which can hold a secret: some programs put them in their title, so it is
-# the first word. A path with a space in it may be a folder name or a path and its
-# arguments: nobody can tell, so that program has no name.
+# is not one name.
 svc_background_name() {
-    case "$1" in ''|*[!0-9]*) return 0 ;; esac
-    { ps -axwwo pid=,ppid=,args= && echo '--' && ps -axo pid=,comm=; } 2>/dev/null | LC_ALL=C awk -v root="$1" '
+    svc_background_command "$1" || true
+}
+
+# svc_background_command <pane_pid>
+# Does a command that Claude Code started still run in this session? 0 when one does,
+# with the name of its program, or with nothing when that is not one name; 1 when none
+# does; 2 when the processes cannot be read. Claude Code runs a command in a shell that
+# loads its own snapshot file; the program is that shell's child. Only the name is
+# printed, never the arguments, which can hold a secret: some programs put them in
+# their title, so it is the first word. A path with a space in it may be a folder name
+# or a path and its arguments: nobody can tell, so that program has no name.
+svc_background_command() {
+    case "$1" in ''|*[!0-9]*) return 2 ;; esac
+    { ps -axwwo pid=,ppid=,args= && echo '--' && ps -axo pid=,comm= && echo '=='; } 2>/dev/null | LC_ALL=C awk -v root="$1" '
+        function below(at) {
+            for (; at in up && at != root && at > 1; at = up[at]) ;
+            return at == root
+        }
         $0 == "--" { names = 1; next }
+        $0 == "==" { whole = 1; next }
         !names { up[$1] = $2; if (index($0, "/shell-snapshots/")) shell[$1] = 1; next }
         { pid = $1; sub(/^ *[0-9]+ +/, ""); sub(/ +$/, ""); if (/^\/.* /) $0 = ""; sub(/ .*/, ""); sub(/^.*\//, ""); name[pid] = $0 }
         END {
+            if (!whole) exit 2
+            for (pid in shell) if (below(pid)) runs = 1
             for (pid in up) {
                 if (!(up[pid] in shell) || pid in shell) continue
-                for (at = pid; at in up && at != root && at > 1; at = up[at]) ;
-                if (at == root && name[pid] ~ /^[A-Za-z0-9._+-]+$/ && length(name[pid]) <= 64 && !seen[name[pid]]++) { n++; one = name[pid] }
+                if (below(pid) && name[pid] ~ /^[A-Za-z0-9._+-]+$/ && length(name[pid]) <= 64 && !seen[name[pid]]++) { n++; one = name[pid] }
             }
             if (n == 1) printf "%s", one
-        }' || true
+            exit !runs
+        }'
 }
 
 # Exact native-session generation; hooks additionally prove their nearest
@@ -1440,10 +1468,11 @@ svc_activation_pause() {
     case "$_OS:$SVC_ACT_LOAD" in Linux:masked|Darwin:unloaded) return 0 ;; *) return 3 ;; esac
 }
 
-# FILE TARGET SAVED [BOT_DIR CAUSE]: the call that starts a bot's unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# FILE TARGET SAVED [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With `ask`, Linux is asked for
+# that start and it is not waited for: the unit's boot delay goes by meanwhile.
 svc_activation_resume() {
-    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}"
+    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}"
     [ -f "$file" ] || { _svc_activation_unknown "restore installed file before resume: $file"; return 3; }
     _svc_activation_saved "$saved" || return 3
     _svc_activation_read "$file" "$target" || return 3
@@ -1455,7 +1484,7 @@ svc_activation_resume() {
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ] || return 3
             if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then
-                _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+                _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             fi
             ;;
         Darwin)
@@ -1466,6 +1495,8 @@ svc_activation_resume() {
     esac
     _svc_activation_read "$file" "$target" || return 3
     [ "$SVC_ACT_LOAD" = "$SVC_ACT_OLD_LOAD" ] || return 3
+    # Nothing can be said yet of a start that was only asked for.
+    [ -z "$ask" ] || return 0
     # Restoring a launchd definition also restores its normal launch policy;
     # the activation owner sequences those starts and owns readiness checks.
     [ "$_OS" = Darwin ] || [ "$SVC_ACT_ACTIVE" = "$SVC_ACT_OLD_ACTIVE" ]
@@ -1474,10 +1505,10 @@ svc_activation_resume() {
 # Exact candidate start after the publication owner verified bytes and quiet
 # ownership. The coordinator holds EX and arms the release-bound unit grant.
 # No enable/install/discovery: timers are started by their exact .timer target.
-# FILE TARGET [BOT_DIR CAUSE]: the call that starts a bot's unit notes CAUSE
-# for its start-bot.sh (_svc_noted_start).
+# FILE TARGET [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes CAUSE
+# for its start-bot.sh (_svc_noted_start). `ask` is svc_activation_resume's.
 svc_activation_start() {
-    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}"
+    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}" ask="${5:-}"
     [ -f "$file" ] || { _svc_activation_unknown "missing candidate: $file"; return 3; }
     case "$_OS" in
         Linux)
@@ -1500,7 +1531,7 @@ svc_activation_start() {
             }
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'loaded inactive' ] || return 3
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin)
             _svc_activation_read "$file" "$target" || return 3

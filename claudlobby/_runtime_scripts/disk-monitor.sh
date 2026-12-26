@@ -20,7 +20,8 @@
 # A folder that cannot be read in full is marked "incomplete" and the run
 # goes on to the next bot. The script then exits 1. This is a host job: its
 # failure is recorded, and pages nobody until a host recipient is declared
-# (#1611).
+# (#1611). A file that a bot deletes while its folder is measured is no
+# failure (read_changing_folder).
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,11 +110,11 @@ for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
             # prints what it counted: mark this bot's figure and go on.
             # `trap - ERR`: bash 3.2 can fire the inherited trap inside the
             # substitution for a failure that is handled here.
-            if ! size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1); then
+            if ! size=$(trap - ERR; read_changing_folder "$data_dir" du -sh "$data_dir" | cut -f1); then
                 size="${size:-unknown} (incomplete)"
                 UNREAD="${UNREAD:+$UNREAD, }$bot_name/data"
             fi
-            log_line "  $bot_name/data: $size"
+            log_line "  $bot_name/data: ${size:-unknown}"
         fi
     done
 done

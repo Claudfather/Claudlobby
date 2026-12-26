@@ -203,6 +203,13 @@ def _image(value, *, prefix=None):
             "tail_sha256": hashlib.sha256(tail).hexdigest()}
 
 
+def _is_still(value, saved):
+    """Whether the transcript is still the one of this saved image. Its device number does not count: macOS gives a
+    volume one when it mounts it, so after a restart the same file can have another. The inode, the size and the hash
+    of its end still have to be the same, and the path is part of the session."""
+    return {**_image(value, prefix=saved["size"]), "device": saved.get("device")} == saved
+
+
 def observe(adapter, bot_dir, label, tmpdir, *, caller=None, process_start=False):
     args = ((str(caller) if caller is not None else "", "start") if process_start
             else (str(caller),) if caller is not None else ())
@@ -259,6 +266,43 @@ def _provider_session(bot_dir, account, current):
     if current["process_start"] != expected:
         raise NativeSessionError("native provider PID record belongs to another process start or domain")
     return identity
+
+
+def running_version(bot_dir):
+    """The Claude Code version the bot's running session started with.
+
+    ``(True, "X.Y.Z")`` when Claude Code's own record for the recorded process
+    names this session, ``(False, None)`` when that process is gone, and
+    ``(None, None)`` when it cannot be told. A report for a person (`host
+    doctor`), so nothing here raises or decides anything: it reads the bot's
+    receipt and that one process's record, and never enumerates either.
+    """
+    try:
+        current = read(Path(bot_dir))
+        pid = int(current["process"].split(":")[1])
+        if pid <= 0:
+            return None, None
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False, None
+        path = _plain(Path(current["account"]) / "sessions" / f"{pid}.json")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            content = stream.read(TAIL_BYTES + 1)
+        record = json.loads(content) if len(content) <= TAIL_BYTES else {}
+        if (record.get("pid") != pid or record.get("sessionId") != current["session_id"]
+                or record.get("cwd") != current["cwd"]
+                or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", record["version"])):
+            return None, None
+        # A process id is reused. Where the record's start is this kernel's tick
+        # count, a process that started at another time is not the session.
+        started, table = str(record.get("procStart", "")), Path(f"/proc/{pid}/stat")
+        if started.isdigit() and table.exists() and table.read_text().rpartition(")")[2].split()[19] != started:
+            return False, None
+        return True, record["version"]
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None, None
 
 
 def _launch_identity(bot_dir, account, launch, current):
@@ -355,7 +399,7 @@ def verify(bot_dir, proof):
         raise NativeSessionError("native checkpoint proof is invalid")
     value = proof["session"]
     _binding(value, bot_dir, value["label"], value["tmpdir"])
-    if read(bot_dir) != value or _image(value, prefix=proof["transcript"]["size"]) != proof["transcript"]:
+    if read(bot_dir) != value or not _is_still(value, proof["transcript"]):
         raise NativeSessionError("native checkpoint session/transcript differs from the original proof")
 
 
@@ -416,7 +460,7 @@ def launch(bot_dir, label, tmpdir, account):
         else:
             # A recorded process, or a launch whose session wrote its transcript though its
             # capture never landed (#2748): --session-id refuses an id already in use.
-            if value["checkpoint"] is not None and _image(value, prefix=value["checkpoint"]["size"]) != value["checkpoint"]:
+            if value["checkpoint"] is not None and not _is_still(value, value["checkpoint"]):
                 raise NativeSessionError("native transcript changed before continuation launch")
             _image(value)
             mode = "resume"

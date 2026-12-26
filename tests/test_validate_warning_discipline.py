@@ -10,6 +10,7 @@ gate. ``--strict`` is untouched and checked here too.
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import re
@@ -346,6 +347,63 @@ def test_a_direct_append_reads_uncategorized_and_shifts_nothing():
         ("topology", "a"), (UNCATEGORIZED, "b"), ("dead-flag", "c"),
     ]
     assert sum(report.warning_categories.values()) == len(report.warnings)
+
+
+# ── a warning without its text (#2153) ──────────────────────────────────────
+
+
+def _rows(report: ValidationReport) -> list[dict]:
+    rows = report.without_text("example")
+    assert [row["category"] for row in rows] == [kind for kind, _ in report.categorized()]
+    assert all(row["team"] == "example" and row["meaning"] for row in rows)
+    return rows
+
+
+def test_a_warning_without_its_text_names_its_bots_and_a_credentials_variable(fleet_dir, monkeypatch):
+    """Each bot's own warning names that bot, a folded one every bot it reaches, and the team's own none."""
+    _env(monkeypatch)
+    monkeypatch.delenv("TELEGRAM_TOKEN_LEAD")
+    _grow(fleet_dir, defaults="    observability:\n      reap_days: 30\n",
+          bots={"w3": "      reports_to: nobody\n      model: made-up\n"})
+    (fleet_dir / ".env").write_text("PLANE_SHADOW_ENABLED=1\n")
+    report = _validate(fleet_dir)
+    said = {(row["category"], tuple(row["bots"]), row["key"]) for row in _rows(report)}
+    assert {("env-unset", ("lead",), "TELEGRAM_TOKEN_LEAD"), ("dead-flag", (), "PLANE_SHADOW_ENABLED"),
+            ("topology", ("w3",), None), ("model-unknown", ("w3",), None),
+            ("retired-key", ("lead", "worker-1", *WORKERS), None)} <= said
+    for row, text in zip(_rows(report), report.warnings):
+        if named := re.match(r"bot '([^']+)'", text):
+            assert row["bots"] == [named[1]], text
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("GITHUB_PAT", True), ("A_1", True), ("TELEGRAM_BOT_TOKEN_LEAD_2", True),
+    ("TOKEN", False), ("made_up_token_0123456789", False), ("GITHUB_PAT_x", False), ("1_A", False), ("", False),
+    ("GITHUB_PAT\n", False), ("A B_C", False), (None, False)])
+def test_only_what_looks_like_a_variables_name_is_kept_as_one(name, shown):
+    """A person writes the name into a file, and can paste the token itself there."""
+    report = ValidationReport()
+    report.warn("env-unset", f"bot 'lead': {name} is not set", bots=["lead"], key=name)
+    [row] = _rows(report)
+    assert row == {"category": "env-unset", "meaning": WARNING_CATEGORIES["env-unset"], "team": "example",
+                   "bots": ["lead"], "key": name if shown else None}
+
+
+def test_a_direct_append_has_a_meaning_and_no_bot():
+    report = ValidationReport()
+    report.warnings.append("appended by hand")
+    report.warn("obs-range", "second", bots=["lead"])
+    assert [(row["category"], row["bots"]) for row in _rows(report)] == [(UNCATEGORIZED, []), ("obs-range", ["lead"])]
+
+
+def test_every_warning_about_an_unset_variable_or_a_flag_passes_its_name():
+    """Without it, two missing tokens of one bot would read as one cause."""
+    named = {"env-unset", "env-empty", "dead-flag", "credential-reserved"}
+    calls = [node for node in ast.walk(ast.parse(Path(validator_module.__file__).read_text()))
+             if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("warn", "add") and node.args]
+    about = [node for node in calls if getattr(node.args[0], "value", None) in named
+             or getattr(node.args[0], "id", "") == "env_kind"]
+    assert len(about) >= 9 and [node.lineno for node in about if "key" not in {k.arg for k in node.keywords}] == []
 
 
 def test_the_summary_leads_with_the_largest_category_and_states_its_cap():

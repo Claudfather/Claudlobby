@@ -1,0 +1,3 @@
+### Added — an empty `event list` says which fleet and filters it looked at (#1585)
+
+An empty answer could be read as "nothing is recorded", also when the fleet, the bot or the time window was not the one meant. Under "No events found." the command now names the fleet and each filter it applied, and says `no --since` when no time limit was given. With `--bot` naming a bot, it adds that the filter matches the bot an event is about, not a bot it only names, and, where the fleet's manifest was read and has no such bot, that this fleet has no bot of that name. `event list --json` carries `fleet` and `filters` in every answer. An answer with events prints as before.

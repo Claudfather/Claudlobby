@@ -270,7 +270,7 @@ def test_detail_explicit_projections_and_consistent_actor_labels(tmp_path):
     assignment = task["assignments"][0]
     assert set(assignment) == {"assignment_id", "task_id", "assignee_uid", "assigned_by_uid", "expected_by",
         "dispatch_message_id", "occurred_at", "state", "assignee_alias", "assignee_short", "assigned_by_alias",
-        "assigned_by_short", "terminal_event", "history", "history_window"}
+        "assigned_by_short", "terminal_event", "history", "history_window", "brief"}
     assert assignment["assignee_short"] == "one" and assignment["assigned_by_short"] == "mgr"
     assert task["current_assignment"] is None
     for event in [*task["history"], task["terminal_event"], *assignment["history"], assignment["terminal_event"]]:
@@ -359,6 +359,50 @@ def test_detail_retains_canonical_reports_outside_recent_feed_with_lineage_admis
     assert all(m["report"]["state"] == "captured" for m in thread["messages"])
     assert not thread["task_events"]  # The dialog already has bounded task history.
     assert hashlib.sha256(db_file(tmp_path).read_bytes()).hexdigest() == before
+
+
+def test_each_assignment_has_what_its_bot_was_given_to_do(tmp_path, monkeypatch):
+    _seed(tmp_path)
+    with sqlite3.connect(db_file(tmp_path)) as conn:
+        conn.execute("UPDATE assignments SET dispatch_msg_id=NULL")  # as `assignment deliver` leaves it
+    c = client(tmp_path)
+    assert [a["brief"] for a in c.get(URL).json()["data"]["task"]["assignments"]] == [None], "nothing on record"
+
+    def told(body, **change):
+        emit_batch(tmp_path, [{"event_type": "communication", "emitter": "t", "fleet": "engineering", "payload": {
+            "msg_id": "msg_" + uuid4().hex, "sender": "bot:engineering/mgr", "recipient": "bot:engineering/one",
+            "message_class": "task_request", "command_type": "task", "work_item_id": TASK,
+            "assignment_id": "asg_" + "a" * 32, "body": body, **change}}], require_commit=True)
+    (tmp_path / "state/plane/capture.json").write_text(json.dumps({"*": "full"}))
+    told("Compare three shops.\nNote what each does well.")
+    told("Somebody else's", assignment_id="asg_" + "f" * 32)
+    told("A chat about it", message_class="chat", command_type=None)
+    data = c.get(URL).json()["data"]
+    task = data["task"]
+    assert [a["brief"] for a in task["assignments"]] == ["Compare three shops.\nNote what each does well."]
+    assert task["current_assignment"]["brief"] == task["assignments"][0]["brief"]
+    # Past the limit the text goes, and the task stays.
+    budget = len(json.dumps(data, ensure_ascii=False).encode()) - 90
+    with monkeypatch.context() as small:
+        small.setattr(view, "_TASK_DETAIL_BYTES", budget)
+        limited = c.get(URL).json()
+    assert limited["state"] == "ok" and limited["data"]["task"]["title"] == task["title"]
+    assert limited["data"]["task"]["assignments"][0]["brief"] is None
+    assert len(json.dumps(limited["data"], ensure_ascii=False).encode()) <= budget
+
+    # An older assignment names its message itself. It is this task's, and whole, or there is no text.
+    def names(**change):
+        message = "msg_" + uuid4().hex
+        told("The named one", msg_id=message, assignment_id=None, **change)
+        with sqlite3.connect(db_file(tmp_path)) as conn:
+            conn.execute("UPDATE assignments SET dispatch_msg_id=? WHERE assignment_id=?", (message, "asg_" + "a" * 32))
+        return message, c.get(URL).json()["data"]["task"]["assignments"][0]["brief"]
+    message, brief = names()
+    assert brief == "The named one"
+    with sqlite3.connect(db_file(tmp_path)) as conn:
+        conn.execute("UPDATE communications SET truncated=1 WHERE msg_id=?", (message,))
+    assert c.get(URL).json()["data"]["task"]["assignments"][0]["brief"] is None
+    assert names(work_item_id="wi_" + "f" * 32)[1] is None
 
 
 def test_report_count_and_byte_limits_preserve_task_detail(tmp_path, monkeypatch):

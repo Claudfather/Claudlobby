@@ -36,6 +36,7 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby import connectors
 from claudlobby.commands.core import cmd_warm_cache
 from tests.conftest import (
     SubprocessRecorder,
@@ -46,6 +47,7 @@ from tests.conftest import (
     launched,
     load_test_fleet,
     make_paths,
+    shipped_servers,
     warm_cache_args,
     write_bot_mcp,
     write_npm_package,
@@ -150,9 +152,9 @@ def _write_composed(fleet_dir: Path, bot: str = "lead") -> Path:
 
 
 def _shipped_as_of(name: str) -> str:
-    """A shipped fragment's date, read from the library, so a pin move that
+    """A shipped server's date, read from the library, so a pin move that
     moves its date (1e) needs no edit here."""
-    return json.loads((REPO / "library" / "mcp" / f"{name}.json").read_text())["_resolve_as_of"]
+    return shipped_servers()[name].as_of
 
 
 def _equip_dated(fleet_dir: Path, servers: dict[str, dict], as_of: str = AS_OF) -> None:
@@ -227,14 +229,8 @@ class TestTheComposerWrapsEveryLocalServer:
         )
 
     def test_no_server_starts_any_other_way(self, fleet_dir: Path):
-        # Every shipped fragment with a command, composed: each goes through the launcher.
-        shipped = sorted(p.stem for p in (REPO / "library" / "mcp").glob("*.json"))
-        local = []
-        for name in shipped:
-            frag = json.loads((REPO / "library" / "mcp" / f"{name}.json").read_text())
-            if any(isinstance(v, dict) and v.get("command") for k, v in frag.items()
-                   if not k.startswith("_")):
-                local.append(name)
+        # Every shipped server with a command, composed: each goes through the launcher.
+        local = [name for name, server in shipped_servers().items() if server.wire.get("command")]
         assert len(local) >= 10, local  # a negative that asserts nothing is no evidence
         equip_bot_with_mcp(fleet_dir, dict.fromkeys(local))
         composed = _compose(fleet_dir)
@@ -245,16 +241,12 @@ class TestTheComposerWrapsEveryLocalServer:
 
 
 class TestTheComposerDatesEachLocalServer:
-    """1e: the entry carries its fragment's `_resolve_as_of`, beside --needs, so
+    """1e: the entry carries its server's date, beside --needs, so
     the launcher starts the copy installed as of that day. A dated entry names
     no global binary: a dated server never runs one."""
 
     def test_every_dated_shipped_fragment_composes_its_date(self, fleet_dir: Path):
-        dated = {}
-        for path in sorted((REPO / "library" / "mcp").glob("*.json")):
-            frag = json.loads(path.read_text())
-            if frag.get("_resolve_as_of"):
-                dated[path.stem] = frag["_resolve_as_of"]
+        dated = {name: server.as_of for name, server in shipped_servers().items() if server.as_of}
         assert len(dated) >= 12, dated  # a negative that asserts nothing is no evidence
         # The fixture fleet's own github.json (`gh mcp`) would shadow the shipped one.
         (fleet_dir / "library" / "mcp" / "github.json").unlink()
@@ -306,65 +298,53 @@ class TestEveryShippedLocalServerIsPinnedAndDated:
     checked. Moving a pin moves its date with it."""
 
     @staticmethod
-    def lacks(frag: dict, launch, g) -> list[str]:
+    def lacks(wire: dict, as_of, launch, g) -> list[str]:
         out = []
-        local = [(k, v) for k, v in g.servers_in(frag) if v.get("command") in g.WARM_RUNTIMES]
-        for key, server in local:
+        if wire.get("command") in g.WARM_RUNTIMES:
             # Any date will do here: it asks only whether the pin has a copy.
-            if launch.copy_pin(g, server["command"], server.get("args", []), "2000-01-01") is None:
-                out.append(f"{key}: no exact pin a copy can run from")
-        if local and not launch.is_date(frag.get("_resolve_as_of")):
-            out.append("no _resolve_as_of date")
+            if launch.copy_pin(g, wire["command"], wire.get("args", []), "2000-01-01") is None:
+                out.append("no exact pin a copy can run from")
+            if not launch.is_date(as_of):
+                out.append("no date")
         return out
 
-    SHIPPED = sorted(
-        p.name for p in (REPO / "library" / "mcp").glob("*.json")
-        if any(isinstance(v, dict) and v.get("command") in ("npx", "uvx")
-               for k, v in json.loads(p.read_text()).items() if not k.startswith("_"))
-    )
+    SHIPPED = {name: server for name, server in shipped_servers().items() if server.wire.get("command") in ("npx", "uvx")}
 
     def test_the_sweep_sees_the_shipped_servers(self):
         assert len(self.SHIPPED) >= 15, self.SHIPPED
-        # The GitHub App's server starts inside its token wrapper (`_wrapper`),
+        # The GitHub App's server starts inside its token wrapper (`wrapper`),
         # and gws had no pin before 1e: both are swept, not skipped.
-        assert {"github-app.json", "gws.json"} <= set(self.SHIPPED), self.SHIPPED
+        assert {"github-app", "gws"} <= set(self.SHIPPED), self.SHIPPED
 
     @pytest.mark.parametrize("name", SHIPPED)
     def test_each_has_an_exact_pin_and_a_date(self, name, launch, g):
-        frag = json.loads((REPO / "library" / "mcp" / name).read_text())
-        assert self.lacks(frag, launch, g) == []
+        assert self.lacks(self.SHIPPED[name].wire, self.SHIPPED[name].as_of, launch, g) == []
 
-    def test_fragments_that_name_one_pin_carry_one_date(self, launch, g):
+    def test_servers_that_name_one_pin_carry_one_date(self, launch, g):
         """A copy is per pin and date, so two dates on one pin install the
-        package twice. github-app.json starts the GitHub server from
-        github.json's copy, so this holds those two together too."""
+        package twice. `github-app` starts the GitHub server from `github`'s
+        copy, so this holds those two together too."""
         dates: dict[tuple[str, str], dict[str, object]] = {}
-        for name in self.SHIPPED:
-            frag = json.loads((REPO / "library" / "mcp" / name).read_text())
-            for _key, server in g.servers_in(frag):
-                pin = launch.copy_pin(g, server.get("command"), server.get("args", []), "2000-01-01")
-                if pin is not None:
-                    dates.setdefault((server["command"], pin[0]), {})[name] = frag.get("_resolve_as_of")
+        for name, server in self.SHIPPED.items():
+            pin = launch.copy_pin(g, server.wire["command"], server.wire.get("args", []), "2000-01-01")
+            if pin is not None:
+                dates.setdefault((server.wire["command"], pin[0]), {})[name] = server.as_of
         shared = {pin: by for pin, by in dates.items() if len(by) > 1}
-        # Positive controls: pins that more than one shipped fragment names.
+        # Positive controls: pins that more than one shipped server names.
         assert {("npx", GH_SPEC), ("npx", "mcp-remote@0.1.38")} <= set(shared), shared
         assert {pin: by for pin, by in shared.items() if len(set(by.values())) > 1} == {}
 
-    @pytest.mark.parametrize("frag, lacking", [
-        ({"s": {"command": "npx", "args": ["-y", "pkg@1.0.0"]}}, ["no _resolve_as_of date"]),
-        ({"s": {"command": "npx", "args": ["-y", "pkg"]}, "_resolve_as_of": AS_OF},
-         ["s: no exact pin a copy can run from"]),
-        ({"s": {"command": "uvx", "args": ["pkg", "--x"]}, "_resolve_as_of": AS_OF},
-         ["s: no exact pin a copy can run from"]),
-        ({"s": {"command": "uvx", "args": ["--from", "pkg>=1", "pkg"]}, "_resolve_as_of": AS_OF},
-         ["s: no exact pin a copy can run from"]),
-        ({"s": {"command": "uvx", "args": ["--from", "pkg==1.0", "pkg"]}, "_resolve_as_of": "2026-5-9"},
-         ["no _resolve_as_of date"]),
-        ({"s": {"command": "uvx", "args": ["--from", "pkg==1.0", "pkg"]}, "_resolve_as_of": AS_OF}, []),
-        ({"s": {"command": "/bin/sh", "args": ["-c", "exec x"]}}, []),
+    @pytest.mark.parametrize("command, args, as_of, lacking", [
+        ("npx", ["-y", "pkg@1.0.0"], None, ["no date"]),
+        ("npx", ["-y", "pkg"], AS_OF, ["no exact pin a copy can run from"]),
+        ("uvx", ["pkg", "--x"], AS_OF, ["no exact pin a copy can run from"]),
+        ("uvx", ["--from", "pkg>=1", "pkg"], AS_OF, ["no exact pin a copy can run from"]),
+        ("uvx", ["--from", "pkg==1.0", "pkg"], "2026-5-9", ["no date"]),
+        ("uvx", ["--from", "pkg==1.0", "pkg"], AS_OF, []),
+        ("/bin/sh", ["-c", "exec x"], None, []),
     ], ids=["no-date", "npx-unpinned", "uvx-unpinned", "uvx-range", "bad-date", "both", "not-fetched"])
-    def test_the_rule_fails_a_fragment_without_them(self, frag, lacking, launch, g):
-        assert self.lacks(frag, launch, g) == lacking
+    def test_the_rule_fails_a_server_without_them(self, command, args, as_of, lacking, launch, g):
+        assert self.lacks({"command": command, "args": args}, as_of, launch, g) == lacking
 
 
 # --- the parse ------------------------------------------------------------------
@@ -401,8 +381,9 @@ class TestTheArgumentsAreTheComposersShape:
     def test_the_composer_and_the_launcher_agree_on_a_date(self, launch, value, fleet_dir):
         from claudlobby.mcp_direct import fragment_as_of
 
-        frag = {} if value is None else {"_resolve_as_of": value}
-        assert bool(fragment_as_of(frag, make_paths(fleet_dir))) == launch.is_date(value)
+        paths = make_paths(fleet_dir)
+        (fleet_dir / "library" / "mcp" / "demo.json").write_text(json.dumps({"_resolve_as_of": value}))
+        assert bool(fragment_as_of(connectors.find_server(paths, "demo"), paths)) == launch.is_date(value)
 
     def test_the_cutoff_is_the_end_of_the_day_in_utc(self, launch):
         # npm reads a bare date as the START of the day; uv as its end, locally.
@@ -1491,7 +1472,7 @@ class TestValidateWarnsOfTheOldGithubAppShape:
         equip_bot_with_mcp(fleet_dir, {"github-app": None})
         warned, errors = self._found(fleet_dir)
         assert len(warned) == 1 and '"_wrapper": "github-app-mcp-wrapper.py"' in warned[0], warned
-        assert "library/mcp/README.md" in warned[0] and errors == []
+        assert "library/connectors/README.md" in warned[0] and errors == []
 
     def test_the_shipped_fragment_does_not(self, fleet_dir: Path):
         equip_bot_with_mcp(fleet_dir, {"github-app": None})

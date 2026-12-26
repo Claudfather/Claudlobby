@@ -205,7 +205,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # tells the manager while the bot sits idle after it (_check_failed_turn).
     "turn_failed": "notice",
     # A turn a restart cut off, or one Claude refused for its sign-in (start-bot.sh
-    # found data/.turn-open or data/.signed-out at a resumed start): keepalive's one recovery prompt once the bot is idle, submitted
+    # found data/.turn-open or data/.signed-out at a resumed start), or background work a restart
+    # ended (data/.turn-tasks): keepalive's one recovery prompt once the bot is idle, submitted
     # (work_resume_prompt, the record the fleet digest times the next report
     # from), or not sent (work_resume_failed, raised through emit_failure_alert,
     # anchored on the fleet like every FLEET ALERT, and never retried).
@@ -229,6 +230,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # fleet-pulse pushes it to the manager, but as routing, not a fault.
     "worker_unassigned": "notice",
     "pane_stuck": "notice",
+    # #3229: a turn that waits on a command the bot started, past the threshold of
+    # activity_stuck and under its hour; one row for each wait, no push.
+    "activity_waiting": "notice",
     "wip_uncommitted": "notice",
     # #2332: a browser outside a render scope, pushed to the manager once; a report,
     # never a fault the pulse can fix, and the pulse never stops it.
@@ -492,6 +496,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # A person wrote down how much of the week's limit is used (usage_reading, #2461). An event of no team,
     # because all teams on the computer can use the same login. Kept for good.
     "usage_reading": "notice",
+    # Each start of the computer, with how the boot before it ended (host_boot_record, #1644, #995). An event of
+    # no team. Kept for good: one row a boot.
+    "host_rebooted": "notice",
 }
 
 # ---------------------------------------------------------------------------

@@ -503,11 +503,11 @@ def test_brief_alerts_read_the_plane_and_omit_when_it_is_unreachable(tmp_path, m
     _land(root, "w2", "service_down", fresh, {"unit": "x"})                         # another bot's
     degraded = []
     alerts = _alerts_section(paths, "w1", int(now.timestamp()), degraded)
-    assert [(a["type"], a["data"]) for a in alerts] == [("session_missing", {"session": "w1"})]
+    assert [(a["type"], a["data"]) for a in alerts["shown"]] == [("session_missing", {"session": "w1"})]
     assert not any(d.field == "alerts" and d.mode == "omitted" for d in degraded)
     _drop_plane(root)
     degraded = []
-    assert _alerts_section(paths, "w1", int(now.timestamp()), degraded) == []
+    assert _alerts_section(paths, "w1", int(now.timestamp()), degraded) == {}
     assert any(d.field == "alerts" and d.mode == "omitted"
                and ("unreachable" in d.reason.lower() or "no plane db" in d.reason) for d in degraded), degraded
 

@@ -21,6 +21,7 @@ The idle marker is a special case: keepalive touches `data/.idle` when it classi
 Each row in the protocol keeps what its event means and what the manager does; the rest of the row is here.
 
 - `activity_stuck` — Uses marker-file mtime comparison, not pane regex.
+- `activity_waiting` — The process list says that a turn waits: a shell that loaded Claude Code's snapshot file still runs under the bot's session. It is asked only while `data/.turn-open` is there, and from ten minutes after the last tool call, when a command run in the foreground has normally ended. When the command ends, the threshold of `activity_stuck` starts again. Where the processes cannot be read, `activity_stuck` is judged as if nothing ran.
 - `keepalive_silent` — fleet-pulse keeps the epoch it first saw each live, supervised bot unwatched in `state/pulse/<fleet>.<bot>.unwatched`, and the bots the open episode names in `<fleet>.keepalive_silent.named`; a bot not among them sends the alert again at once. It is raised through the FLEET ALERT primitive, so it reaches the manager's pane and the alert channel. The threshold is each bot's own (`OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD`; at `0` the sweep names the bot on stderr instead).
 - `usage_limit_held` — `reset` and `reset_epoch` name when it was due; `resume` says whether keepalive's one resume is `off`, `armed`, or already `tried`. While the menu is up, typed text goes to the menu, not the bot, so the framework's own sends refuse rather than type into it.
 - `pane_stuck` — Note: a live spinner animates the pane, so an animated-but-hung bot shows up as `activity_stuck`, not `pane_stuck`.
@@ -76,7 +77,7 @@ The per-type loop: (That loop is over **type strings**, never bot paths — the 
 | `unit_failed` | fleet-pulse, once an episode, for an owned unit in the failed state (#2532) | the fleet for one of its own units (bot `fleet`); the host for a host unit |
 | `compaction_not_proven` | keepalive, once a request: no compaction proven within 10 minutes of the `/compact` it typed (#1053) | the bot |
 | `compaction_carry_on_failed` | keepalive, once a request made with `--carry-on`: the one line after the proof did not go in (#3779) | the bot |
-| `work_resume_failed` | keepalive, as a FLEET ALERT, once per turn a restart cut off or Claude refused for its sign-in: the one recovery prompt was not submitted, and nothing retries; the reason names the bot | the fleet, read as bot `fleet` |
+| `work_resume_failed` | keepalive, as a FLEET ALERT, once per turn a restart cut off or Claude refused for its sign-in, or per restart that ended background work: the one recovery prompt was not submitted, and nothing retries; the reason names the bot | the fleet, read as bot `fleet` |
 | `signin_restart_failed` | keepalive, as a FLEET ALERT, once per saved sign-in: a new Claude sign-in is saved for a bot Claude had signed out, and the restart that would use it failed. Nothing retries: restart the bot the reason names | the fleet, read as bot `fleet` |
 | `project_clone_failed` | `start-bot.sh`, once per start, for each declared project whose copy it could not make | the bot |
 | `key_problem_opened`, `key_problem_reminded` | the hourly key check, once when a key a bot needs fails, then at 1, 3 and 7 days and weekly while it does, and when a bot joins or leaves the problem | the fleet, read as bot `fleet` |

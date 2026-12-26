@@ -177,8 +177,16 @@ def test_config_reads_report_unbuilt_resources_as_unavailable(tmp_path, capsys, 
     for command in (["config", "validate"], ["config", "explain", "fleet.name"]):
         result, capture = _call(capsys, ["--root", str(tmp_path), *command, "--json"], 6)
         assert result["error"]["code"] == "unavailable"
-        assert "sealed release" in result["error"]["hint"]
+        assert result["error"]["hint"] == "Run the installed claudlobby command."
         assert "private build detail" not in capture.out + capture.err
+
+
+def test_config_validate_without_a_library_after_path_resolution_says_what_to_run(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(context, "load_context", lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        RuntimeError("private build detail")))
+    result, capture = _call(capsys, ["--root", str(tmp_path), "config", "validate", "--json"], 6)
+    assert result["error"]["hint"] == "Run the installed claudlobby command."
+    assert "private build detail" not in capture.out + capture.err
 
 
 def test_workstream_import_failure_keeps_owner_text_out_of_the_result(monkeypatch):

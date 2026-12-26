@@ -1,0 +1,49 @@
+title: Shopify
+
+keys:
+  SHOPIFY_ACCESS_TOKEN:
+    description: Shopify Admin API access token
+    level: fleet
+    secret: true
+    docs:
+      - https://shopify.dev/docs/api/admin-graphql
+      - https://shopify.dev/docs/api/usage/response-codes
+      - https://shopify.dev/docs/api/usage/versioning
+    read: 2026-12-19
+    check:
+      kind: graphql
+      request: POST https://${SHOPIFY_STORE_DOMAIN}/admin/api/2026-10/graphql.json
+      send: {X-Shopify-Access-Token: "${SHOPIFY_ACCESS_TOKEN}"}
+      shape: {SHOPIFY_STORE_DOMAIN: '[A-Za-z0-9][A-Za-z0-9-]*\.myshopify\.com'}
+      query: "query{products(first:1){nodes{id}}}"
+      error: errors.0.extensions.code
+      codes:
+        lacks_permission: [ACCESS_DENIED]
+        no_answer: [THROTTLED, INTERNAL_SERVER_ERROR]
+      # Shopify's 403 is about the shop, not the key.
+      lacks_permission: []
+      needs: read the store's products
+  SHOPIFY_STORE_DOMAIN:
+    description: Shopify store domain (e.g. mystore.myshopify.com)
+    level: fleet
+    secret: false
+
+server:
+  command: npx
+  args: [-y, '@ajackus/shopify-mcp-server@1.1.0']
+  env:
+    SHOPIFY_ACCESS_TOKEN: ${SHOPIFY_ACCESS_TOKEN}
+    SHOPIFY_STORE_DOMAIN: ${SHOPIFY_STORE_DOMAIN}
+  as_of: 2026-05-09
+  tools:
+    read_only:
+      [getAbandonmentReport, getConversionReport, getCustomReport, getCustomer, getCustomerAnalytics,
+       getFinancialSummary, getInventoryLevels, getInventoryReport, getMarketingReport, getOrder, getProduct,
+       getProductAnalytics, getSalesReport, getShippingZones, getShopInfo, getTrafficReport, listAbandonedCheckouts,
+       listBlogs, listCollections, listCompanies, listCustomers, listDiscounts, listDraftOrders, listFulfillmentOrders,
+       listGiftCards, listLocations, listMarkets, listMetaobjects, listOrders, listPages, listPriceRules, listProducts,
+       listThemes, listTransactions, listWebhooks]
+    ask:
+      [adjustInventory, createArticle, createCompany, createDiscountCode, createDraftOrder, createFulfillment,
+       createGiftCard, createMetaobject, createPage, createProduct, createRedirect, createRefund, createWebhook,
+       setMetafield, updateProduct]

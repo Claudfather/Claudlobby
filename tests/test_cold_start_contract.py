@@ -161,16 +161,15 @@ def test_example_ids_in_onboarding_docs_are_obviously_fake(doc: Path):
     )
 
 
-# --- Staging and activation never take --fleet or --seed (#2567) ---------------
+# --- The update and a render preview never take --fleet or --seed (#2567) ------
 
-# `config plan`, `config diff PLAN_ID` and `host activate` cover the whole host, and
-# each refuses --fleet and --seed ("host preparation rejects --fleet and --seed",
-# `_host_root` in claudlobby/commands/releases.py), so a doc that passes either stages
-# nothing. After `config plan`, argparse reads a bare `--fleet X` as `--fleet-path X`.
-# The form that works is the sealed CLI with an explicit --root on every command
-# (library/protocols/canary-rollout.md).
+# `host update apply`, `host update continue` and `config diff FINGERPRINT` cover the
+# whole computer, and each refuses --fleet and --seed ("host update cannot select a
+# fleet" in claudlobby/git_update.py, "host preparation rejects --fleet and --seed"
+# in claudlobby/commands/releases.py), so a doc that passes either does nothing.
+# `config diff` without a fingerprint reads the committed outputs and takes --fleet.
 _HOST_WIDE = re.compile(
-    r"\bconfig\s+plan\b|\bhost\s+activate\b|\bconfig\s+diff\s+(?:--json\s+)*(?!-)[^\s;&|]"
+    r"\bhost\s+update\s+(?:apply|continue)\b|\bconfig\s+diff\s+(?:--json\s+)*(?!-)[^\s;&|]"
 )
 _FLEET_OR_SEED = re.compile(r"(?<![\w-])--(?:fleet|seed)(?![\w-])")
 _SPAN_RE = re.compile(r"`([^`\n]+)`")
@@ -210,7 +209,7 @@ def _command_docs() -> list[Path]:
 
 
 def test_no_doc_passes_fleet_or_seed_to_staging_or_activation():
-    """A stranger following our own procedure must stage something (#2567).
+    """A stranger following our own procedure must not be refused (#2567).
     CHANGELOG.md is not read: it records what was, not what to type."""
     offenders = [
         f"{doc.relative_to(REPO_ROOT)}:{line}: {command.strip()}"
@@ -221,7 +220,7 @@ def test_no_doc_passes_fleet_or_seed_to_staging_or_activation():
     assert not offenders, (
         "these pass --fleet or --seed to a host-wide command, which refuses it:\n  "
         + "\n  ".join(offenders)
-        + "\nUse the sealed CLI with --root on every command and no --fleet "
+        + "\nUse the installation's stable CLI with --root and no --fleet or --seed "
         "(library/protocols/canary-rollout.md)."
     )
 

@@ -36,19 +36,37 @@ class PlaneUnreachable(RuntimeError):
     empty (#1216)."""
 
 
-def fleet_heartbeat_series(conn, fleet: str, now: datetime,
-                           bot: str | None = None) -> dict[str, list[tuple[datetime, str]]]:
+def fleet_heartbeat_series(conn, fleet: str, now: datetime, bot: str | None = None,
+                           days: int = 7) -> dict[str, list[tuple[datetime, str]]]:
     """``{bot name (lower-cased): [(instant, state), ...]}`` for one fleet (or
     its one ``bot``) from the plane — the alias's tail is the bot's name,
     matched case-insensitively like every per-bot plane read (a case-variant
     alias mints a second identity; the series are merged in time order)."""
     from .plane.utilization import heartbeat_series      # lazy: that module imports the math from here
     out: dict[str, list[tuple[datetime, str]]] = {}
-    for alias, entries in heartbeat_series(conn, now=now, fleet=fleet, bot=bot).items():
+    for alias, entries in heartbeat_series(conn, now=now, fleet=fleet, days=days, bot=bot).items():
         out.setdefault(alias.rsplit("/", 1)[-1].lower(), []).extend(entries)
     for entries in out.values():
         entries.sort(key=lambda e: e[0])
     return out
+
+
+def present_state_series(conn, fleet: str, now: datetime,
+                         bot: str | None = None) -> dict[str, list[tuple[datetime, str]]]:
+    """``fleet_heartbeat_series`` for a read that shows the present: what each bot
+    does, since when, and its last 24 hours.
+
+    It reads one day, and the seven days only of a bot whose state is older than
+    that day. So of ``compute_bot_utilization``'s answer the ``_7d`` fields are
+    not to be used: for them, read ``fleet_heartbeat_series``.
+    """
+    series = fleet_heartbeat_series(conn, fleet, now, bot, days=1)
+    for name, entries in series.items():
+        state = entries[-1][1]
+        if state in ("BUSY", "IDLE") and _find_state_transition(entries, state) == entries[0][0]:
+            # The week's place is looked for on its own: after wrong clocks it can lie behind the day's.
+            series[name] = fleet_heartbeat_series(conn, fleet, now, name).get(name, entries)
+    return series
 
 
 @dataclass
@@ -211,11 +229,13 @@ def compute_fleet_utilization(
     now: datetime | None = None,
     *,
     fleet: str | None = None,
+    moments: list[datetime] | None = None,
 ) -> list[BotUtilization]:
     """Compute utilization for all bots (or a subset) in a fleet, from the
     plane. *fleet* names the plane's rows (default: the overlay's name); a
     plane that cannot answer raises ``PlaneUnreachable`` — never a rollup of
-    zeros."""
+    zeros. *moments* gets the time of every sample of these bots, those that
+    found no session too."""
     if now is None:
         now = datetime.now(timezone.utc)
     from .brief import plane_session
@@ -229,6 +249,12 @@ def compute_fleet_utilization(
         )
     try:
         series = fleet_heartbeat_series(plane.conn, plane.fleet, now)
+        if moments is not None:
+            from .plane.utilization import down_moments      # lazy, as above
+            names = {name.lower() for name in bot_names}
+            moments.extend(at for name in names for at, _ in series.get(name, ()))
+            moments.extend(at for alias, seen in down_moments(plane.conn, now=now, fleet=plane.fleet).items()
+                           if alias.rsplit("/", 1)[-1].lower() in names for at in seen)
         work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
                                fleet=plane.fleet, bot_names=bot_names, since=now - LONGEST)
         shares = work_shares(work, now)

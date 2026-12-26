@@ -21,11 +21,12 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import task_questions, task_recheck
+from claudlobby import brief, task_questions, task_recheck
 from claudlobby.plane.daemon import PlaneDaemon
 from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.emit_api import emit_batch
 from tests.plane_fixtures import F, _stdlib_readers, plane_root, ro
+from tests.test_sample_gaps import ANN, BEN, Team, at
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_task_questions import asked  # noqa: F401
 
@@ -110,11 +111,17 @@ def _uptime_scene(tmp_path, figures=False):
 
 @pytest.mark.parametrize("since", ["window", "all"])
 def test_a_bots_uptime_has_the_rows_of_the_reads_of_everything(tmp_path, since):
-    args = (f"bot:{F}/W1", _ago(60) if since == "window" else "")  # the alias in another case, as the reader takes it
+    since = _ago(60) if since == "window" else ""
     with ro(_uptime_scene(tmp_path)) as conn:
-        for new, old, more in ((PR.HEARTBEAT_ENTRIES_SQL, EVERY_SAMPLE, ()), (PR.RESTART_EVENTS_SQL, EVERY_RESTART, (F,))):
-            rows = sorted(tuple(row) for row in conn.execute(new, args + more))
-            assert rows and rows == sorted(tuple(row) for row in conn.execute(old, args))
+        restarts = PR.keepalive_restarts(conn, F.upper(), since)  # names in another case, as the readers take them
+        assert set(restarts) == {f"bot:{F}/w1", f"bot:{F}/w2"}
+        for bot in ("W1", "W2"):
+            args = (f"bot:{F}/{bot}", since)
+            rows = sorted(tuple(row) for row in conn.execute(PR.HEARTBEAT_ENTRIES_SQL, args))
+            assert rows and rows == sorted(tuple(row) for row in conn.execute(EVERY_SAMPLE, args))
+            assert sorted(restarts[args[0].lower()]) == sorted(when for (when,) in conn.execute(EVERY_RESTART, args))
+            entries = PR.keepalive_entries(conn, F, bot, since)
+            assert PR.keepalive_entries(conn, F, bot, since, restarts) == entries and (restarts[args[0].lower()][0], "RESTART") in entries
 
 
 @FIGURES
@@ -132,6 +139,25 @@ def test_a_bots_uptime_is_read_from_its_own_samples_and_its_fleets_window(tmp_pa
         _sample(F, "w2", n), _sample("g", "w1", n), _event("tool_call", "g", "w1", n / 2),
         _event("tool_call", F, "w2", 3000 + n))])
     assert read() == (found, short)
+
+
+def test_fleet_uptime_reads_the_restarts_once_for_all_bots_of_the_team(tmp_path, monkeypatch, capsys):
+    team = Team(tmp_path, monkeypatch, capsys)
+    team.serve(ann=ANN, ben=BEN)
+    _record(team.data, [{**_event("keepalive_restart", F, bot, 0), "occurred_at": at(clock).isoformat()}
+                        for bot, clock in (("ann", "05:00:00"), ("ann", "08:00:00"), ("ben", "06:00:00"))])
+    sent: list[str] = []
+    opened = brief.plane_session
+
+    def traced(*args):
+        plane, note = opened(*args)
+        plane.conn.set_trace_callback(sent.append)
+        return plane, note
+
+    monkeypatch.setattr(brief, "plane_session", traced)
+    data, _text = team.run("uptime", "--window", "24h")
+    assert {bot: found["24h"]["restart_events"] for bot, found in data["bots"].items()} == {"ann": 2, "ben": 1}
+    assert len([sql for sql in sent if "keepalive_restart" in sql]) == 2, "once for --json and once for the text"
 
 
 @FIGURES

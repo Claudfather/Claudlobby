@@ -71,10 +71,11 @@ def keep(root: Path, record: dict, *, team: str, bot: str, minutes: int, now: fl
 
 
 def waiting(root: Path, team: str) -> dict[str, list[Path]]:
-    """The copies of the messages to this team's bots, by bot, the oldest first."""
+    """The copies of the messages to this team's bots, by bot, the oldest first. A file that ``keep`` did not name is none."""
     found: dict[str, list[Path]] = {}
     for path in sorted((Path(root) / FOLDER / team).glob("*/*.json")):
-        found.setdefault(path.parent.name, []).append(path)
+        if named(path):
+            found.setdefault(path.parent.name, []).append(path)
     return found
 
 
@@ -101,7 +102,8 @@ def read(path: Path) -> dict | None:
         item = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    if not isinstance(item, dict) or type(item.get("until")) is not int:
+    if (not isinstance(item, dict) or type(item.get("until")) is not int
+            or path.suffix == ".json" and item.get("message_id") != named(path).message_id):
         raise ValueError("a waiting message's copy is not whole")
     return item
 
@@ -124,6 +126,6 @@ def standing(root: Path, message_id: str) -> dict | None:
         return None
     if item is None:
         return None
-    before = sum(1 for other in path.parent.glob("*.json") if other.name < path.name)
+    before = sum(1 for other in path.parent.glob("*.json") if other.name < path.name and named(other))
     until = datetime.fromtimestamp(item["until"], timezone.utc).isoformat(timespec="seconds")
     return {"held_for": "idle", "held_until": until, "waiting_before": before}

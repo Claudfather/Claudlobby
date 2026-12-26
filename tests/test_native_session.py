@@ -338,6 +338,41 @@ def test_continuation_refuses_binding_drift_without_overwriting_receipt(bound, d
     assert (b.bot / "data" / native.NAME).read_bytes() == before
 
 
+def _saved_with(b, field, other):
+    """A proof of the session, on disk too, in which one value of the transcript is another than the one it has now."""
+    proof = native.checkpoint(b.bot, b.label, b.tmpdir, b.adapter, operation_id="original")
+    image = {**proof["transcript"], field: other}
+    session = {**proof["session"], "checkpoint": image}
+    native._write(b.bot, session, expected=proof["session"])
+    return {**proof, "session": session, "transcript": image}
+
+
+# macOS gives a volume its device number when it mounts it: after a restart the same file can have another one (#3988).
+SAVED_WITH = pytest.mark.parametrize("field, other", [("device", 0), ("inode", 0), ("tail_sha256", "0" * 64)])
+
+
+@SAVED_WITH
+def test_a_stopped_session_is_the_same_one_although_its_device_number_changed(bound, field, other):
+    proof = _saved_with(bound, field, other)
+    if field == "device":
+        bot_operations.verify_checkpoint_after_stop(bound.bot, proof)
+    else:
+        with pytest.raises(native.NativeSessionError, match="differs from the original proof"):
+            bot_operations.verify_checkpoint_after_stop(bound.bot, proof)
+
+
+@SAVED_WITH
+def test_a_stopped_session_starts_again_although_its_device_number_changed(bound, field, other):
+    b = bound
+    proof = _saved_with(b, field, other)
+    if field == "device":
+        assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", b.receipt["session_id"])
+    else:
+        with pytest.raises(native.NativeSessionError, match="changed before continuation launch"):
+            native.launch(b.bot, b.label, b.tmpdir, b.account)
+        assert native.read(b.bot) == proof["session"]
+
+
 @pytest.mark.parametrize("mutation", ["prefix", "truncate", "replacement"])
 def test_stopped_proof_allows_appended_session_end_but_refuses_lost_prefix(bound, mutation):
     b = bound

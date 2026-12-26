@@ -170,6 +170,41 @@ def test_interrupted_tree_resume_uses_frozen_bytes_and_preserves_mutable_childre
     assert not list(external.parent.glob(".claudlobby-config-*"))
 
 
+# macOS gives a volume its device number when it mounts it, so a restart of the computer can change it.
+@pytest.mark.parametrize("saved, refusal", [
+    (lambda row: row.get("work", {}).get("identity"), "replacement workspace changed"),
+    (lambda row: row.get("identity"), "foreign configuration change")], ids=["workspace", "new-folder"])
+@pytest.mark.parametrize("part", [0, 1], ids=["device", "inode"])
+def test_a_switch_that_was_cut_off_goes_on_although_its_device_number_changed(
+        proposal, monkeypatch, saved, refusal, part):
+    plan, runtime, _, _, _, installation = proposal
+    folder, original_replace = runtime / "bot/data", install._replace
+    def cut_off(source, target):
+        original_replace(source, target)
+        if target == folder:
+            raise InterruptedError("after the new folder took its place")
+    with _publication_store(plan, installation) as store:
+        install.prepare_publication(plan, store)
+        with monkeypatch.context() as patch:
+            patch.setattr(install, "_replace", cut_off)
+            with pytest.raises(InterruptedError, match="took its place"):
+                install.apply_publication(plan, store)
+        record = store.load()
+        identities = [identity for identity in map(saved, record["publication"]["rows"]) if identity]
+        assert identities
+        for identity in identities:
+            identity[part] += 1
+        store.save(record)
+    with _publication_store(plan, installation) as store:
+        if part:
+            with pytest.raises(install.ConfigInstallError, match=refusal):
+                install.apply_publication(plan, store)
+        else:
+            assert install.apply_publication(plan, store) == "applied"
+            assert install.apply_publication(plan, store) == "applied"
+            assert folder.is_dir() and not list(runtime.rglob(".claudlobby-config-*"))
+
+
 def test_changed_foreign_target_and_backup_tamper_refuse_before_writes(proposal):
     plan, runtime, external, _, settings, installation = proposal
     with _publication_store(plan, installation) as store:

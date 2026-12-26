@@ -22,14 +22,14 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby import connectors
 from claudlobby.composer import (
-    _mcp_deprecation,
     _resolve_integration_grants,
     _resolve_mcp_permissions,
     compose_settings_local,
 )
 from claudlobby.config import BotConfig, FleetConfig, McpEntry
-from claudlobby.loader import integration_tool_grants, parse_frontmatter
+from tests.conftest import shipped_servers
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
@@ -272,26 +272,13 @@ class TestUnionLayerWriteGuard:
         assert "mcp__shopify__updateProduct" not in allow
 
 
-def _split_fragment_names() -> list[str]:
-    """Every shipped fragment declaring a read/write split — self-extending pin."""
-    names = []
-    for frag_path in sorted((REPO_DIR / "library" / "mcp").glob("*.json")):
-        contract = json.loads(frag_path.read_text()).get("_permissions_contract") or {}
-        if contract.get("read_only_tools") is not None:
-            names.append(frag_path.stem)
-    return names
+#: Every shipped server whose tools are split into reads and writes — self-extending pin.
+SPLIT = {name: server for name, server in shipped_servers().items() if server.read_only is not None}
+SPLIT_FRAGMENTS = list(SPLIT)
 
-
-SPLIT_FRAGMENTS = _split_fragment_names()
-
-# A deprecated fragment keeps its own contract and no integration mirrors it, so
-# the mirror pin covers the current fragments; Printify's is pinned at the end.
-MIRRORED_FRAGMENTS = [
-    name
-    for name in SPLIT_FRAGMENTS
-    if "_deprecated"
-    not in json.loads((REPO_DIR / "library" / "mcp" / f"{name}.json").read_text())
-]
+# The guide of a deprecated server grants none of its tools, so the test of the
+# guides covers the current servers; Printify's is pinned at the end.
+MIRRORED_FRAGMENTS = [name for name, server in SPLIT.items() if server.deprecated is None]
 
 
 class TestShippedLibraryContent:
@@ -488,23 +475,17 @@ class TestShippedLibraryContent:
         },
     }
 
-    def _contract(self, name: str) -> dict:
-        frag = json.loads((REPO_DIR / "library" / "mcp" / f"{name}.json").read_text())
-        return frag["_permissions_contract"]
-
     def _tool_grants(self, name: str) -> list[str]:
-        # The production reader — the mirror is pinned through the same code
-        # path _resolve_integration_grants composes from.
-        return integration_tool_grants(Paths(root=REPO_DIR, fleet_dir=REPO_DIR, package=source_package()), name)
+        # The production reader, which _resolve_integration_grants composes from.
+        paths = Paths(root=REPO_DIR, fleet_dir=REPO_DIR, package=source_package())
+        return connectors.find_guide(paths, name).tool_grants
 
     def test_shipped_split_fragments_discovered(self):
         assert {"shopify", "printify"} <= set(SPLIT_FRAGMENTS)
 
     @pytest.mark.parametrize("name", SPLIT_FRAGMENTS)
     def test_read_only_is_subset_of_tools(self, name):
-        contract = self._contract(name)
-        read_only = set(contract["read_only_tools"])
-        tools = set(contract["tools"])
+        read_only, tools = set(SPLIT[name].read_only), set(SPLIT[name].tools)
         # <= not <: a PURE-READ server (KNOWN_WRITES[name] == []) legitimately has
         # read_only == tools. A write-bearing server must keep its writes out of
         # the read set, so for those the subset is strict.
@@ -519,16 +500,17 @@ class TestShippedLibraryContent:
         get_*/list_* heuristic must be explicitly vetted in
         VERIFIED_NONSTANDARD_READS[name]."""
         allowed = self.VERIFIED_NONSTANDARD_READS.get(name, set())
-        for tool in self._contract(name)["read_only_tools"]:
+        for tool in SPLIT[name].read_only:
             assert self.READ_NAME_RE.match(tool) or tool in allowed, (
                 f"{tool} is not get_*/list_* and is not vetted in "
                 f"VERIFIED_NONSTANDARD_READS[{name!r}]"
             )
 
     @pytest.mark.parametrize("name", MIRRORED_FRAGMENTS)
-    def test_integration_grants_mirror_read_only_exactly(self, name):
-        contract = self._contract(name)
-        expected = {f"mcp__{name}__{t}" for t in contract["read_only_tools"]}
+    def test_a_shipped_guide_grants_its_servers_reads_and_nothing_beside_them(self, name):
+        """The reads come from the server's own list, so there is no second list to
+        compare. What this finds is a folder whose ``tool_grants`` adds to them."""
+        expected = {f"mcp__{name}__{t}" for t in SPLIT[name].read_only}
         assert set(self._tool_grants(name)) == expected
 
     @pytest.mark.parametrize("name", SPLIT_FRAGMENTS)
@@ -538,13 +520,12 @@ class TestShippedLibraryContent:
             f"add {name} to KNOWN_WRITES — every split fragment needs an entry "
             "([] for a verified pure-read server with no write tools)"
         )
-        contract = self._contract(name)
         grants = self._tool_grants(name)
         for write in writes:
-            assert write in contract["tools"], (
+            assert write in SPLIT[name].tools, (
                 "write must stay in the declared universe"
             )
-            assert write not in contract["read_only_tools"]
+            assert write not in SPLIT[name].read_only
             assert f"mcp__{name}__{write}" not in grants
 
 
@@ -556,8 +537,8 @@ class TestShippedHomeAssistantGrant:
     ``tool_permissions.allow``. A bot that controls devices grants
     ``entity_action`` and ``call_service_tool`` there and composes exactly 19.
     Composed from the shipped library, so the wildcard coming back by either
-    path (the fragment losing ``read_only_tools``, or ``tool_grants`` going back
-    to ``mcp__homeassistant__*``) fails these tests.
+    path (the server's ``tools`` going back to ``all``, or a ``tool_grants`` of
+    ``mcp__homeassistant__*``) fails these tests.
     """
 
     READS = {
@@ -614,13 +595,10 @@ class TestShippedHomeAssistantGrant:
         )
 
     def test_contract_splits_the_29_tools(self):
-        contract = json.loads(
-            (REPO_DIR / "library" / "mcp" / "homeassistant.json").read_text()
-        )["_permissions_contract"]
         universe = self.READS | self.DEVICE_CONTROL | self.PROMPTING
         assert len(universe) == 29
-        assert set(contract["tools"]) == universe
-        assert set(contract.get("read_only_tools") or []) == self.READS
+        assert set(SPLIT["homeassistant"].tools) == universe
+        assert set(SPLIT["homeassistant"].read_only) == self.READS
 
     def test_library_grants_the_17_reads_and_no_wildcard(self, tmp_path):
         composed = self._composed(tmp_path, [])
@@ -648,23 +626,17 @@ class TestShippedPrintifyIsDeprecated:
         return Paths(root=root, fleet_dir=root, package=source_package())
 
     def test_the_fragment_is_marked_and_names_its_replacement(self, tmp_path):
-        note = _mcp_deprecation(self._paths(tmp_path), "printify")
+        note = connectors.find_server(self._paths(tmp_path), "printify").deprecated
         assert note is not None
         assert "skills: [printify]" in note and "integrations: [printify]" in note
 
-    def test_the_integration_is_cli_keeps_its_env_contract_and_grants_no_mcp_tool(self):
-        meta, _ = parse_frontmatter(
-            (REPO_DIR / "library" / "integrations" / "printify.md").read_text()
-        )
-        assert meta["type"] == "cli"
-        assert {k: v["secret"] for k, v in meta["env_contract"].items()} == {
+    def test_the_integration_keeps_its_env_contract_and_grants_no_mcp_tool(self, tmp_path):
+        guide = connectors.find_guide(self._paths(tmp_path), "printify")
+        assert {k: v["secret"] for k, v in guide.keys.items()} == {
             "PRINTIFY_API_KEY": True,
             "PRINTIFY_SHOP_ID": False,
         }
-        paths = Paths(root=REPO_DIR, fleet_dir=REPO_DIR, package=source_package())
-        assert not [
-            g for g in integration_tool_grants(paths, "printify") if g.startswith("mcp__")
-        ]
+        assert guide.tool_grants == []
 
     def test_a_bot_that_still_lists_it_composes_exactly_its_reads(self, tmp_path):
         paths = self._paths(tmp_path)
@@ -678,8 +650,6 @@ class TestShippedPrintifyIsDeprecated:
         composed = sorted(
             p for p in settings["permissions"]["allow"] if p.startswith("mcp__printify")
         )
-        reads = json.loads(
-            (REPO_DIR / "library" / "mcp" / "printify.json").read_text()
-        )["_permissions_contract"]["read_only_tools"]
+        reads = SPLIT["printify"].read_only
         assert len(reads) == 10
         assert composed == sorted(f"mcp__printify__{tool}" for tool in reads)

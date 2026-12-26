@@ -413,7 +413,9 @@ def assignment_attention(plane: _Plane, tasks, *, now: int, max_age: int,
                 item["spawn_at"] = spawn
                 if spawn is None:
                     item["reason"] = "spawn_unavailable"
-                elif spawn > dispatched:
+                elif spawn > dispatched and spawn > (
+                        p.pr.instructions_typed_epoch(p.conn, task.task_id, aid) or dispatched):
+                    # The session that got the instructions has ended. One that started before they went in has them (#3578).
                     item.update(status="orphaned", reason="respawned_after_dispatch")
                 else:
                     item.update(status="overdue", reason="none")

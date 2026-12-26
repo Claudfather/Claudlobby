@@ -160,8 +160,8 @@ def test_apply_closes_the_stopped_update_and_starts_again_from_the_changed_file(
     assert done["target"] == (target or found) and _running(case)
     said = capsys.readouterr().err
     assert (f"The stopped update to {case.later} is closed." in said) is (done["target"] != case.later)
-    assert (f"could not be read from the source. This update keeps your version, {installed}, and takes in edited "
-            "settings." in said) is (version == "no-tested-branch")
+    assert (f"could not be read from the source. Your version stays {installed}." in said) is (
+        version == "no-tested-branch")
     assert _config(case)["fleets"]["web-app"]["fleet"].endswith("# a note\n")
     # The closed one still answers for itself.
     with pytest.raises(updater.UpdateError, match=f"^Update {stood} was closed at .*: {CHANGED}this update started. "

@@ -43,7 +43,8 @@
             "ingest_lag_s": null,
             "ingest_lag_state": "none",
             "samples": null,
-            "wal_state": null
+            "wal_state": null,
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "capture_config": "ok",
           "totals": {
@@ -78,6 +79,10 @@
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000001",
               "display_name": "Büro am Markt",
+              "mission": "Keep the shop's website up to date.",
+              "mission_more": false,
+              "settings_change": null,
+              "projects_change": null,
               "crew": [
                 {
                   "bot": "engineer",
@@ -145,7 +150,8 @@
             "ingest_lag_s": 300.0,
             "ingest_lag_state": "warn",
             "samples": null,
-            "wal_state": null
+            "wal_state": null,
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "capture_config": "ok",
           "totals": {
@@ -180,6 +186,10 @@
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000006",
               "display_name": "Büro am Markt",
+              "mission": "Keep the shop's website up to date.",
+              "mission_more": false,
+              "settings_change": null,
+              "projects_change": null,
               "crew": [
                 {
                   "bot": "engineer",
@@ -272,7 +282,8 @@
                 "occurred_at": "2027-01-15T07:59:00+00:00"
               }
             },
-            "wal_state": "ok"
+            "wal_state": "ok",
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "capture_config": "ok",
           "totals": {

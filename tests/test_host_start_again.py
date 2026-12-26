@@ -723,11 +723,11 @@ def test_the_record_of_a_real_start_names_every_service_that_it_installed(tmp_pa
     _start(case, paths, Consent())
     restore, tried = update_operation.restore_consumer, []
 
-    def some(store, key, adapter, current):
+    def some(store, key, adapter, current, **options):
         tried.append(key)
         if len(tried) == 2:
             raise RuntimeError("synthetic")
-        return restore(store, key, adapter, current)
+        return restore(store, key, adapter, current, **options)
     monkeypatch.setattr(update_operation, "restore_consumer", some)
     assert len(case.run_job()["health_errors"]) == 1
     # The test's units are in a folder of its own: the same files where an account has them.

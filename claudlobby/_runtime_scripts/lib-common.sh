@@ -29,6 +29,7 @@
 #   json_escape        — JSON-string escaping incl. control chars (#530)
 #   debounce_notify    — fire-once notification with file-based marker
 #   debounce_clear     — clear a debounce marker for re-firing
+#   episode_open       — since when a notice's problem lasts and how many went out
 #   resolve_bots_dir   — fleet-aware runtime/bots path resolution
 #   switch_is_on       — THE opt-out gate (polarity in one place; loud no-op)
 #
@@ -261,6 +262,24 @@ fleet_claude_bin() {
     printf 'claude'
 }
 
+# fleet_claude_source
+# Which of fleet_claude_bin's answers applies, as one word: env (CLAUDE_BIN),
+# setup (website setup's pin), staged (the fleet link) or path (the bare name,
+# looked up on the launch PATH). `host doctor` says from it who moves the
+# program (#1639).
+fleet_claude_source() {
+    if [ -n "${CLAUDE_BIN:-}" ]; then
+        printf 'env'
+    elif fleet_provider_claude >/dev/null; then
+        printf 'setup'
+    else
+        case "$(fleet_claude_bin)" in
+            */*) printf 'staged' ;;
+            *) printf 'path' ;;
+        esac
+    fi
+}
+
 # atomic_link_swap <link> <target>
 # Point <link> at <target> in ONE rename(2), so a reader at any instant finds
 # the old link or the new one, never neither (#1768: the fleet link every bot
@@ -328,7 +347,9 @@ fleet_claude_path() {
 # THE one reader of a Claude Code version (#1767, #1772). It RAN (exit 0) and
 # the first line of its stdout carries a parseable X.Y.Z: sets CLAUDE_VERSION and
 # returns 0. Otherwise it leaves CLAUDE_VERSION empty, sets CLAUDE_VERSION_WHY
-# and returns 1. There is deliberately NO sentinel value: a could-not-measure
+# and returns 1. CLAUDE_VERSION_UNREAD is then 1 when the measurement itself did
+# not happen (no way to bound the run, or it did not finish), which says nothing
+# against the binary. There is deliberately NO sentinel value: a could-not-measure
 # rendered as a string gets logged, compared, pinned and seeded like a version —
 # "unknown" once compared equal to itself and reported a broken binary as a
 # no-op. Callers branch on the return code, never on the text.
@@ -347,6 +368,7 @@ claude_version_bounder_available() {
 measure_claude_version() {
     CLAUDE_VERSION=""
     CLAUDE_VERSION_WHY=""
+    CLAUDE_VERSION_UNREAD=""
     local p out first said rc=0 re='[0-9]+\.[0-9]+\.[0-9]+' secs="${CLAUDE_VERSION_TIMEOUT_S:-10}"
     if [ "$#" -gt 0 ]; then p="$1"; else p="$(fleet_claude_path)"; fi
     if [ -z "$p" ]; then
@@ -355,6 +377,7 @@ measure_claude_version() {
     fi
     if ! claude_version_bounder_available; then
         CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; no admitted Python to bound --version"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     local python="" probe=""
@@ -465,6 +488,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     fi
     if [ "$rc" -eq 124 ]; then
         CLAUDE_VERSION_WHY="$p --version did not finish within ${secs}s"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     # Could not measure: say why in the binary's own words. stderr is where a
@@ -5081,10 +5105,85 @@ bot_is_usage_limited() {
     [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
 }
 
+# --- How often a notice came, and since when ----------------------------------
+
+# A notice that comes again reads like the first one, so its reader cannot tell a
+# new problem from one that has lasted for hours (#1089). Beside an episode's
+# marker, <marker>.since keeps "<start>|<notices>": the epoch at which the problem
+# began or was first seen, and how many notices of it went out. From the second
+# notice on, the text says both.
+#
+# Only a text rests on it, never whether a notice goes out. What it does not know it
+# does not say: an episode that was open before there was such a file, a record
+# nobody can read and a start in the future leave the text as it is.
+_EPISODE_SINCE=""
+_EPISODE_COUNT=""
+# Set to 1 by a notify_fn that reports success although nobody got the notice (no
+# session to type into, no channel took it): that notice is marked, not counted.
+_NOTICE_LOST=0
+
+# episode_open <marker> [start]
+# Reads an episode's record into _EPISODE_SINCE and _EPISODE_COUNT, both empty when
+# it is not known, and writes one at the first sight of the problem. <start> is the
+# problem's own start, where the caller knows it.
+episode_open() {
+    local start="${2:-}" raw="" since="" count=0 shape='^[0-9]{1,10}[|][0-9]{1,9}$'
+    _EPISODE_SINCE="" _EPISODE_COUNT=""
+    case "$start" in *[!0-9]*|???????????*) start="" ;; esac
+    [ -z "$start" ] || start=$((10#$start))
+    if [ -e "$1.since" ]; then
+        { IFS= read -r raw < "$1.since"; } 2>/dev/null || true
+        [[ "$raw" =~ $shape ]] || return 0
+        since=$((10#${raw%%|*})) count=$((10#${raw#*|}))
+        if [ "${start:-0}" -gt "$since" ] || { [ "$count" -gt 0 ] && [ ! -e "$1" ]; }; then
+            # Another problem: the recorded one ended between two sweeps, or an
+            # older pulse ended it and left the record.
+            since="" count=0
+        fi
+    elif [ -e "$1" ]; then
+        return 0
+    fi
+    _EPISODE_SINCE="${start:-${since:-$(date +%s)}}"
+    _EPISODE_COUNT="$count"
+    [ "$_EPISODE_SINCE|$_EPISODE_COUNT" = "$raw" ] || _episode_write "$1"
+}
+
+# episode_words
+# "still true after 6 h 5 min, 2nd notice", for the notice about to go out. Nothing
+# for a first one, for an unknown record, and inside the first minute.
+episode_words() {
+    local n=$((${_EPISODE_COUNT:-0} + 1)) nth=th s long rest=0 unit=""
+    [ "$n" -gt 1 ] || return 0
+    s=$(( $(date +%s) - _EPISODE_SINCE ))
+    [ "$s" -ge 60 ] || return 0
+    case "$n" in *1[123]) ;; *1) nth=st ;; *2) nth=nd ;; *3) nth=rd ;; esac
+    if [ "$s" -ge 86400 ]; then
+        long="$((s / 86400)) d" rest=$((s % 86400 / 3600)) unit=h
+    elif [ "$s" -ge 3600 ]; then
+        long="$((s / 3600)) h" rest=$((s % 3600 / 60)) unit=min
+    else
+        long="$((s / 60)) min"
+    fi
+    [ "$rest" -eq 0 ] || long="$long $rest $unit"
+    printf 'still true after %s, %s%s notice\n' "$long" "$n" "$nth"
+}
+
+# episode_said <marker>
+# Counts the notice that just went out.
+episode_said() {
+    [ -n "$_EPISODE_SINCE" ] || return 0
+    _EPISODE_COUNT=$((_EPISODE_COUNT + 1))
+    _episode_write "$1"
+}
+
+_episode_write() {
+    { printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT" > "$1.since"; } 2>/dev/null || true
+}
+
 # --- Debounced notification ---------------------------------------------------
 
 # debounce_notify <state_dir> <bot_id> <marker_suffix> <notify_fn> <message>
-#                 [recipient] [renotify_after_s]
+#                 [recipient] [renotify_after_s] [since]
 # Fires the notification on first occurrence, then debounces. Caller clears the
 # marker via debounce_clear when the condition resolves.
 #
@@ -5110,6 +5209,13 @@ bot_is_usage_limited() {
 # Both are optional. With neither, this is the original fire-once-per-episode
 # behavior, which is what an *action* debounce with no recipient wants
 # (reload-fleet.sh's npx warm attempt).
+#
+# <since>, given, asks for the words of episode_words at the end of a notice that
+# comes again: " Still true after 6 h 5 min, 2nd notice." (#1089). It is the start of
+# the problem, or "" where the caller does not know it: the time then runs from the
+# first call that saw the problem. A first notice, and a call without <since>, get
+# <message> as it is.
+#
 # Rate limit on RE-ARMING after a recipient change (#1088). Not a limit on
 # alerting: the first alert of an episode and the FIRST recipient change both
 # fire unconditionally. Only the second and later changes inside the window are
@@ -5157,7 +5263,7 @@ debounce_notify() {
     local recipient="${6:-}" renotify_after="${7:-0}"
     local marker="$state_dir/${bot_id}.${suffix}"
     local window="${FLEET_PULSE_REARM_WINDOW_S:-$_REARM_WINDOW_S_DEFAULT}"
-    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now
+    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now words=""
     # Out-variable for callers that must distinguish "suppressed by the
     # debounce" from "sent" — those are different facts and a caller that
     # cannot tell them apart reports notices that were never raised. Reset
@@ -5167,6 +5273,7 @@ debounce_notify() {
     # here run `set -euo pipefail` and call this unguarded, so a non-zero
     # would abort the watchdog that detected the condition.
     _DEBOUNCE_FIRED=0
+    [ "$#" -lt 8 ] || episode_open "$marker" "$8"
     if [ ! -f "$marker" ]; then
         # First sighting of the condition always fires, and records NO re-arm —
         # so the first recipient change afterwards is still free.
@@ -5198,6 +5305,12 @@ debounce_notify() {
     fi
     if [ "$fire" -eq 1 ]; then
         _DEBOUNCE_FIRED=1
+        [ "$#" -lt 8 ] || words=$(episode_words)
+        if [ -n "$words" ]; then
+            case "$message" in *.) ;; *) message="$message." ;; esac
+            message="$message Still ${words#still }."
+        fi
+        _NOTICE_LOST=0
         # Written only on fire, deliberately: the marker's MTIME is what
         # marker_age_within reads for the renotify window above, so touching it
         # on a suppressed tick would silently disable that second leg entirely.
@@ -5208,17 +5321,18 @@ debounce_notify() {
         # ERR trap.
         if "$notify_fn" "$message"; then
             printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi
 }
 
 # debounce_clear <state_dir> <bot_id> <marker_suffix>
-# Remove the debounce marker so the next occurrence fires again. With no marker
-# it forks nothing: fleet-pulse clears every closed episode of every bot on
-# every sweep.
+# Remove the debounce marker, and the record beside it (episode_open), so the next
+# occurrence fires again as a first notice. With neither it forks nothing:
+# fleet-pulse clears every closed episode of every bot on every sweep.
 debounce_clear() {
-    [ -e "$1/${2}.${3}" ] || return 0
-    rm -f "$1/${2}.${3}"
+    [ -e "$1/${2}.${3}" ] || [ -e "$1/${2}.${3}.since" ] || return 0
+    rm -f "$1/${2}.${3}" "$1/${2}.${3}.since"
 }
 
 # --- Help display ------------------------------------------------------------
@@ -5738,6 +5852,29 @@ host_bots_dirs() {
         [ -d "$d" ] && printf '%s\n' "$d"
     done
     return 0
+}
+
+# read_changing_folder <folder> <command> [args...]
+# Run a command that reads all of <folder>, such as du or find, and print what it prints. A bot that works deletes
+# files all the time. The command then says that a file it had just listed is gone, and ends with 1, although nothing
+# is wrong: that counts as read. Any other complaint keeps the command's own end, and so does a folder that is itself
+# gone. So does any other end: a command that was killed did not read the whole folder, whatever it had said before,
+# and its last line can be cut off. And so do the words with which du and find give up a folder half-way, although
+# these can end in the same way. Nothing is written to a file, as the disk may be full. Call it inside
+# $(trap - ERR; ...) or a pipe.
+read_changing_folder() {
+    local folder="$1" said="" line rc=0
+    shift
+    { said=$(LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
+    [ "$rc" -ne 0 ] || return 0
+    [ "$rc" -eq 1 ] && [ -n "$said" ] && [ -d "$folder" ] || return "$rc"
+    printf '%s\n' "$said" 2>/dev/null | while IFS= read -r line; do
+        case "$line" in
+            *fts_read*|*"failed to read file names"*) exit 1 ;;
+            *": No such file or directory") ;;
+            *) exit 1 ;;
+        esac
+    done || return "$rc"
 }
 
 discover_fleet_manifests() {
@@ -7429,6 +7566,7 @@ _emit_fleet_signal() {
     # condition -- on every fleet that has no token, which is most of them. That
     # trades a silent alert for a dead detector, which is worse. Callers that
     # need to branch read _ALERT_DELIVERED and _ALERT_TG_EXIT instead.
+    [ "$_ALERT_DELIVERED" -eq 1 ] || [ "$_ALERT_TMUX_REACHED" -eq 1 ] || _NOTICE_LOST=1
     return 0
 }
 

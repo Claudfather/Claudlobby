@@ -191,6 +191,12 @@ def clear_stop(bot_dir: Path) -> bool:
     return True
 
 
+def clear_same_stop(bot_dir: Path, record: dict | None) -> bool:
+    """Remove the record only while it is still ``record``, as read_stop gave it. For a caller that holds the lock
+    every stop is written under, so that no other can come between the look and the removal."""
+    return record is not None and read_stop(bot_dir) == record and clear_stop(bot_dir)
+
+
 def unit_installed(label: str, *, home: Path | None = None, system: str | None = None) -> bool:
     """Whether the bot's unit file is installed: supervisor.sh's `svc_is_registered`,
     for Python readers (parity-pinned by tests/test_stop_record.py). Raises OSError when nobody

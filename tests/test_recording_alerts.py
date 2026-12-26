@@ -3,6 +3,7 @@
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import os
 import shlex
 import threading
 import time
@@ -98,6 +99,26 @@ def test_first_alert_suppresses_repeat_and_confirmed_write_clears_both(private_a
     assert ("request receipt persistence could not be confirmed" in
             (context.paths.root / "telegram-capture").read_text() and
             "request=" + REQUEST in (context.paths.root / "telegram-capture").read_text())
+
+
+def test_an_alert_that_comes_again_says_how_often_and_how_long(private_alert):
+    """#1089, in both channels: the first notice as it always read, then the count and the time."""
+    root = private_alert[0].paths.root
+    _notify(private_alert)
+    then = time.time() - 7 * 3600
+    for channel in ("manager", "telegram"):
+        marker = root / f"state/recording-alerts/fleet.recording_degraded_{channel}"
+        since = marker.with_name(f"{marker.name}.since")
+        assert since.read_text().endswith("|1\n")
+        since.write_text(f"{int(then)}|1\n")
+        os.utime(marker, (then, then))
+    _notify(private_alert)
+    for channel in ("manager", "telegram"):
+        first, again = (root / f"{channel}-capture").read_text().splitlines()
+        assert "Still true" not in first
+        assert again == f"{first.rstrip('.')}. Still true after 7 h, 2nd notice."
+    _clear(private_alert)
+    assert not list((root / "state/recording-alerts").glob("*.since"))
 
 
 def test_manager_alert_uses_pane_target_when_telegram_is_unconfigured(private_alert):

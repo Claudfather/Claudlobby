@@ -748,11 +748,11 @@ def _bots_that_stay_down(computer, monkeypatch, why):
     from claudlobby import update_operation
     real = update_operation.restore_consumer
 
-    def restore(store, key, adapter, current):
+    def restore(store, key, adapter, current, **options):
         bot = (store.load()["consumers"][key]["intent"].get("declaration") or {}).get("bot")
         if bot in why:
             raise why[bot]
-        return real(store, key, adapter, current)
+        return real(store, key, adapter, current, **options)
     with monkeypatch.context() as patch:
         patch.setattr(update_operation, "restore_consumer", restore)
         return computer.case.run_job()

@@ -13,7 +13,6 @@ import pytest
 from claudlobby import (application_messages, application_tasks, assignment_delivery, context, message_operations,
                         message_transport, operation_context, task_operations)
 from claudlobby.__main__ import main
-from claudlobby.commands import assignment_delivery as deliver_command
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
@@ -28,7 +27,6 @@ from tests.test_task_read_cli import active  # noqa: F401 — active private Pla
 def no_receipt_to_wait_for(monkeypatch):
     """No bot runs here to confirm anything, so a send only looks once."""
     monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
-    monkeypatch.setattr(deliver_command, "_RECEIPT_WAIT_S", 0)
 
 
 def _generated(monkeypatch, root, installation, *, bot="manager"):
@@ -503,6 +501,66 @@ def test_when_idle_refuses_what_it_cannot_do_before_anything_is_recorded(active,
     refused = _call(capsys, root, *argv, "--request-id", str(uuid4()), expected=2)
     assert "--when-idle is for a bot's message" in refused["error"]["message"]
     assert calls == [] and _facts(root) == (0, 0)
+
+
+def test_instructions_that_wait_go_in_by_the_minute_job_or_end_with_their_assignment(active, monkeypatch, capsys):  # noqa: F811
+    """The whole way of `assignment deliver --when-idle` (#3578) over the command line."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    ctx, task, assigned = _assigned(root)
+    calls, notices, real = [], [], assignment_delivery.deliver
+    typed = TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+    monkeypatch.setattr(assignment_delivery, "deliver", lambda *args, **options: real(
+        *args, transport=lambda *_, **native: calls.append(native["body"]) or typed, **options))
+    monkeypatch.setattr(message_transport, "at_rest", lambda package, destination: True)
+    monkeypatch.setattr(message_transport, "read_box", lambda *a, **k: "empty")
+    monkeypatch.setattr(message_transport, "send",
+                        lambda package, to, *, message_id, body, repeatable: notices.append((to.session, body)) or typed)
+    data = root / "runtime/bots/worker/data"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / ".observed").touch()
+
+    def hand(text, *more, expected=0):
+        (data / ".turn-open").touch()
+        return _delivery_call(capsys, root, assigned.assignment_id, "--text", text, "--when-idle", *more, expected=expected)
+
+    def minute():
+        assert main(["--root", str(root), "_waiting-messages-tick", "example"]) == 0
+        return capsys.readouterr().out
+
+    request_id = str(uuid4())
+    for more, why in ((("0",), "from 1 to 1440"), (("--retry-uncertain",), "do not go together")):
+        assert why in hand("refused", *more, "--request-id", str(uuid4()), expected=2)["error"]["message"]
+    first = hand("Private first brief", "60", "--request-id", request_id)["data"]
+    assert (first["delivery"], first["held_for"], first["recording"], first["task_id"], calls) == (
+        "held", "idle", "committed", task.task_id, [])
+    assert "or its assignment's deadline" in first["delivery_note"] and "integrity_verdict" in first
+    assert main(["--root", str(root), "assignment", "deliver", assigned.assignment_id, "--text", "Private first brief",
+                 "--when-idle", "60", "--request-id", request_id]) == 0
+    assert capsys.readouterr().out == (f"{task.task_id}\t{assigned.assignment_id}\t{first['message_id']}\trecording=committed\t"
+                                       f"delivery=held\n{first['delivery_note']}.\n")
+    show = ("assignment", "show", assigned.assignment_id)
+    assert main(["--root", str(root), "--json", *show]) == 0
+    shown = json.loads(capsys.readouterr().out)["data"]
+    assert shown["instructions_state"] == "waits" and shown["delivery"]["message_id"] == first["message_id"]
+    assert shown["delivery"]["waiting"] == {key: first[key] for key in ("held_for", "held_until", "waiting_before")}
+    assert main(["--root", str(root), *show]) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == ["instructions_state\twaits", f"waiting\t{first['held_until']}\t0"]
+    second = hand("Private second brief", "--request-id", str(uuid4()))["data"]
+    assert second["replaces"] == first["message_id"] and first["message_id"] in second["delivery_note"]
+    assert minute() == f"waiting-messages: {first['message_id']} to worker: ended\n" and calls == [] == notices
+
+    (data / ".turn-open").unlink()
+    assert minute() == f"waiting-messages: {second['message_id']} to worker: unclear\n"
+    assert len(calls) == 1 and "Private second brief" in calls[0]
+    (bot, text), = notices
+    assert bot == "manager" and f"with the instructions of assignment {assigned.assignment_id} may have been typed" in text
+
+    third = hand("Private third brief", "--request-id", str(uuid4()))["data"]
+    task_operations.withdraw(ctx, str(uuid4()), task.task_id, reason="Not needed")
+    assert minute() == f"waiting-messages: {third['message_id']} to worker: ended\n" and len(calls) == 1
+    assert "did not go in: its assignment was withdrawn" in notices[1][1]
+    assert "stale, closed" in hand("too late", "--request-id", str(uuid4()), expected=4)["error"]["message"]
 
 
 def _open_call(capsys, root, *args, expected):

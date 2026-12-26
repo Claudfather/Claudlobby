@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -38,7 +39,8 @@ from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, RuntimeIdentity, mutation_admission
 from .compact_request import (CompactRequestError, CompactRequestResult,
                               record_own_compaction)
-from .stop_record import StopRecordError, check_reason, clear_stop, read_stop, record_path, write_stop
+from .stop_record import (StopRecordError, check_reason, clear_same_stop, clear_stop, read_stop, record_path,
+                          write_stop)
 from .supervision import build_supervision_spec
 from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
                                     read_bounded_regular, read_settled, remaining_processes)
@@ -1596,13 +1598,93 @@ def _begin_stop(root: Path, spec, adapter, request_id: str, *, look: bool):
             return begun
 
 
+@dataclass(frozen=True)
+class AskedStart:
+    """A bot whose start was asked for, and what ``watch_start`` has to know of it."""
+    bot: str
+    #: By when it has to be ready, on ``time.monotonic()``: counted from the asking, with its unit's own wait.
+    until: float
+    fence: str
+    request_id: str
+    stop_withdrawn: bool
+    #: True when the record of the stop that it undoes could not be removed.
+    stop_record_kept: bool | None
+
+
+def _ready(root, adapter, release, bot, spec, target, ceiling, fence):
+    """Wait until this start has reported ready, and say how. Raises for a bot that waits for a person."""
+    readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,
+                        str(ceiling), fence, spec.environment["TMUX_TMPDIR"], timeout=ceiling + 30)
+    if readiness == "no-token":
+        raise TelegramTokenMissing(bot, spec.bot_dir / ".env",
+                                   release_id=_release_id(release), **_provenance(release), target=target)
+    if seen := first_use.answered(readiness):
+        raise BotWaitsAtFirstUse(bot, seen, spec.bot_dir, release_id=_release_id(release), **_provenance(release),
+                                 target=target)
+    if readiness not in {"bridge-ready", "session-ready"}:
+        raise BotLifecycleError("bot native readiness outcome is unknown",
+                                effect_attempted=True, unavailable=True)
+    return readiness
+
+
+def stops_on_record(root: Path, bot_dir: Path) -> frozenset:
+    """The stops that a start pressed now undoes, by request id: the one that waits and the one carried out."""
+    return frozenset({(read_stop(bot_dir) or {}).get("request_id"),
+                      getattr(stop_request.on_record(root, bot_dir), "request_id", None)})
+
+
+def watch_start(*, root: Path, fleet: str | None, asked: AskedStart, _asked_ns: int,
+                _expected_provenance) -> BotLifecycleResult:
+    """The second half of a start that was only asked for (Linux): wait until the bot is ready and prove it.
+
+    The lock was free in between, so a stop pressed since the start wins, whether it still waits or was carried
+    out already: then the bot is left alone.
+    """
+    bot = asked.bot
+    with mutation_admission(root, identity=RuntimeIdentity.current(),
+                            expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release, \
+            _operation_lock(root, "bot start", fleet, bot):
+        if (_release_id(release), _provenance(release)) != _expected_provenance:
+            raise BotLifecycleError("the configuration changed while the team was starting")
+        destination, origin = resolve_operation_scope(root=root, fleet=fleet)
+        by = check_operator(destination, origin, bot)
+        _give_way(root, stop_label(destination, bot), bot)
+        binding = _current_bot_binding(root, release, destination, bot, None)
+        adapter, spec, target = binding.adapter, binding.spec, binding.entry["target"]
+        installed = Path(binding.entry["installed"])
+        if planned_restart.active(spec.bot_dir, root):
+            raise BotLifecycleError(planned_restart.describe(bot))
+        if not _observed(root, binding.declarations, adapter, target, installed).installed:
+            if read_stop(spec.bot_dir) is not None:
+                raise BotLifecycleError(f"{bot} was stopped while its team was starting; it stays down",
+                                        skip_reason="stopping")
+            raise BotLifecycleError("the bot's unit is gone since its start was asked for", unavailable=True)
+        # Its team came up beside it, so one whose time is over gets only one more look.
+        ceiling = max(10, math.ceil(asked.until - time.monotonic()))
+        try:
+            readiness = _ready(root, adapter, release, bot, spec, target, ceiling, asked.fence)
+            _confirm_running(adapter, installed, target, binding.manager, effect_attempted=True)
+        except (TelegramTokenMissing, BotWaitsAtFirstUse):
+            raise
+        except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError) as exc:
+            raise BotLifecycleError("bot start effect or readiness proof is incomplete", effect_attempted=True,
+                                    release_id=_release_id(release), **_provenance(release), target=target) from exc
+        recording = _record_lifecycle(root, destination.fleet.name, bot, "bot_started", by=by, reason=None,
+                                      request_id=asked.request_id, changed=True)
+        return _bot_result(BotLifecycleResult, release, destination.fleet.name, bot, _release_id(release), target,
+                           "running", True, readiness.replace("-", "_"), "not_applicable", recording=recording,
+                           stop_record_kept=asked.stop_record_kept, stop_withdrawn=asked.stop_withdrawn or None,
+                           lead_kept=keep_lead(destination, bot, by=by, asked_ns=_asked_ns))
+
+
 def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     restart: bool = False, ceiling: int | None = None,
                     identity: RuntimeIdentity | None = None,
                     adapter: Adapter | None = None, _self_child: bool = False,
                     _on_lock=None, reason: str | None = None, _request_id: str | None = None,
                     _expected_provenance=None, fresh: bool = False,
-                    _asked_ns: int | None = None) -> BotLifecycleResult:
+                    _asked_ns: int | None = None, _stops_known: frozenset | None = None,
+                    _ask: bool = False) -> BotLifecycleResult | AskedStart:
     """Start, stop or restart one exact selected bot; prove native effects.
 
     A start or restart continues the exact native session unless ``fresh`` asks
@@ -1613,7 +1695,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
     A stop here is at once. ``_request_id`` names the stop on record it carries out
     (bot_stop.py), which may let the bot's step finish first: then the state is
     ``stopping`` and nothing was stopped. ``_asked_ns`` is when a start that takes several
-    bots was asked for: a stop pressed since then wins.
+    bots was asked for: a stop pressed since then wins. ``_stops_known`` are the stops on record
+    at that moment (``stops_on_record``): one carried out since then stands too.
+
+    With ``_ask`` (Linux, a plain start) the start is only asked for: every check comes first as ever, and
+    the answer is what ``watch_start`` has to know. A bot that runs already is told as ever.
     """
     asked_ns = time.time_ns() if _asked_ns is None else _asked_ns
     if restart and not running:
@@ -1666,6 +1752,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     # The update leaves it down, so clearing the stop would strand it.
                     raise BotLifecycleError(f"{bot} is being stopped while an update runs; "
                                             "start it when the update is done", busy=True)
+                carried_out = read_stop(bot_dir)
+                if (_stops_known is not None and carried_out is not None
+                        and carried_out.get("request_id") not in _stops_known):
+                    raise BotLifecycleError(f"{bot} was stopped after this start; it stays down",
+                                            skip_reason="stopping")
                 _refuse_past_team_stop(destination, bot, by=by)
                 kept_running |= _start_past_stop(root, label, bot, by=by, asked_ns=asked_ns)
             elif (_request_id is not None
@@ -1954,22 +2045,23 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             # just before the call that starts the unit, and drops it if that
             # call fails, so a refusal above leaves no note.
             cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
+            stopped = read_stop(spec.bot_dir)
             try:
                 _native(adapter, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
-                        spec.bot_dir, cause, timeout=enroll_budget)
+                        spec.bot_dir, cause, *(["ask"] if _ask else []), timeout=enroll_budget)
                 _observed(root, declarations, adapter, entry["target"], installed)
-                readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,
-                                    fence[0], fence[1], spec.environment["TMUX_TMPDIR"], timeout=int(fence[0]) + 30)
-                if readiness == "no-token":
-                    raise TelegramTokenMissing(bot, spec.bot_dir / ".env",
-                                               release_id=_release_id(release), **_provenance(release),
-                                               target=entry["target"])
-                if seen := first_use.answered(readiness):
-                    raise BotWaitsAtFirstUse(bot, seen, spec.bot_dir, release_id=_release_id(release), **_provenance(release),
-                                             target=entry["target"])
-                if readiness not in {"bridge-ready", "session-ready"}:
-                    raise BotLifecycleError("bot native readiness outcome is unknown",
-                                            effect_attempted=True, unavailable=True)
+                if _ask:
+                    # The record of the stop that this start undoes goes now: if nobody gets to watch the bot,
+                    # it counts as one that should run, never as one that somebody stopped.
+                    kept = None
+                    try:
+                        clear_same_stop(spec.bot_dir, stopped)
+                    except OSError:
+                        kept = True
+                    delay = enroll_budget - 30  # what unit_start_budget adds for the unit's own wait
+                    return AskedStart(bot, time.monotonic() + int(fence[0]) + delay, fence[1], request_id,
+                                      kept_running, kept)
+                readiness = _ready(root, adapter, release, bot, spec, entry["target"], int(fence[0]), fence[1])
                 session_ready = False
                 if manager == "Darwin":
                     session_ready = _native(adapter, "svc_bot_session_observe", spec.bot_dir,

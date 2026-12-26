@@ -30,11 +30,9 @@ from tests.conftest import (
     SubprocessRecorder,
     equip_bot_with_mcp,
     load_lib_module,
+    shipped_servers,
     warm_cache_args,
 )
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SHIPPED_MCP = REPO_ROOT / "library" / "mcp"
 
 GWS = {"command": "uvx", "args": ["workspace-mcp", "--tools", "gmail", "calendar"]}
 GA4 = {"command": "uvx", "args": ["--from", "google-analytics-mcp==2.8.1", "ga4-mcp-server"]}
@@ -278,18 +276,13 @@ class TestTheShippedFragmentsAreAllReadable:
         package_spec = load_lib_module("mcp-package-grammar").package_spec
 
         seen = 0
-        for frag in sorted(SHIPPED_MCP.glob("*.json")):
-            for name, server in json.loads(frag.read_text()).items():
-                if name.startswith("_") or not isinstance(server, dict):
-                    continue
-                if server.get("command") != "uvx":
-                    continue
+        for name, server in shipped_servers().items():
+            if server.wire.get("command") == "uvx":
                 seen += 1
-                spec = package_spec("uvx", server.get("args", []))
-                assert spec is not None, f"{frag.name}:{name} — unreadable arg shape"
+                assert package_spec("uvx", server.wire.get("args", [])) is not None, f"{name}: unreadable arg shape"
         # A negative that asserts nothing is not evidence: if the sweep found no
-        # uvx fragments, the loop above passed without testing anything.
-        assert seen >= 3, f"expected at least the 3 shipped uvx fragments, found {seen}"
+        # uvx servers, the loop above passed without testing anything.
+        assert seen >= 3, f"expected at least the 3 shipped uvx servers, found {seen}"
 
 
 @pytest.fixture(autouse=True)

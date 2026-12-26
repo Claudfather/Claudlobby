@@ -1,0 +1,36 @@
+title: Slack
+
+server:
+  command: npx
+  args: [-y, slack-mcp-server@1.2.3, --transport, stdio]
+  env:
+    SLACK_MCP_XOXP_TOKEN: ${SLACK_TOKEN}
+    SLACK_MCP_ADD_MESSAGE_TOOL: 'true'
+    SLACK_MCP_MARK_TOOL: 'true'
+  as_of: 2026-05-09
+  keys:
+    SLACK_TOKEN:
+      description: Slack user OAuth token (xoxp-...)
+      level: bot
+      secret: true
+      docs:
+        - https://docs.slack.dev/reference/methods/conversations.list
+        - https://docs.slack.dev/apis/web-api/
+      read: 2026-12-19
+      check:
+        kind: http
+        request: GET https://slack.com/api/conversations.list?limit=1
+        send: {Authorization: "Bearer ${SLACK_TOKEN}"}
+        # Slack refuses with HTTP 200 and the reason in `error`.
+        error: error
+        codes:
+          rejected: [invalid_auth, not_authed, account_inactive, token_revoked, token_expired]
+          lacks_permission: [missing_scope, no_permission, access_denied, not_allowed_token_type,
+                             team_access_not_granted, ekm_access_denied, enterprise_is_restricted]
+          no_answer: [ratelimited, internal_error, fatal_error, service_unavailable, request_timeout]
+        needs: read the workspace's channels
+  tools:
+    all:
+      [channels_list, conversations_add_message, conversations_history, conversations_mark, conversations_replies,
+       conversations_search_messages, conversations_unreads, usergroups_create, usergroups_list, usergroups_me,
+       usergroups_update, usergroups_users_update, users_search]

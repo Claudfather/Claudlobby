@@ -295,7 +295,8 @@
                 "expected_by": "2027-01-16T05:01:00+00:00",
                 "occurred_at": "2027-01-15T05:01:00.123456+00:00",
                 "dispatch_message_id": null,
-                "terminal_event": null
+                "terminal_event": null,
+                "instructions_state": "none"
               },
               "assignment_count": 1,
               "assignment_history": [
@@ -355,7 +356,8 @@
                 "expected_by": "2027-01-16T04:01:00+00:00",
                 "occurred_at": "2027-01-15T04:01:00.123456+00:00",
                 "dispatch_message_id": null,
-                "terminal_event": null
+                "terminal_event": null,
+                "instructions_state": "none"
               },
               "assignment_count": 1,
               "assignment_history": [
@@ -420,7 +422,8 @@
                 "expected_by": "2027-01-15T10:00:00+00:00",
                 "occurred_at": "2027-01-15T03:01:00.123456+00:00",
                 "dispatch_message_id": null,
-                "terminal_event": null
+                "terminal_event": null,
+                "instructions_state": "none"
               },
               "assignment_count": 1,
               "assignment_history": [
@@ -483,7 +486,8 @@
                 "expected_by": "2027-01-16T02:01:00+00:00",
                 "occurred_at": "2027-01-15T02:01:00.123456+00:00",
                 "dispatch_message_id": null,
-                "terminal_event": null
+                "terminal_event": null,
+                "instructions_state": "none"
               },
               "assignment_count": 1,
               "assignment_history": [
@@ -657,7 +661,8 @@
                 "expected_by": "2027-01-14T08:00:00+00:00",
                 "occurred_at": "2027-01-14T06:01:00.123456+00:00",
                 "dispatch_message_id": null,
-                "terminal_event": null
+                "terminal_event": null,
+                "instructions_state": "none"
               },
               "assignment_count": 1,
               "assignment_history": [

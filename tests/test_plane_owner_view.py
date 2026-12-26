@@ -95,7 +95,7 @@ def test_every_registered_unknown_and_future_route_is_guarded(protected):
 @pytest.mark.parametrize("path", [
     "/api/summary", "/api/channel", "/api/tasks", "/api/waiting", "/api/identities", "/api/fleets",
     "/api/finished?since=2026-12-12T00:00:00Z", "/api/grid", "/api/presence", "/api/overview", "/api/inventory",
-    "/api/equipment?alias=bot:engineering/one", "/api/org", "/api/utilization",
+    "/api/keys", "/api/jobs", "/api/equipment?alias=bot:engineering/one", "/api/org", "/api/utilization",
     "/api/search?q=work", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])
 def test_owner_can_read_canonical_routes_with_no_store(protected, path):
     _, client, *_ = protected
@@ -512,7 +512,7 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
 
 @pytest.mark.parametrize("path", ["/api/tasks", "/api/waiting", "/api/channel", "/api/identities",
     "/api/finished?since=2026-12-12T00:00:00Z", "/api/fleets", "/api/summary", "/api/grid", "/api/presence", "/api/overview",
-    "/api/inventory", "/api/equipment?alias=foreign", "/api/org", "/api/utilization",
+    "/api/keys", "/api/jobs", "/api/inventory", "/api/equipment?alias=foreign", "/api/org", "/api/utilization",
     "/api/search?q=foreign", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])
 def test_foreign_source_is_generic_before_any_private_response(protected, tmp_path, path):
     _, client, *_ = protected

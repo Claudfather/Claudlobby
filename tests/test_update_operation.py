@@ -618,7 +618,7 @@ def test_failed_consumer_keeps_committed_configuration_and_other_consumers_resto
     data.update(phase="restore", config_committed=True)
     store, events = Store(data), []
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         events.append(key)
         if key == "bot":
             raise UpdateError("bot readiness pending")
@@ -704,7 +704,7 @@ def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
     store, events = Store(data), []
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
     monkeypatch.setattr(operation, "_resume_restarted", lambda *_args: None)
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         events.append(key)
         current = store.load()
         current["consumers"][key]["restore"] = "done"
@@ -2493,6 +2493,34 @@ def test_the_launcher_copies_the_host_policy_variable_name():
     assert installation._HOST_POLICY_ENV == config.HOST_OVERRIDE_ENV
 
 
+def test_the_launcher_says_where_the_accounts_service_manager_answers(tmp_path, monkeypatch):
+    """`sudo -iu ACCOUNT` names no XDG_RUNTIME_DIR. What the caller names stays."""
+    import os
+    from claudlobby import installation as launcher
+    place = launcher.Installation(directory=tmp_path / "install", data_root=tmp_path / "data")
+    with monkeypatch.context() as linux:
+        linux.setattr(launcher.sys, "platform", "linux")
+        assert launcher._services_folder(tmp_path) is None, "no such folder"
+        (tmp_path / "elsewhere").mkdir()
+        mine = tmp_path / str(os.getuid())
+        mine.symlink_to(tmp_path / "elsewhere")
+        assert launcher._services_folder(tmp_path) is None, "a link"
+        mine.unlink()
+        mine.mkdir()
+        assert launcher._services_folder(tmp_path) == str(mine)
+        with monkeypatch.context() as another:
+            another.setattr(launcher.os, "getuid", lambda: os.stat(tmp_path).st_uid + 1)
+            (tmp_path / str(launcher.os.getuid())).mkdir()
+            assert launcher._services_folder(tmp_path) is None, "another account's"
+    if launcher.sys.platform == "darwin":
+        assert launcher._services_folder(tmp_path) is None
+    monkeypatch.setattr(launcher, "_services_folder", lambda: "/run/user/7")
+    for named, told in (({}, "/run/user/7"), ({"XDG_RUNTIME_DIR": ""}, "/run/user/7"), ({"XDG_RUNTIME_DIR": "/run/mine"}, "/run/mine")):
+        assert launcher._launch_environment(place, named)["XDG_RUNTIME_DIR"] == told
+    monkeypatch.setattr(launcher, "_services_folder", lambda: None)
+    assert "XDG_RUNTIME_DIR" not in launcher._launch_environment(place, {})
+
+
 def test_the_launcher_names_its_browser_familys_host_policy(tmp_path, monkeypatch):
     """An operator shell names no host policy; a browser-set-up installation's launcher does (2026-12-10).
 
@@ -2828,7 +2856,7 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
         planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
     store = Store(data)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         current = store.load()
         current["consumers"][key]["restore"] = "done"
         store.save(current)
@@ -3086,7 +3114,9 @@ def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_
         assert "quiesce" not in case.trace and case.native.states == before
         assert updater._status(case.installation, "status")["closed"]["message"].endswith(f": {said}")
     level.chmod(0o600)
-    assert _command(case, monkeypatch, capsys, "apply", later) == (0, "")
+    assert _command(case, monkeypatch, capsys, "apply", later) == (
+        0, "update: the check of the configuration has 1 warning, and it is not new since the last update. "
+           "To read it: claudlobby --fleet web-app config validate\n")
     done = case.run_job()
     assert (done["phase"], done["health_errors"], done["target"]) == ("done", {}, later)
     assert _said(case) is None

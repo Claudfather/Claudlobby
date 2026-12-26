@@ -93,7 +93,7 @@ def holding(bot_dir: Path, root: Path) -> bool:
 
 def held_by_update(bot_dir: Path, root: Path) -> bool:
     """Must a stop wait, because the update stops this bot and starts it again itself? Its
-    restore then finds the stop on record and leaves the bot down."""
+    restore then finds the stop on record and leaves the bot down, unless it has asked for its start already."""
     return active(bot_dir, root) is not None or holding(bot_dir, root)
 
 
@@ -168,15 +168,18 @@ def held_message_ids(root: Path) -> set[str]:
     return ids
 
 
-def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_message_id: str | None, body: str) -> dict:
+def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_message_id: str | None, body: str,
+                 assignment_id: str | None = None) -> dict:
     """What redelivery needs. The frozen parties come back from the request itself; the
-    text is kept only where the fleet keeps message bodies (the caller checks)."""
+    text is kept only where the fleet keeps message bodies (the caller checks).
+    ``assignment_id`` names the assignment whose instructions these are."""
     return {"request_id": request_id, "message_id": message_id, "kind": kind, "parent_message_id": parent_message_id, "body": body,
             "fleet_uid": route.selected_fleet_uid, "selected_fleet": route.selected.fleet.name,
             "sender_fleet": route.origin.fleet.name if route.origin is not None else None,
             "sender_bot": route.origin.bot_id if route.origin is not None else None,
             "human_alias": route.caller.alias if route.origin is None else None,
-            "recipient": route.peer.alias, "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "recipient": route.peer.alias, "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **({} if assignment_id is None else {"assignment_id": assignment_id})}
 
 
 def held_record(route, *, marker: dict, **message) -> dict:
@@ -237,9 +240,16 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
     return report
 
 
+#: Each change of a team by its kind, as ``(reason, at the start of a sentence, inside one)``. A lead of another team on
+#: the computer reads it too.
+_CHANGES = {"projects": ("projects change", "A projects change", "the projects change"),
+            "settings": ("team change", "A change of a team", "a change of a team")}
+_SAID = {reason: words for reason, *words in _CHANGES.values()}
+
+
 def restart_reason(record: dict) -> str:
     """What an update record restarts the team for, in the words the lead reads."""
-    return "projects change" if (record.get("mission_edit") or {}).get("kind") == "projects" else "update"
+    return _CHANGES.get((record.get("mission_edit") or {}).get("kind"), ("update",))[0]
 
 
 def lead_warning(*, reason: str, off: bool = False) -> str:
@@ -247,13 +257,13 @@ def lead_warning(*, reason: str, off: bool = False) -> str:
     if off:
         return (f"The {reason} did not start, and nothing was restarted. Carry on with your work, and tell the bots "
                 "that you asked to stop.")
-    return (f"{'A projects change' if reason == 'projects change' else 'An update'} is about to restart your team. "
+    return (f"{_SAID.get(reason, ('An update',))[0]} is about to restart your team. "
             "Finish the step you are in, commit, start nothing new, and tell your busy bots.")
 
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:
     """The one plain line the lead reads after the restart. `down` names the team's bots that are not back."""
-    text = f"Your team restarted for {'the projects change' if reason == 'projects change' else 'an update'}"
+    text = f"Your team restarted for {_SAID.get(reason, ('', 'an update'))[1]}"
     text += (f". {down} The rest of the team is back. The operator puts that right, then runs: "
              "claudlobby host update continue." if down else " and is back.")
     if delivered:

@@ -178,6 +178,8 @@ These answer "was the fleet even working?" — the denominator for anything the
 digest rows suggest. A spike in `failed` rows across a week when utilization
 halved is a different story from the same spike at steady load.
 
+A stretch in `data.gaps` that names an update and has ended is normally no finding: no samples are taken while an update runs. A stretch that has not ended (`to` is null), or that lasted longer than an hour, stays a finding.
+
 If a rollup command fails, report the failure verbatim and continue with the
 rest. Never synthesise a rollup you did not get.
 
@@ -218,7 +220,8 @@ the event yet.
 When a restart cuts off a bot's turn, or Claude refuses it for its sign-in,
 keepalive sends the bot one recovery prompt once it is idle and records `work_resume_prompt`. The measure is the time from
 each such prompt to that bot's next task event: its first report after the
-prompt.
+prompt. Leave out a prompt whose data has `"owed": "background"`: that bot's turn
+had ended, so no report has to follow.
 
 ```bash
 claudlobby --json event list --type work_resume_prompt --since "${DAYS}d" --limit 1000

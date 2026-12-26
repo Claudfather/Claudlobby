@@ -518,6 +518,22 @@ def recent_progress_epoch(conn: sqlite3.Connection, fleet: str, uids: list[str],
     return _epoch(row[0]) if row and row[0] else None
 
 
+# When an assignment's instructions were last typed to its bot, or may have been: a failed attempt typed nothing. A delivery
+# is a `task` message that names the assignment. Both indexes are named: without planner statistics SQLite takes others.
+INSTRUCTIONS_TYPED_SQL = (
+    "SELECT MAX(e.occurred_at) FROM communications c INDEXED BY idx_intents_work_item"
+    " JOIN events e INDEXED BY idx_events_msg ON e.msg_id = c.msg_id"
+    " WHERE c.work_item_id = ? AND c.assignment_id = ? AND c.command_type = 'task'"
+    " AND e.kind = 'transmission' AND e.event <> 'failed'"
+)
+
+
+def instructions_typed_epoch(conn: sqlite3.Connection, task_id: str, assignment_id: str) -> Optional[int]:
+    """When the newest attempt typed the assignment's instructions, or may have. None when none did."""
+    row = conn.execute(INSTRUCTIONS_TYPED_SQL, (task_id, assignment_id)).fetchone()
+    return _epoch(row[0]) if row and row[0] else None
+
+
 def deadline_status(now: int, dispatched_at: int, expected_by: Optional[int],
                     last_progress: Optional[int], max_age: int, progress_grace: int,
                     deadline_set_at: Optional[int] = None) -> str:
@@ -960,7 +976,9 @@ def task_texts(conn: sqlite3.Connection, fleet: str, bot: str) -> dict[str, str]
 # name their index: the samples start at the bot, the restarts at the fleet's
 # events since the window's start. The IDs stand in a subquery and not in a join,
 # because before a join a newer SQLite can go through all samples to build a
-# filter. A tick lands a restart under the fleet that its subject names.
+# filter. A tick lands a restart under the fleet that its subject names. The
+# restarts are read for the whole fleet, so a reader of several bots reads them
+# once and hands them in for each bot.
 HEARTBEAT_ENTRIES_SQL = (
     "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m INDEXED BY idx_samples_subject"
     " WHERE m.subject_uid IN (SELECT uid FROM identity_registry WHERE lower(alias) = lower(?))"
@@ -968,17 +986,26 @@ HEARTBEAT_ENTRIES_SQL = (
     " AND m.occurred_at >= ? ORDER BY m.occurred_at, m.ingest_seq"
 )
 RESTART_EVENTS_SQL = (
-    "SELECT e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
+    "SELECT lower(e.subject_alias), e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
     " WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
-    " AND e.source_ref LIKE 'fleet-events:%' AND lower(e.subject_alias) = lower(?) AND e.occurred_at >= ?"
+    " AND e.source_ref LIKE 'fleet-events:%' AND e.occurred_at >= ?"
     " AND e.fleet_uid IN (SELECT uid FROM identity_registry WHERE kind = 'fleet' AND lower(alias) = lower(?))"
 )
 
 
-def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
-                      since: Optional[str]) -> list[tuple[str, str]]:
+def keepalive_restarts(conn: sqlite3.Connection, fleet: str, since: Optional[str]) -> dict[str, list[str]]:
+    """{a bot's alias in lower case: [occurred_at]} for every restart in *fleet* since *since*, in one read."""
+    out: dict[str, list[str]] = {}
+    for alias, at in conn.execute(RESTART_EVENTS_SQL, (since_form(since) or "", fleet)):
+        out.setdefault(alias, []).append(at)
+    return out
+
+
+def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str, since: Optional[str],
+                      restarts: Optional[dict[str, list[str]]] = None) -> list[tuple[str, str]]:
     """[(occurred_at, state)] for one bot since *since*, oldest first — the
-    log's line pairs, from the plane."""
+    log's line pairs, from the plane. *restarts* is what `keepalive_restarts`
+    gave for the same fleet and *since*; left out, it is read here."""
     alias = f"bot:{fleet}/{bot}"
     since = since_form(since) or ""
     out: list[tuple[str, str]] = []
@@ -992,8 +1019,9 @@ def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
             except ValueError:
                 state = "UNKNOWN"
         out.append((at, state))
-    for (at,) in conn.execute(RESTART_EVENTS_SQL, (alias, since, fleet)):
-        out.append((at, "RESTART"))
+    if restarts is None:
+        restarts = keepalive_restarts(conn, fleet, since)
+    out.extend((at, "RESTART") for at in restarts.get(alias.lower(), ()))
     out.sort()
     return out
 

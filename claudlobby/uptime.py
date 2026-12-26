@@ -213,12 +213,13 @@ def compute_metrics(
     }
 
 
-def entries_from_plane(pr, conn, fleet: str, bot: str, since_iso: str) -> list[tuple[datetime, str]]:
+def entries_from_plane(pr, conn, fleet: str, bot: str, since_iso: str, restarts=None) -> list[tuple[datetime, str]]:
     """The (timestamp, state) entries `compute_metrics` consumes, from the
     plane's keepalive entries — the heartbeat samples, the dead-session fact
-    (DOWN), the restart transitions. The only provider (F18 closure R2b)."""
+    (DOWN), the restart transitions. The only provider (F18 closure R2b).
+    *restarts*: the fleet's, from `keepalive_restarts` with the same start."""
     out: list[tuple[datetime, str]] = []
-    for at, state in pr.keepalive_entries(conn, fleet, bot, since_iso):
+    for at, state in pr.keepalive_entries(conn, fleet, bot, since_iso, restarts):
         try:
             ts = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
         except ValueError:
@@ -300,9 +301,6 @@ def format_table(results: dict, window: str = "24h") -> str:
 
     for bot_name, win_data in sorted(results.items()):
         m = win_data.get(window, {})
-        overlap = m.get("update_overlap_seconds")
-        if overlap is not None:
-            notes.append(f"{bot_name}: {overlap}s of unobserved time overlapped verified update pauses.")
         if not m or m.get("entries_in_window", 0) == 0:
             lines.append(
                 f"{bot_name:<15} {em:>8} {em:>8} {em:>9} {em:>10} {em:>8} {em:>8} {em:<20}"
@@ -338,8 +336,6 @@ def format_table(results: dict, window: str = "24h") -> str:
         " the window with a keepalive sample on record. Unobserved time is neither up nor down."
     )
     lines.extend(notes)
-    if not any(data.get(window, {}).get("update_overlap_seconds") is not None for data in results.values()):
-        lines.append("Overlap with pauses in the current update is unknown.")
     return "\n".join(lines)
 
 

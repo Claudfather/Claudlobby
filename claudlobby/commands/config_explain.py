@@ -60,7 +60,7 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("not_found", "selected fleet configuration was not found") from exc
     except RuntimeError as exc:
         raise CommandFailure("unavailable", "installed library package is unavailable",
-                             hint="build and select a sealed release with packaged resources") from exc
+                             hint="Run the installed claudlobby command.") from exc
     except yaml.YAMLError as exc:
         raise CommandFailure("conflict", "configuration or requested scope is invalid",
                              hint=_configuration_hint(paths, exc)) from exc

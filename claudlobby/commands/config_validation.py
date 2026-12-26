@@ -118,7 +118,7 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("not_found", "selected fleet configuration was not found") from exc
     except RuntimeError as exc:
         raise CommandFailure("unavailable", "installed library package is unavailable",
-                             hint="build and select a sealed release with packaged resources") from exc
+                             hint="Run the installed claudlobby command.") from exc
     except (InvalidPathSelector, ValueError) as exc:
         raise CommandFailure("invalid_argument", "invalid root or fleet selector") from exc
     try:
@@ -128,7 +128,7 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("not_found", "selected fleet configuration was not found") from exc
     except RuntimeError as exc:
         raise CommandFailure("unavailable", "installed library package is unavailable",
-                             hint="build and select a sealed release with packaged resources") from exc
+                             hint="Run the installed claudlobby command.") from exc
     except EmptyFleetConfigError as exc:
         raise empty_fleet_conflict(exc.path, exc.size) from exc
     except yaml.YAMLError as exc:

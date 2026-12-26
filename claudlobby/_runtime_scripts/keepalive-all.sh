@@ -175,7 +175,7 @@ if [ -n "$failed" ]; then
     message="keepalive admission/runtime failed for $failed; inspect $LOG and the selected release"
     printf '%s ERROR — %s\n' "$TS" "$message" >&2
     debounce_notify "$CLAUDLOBBY_ROOT/state" "$alert_name" "failed" \
-        _keepalive_alert "$message" "" 900
+        _keepalive_alert "$message" "" 900 ""
     exit 1
 fi
 if [ "$attempted" -eq 0 ]; then

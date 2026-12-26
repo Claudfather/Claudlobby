@@ -76,7 +76,7 @@ def dispatch(args) -> CommandOutput:
     path = db_file(paths.root)
     if not path.exists():
         raise CommandFailure("unavailable", f"registry has no Plane database at {path}",
-                             hint="Initialize the selected Plane through host setup and activation.")
+                             hint="The first team's setup initializes the Plane; finish it with claudlobby host update continue.")
     try:
         with closing(connect_ro(path)) as conn:
             require_current_schema(conn)

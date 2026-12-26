@@ -12,6 +12,7 @@ def dispatch(args):
     from ..active_config import runtime_read_stamp, read_current_config, load_active_context
     from ..config_plan import PlanError
     from ..activation_state import ActivationError
+    from ..claude_doctor import ClaudeCode
     from ..context import generated_selectors, resolve_paths
     from ..doctor import format_report, run_doctor
     from ._helpers import _load_env
@@ -41,6 +42,7 @@ def dispatch(args):
     except (ActivationError, PlanError, OSError) as exc:
         raise CommandFailure("conflict", "current doctor configuration cannot be read") from exc
     items, lines, failed = [], [], False
+    claude = None if args.switches else ClaudeCode(paths)
     for scope, fleet in scopes or [(paths, None)]:
         previous = dict(os.environ)
         try:
@@ -51,14 +53,30 @@ def dispatch(args):
                               "switches": [row.as_dict() for row in rows]})
                 lines.append(switches.format_table(rows))
             else:
-                report = run_doctor(fleet, scope, delivery=args.delivery, live=args.live)
+                report = run_doctor(fleet, scope, delivery=args.delivery, live=args.live, claude=claude)
                 items.append({"fleet": fleet.name, **asdict(report),
                               "switch_rows": [row.as_dict() for row in report.switch_rows]})
+                if fleet.name in claude.fleets:
+                    items[-1]["claude_code_bots"] = claude.fleets[fleet.name]
                 lines.append(f"Fleet {fleet.name}\n{format_report(report)}")
                 failed |= report.has_failures
         finally:
             os.environ.clear()
             os.environ.update(previous)
+    # What is true of the computer rather than of one fleet: said once, first,
+    # and only where a fleet has a Claude Code bot.
+    host_checks = []
+    if claude is not None and claude.used:
+        previous = dict(os.environ)
+        try:
+            _load_env(paths)
+            status, detail = claude.host_check()
+        finally:
+            os.environ.clear()
+            os.environ.update(previous)
+        host_checks.append({"name": "claude-code", "status": status, "detail": detail})
+        lines.insert(0, f"This computer\n  [{status.upper()}] claude-code — {detail}")
+        failed |= status == "fail"
     platform_limitations = []
     if sys.platform == "darwin":
         platform_limitations.append({
@@ -70,6 +88,8 @@ def dispatch(args):
                      " bot ownership; inspect browser usage separately")
     data = {"root": str(paths.root), "fleets": items, "has_failures": failed,
             "platform_limitations": platform_limitations}
+    if host_checks:
+        data.update(host_checks=host_checks, claude_code=claude.as_dict())
     if stamp is not None:
         stamp.check(paths.root, package=paths.package, message="current configuration changed during diagnosis")
         data.update(stamp.provenance)

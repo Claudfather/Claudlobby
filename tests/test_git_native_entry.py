@@ -460,6 +460,18 @@ def test_actual_shell_exits_75_under_the_fence_and_leaves_no_lock(native_shell, 
         pass
 
 
+@pytest.mark.parametrize("phase", ["quiesce", "git", "environment", "publish"])
+def test_the_launcher_is_turned_away_while_the_files_are_switched(native_shell, phase):
+    """From the first stop until every file is in place, also when the updater is gone, as after a restart of the
+    computer: then nothing holds the runtime lock, and only the record is left."""
+    installation, _directory, _, start = native_shell
+    _write_update(installation, phase)
+    process = start("start-bot")
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == 75 and "fenced" in errors, errors
+    assert not (installation.data_root / "acquired").exists()
+
+
 @pytest.mark.parametrize("phase, restore, back, operation, held", [
     ("done", "files", False, "keepalive", True), ("done", "pending", False, "keepalive", True),
     # The updater's own start of the bot arrives here while the record still says that its restore is pending.

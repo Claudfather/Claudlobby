@@ -639,7 +639,7 @@ List of skill basenames from `library/skills/`. Generator symlinks each into `ru
 
 ### `bots.<name>.mcp` and `bots.<name>.integrations`
 
-`mcp:` lists MCP fragments from `library/mcp/`. The generator merges them into `.mcp.json`.
+`mcp:` lists services from `library/connectors/` whose MCP server the bot uses. The generator merges their servers into `.mcp.json`.
 
 For a bot that needs **multiple instances** of the same server (e.g. two Notion workspaces), use the mapping form with an `instances:` list instead of a bare string:
 
@@ -651,9 +651,9 @@ mcp:
 
 This emits one `.mcp.json` server per instance — `notion` (the `default`) and `notion-work` — and namespaces each instance's env-var placeholders by an uppercased prefix: the `default` instance keeps `NOTION_` (so it reads `NOTION_TOKEN`), while `work` becomes `NOTION_WORK_` (so it reads `NOTION_WORK_TOKEN`). Set one env var per instance in `.env`. Parsed by `config.py` (`_parse_mcp_list` → `McpEntry`); placeholder resolution lives in `claudlobby/mcp_resolve.py`. See the Notion integration guide for a worked example.
 
-`integrations:` lists usage docs from `library/integrations/`. By default, integrations are **auto-paired with mcp** — listing `mcp: [github]` automatically pulls in `library/integrations/github.md` (when it exists). An explicit `integrations:` list adds to the auto-paired docs; it never replaces them.
+`integrations:` lists services from `library/connectors/` whose guide and keys the bot uses. By default, integrations are **auto-paired with mcp** — listing `mcp: [github]` automatically pulls in `library/connectors/github/guide.md` (when it exists). An explicit `integrations:` list adds to the auto-paired docs; it never replaces them.
 
-An integration can also bring skills and protocols, through `requires:` in its frontmatter ([library/integrations/README.md](../library/integrations/README.md)). A bot that equips the integration composes with them as if it had declared them, and loses them when the integration goes, unless it declares them itself.
+An integration can also bring skills and protocols, through `requires:` in its `connector.yaml` ([library/connectors/README.md](../library/connectors/README.md)). A bot that equips the integration composes with them as if it had declared them, and loses them when the integration goes, unless it declares them itself.
 
 ### `bots.<name>.heavy_slot` / `fleet.defaults.heavy_slot`
 
@@ -749,7 +749,7 @@ To arm one canary bot, write the host's list and check it with `python3 "$CLAUDL
 
 This key does nothing now (#3399). Every bot's local MCP servers start through the connector launcher, which runs an exactly pinned `npx` server, or a dated exact `uvx` pin, from the copy `host cache warm` installs under `$CLAUDLOBBY_ROOT/state/mcp/` (for its fragment's `_resolve_as_of` date when it has one), whichever bot runs it. A fleet file that still sets the key loads, and `config validate` reports it as `retired-key`. Remove it.
 
-How a server starts, what the launcher checks first, and what it reports are in [`library/mcp/README.md`](../library/mcp/README.md#how-a-local-server-starts).
+How a server starts, what the launcher checks first, and what it reports are in [`library/connectors/README.md`](../library/connectors/README.md#how-a-local-server-starts).
 
 ### `bots.<name>.guardrails` / `protocols` / `resources` / `lessons` / `principles` / `permissions` / `post_actions`
 
@@ -813,7 +813,7 @@ Controls fleet observability thresholds for heartbeat pulses and stuck-detection
 ```yaml
 observability:
   pulse_interval: 300           # seconds between heartbeat pulses (default: 300)
-  activity_stuck_threshold: 1800  # seconds of no tool-call activity before flagged (default: 1800)
+  activity_stuck_threshold: 1800  # seconds of no tool-call activity before flagged (default: 1800; from ten minutes on at least an hour, while the turn waits on a command the bot started)
   dispatch_deadline: 86400      # default deadline, in seconds, for task assign/reassign without --expected-by (default: 86400 = 24h; 0 = open-ended)
   bridge_heal: true             # enable the keepalive Telegram-bridge auto-heal ladder (default: off)
   bridge_heal_max_attempts: 3   # heal bounce cap before escalation (keepalive default: 3)
@@ -887,7 +887,7 @@ The composed env vars, and what each does:
 | `FLEET_PULSE_ESCALATION_STATE_DIR` | _(unset)_ | From `escalation_state_dir`: the escalation chat's declared sender — the channel state dir of a bot that is a **member** of that chat (`~` and `$HOME/` are expanded at generate time, because a unit does not expand them). An escalation chat is by design nobody's own group chat, so no bot can be matched to it; this is its only partner. `claudlobby config validate` warns when the chat is set without it. |
 | `FLEET_PULSE_ESCALATION_THRESHOLD` | `2` | Number of distinct bots that must hit the same critical event within the window to trigger escalation. |
 | `FLEET_PULSE_ESCALATION_WINDOW` | `10` | Lookback window, in minutes, for counting affected bots. |
-| `FLEET_PULSE_RENOTIFY_AFTER_S` | `21600` (6h) | Age at which a debounce marker re-fires, so an unresolved episode is not announced once and then silent forever (#831). The overdue page does not use it: each overdue assignment pages once, and `task recheck` re-asks about it once a day (#2457), so a fleet that sets `TASK_RECHECK_ENABLED=0` gets the one page and no reminder after it. `0` disables the re-fire. |
+| `FLEET_PULSE_RENOTIFY_AFTER_S` | `21600` (6h) | Age at which a debounce marker re-fires, so an unresolved episode is not announced once and then silent forever (#831). A notice that comes again says how often it came and how long the problem has lasted (#1089). The overdue page does not use it: each overdue assignment pages once, and `task recheck` re-asks about it once a day (#2457), so a fleet that sets `TASK_RECHECK_ENABLED=0` gets the one page and no reminder after it. `0` disables the re-fire. |
 | `FLEET_PULSE_REARM_WINDOW_S` | _(lib-common default)_ | Bounds debounce re-arming during a known crashloop. `0` disables the bound. |
 | `FLEET_PULSE_STOPPED_REMIND_DAYS` | `3` | From `stopped_remind_days`: a bot stopped through `bot stop` raises no alert, and its manager gets one reminder push once it has been stopped this many days, then one every as many days again (#2243). `0` turns the reminder off. |
 
@@ -1157,7 +1157,7 @@ Boolean. `false` means the bot doesn't use the connections, such as Gmail or Goo
 
 `true` does not turn connections on: Claude Code obeys a `disableClaudeAiConnectors: true` from any settings file, so if the person's own settings have it, they stay off for the bot as well.
 
-`gmail` and `google-calendar` in `library/integrations/` need these connections. `config validate` refuses a bot that lists one while its value is `false`. The skills `emails`, `calendar` and `network` name the same tools; a bot that has one of them is not refused, so give it another way to that data. Connections the team file sets up itself (`mcp:`) are not affected.
+`gmail` and `google-calendar` in `library/connectors/` need these connections. `config validate` refuses a bot that lists one while its value is `false`. The skills `emails`, `calendar` and `network` name the same tools; a bot that has one of them is not refused, so give it another way to that data. Connections the team file sets up itself (`mcp:`) are not affected.
 
 ### `bots.<name>.prompt_suggestions`
 
@@ -1242,7 +1242,7 @@ The compositor auto-derives permission entries in `settings.local.json` from sev
 |--------|-------------------|
 | **Guardrails** | `library/guardrails/<name>.md` frontmatter can declare the same `permissions: { allow_all, allow, deny, bash_allow }` shape as expertise — guardrails are usually deny-only (their rare allows merge alongside expertise's). |
 | **Expertise profiles** | `library/expertise/<name>.md` frontmatter can declare `permissions: { allow_all, allow, deny, bash_allow }`. Merged across all expertise files. |
-| **MCP permission contracts** | `library/mcp/<name>.json` `_permissions_contract.tools` field lists tool names → generates `mcp__<server>__<tool>` allow patterns. |
+| **MCP servers** | `server.tools` in `library/connectors/<name>/connector.yaml`: `read_only` lists tool names → generates `mcp__<server>__<tool>` allow patterns; `all` → `mcp__<server>__*`. |
 | **Channel plugins** | Bots with a Telegram handle get allow rules for `mcp__plugin_telegram_telegram__*` tools. |
 | **Skills** | Each skill generates `Skill(<name>)` and `Skill(<name>:*)` allow patterns, plus any `tool_grants` (Bash/MCP/bare tools) the skill's own frontmatter declares. |
 | **Configured session resume** | The built-in resume default or `bots.<name>.env.SESSION_RESUME_COMMAND` naming a selected plugin Skill or equipped local Skill derives only `Skill(name)`. This grants the whole Skill (all its modes), not just resume arguments or underlying tools. Empty/native/opaque entries derive no new grant. Runtime-only `.env` overrides require explicit `tool_permissions.allow` for a different Skill; deny/ask policy remains authoritative. |

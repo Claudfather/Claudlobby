@@ -141,8 +141,17 @@ def _uptime_pauses(context, stamp):
     return None, {}
 
 
+def _gaps(context, moments, since, now) -> dict:
+    """The stretches without a sample and the updates that ran in them (#2810), in the same fields for both commands."""
+    from ..sample_gaps import MEANING, team_gaps
+
+    gaps, unread = team_gaps(moments, since, now, getattr(context.paths.package, "installation", None))
+    return {"gaps": gaps, "gaps_unread": unread, "gaps_meaning": MEANING}
+
+
 def _uptime(args, context, stamp) -> CommandOutput:
     from ..brief import plane_session
+    from ..sample_gaps import gap_lines
     from ..source_state import scan_dir, unreachable_line
     from ..uptime import WINDOWS, aggregate_fleet, entries_from_plane, format_table
 
@@ -156,14 +165,22 @@ def _uptime(args, context, stamp) -> CommandOutput:
     plane, note = plane_session(context.paths, context.fleet.name)
     if plane is None:
         raise CommandFailure("unavailable", f"uptime Plane source is unavailable: {note}")
-    since = (datetime.now(timezone.utc) - max(WINDOWS.values())).isoformat()
+    now = datetime.now(timezone.utc)
+    since = (now - max(WINDOWS.values())).isoformat()
+    moments = []  # of every sample, whichever bot it is of
+
+    def entries_for(bot_dir):
+        entries = entries_from_plane(plane.pr, plane.conn, plane.fleet, bot_dir.name, since, restarts)
+        moments.extend(at for at, state in entries if state != "RESTART")
+        return entries
+
     try:
         token, pauses = _uptime_pauses(context, stamp)
+        restarts = plane.pr.keepalive_restarts(plane.conn, plane.fleet, since)  # of every bot
         results = aggregate_fleet(
             bots_dir, windows=windows, bot_filter=args.bot, bot_dirs=bot_dirs,
             update_pauses=pauses,
-            entries_for=lambda bot_dir: entries_from_plane(
-                plane.pr, plane.conn, plane.fleet, bot_dir.name, since))
+            entries_for=entries_for)
         coverage = {w: _coverage_line(plane, WINDOWS[w].total_seconds()) for w in windows}
     except (plane.pr.PlaneUnreachable, sqlite3.Error) as exc:
         raise CommandFailure("unavailable", "uptime Plane source could not answer") from exc
@@ -181,20 +198,25 @@ def _uptime(args, context, stamp) -> CommandOutput:
                " longer stretch with no up sample. mtbr_seconds is the mean gap between counted restarts."
                " update_overlap_seconds counts only unobserved time overlapping verified monitor pauses"
                " in the current update. Null means unknown. Overlap establishes neither cause nor job success.")
+    gaps = _gaps(context, moments, now - max(WINDOWS[w] for w in windows), now)
     data = {"fleet": context.fleet.name, "bots": results, "coverage": coverage,
-            "source": "Plane keepalive samples and restart transitions", "meaning": meaning}
-    lines = (format_table(results, window=display_window), coverage[display_window])
+            "source": "Plane keepalive samples and restart transitions", "meaning": meaning, **gaps}
+    lines = (format_table(results, window=display_window),
+             *gap_lines(gaps["gaps"], gaps["gaps_unread"], now - WINDOWS[display_window], args.bot),
+             coverage[display_window])
     return CommandOutput(data, release_id=stamp.release_id if stamp else None, lines=lines)
 
 
 def _utilization(context, release_id: str | None) -> CommandOutput:
     from dataclasses import asdict
+    from ..sample_gaps import gap_lines
     from ..utilization import (PlaneUnreachable, compute_fleet_utilization, format_utilization_summary,
                                format_work_table, got_nothing)
-    from ..work_shares import MEANING, WINDOWS
+    from ..work_shares import LONGEST, MEANING, WINDOWS
 
+    now, moments = datetime.now(timezone.utc), []
     try:
-        results = compute_fleet_utilization(context.paths.runtime_bots, context.paths,
+        results = compute_fleet_utilization(context.paths.runtime_bots, context.paths, now=now, moments=moments,
                                             bot_names=sorted(context.fleet.bots), fleet=context.fleet.name)
     except PlaneUnreachable as exc:
         raise CommandFailure("unavailable", "utilization Plane source could not answer") from exc
@@ -210,10 +232,13 @@ def _utilization(context, release_id: str | None) -> CommandOutput:
     meaning = "Busy share of observed BUSY/IDLE time; missing and UNKNOWN intervals are not idle."
     manager = context.fleet.manager
     nobody = {window: got_nothing(results, manager, window) for window in WINDOWS}
+    gaps = _gaps(context, moments, now - LONGEST, now)
     return CommandOutput({"fleet": context.fleet.name, "items": items, "next_cursor": None,
                           "source": "Plane bot.heartbeat and canonical Task snapshot",
                           "meaning": meaning, "work_meaning": MEANING,
                           "got_nothing": {window: names for window, (names, _) in nobody.items()},
                           "work_unknown": nobody["7d"][1],
-                          "summary": format_utilization_summary(results)},
-                         release_id=release_id, lines=(*format_work_table(results, manager), meaning))
+                          "summary": format_utilization_summary(results), **gaps},
+                         release_id=release_id,
+                         lines=(*format_work_table(results, manager),
+                                *gap_lines(gaps["gaps"], gaps["gaps_unread"], now - LONGEST), meaning))

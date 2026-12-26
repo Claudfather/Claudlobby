@@ -142,8 +142,7 @@ def test_no_installer_of_a_warm_sees_a_key_and_each_gets_its_settings(
 
 
 def test_the_validate_probe_gives_npx_no_key_either(fleet: Path, installers: StandIns):
-    rows = load_lib_module("mcp-package-grammar").declared_packages(
-        [str(fleet / "library" / "mcp" / "ranged.json")])
+    rows = load_lib_module("mcp-package-grammar").declared_packages([("ranged.json", {"ranged": SERVERS["ranged"]})])
     settings = {"npm_config_registry": "https://registry.example.invalid/"}
     with mock.patch.dict(os.environ, {**SHELL_KEYS, **settings, "PATH": installers.path}):
         assert mcp_packages.resolution_findings(rows) == []

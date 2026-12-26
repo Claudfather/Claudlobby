@@ -129,7 +129,7 @@ def register_subparsers(sub, argv=()) -> None:
         help="Read a bot's active fleet mission, canonical work, workstreams, reports and alerts",
     )
     pb.add_argument("--bot", help="Read this active-fleet bot's view (defaults to caller or fleet manager)")
-    pb.add_argument("--json", action="store_true", help="One schema-1 result containing a schema-2 brief")
+    pb.add_argument("--json", action="store_true", help="One schema-1 result containing a schema-3 brief")
     pb.add_argument("--usage-since", metavar="DURATION",
                     help="Include bounded viewer transcript usage for up to 7d (for example 24h)")
     pb.add_argument("--startup-wait", type=int, metavar="SECONDS",
@@ -175,6 +175,9 @@ def register_subparsers(sub, argv=()) -> None:
     waiting_tick = sub.add_parser("_waiting-messages-tick")
     waiting_tick.add_argument("tick_fleet", metavar="FLEET")
     waiting_tick.set_defaults(func=_command("waiting_messages", "tick"))
+
+    boot_tick = sub.add_parser("_host-boot-tick")
+    boot_tick.set_defaults(func=_command("host_boots", "tick"))
 
     creds_tick = sub.add_parser("_creds-check-tick")
     creds_tick.add_argument("tick_fleet", metavar="FLEET")
