@@ -395,7 +395,7 @@ def test_each_assignment_has_what_its_bot_was_given_to_do(tmp_path, monkeypatch)
         message = "msg_" + uuid4().hex
         told("The named one", msg_id=message, assignment_id=None, **change)
         with sqlite3.connect(db_file(tmp_path)) as conn:
-            conn.execute("UPDATE assignments SET dispatch_msg_id=?", (message,))
+            conn.execute("UPDATE assignments SET dispatch_msg_id=? WHERE assignment_id=?", (message, "asg_" + "a" * 32))
         return message, c.get(URL).json()["data"]["task"]["assignments"][0]["brief"]
     message, brief = names()
     assert brief == "The named one"
