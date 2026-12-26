@@ -350,17 +350,20 @@ def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkey
         ("fail", "down"), ("warn", "new")]
 
 
-@pytest.mark.parametrize("state, restarts, word", [
-    ("activating", 2, "looping"), ("activating", 0, "starting"), ("active", 0, "over"),
-    # Without /proc/uptime (a Mac) the shell trusts the state; the doctor asks on Linux only.
-    pytest.param("activating", 0, "overdue", marks=pytest.mark.skipif(
-        not Path("/proc/uptime").exists(), reason="the age of a start is read from /proc/uptime")),
+# The age of a start is read against /proc/uptime. A Mac has none, and an age that cannot be read
+# leaves the state trusted; the doctor asks this question on Linux only.
+_PAST_ITS_TIME = "overdue" if Path("/proc/uptime").exists() else "starting"
+
+
+@pytest.mark.parametrize("state, restarts, long_ago, word", [
+    ("activating", 2, False, "looping"), ("activating", 0, False, "starting"), ("active", 0, False, "over"),
+    ("activating", 0, True, _PAST_ITS_TIME),
 ])
-def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, word):
+def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, long_ago, word):
     """`svc_bot_start_loop` answers with `service_is_crash_looping`'s word, from the same unit facts."""
     sub = {"activating": "auto-restart", "active": "exited"}[state]
     # A start long ago, by systemd's own stamp. With no stamp the rule trusts the state: "starting".
-    stamp = "InactiveExitTimestampMonotonic=1\\n" if word == "overdue" else ""
+    stamp = "InactiveExitTimestampMonotonic=1\\n" if long_ago else ""
     monkeypatch.setenv("KEEPALIVE_BOOT_GRACE_S", "0")
     unit = f"printf 'ActiveState={state}\\nSubState={sub}\\nNRestarts={restarts}\\n{stamp}'"
     for name, script in (("uname", "echo Linux"), ("systemctl", unit)):
