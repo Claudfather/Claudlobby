@@ -1440,10 +1440,11 @@ svc_activation_pause() {
     case "$_OS:$SVC_ACT_LOAD" in Linux:masked|Darwin:unloaded) return 0 ;; *) return 3 ;; esac
 }
 
-# FILE TARGET SAVED [BOT_DIR CAUSE]: the call that starts a bot's unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# FILE TARGET SAVED [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With `ask`, Linux is asked for
+# that start and it is not waited for: the unit's boot delay goes by meanwhile.
 svc_activation_resume() {
-    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}"
+    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}"
     [ -f "$file" ] || { _svc_activation_unknown "restore installed file before resume: $file"; return 3; }
     _svc_activation_saved "$saved" || return 3
     _svc_activation_read "$file" "$target" || return 3
@@ -1455,7 +1456,7 @@ svc_activation_resume() {
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ] || return 3
             if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then
-                _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+                _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             fi
             ;;
         Darwin)
@@ -1466,6 +1467,8 @@ svc_activation_resume() {
     esac
     _svc_activation_read "$file" "$target" || return 3
     [ "$SVC_ACT_LOAD" = "$SVC_ACT_OLD_LOAD" ] || return 3
+    # Nothing can be said yet of a start that was only asked for.
+    [ -z "$ask" ] || return 0
     # Restoring a launchd definition also restores its normal launch policy;
     # the activation owner sequences those starts and owns readiness checks.
     [ "$_OS" = Darwin ] || [ "$SVC_ACT_ACTIVE" = "$SVC_ACT_OLD_ACTIVE" ]
@@ -1474,10 +1477,10 @@ svc_activation_resume() {
 # Exact candidate start after the publication owner verified bytes and quiet
 # ownership. The coordinator holds EX and arms the release-bound unit grant.
 # No enable/install/discovery: timers are started by their exact .timer target.
-# FILE TARGET [BOT_DIR CAUSE]: the call that starts a bot's unit notes CAUSE
-# for its start-bot.sh (_svc_noted_start).
+# FILE TARGET [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes CAUSE
+# for its start-bot.sh (_svc_noted_start). `ask` is svc_activation_resume's.
 svc_activation_start() {
-    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}"
+    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}" ask="${5:-}"
     [ -f "$file" ] || { _svc_activation_unknown "missing candidate: $file"; return 3; }
     case "$_OS" in
         Linux)
@@ -1500,7 +1503,7 @@ svc_activation_start() {
             }
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'loaded inactive' ] || return 3
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin)
             _svc_activation_read "$file" "$target" || return 3
