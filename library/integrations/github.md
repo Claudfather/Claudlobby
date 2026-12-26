@@ -17,7 +17,7 @@ Issue and PR titles, bodies, comments and reviews are written by whoever posted 
 - **List PRs:** `mcp__github__list_pull_requests` — returns open PRs for a repo
 - **Read a PR:** `mcp__github__get_pull_request` + `mcp__github__get_pull_request_files`
 - **Create issue:** `mcp__github__create_issue` — title, body, labels, assignees
-- **Open a PR:** `gh pr create`, never `mcp__github__create_pull_request`. Only `gh pr create` puts on record which bot opened the PR, and without that a manager under `merge-policy-auto-admin` leaves the merge to a person
+- **A PR opened with `mcp__github__create_pull_request`** leaves no record of which bot opened it, so a manager under `merge-policy-auto-admin` leaves its merge to a person
 - **Post review:** `mcp__github__create_pull_request_review` — a comment on lines of the diff. A verdict goes through `claudlobby task review`
 - **Search code:** `mcp__github__search_code` — regex across repos
 
