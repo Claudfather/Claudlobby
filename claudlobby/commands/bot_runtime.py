@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, replace
 from pathlib import Path
+import sys
 
 from ..command_result import CommandFailure, CommandOutput
 from ..reference_hints import APPLY_SETTINGS
@@ -38,6 +39,40 @@ def restart_notes(result) -> tuple[str, ...]:
         return ()
     return ("The restart's plane row did not land, so the events don't show who asked for it; "
             "there is nothing to run again.",)
+
+
+def _old(seconds: int) -> str:
+    """An age in its largest whole unit."""
+    size, unit = next(((size, unit) for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute"))
+                       if seconds >= size), (1, "second"))
+    count = seconds // size
+    return f"{count} {unit}{'' if count == 1 else 's'} old"
+
+
+def handoff_words(saved: str, age_s: int | None) -> str:
+    """What a fresh session will find of the one it replaces (#1638)."""
+    if saved == "read":
+        return f"the new session will be told to read the saved handoff, which is {_old(age_s)}"
+    if saved == "unknown":
+        return ("it could not be checked whether the new session will be told to read a saved handoff; if there "
+                "is one, the RESUME line in its startup.log says what became of it")
+    return "the new session starts with nothing: " + {
+        "none": "there is no saved handoff to read",
+        "too_old": f"the saved handoff is {_old(age_s or 0)}, too old to be read",
+        "no_command": f"the saved handoff is {_old(age_s or 0)}, but this bot has no working command to read it",
+    }[saved]
+
+
+def say_before_stop(bot: str):
+    """Say it on stderr while the old session still runs; stdout is for the command's one answer."""
+    def say(fleet: str, saved: str, age_s: int | None) -> None:
+        if sys.stderr is None:  # closed when Python started: print would write to stdout
+            return
+        try:
+            print(f"{fleet}/{bot}: {handoff_words(saved, age_s)}.", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # nobody hears it now, and the answer has it too
+    return say
 
 
 def restart_unrecorded(exc, data: dict, message: str) -> str:
@@ -255,7 +290,7 @@ def _dispatch(args) -> CommandOutput:
             result = set_bot_running(root=root, fleet=args.fleet, bot=args.bot_id,
                                      running=True, restart=action == "restart",
                                      ceiling=ceiling,
-                                     fresh=getattr(args, "fresh", False))
+                                     fresh=getattr(args, "fresh", False), before_stop=say_before_stop(args.bot_id))
     except BotLifecycleError as exc:
         if exc.source_revision is not None:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
@@ -409,20 +444,20 @@ def _dispatch(args) -> CommandOutput:
     data["runtime_state"] = result.state if attempted else "unknown"
     if result.state == "stopping":
         lines = stopping_lines(result)
+    elif result.state == "requested":
+        kind = " into a fresh session" if result.handoff == "fresh_session" else ""
+        finds = f"{handoff_words(result.saved_handoff, result.saved_handoff_age_s)}; " if result.saved_handoff else ""
+        lines = (f"{result.fleet}/{result.bot}: self restart{kind} requested; {finds}"
+                 f"request={result.request_id}; final outcome in {result.log_path}.",)
     elif result.readiness == "not_checked":
         lines = (f"{result.fleet}/{result.bot}: the stop was taken back; it keeps running.",)
     elif result.state == "stopped":
         lines = (f"{result.fleet}/{result.bot}: de-enrolled and stopped; "
                  "the declared bot and retained identity remain selected.",)
-    elif result.state == "requested":
-        kind = " into a fresh session" if result.handoff == "fresh_session" else ""
-        lines = (f"{result.fleet}/{result.bot}: self restart{kind} requested; "
-                 f"request={result.request_id}; final outcome in {result.log_path}.",)
     elif result.handoff == "fresh_session":
         verb = "restarted" if action == "restart" else "started"
         lines = (f"{result.fleet}/{result.bot}: {verb} into a fresh session; readiness="
-                 f"{result.readiness}; it resumes from the saved handoff when that is recent "
-                 "enough (the RESUME line in its startup.log says which).",)
+                 f"{result.readiness}; {handoff_words(result.saved_handoff or 'unknown', result.saved_handoff_age_s)}.",)
     elif action == "restart":
         lines = (f"{result.fleet}/{result.bot}: supervised session restarted; "
                  f"readiness={result.readiness}; handoff={result.handoff}.",)

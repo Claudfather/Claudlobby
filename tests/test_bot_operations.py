@@ -656,6 +656,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.native_pid = 4242
             self.native_idle = True
             self.look = "none"  # what a stop's look finds running (bot_stop.py)
+            self.saved_handoff = "read\t40"  # what a start would do with the saved handoff (#1638)
             self.cgroup_members = 0  # processes left in the unit's cgroup after a stop (#2981)
 
         def call(self, function, *args, timeout=30):
@@ -672,6 +673,8 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value = host.states.get(args[1], "not-found not-found inactive")
             elif function == "svc_bot_session_observe":
                 value = self.session
+            elif function == "svc_bot_fresh_handoff":
+                value = self.saved_handoff
             elif function == "svc_bot_native_session":
                 value = f"{self.native_pid}\t1700000000\t{'idle' if self.native_idle else 'unready'}"
             elif function == "svc_activation_quiet":

@@ -263,6 +263,10 @@ class BotLifecycleResult:
     stop_withdrawn: bool | None = None
     # ... or that took the lead's part of a team stop back: this lead keeps running too.
     lead_kept: str | None = None
+    # A fresh session: what its start does with the saved handoff, as `_fresh_handoff` found it
+    # before the stop (read, too_old, no_command, none, unknown), and the handoff's age (#1638).
+    saved_handoff: str | None = None
+    saved_handoff_age_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -497,6 +501,27 @@ def _fresh_self_handoff(bot_dir: Path, *, observed_capture: bool = False,
     if not (-30 <= mtime_age <= max_age_s) or age > max_age_s:
         raise StaleHandoffError(age_s=age, mtime_age_s=mtime_age) from ValueError("handoff is stale")
     return age
+
+
+_FRESH_LOOK_S = 10
+
+
+def _fresh_handoff(adapter, bot_dir: Path) -> tuple[str, int | None]:
+    """What a fresh session of this bot will find: a word, and the saved handoff's age in seconds (#1638).
+
+    The start's own rule answers (`fresh_handoff_verdict` in lib-common.sh), for the handoff of the session that
+    ends. The start judges again once the session is up. An answer that does not come reads "unknown", and never
+    holds up a restart.
+    """
+    try:
+        said = _native(adapter, "svc_bot_fresh_handoff", bot_dir, handoff_file.resolve(bot_dir),
+                       timeout=_FRESH_LOOK_S)
+    except (BotLifecycleError, InventoryError, OSError, ValueError):
+        return "unknown", None
+    found = re.fullmatch(r"(none)|(read|too_old|no_command)\t(-?[0-9]+)", said)
+    if found is None:
+        return "unknown", None
+    return ("none", None) if found[1] else (found[2], max(0, int(found[3])))
 
 
 _HANDOFF_REQUEST = ".handoff-request"
@@ -860,6 +885,7 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
     if fresh:
         # The new session has only this handoff to resume from (#2696).
         _fresh_self_handoff(bot_dir)
+    saved, saved_age = _fresh_handoff(Adapter(None), bot_dir) if fresh else (None, None)
     with mutation_admission(root, identity=RuntimeIdentity.current(),
                             expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as current:
         provenance = (_release_id(current), _provenance(current))
@@ -951,7 +977,7 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
     return _bot_result(BotLifecycleResult, current, fleet, bot, _release_id(current), "",
                               "requested", False, "not_checked",
                               "fresh_session" if fresh else "native_session",
-                              request_id, str(log_path))
+                              request_id, str(log_path), saved_handoff=saved, saved_handoff_age_s=saved_age)
 
 
 @contextmanager
@@ -1704,7 +1730,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     _on_lock=None, reason: str | None = None, _request_id: str | None = None,
                     _expected_provenance=None, fresh: bool = False,
                     _asked_ns: int | None = None, _stops_known: frozenset | None = None,
-                    _ask: bool = False) -> BotLifecycleResult | AskedStart:
+                    _ask: bool = False, before_stop=None) -> BotLifecycleResult | AskedStart:
     """Start, stop or restart one exact selected bot; prove native effects.
 
     A start or restart continues the exact native session unless ``fresh`` asks
@@ -1717,6 +1743,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
     ``stopping`` and nothing was stopped. ``_asked_ns`` is when a start that takes several
     bots was asked for: a stop pressed since then wins. ``_stops_known`` are the stops on record
     at that moment (``stops_on_record``): one carried out since then stands too.
+
+    ``before_stop`` is told what a fresh restart's new session will find (`_fresh_handoff`), while the old one runs.
 
     With ``_ask`` (Linux, a plain start) the start is only asked for: every check comes first as ever, and
     the answer is what ``watch_start`` has to know. A bot that runs already is told as ever.
@@ -2049,6 +2077,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         stop_refused=getattr(exc, "stop_refused", False),
                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                         target=entry["target"]) from exc
+            saved = saved_age = None
+            if fresh and not _self_child:  # a bot's own restart has said it in its answer
+                saved, saved_age = _fresh_handoff(adapter, spec.bot_dir)
+                if restart and before_stop is not None:
+                    before_stop(destination.fleet.name, saved, saved_age)
             # A stop asked for since this began wins: the last look before the effect.
             _give_way(root, label, bot, effect_attempted=stop_first)
             if fresh:
@@ -2115,4 +2148,5 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                       entry["target"], "running", True,
                                       readiness.replace("-", "_"), handoff,
                                       recording=recording, stop_record_kept=kept,
-                                      stop_withdrawn=kept_running or None, lead_kept=lead_kept())
+                                      stop_withdrawn=kept_running or None, lead_kept=lead_kept(),
+                                      saved_handoff=saved, saved_handoff_age_s=saved_age)
