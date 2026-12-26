@@ -439,9 +439,10 @@ SPAWN_CALLS = {("os", "spawn" + suffix) for suffix in EXEC_SUFFIXES}
 # Other callables that take a command first: counted when given an argv literal.
 LIKELY = {"run", "Popen", "check_output", "check_call", "call", "which", "_sh", "_run", "create_subprocess_exec"}
 # Tools that run the command after their options (and, for some, one or more arguments).
-# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call.
-WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "setsid": 0, "nice": 0, "env": 0,
-            "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
+# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call;
+# lib-common.sh's read_changing_folder takes the folder before the command that reads it.
+WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "read_changing_folder": 1,
+            "setsid": 0, "nice": 0, "env": 0, "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
 TOOL = re.compile(r"/?[A-Za-z_][\w.+/-]*")
 
 
