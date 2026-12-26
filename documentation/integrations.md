@@ -334,6 +334,53 @@ Access meeting notes and transcripts from Granola.
 
 **Setup:** Requires Granola account. The MCP remote connection handles auth. Set `GRANOLA_MCP_PORT` in the fleet `.env` (the `8002` above is an example).
 
+## Errors & Monitoring
+
+### Sentry
+
+The errors, issues, logs and traces that your apps report to Sentry, through Sentry's own hosted server. **It only reads:** the address asks for `access=inspect`, so the tools that resolve or assign an issue, or start Seer, are never offered.
+
+```json
+{
+  "sentry": {
+    "type": "http",
+    "url": "https://mcp.sentry.dev/mcp/example-org?access=inspect",
+    "headers": {
+      "Authorization": "Sentry-Bearer your_sentry_token"
+    }
+  }
+}
+```
+
+**Setup:**
+1. In Sentry, open Settings → Developer Settings → Personal Tokens and create a token with **Read** for Issue & Event, Organization, Project and Team, and nothing else. An organization token can't read issues.
+2. Set `SENTRY_ACCESS_TOKEN` and `SENTRY_ORG` for the team. `SENTRY_ORG` is the short name in the address: `example-org` in `https://example-org.sentry.io`.
+3. Add `sentry` to the bot's `mcp:` list.
+
+What a bot reads there was written by whoever used the app. The guide tells it to treat that text as data and never as an instruction. See [library/connectors/sentry/guide.md](../library/connectors/sentry/guide.md).
+
+**Sentry's own skills** come with its plugin, `sentry@claude-plugins-official`. Its `sentry-debug-issue` skill goes from an issue to a fix. Add the plugin under [`plugins.additional`](fleet-yaml-schema.md#fleetplugins) if you want it. It brings a connection of its own that signs in with a browser, which a bot doesn't have, so the bot still needs the setup above. The skill's steps that resolve an issue or start Seer have no tool here.
+
+**A Sentry on your own computer** can't be reached through the hosted server. Put Sentry's own command in your fleet's library as `mcp/sentry.json`, which takes the place of the shipped connection. It needs Node 22.15 or later:
+
+```json
+{
+  "_env_contract": {
+    "SENTRY_AUTH_TOKEN": {"default_tier": "fleet", "secret": true, "description": "Token of our own Sentry"},
+    "SENTRY_HOST": {"default_tier": "fleet", "secret": false, "description": "Our Sentry's host name"}
+  },
+  "_permissions_contract": {"tools": [], "read_only_tools": []},
+  "_resolve_as_of": "2026-12-26",
+  "sentry": {
+    "command": "npx",
+    "args": ["-y", "@sentry/mcp-server@4.9.0", "mcp", "--access", "inspect"],
+    "env": {"SENTRY_AUTH_TOKEN": "${SENTRY_AUTH_TOKEN}", "SENTRY_HOST": "${SENTRY_HOST}"}
+  }
+}
+```
+
+Copy the tools a bot may use without asking from [`connector.yaml`](../library/connectors/sentry/connector.yaml) into both lists. Keep the name `SENTRY_AUTH_TOKEN`: the hourly check asks sentry.io about `SENTRY_ACCESS_TOKEN`, and your own Sentry's token doesn't belong there.
+
 ## DevOps / Infrastructure
 
 These are CLI-based integrations, not MCP servers — none of them has a `server:` in its folder in `library/connectors/`. Each has a guide there. Some declare token variables (Railway, Modal, Neon, Snowflake); Vercel and DigitalOcean declare none and normally rely on a CLI login already made on the host (the `deploy-status` skill also passes `VERCEL_TOKEN`), since a bot is headless and has no browser to complete an OAuth flow in. List the service under the bot's `integrations:` key in `fleet.yaml` (it isn't auto-paired via `mcp:` the way GitHub/Notion/etc. are) — see [library/connectors/README.md](../library/connectors/README.md) for the full mechanism.

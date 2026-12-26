@@ -78,8 +78,7 @@ layer 2 into one all-tunnelling grant).
 
 5. **Wire the MCP** — add `posthog` to a bot's `mcp:` list, then the
    operator applies the reviewed change with `claudlobby host update apply`
-   (see *Equipping a bot*). Run `claudlobby host cache warm` once: it installs
-   `mcp-remote`, so the first bot use isn't slow.
+   (see *Equipping a bot*).
 6. **Verify it's connected *and* capturing.** These are two different questions —
    check both:
    - **Connected?** Run a trivial read (e.g. `projects-get`) to confirm auth + project
@@ -116,6 +115,14 @@ The fragment grants **13 read-only tools**, grouped by job:
 Typical flow: `event-definitions-list` / `property-definitions` to find field names →
 `query-run` (HogQL) for the funnel/trend, or `insight-query` to read a saved one.
 
+## When you answer
+
+- **Say which project and which period** each number covers.
+- **A saved funnel or trend goes by its name.** `insights-get-all` lists them. If none
+  fits, or more than one does, ask which one is meant, by name, before you build your own.
+- **Never call the chosen project an access limit.** `POSTHOG_PROJECT_ID` only picks what
+  the questions are about. What you can read is set by the key itself, in PostHog.
+
 ## Gotchas
 
 - **Project ID ≠ Web-analytics token.** `POSTHOG_PROJECT_ID` is the bare numeric
@@ -140,7 +147,7 @@ Typical flow: `event-definitions-list` / `property-definitions` to find field na
   `server.tools.read_only` (`connector.yaml`), the one list of what the bot is granted, or
   the renamed tool prompts.
 - **`npx`/Node required.** `mcp-remote` is a Node shim; the host needs Node on PATH.
-  It runs from the copy `host cache warm` installs as of the fragment's date, else
+  It runs from the copy an update installs as of the fragment's date, else
   through `npx`; a globally installed `mcp-remote` is not used.
 
 ## Failure modes

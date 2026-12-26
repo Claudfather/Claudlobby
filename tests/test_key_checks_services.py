@@ -158,6 +158,14 @@ CASES = [
         (403, {"error": "Forbidden"}, "lacks_permission"),
         (404, {"error": "Not found"}, "works")),
         others={"PRINTIFY_SHOP_ID": "12"}, sends={"authorization": f"Bearer {TOKEN}"}),
+    Case("sentry", "SENTRY_ACCESS_TOKEN", "/sentry.io/api/0/organizations/example-org/issues/?limit=1", [], (
+        (401, {"detail": "Invalid token"}, "rejected"),
+        (403, {"detail": "You do not have permission to perform this action."}, "lacks_permission"),
+        # The person behind the token has to sign in again: nothing about the token.
+        (401, {"detail": {"code": "sso-required", "message": "Must login via SSO", "extra": {}}}, "unknown"),
+        # The organization's short name is wrong, not the token.
+        (404, {"detail": "The requested resource does not exist"}, "works")),
+        others={"SENTRY_ORG": "example-org"}, sends={"authorization": f"Bearer {TOKEN}"}),
     Case("shopify", "SHOPIFY_ACCESS_TOKEN", "/example.myshopify.com/admin/api/2026-10/graphql.json",
          {"data": {"products": {"nodes": []}}}, (
              (401, {"errors": "[API] Invalid API key or access token"}, "rejected"),
