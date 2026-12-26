@@ -21,7 +21,7 @@ _CONNECTOR_BINDING = b"x-claudlobby-workspace-binding"
 _METHODS = {"challenge": "POST", "issue": "POST", "status": "GET", "renew": "POST", "logout": "POST"}
 _READS = {
     "summary": (), "overview": (), "fleets": (), "channel": ("fleet", "limit"),
-    "tasks": ("fleet", "cursor"), "waiting": ("fleet",),
+    "tasks": ("fleet", "cursor"), "waiting": ("fleet",), "keys": ("fleet",), "jobs": (),
     "finished": ("since", "state", "fleet", "cursor"), "identities": ("fleet",), "inventory": ("fleet",),
     "org": ("fleet",), "utilization": ("fleet",), "equipment": ("alias",),
     "search": ("q", "fleet", "limit"), "grid": ("fleet", "focus"),
@@ -29,8 +29,8 @@ _READS = {
 }
 #: What a session for a connection over the website's page may read, and one task (``tasks/<id>``): what the app
 #: shows. A new read isn't open to one until it is named here.
-_LENT_READS = frozenset({"overview", "fleets", "waiting", "finished", "presence", "tasks", "channel", "inventory",
-                         "org", "equipment"})
+_LENT_READS = frozenset({"overview", "fleets", "waiting", "keys", "jobs", "finished", "presence", "tasks", "channel",
+                         "inventory", "org", "equipment"})
 #: What the app sends with a challenge to ask for such a session. A version without them takes only ``{}``.
 _LENT = {"session": "lent"}
 

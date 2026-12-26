@@ -229,6 +229,7 @@ def test_a_bot_that_cannot_stop_holds_up_no_other_and_the_answer_names_it(team):
     assert "a stop did not work for worker" in refused["error"]["message"]
     assert "private detail" not in json.dumps(refused)
     assert team.stopped == ["worker-b"] and refused["data"]["failed_bot"] == "worker"
+    assert refused["data"]["failed_bots"] == ["worker"]
     assert _states(refused)["manager"] == ("stopping", "team")
     assert "every minute" in refused["error"]["message"]
     team.fails = {}

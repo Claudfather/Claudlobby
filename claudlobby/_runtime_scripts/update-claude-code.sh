@@ -72,6 +72,32 @@ LOG="$LOG_DIR/claude-update.log"
 # Stamped at write time: how long an install ran is evidence when one goes wrong.
 log() { printf '%s %s\n' "$(ts_iso)" "$*" >> "$LOG"; }
 
+# How the latest run ended, as a record a program can read: `host doctor` says
+# the last update from it (#1639). Outcomes: running, updated, unchanged,
+# failed, blocked, skipped. Arguments: outcome, from, to, why; an empty one is
+# recorded as null. Writing it never changes how the run ends: whatever fails
+# here is dropped, with the half-written file.
+_RECORD="$LOG_DIR/claude-update.json"
+_json_or_null() {
+    if [ -n "$1" ]; then printf '"%s"' "$(json_escape "$1")"; else printf 'null'; fi
+}
+record_run() {
+    (
+        trap - ERR
+        _tmp="$_RECORD.tmp.$$"
+        printf '{"at":%s,"outcome":%s,"from":%s,"to":%s,"why":%s}\n' \
+            "$(_json_or_null "$(ts_iso)")" "$(_json_or_null "$1")" "$(_json_or_null "${2:-}")" \
+            "$(_json_or_null "${3:-}")" "$(_json_or_null "${4:-}")" >"$_tmp" &&
+            mv -f "$_tmp" "$_RECORD" || rm -f "$_tmp"
+    ) >/dev/null 2>&1 || true
+}
+# A run that ended well: whether the version moved is what differs.
+record_success() {
+    local outcome=updated
+    if [ "$1" = "$2" ]; then outcome=unchanged; fi
+    record_run "$outcome" "$1" "$2"
+}
+
 # --- A browser installation's pinned binary is not this job's to update -------
 # Website setup installs one hash-checked Claude at provider-bin/claude and the
 # fleet launches exactly that file (fleet_provider_claude). npm cannot update it
@@ -82,6 +108,7 @@ log() { printf '%s %s\n' "$(ts_iso)" "$*" >> "$LOG"; }
 _pinned_claude="$(fleet_provider_claude || true)"
 if [ -n "$_pinned_claude" ] && [ "$(fleet_claude_bin)" = "$_pinned_claude" ]; then
     log "UPDATE skipped — this fleet launches the pinned Claude that website setup installed ($_pinned_claude); setup owns its version, so nothing was measured or installed"
+    record_run skipped "" "" "website setup pins the program bots start"
     exit 0
 fi
 
@@ -90,8 +117,9 @@ fi
 # Mechanism 1's reload-fleet.sh uses, so neither mechanism forks it — then exit
 # non-zero so the timer run is marked failed.
 update_failed() {
-    local rc="$1" msg="$2"
+    local rc="$1" msg="$2" why="$3"
     log "UPDATE FAILED — $msg"
+    record_run failed "${old_version:-}" "" "$why"
     emit_failure_alert "$BOTS_DIR" "binary_update_failed" "$msg"
     exit "$rc"
 }
@@ -109,6 +137,7 @@ fleet_claude() { fleet_claude_path "${CLAUDE_UPDATE_FLEET_PATH:-}"; }
 # a binary this run could not verify. Skip, and say why distinctly.
 if ! claude_version_bounder_available; then
     log "UPDATE skipped — the claude version probe cannot be bounded here: timeout/gtimeout unavailable and no admitted managed Python. Restore the admitted runtime to enable verified updates; nothing was measured or installed."
+    record_run blocked "" "" "no version can be checked: timeout/gtimeout unavailable and no admitted managed Python"
     emit_fleet_notice "$BOTS_DIR" "binary_update_skipped" \
         "claude updates are skipped on this host: timeout/gtimeout and admitted managed Python are unavailable, so the installed binary cannot be verified (this does not mean it cannot run); nothing was installed"
     exit 0
@@ -129,6 +158,7 @@ if [ -n "$_claude_path" ]; then
     fi
 fi
 log "UPDATE starting (current: $_current, target: ${_claude_path:-none}, fleet: ${FLEET:-none})"
+record_run running "$old_version"
 
 # A binary that cannot run is an outage already in progress: every bot that
 # starts or restarts on this host launches it. Say so BEFORE the install, which
@@ -319,12 +349,13 @@ staged_update() {
         target="${target##*$'\n'}"
     fi
     if ! [[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        update_failed 1 "staged update: could not resolve a version to stage (got '${target:0:80}'); the fleet link was NOT moved and the fleet still launches $was"
+        update_failed 1 "staged update: could not resolve a version to stage (got '${target:0:80}'); the fleet link was NOT moved and the fleet still launches $was" "no version to install could be resolved"
     fi
     vdir="$_STAGED_VERSIONS/$target"
     exe="$vdir/$_CLAUDE_EXE_REL"
     if [ -e "$_STAGED_LINK" ] && [ "$_STAGED_LINK" -ef "$exe" ] && verify_staged "$exe"; then
         log "UPDATE no-op (staged): the fleet link already runs $target"
+        record_success "$target" "$target"
         prune_versions
         return 0
     fi
@@ -336,17 +367,17 @@ staged_update() {
         log "UPDATE staging finished (npm exit $npm_rc)"
         if ! verify_staged "$stage/$_CLAUDE_EXE_REL"; then
             rm -rf "$stage"
-            update_failed 1 "staged $target cannot run ($STAGED_WHY; npm exit $npm_rc) — the fleet link was NOT moved; the fleet still launches $was"
+            update_failed 1 "staged $target cannot run ($STAGED_WHY; npm exit $npm_rc) — the fleet link was NOT moved; the fleet still launches $was" "the installed $target cannot run"
         fi
         if ! mv "$stage" "$vdir"; then
             rm -rf "$stage"
-            update_failed 1 "the verified staging of $target could not be moved into $vdir; the fleet link was NOT moved and the fleet still launches $was"
+            update_failed 1 "the verified staging of $target could not be moved into $vdir; the fleet link was NOT moved and the fleet still launches $was" "$target could not be moved into place"
         fi
     fi
     # Measured again where the link will point: that file, not the staging copy,
     # is what a bot launches.
     if ! verify_staged "$exe"; then
-        update_failed 1 "$target at $vdir cannot run ($STAGED_WHY) — the fleet link was NOT moved; remove $vdir to restage it"
+        update_failed 1 "$target at $vdir cannot run ($STAGED_WHY) — the fleet link was NOT moved; remove $vdir to restage it" "the installed $target cannot run"
     fi
     new_version="$CLAUDE_VERSION"
     # The rollback is the version the fleet launched before this one, recorded
@@ -361,7 +392,7 @@ staged_update() {
     fi
     if [ -n "$cur" ] && ! [ "$cur" -ef "$exe" ]; then
         if ! printf '%s\n' "$cur" >"$prev_file"; then
-            update_failed 1 "could not record the rollback pointer $prev_file; the fleet link was NOT moved and the fleet still launches $was"
+            update_failed 1 "could not record the rollback pointer $prev_file; the fleet link was NOT moved and the fleet still launches $was" "the rollback pointer could not be written"
         fi
     fi
     if ! atomic_link_swap "$_STAGED_LINK" "$exe" 2>>"$LOG"; then
@@ -370,9 +401,10 @@ staged_update() {
         else
             rm -f "$prev_file"
         fi
-        update_failed 1 "the link swap failed ($_STAGED_LINK -> $exe); the fleet link was NOT moved and the fleet still launches $was"
+        update_failed 1 "the link swap failed ($_STAGED_LINK -> $exe); the fleet link was NOT moved and the fleet still launches $was" "the link swap failed"
     fi
     log "UPDATE linked (staged): the fleet link now runs $new_version (previous: $was); each bot picks it up at its next restart"
+    record_success "$old_version" "$new_version"
     if [ -n "$old_why" ]; then
         emit_fleet_notice "$BOTS_DIR" "binary_repaired" \
             "the fleet's claude binary runs again: $new_version, staged and linked (before this update it could not run: $old_why)"
@@ -385,6 +417,7 @@ _staged_update_isolated() { (staged_update); }
 if [ "${CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED:-0}" = "1" ]; then
     if [ -n "${CLAUDE_BIN:-}" ]; then
         log "UPDATE skipped (staged): CLAUDE_BIN pins the fleet's binary to $CLAUDE_BIN, so a staged link would never be launched"
+        record_run skipped "$old_version" "" "CLAUDE_BIN pins the program bots start"
         exit 0
     fi
     mkdir -p "$_STAGED_VERSIONS" "$(dirname "$_STAGED_LINK")"
@@ -401,6 +434,7 @@ fi
 if [ "$_claude_path" = "$_STAGED_LINK" ]; then
     _staged_to="$(readlink "$_STAGED_LINK" 2>/dev/null || true)"
     log "UPDATE skipped — staged updates are OFF, but the fleet launches the staged link $_STAGED_LINK -> $_staged_to; an in-place install would not reach it. Re-arm CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED=1, or remove the link to return the fleet to the system claude."
+    record_run blocked "$old_version" "" "staged updates are off but bots still start the staged copy"
     emit_fleet_notice "$BOTS_DIR" "binary_update_skipped" \
         "staged claude updates are off, but the fleet still launches the staged link ($_staged_to); nothing was updated. Re-arm CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED=1, or remove $_STAGED_LINK to return to the system claude"
     exit 0
@@ -423,13 +457,14 @@ log "UPDATE install finished (npm exit $npm_rc)"
 # --- Verify the STAGED binary: this, not npm's exit status, is the verdict ----
 if measure_claude_version "$(fleet_claude)"; then
     new_version="$CLAUDE_VERSION"
-    [ "$npm_rc" -eq 0 ] || update_failed 1 "npm install returned $npm_rc — the fleet's binary runs $new_version"
+    [ "$npm_rc" -eq 0 ] || update_failed 1 "npm install returned $npm_rc — the fleet's binary runs $new_version" "npm install returned $npm_rc"
 elif [ "$npm_rc" -ne 0 ]; then
-    update_failed 1 "npm install returned $npm_rc and the fleet's binary cannot run ($CLAUDE_VERSION_WHY); $_repair"
+    update_failed 1 "npm install returned $npm_rc and the fleet's binary cannot run ($CLAUDE_VERSION_WHY); $_repair" "npm install returned $npm_rc and the program cannot run"
 else
-    update_failed 1 "npm install returned 0 but the staged binary cannot run ($CLAUDE_VERSION_WHY) — a bot that starts or restarts on this host will not launch until it is repaired; $_repair"
+    update_failed 1 "npm install returned 0 but the staged binary cannot run ($CLAUDE_VERSION_WHY) — a bot that starts or restarts on this host will not launch until it is repaired; $_repair" "npm reported success but the installed program cannot run"
 fi
 log "UPDATE verified: the staged binary ran and reported $new_version"
+record_success "$old_version" "$new_version"
 
 if [ -n "$old_why" ]; then
     log "UPDATE repaired: the binary could not run before the update and now runs $new_version (staged; applied on next restart)"
