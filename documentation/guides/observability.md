@@ -64,7 +64,8 @@ records: it sends nothing and changes nothing on the computer. It is kept for go
 
 - **`before it`** says how the start before this one ended: `clean` means only that an orderly shutdown had begun, `not
   clean` that the journal of that start shows none, and `not known` that the log gave no answer. The first start on record
-  reads `not known`. No cause is given.
+  reads `not known`. No cause is given. A restart of the services alone (a soft reboot), or a shutdown that was
+  only announced, writes the same message, so a power cut later in that start reads `clean`.
 - **`last wrote`** is the time of the last line the system journal holds of that start (`journal`). Where the journal gives
   none it is the last pass of the health check (`health check`), so the computer ran at least until then. The time can come
   from a start whose clock was never confirmed, and is then only as good as that clock.
