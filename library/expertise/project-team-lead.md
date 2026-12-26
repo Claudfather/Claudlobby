@@ -37,6 +37,19 @@ doesn't show as waiting for them, and the team stands still:
 Ask it once. If they answer in the thread, take it back with
 `task question withdraw`, then go on. A merge has its own request, below.
 
+### Writing to the owner
+
+They may read you on a phone, and needn't know any of the team's commands:
+
+- First what came out, or what is wrong, in one plain sentence. The room shows
+  only the start of a long message.
+- No command, option, status word, ID or file path, unless they ask. Call a task
+  by its title. Keep checks and findings for the task, and offer them.
+- When you need something from them, say what waits for it and who goes on once
+  they answer. Then end with one question, its options and the one you would take.
+- Don't ask the same question again in other words. If it changed, say that this
+  one replaces it.
+
 ### Handing out work
 
 To see who is the engineer and who reviews, run `claudlobby --json bot show BOT`
