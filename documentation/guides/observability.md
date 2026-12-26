@@ -11,7 +11,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 |----------|---------------|---------|
 | Is the fleet healthy? | Fleet status dashboard | `claudlobby fleet status` |
 | What happened recently? | The plane (`state/plane/plane.db`) | `claudlobby event list --critical --limit 20` |
-| Is a specific bot stuck? | The plane's heartbeat samples | `claudlobby fleet status` (the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
+| Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
 | Why did a bot restart? | Keepalive events + journal | `claudlobby event list --bot <bot> --type keepalive_restart` |
 | Did a script fail? | Script error events | `claudlobby event list --type script_error` |
 | Is a service down? | systemd journal | `journalctl --user -u <BOT_SERVICE> -n 30` |
@@ -38,7 +38,9 @@ same for a script.
 - **While an update is at work** it stops the bots, switches the files and starts the bots again. No bot runs across the switch,
   so there is one version for each moment, but some bots were not back yet. The answer says so (`during_update`). The updater
   keeps these times for its newest update and for each one that was replaced since it writes them down. For a time before the
-  first of those the answer says that this is not on record (`null`).
+  first of those the answer says that this is not on record (`null`). It says the same for the time before an update that
+  started from another version than the one before it ended with: something between the two is missing, a change by hand or an
+  update whose times an older updater did not keep.
 - **A change by hand** shows with the kind of Git command: `commit`, `reset`, `checkout`, `merge` or `other`. Bots that ran then
   kept the version from before until they started again. An edit of a file without a commit is not in the list. The updater's
   own `git merge` typed by hand looks like an update.

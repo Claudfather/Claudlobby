@@ -1,0 +1,281 @@
+{
+  "door": "The computer guide with `mission`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. It changes the mission of one team, or of one of its bots. Every bot on the computer restarts.",
+  "command_line": "`claudlobby config mission preview`, with `--team` or `--bot NAME` and with `--mission TEXT`, then `config mission recompose`. `config mission read` has what is saved.",
+  "guesses": {
+    "cards[].scope.bots[].step": "Read from the bot's own marks and one look at its screen when the card is made, so it can be over a moment later. `cant_tell` isn't `none`."
+  },
+  "cases": {
+    "said-no": {
+      "about": "The card: the words before and after, and every bot that would restart. Nothing changed.",
+      "world": "mission",
+      "request": {
+        "mission": {
+          "fleet": "web-app",
+          "target": "team",
+          "text": "Sell tea to people who like it."
+        }
+      },
+      "cards": [
+        {
+          "action": "change_mission",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "more": false,
+            "new": "Sell tea to people who like it.",
+            "old": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "target": "team"
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "a-teams-mission": {
+      "about": "Under way. Follow `mission_change` in reads/overview.",
+      "world": "mission",
+      "request": {
+        "mission": {
+          "fleet": "web-app",
+          "target": "team",
+          "text": "Sell tea to people who like it."
+        }
+      },
+      "cards": [
+        {
+          "action": "change_mission",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "more": false,
+            "new": "Sell tea to people who like it.",
+            "old": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "target": "team"
+          }
+        }
+      ],
+      "answer": {
+        "state": "mission_changing",
+        "request_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    "a-change-already-runs": {
+      "about": "Refused with no card until every bot is back; try again then.",
+      "world": "mission",
+      "request": {
+        "mission": {
+          "fleet": "web-app",
+          "target": "team",
+          "text": "Sell coffee."
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "busy",
+        "data": {}
+      }
+    },
+    "the-same-words": {
+      "about": "The team has them.",
+      "world": "mission",
+      "request": {
+        "mission": {
+          "fleet": "web-app",
+          "target": "team",
+          "text": "Sell tea to people who like it."
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_set",
+        "data": {}
+      }
+    },
+    "a-bots-mission": {
+      "about": "The mission of one bot, its job. The same bots restart.",
+      "world": "mission",
+      "request": {
+        "mission": {
+          "fleet": "web-app",
+          "target": "bot:engineer",
+          "text": "Build what the lead asks for."
+        }
+      },
+      "cards": [
+        {
+          "action": "change_mission",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "more": false,
+            "new": "Build what the lead asks for.",
+            "old": "Do the assigned work in the project and show how it was checked.",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "target": "bot:engineer"
+          }
+        }
+      ],
+      "answer": {
+        "state": "mission_changing",
+        "request_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "two-paragraphs": {
+      "about": "A mission is one paragraph.",
+      "world": "mission",
+      "request": {
+        "mission": {
+          "fleet": "web-app",
+          "target": "team",
+          "text": "Sell tea.\n\nSell coffee."
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "mission_text",
+        "data": {}
+      }
+    },
+    "could-not-start": {
+      "about": "Taken on like any other. What came of it is `refused` below.",
+      "world": "mission",
+      "request": {
+        "mission": {
+          "fleet": "web-app",
+          "target": "team",
+          "text": "Sell coffee."
+        }
+      },
+      "cards": [
+        {
+          "action": "change_mission",
+          "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "more": false,
+            "new": "Sell coffee.",
+            "old": "Sell tea to people who like it.",
+            "request_id": "00000000-0000-4000-8000-000000000004",
+            "target": "team"
+          }
+        }
+      ],
+      "answer": {
+        "state": "mission_changing",
+        "request_id": "00000000-0000-4000-8000-000000000004"
+      }
+    },
+    "what-the-overview-says": {
+      "about": "The team's three fields in reads/overview while the first change runs, after it, and after the last one, whose bots never all paused. That one stopped and changed nothing, and the same words can be sent again.",
+      "world": "mission",
+      "changing": {
+        "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+        "mission_more": false,
+        "mission_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "target": "team",
+          "text": "Sell tea to people who like it.",
+          "state": "changing",
+          "busy": []
+        }
+      },
+      "done": {
+        "mission": "Sell tea to people who like it.",
+        "mission_more": false,
+        "mission_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "target": "team",
+          "text": "Sell tea to people who like it.",
+          "state": "done",
+          "busy": []
+        }
+      },
+      "refused": {
+        "mission": "Sell tea to people who like it.",
+        "mission_more": false,
+        "mission_change": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "target": "team",
+          "text": "Sell coffee.",
+          "state": "refused",
+          "busy": [
+            "web-app/engineer"
+          ]
+        }
+      }
+    }
+  }
+}

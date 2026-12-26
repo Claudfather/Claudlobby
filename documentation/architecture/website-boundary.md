@@ -236,7 +236,8 @@ never sent it. Either may carry `"again": true`, which passes over a failed
 start that left only a changed team file (`kept_file` in `team.start`). It never
 comes with `link_claude`. The goal is 1 to 2000 code
 points, well formed and with no NUL, so this one start may be up to 32,768
-bytes, and the relay's input limit must admit it; every other input frame stays
+bytes, and the relay's input limit must admit it. So may a start with a
+mission's text, whose card may be up to 131,072 bytes; every other input frame stays
 at 16,384. A start with a person's own team (`choices` and `team_id`, and `again` as above), and the card
 that answers it, may each be up to 131,072 bytes. The prelude's `start_team: true` is advisory: core acts on the
 start's intent alone, so a rule that a connection may not start teams belongs to
@@ -319,6 +320,16 @@ is under way, that team's next start shows no card and another team's start is r
 stop of that team says on its card that the team is starting. Its yes writes the whole
 stop down, ends that process and then stops every bot. A bot stopped after a start's card
 was made lapses that card too.
+
+### A mission changed from the workspace
+
+The `mission` intent changes the words of one team or of one of its bots: the start carries
+`{"fleet", "target", "text"}`, `target` being `team` or `bot:NAME`. It is refused `not_here` or
+`not_started` as above, then by the computer's operator gate, then by `plan_mission` in
+`plane/team_mission.py`, which lists those refusals in order. Its one card, `change_mission`, shows the words
+before and after and every bot that restarts, with what it is at. On its yes the computer dispatches the
+reviewed update that `config mission recompose` makes and answers `mission_changing` with its request ID
+without waiting for the bots. The `overview` read tells each team's mission and where a change of it stands.
 
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).

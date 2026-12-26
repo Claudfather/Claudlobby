@@ -23,7 +23,8 @@ The published snapshot excludes pending edits and unrelated vault manifests.
 Operators see all published fleets even with a default fleet in the environment.
 Use an explicit `--fleet` to narrow the list. Generated callers stay in their own
 fleet. A ready session does not prove message delivery. Activity uses the latest
-heartbeat. An absent session shows `down` even without a heartbeat.
+heartbeat. An absent session shows `down` even without a heartbeat, or
+`restarting` while an update has the bot down and will bring it back.
 When a session cannot be observed, exit 6 preserves available
 rows and reports the unknown count, even when `--running` hides those rows.
 Coverage always counts the whole selected roster.

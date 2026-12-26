@@ -193,6 +193,35 @@ def _item(row: dict, fleet: str) -> dict:
             "detail_truncated": row["_truncated"]}
 
 
+def _not_declared(paths, fleet: str, bot: str) -> bool:
+    """True only where the fleet's own manifest was read and has no such bot."""
+    from ..context import load_context
+    try:
+        declared = load_context(paths, fleet=fleet).fleet.bots
+    except Exception:  # no manifest to go by: say nothing about the bot
+        return False
+    return bot.lower() not in {name.lower() for name in declared}
+
+
+def _looked_at(paths, fleet: str, filters: dict) -> tuple[str, ...]:
+    """What an empty list was searched for, so that it is not read as
+    "nothing is recorded"."""
+    bot, since = filters["bot"], filters["since"]
+    asked = [f"fleet {fleet}"]
+    if bot:
+        asked.append(f"--bot {bot}")
+    asked += [f"--{key} {filters[key]}" for key in ("type", "source") if filters[key] is not None]
+    if filters["critical"]:
+        asked.append("--critical")
+    asked.append(f"--since {since}" if since else "no --since")
+    lines = (f"Looked at: {'; '.join(asked)}.",)
+    if bot and bot != "fleet":
+        lines += ("--bot matches the bot an event is about, not a bot it only names.",)
+        if _not_declared(paths, fleet, bot):
+            lines += ("No bot of that name in this fleet.",)
+    return lines
+
+
 def dispatch(args) -> CommandOutput:
     """Canonical ``event list/show`` over the existing Plane renderer."""
     from ..brief import resolve_fleet_name
@@ -245,9 +274,9 @@ def dispatch(args) -> CommandOutput:
                 raise CommandFailure("not_found", "event ID is not recorded in the selected fleet")
             item = _item(rows[0], fleet)
             return CommandOutput({"event": item}, lines=(f"{item['event_id']}\t{item['type']}\t{item['bot']}\t{item['occurred_at']}",))
-        scope = {"root": str(paths.root), "fleet": fleet, "bot": args.bot,
-                 "type": args.type, "source": args.source, "critical": args.critical,
-                 "since": typed}
+        filters = {"bot": args.bot, "type": args.type, "source": args.source,
+                   "critical": args.critical, "since": typed}
+        scope = {"root": str(paths.root), "fleet": fleet, **filters}
         cursor = _after(args.cursor, scope)
         after = cursor[0] if cursor else None
         if cursor:
@@ -262,11 +291,12 @@ def dispatch(args) -> CommandOutput:
         coverage = _events_coverage_line(conn, paths, typed)
         items = [_item(row, fleet) for row in page]
         lines = tuple(f"{item['event_id']}\t{item['occurred_at']}\t{item['bot']}\t{item['type']}\t{item['source']}"
-                      for item in items) or ("No events found.",)
+                      for item in items) or ("No events found.", *_looked_at(paths, fleet, filters))
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
         lines += (coverage,)
         return CommandOutput({"items": items, "next_cursor": next_cursor, "coverage": coverage,
+                              "fleet": fleet, "filters": filters,
                               "source_revision": paths.package.source_revision}, lines=lines)
     except (sqlite3.Error, RuntimeError, ValueError) as exc:
         raise CommandFailure("unavailable", f"Plane events are unreachable: {exc}", retryable=True) from exc

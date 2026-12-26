@@ -79,6 +79,9 @@
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000001",
               "display_name": "Büro am Markt",
+              "mission": "Keep the shop's website up to date.",
+              "mission_more": false,
+              "mission_change": null,
               "crew": [
                 {
                   "bot": "engineer",
@@ -182,6 +185,9 @@
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000006",
               "display_name": "Büro am Markt",
+              "mission": "Keep the shop's website up to date.",
+              "mission_more": false,
+              "mission_change": null,
               "crew": [
                 {
                   "bot": "engineer",

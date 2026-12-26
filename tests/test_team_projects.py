@@ -282,7 +282,7 @@ class Plan:
             return (7, "binding")
         monkeypatch.setattr(team_answer, "_owner", owner)
         monkeypatch.setattr(team_start, "_committed", lambda root, installation: set() if "no_team" in self.refuse else {"web-app"})
-        monkeypatch.setattr(git_update, "read_update", lambda installation: {"phase": "quiesce"} if "busy" in self.refuse else None)
+        monkeypatch.setattr(git_update, "read_update", lambda installation: {"phase": "quiesce", "request_id": "1"} if "busy" in self.refuse else None)
         monkeypatch.setattr(team_start, "team_state", lambda access, installation: {
             "state": "goal_unsent" if "goal_unsent" in self.refuse else "running"})
         monkeypatch.setattr(team_start, "finish_waits", lambda access, installation, state: state["state"] == "goal_unsent")
