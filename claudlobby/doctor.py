@@ -963,7 +963,8 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
             state = "unjudged"
         if state == "scheduled":
             scheduled += 1
-        elif updating:
+        elif updating and state in {"masked", "unloaded", "differs", "missing"}:
+            # An open update parks, masks, unloads and writes units itself: its doing until it ends.
             found.setdefault("paused", []).append(name)
         elif not (state == "off" and name in failed):  # a failed timer is named by its failure
             found.setdefault(state, []).append(name)
