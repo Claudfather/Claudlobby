@@ -178,6 +178,8 @@ These answer "was the fleet even working?" — the denominator for anything the
 digest rows suggest. A spike in `failed` rows across a week when utilization
 halved is a different story from the same spike at steady load.
 
+A stretch in `data.gaps` that names an update and has ended is normally no finding: no samples are taken while an update runs. A stretch that has not ended (`to` is null), or that lasted longer than an hour, stays a finding.
+
 If a rollup command fails, report the failure verbatim and continue with the
 rest. Never synthesise a rollup you did not get.
 

@@ -1403,6 +1403,102 @@ def _tell_copies(store):
     return left > 0
 
 
+#: Without a credential a bot does not work, so its warnings are said first.
+_CREDENTIAL_WARNINGS = {"env-unset": 0, "env-empty": 1, "env-not-text": 2}
+_WARNING_LINES, _WARNING_BOTS = 10, 4
+
+
+def _warnings(rows):
+    """A record's warnings of the configuration check (`ValidationReport.without_text`), or None for
+    anything else: a list kept by another version, or a damaged one."""
+    def text(said):
+        return isinstance(said, str) and said != "" and said.isprintable()
+    if isinstance(rows, list) and all(
+            isinstance(row, dict) and all(text(row.get(name)) for name in ("category", "meaning", "team"))
+            and "key" in row and (row["key"] is None or text(row["key"]))
+            and isinstance(row.get("bots"), list) and all(map(text, row["bots"])) for row in rows):
+        return rows
+
+
+def _read_warnings(rows):
+    """The command that shows these warnings with their texts."""
+    teams = sorted({row["team"] for row in rows})
+    if len(teams) == 1:
+        return f"claudlobby --fleet {teams[0]} config validate"
+    return f"claudlobby --fleet TEAM config validate, with TEAM as {', '.join(teams[:-1])} or {teams[-1]}"
+
+
+def _warning_line(cause, bots):
+    """One cause on one line: whom it reaches, the variable it is about, and what it means."""
+    team, category, key, meaning, _ = cause
+    named = list(dict.fromkeys(filter(None, bots)))
+    more = []
+    if len(named) > 1:
+        rest = len(named) - _WARNING_BOTS
+        more.append(", ".join(named[:_WARNING_BOTS]) + (f" and {rest} more" if rest > 0 else ""))
+    if len(bots) > max(len(named), 1):
+        more.append(f"{len(bots)} times")
+    return "".join((f"  [{category}] ", f"{team}/{named[0]}" if len(named) == 1 else team, ": ",
+                    f"{key}: " if key else "", meaning, f" ({'; '.join(more)})" if more else ""))
+
+
+def warning_lines(rows, before):
+    """What a prepared update says of its warnings `rows` (#2153): one line for each cause that the update
+    `before` it did not have, and the number of all. Without a list from before, every cause gets its line."""
+    rows, before = _warnings(rows), _warnings(before)
+    if not rows:
+        return []
+    known, causes, new = {}, {}, 0
+    for row in before or ():
+        for bot in row["bots"] or [None]:
+            one = row["team"], row["category"], row["key"], bot
+            known[one] = known.get(one, 0) + 1
+    for row in rows:
+        fresh = []
+        for bot in row["bots"] or [None]:
+            one = row["team"], row["category"], row["key"], bot
+            if known.get(one):
+                known[one] -= 1
+            else:
+                fresh.append(bot)
+        if fresh:
+            new += 1
+            cause = row["team"], row["category"], row["key"], row["meaning"], row["bots"] != []
+            causes.setdefault(cause, []).extend(fresh)
+    single = len(rows) == 1
+    said = f"update: the check of the configuration has {len(rows)} warning{'' if single else 's'}"
+    them, read = "it" if single else "them", _read_warnings(rows)
+    if not new:
+        return [f"{said}, {'and it is not' if single else 'none of them'} new since the last update. "
+                f"To read {them}: {read}"]
+    if before is not None:
+        said += f", {'and it is' if single else f'{new} of them'} new since the last update"
+        them = "it" if single else "them all"
+    shown = sorted(causes, key=lambda cause: _CREDENTIAL_WARNINGS.get(cause[1], len(_CREDENTIAL_WARNINGS)))
+    left = len(shown) - _WARNING_LINES
+    return [f"{said}. {'It does not stop' if single else 'None of them stops'} this update.",
+            *(_warning_line(cause, causes[cause]) for cause in shown[:_WARNING_LINES]),
+            *([f"  and {left} more"] if left > 0 else []), f"To read {them} in full: {read}"]
+
+
+def _tell_warnings(store):
+    """Say on the terminal what the check of the configuration warned about, while every bot still runs.
+    No warning stops an update, and neither does a list that cannot be read. A list counts as the one from
+    before only once it was said: the update that installed these lines kept one that nobody saw."""
+    record = store.load()
+    if _warnings(record.get("render_warnings")) is None:
+        return
+    try:
+        before = json.loads(replaced_record(store, record["request_id"]).read_bytes())
+    except (OSError, ValueError):
+        before = None
+    said = isinstance(before, dict) and before.get("warnings_said") is True
+    for line in warning_lines(record["render_warnings"], before.get("render_warnings") if said else None):
+        _say(line)
+    record["warnings_said"] = True
+    store.save(record)
+
+
 def _unit_done(row, field):
     return isinstance(row, dict) and row.get(field) == "done" and "restore_error" not in row
 
@@ -1953,9 +2049,10 @@ def prepare_candidate_render(store, *, interpreter):
     # So does a switch changed since the render: nobody has approved what it was.
     while again or (moved := _switch_moved(store, moved, source=source, python=python)):
         _retire_candidate_render(store, store.load())
-        record = _application_stage(store, "render", source=source, python=python)
+        _application_stage(store, "render", source=source, python=python)
         again = False
-    return record
+    _tell_warnings(store)
+    return store.load()
 
 
 def _changed_switches(installation, fingerprint, *, source, python, timeout=None):
@@ -4771,7 +4868,7 @@ def _run_native_update(installation):
 #: 136 units they made 1.56 MB of a 1.57 MB status (#2783), so `host update status` leaves them out
 #: unless it is given `--full`, and counts them instead. Compact `health_errors` also includes as
 #: much of the error map as can represent every failure within its budget.
-_BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "scope")
+_BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "render_warnings", "scope")
 #: The member collections a compact status counts in the two of them that are not keyed by unit.
 _COUNTED = {"candidate_config": ("fleets", "owned_outputs", "units"), "publication": ("blobs", "rows")}
 
@@ -4851,6 +4948,7 @@ _LEGACY_FIELDS = frozenset("""
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
     stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors registry_scans
+    render_warnings
 """.split())
 
 
@@ -4909,6 +5007,10 @@ def status_view(record, *, action="status", written_at=None, closing=None):
         view["finished"] = {"message": finished}
     if away := away_words(record):
         view["bots_away"] = {"message": away}
+    if warned := _warnings(record.get("render_warnings")):
+        count, them = ("1 warning", "it") if len(warned) == 1 else (f"{len(warned)} warnings", "them")
+        view["warnings"] = {"message": f"The check of the configuration had {count} when this update was prepared. "
+                                       f"To read {them}: {_read_warnings(warned)}"}
     view["read_only"] = True
     return view
 
