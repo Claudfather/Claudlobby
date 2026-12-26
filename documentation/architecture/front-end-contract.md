@@ -438,10 +438,13 @@ has the cards, the answers and one whole exchange.
 - **A stop's card is `stop_team`,** for `stop` and `stop_now`. It names every bot in the order they stop, with its `state`
   (`running`, `stopping` or `stopped`) and its `step`, `running`, `none` or `cant_tell` when the card was made. Count
   `cant_tell` as busy, and say that it couldn't be told.
+- **`starting` on that card** is `true` while a start of the team is under way. The yes ends that start first, so say so.
+  A bot that is `stopped` there may be about to come up.
 - **The `decide` says how.** It carries `now` beside the usual fields: `false` lets the bots finish their step, `true`
   cuts them off. So one card can offer both. Where the card's own `now` is `true` it offers only that, and a yes with
   `false` is refused.
-- **There is no card when nothing is left to approve.** The answer then says how the team stands. `keep` never has one.
+- **There is no card when nothing is left to approve.** The answer then says how the team stands. `keep` never has one,
+  and a stop always has one while the team is being started.
 - **The answer is how the team stands at that moment:** `team_stopping` while any bot isn't down, `team_stopped` only when
   all are. A bot is `stopped`, `stopping` with what it `waits_for`, `running`, or `failed`: this try didn't prove it down
   (`a-bot-cannot-be-stopped`). Whether the computer tries again by itself is not in the answer: it does while `presence`
@@ -455,15 +458,19 @@ has the cards, the answers and one whole exchange.
   answers, and nobody stopped it. Its `decide` carries no `now`. The answer is `team_starting` as soon as the computer has
   handed the start to a process of its own. That process is made to go on without the page; no real computer has shown it
   yet. `presence` shows each bot come up.
-- **A start under way** answers `team_starting` again with no card. A stop of that team is refused as `starting`, and so
-  is a start of another team: a computer starts its bots one at a time.
+- **A start under way** answers `team_starting` again with no card. A stop of that team wins over it: the computer writes
+  the whole team's stop down, ends the start as Ctrl-C would, and stops every bot, the one that was just coming up too
+  (`a-stop-while-it-starts`). That bot often answers `stopping` first. If the start doesn't end within a few
+  seconds, the answer is `team_stopping`, also when every bot in it is `stopped`: one may still come up. The computer goes
+  on by itself with each stop that is still on record, and another `stop` tries once more to end the start. A start of
+  another team is refused as `starting`: a computer starts its bots one at a time.
 - **A start ends** when every bot is up, or at the first one that doesn't come up. It can also end at once, when another
   command changes a bot of that computer at that moment. Nothing says why, so go by `presence`. The next `start` then has a
   card again, which shows who is up and who isn't, and starts the rest; or it answers `team_running` when every bot's
   window answers. A bot that waits at one of Claude's first screens counts as up there. A line that broke: send `start`
   again.
 - **Refused,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `busy` while an update hasn't ended;
-  `starting` while a start is under way, as above; `not_handed_over` when a start couldn't get its process, and then
+  `starting` for a start while another team is being started, as above; `not_handed_over` when a start couldn't get its process, and then
   nothing was started; `none_waiting` for a `keep` with nothing to take back; `preview_lapsed` when something changed
   before the yes, and `not_recorded` when the stop couldn't be written down. Neither of the last two stopped or started anything; a
   stop that waited before still waits. While an update hasn't ended, most starts are refused before that:

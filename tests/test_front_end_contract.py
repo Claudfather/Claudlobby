@@ -1437,7 +1437,11 @@ def run_team(cold, monkeypatch, capsys):  # noqa: F811
     with monkeypatch.context() as under_way:
         under_way.setattr("claudlobby.plane.team_running._starting", lambda root: "example")
         run("pressed-again-while-it-starts", "start")
+        under_way.setattr("claudlobby.plane.team_running._end_start", lambda root, fleet: True)
+        (team.dir("worker") / "data/.stopped").unlink()  # the engineer is up, and the lead is coming up
+        team.looks["worker"], press.steps["worker"], press.up = None, "none", {"worker"}
         run("a-stop-while-it-starts", "stop")
+        press.up = set()
         under_way.setattr("claudlobby.plane.team_running._starting", lambda root: "another")
         run("another-team-starts", "start")
     (team.dir("worker") / "data/.stopped").unlink()

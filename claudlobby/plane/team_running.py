@@ -18,17 +18,23 @@ is left to approve.
 A start shows one card, ``start_again``, and then runs the command itself in a process of its own: a team
 takes minutes, and a page that goes to sleep must not leave half of it down. That process holds a lock until
 it ends, however it ends, which is how a later press knows that a start is under way. Another start of that
-team then has nothing to approve. A stop of it is refused: a bot that is down already could be started right
-after its stop was carried out. A start of another team is refused too: bots start one at a time on a computer,
+team then has nothing to approve. A start of another team is refused: bots start one at a time on a computer,
 and a start that finds another at work ends there.
 As in a terminal, a start ends at the first bot that does not come up; asking again starts the rest.
+
+A stop wins over a start that is under way, and its card says that there is one. The yes writes the whole
+team's stop down, ends that start as Ctrl-C would and then stops the team as ever, so the bot that was just
+coming up is stopped like the others. Without the end, a bot that is down already could be started right after
+its stop was carried out, and the one that is coming up could hold everything up for minutes.
 """
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, replace
 import fcntl
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import time
@@ -40,14 +46,17 @@ from ..turn_marks import NONE, step, turn_marks
 from .owner_access import AccessDenied, AccessUnavailable
 
 STOP, STOP_NOW, KEEP, START = DO = ("stop", "stop_now", "keep", "start")
-#: The stop card's exact keys, and one bot's on it.
-CARD_KEYS = ("bots", "expires_at", "fleet", "now")
+#: The stop card's exact keys, and one bot's on it. ``starting``: a start of this team is under way, and ends too.
+CARD_KEYS = ("bots", "expires_at", "fleet", "now", "starting")
 BOT_KEYS = ("bot", "lead", "state", "step")
 #: The start card's, where a bot is also ``down``: no session answers and nobody stopped it.
 START_KEYS = ("bots", "expires_at", "fleet")
 START_BOT_KEYS = ("bot", "lead", "state")
-#: Held by the one start that is under way on this computer; in ``state/``, with that team's name in it.
+#: Held by the one start that is under way on this computer; in ``state/``, with that team's name in it and,
+#: on a second line, the number of the start's process.
 ALIVE = "team-start.alive"
+#: How long a stop waits for the start that it ended.
+END_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -143,6 +152,12 @@ def _held(fd, how):
     return True
 
 
+def _whose(fd):
+    """The team that the lock's file names, and its start's process: None until that is written down."""
+    fleet, _, number = os.pread(fd, 256, 0).decode(errors="replace").partition("\n")
+    return fleet, int(number) if number.isdecimal() and int(number) > 1 else None
+
+
 def _starting(root):
     """The team whose start from the workspace is under way on this computer, or None."""
     try:
@@ -150,7 +165,49 @@ def _starting(root):
     except FileNotFoundError:
         return None
     try:
-        return os.pread(fd, 256, 0).decode(errors="replace") if _held(fd, fcntl.LOCK_SH) else None
+        return _whose(fd)[0] if _held(fd, fcntl.LOCK_SH) else None
+    finally:
+        os.close(fd)
+
+
+def _interrupt(number, still):
+    """Interrupt this one process if ``still`` says so once there is a handle on it: from then on nobody else is
+    meant, even if the number goes to another process. Says whether it was told."""
+    try:
+        handle = os.pidfd_open(number)
+    except AttributeError:  # not on a Mac: there the number is used right after the look
+        if told := still():
+            os.kill(number, signal.SIGINT)
+        return told
+    try:
+        if told := still():
+            signal.pidfd_send_signal(handle, signal.SIGINT)
+        return told
+    finally:
+        os.close(handle)
+
+
+def _end_start(root, fleet):
+    """End this team's start that is under way, as Ctrl-C ends the command in a terminal: it starts no other bot, and
+    a native call that runs for one ends before the lock is free (``Adapter._run``; one that is only just being made at
+    that moment may outlive it). True once it has ended, by this or by itself. Only the process that holds the lock is
+    told: with a handle on it, the lock has to be held and the file has to name it still. One that has just taken the
+    lock hasn't cleared an earlier start's number yet, so a number counts at the second look."""
+    fd, seen, told = _private(root, ALIVE, os.O_RDONLY), None, False
+    until = time.monotonic() + END_SECONDS
+    try:
+        while _held(fd, fcntl.LOCK_SH):
+            whose, number = _whose(fd)
+            if whose not in ("", fleet):
+                return True  # another team's by now
+            if number and number == seen and not told:
+                with suppress(OSError):  # it has just ended, or it cannot be told
+                    told = _interrupt(number, lambda: _held(fd, fcntl.LOCK_SH) and _whose(fd) == (fleet, number))
+            seen = number
+            if time.monotonic() >= until:
+                return False
+            time.sleep(0.05)
+        return True
     finally:
         os.close(fd)
 
@@ -169,15 +226,17 @@ def _start_alone(root, installation, fleet):
                 raise AccessUnavailable("another team is being started")
             return
         os.ftruncate(alive, 0)
-        os.pwrite(alive, fleet.encode(), 0)
+        os.pwrite(alive, f"{fleet}\n".encode(), 0)
         python, _ = _entry_python(installation)
         log = _private(root, f"team-start-{fleet}.log", os.O_WRONLY | os.O_CREAT)
         try:
             os.ftruncate(log, 0)
-            subprocess.Popen([str(python), "-I", "-S", "-B", str(installation.cli), "--root", str(root),
-                              "--fleet", fleet, "fleet", "start"],
-                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd="/", start_new_session=True,
-                             close_fds=True, pass_fds=(alive,), umask=0o077)
+            start = subprocess.Popen([str(python), "-I", "-S", "-B", str(installation.cli), "--root", str(root),
+                                      "--fleet", fleet, "fleet", "start"],
+                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd="/",
+                                     start_new_session=True, close_fds=True, pass_fds=(alive,), umask=0o077)
+            with suppress(OSError):  # it runs all the same; only a stop cannot end it then, and says so
+                os.pwrite(alive, f"{fleet}\n{start.pid}".encode(), 0)
         finally:
             os.close(log)
     finally:
@@ -196,11 +255,10 @@ def plan_running(access, package, fleet, do):
     """The plan of one press: the refusals in the run's order, then the card of a stop. Reads only.
 
     ``setup_denied`` (the owner or the workspace binding is not active) and ``no_team`` (not a team this
-    computer runs); for ``keep`` then ``none_waiting``, and it has no card. A stop is ``starting`` while a
-    start of that team is under way. Where nothing is left to approve there is no card either, but the answer
-    (``said``): for a stop when every bot is stopped or stopping, and for ``stop_now`` none of them still waits
-    for its step; for a start when that team's is under way or every bot is up. Otherwise ``busy`` while an
-    update has not ended, and for a start ``starting`` while another team's is under way."""
+    computer runs); for ``keep`` then ``none_waiting``, and it has no card. Where nothing is left to
+    approve there is no card either, but the answer (``said``): for a stop when every bot is stopped or stopping, and
+    for ``stop_now`` none of them still waits for its step; for a start when that team's is under way or every bot is
+    up. While the team is being started a stop always has its card: there is that start to end. Otherwise ``busy`` while an update has not ended, and for a start ``starting`` while another team's is under way."""
     from ..active_config import runtime_read_stamp
     from .owner_setup import PLAN_SECONDS
     from .team_answer import _owner
@@ -217,9 +275,7 @@ def plan_running(access, package, fleet, do):
             raise AccessDenied("none_waiting")
         return plan
     halted, starting = _halted(bots), _starting(root)
-    if starting == fleet:
-        if do != START:
-            raise AccessDenied("starting")
+    if do == START and starting == fleet:
         plan.said = {"state": "team_starting", "fleet": fleet}
         return plan
     bots = _looked_at(root, fleet, bots)
@@ -227,8 +283,8 @@ def plan_running(access, package, fleet, do):
         if all(bot.up and bot.waits is None for bot in bots):
             plan.said = {"state": "team_running", "fleet": fleet}
             return plan
-    elif all(bot.state == "stopped" or bot.goes and (do == STOP or bot.goes.mode == NOW or bot.goes.begun)
-             for bot in bots):
+    elif starting != fleet and all(bot.state == "stopped" or bot.goes and (
+            do == STOP or bot.goes.mode == NOW or bot.goes.begun) for bot in bots):
         plan.said = _said(fleet, [(bot.name, bot.state, bot.goes and bot.goes.waits_for) for bot in bots])
         return plan
     if _busy(package.installation):
@@ -241,7 +297,7 @@ def plan_running(access, package, fleet, do):
         plan.card["bots"] = [{"bot": bot.name, "lead": bot.lead,
                               "state": "down" if bot.state == "running" and not bot.up else bot.state} for bot in bots]
     else:
-        plan.card |= {"now": do == STOP_NOW, "bots": [
+        plan.card |= {"now": do == STOP_NOW, "starting": starting == fleet, "bots": [
             {"bot": bot.name, "lead": bot.lead, "state": bot.state, "step": bot.step} for bot in bots]}
     return plan
 
@@ -257,9 +313,9 @@ class TeamRun:
 
     def stands(self):
         """When the yes arrives: ``preview_lapsed`` unless the owner, the workspace binding and the computer's
-        committed configuration, so also the team and its bots, are what they were for the card. A stop lapses
-        too when somebody started the team meanwhile. So does a start when somebody stopped a bot that ran, when
-        an update began or when another team is being started: it would undo the first and end at the others."""
+        committed configuration, so also the team and its bots, are what they were for the card. A start lapses
+        too when somebody stopped a bot that ran, when an update began or when another team is being started: it
+        would undo the first and end at the others. A stop wins over a start that began meanwhile."""
         from ..command_result import CommandFailure
         from .team_answer import _owner
         root = self.access.root
@@ -267,33 +323,35 @@ class TeamRun:
             if _owner(self.access) != self._owner:
                 raise AccessDenied("preview_lapsed")
             self._stamp.check(root, package=self.package)
-            if self.do == START:
-                moved = (_starting(root) not in (None, self.fleet) or _busy(self.package.installation)
-                         or _halted(_bots(root, self.package, self.fleet)) - self.halted)
-            else:
-                moved = _starting(root) == self.fleet
-            if moved:
+            if self.do == START and (_starting(root) not in (None, self.fleet) or _busy(self.package.installation)
+                                     or _halted(_bots(root, self.package, self.fleet)) - self.halted):
                 raise AccessDenied("preview_lapsed")
         except (AccessDenied, CommandFailure):
             raise AccessDenied("preview_lapsed") from None
 
     def stop(self, now):
-        """Stop the team. ``now`` too writes the whole team's stop down before it touches a bot, so one that is
-        cut short leaves nobody running on: the bots it didn't reach finish their step and stop.
+        """Stop the team, and first its start if one is under way. ``now`` too writes the whole team's stop down
+        before it touches a bot, so one that is cut short leaves nobody running on: the bots it didn't reach finish
+        their step and stop. So does a start that does not end at once: it passes over every bot with a later stop
+        on record. The team isn't called stopped while it goes on.
         ``not_recorded`` when it could not be written down for every bot: this press then stopped nobody."""
         from ..fleet_operations import FleetLifecycleError
         from ..fleet_stop import record_fleet_stop, stop_fleet
-        root, fleet, recorded = self.access.root, self.fleet, False
+        root, fleet, recorded, ended = self.access.root, self.fleet, False, True
+        starting = _starting(root) == fleet
         try:
-            if now:
+            if now or starting:
                 record_fleet_stop(root=root, fleet=fleet)
                 recorded = True
+            if starting:
+                ended = _end_start(root, fleet)
             rows = stop_fleet(root=root, fleet=fleet, now=now).completed
         except FleetLifecycleError as exc:
             rows = exc.completed  # every bot's own result; none when it ended before the first
         if not rows:
             raise AccessUnavailable("the team's stop is on record") if recorded else AccessDenied("not_recorded")
-        return _said(fleet, [(row.bot, row.state, row.waits_for) for row in rows])
+        said = _said(fleet, [(row.bot, row.state, row.waits_for) for row in rows])
+        return said if ended else {**said, "state": "team_stopping"}
 
     def start(self):
         """Hand the start to a process of its own. ``not_handed_over`` when that could not be: nothing started."""
