@@ -315,8 +315,10 @@ is stopped or started. The run then calls what `fleet stop` calls, so the stop i
 every bot before one is touched. A stop with nothing left to approve, and `keep`, show
 no card. The result names what became of each bot. A start shows one `start_again` card
 and runs `fleet start` in a process of its own, made to outlive the page's line. While it
-is under way, that team's next start shows no card, and its stop and another team's
-start are refused. A bot stopped after the card was made lapses it too.
+is under way, that team's next start shows no card and another team's start is refused. A
+stop of that team says on its card that the team is starting. Its yes writes the whole
+stop down, ends that process and then stops every bot. A bot stopped after a start's card
+was made lapses that card too.
 
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).
