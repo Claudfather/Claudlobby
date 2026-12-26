@@ -16,6 +16,7 @@ claudlobby/
   update_operation.py — Application half of the shared Git updater: rendered scope, context-preserving lifecycle, configuration publication and post-start health. First-team setup uses this same operation.
   update_services.py — Exact native inventory, parking, quiet observation and restoration; timers retain their schedules rather than firing every job on update.
   update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding.
+  nothing_to_do.py    — What `host update apply` without a commit asks before it prepares anything: whether a file would change, or a running bot started before something it reads only at its start last changed. Anything unseen counts as a change.
   activation_state.py — Shared lifecycle errors and strict read-only historical activation/selection evidence; no legacy execution or journal mutation.
   migration_apply.py — Read-only historical migration receipts and shared SQLite backup/digest primitives; no sealed migration coordinator.
   record_copy.py      — The copy of the record that is saved, checked and noted before old `tool_call` and `wip_uncommitted` events go for the first time: the nightly clean-up deletes only while that copy is there, until it has been through the backlog once; `plane doctor` names every copy that lies beside the record
