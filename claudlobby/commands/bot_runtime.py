@@ -32,6 +32,22 @@ def lifecycle_notes(result) -> tuple[str, ...]:
     return ()
 
 
+def restart_notes(result) -> tuple[str, ...]:
+    """What a restart owes its caller when its row did not land (#1583)."""
+    if result.recording != "degraded":
+        return ()
+    return ("The restart's plane row did not land, so the events don't show who asked for it; "
+            "there is nothing to run again.",)
+
+
+def restart_unrecorded(exc, data: dict, message: str) -> str:
+    """``message`` of a restart that was not proved, which says so too when its row did not land."""
+    recording = getattr(exc, "recording", None)
+    if recording is not None:
+        data["recording"] = recording
+    return f"{message}; the restart's plane row did not land" if recording == "degraded" else message
+
+
 def stopping_lines(result) -> tuple[str, ...]:
     """A stop that waits: what for, and how to end the wait."""
     from ..stop_request import NOBODY_LOOKS, waiting_hints, waiting_line
@@ -177,6 +193,9 @@ def dispatch(args) -> CommandOutput:
             failure.data["stop_withdrawn"] = True
             failure.error = replace(failure.error, message=f"{failure.error.message}; the stop that was "
                                     "waiting is taken back")
+        if args.public_command == "bot.restart":
+            failure.error = replace(failure.error, message=restart_unrecorded(
+                failure.__cause__, failure.data, failure.error.message))
         raise
 
 
@@ -410,4 +429,5 @@ def _dispatch(args) -> CommandOutput:
     else:
         lines = (f"{result.fleet}/{result.bot}: supervised running; "
                  f"readiness={result.readiness}.",)
-    return CommandOutput(data, release_id=result.release_id, lines=lines + lifecycle_notes(result))
+    return CommandOutput(data, release_id=result.release_id, lines=(
+        *lines, *lifecycle_notes(result), *(restart_notes(result) if action == "restart" else ())))
