@@ -92,6 +92,7 @@ from .supervision import build_supervision_spec, render_launchd_plist, render_sy
 from .runtime_admission import (
     RESIDENT_UNIT_PHASES, unit_systemd_command, unit_systemd_environment, wrap_unit_argv,
 )
+from .shown_text import has_hidden
 
 
 # ----------------------------------------------------------------------
@@ -2189,7 +2190,29 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
         lines.append("- **Direct reports (organizational):**")
         for mid in bot.manages:
             lines.append(f"  - {_ref(mid)}")
+
+    # The names that a person typed. They come last and by their own rules: a name is any text on one line,
+    # also in a file that nobody checked, and here it is a name and nothing else.
+    said = [(whose, name) for whose, name in (
+        (f"You (`{bot.bot_id}`)", _plain_name(bot.display_name)),
+        (f"This team (`{fleet.name}`)", _plain_name(fleet.display_name)),
+        *((f"`{bot_id}`", _plain_name(other.display_name)) for bot_id, other in fleet.bots.items() if bot_id != bot.bot_id),
+    ) if name]
+    if said:
+        lines.append("- **What people call you all:** People see the names below. The short ones are for commands and "
+                     "files. Use these when you write to a person, and yours when you say who you are.")
+        lines.extend(f"  - {whose}: {name}" for whose, name in said)
     return "\n".join(lines)
+
+
+#: What means something in Markdown, in HTML or to Claude Code inside a line.
+_NAME_SIGNS = frozenset("`*_~[]<>\\|@{};")
+
+
+def _plain_name(name: str | None) -> str:
+    """A typed name as plain words on one line: each sign of markup, line break or hidden character is a space."""
+    kept = (" " if char in _NAME_SIGNS or has_hidden(f"a{char}a") else char for char in name or "")
+    return " ".join("".join(kept).split())
 
 
 # ----------------------------------------------------------------------

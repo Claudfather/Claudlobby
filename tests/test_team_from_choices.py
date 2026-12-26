@@ -212,7 +212,8 @@ def test_the_words_a_person_typed_grant_nothing_and_arrive_exactly(made):
     assert (other.mission, helper.mission, other.display_name) == (odd, odd, odd[:60].strip())
     assert [other.bots[two.names.bots[bot["id"]]].display_name for bot in hostile["bots"]] == [bot["name"] for bot in hostile["bots"]]
     said = _render_startup_prompt(lead.startup_prompt, lead, other)
-    assert '"{{ bot_id }}"' in said and hostile["name"] in said
+    assert "bot_id" not in said and hostile["name"] not in said, "the first words name nobody"
+    assert "`): bot id - This team (`" in _told(lead, other, paths)
     assert odd in _told(helper, other, paths)
     assert two.card["mission"] == odd and two.card["bots"][2]["job"] == odd and two.card["bots"][2]["own_job"] is True
 

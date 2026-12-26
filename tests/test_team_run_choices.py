@@ -394,17 +394,18 @@ def test_a_request_of_another_shape_is_refused(intent):
 
 
 @pytest.mark.parametrize("name", ["{{ bot_id }}", "{% raw %}", "{# a #}", "a } b", "{{{", "Zoë's shop", "علی\u200cرضا", "Zoë\u0378"])
-def test_the_greeting_has_the_typed_names_as_they_are(name):
+def test_the_lead_may_say_its_name(name):
+    assert _opening_body(f"Hello, I am {name}.").text
+
+
+@pytest.mark.parametrize("alone, says", [(False, "You lead this team."), (True, "You work alone, as a team of one.")])
+def test_the_greeting_fits_the_team_and_holds_after_a_change(alone, says):
     from claudlobby.composer import _render_startup_prompt
     config = SimpleNamespace(bot_id="lead", name="lead", telegram=None, telegram_group_chat_id=None)
-    said = _render_startup_prompt(kickoff(name, name, False), config, config)
-    assert f'Your person calls you "{name}". You lead the team "{name}".' in said and "Its mission, if it has one, is in" in said
-    assert _opening_body(f"Hello, I am {name}.").text, "the lead may say its name"
-
-
-def test_the_greeting_fits_the_team():
-    assert 'You work alone, as the team "Tea".' in kickoff("Tea", "Nova", True)
-    assert "{" not in kickoff("Tea", "Nova", False), "nothing in it is left for the template"
+    said = kickoff(alone)
+    # Names and mission can change later, so it only says where they are.
+    assert f"Your instructions say what your person calls you and the team. {says} Its mission, if it has one, is there too." in said
+    assert _render_startup_prompt(said, config, config) == said, "nothing in it is left for the template"
 
 
 def _codes(module):

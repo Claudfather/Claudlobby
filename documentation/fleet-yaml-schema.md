@@ -155,7 +155,9 @@ The name a person gave the team or the bot, such as `display_name: Zoë`: one li
 characters for a team and 40 for a bot. A hidden character is refused, but for the joiners that emoji and some
 scripts need. It is only shown: by `fleet show` and `bot show`, in the `--json` answers of `fleet list` and
 `bot list`, and in the [screens' reads](architecture/front-end-contract.md). Commands and folders keep using
-the team's `name` and the bot's key under `bots`; the bot signs, and is told who it is, by its own `name`.
+the team's `name` and the bot's key under `bots`, and a bot signs its commits by its own `name`. The team's
+bots are told the shown names, to use them when they write to a person; there each sign of markup in a name is
+a space.
 Without a shown name, `fleet list`, `fleet show` and `bot show` give null, and `bot list` gives the bot's
 `name`.
 

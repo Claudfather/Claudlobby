@@ -198,18 +198,17 @@ TEAM_KICKOFF = (
     + _OPENING + "project-team rules say.")
 
 
-def kickoff(shown_team: str, shown_lead: str, alone: bool) -> str:
-    """The first prompt's greeting for the lead of a team made from a person's choices, by the names they typed.
+def kickoff(alone: bool) -> str:
+    """The first prompt's greeting for the lead of a team made from a person's choices.
 
-    The mission's text stands in the lead's instructions, not here. These words hold with one and without, because a
-    person can change it later and this prompt stays. ``alone``: one bot, with nobody to lead. The names are the
-    person's text and arrive as typed: the prompt is rendered as a template, so each opening brace is written as one
-    that a template prints.
+    The names that the person typed and the mission stand in the lead's instructions, not here: a person can change
+    them later, and this prompt stays. ``alone``: one bot, with nobody to lead. No braces: it is rendered as a
+    template.
     """
-    team, lead = (name.replace("{", "{{ '{' }}") for name in (shown_team, shown_lead))
-    you = f'You work alone, as the team "{team}".' if alone else f'You lead the team "{team}".'
-    asks = "Its mission, if it has one, is in your instructions. Do not start on it by yourself."
-    return (f'Your person calls you "{lead}". ' f"{you} {asks} Before you wait, once: greet the person who started the team "
+    you = "You work alone, as a team of one." if alone else "You lead this team."
+    asks = "Its mission, if it has one, is there too. Do not start on it by yourself."
+    return ("Your instructions say what your person calls you and the team. "
+            f"{you} {asks} Before you wait, once: greet the person who started the team "
             "in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them what "
             f"they want {'you' if alone else 'the team'} to do first. If a name has an apostrophe or a quote mark, "
             "leave that mark out. " + _OPENING + ("rules say." if alone else "team rules say."))
