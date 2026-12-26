@@ -407,10 +407,15 @@ def test_open_work_says_how_far_its_instructions_got(paths: Paths, monkeypatch):
     from claudlobby import task_queries
     task_id, asg = _land(paths, _dispatch("alex", NOW - 500, NOW + 5000, task_id="t-instructions"))
     told = {"none": "no delivery of this assignment is on record",
+            "waits": "they go in by themselves once the bot is free",
             "not_in": "did not arrive, or not as they were written"}
-    for state in ("none", "typed", "received", "not_in"):
-        monkeypatch.setattr(task_queries, "read_instructions", lambda conn, assignments: {
-            one.assignment_id: task_queries.Instructions(state, None, None) for one in assignments})
+    copy = paths.root / "state/waiting-messages/acme/alex" / f"0-msg_{'a' * 32}.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("{}")
+    for state in ("none", "waits", "typed", "received", "not_in"):
+        monkeypatch.setattr(task_queries, "read_instructions", lambda conn, assignments, waiting: {
+            one.assignment_id: task_queries.Instructions(state, None, None) for one in assignments
+            if waiting == {copy.stem[2:]}})  # what waits on this computer is looked up for it
         for viewer in ("alex", "ari"):
             brief = build_brief(_fleet(), paths, viewer, NOW)
             for item in brief["work"]["items"]:
@@ -426,7 +431,7 @@ def test_open_work_says_how_far_its_instructions_got(paths: Paths, monkeypatch):
     assert accepted["work"]["items"][0]["assignment"]["instructions_state"] == "not_in"
     assert "instructions not_in" not in format_brief(accepted)
 
-    def broken(conn, assignments):
+    def broken(conn, assignments, waiting):
         raise sqlite3.OperationalError("no such column")
 
     monkeypatch.setattr(task_queries, "read_instructions", broken)
