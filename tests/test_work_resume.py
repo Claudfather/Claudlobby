@@ -421,7 +421,8 @@ def test_a_line_about_background_work_that_is_not_sent_is_one_fleet_alert(rig):
     assert not (rig.data / ".interrupted").exists() and rig.rows("work_resume_prompt") == []
     [alert] = rig.rows("work_resume_failed")
     reason = alert["data"]["reason"]
-    assert reason.startswith("b1: a restart ended work it had running in the background, and keepalive could not send")
+    assert reason.startswith("b1: a restart ended its session while work it had put in the background was still running, "
+                             "and keepalive could not send")
     assert "Nothing retries" in reason and "run the new tests" not in reason
 
 
