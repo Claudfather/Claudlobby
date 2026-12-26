@@ -226,8 +226,8 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
         raise ValueError("activity fixture must be plugin-free")
     rosters = {FLEET: paths}
     if with_legacy_pulse:
-        # Pulse one view per fresh installation. Episode history is shared
-        # by bot name, so alternating views could re-arm a quiet alert.
+        # Pulse one view per fresh installation. Every view sends its alerts
+        # to the one manager's pane, so a second view's would be counted too.
         for name, missing in ((LEGACY, ("worker",)), (PAIRED, ("absent",)), (OUTAGE, ("worker", "absent"))):
             rosters[name] = _pulse_roster(paths, prefix, base, name=name, missing_units=missing)
     builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
