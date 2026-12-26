@@ -342,8 +342,15 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     edit = existing.get("mission_edit") if existing and not approved else None
     if edit and edit.get("kind") == "projects":
         from .projects_edit import check_candidate
-        check_candidate(current, candidate, rendered, edit, package=adapter.package,
-                        candidate_source=existing.get("candidate_source"))
+        try:
+            check_candidate(current, candidate, rendered, edit, package=adapter.package,
+                            candidate_source=existing.get("candidate_source"))
+        except MissionConflict:
+            # A re-render can see a changed switch before the final approval check.
+            # Invalidate a stale hold even when this proof refuses the edit first.
+            if existing.get("awaiting_review"):
+                check_inputs(final=True)
+            raise
     elif edit:
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, edit)

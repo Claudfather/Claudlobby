@@ -715,7 +715,7 @@ def _goes_through(case):
     return case.wanted in case.team_file.read_text()
 
 
-@pytest.mark.parametrize("failure", ["timeout", "publication"])
+@pytest.mark.parametrize("failure", ["timeout", "publication", "switch"])
 def test_a_refused_reviewed_change_keeps_enrollment(change, monkeypatch, failure):
     from tests.test_update_operation import _reads_the_levels
     from tests.test_update_promotion import _review
@@ -733,7 +733,15 @@ def test_a_refused_reviewed_change_keeps_enrollment(change, monkeypatch, failure
         change.ask()
     held = read_update(change.installation)
     _review(directory, held)
-    if failure == "publication":
+    if failure == "switch":
+        level = change.team_file.with_name(".env")
+        assert not level.exists()
+        level.write_text("export SESSION_EXPORT_ENABLED=1\n")
+        with pytest.raises(updater.MissionConflict):
+            updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+        level.unlink()
+        assert held["request_id"] not in change.dispatches
+    elif failure == "publication":
         def full(*args, **kwargs):
             raise UpdateError("the disk is full")
 
