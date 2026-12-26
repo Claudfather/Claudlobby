@@ -276,8 +276,8 @@ class TestUnionLayerWriteGuard:
 SPLIT = {name: server for name, server in shipped_servers().items() if server.read_only is not None}
 SPLIT_FRAGMENTS = list(SPLIT)
 
-# The guide of a deprecated server grants none of its tools, so the mirror pin
-# covers the current servers; Printify's is pinned at the end.
+# The guide of a deprecated server grants none of its tools, so the test of the
+# guides covers the current servers; Printify's is pinned at the end.
 MIRRORED_FRAGMENTS = [name for name, server in SPLIT.items() if server.deprecated is None]
 
 
@@ -476,8 +476,7 @@ class TestShippedLibraryContent:
     }
 
     def _tool_grants(self, name: str) -> list[str]:
-        # The production reader — the mirror is pinned through the same code
-        # path _resolve_integration_grants composes from.
+        # The production reader, which _resolve_integration_grants composes from.
         paths = Paths(root=REPO_DIR, fleet_dir=REPO_DIR, package=source_package())
         return connectors.find_guide(paths, name).tool_grants
 
@@ -508,7 +507,9 @@ class TestShippedLibraryContent:
             )
 
     @pytest.mark.parametrize("name", MIRRORED_FRAGMENTS)
-    def test_integration_grants_mirror_read_only_exactly(self, name):
+    def test_a_shipped_guide_grants_its_servers_reads_and_nothing_beside_them(self, name):
+        """The reads come from the server's own list, so there is no second list to
+        compare. What this finds is a folder whose ``tool_grants`` adds to them."""
         expected = {f"mcp__{name}__{t}" for t in SPLIT[name].read_only}
         assert set(self._tool_grants(name)) == expected
 
