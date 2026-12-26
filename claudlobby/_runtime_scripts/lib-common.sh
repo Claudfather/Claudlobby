@@ -5744,13 +5744,15 @@ host_bots_dirs() {
 # Run a command that reads all of <folder>, such as du or find, and print what it prints. A bot that works deletes
 # files all the time. The command then says that a file it had just listed is gone, and ends with 1, although nothing
 # is wrong: that counts as read. Any other complaint keeps the command's own end, and so does a folder that is itself
-# gone. Nothing is written to a file, as the disk may be full. Call it inside $(trap - ERR; ...) or a pipe.
+# gone. So does any other end: a command that was killed did not read the whole folder, whatever it had said before,
+# and its last line can be cut off. Nothing is written to a file, as the disk may be full. Call it inside
+# $(trap - ERR; ...) or a pipe.
 read_changing_folder() {
     local folder="$1" said="" line rc=0
     shift
     { said=$(LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
     [ "$rc" -ne 0 ] || return 0
-    [ -n "$said" ] && [ -d "$folder" ] || return "$rc"
+    [ "$rc" -eq 1 ] && [ -n "$said" ] && [ -d "$folder" ] || return "$rc"
     printf '%s\n' "$said" 2>/dev/null | while IFS= read -r line; do
         case "$line" in *": No such file or directory") ;; *) exit 1 ;; esac
     done || return "$rc"
