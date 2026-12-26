@@ -77,10 +77,10 @@ log_line() {
 # Durable assets (scripts, configs, ledgers, drafts) never match and are
 # never swept, wherever they sit under data/.
 find_stale_ephemeral() {
-    find "$1" -type f \
+    read_changing_folder "$1" find "$1" -type f \
         \( -name '*.bak' \
            -o -name '.plane-rc-relay-*' \) \
-        -mtime +"$2" -print0 2>/dev/null
+        -mtime +"$2" -print0
 }
 
 # The folders under $1 that this user cannot list or enter, each ended by a NUL.
@@ -129,12 +129,14 @@ for bot_dir in "$BOTS_DIR"/*/; do
     fi
 
     # du and find exit 1 when they could not read the whole folder, and still
-    # print what they counted: mark this bot's figures and go on.
+    # print what they counted: mark this bot's figures and go on. A file that the
+    # bot deletes meanwhile is no failure (read_changing_folder).
     # `trap - ERR`: bash 3.2 can fire the inherited trap inside each
     # substitution for a failure that is handled here.
     partial=""
-    size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1) || partial=", incomplete"
-    file_count=$(trap - ERR; find "$data_dir" -type f 2>/dev/null | wc -l | tr -d ' ') || partial=", incomplete"
+    size=$(trap - ERR; read_changing_folder "$data_dir" du -sh "$data_dir" | cut -f1) || partial=", incomplete"
+    file_count=$(trap - ERR; read_changing_folder "$data_dir" find "$data_dir" -type f | wc -l | tr -d ' ') \
+        || partial=", incomplete"
     log_line "  $bot_name: ${size:-unknown} ($file_count files$partial)"
     if [ -n "$partial" ]; then
         named=0
