@@ -1195,3 +1195,15 @@ def test_activation_committed_scan_seeds_existing_identity_binding(
     again = _scan(root, scratch_plane_env=scratch_plane_env, package=package, require_commit=True)
     assert again["outcomes"]["duplicate"] == again["entities"]
     assert again["outcomes"]["committed"] == 1 and again["recording"] == "committed"
+
+
+def test_without_a_database_the_registry_and_doctor_point_at_the_first_setup(tmp_path):
+    import subprocess
+    import sys
+    root = _fleet_root(tmp_path)
+    base = [sys.executable, "-m", "claudlobby", "--root", str(root), "plane"]
+    registry = subprocess.run(base + ["registry", "--json"], capture_output=True, text=True, timeout=120)
+    assert json.loads(registry.stdout)["error"]["hint"] == (
+        "The first team's setup initializes the Plane; finish it with claudlobby host update continue.")
+    doctor = subprocess.run(base + ["doctor"], capture_output=True, text=True, timeout=120)
+    assert "recording blocked until the first setup initializes the plane" in doctor.stdout + doctor.stderr
