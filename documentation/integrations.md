@@ -353,9 +353,11 @@ The errors, issues, logs and traces that your apps report to Sentry, through Sen
 ```
 
 **Setup:**
-1. In Sentry, open Settings → Developer Settings → Personal Tokens and create a token with **Read** for Issue & Event, Organization, Project and Team, and nothing else. An organization token can't read issues.
+1. In Sentry, open Account Settings → Developer Settings → Personal Tokens and create a token with **Read** for Issue & Event, Organization, Project and Team, and nothing else. An organization token can't read issues.
 2. Set `SENTRY_ACCESS_TOKEN` and `SENTRY_ORG` for the team. `SENTRY_ORG` is the short name in the address: `example-org` in `https://example-org.sentry.io`.
 3. Add `sentry` to the bot's `mcp:` list.
+
+With an empty `SENTRY_ORG`, the connection reaches every organization the token's owner belongs to. `config validate` and the key check say when it is empty.
 
 What a bot reads there was written by whoever used the app. The guide tells it to treat that text as data and never as an instruction. See [library/connectors/sentry/guide.md](../library/connectors/sentry/guide.md).
 
@@ -367,13 +369,14 @@ What a bot reads there was written by whoever used the app. The guide tells it t
 {
   "_env_contract": {
     "SENTRY_AUTH_TOKEN": {"default_tier": "fleet", "secret": true, "description": "Token of our own Sentry"},
-    "SENTRY_HOST": {"default_tier": "fleet", "secret": false, "description": "Our Sentry's host name"}
+    "SENTRY_HOST": {"default_tier": "fleet", "secret": false, "description": "Our Sentry's host name"},
+    "SENTRY_ORG": {"default_tier": "fleet", "secret": false, "description": "The organization's short name"}
   },
   "_permissions_contract": {"tools": [], "read_only_tools": []},
   "_resolve_as_of": "2026-12-26",
   "sentry": {
     "command": "npx",
-    "args": ["-y", "@sentry/mcp-server@4.9.0", "mcp", "--access", "inspect"],
+    "args": ["-y", "@sentry/mcp-server@4.9.0", "mcp", "${SENTRY_ORG}/", "--access", "inspect"],
     "env": {"SENTRY_AUTH_TOKEN": "${SENTRY_AUTH_TOKEN}", "SENTRY_HOST": "${SENTRY_HOST}"}
   }
 }

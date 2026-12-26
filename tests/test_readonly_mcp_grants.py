@@ -562,11 +562,33 @@ class TestShippedLibraryContent:
 
 
 def test_sentrys_address_asks_for_reading_alone_and_for_one_organization():
-    """Without ``access`` the server offers a token everything it may do. With an
-    empty organization a call could reach any the token's owner belongs to."""
+    """Without ``access`` the server offers a token everything it may do, and
+    without an organization every one its owner belongs to."""
     wire = shipped_servers()["sentry"].entries["sentry"]
     assert wire["url"] == "https://mcp.sentry.dev/mcp/${SENTRY_ORG}?access=inspect"
     assert wire["headers"] == {"Authorization": "Sentry-Bearer ${SENTRY_ACCESS_TOKEN}"}
+
+
+def test_a_tool_sentrys_guide_sends_a_bot_to_runs_without_asking():
+    """The only others it names are the two it says to leave to a person."""
+    text = (REPO_DIR / "library/connectors/sentry/guide.md").read_text()
+    named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", text))
+    server = shipped_servers()["sentry"]
+    assert named - set(server.read_only) == set(server.tools) - set(server.read_only)
+
+
+def test_the_example_for_a_teams_own_sentry_can_be_used(tmp_path):
+    """Its token has a name of its own, or the hourly check would send it to sentry.io."""
+    page = (REPO_DIR / "documentation/integrations.md").read_text()
+    example = next(block for block in re.findall(r"```json\n(.*?)```", page, re.S) if "@sentry/mcp-server" in block)
+    own = tmp_path / "library/mcp/sentry.json"
+    own.parent.mkdir(parents=True)
+    own.write_text(example)
+    server = connectors.find_server(Paths(root=REPO_DIR, fleet_dir=tmp_path, package=source_package()), "sentry")
+    assert not server.shipped
+    asked = set(re.findall(r"\$\{(\w+)\}", json.dumps(server.wire)))
+    assert asked == set(server.keys) == {"SENTRY_AUTH_TOKEN", "SENTRY_HOST", "SENTRY_ORG"}
+    assert server.wire["args"][-3:] == ["${SENTRY_ORG}/", "--access", "inspect"]
 
 
 class TestShippedHomeAssistantGrant:

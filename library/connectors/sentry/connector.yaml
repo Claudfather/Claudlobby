@@ -10,8 +10,8 @@ server:
   keys:
     SENTRY_ACCESS_TOKEN:
       description: >-
-        Sentry personal token (Settings > Developer Settings > Personal Tokens) that may only read: Issue & Event,
-        Organization, Project and Team. An organization token can't read issues.
+        Sentry personal token (Account Settings > Developer Settings > Personal Tokens) that may only read: Issue &
+        Event, Organization, Project and Team. An organization token can't read issues.
       level: fleet
       secret: true
       docs:
@@ -20,8 +20,9 @@ server:
         - https://docs.sentry.io/api/permissions/
         # The header, and the token a hosted connection takes.
         - https://github.com/getsentry/toolkit/blob/main/README.md
-        # The errors that come with a code, and the answer for an unknown organization, from Sentry's own source.
+        # The errors that come with a code, and both answers for an unknown organization, from Sentry's own source.
         - https://raw.githubusercontent.com/getsentry/sentry/master/src/sentry/api/exceptions.py
+        - https://raw.githubusercontent.com/getsentry/sentry/master/src/sentry/hybridcloud/apigateway/proxy.py
         - https://raw.githubusercontent.com/getsentry/sentry/master/src/sentry/api/bases/organization.py
       read: 2026-12-26
       check:
@@ -34,6 +35,8 @@ server:
         # single sign-on that ran out, and says nothing of the token.
         error: detail.code
         codes: {unknown: ["*"]}
+        # Only a 404 in JSON comes after the token was read. For a name no organization
+        # has, sentry.io answers an empty 404 before that, which says nothing of the token.
         wrong_value: {404: SENTRY_ORG}
         needs: read the issues of the organization in SENTRY_ORG
     SENTRY_ORG:

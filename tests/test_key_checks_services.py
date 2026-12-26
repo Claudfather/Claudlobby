@@ -164,7 +164,9 @@ CASES = [
         # The person behind the token has to sign in again: nothing about the token.
         (401, {"detail": {"code": "sso-required", "message": "Must login via SSO", "extra": {}}}, "unknown"),
         # The organization's short name is wrong, not the token.
-        (404, {"detail": "The requested resource does not exist"}, "works")),
+        (404, {"detail": "The requested resource does not exist"}, "works"),
+        # A name no organization has: sentry.io answers before it reads the token.
+        (404, "", "unknown")),
         others={"SENTRY_ORG": "example-org"}, sends={"authorization": f"Bearer {TOKEN}"}),
     Case("shopify", "SHOPIFY_ACCESS_TOKEN", "/example.myshopify.com/admin/api/2026-10/graphql.json",
          {"data": {"products": {"nodes": []}}}, (
@@ -377,6 +379,9 @@ ADDRESSED = [
     ("POSTHOG_API_KEY", {"POSTHOG_PROJECT_ID": "7"}, True),
     # A server pointed at another proxy is asked nothing, and nothing is named.
     ("POSTHOG_API_KEY", {"POSTHOG_HOST": "mcp.example.com"}, False),
+    # Neither is a value that can't be an organization's short name.
+    ("SENTRY_ACCESS_TOKEN", {"SENTRY_ORG": "https://example-org.sentry.io"}, False),
+    ("SENTRY_ACCESS_TOKEN", {"SENTRY_ORG": "example-org/../other"}, False),
 ]
 
 
