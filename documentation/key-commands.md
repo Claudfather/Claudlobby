@@ -77,6 +77,7 @@ claudlobby bot capabilities <name>  # one bot's effective skills, plugins and ot
 claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it
 claudlobby host env tiers [--bot <name>]  # which .env files are read, without their values
 claudlobby host job show <job>  # one host job's effective settings
+claudlobby host job status  # which timed jobs ran when planned, and which were missed
 claudlobby host channels check  # computer-wide channel-plugin approvals; "approve" writes them
 claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
