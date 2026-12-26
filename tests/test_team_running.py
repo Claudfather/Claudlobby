@@ -5,6 +5,9 @@ real stops on record. What a stop itself does is tested there; here it is what a
 """
 import json
 import os
+from pathlib import Path
+import signal
+import subprocess
 import sys
 from types import SimpleNamespace
 import time
@@ -223,12 +226,9 @@ def test_keep_says_which_stop_it_could_not_take_back(press, monkeypatch):
     assert "private detail" not in str(unknown.value)
 
 
-@pytest.mark.parametrize("change", ["owner", "binding", "signed-out", "configuration", "a-start"])
+@pytest.mark.parametrize("change", ["owner", "binding", "signed-out", "configuration"])
 def test_a_yes_to_what_has_changed_meanwhile_stops_nothing(press, monkeypatch, change):
     def during():
-        if change == "a-start":
-            monkeypatch.setattr(team_running, "_starting", lambda root: "example")
-            return
         if change == "configuration":
             path = press.team.root / "state/config.json"
             path.write_bytes(path.read_bytes().replace(b'"worker-b"', b'"worker-c"'))
@@ -282,8 +282,12 @@ def test_an_update_that_runs_hides_no_stop_that_is_on_its_way(press, monkeypatch
 def starts(press, monkeypatch, tmp_path):  # noqa: F811
     """The start's own process: a stand-in that says how it was started, and runs until it is told to end."""
     stand_in, end = tmp_path / "stand-in", tmp_path / "end"
-    stand_in.write_text("\n".join([
-        f"#!{sys.executable}", "import json, os, sys, time", "fds = []",
+
+    def does(*lines):
+        """What it does once it has said that, instead of only running on."""
+        stand_in.write_text(says + "\n".join(lines) + "\n" + runs_on)
+    says = "\n".join([
+        f"#!{sys.executable}", "import json, os, signal, sys, time", "fds = []",
         "for fd in range(256):",
         "    try:",
         "        info = os.fstat(fd)",
@@ -291,9 +295,9 @@ def starts(press, monkeypatch, tmp_path):  # noqa: F811
         "        continue",
         "    fds.append([info.st_dev, info.st_ino])",
         "print(json.dumps({'argv': sys.argv[1:], 'fds': fds, 'cwd': os.getcwd(), 'umask': os.umask(0),",
-        "                  'leader': os.getsid(0) == os.getpid()}), flush=True)",
-        f"while not os.path.exists({str(end)!r}):",
-        "    time.sleep(0.02)", ""]))
+        "                  'leader': os.getsid(0) == os.getpid()}), flush=True)", ""])
+    runs_on = f"while not os.path.exists({str(end)!r}):\n    time.sleep(0.02)\n"
+    does()
     stand_in.chmod(0o700)
     monkeypatch.setattr(installation, "_entry_python", lambda _installation: (stand_in, b""))
     log = press.team.root / "state/team-start-example.log"
@@ -308,8 +312,9 @@ def starts(press, monkeypatch, tmp_path):  # noqa: F811
         end.touch()
         waits(lambda: team_running._starting(press.team.root) is None)
         end.unlink()
-    yield SimpleNamespace(ends=ends, log=log, says=lambda: (
-        waits(lambda: log.read_text().endswith("\n")), json.loads(log.read_text()))[1])
+    yield SimpleNamespace(ends=ends, log=log, does=does, waits=waits, process=lambda: int(
+        (press.team.root / "state" / team_running.ALIVE).read_text().split("\n")[1]), says=lambda: (
+            waits(lambda: log.read_text().endswith("\n")), json.loads(log.read_text()))[1])
     end.touch()
 
 
@@ -357,13 +362,10 @@ def test_a_start_runs_the_command_in_a_process_that_holds_nothing_of_the_page(pr
     assert asked == [{"root": press.team.root, "fleet": "example", "action": "start", "workers_only": False}]
 
 
-def test_while_a_start_is_under_way_another_has_nothing_to_approve_and_a_stop_is_refused(press, starts):
+def test_while_a_start_is_under_way_another_has_nothing_to_approve(press, starts):
     press.run("stop")
     press.run("start")
     assert press.run("start") == STARTING and press.channel.cards == []
-    for do in ("stop", "stop_now"):
-        press.refuses("starting", do)
-        assert press.channel.cards == []
     press.refuses("none_waiting", "keep")
     starts.ends()
     # It ended at the second bot, as the command does: who is up and who isn't is on the next card.
@@ -376,6 +378,105 @@ def test_while_a_start_is_under_way_another_has_nothing_to_approve_and_a_stop_is
     (press.team.dir("manager") / "data/.stopped").unlink()
     press.up = set(BOTS)
     assert press.run("start") == {"state": "team_running", "fleet": "example"} and press.channel.cards == []
+
+
+def _half_up(press):
+    """The team as a start leaves it that ends now: one bot is up, the next one is coming up, the lead is down."""
+    (press.team.dir("worker") / "data/.stopped").unlink()
+    press.up = {"worker", "worker-b"}
+
+
+@pytest.mark.parametrize("do, now", [("stop", False), ("stop", True), ("stop_now", True)])
+def test_a_stop_ends_the_start_that_is_under_way_and_leaves_every_bot_down(press, starts, monkeypatch, tmp_path,  # noqa: F811
+                                                                           do, now):
+    native = tmp_path / "native"  # what the start runs for the bot that is coming up, as it runs it
+    starts.does(f"sys.path.insert(0, {str(Path(team_running.__file__).parents[2])!r})",
+                "from claudlobby.supervision_inventory import Adapter",
+                f"Adapter._run(['/bin/bash', '-c', 'echo $$ >{native}; exec sleep 600'], timeout=600, env=dict(os.environ),",
+                "             capture_output=True, text=True)")
+    press.run("stop")
+    press.run("start")
+    starts.waits(lambda: native.exists() and native.read_text().endswith("\n"))
+    _half_up(press)
+    press.team.stopped.clear()
+    stop, seen = press.team.stop, []
+
+    def stops(**how):
+        with pytest.raises(ProcessLookupError):  # the native call has ended too, before any bot is touched
+            os.kill(int(native.read_text()), 0)
+        seen.append((how["bot"], team_running._starting(press.team.root)))
+        return stop(**how)
+    monkeypatch.setattr("claudlobby.bot_operations.set_bot_running", stops)
+    assert _said(press.run(do, now=now)) == ALL_DOWN
+    assert press.card["starting"] is True
+    assert [(bot["bot"], bot["state"]) for bot in press.card["bots"]] == [
+        ("worker", "running"), ("worker-b", "running"), ("manager", "stopped")]
+    assert seen == [(bot, None) for bot in BOTS]
+    assert press.team.stopped == list(BOTS) == press.team.down() and press.team.waits() == {}
+    # Nothing goes on by itself, and the team can be started again.
+    press.up = set()
+    assert press.run("stop")["state"] == "team_stopped" and press.channel.cards == []
+    starts.does()
+    assert press.run("start") == STARTING and press.channel.cards == ["start_again"]
+
+
+def test_a_stop_also_wins_over_a_start_that_began_while_its_card_was_open(press, starts):
+    assert _said(press.run("stop", during=lambda: press.run("start") == STARTING)) == ALL_DOWN
+    assert team_running._starting(press.team.root) is None and press.team.down() == list(BOTS)
+
+
+def test_a_start_that_does_not_end_at_once_has_the_whole_teams_stop_after_it(press, starts, monkeypatch):
+    monkeypatch.setattr(team_running, "END_SECONDS", 0.2)
+    starts.does("signal.signal(signal.SIGINT, signal.SIG_IGN)", "print(flush=True)")
+    press.run("stop")
+    press.run("start")
+    starts.waits(lambda: starts.log.read_text().endswith("\n\n"))
+    _half_up(press)
+    press.team.fails = dict.fromkeys(BOTS, BotLifecycleError("private detail", busy=True))  # it holds the bots' lock
+    stopping = "team_stopping", {"worker": ("stopping", "other_command"), "worker-b": ("stopping", "other_command"),
+                                 "manager": ("stopping", "team")}
+    assert _said(press.run("stop")) == stopping
+    assert set(press.team.waits()) == set(BOTS)
+    assert press.run("stop")["state"] == "team_stopping" and press.channel.cards == []  # all of it is on record
+    press.team.fails = {}
+    assert press.run("stop_now", now=True)["state"] == "team_stopping"  # every bot is down, and still one could come up
+    assert press.team.down() == list(BOTS)
+    press.up = set()
+    press.refuses("declined", decline=True)  # so a bot that is down is no reason to ask nothing
+    assert press.card["starting"] is True
+    starts.ends()
+    assert press.run("stop")["state"] == "team_stopped" and press.channel.cards == []
+
+
+def test_a_start_that_was_killed_is_over(press, starts):
+    press.run("stop")
+    press.run("start")
+    starts.says()
+    os.kill(starts.process(), signal.SIGKILL)
+    starts.waits(lambda: team_running._starting(press.team.root) is None)
+    _half_up(press)
+    press.refuses("declined", decline=True)
+    assert press.card["starting"] is False
+    assert press.run("start") == STARTING and press.channel.cards == ["start_again"]
+
+
+def test_only_the_process_that_holds_the_lock_is_ever_told(press):
+    root, bystander = press.team.root, subprocess.Popen(["/bin/sleep", "600"])
+    try:
+        # The number in the file is somebody else's by now: that start is over, or another team's has the lock.
+        assert team_running._interrupt(bystander.pid, lambda: False) is False
+        alive = _another_team_starts(root)
+        os.pwrite(alive, f"other\n{bystander.pid}".encode(), 0)
+        assert team_running._end_start(root, "example") is True
+        os.pwrite(alive, f"example\n{bystander.pid}".encode(), 0)
+        os.close(alive)
+        assert team_running._starting(root) is None and team_running._end_start(root, "example") is True
+        assert press.run("stop")["state"] == "team_stopped" and press.card["starting"] is False
+        with pytest.raises(subprocess.TimeoutExpired):
+            bystander.wait(0.2)
+    finally:
+        bystander.kill()
+        bystander.wait()
 
 
 def test_a_team_that_is_stopping_can_be_started(press, starts):

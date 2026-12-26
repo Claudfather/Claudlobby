@@ -20,8 +20,9 @@
           "action": "stop_team",
           "scope": {
             "fleet": "web-app",
-            "now": false,
             "expires_at": 1800000600.0,
+            "now": false,
+            "starting": false,
             "bots": [
               {
                 "bot": "engineer",
@@ -119,7 +120,8 @@
                 ],
                 "expires_at": 1800000600.0,
                 "fleet": "web-app",
-                "now": false
+                "now": false,
+                "starting": false
               }
             },
             "proposal_id": "00000000000000000000000000000002",
@@ -248,8 +250,9 @@
           "action": "stop_team",
           "scope": {
             "fleet": "web-app",
-            "now": false,
             "expires_at": 1800000600.0,
+            "now": false,
+            "starting": false,
             "bots": [
               {
                 "bot": "engineer",
@@ -298,8 +301,9 @@
           "action": "stop_team",
           "scope": {
             "fleet": "web-app",
-            "now": true,
             "expires_at": 1800000600.0,
+            "now": true,
+            "starting": false,
             "bots": [
               {
                 "bot": "engineer",
@@ -375,8 +379,9 @@
           "action": "stop_team",
           "scope": {
             "fleet": "web-app",
-            "now": false,
             "expires_at": 1800000600.0,
+            "now": false,
+            "starting": false,
             "bots": [
               {
                 "bot": "engineer",
@@ -497,7 +502,7 @@
       }
     },
     "a-stop-while-it-starts": {
-      "about": "A stop of that team while its start is under way: refused before any card. Try again when the start is over.",
+      "about": "A stop of that team while its start is under way. The card says `starting`; the yes ends that start first, then every bot is stopped, also the one that was just coming up.",
       "world": "run_team",
       "request": {
         "run_team": {
@@ -505,10 +510,46 @@
           "do": "stop"
         }
       },
-      "cards": [],
-      "refused": {
-        "code": "starting",
-        "data": {}
+      "cards": [
+        {
+          "action": "stop_team",
+          "scope": {
+            "fleet": "web-app",
+            "expires_at": 1800000600.0,
+            "now": false,
+            "starting": true,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "running",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "stopped",
+                "step": "none"
+              }
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_stopped",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "stopped",
+            "waits_for": null
+          },
+          {
+            "bot": "lead",
+            "state": "stopped",
+            "waits_for": null
+          }
+        ]
       }
     },
     "only-the-engineer-came-up": {
