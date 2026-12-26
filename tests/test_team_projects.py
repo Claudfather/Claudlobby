@@ -525,6 +525,13 @@ def test_apply_dispatches_the_reviewed_change_under_the_card_s_label(tmp_path, m
     (projects_edit.ProjectsRefused("preview_lapsed", "conflict"),
      {"mission_refused": True, "mission_edit": {"kind": "projects", "fleet": "web-app"}}, "needs_update"),
     (projects_edit.ProjectsRefused("preview_lapsed", "conflict"),
+     {"mission_refused": True, "mission_edit": {"kind": "projects", "fleet": "web-app"},
+      "stage_error": {"stage": "prepare", "detail": "another team"}}, "needs_update"),
+    # One that ended because a bot was at work had passed that check: this is the first time.
+    (projects_edit.ProjectsRefused("preview_lapsed", "conflict"),
+     {"mission_refused": True, "mission_edit": {"kind": "projects", "fleet": "web-app"},
+      "stage_error": {"stage": "quiesce", "detail": "a bot was at work"}}, "preview_lapsed"),
+    (projects_edit.ProjectsRefused("preview_lapsed", "conflict"),
      {"mission_refused": True, "mission_edit": {"fleet": "web-app"}}, "preview_lapsed"),  # a mission edit's
     (projects_edit.ProjectsRefused("preview_lapsed", "conflict"),
      {"mission_refused": True, "mission_edit": {"kind": "projects", "fleet": "other"}}, "preview_lapsed"),

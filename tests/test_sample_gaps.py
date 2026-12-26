@@ -191,6 +191,18 @@ def test_an_update_that_was_closed_is_in_the_gap_that_its_wait_made(team):
     assert unread == [] and [gap["updates"] for gap in gaps] == [[{"from": None, "to": A, "at": None, "closed": True}]]
 
 
+def test_an_earlier_update_counts_with_its_own_times_also_one_that_changed_only_settings(team):
+    """Its version can be switched to again later: that switch belongs to the later update."""
+    team.log(INSTALLED, merge(A, B, "04:25:00", 22), merge(B, C, "04:25:00", 24), merge(C, B, "04:25:00", 26))
+    team.ended(B, B, int(at("04:13:00", 23).timestamp()), int(at("04:21:00", 23).timestamp()))
+    team.ended(B, C, int(at("04:13:00", 24).timestamp()), int(at("04:38:00", 24).timestamp()))
+    team.record(C, B, started=int(at("04:13:00", 26).timestamp()), ended=int(at("04:38:00", 26).timestamp()))
+    moments = [at(clock, day) for day in range(22, 27) for clock in ("04:12:00", "04:39:00")]
+    named = [updates for gap, updates in zip(team.gaps(*moments)[0], team.updates(*moments)) if gap["seconds"] == 1620]
+    assert named == [[(C, B, told("04:25:00", 26))], [], [(B, C, told("04:25:00", 24))], [(B, B, None)],
+                     [(A, B, told("04:25:00", 22))]]
+
+
 def test_a_record_that_cannot_be_read_leaves_the_gaps_and_is_named(team, monkeypatch):
     gaps, unread = team.gaps(*ANN, *BEN)
     assert (gaps[0]["from"], gaps[0]["updates"]) == (told("04:12:00"), None)
