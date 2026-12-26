@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import connectors
 from .claudron_compat import (
     CLAUDRON_INTEGRATION_URL,
     CLAUDRON_DOCTOR_TIMEOUT_S,
@@ -278,22 +279,18 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
 
     for bot in fleet.bots.values():
         for entry in bot.mcp:
-            frag_path = paths.find_library_file("mcp", entry.name, ".json")
-            if frag_path is None:
-                if entry.name not in missing_frags:
-                    missing_frags.append(entry.name)
-                continue
+            server = connectors.find_server(paths, entry.name)
             try:
-                frag = json.loads(frag_path.read_text())
-            except (json.JSONDecodeError, OSError):
+                entries = None if server is None else server.entries
+            except ValueError:
+                entries = None
+            if entries is None:
                 if entry.name not in missing_frags:
                     missing_frags.append(entry.name)
                 continue
             # Check that the command binary exists
-            for k, v in frag.items():
-                if k.startswith("_") or not isinstance(v, dict):
-                    continue
-                cmd = v.get("command")
+            for wired in entries.values():
+                cmd = wired.get("command")
                 if cmd and cmd != "npx" and shutil.which(cmd) is None:
                     key = f"{entry.name}/{cmd}"
                     if key not in missing_cmds:

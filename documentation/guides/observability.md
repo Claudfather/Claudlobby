@@ -234,9 +234,9 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `state/fleet-state.json` | Per-bot current status + task | Persistent |
 | `state/host-boot-record.json` | The start the host health check saw last, the time of that pass and any start the plane has not taken yet; `host-boot-record.lock` lies beside it | Persistent |
 | `state/pulse/<fleet>.pulse-summary.txt` | Last fleet-pulse human-readable output | Overwritten each run |
-| `state/pulse/<bot>.pane_hash` | Pane change detection markers | Persistent |
+| `state/pulse/<fleet>.<bot>.pane_hash` | Pane change detection markers | Persistent |
 | `state/pulse/<fleet>.<bot>.turn_wait` | When a sweep last saw the bot's turn wait on a command it started; it holds the start of the stall whose `activity_waiting` row is written | Overwritten during the next wait |
-| `state/pulse/<bot>.turn_failed_alerted` | The end time of the failed turn the manager was last told about; about the manager itself, that alert's own marker | Until a turn of the bot's ends normally or a sweep finds the bot stopped; the manager's also until it has called a tool since |
+| `state/pulse/<fleet>.<bot>.turn_failed_alerted` | The end time of the failed turn the manager was last told about; about the manager itself, that alert's own marker | Until a turn of the bot's ends normally or a sweep finds the bot stopped; the manager's also until it has called a tool since |
 | `state/pulse/<fleet>.<bot>.unwatched`, `<fleet>.keepalive_silent.named` | When fleet-pulse first saw a live, supervised bot unwatched by keepalive (removed once keepalive watches it again), and the bots the open `keepalive_silent` episode names | Until the bot is watched again / the episode ends |
 
 ## Configuration

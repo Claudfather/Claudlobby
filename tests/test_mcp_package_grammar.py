@@ -175,7 +175,9 @@ class TestTheShippedFragmentsAreAllReadable:
     def test_every_shipped_warmable_fragment_yields_a_target(self):
         seen = {"npx": 0, "uvx": 0}
         for frag in sorted(SHIPPED_MCP.glob("*.json")):
-            for name, server in g.servers_in(json.loads(frag.read_text())):
+            for name, server in json.loads(frag.read_text()).items():
+                if name.startswith("_"):
+                    continue
                 rt = server.get("command")
                 if rt not in g.WARM_RUNTIMES:
                     continue

@@ -7,7 +7,7 @@ of a fleet-controlled file (an ``open()`` + ``.read()``, a ``json.load(s)`` /
 ``yaml.safe_load``, a ``.read_text()``) is a new source surface that could
 smuggle an unguarded absolute path past the guard.
 
-This test AST-scans every file-read call in composer.py + config.py and fails
+This test AST-scans every file-read call in composer.py + config.py + connectors.py and fails
 when the set changes — forcing a conscious decision: route the new source
 through ``path_audit.audit_bot_sources`` (or the grant/fragment choke), or record
 it here as a documented exempt (a tool ``.j2`` body, a prose charter, or
@@ -83,16 +83,15 @@ _BLESSED_RAW_READS = {
     # the same _project_document validation as the authoring loader.
     ("config.py", "yaml.safe_load(fleet_content)"),
     ("config.py", "yaml.safe_load(projects_content)"),
-    # composer.py — MCP fragment loads feed audit_bot_sources(fragments=...);
-    # grant/integration frontmatter reads feed the grant choke; template / prose /
-    # runtime-state reads are exempt-as-code (tool .j2 → #703) or non-source.
-    ("composer.py", "frag_path.read_text()"),
-    ("composer.py", "json.loads(frag_path.read_text())"),
+    # connectors.py — the one read of a service's files (#3402). Its fragments
+    # feed audit_bot_sources(fragments=...), its guides' frontmatter the grant choke.
+    ("connectors.py", "path.read_text()"),
+    # composer.py — template / prose / runtime-state reads are exempt-as-code
+    # (tool .j2 → #703) or non-source.
     ("composer.py", "template_path.read_text()"),
     ("composer.py", "charter.read_text()"),
     ("composer.py", "access_path.read_text()"),
     ("composer.py", "json.loads(access_path.read_text())"),
-    ("composer.py", "int_path.read_text()"),
     # The selected account's settings.json supplies only enabledPlugins keys.
     # Compose validates it as a string-to-bool map, then sets each key's value
     # from this bot's selected equipment; the account's bools are not grants,
@@ -171,9 +170,9 @@ _BLESSED_RAW_READS = {
 }
 
 
-@pytest.mark.pin("the file reads in config.py and composer.py", steps="_BLESSED_RAW_READS in tests/test_source_guard_tripwire.py")
+@pytest.mark.pin("the file reads in config.py, composer.py and connectors.py", steps="_BLESSED_RAW_READS in tests/test_source_guard_tripwire.py")
 def test_no_unguarded_raw_source_reads():
-    found = _scan("config.py") | _scan("composer.py")
+    found = _scan("config.py") | _scan("composer.py") | _scan("connectors.py")
     new = found - _BLESSED_RAW_READS
     gone = _BLESSED_RAW_READS - found
     assert not new, (

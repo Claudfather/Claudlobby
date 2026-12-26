@@ -290,7 +290,7 @@ def test_a_session_without_its_subreaper_is_pushed_once_an_episode_and_recorded_
     fleet.idle("mgr")
     fleet.idle("w1")
     fleet.start_worker(subreaper=False)
-    marker = fleet.state / "w1.subreaper_alerted"
+    marker = fleet.state / f"{F}.w1.subreaper_alerted"
     fleet.sweep()
     pushed = fleet.pushes("w1")
     assert len(pushed) == 1, fleet.log.read_text()
@@ -327,7 +327,7 @@ def test_a_worker_restart_that_brings_no_subreaper_back_is_not_pushed_again(flee
     fleet.idle("w1")
     fleet.start_worker(subreaper=False)
     fleet.sweep()
-    marker = fleet.state / "w1.subreaper_alerted"
+    marker = fleet.state / f"{F}.w1.subreaper_alerted"
     assert len(fleet.pushes("w1")) == 1 and marker.exists(), fleet.log.read_text()
     fleet.stop_worker()
     fleet.sweep()
@@ -352,7 +352,7 @@ def test_the_off_switch_stops_the_push_and_not_the_record(fleet):
     assert fleet.pushes("w1") == [], fleet.log.read_text()
     assert fleet.recorded("w1") == 1
     assert OFF_LINE in result.stderr, result.stderr[-3000:]
-    assert not (fleet.state / "w1.subreaper_alerted").exists()
+    assert not (fleet.state / f"{F}.w1.subreaper_alerted").exists()
     assert len(fleet.pushes("mgr")) == 1, fleet.log.read_text()
     fleet.conf("w1")
     result = fleet.sweep()
@@ -370,7 +370,7 @@ def test_turning_the_push_off_ends_an_open_episode(fleet):
     fleet.idle("w1")
     fleet.start_worker(subreaper=False)
     fleet.sweep()
-    marker = fleet.state / "w1.subreaper_alerted"
+    marker = fleet.state / f"{F}.w1.subreaper_alerted"
     assert len(fleet.pushes("w1")) == 1 and marker.exists(), fleet.log.read_text()
     fleet.conf("w1", "export OBSERVABILITY_SUBREAPER_PUSH=0\n")
     fleet.sweep()
@@ -393,7 +393,7 @@ def test_the_re_notify_window_applies_as_it_does_to_every_alert(fleet):
     fleet.sweep(**window)
     fleet.sweep(**window)
     assert len(fleet.pushes("w1")) == 1, fleet.log.read_text()
-    marker = fleet.state / "w1.subreaper_alerted"
+    marker = fleet.state / f"{F}.w1.subreaper_alerted"
     then = time.time() - 700
     os.utime(marker, (then, then))
     fleet.sweep(**window)
@@ -421,7 +421,7 @@ def test_the_push_about_the_manager_itself_posts_nothing_to_the_channel(fleet):
     posts = fleet.posts()
     assert [p for p in posts if "mgr activity_stuck" in p], posts
     assert [p for p in posts if "bot_subreaper_missing" in p] == [], posts
-    assert not (fleet.state / "mgr.subreaper_alerted.paged").exists()
+    assert not (fleet.state / f"{F}.mgr.subreaper_alerted.paged").exists()
 
 
 def test_a_manager_whose_restart_brings_no_subreaper_back_is_pushed_again_and_then_held(fleet):

@@ -22,14 +22,14 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby import connectors
 from claudlobby.composer import (
-    _mcp_deprecation,
     _resolve_integration_grants,
     _resolve_mcp_permissions,
     compose_settings_local,
 )
 from claudlobby.config import BotConfig, FleetConfig, McpEntry
-from claudlobby.loader import integration_tool_grants, parse_frontmatter
+from claudlobby.loader import parse_frontmatter
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
@@ -495,7 +495,8 @@ class TestShippedLibraryContent:
     def _tool_grants(self, name: str) -> list[str]:
         # The production reader — the mirror is pinned through the same code
         # path _resolve_integration_grants composes from.
-        return integration_tool_grants(Paths(root=REPO_DIR, fleet_dir=REPO_DIR, package=source_package()), name)
+        paths = Paths(root=REPO_DIR, fleet_dir=REPO_DIR, package=source_package())
+        return connectors.find_guide(paths, name).tool_grants
 
     def test_shipped_split_fragments_discovered(self):
         assert {"shopify", "printify"} <= set(SPLIT_FRAGMENTS)
@@ -648,7 +649,7 @@ class TestShippedPrintifyIsDeprecated:
         return Paths(root=root, fleet_dir=root, package=source_package())
 
     def test_the_fragment_is_marked_and_names_its_replacement(self, tmp_path):
-        note = _mcp_deprecation(self._paths(tmp_path), "printify")
+        note = connectors.find_server(self._paths(tmp_path), "printify").deprecated
         assert note is not None
         assert "skills: [printify]" in note and "integrations: [printify]" in note
 
@@ -663,7 +664,7 @@ class TestShippedPrintifyIsDeprecated:
         }
         paths = Paths(root=REPO_DIR, fleet_dir=REPO_DIR, package=source_package())
         assert not [
-            g for g in integration_tool_grants(paths, "printify") if g.startswith("mcp__")
+            g for g in connectors.find_guide(paths, "printify").tool_grants if g.startswith("mcp__")
         ]
 
     def test_a_bot_that_still_lists_it_composes_exactly_its_reads(self, tmp_path):
