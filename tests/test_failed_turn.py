@@ -140,11 +140,11 @@ def test_the_manager_is_told_once_for_each_stop(fleet):
     _turn(fleet, "w1", "StopFailure", error="server_error")  # the message's own turn fails too
     fleet.sweep()
     assert len(_told(log, "w1")) == 2
-    assert (fleet.state / "w1.turn_failed_alerted").exists()
+    assert (fleet.state / f"{fleet.team}.w1.turn_failed_alerted").exists()
     _turn(fleet, "w1", "Stop")
     fleet.sweep()
     assert len(_told(log, "w1")) == 2
-    assert not (fleet.state / "w1.turn_failed_alerted").exists()
+    assert not (fleet.state / f"{fleet.team}.w1.turn_failed_alerted").exists()
     assert about(fleet.posts(), "turn_failed") == []
 
 
@@ -155,7 +155,7 @@ def test_a_line_that_reached_nobody_is_sent_again(fleet):
     fleet.sweep()
     fleet.start_menu()
     fleet.sweep()
-    assert not (fleet.state / "w1.turn_failed_alerted").exists()
+    assert not (fleet.state / f"{fleet.team}.w1.turn_failed_alerted").exists()
     fleet.stop_pane()
     log = fleet.start_box()
     fleet.sweep()
@@ -173,7 +173,7 @@ def test_the_managers_own_stop_is_told_once_until_it_works_again(fleet):
     for told, posted, tool, event in ((1, 1, False, "StopFailure"), (1, 1, False, "StopFailure"),
                                       (2, 1, True, "StopFailure"), (2, 1, False, "Stop"),
                                       (3, 2, False, "StopFailure")):
-        for marker in fleet.state.glob("mgr.turn_failed_alerted*"):  # the last sweep was a while ago
+        for marker in fleet.state.glob(f"{fleet.team}.mgr.turn_failed_alerted*"):  # the last sweep was a while ago
             os.utime(marker, (time.time() - 60, time.time() - 60))
         _turn(fleet, "mgr", event, tool, **({"error": "server_error"} if event == "StopFailure" else {}))
         fleet.sweep()

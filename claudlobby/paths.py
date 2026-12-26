@@ -394,14 +394,6 @@ class Paths:
         return self.base_library / "skills"
 
     @property
-    def base_mcp(self) -> Path:
-        return self.base_library / "mcp"
-
-    @property
-    def base_integrations(self) -> Path:
-        return self.base_library / "integrations"
-
-    @property
     def base_guardrails(self) -> Path:
         return self.base_library / "guardrails"
 
