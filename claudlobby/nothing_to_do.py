@@ -1,23 +1,133 @@
-"""An empty shell: the tests of the look come first."""
+"""Whether an update to the installed version would change anything on this computer.
 
-from .config import telegram_handle  # noqa: F401
-from .connector_changes import _channel_file  # noqa: F401
-from .directory_observations import observe_sessions  # noqa: F401
+``host update apply`` without a commit asks this before it prepares an update, because an update stops every bot. The
+files come first, then the bots, and the first difference ends the look.
 
+A bot reads its ``.env`` files, its keys and its settings only when it starts. One that started before such a file last
+changed still works with the old one. The times of the files tell that, so no key is read here. A file that was deleted
+leaves no time, so that alone is not seen.
+
+What cannot be seen counts as a difference: the update then goes on, as one with a commit always does.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from functools import cache
+from pathlib import Path
+from time import monotonic
+
+from . import env_tiers
+from .config import telegram_handle
+from .config_install import change_effect
+from .connector_changes import _LOOK_S, _channel_file
+from .directory import published_directory
+from .directory_observations import observe_sessions
+from .published_state import _ALWAYS_DIFFER, ChangesNotLive, require_live
+
+#: Seconds before a bot's start that count as after it. `start-bot.sh` writes the stamp just after the session began to
+#: read its files.
 _START_S = 60
 
 
-def something_to_do(_root):
+def something_to_do(root) -> str | None:
+    """What an update to the installed version would take in, as a sentence, or None when that is nothing."""
+    directory = published_directory(root)
+    return _files(directory) or _bots(directory)
+
+
+def _files(directory) -> str | None:
+    """The first difference between the files here and those an update would write. Every team is rendered in memory."""
+    try:
+        live = require_live(directory.package, directory.snapshot)
+    except ChangesNotLive as exc:
+        if exc.names:
+            one = len(exc.names) == 1
+            return f"The team{'' if one else 's'} {', '.join(exc.names)} changed since the last update."
+        return f"An update would write {exc.targets[0]} anew." if exc.targets else (
+            "The files on this computer changed since the last update.")
+    if live is None:
+        return "No team is set up here, so there is nothing to compare."
+    # That compared with what was published. A file changed by hand differs only from the disk.
+    for target, change in sorted(live.render.changes.items()):
+        if (target != live.render.effects["authored_edit"] and Path(target).name not in _ALWAYS_DIFFER
+                and not change.after["kind"] == change.before["node"]["kind"] == "directory"
+                and change_effect(change) != "unchanged"):
+            return f"An update would write {target} anew."
     return None
 
 
-def _last_change(_path):
-    return 0.0
-
-
-def _read_at_start(_directory, _context, _name):
-    return []
-
-
-def _claude(*_asked):
+def _bots(directory) -> str | None:
+    """The first running bot that started before something it reads only at its start last changed."""
+    sessions = observe_sessions(directory, monotonic() + _LOOK_S)
+    for context in directory.contexts:
+        for name in sorted(context.fleet.bots):
+            who, session = f"{context.fleet.name}/{name}", sessions[context.fleet.name, name][0]
+            if session == "absent":
+                continue
+            folder = context.paths.bot_runtime(name)
+            stamp = folder / "data/.spawn"
+            began = stamp.stat().st_mtime if stamp.exists() else None
+            read = _read_at_start(directory, context, name)
+            if session != "ready" or began is None or None in read:
+                return f"{who} could not be looked at."
+            # An update writes its files before it starts a bot, so those need no seconds in between.
+            for path, seconds in [(path, _START_S) for path in read] + [
+                    (path, 0) for path in _written_for(directory.snapshot, folder)]:
+                changed = _last_change(path)
+                if changed is not None and changed >= began - seconds:
+                    return f"{who} started before {path} last changed."
     return None
+
+
+def _read_at_start(directory, context, name) -> list[Path | None]:
+    """The files that one bot reads only when it starts, besides those an update writes. None stands for Claude Code
+    when it is not found."""
+    paths, bot = context.paths, context.fleet.bots[name]
+    levels = env_tiers.read_tiers(paths, bot_name=name, fleet_name=context.fleet.name)
+    given = env_tiers.with_fleet_yaml(env_tiers.cascade(levels), name, bot, paths)
+
+    def value(variable):
+        return given[variable].value if variable in given else ""
+    settings = paths.bot_runtime(name) / ".mcp.json"
+    connectors = settings.read_text() if settings.exists() else ""
+    copies = directory.root / "state/mcp"
+    return [
+        *(level.path for level in levels if level.path is not None),
+        *(paths.fleet_config_dir / one for one in bot.secret_files.values()),
+        *([Path(key)] if (key := value("GITHUB_APP_PRIVATE_KEY_PATH")) else []),
+        *([_channel_file(bot)] if telegram_handle(bot) is not None else []),
+        *(copy for kind in ("npm/*@*", "npm/@*/*@*", "uv/*/*@*") for copy in copies.glob(kind)
+          if "/".join(copy.relative_to(copies).parts[1 if kind.startswith("npm") else 2:]) in connectors),
+        _claude(paths.root, directory.package.installation.directory, paths.lib / "lib-common.sh", value("CLAUDE_BIN")),
+    ]
+
+
+def _written_for(snapshot, folder) -> list[Path]:
+    """The files of the last publication in a bot's folder, but for those that differ without an edit."""
+    return [Path(row["target"]) for row in snapshot["owned_outputs"]
+            if row["state"]["kind"] not in ("absent", "directory") and Path(row["target"]).is_relative_to(folder)
+            and Path(row["target"]).name not in _ALWAYS_DIFFER]
+
+
+@cache
+def _claude(root, installation, library, given) -> Path | None:
+    """The Claude Code that a start takes, by the one rule for it (``fleet_claude_path`` in ``lib-common.sh``)."""
+    env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "CLAUDLOBBY_ROOT": str(root),
+           "CLAUDLOBBY_INSTALLATION": str(installation), "CLAUDE_BIN": given}
+    found = subprocess.run(["/bin/bash", "-c", '. "$1" >/dev/null 2>&1; fleet_claude_path', "-", str(library)],
+                           env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+    return Path(found) if found and os.path.exists(found) else None
+
+
+def _last_change(path) -> float | None:
+    """When a file, or a link on the way to it, last changed, or None when there is none. That is the time the system
+    keeps of any change to it: a copy can bring an old time of its own along."""
+    times, path = [], Path(path)
+    while os.path.lexists(path):
+        times.append(os.lstat(path).st_ctime)
+        if not path.is_symlink() or len(times) > 40:
+            break
+        path = path.parent / os.readlink(path)
+    return max(times, default=None)

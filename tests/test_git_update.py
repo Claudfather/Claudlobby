@@ -4676,7 +4676,7 @@ def test_a_version_not_known_to_have_passed_is_never_taken_and_settings_still_ar
     said = capsys.readouterr().err
     why = {None: NO_BRANCH, "{inner}\n": f"The version named as tested, {commits['inner']}, is not on the main line of",
            "f" * 40: "is not on the main line of refs/heads/updates, which this installation was prepared with."}
-    assert why.get(named, NONE_NAMED) in said and "This update keeps your version" in said, said
+    assert why.get(named, NONE_NAMED) in said and "Your version stays " in said, said
 
 
 @pytest.mark.parametrize("installed,passed,why", [

@@ -36,7 +36,9 @@ def case(tmp_path, monkeypatch):
     claude = tmp_path / "claude"
     claude.write_text("#!/bin/sh\n")
     claude.chmod(0o755)
-    monkeypatch.setenv("CLAUDE_BIN", str(claude))
+    case.link = case.root / "state/bin/claude"  # the one that every bot starts through
+    case.link.parent.mkdir(parents=True, exist_ok=True)
+    case.link.symlink_to(claude)
     case.claude, case.team = claude, next(iter(_config(case)["fleets"]))
     case.bots = sorted(directory.published_directory(case.root).contexts[0].fleet.bots)
     case.folder = lambda bot: case.root / "runtime" / case.team / bot
@@ -266,24 +268,33 @@ def test_a_bot_that_cannot_be_seen_is_something_to_do(case, unseen):
     assert _look(case) == f"{case.team}/{bot} could not be looked at."
 
 
-def test_a_bot_left_running_over_an_earlier_change_is_something_to_do(case):
+def test_a_bot_left_running_over_an_earlier_change_is_something_to_do(case, monkeypatch):
     """The file is as it was published, and the bot started before that."""
     bot = case.bots[0]
+    monkeypatch.setattr(nothing_to_do, "_read_at_start", lambda *_: [])
     path = case.folder(bot) / "CLAUDE.md"
     os.utime(path)
     _started(case, bot, ago=LOOK_S)
     assert f"{case.team}/{bot} started before {case.folder(bot)}/" in _look(case)
 
 
-def test_a_newer_claude_code_is_something_to_do_through_its_links_too(case, tmp_path, monkeypatch):
-    first, second = tmp_path / "link", tmp_path / "current"
-    second.symlink_to(case.claude)
+def test_a_newer_claude_code_is_something_to_do(case):
+    """Every bot of this team has run since before it was installed."""
+    for bot in case.bots:
+        _started(case, bot, ago=LOOK_S)
+    assert _look(case) == f"{case.team}/{case.bots[0]} started before {case.link} last changed."
+
+
+def test_a_link_counts_as_changed_when_what_it_leads_to_did(tmp_path):
+    program, second, first = tmp_path / "program", tmp_path / "current", tmp_path / "link"
+    program.write_text("1")
+    second.symlink_to(program)
     first.symlink_to(second)
-    monkeypatch.setenv("CLAUDE_BIN", str(first))
-    assert _look(case) is None
-    newest = nothing_to_do._last_change(first)
-    os.chmod(case.claude, 0o700)
-    assert nothing_to_do._last_change(first) >= newest
+    before = nothing_to_do._last_change(first)
+    while program.stat().st_ctime <= before:
+        program.write_text("2")
+    assert nothing_to_do._last_change(first) == program.stat().st_ctime > before
+    assert nothing_to_do._last_change(tmp_path / "none") is None
 
 
 def test_the_files_that_only_a_start_reads_are_all_looked_at(case, tmp_path, monkeypatch):
@@ -304,7 +315,7 @@ def test_the_files_that_only_a_start_reads_are_all_looked_at(case, tmp_path, mon
     settings.write_text(json.dumps({"mcpServers": {"x": {"args": ["npx", "-y", "@made-up/server@1.2.3"]}}}))
     read = nothing_to_do._read_at_start(found, context, bot)
     assert {paths.fleet_config_dir / "secrets/one.json", tmp_path / "app.pem", tmp_path / "channel.env", copy,
-            case.claude, _env_files(case, bot)["bot"]} <= set(read)
+            case.link, _env_files(case, bot)["bot"]} <= set(read)
     assert other not in read
 
 
