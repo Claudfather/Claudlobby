@@ -33,6 +33,7 @@ from .claude_signin import signed_out
 from . import first_use, planned_restart, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_queries import read_instructions
+from .task_state import TaskSnapshot
 from .task_work_queries import CurrentWork, read_fleet_work
 from .turn_marks import RUNNING, last_turn, quiet_since, turn_marks
 from .uptime import _fmt_duration
@@ -549,10 +550,12 @@ def collect_fleet_status(
     fleet: FleetConfig,
     paths: Paths,
     only: str | None = None,
+    tasks: TaskSnapshot | None = None,
 ) -> list[BotStatus]:
     """Collect status for all bots in the fleet, or for the declared bot
     ``only``: its native tmux/service probes and its heartbeat alone, while
-    the Task snapshot stays fleet-wide so work facts read the same either way."""
+    the Task snapshot stays fleet-wide so work facts read the same either way.
+    ``tasks`` is that snapshot when the caller has read it already (the brief)."""
     from .utilization import compute_bot_utilization, present_state_series
     bots = list(fleet.bots) if only is None else [only]
     unanswered: set[str] = set()
@@ -595,7 +598,7 @@ def collect_fleet_status(
             plane_unreachable = f"the plane could not answer: {exc}"
         try:
             work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
-                                   fleet=plane.fleet, bot_names=list(fleet.bots))
+                                   fleet=plane.fleet, bot_names=list(fleet.bots), snapshot=tasks)
             try:
                 instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
                     plane.conn, [task.current_assignment for task in work.tasks
@@ -909,8 +912,11 @@ def switches_off_note(fleet_name: str, switch_states: list | None) -> str:
 
 def _context_display(bs: BotStatus) -> str:
     tokens = (bs.context or {}).get("tokens")
-    if tokens is None:
-        return "?"
+    return "?" if tokens is None else short_count(tokens)
+
+
+def short_count(tokens: int) -> str:
+    """``182k``: a number of tokens as the table and the brief's BOTS show it."""
     if tokens < 1000:
         return str(tokens)
     return f"{tokens / 1000:.0f}k" if tokens < 999_500 else f"{tokens / 1_000_000:.1f}M"

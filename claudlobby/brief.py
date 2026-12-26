@@ -892,12 +892,13 @@ def _fleet_tasks(plane):
 
 
 def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
-                selected_identity: tuple[str, str] | None = None) -> dict:
+                selected_identity: tuple[str, str] | None = None, bots: bool = False) -> dict:
     """Compose the schema-3 brief document for one bot.
 
     ``now`` is injected rather than read here so the whole door is a pure
     function of (the plane, clock) and every section is testable without
-    freezing time globally.
+    freezing time globally. ``bots`` is the one exception: a manager's brief then
+    also looks at each bot's session and service, as `fleet status` does (BOTS).
     """
     bot = fleet.bots[bot_id]
     degraded: list[Degradation] = []
@@ -910,6 +911,7 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
     # ONE plane session for every section (a brief once opened the plane five
     # times and exec'd the readers six — the R2b-1 simplify lens); a plane that
     # cannot answer omits every plane-served section, each field named.
+    snapshot = None
     plane, note = plane_session(paths, fleet.name)
     if plane is None:
         for field in ("work", "workstreams", "reports", "alerts", "key_problems", "usage_readings"):
@@ -942,6 +944,10 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                 "key_problems": _key_problems_section(fleet, bot_id, degraded, plane),
                 "usage_readings": _usage_readings_section(fleet, bot_id, now, degraded, plane),
             }
+    # After the snapshot is closed: a look at a session may take seconds. A manager alone has nobody to look after.
+    if bots and _manages_fleet(fleet, bot_id) and len(fleet.bots) > 1:
+        from .brief_bots import bots_section
+        sections["bots"] = bots_section(fleet, paths, bot_id, degraded, tasks=snapshot)
     brief = {
         "schema": SCHEMA_VERSION,
         "bot": bot_id,
@@ -1142,6 +1148,10 @@ def format_brief(brief: dict) -> str:
             line += f" -> {p['mission_file']}"
         out.append(line)
     out.append("")
+
+    if "bots" in brief:
+        from .brief_bots import bot_lines
+        out += [*bot_lines(brief["bots"], TEXT_ROW_LIMIT, mark("bots")), ""]
 
     work = brief.get("work")
     out.append(f"WORK{mark('work')}")

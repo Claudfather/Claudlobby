@@ -99,12 +99,13 @@ def _read_since(conn: sqlite3.Connection, *, fleet_uid: str, bot_uids: set[str],
 
 
 def read_fleet_work(conn: sqlite3.Connection, *, fleet_uid: str, fleet: str,
-                    bot_names: list[str], since: datetime | None = None) -> FleetWork:
+                    bot_names: list[str], since: datetime | None = None,
+                    snapshot: TaskSnapshot | None = None) -> FleetWork:
     """Reduce once; resolve roster aliases without minting identities or owners.
 
     With *since* only the tasks these bots had open after that moment are read (``_read_since``): the ones still open
     and the ones that ended since. A broken link in any other task is then not looked for. None reads the fleet's
-    whole work.
+    whole work. *snapshot* is that whole work when the caller has read it already.
     """
     own_snapshot = not conn.in_transaction
     if own_snapshot:
@@ -121,8 +122,9 @@ def read_fleet_work(conn: sqlite3.Connection, *, fleet_uid: str, fleet: str,
                 if name in uids:
                     uids[name].add(uid)
                     first_seen[uid] = seen
-        snapshot = (read_tasks(conn, fleet_uid=fleet_uid) if since is None else
-                    _read_since(conn, fleet_uid=fleet_uid, bot_uids=set().union(*uids.values()), since=since))
+        if snapshot is None:
+            snapshot = (read_tasks(conn, fleet_uid=fleet_uid) if since is None else
+                        _read_since(conn, fleet_uid=fleet_uid, bot_uids=set().union(*uids.values()), since=since))
     finally:
         if own_snapshot:
             conn.rollback()
