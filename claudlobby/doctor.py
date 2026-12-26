@@ -598,7 +598,8 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
 
     bots = list(fleet.bots)
     observed = _current_service_observations(fleet, paths, bots)
-    live = _check_tmux_sessions(fleet, paths, bots)
+    unanswered: set[str] = set()
+    live = _check_tmux_sessions(fleet, paths, bots, unanswered)
     linux = platform.system() == "Linux"
     found: dict[str, list[str]] = {}
 
@@ -621,7 +622,8 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
         bot_dir = paths.bot_runtime(bot)
         if planned_restart.active(bot_dir, paths.root):
             say("restarting", bot)
-        elif state == _SVC_UNDETERMINED or enrolled is None:
+        elif state == _SVC_UNDETERMINED or enrolled is None or bot in unanswered:
+            # A tmux that gave no answer is not a missing session: the bot may be at work, and a stop would cut it off.
             say("unknown", bot)
         elif not enrolled:
             if bot in live:

@@ -7,12 +7,13 @@ import json
 import platform
 import re
 import shlex
+import subprocess
 from textwrap import dedent
 from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import composer, doctor, planned_restart, status
+from claudlobby import composer, doctor, planned_restart, status, supervision
 from claudlobby.commands._parsers import register_subparsers
 from claudlobby.reference_hints import APPLY_SETTINGS
 from claudlobby.stop_record import record_path, write_stop
@@ -24,6 +25,9 @@ _UNENROLLED = (False, "inactive", False)
 _START = "claudlobby --fleet example bot start worker"
 # `bot start` refuses an enrolled bot whose session answers "unknown"; stopped first, it takes the bot.
 _STOP_THEN_START = ["claudlobby --fleet example bot stop worker --now", _START]
+
+
+_LOOK = status._check_tmux_sessions  # the real look: an Estate puts a stand-in over it
 
 
 class Estate:
@@ -229,6 +233,31 @@ def test_on_a_mac_a_launcher_with_no_session_yet_is_not_judged(tmp_path, monkeyp
     report = estate.report()
     assert report.warnings and not report.failures and "not known" in said(report)
     assert commands(report) == ["claudlobby --fleet example bot logs worker"]
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("tmux", 5), FileNotFoundError("tmux")],
+                         ids=["no-answer-in-time", "no-tmux"])
+@pytest.mark.parametrize("system, observed, verdict", [
+    ("Linux", _RUNNING, "over"), ("Linux", _RUNNING, None), ("Linux", _RUNNING, "overdue"),
+    ("Darwin", _ENDED, None),  # a Mac's job reads inactive while its bot runs
+    ("Linux", _UNENROLLED, None),  # a session open without a service and "not enrolled" look the same
+])
+def test_a_look_that_tmux_did_not_answer_is_no_missing_session(tmp_path, monkeypatch, system, observed,
+                                                               verdict, error):
+    estate = Estate(tmp_path, monkeypatch, system=system)
+    estate.verdict = verdict
+    estate.state("worker", observed)
+
+    def silent(argv, **kwargs):
+        raise error
+
+    monkeypatch.setattr(status, "_check_tmux_sessions", _LOOK)
+    monkeypatch.setattr(supervision, "build_supervision_spec", lambda bot, fleet, paths:
+                        SimpleNamespace(label="com.test.worker", environment={"TMUX_TMPDIR": "/tmp"}))
+    monkeypatch.setattr(status.subprocess, "run", silent)
+    report = estate.report()
+    assert report.warnings and not report.failures and "not known" in said(report)
+    assert commands(report) == []  # the bot may be at work: nothing here may name a stop
 
 
 @pytest.mark.parametrize("system, observed, verdict, expected", [
