@@ -281,7 +281,7 @@ def test_the_boot_id_and_the_time_up_are_read_from_proc(tmp_path):
 
 # --- Mac: outputs in the form its tools print ---------------------------------------------------------------
 
-def mac(last=None, uuid="0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0\n",
+def mac(last=None, uuid="0A000000-0000-4000-8000-00000000000F\n",
         boottime="{ sec = 1799999900, usec = 250000 } Fri Jan 15 08:58:20 2027\n"):
     answers = {"kern.bootsessionuuid": uuid, "kern.boottime": boottime, "reboot": last}
     return boot_record.MacBoot(run=lambda argv: answers.get(argv[-2 if argv[-1] == "shutdown" else -1]),
@@ -290,7 +290,7 @@ def mac(last=None, uuid="0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0\n",
 
 def test_a_mac_gives_its_boot_id_and_the_time_since_its_start():
     probe = mac()
-    assert (probe.boot_id(), probe.uptime()) == ("0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0", 100.0)
+    assert (probe.boot_id(), probe.uptime()) == ("0A000000-0000-4000-8000-00000000000F", 100.0)
     assert probe.clock_synced() is None and probe.between("x", "y") is None
     assert mac(uuid=None).boot_id() is None and mac(boottime="nothing\n").uptime() is None
 
