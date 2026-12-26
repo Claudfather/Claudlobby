@@ -8,7 +8,7 @@ current state. Stored source timestamps remain the presentation values.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import sqlite3
 
 
@@ -38,13 +38,15 @@ def register_instant_key(conn: sqlite3.Connection) -> None:
         conn.create_function("claudlobby_instant_key", 1, instant_key, deterministic=True)
 
 
-def first_ledger_row(conn: sqlite3.Connection, reached: Callable[[str], bool]) -> int:
+def first_ledger_row(conn: sqlite3.Connection, reached: Callable[[str], bool], before: int | None = None) -> int:
     """The first ingest_seq whose `ingested_at` is `reached`, or the one after the last row.
+    With *before*, the number of a row that is reached, only the rows up to that one are searched.
 
     The ledger has no index by time, but its times grow with its key, so halving
     finds the row in a few dozen reads, however long the record is.
     """
-    low, high = 1, conn.execute("SELECT COALESCE(MAX(ingest_seq), 0) + 1 FROM ingest_ledger").fetchone()[0]
+    low, high = 1, before or conn.execute(
+        "SELECT COALESCE(MAX(ingest_seq), 0) + 1 FROM ingest_ledger").fetchone()[0]
     while low < high:
         middle = (low + high) // 2
         seq, written = conn.execute("SELECT ingest_seq, ingested_at FROM ingest_ledger WHERE ingest_seq >= ?"
@@ -54,3 +56,38 @@ def first_ledger_row(conn: sqlite3.Connection, reached: Callable[[str], bool]) -
         else:
             low = seq + 1
     return low
+
+
+#: How far a clock may have been behind when it stamped a row that is still found by its moment.
+CLOCK_SPARE = timedelta(days=1)
+
+
+def first_row_since(conn: sqlite3.Connection, moment: datetime) -> int:
+    """The first ingest_seq that can hold something that happened at *moment* or later.
+
+    Nothing is recorded before it happens, so what was recorded earlier need not
+    be read. Something recorded late has a late number, however old it is.
+
+    A computer without a clock of its own starts with an old time until the
+    network corrects it, and leaves rows with old times between newer ones. The
+    halving may end behind them. So the rows 1, 2, 4, 8 ... before the place found
+    are looked at too, and when one of them is young enough, the search goes on
+    before it. Two kinds of rows stay hidden: rows behind more wrong times than
+    lie between them and the day before *moment* (about a day on a clock more than
+    a day behind, or several such jumps), and rows recorded with a wrong time
+    themselves, after a day in which nothing was recorded.
+    """
+    since = (moment - CLOCK_SPARE).astimezone(timezone.utc).isoformat()
+
+    def reached(written: str) -> bool:
+        return written >= since
+
+    place, back = first_ledger_row(conn, reached), 1
+    while back < place:
+        seq, written = conn.execute("SELECT ingest_seq, ingested_at FROM ingest_ledger WHERE ingest_seq <= ?"
+                                    " ORDER BY ingest_seq DESC LIMIT 1", (place - back,)).fetchone() or (0, "")
+        if reached(written):
+            place, back = first_ledger_row(conn, reached, before=seq), 1
+        else:
+            back *= 2
+    return place
