@@ -87,6 +87,10 @@ def _bold(t: str) -> str:
 # absence of one is the inverse of this bug.
 _SVC_UNDETERMINED = "undetermined"
 
+#: Of a bot whose look at tmux got no answer: `fleet status`, `bot status` and the brief's BOTS say it alike.
+SESSION_SILENT = "its session did not answer"
+_SILENT_NOTE = f"{SESSION_SILENT}, so whether it runs is not known"
+
 
 @dataclass(frozen=True)
 class OpenAssignment(CurrentWork):
@@ -114,6 +118,8 @@ class BotStatus:
         return any(issue["blocking"] for issue in self.work_issues)
     # tmux
     tmux_alive: bool = False
+    #: The look at the session got no answer, so whether it is there is not known; tmux_alive stays False.
+    session_undetermined: bool = False
     # systemd/launchd
     service_active: bool = False
     # Defaults to the sentinel, not "": collect_fleet_status runs neither check
@@ -626,6 +632,7 @@ def collect_fleet_status(
 
         # tmux
         bs.tmux_alive = bot_id in tmux_sessions
+        bs.session_undetermined = bot_id in unanswered
 
         # service supervision — key off the BOT_SERVICE label the installer
         # names the unit after (com.<fleet>.<bot>), not the bare bot id.
@@ -633,6 +640,8 @@ def collect_fleet_status(
         if current_services is not None:
             bs.service_sub = current_services[bot_id][1]
             bs.service_active = service_running(current_services[bot_id], bs.tmux_alive)
+            if bs.session_undetermined and service_running(current_services[bot_id], True) != bs.service_active:
+                bs.service_sub = _SVC_UNDETERMINED  # it runs if the session does
         elif is_linux:
             bs.service_active, bs.service_sub = _check_systemd_service(bot_id, label)
         elif label:
@@ -676,7 +685,9 @@ def collect_fleet_status(
             if seen := first_use.waiting(Adapter(paths.package), bot_dir):
                 bs.state, bs.first_use = "first_use", seen
                 bs.first_use_do = seen.way_on(bot_id, fleet.name, bot_dir)
-        if not bs.tmux_alive:
+        if bs.session_undetermined:
+            bs.state = "unknown"
+        elif not bs.tmux_alive:
             if current_services is not None:
                 installed = current_services[bot_id][2]
             else:
@@ -691,7 +702,7 @@ def collect_fleet_status(
                 for value in (record.get("stopped_at"), record.get("by"), record.get("reason")))
             if bs.state != "stopped" and (update := planned_restart.active(bot_dir, paths.root)):
                 bs.state, bs.restarting_since = "restarting", update.get("started_at")
-        if bot_id not in unanswered:  # a look that failed says nothing about the turn
+        if not bs.session_undetermined:  # a look that failed says nothing about the turn
             bs.turn = _turn(bs, bot_dir, verdicts.get(bot_id.lower(), {}), now)
 
         if bs.state != "stopped":
@@ -712,6 +723,8 @@ def _health_indicator(bs: BotStatus) -> str:
     ? not known, - down on purpose: stopped (#2243), or restarting for an update."""
     if bs.state in {"stopped", "restarting"}:
         return _dim("-")
+    if bs.session_undetermined:
+        return _yellow("?")
     if not bs.tmux_alive:
         return _red("x")
     if not bs.service_active:
@@ -801,7 +814,7 @@ def _tmux_display(bs: BotStatus) -> str:
             # #996: a claude.ai usage limit stopped it; it waits for the reset.
             return _yellow("limit")
         return "up"
-    return _red("down")
+    return _yellow("?") if bs.session_undetermined else _red("down")
 
 
 def _truncate(text: str | None, width: int) -> str:
@@ -1000,19 +1013,21 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
 
     waiting = [bs for bs in statuses if bs.stopping is not None]
     turns = [bs for bs in statuses if bs.turn]
-    if waiting or turns:
+    unseen = [bs for bs in statuses if bs.session_undetermined]
+    if waiting or turns or unseen:
         lines.append("")
     for bs in waiting:
         lines.append(f"  {bs.name}: {_stopping_note(bs)}"
                      + (f" {stop_request.NOBODY_LOOKS}" if bs.stopping_nobody_looks else ""))
     lines += [f"  {bs.name}: {_turn_note(bs.turn, now)}" for bs in turns]
+    lines += [f"  {bs.name}: {_SILENT_NOTE}" for bs in unseen]
 
     # Summary
     up_count = sum(1 for bs in statuses if bs.tmux_alive and bs.service_active)
     total = len(statuses)
     working = sum(1 for bs in statuses if bs.state == "working")
     blocked = sum(1 for bs in statuses if bs.state == "blocked")
-    undetermined = sum(1 for bs in statuses if bs.service_undetermined)
+    undetermined = sum(1 for bs in statuses if bs.service_undetermined or bs.session_undetermined)
 
     lines.append("")
     why = next((bs.plane_unreachable for bs in statuses if bs.plane_unreachable), "")
@@ -1104,7 +1119,8 @@ def format_bot_detail(bs: BotStatus) -> str:
     ended = bs.service_active and bs.service_sub == "inactive"
     lines.append(f"  Service:    {_service_display(bs)} "
                  f"({'its launcher has ended, the session goes on' if ended else bs.service_sub})")
-    lines.append(f"  Tmux:       {_tmux_display(bs)}")
+    lines.append(f"  Tmux:       {_tmux_display(bs)}"
+                 + (f" ({_SILENT_NOTE})" if bs.session_undetermined else ""))
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
                  + (f" (plane unreachable: {bs.plane_unreachable})" if bs.plane_unreachable else ""))
 
@@ -1154,6 +1170,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # service_active`, which is the same collapse this fixes.
                 "service_undetermined": bs.service_undetermined,
                 "tmux_alive": bs.tmux_alive,
+                # true: the look got no answer, so the false above is not a session that is gone
+                "session_undetermined": bs.session_undetermined,
                 "last_heartbeat": (
                     bs.last_heartbeat.isoformat() if bs.last_heartbeat else None
                 ),
