@@ -24,8 +24,8 @@ import yaml
 
 from .config import PROJECT_NAME_RE, _parse_projects
 from .git_update import (
-    MissionConflict, UpdateBusyError, UpdateError, _digest, mission_receipt as _receipt, public_mission_outcome,
-    read_update, valid_projects_change,
+    MissionConflict, UpdateBusyError, UpdateError, UpdateStore, _digest, _ran_out, closing_update,
+    mission_receipt as _receipt, public_mission_outcome, read_update, valid_projects_change,
 )
 from .mission_edit import (
     MissionError, MissionReceiptMissing, _apply_reviewed, _id, _key, _load, _review_inputs, _selected,
@@ -261,7 +261,9 @@ def _review(package, fleet, op, name, origin, request_id, authority):
         record = read_update(package.installation)
     except UpdateError as exc:
         raise ProjectsRefused("busy") from exc
-    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+    # One that stopped nobody and is only not closed yet is no reason: ``_apply_reviewed`` closes it first.
+    if (record is not None and (record["phase"] != "done" or record.get("health_errors"))
+            and closing_update(UpdateStore(package.installation), record) is None and not _ran_out(record)):
         raise ProjectsRefused("busy")
     try:
         _sequence(text)
