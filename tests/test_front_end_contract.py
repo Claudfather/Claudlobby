@@ -1389,7 +1389,8 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
 
 @pytest.fixture
 def run_team(cold, monkeypatch, capsys):  # noqa: F811
-    """A lead and an engineer: real stops on record, and what each bot is doing as the case says."""
+    """A lead and an engineer: real stops on record, and what each bot is doing as the case says. The start's
+    own process is only noted."""
     samples = Samples()
     for real, shown in (("example", FLEET), ("manager", "lead"), ("worker", "engineer")):
         samples.name(real, shown)
@@ -1427,6 +1428,28 @@ def run_team(cold, monkeypatch, capsys):  # noqa: F811
     team.fails.clear()
     run("stopped-now", "stop_now", now=True)
     run("stopped-already", "stop")
+    started = []
+    monkeypatch.setattr("claudlobby.plane.team_running._start_alone", lambda *asked: started.append(asked))
+    run("a-start-said-no", "start", decline=True)
+    assert started == []
+    run("started-again", "start")
+    assert len(started) == 1
+    with monkeypatch.context() as under_way:
+        under_way.setattr("claudlobby.plane.team_running._starting", lambda root: "example")
+        run("pressed-again-while-it-starts", "start")
+        under_way.setattr("claudlobby.plane.team_running._end_start", lambda root, fleet: True)
+        (team.dir("worker") / "data/.stopped").unlink()  # the engineer is up, and the lead is coming up
+        team.looks["worker"], press.steps["worker"], press.up = None, "none", {"worker"}
+        run("a-stop-while-it-starts", "stop")
+        press.up = set()
+        under_way.setattr("claudlobby.plane.team_running._starting", lambda root: "another")
+        run("another-team-starts", "start")
+    (team.dir("worker") / "data/.stopped").unlink()
+    press.up = {"worker"}
+    run("only-the-engineer-came-up", "start", decline=True)
+    (team.dir("manager") / "data/.stopped").unlink()
+    press.up = {"worker", "manager"}
+    run("runs-already", "start")
     return samples
 
 

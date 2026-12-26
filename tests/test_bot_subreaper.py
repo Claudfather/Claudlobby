@@ -359,10 +359,13 @@ def test_it_sleeps_while_it_waits(start):
 def test_it_holds_nothing_it_inherited(scratch, start):
     # The starter holds a file open on fd 8, as start-bot.sh holds its own; the
     # subreaper lets go of it before it reports. Read once it has re-executed:
-    # for a few ms before that, the interpreter holds its own script open.
+    # for a few ms before that, the interpreter holds its own script open. The
+    # name shows a moment before the file it was written to is closed, so the
+    # list is waited for too: one that stays open still fails here.
     session = start("exec sleep 600\n", hold=scratch / "held")
     wait_for(lambda: comm(session.subreaper) == "bot-subreaper", "the subreaper's re-execution")
-    assert sorted(os.listdir(f"/proc/{session.subreaper}/fd"), key=int) == ["0", "1", "2"]
+    wait_for(lambda: sorted(os.listdir(f"/proc/{session.subreaper}/fd"), key=int) == ["0", "1", "2"],
+             "the subreaper to hold only its three standard descriptors")
 
 
 def test_it_closes_what_it_inherited_under_an_unlimited_descriptor_limit(scratch):
