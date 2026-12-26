@@ -434,6 +434,77 @@ def test_a_reply_to_a_human_has_no_receipt_or_carrier_and_send_stays_refused(act
     assert refused["error"]["code"] == "conflict" and len(calls) == 1
 
 
+def test_a_message_that_waits_is_kept_shown_and_sent_by_the_minute_job(active, monkeypatch, capsys):  # noqa: F811
+    """The whole way of `--when-idle` (#3578) over the command line. No bot runs here, so no receipt comes and the sender
+    gets the command that reads it."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    calls, notices = [], []
+    _native(monkeypatch, calls)
+    monkeypatch.setattr(message_transport, "at_rest", lambda package, destination: True)
+    monkeypatch.setattr(message_transport, "read_box", lambda *a, **k: "empty")
+    monkeypatch.setattr(message_transport, "send", lambda package, to, *, message_id, body, repeatable: notices.append(
+        (to.session, message_id, body)) or TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0))
+
+    def marks(bot, *names):
+        for name in names:
+            (root / f"runtime/bots/{bot}/data").mkdir(parents=True, exist_ok=True)
+            (root / f"runtime/bots/{bot}/data/{name}").touch()
+
+    def read(*words, expected):
+        assert main(["--root", str(root), "--json", *words]) == expected
+        return json.loads(capsys.readouterr().out)
+
+    def minute(bot):
+        (root / f"runtime/bots/{bot}/data/.turn-open").unlink(missing_ok=True)
+        assert main(["--root", str(root), "_waiting-messages-tick", "example"]) == 0
+        return capsys.readouterr().out
+
+    marks("worker", ".observed", ".turn-open")
+    request_id = str(uuid4())
+    argv = ("--to", "worker", "--text", "Private waiting message", "--request-id", request_id, "--when-idle")
+    waits = _call(capsys, root, *argv, expected=0)["data"]
+    assert (waits["delivery"], waits["held_for"], waits["waiting_before"], calls) == ("held", "idle", 0, [])
+    said, sent = {key: waits[key] for key in ("held_for", "held_until", "waiting_before")}, waits["message_id"]
+    assert main(["--root", str(root), "message", "send", *argv]) == 0 and calls == [], "the same command, in words"
+    assert capsys.readouterr().out == f"{sent}\trecording=committed\tdelivery=held\n{waits['delivery_note']}.\n"
+    receipt = read("message", "receipt", sent, "--destination", "example/worker", expected=9)  # no bot here has confirmed one
+    assert receipt["data"]["waiting"] == said and "waits until its recipient is free" in receipt["error"]["message"]
+    assert read("request", "show", request_id, expected=0)["data"]["waiting"] == said
+
+    assert minute("worker") == f"waiting-messages: {sent} to worker: unclear\n"
+    assert len(calls) == 1 and "Private waiting message" in calls[0]
+    (_session, notice, text), = notices
+    assert text.startswith(f"Your message {sent} to example/worker may have been typed, but nothing shows yet") and notice != sent
+    assert _facts(root) == (2, 2), "the notice is on record too"
+    assert minute("worker") == "waiting-messages: none went in\n" and not list((root / "state/waiting-messages").glob("*/*/0*"))
+    assert "waiting" not in read("message", "receipt", sent, "--destination", "example/worker", expected=9)["data"]
+    assert _call(capsys, root, *argv, expected=5)["data"]["replayed"] and len(calls) == 1
+
+    _generated(monkeypatch, root, host.installation, bot="worker")
+    marks("manager", ".observed", ".turn-open")
+    reply = _reply_call(capsys, root, sent, "--text", "Private answer", "--request-id", str(uuid4()),
+                        "--when-idle", "5", expected=0)["data"]
+    assert reply["delivery"] == "held" and len(calls) == 1
+    assert minute("manager") == f"waiting-messages: {reply['message_id']} to manager: unclear\n" and len(calls) == 2
+
+
+def test_when_idle_refuses_what_it_cannot_do_before_anything_is_recorded(active, monkeypatch, capsys):  # noqa: F811
+    root, host = active
+    calls = []
+    _native(monkeypatch, calls)
+    argv = ("--to", "worker", "--text", "Private refused message", "--when-idle")
+    _generated(monkeypatch, root, host.installation)
+    for more, why in ((("0",), "from 1 to 1440"), (("1441",), "from 1 to 1440"),
+                      (("--retry-uncertain",), "do not go together")):
+        refused = _call(capsys, root, *argv, *more, "--request-id", str(uuid4()), expected=2)
+        assert refused["error"]["code"] == "invalid_argument" and why in refused["error"]["message"]
+    _human(monkeypatch, host.installation)
+    refused = _call(capsys, root, *argv, "--request-id", str(uuid4()), expected=2)
+    assert "--when-idle is for a bot's message" in refused["error"]["message"]
+    assert calls == [] and _facts(root) == (0, 0)
+
+
 def _open_call(capsys, root, *args, expected):
     assert main(["--root", str(root), "--json", "message", "open", *args]) == expected
     output = json.loads(capsys.readouterr().out)
