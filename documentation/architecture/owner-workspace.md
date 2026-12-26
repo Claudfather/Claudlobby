@@ -275,7 +275,7 @@ sudo systemctl disable --now claudlobby-workspace-read-entry.service claudlobby-
 
 ## Before the first team
 
-An assembled sealed release can explicitly prepare identity and owner authority
+A managed installation can explicitly prepare identity and owner authority
 with `claudlobby --root DATA_ROOT host owner initialize --before-first-fleet`.
 The terminal confirms this preparation; the default `initialize` behavior is
 unchanged. The optional preparation marker is recorded in the unpublished

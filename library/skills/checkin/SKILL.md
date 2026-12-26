@@ -28,9 +28,9 @@ the surfacing judgment (DECIDE, below) lets through. **Every read goes through a
 named door and every write through a named door** — never a hand-rolled query,
 never a hand-built plane envelope, never a pipeline. That coupling is what makes
 your reasoning inspectable (the `checkin list` read door) and the edges deterministic.
-Name the fleet on each read and record so an overlay install selects the same
-sealed release throughout the check-in. Canonical task, assignment, and request
-doors also resolve that active selected context.
+Name the fleet on each read and record so an overlay install selects that
+fleet's active configuration throughout the check-in. Canonical task, assignment,
+and request doors also resolve that active selected context.
 
 **You run in your own context, on a light model.** This skill asks for its own
 context and the light model tier; when your bot is composed, core writes the
