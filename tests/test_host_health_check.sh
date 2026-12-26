@@ -49,6 +49,7 @@ chmod +x "$T/native/tg-post.sh"
 run_check() {
     env -i PLANE_EMIT_DISABLED=1 PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T" \
         CLAUDLOBBY_ROOT="$ROOT" TGPOST_RC="${TGPOST_RC:-0}" \
+        CLAUDLOBBY_CLI="${CLI_STUB:-}" CLI_RC="${CLI_RC:-0}" \
         TELEGRAM_GROUP_CHAT_ID="-1001234567890" TELEGRAM_STATE_DIR="$T/sender" \
         THROTTLED="$1" JOURNAL="$2" HOST_HEALTH_BOOT_ID="$3" \
         bash "$T/native/host-health-check.sh" >/dev/null 2>&1 || true
@@ -183,6 +184,16 @@ reset
 TGPOST_RC=3 run_check "0x50005" "" "bootA"
 printf '%s SOMETHING-NEW -- a line type that does not exist yet\n' "2026-01-01T00:00:00Z" >> "$LOG"
 assert_eq "#977 verdict is read by anchor, not position (survives trailing lines)" "ALERT" "$(last_verdict)"
+
+# Each pass also asks the CLI to put this start of the computer on record. That
+# only records: a CLI that fails there leaves the check as it was.
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$HOME/cli-calls"\nexit "${CLI_RC:-0}"\n' > "$T/bin/claudlobby"
+chmod +x "$T/bin/claudlobby"
+reset
+CLI_STUB="$T/bin/claudlobby" run_check "0x0" "" "bootA"
+assert_eq "a pass asks for the record of this start" "--root $ROOT _host-boot-tick" "$(cat "$T/cli-calls" 2>/dev/null)"
+CLI_STUB="$T/bin/claudlobby" CLI_RC=1 run_check "0x50005" "" "bootA"
+assert_eq "a record that fails leaves the check going" "ALERT" "$(last_verdict)"
 
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ] || exit 1
