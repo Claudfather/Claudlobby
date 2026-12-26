@@ -59,7 +59,7 @@ from ..resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
-from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages
+from ..task_queries import TaskQueryError, read_instructions, task_board_candidates, task_board_candidate_pages
 from ..task_questions import waiting_questions
 from .question_reads import answered_by, room_answers, task_questions, waiting_answer_fields
 from ..task_permissions import (
@@ -101,7 +101,6 @@ from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_count
 from .sampler import PaneSampler, discover_bot_dirs
 from .queries import (
     ACTIVATION_TX_EVENTS,
-    ASSIGNMENT_DELIVERY_MSG_SQL,
     DELIVERY_STATUS_SQL,
     ATTENTION_ARMS,
     ATTENTION_ARMS_SQL,
@@ -1012,7 +1011,8 @@ def _detail_assignment(assignment, aliases):
         assigned_by_alias=assigner, assigned_by_short=_short(assigner) or assignment.assigned_by_uid,
         terminal_event=_detail_event(assignment.terminal_event, aliases),
         history=[_detail_event(e, aliases) for e in assignment.history[-_TASK_DETAIL_ASSIGNMENT_HISTORY:]],
-        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY))
+        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY),
+        brief=None)  # _add_briefs has the texts, once everything else has its room
     return result
 
 
@@ -1022,7 +1022,15 @@ def _task_attention_reasons(arm, escalation):
         if name != "escalated" and arm and arm[name]]
 
 
-def _detail_attention(conn, task, asked):
+def _without_refused_tries(conn, arms: dict, assignments, waiting) -> dict:
+    """The arms of these assignments, by ID. While instructions wait until their bot is free, a try that was refused typed
+    nothing and the next one follows by itself: that is no failed send."""
+    tried = [one for one in assignments if waiting and one.assignment_id in arms and arms[one.assignment_id]["send_failed"]]
+    told = read_instructions(conn, tried, waiting) if tried else {}
+    return arms | {aid: {**arms[aid], "send_failed": 0} for aid, one in told.items() if one.state == "waits"}
+
+
+def _detail_attention(conn, task, asked, waiting=frozenset()):
     # ``asked`` are the task's waiting questions, oldest first, from the full canonical reduction: one
     # still counts when its event is outside the display.
     escalation = next(iter(asked), None)
@@ -1030,6 +1038,8 @@ def _detail_attention(conn, task, asked):
     if task.open and task.current_assignment and not task.blockers:
         arm = conn.execute(ATTENTION_ARMS_SQL + " AND a.assignment_id=?",
             (*attention_arms_params(_now_iso()), task.current_assignment.assignment_id)).fetchone()
+        if arm:
+            arm, = _without_refused_tries(conn, {arm["assignment_id"]: arm}, [task.current_assignment], waiting).values()
     reasons = _task_attention_reasons(arm, escalation)
     lead = reasons[0] if reasons and reasons[0] in HUMAN_ARMS else None
     return {"attention": bool(reasons) or bool(task.blockers), "attention_reason": reasons,
@@ -1063,6 +1073,23 @@ def _add_permission_attention(conn, root, task, card):
     if incomplete:
         card["attention_reason"].append("permission_unavailable")
     card["attention"] = card["attention"] or bool(pending) or incomplete
+
+
+def _add_briefs(conn, data, told):
+    """What each bot is asked to do: the text of the message that brings it the assignment. The newest come first. One
+    that would take the answer past its limit is left at None, like one whose text isn't on record whole."""
+    task = data["task"]
+    rows = [row for row in (task["current_assignment"], *reversed(task["assignments"])) if row]
+    messages = sorted({one.message_id for one in told.values() if one.message_id})
+    texts = dict(conn.execute(f"SELECT msg_id, body FROM communications WHERE msg_id IN ({','.join('?' * len(messages))})"
+                              " AND fleet_uid=? AND work_item_id=? AND truncated=0",
+                              (*messages, task["fleet_uid"], task["task_id"])).fetchall())
+    room = _TASK_DETAIL_BYTES - len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    for row in rows:
+        text = body_words(texts.get(told[row["assignment_id"]].message_id))
+        size = len(json.dumps(text, ensure_ascii=False).encode("utf-8"))
+        if size <= room:
+            row["brief"], room = text, room - size
 
 
 def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
@@ -1124,15 +1151,16 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         issues_window=_detail_window(task.issues, _TASK_DETAIL_ISSUES),
         display_ids_window=_detail_window(task.display_ids, _TASK_DETAIL_ISSUES))
     asked = [item for item in waiting_questions(conn, snapshot, root=root)[0] if item.task_id == task.task_id]
-    result.update(_detail_attention(conn, task, asked))
+    waiting = waiting_message_ids(root)
+    result.update(_detail_attention(conn, task, asked, waiting))
     _add_permission_attention(conn, root, task, result)
-    message_id = None
+    result["delivery"] = None
+    told = read_instructions(conn, displayed_assignments, waiting)
     if task.current_assignment:
-        row = conn.execute(ASSIGNMENT_DELIVERY_MSG_SQL.format(ph="?"),
-                           (task.current_assignment.assignment_id,)).fetchone()
-        message_id = row[1] if row and row[1] else task.current_assignment.dispatch_message_id
-    proof = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (message_id,)).fetchone() if message_id else None
-    result["delivery"] = {"message_id": message_id, "integrity": proof["delivery"] if proof else None} if message_id else None
+        now = told[task.current_assignment.assignment_id]
+        result["current_assignment"]["instructions_state"] = now.state
+        if now.message_id:
+            result["delivery"] = {"message_id": now.message_id, "integrity": now.integrity}
     data = {"task": result, "payload_limit_bytes": _TASK_DETAIL_BYTES}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
@@ -1160,6 +1188,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         # Even the added envelope can exceed the remaining budget. Absence is
         # explicitly unavailable to clients, never an assertion of no reports.
         del result["report_threads"], result["reports_window"]
+    _add_briefs(conn, data, told)
     return data
 
 
@@ -1174,6 +1203,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
     Summary reads share this selection and canonical reduction, but stop before
     presentation-only aliases, delivery/nudge evidence and card formatting.
     """
+    waiting = waiting_message_ids(root)
     own_snapshot = not conn.in_transaction
     if own_snapshot:
         conn.execute("BEGIN")
@@ -1234,6 +1264,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             arms = {row["assignment_id"]: row for row in conn.execute(
                 ATTENTION_ARMS_SQL + f" AND a.assignment_id IN ({ph})",
                 (*attention_arms_params(now), *ids))}
+            arms = _without_refused_tries(conn, arms, [task.current_assignment for task in current.values()], waiting)
         # Only a candidate filter: raw events never establish permission state.
         # Batch once so tasks without requests do not repeat canonical reduction.
         permission_tasks = set()
@@ -1287,17 +1318,11 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             aliases.get(task.current_assignment.assignee_uid)
             for task in tasks if task.current_assignment))
         nudges = {}
-        delivery = {}
-        delivery_msg = {}
+        instructions = {}
         if ids:
             nudges = {row["assignment_id"]: row for row in conn.execute(
                 NUDGE_STATE_SQL + f" AND a.assignment_id IN ({ph})", ids)}
-            delivery_msg = {row[0]: row[1] for row in conn.execute(
-                ASSIGNMENT_DELIVERY_MSG_SQL.format(ph=ph), ids) if row[1]}
-            msg_ids = sorted(set(delivery_msg.values()))
-            if msg_ids:
-                delivery = {row["msg_id"]: row["delivery"] for row in conn.execute(
-                    DELIVERY_STATUS_SQL.format(ph=",".join("?" * len(msg_ids))), msg_ids)}
+            instructions = read_instructions(conn, [task.current_assignment for task in current.values()], waiting)
         cards = []
         for task_id, _uid in candidates:
             task = by_id.get(task_id)
@@ -1314,8 +1339,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             reasons = _task_attention_reasons(arm, escalation)
             lead = reasons[0] if reasons and reasons[0] in HUMAN_ARMS else None
             nudge = nudges.get(aid)
-            message_id = delivery_msg.get(aid) or (assignment.dispatch_message_id
-                                                   if assignment else None)
+            told = instructions.get(aid)
+            message_id = told.message_id if told else assignment.dispatch_message_id if assignment else None
             card = {
                 "task_id": task.task_id, "fleet_uid": task.fleet_uid,
                 "fleet": fleet_names.get(task.fleet_uid), "title": body_words(task.title),
@@ -1325,7 +1350,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "repo": task.repo, "project_key": task.project_key,
                 "workstream_id": task.workstream_id,
                 "current_assignment": ({**_task_assignment(assignment, aliases, labels),
-                                        "dispatch_message_id": message_id}
+                                        "dispatch_message_id": message_id,
+                                        "instructions_state": told.state if told else None}
                                        if assignment else None),
                 "assignment_count": len(task.assignments),
                 "assignment_history": [_task_assignment(a, aliases, labels)
@@ -1336,7 +1362,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "issues": [_task_issue(issue) for issue in task.issues],
                 "resolved": not task.blockers,
                 "delivery": ({"message_id": message_id,
-                              "integrity": delivery.get(message_id)}
+                              "integrity": told.integrity if told else None}
                              if message_id else None),
                 "attention": bool(reasons) or bool(task.blockers),
                 "attention_reason": reasons,
@@ -1996,7 +2022,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       let one future-stamped row pin a fleet at "0s ago" forever).
     * `capture` — the recorder's policy through `capture_mode`, the ONE
       rule, as /api/trust reads it.
-    The host row is recorder state plus ingest lag and latest samples; `totals` is
+    The host row is recorder state plus ingest lag, latest samples and the installed version; `totals` is
     those rows summed once for the header — with the disclosures a sum
     swallows (`_totals`)."""
     from datetime import datetime, timedelta, timezone
@@ -2148,6 +2174,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         # the WAL ceiling's verdict is the API's (#1905), like the lag state:
         # a screen only renders it. None when the probe never recorded one.
         "wal_state": _wal_state(samples),
+        # The installed commit, for a page that says whether an update is there. None: this copy doesn't know it.
+        "version": paths.package.source_revision or None,
     }
     return {"fleets": rows, "default": fl["default"], "host": host,
             "capture_config": capture_state,
@@ -2449,6 +2477,26 @@ def create_app(
                  cursor: str | None = None):
         """What the teams finished since the moment the caller names, all of them or one."""
         return JSONResponse(envelope(lambda c: _fetch_finished(c, since, state, fleet, cursor), snapshot=True))
+
+    @app.get("/api/keys")
+    def keys(fleet: str | None = None):
+        """The key problems a person has to put right, all teams or one, as the last key check recorded them."""
+        from .problems_read import read_keys
+        return JSONResponse(envelope(lambda c: read_keys(c, root, paths.package, _fleet_scope(c, fleet)), snapshot=True))
+
+    @app.get("/api/jobs")
+    def jobs():
+        """This installation's own jobs that are failed now, by its service manager."""
+        from .problems_read import read_jobs
+        probe = envelope(lambda c: None)  # who may read is settled before the service manager is asked
+        if probe["state"] != SOURCE_OK:
+            return JSONResponse(probe)
+        found = read_jobs(root, paths.package)
+        about = {"source": "service manager", "checked_at": _now_iso()}
+        if found is None:
+            return JSONResponse({"state": "unavailable", "provenance": about, "remediation":
+                                 "the service manager could not be read; `claudlobby host supervision failed` says why"})
+        return JSONResponse({"state": SOURCE_OK, "provenance": about, "data": found})
 
     @app.get("/api/identities")
     def identities(fleet: str | None = None):

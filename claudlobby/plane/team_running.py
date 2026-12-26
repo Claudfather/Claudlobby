@@ -18,14 +18,16 @@ is left to approve.
 A start shows one card, ``start_again``, and then runs the command itself in a process of its own: a team
 takes minutes, and a page that goes to sleep must not leave half of it down. That process holds a lock until
 it ends, however it ends, which is how a later press knows that a start is under way. Another start of that
-team then has nothing to approve. A start of another team is refused: bots start one at a time on a computer,
-and a start that finds another at work ends there.
-As in a terminal, a start ends at the first bot that does not come up; asking again starts the rest.
+team then has nothing to approve. A start of another team is refused: one lock guards every start on a
+computer, and a bot whose turn finds it taken stays down.
+The bots of a team come up together, and one that does not come up holds up none of the others; asking again
+starts it. (On a Mac a start takes one bot after the other and ends at the first that does not come up.)
 
 A stop wins over a start that is under way, and its card says that there is one. The yes writes the whole
-team's stop down, ends that start as Ctrl-C would and then stops the team as ever, so the bot that was just
-coming up is stopped like the others. Without the end, a bot that is down already could be started right after
-its stop was carried out, and the one that is coming up could hold everything up for minutes.
+team's stop down, ends that start as Ctrl-C would and then stops the team as ever. systemd may have the start
+of every bot by then, also of those that still wait for their turn: the stop of each cancels it. Without the
+end, a bot that is down already could be started right after its stop was carried out, and one that does not
+come up could hold everything up for minutes.
 """
 from __future__ import annotations
 
@@ -315,7 +317,7 @@ class TeamRun:
         """When the yes arrives: ``preview_lapsed`` unless the owner, the workspace binding and the computer's
         committed configuration, so also the team and its bots, are what they were for the card. A start lapses
         too when somebody stopped a bot that ran, when an update began or when another team is being started: it
-        would undo the first and end at the others. A stop wins over a start that began meanwhile."""
+        would undo the first and fail at the others. A stop wins over a start that began meanwhile."""
         from ..command_result import CommandFailure
         from .team_answer import _owner
         root = self.access.root

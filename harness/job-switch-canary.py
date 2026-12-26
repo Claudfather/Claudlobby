@@ -11,7 +11,7 @@ itself is a command that writes one line. No team is installed, and no bot, Clau
               and no timer, service, link or file is left
     on, off   once more, without a cut, and with a job whose last run failed
 
-On Linux, five things more that only a real systemd can show:
+On Linux, seven things more that only a real systemd can show:
 
     a job whose files were deleted by hand while the link that enabled it stayed: turning it on is refused with the
     link's name, systemd lists the job until the link is gone and a daemon-reload is done, and then it can be turned on
@@ -20,6 +20,10 @@ On Linux, five things more that only a real systemd can show:
     four units are stopped at the same time by the pass that stops an update's bots, and each comes to its end
     a unit whose file was moved away reads as not found once systemd reads the units again: so that pass has to wait for
     each unit's mask before it goes on to the next
+    four units that wait a few seconds more each, as those of a team's bots do, come up one after the other, and then
+    together, as after an update: both times are printed
+    a person's stop that meets the eight units of a team on their way up takes each down, also those that still wait for
+    their start, and none comes up afterwards: the time is printed
 
 For a machine that is thrown away afterwards, and no other: it writes to this account's own unit folder and restarts
 its service manager. It refuses anywhere but on a machine of GitHub's own. Linux runs it in
@@ -47,6 +51,7 @@ from claudlobby.config_units import job_units  # noqa: E402
 from claudlobby.installation import Installation  # noqa: E402
 from claudlobby.paths import Paths  # noqa: E402
 from claudlobby.resources import PackageResources  # noqa: E402
+from claudlobby.supervision import SupervisionSpec, render_systemd_unit  # noqa: E402
 from claudlobby.supervision_inventory import Adapter, _catalog  # noqa: E402
 
 TEAM, REVISION = "switch-canary", "a" * 40
@@ -369,6 +374,94 @@ def check_stops_together(computer):
     switch(computer, False)
 
 
+def check_starts_together(computer):
+    waits = {f"com.{TEAM}.bot{wait}.service": wait for wait in (0, 3, 6, 9)}  # as the composer sets them for four bots
+    names = list(waits)
+    for name, wait in waits.items():
+        (computer.root / "bots" / name / "data").mkdir(parents=True)
+        (computer.directory / name).write_text(
+            f"[Service]\nExecStartPre=/bin/sleep {wait}\nExecStart=/bin/sleep 600\n[Install]\nWantedBy=default.target\n")
+    user("daemon-reload")
+
+    def states():
+        return user("show", "--property=ActiveState", "--value", *names).split()
+
+    def start(*ask):
+        """Start all as an update does. The seconds until the last one runs, and how each was after the last call."""
+        user("enable", *names)
+        user("stop", *names)
+        began = time.monotonic()
+        for name in names:
+            folder = computer.root / "bots" / name
+            computer.adapter.read("svc_activation_resume", computer.directory / name, name, "enabled loaded active",
+                                  folder, "update", *ask)
+            assert "update" in (folder / "data/.start-cause").read_text(), name
+        called = states()
+        while states() != ["active"] * len(names):
+            assert time.monotonic() - began < 60, states()
+            time.sleep(0.2)
+        return time.monotonic() - began, called
+    try:
+        one_by_one, called = start()
+        assert called == ["active"] * len(names) and one_by_one >= sum(waits.values()), (called, one_by_one)
+        together, called = start("ask")
+        assert "activating" in called and max(waits.values()) <= together < sum(waits.values()), (called, together)
+        step(f"four units came up one after the other in {one_by_one:.1f} s, and together in {together:.1f} s")
+    finally:
+        user("disable", "--now", *names)
+        for name in names:
+            (computer.directory / name).unlink()
+        user("daemon-reload")
+
+
+def check_stop_meets_starts(computer):
+    folder = computer.root / "up"
+    units, marks, pids, tmpdir = (folder / name for name in ("units", "marks", "pids", "tmux"))
+    for made in (units, marks, pids, tmpdir):
+        made.mkdir(parents=True)
+    # In place of start-bot.sh: it says that it ran and, as that does, ends with a process left running in its unit.
+    # A unit that is active without any process has no answer to whether it hosts the caller, so no stop takes it.
+    launcher = folder / "start"
+    launcher.write_text('#!/bin/sh\ntouch "$1"\nsleep 600 &\necho $! > "$2"\n')
+    launcher.chmod(0o755)
+    bots = {}
+    for number in range(8):  # each waits 3 seconds more than the one before, as the composer sets them
+        label = f"com.{TEAM}.up{number}"
+        bot = folder / label
+        (bot / "data").mkdir(parents=True)
+        source = units / f"{label}.service"
+        source.write_text(render_systemd_unit(SupervisionSpec(
+            label=label, description=label, bot_dir=bot, launcher=launcher,
+            launcher_args=(str(marks / label), str(pids / label)), working_dir=bot, environment={}, launchd_environment_extra={},
+            stop_command=f"xargs kill < {pids / label}", stop_post_command="",
+            stdout_log=bot / "out.log", stderr_log=bot / "err.log"), boot_delay_s=3 * number))
+        bots[label] = (source, computer.directory / source.name, source.name, bot)
+    names = [target for _, _, target, _ in bots.values()]
+
+    def states():
+        return user("show", "--property=LoadState,ActiveState", "--value", *names).split()
+    for unit in bots.values():
+        computer.adapter.read("svc_bot_enroll_exact", *unit, "operator", "ask")
+    began = time.monotonic()
+    waiting = states().count("activating")
+    assert waiting >= 4, ("too few units still waited for their start, so this check shows nothing", states())
+    ran, stops = set(), []
+    for label, unit in bots.items():
+        pressed = time.monotonic()
+        computer.adapter.read("svc_bot_disenroll_exact", *unit, label, tmpdir)
+        stops.append(time.monotonic() - pressed)
+        ran |= {label} if (marks / label).exists() else set()
+    down = ["not-found", "inactive"] * len(bots)
+    assert states() == down, states()
+    while time.monotonic() < began + 3 * len(bots) + 5:  # past the moment at which the last would have started
+        time.sleep(1)
+    came = {path.name for path in marks.iterdir()} - ran
+    assert not came and states() == down, (came, states())
+    assert not [target for target in names if list(computer.directory.rglob(target))]
+    step(f"a stop that met eight units on their way up, {waiting} still waiting for their start, had them all down in "
+         f"{sum(stops):.1f} s, the slowest in {max(stops):.1f} s, and none came up afterwards")
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("job-switch-canary: only for a machine of GitHub's own, which is thrown away afterwards")
@@ -383,6 +476,8 @@ def main():
                 "type": "calendar", "expression": f"*-*-* {hour:02}:00:00"}, persistent=True))
             check_stops_together(Computer(folder / "several", "first", {
                 "type": "interval", "seconds": 10, "startup": 1}, beside=("second", "third", "fourth")))
+            check_starts_together(computer)
+            check_stop_meets_starts(computer)
     finally:
         if not LINUX:  # other tests of this Mac still run
             subprocess.run(["launchctl", "bootout", f"{computer.domain}/{computer.stem}"], capture_output=True)

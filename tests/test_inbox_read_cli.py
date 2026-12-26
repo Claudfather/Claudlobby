@@ -149,6 +149,44 @@ def test_inbox_loads_the_tasks_of_the_fleet_once(active, monkeypatch, capsys):  
     assert len(loads) == 1
 
 
+def test_inbox_says_which_instructions_wait_and_a_failed_lookup_costs_only_that(active, monkeypatch, capsys):  # noqa: F811
+    from claudlobby import task_queries
+    root, host = active
+    fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_one", fleet_uid=fleet)
+        _assignment(conn, "asg_one", "wi_one", fleet_uid=fleet)
+    monkeypatch.setattr(brief, "load_dispatch_doors",
+                        lambda paths: load_lib_module(source_package().native, "dispatch-overdue.py"))
+    copy = root / "state/waiting-messages/example/worker" / f"0-msg_{'a' * 32}.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("{}")
+
+    def inbox():
+        assert main(["--root", str(root), "--json", "fleet", "inbox"]) == 0
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert main(["--root", str(root), "fleet", "inbox"]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert [item["task_id"] for item in data["work"]["items"]] == ["wi_one"]
+        (row,) = (line for line in lines if line.startswith("task wi_one\tassigned\t"))
+        lost = [one for one in data["attention"]["degraded"] if one["field"].startswith("work.")]
+        return data["work"]["instructions_states"], row.rpartition("\t")[2], lost, lines
+
+    monkeypatch.setattr(task_queries, "read_instructions", lambda conn, assignments, waiting: {
+        one.assignment_id: task_queries.Instructions("waits", None, None) for one in assignments if waiting == {copy.stem[2:]}})
+    assert inbox()[:3] == ({"asg_one": "waits"}, "instructions waits", [])
+
+    def broken(conn, assignments, waiting):
+        raise sqlite3.OperationalError("no such column")
+
+    monkeypatch.setattr(task_queries, "read_instructions", broken)
+    states, last, (lost,), lines = inbox()
+    assert states == {} and "instructions" not in last
+    assert (lost["field"], lost["mode"]) == ("work.instructions_states", "labeled") and "no such column" in lost["reason"]
+    assert f"inbox work.instructions_states labeled: {lost['reason']}" in lines
+
+
+
 def test_git_inbox_cursor_binds_committed_config_not_null_release(active, monkeypatch, capsys):
     from tests.test_task_read_cli import _use_git_current
     from claudlobby import active_config
@@ -194,7 +232,18 @@ def test_inbox_work_prints_each_event_once_and_keeps_every_fact(active, monkeypa
     # assignment's and under its current assignment.
     (hexed,) = [e["event_id"] for e in work["events"] if e["task_id"] == TASK_HEX]
     assert _events_printed(old).count(hexed) == 3
+    # Beside the items, by the ID of each current assignment: how far its instructions got.
+    current = [item["current_assignment_id"] for item in work["items"] if item["current_assignment_id"]]
+    assert current and work.pop("instructions_states") == dict.fromkeys(current, "none")
     # The open work is the page task list prints, in the same shape.
     assert main(["--root", str(root), "--json", "task", "list"]) == 0
     listed = json.loads(capsys.readouterr().out)["data"]
     assert work == {key: listed[key] for key in ("items", "events", "issues")}
+    # The text names it while the assignment is not accepted, and leaves every other row as it was.
+    assert main(["--root", str(root), "fleet", "inbox"]) == 0
+    rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("task wi_")]
+    states = {item["task_id"]: item["state"] for item in work["items"]}
+    assert "assigned" in states.values()
+    for row in rows:
+        assert row.endswith("\tinstructions none") is (
+            states[row.split("\t")[0].removeprefix("task ")] == "assigned")

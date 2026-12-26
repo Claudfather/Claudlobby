@@ -86,7 +86,7 @@ scoped to one.
   communication sent by the fleet or to it.
   `_`-prefixed scope sentinels (the `_host` fleet the host probe emits under) are
   never fleets or participants.
-- **One axis, every route.** `/api/tasks`, `/api/waiting`, `/api/finished`, `/api/identities`, `/api/channel`,
+- **One axis, every route.** `/api/tasks`, `/api/waiting`, `/api/keys`, `/api/finished`, `/api/identities`, `/api/channel`,
   `/api/search`, `/api/grid`, `/api/presence`, `/api/inventory`, `/api/org` and
   `/api/utilization` take `?fleet=<name>`. A fleet's bots are the aliases in
   `bot:<fleet>/…` — one case-sensitive rule on every arm (`queries.fleet_alias_range`
@@ -118,7 +118,8 @@ scoped to one.
   `last_activity_at` (ledger time) and the capture policy. The host card: recorder
   up/down, spool, rows, ingest lag with its state (`none` / `ok` / `warn` past
   120s, stamped by the API), and the host probe's newest facets (load, RAM, disk,
-  thermal, under-voltage) — `null` until `plane-host-probe` has ever recorded.
+  thermal, under-voltage) — `null` until `plane-host-probe` has ever recorded. `version`
+  is the installed commit, `null` when this copy doesn't know it.
   A figure whose source is absent is `null` with a reason, never `0`.
 - **Unacked reports (chunk K).** A generated viewer runs
   `claudlobby --json fleet reports list --unacknowledged` and then
@@ -172,6 +173,12 @@ does not establish that older work or unresolved history is clear.
 raised question, however old its Task is. It names in `unread` each team that could not
 be read in full. A request shows its target in the bot's own words whatever the team's
 capture policy, as the approval card does; its conditions and reason stay on the card.
+
+`/api/keys` is what the last key check found wrong: the open key problems of every team in the
+applied configuration, with a key that several teams share as one row, and when each team was last
+checked. `/api/jobs` is the installation's own failed jobs, by its service manager. Both have names,
+kinds and times only. What a row says and how to read "all is well" from them is in the
+[front-end contract](../architecture/front-end-contract.md#reads).
 
 `/api/finished?since=TIME` is what the teams finished at or after a moment the caller names, newest
 first, 50 at a time, with each result's own words. TIME needs its zone; the host never works out

@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 
 from claudlobby.plane.migrations import migrate
-from claudlobby.plane.queries import ASSIGNMENT_DELIVERY_MSG_SQL
+from claudlobby.plane.queries import _DELIVERY_MSG
 from claudlobby import task_queries
 from claudlobby.task_queries import (
     AmbiguousTaskReferenceError,
@@ -317,7 +317,12 @@ def _transmission(conn, msg_id, event, attempt_no, *, occurred_at=None, host_uid
 
 def _board_message(conn, assignment_id):
     """The delivery message the plane's board names for the same assignment."""
-    return conn.execute(ASSIGNMENT_DELIVERY_MSG_SQL.format(ph="?"), (assignment_id,)).fetchone()[1]
+    assignment = show_assignment(conn, assignment_id, fleet_uid="fleet_a").assignment
+    shown = task_queries.read_instructions(conn, [assignment])[assignment_id].message_id
+    # What its attention and its task states look at is the same message.
+    assert shown == conn.execute(f"SELECT {_DELIVERY_MSG} FROM assignments a WHERE a.assignment_id = ?",
+                                 (assignment_id,)).fetchone()[0]
+    return shown
 
 
 def test_assignment_delivery_reads_each_delivery_message_and_its_attempts(conn):
@@ -367,6 +372,82 @@ def test_assignment_delivery_names_a_legacy_dispatch_message(conn):
     assert (got.message_id, got.recorded_at) == (legacy, "2026-09-01T00:00:00Z")
     assert got.message_ids == (legacy, "msg_" + "6" * 32)
     assert got.message_id == _board_message(conn, "asg_old")
+
+
+def test_instructions_say_how_far_they_got_for_each_assignment(conn):
+    """#3578: one answer for every read of open work, by assignment ID."""
+    conn.execute("INSERT INTO identity_registry VALUES ('fleet_a', 'fleet', 'a', NULL, 0, 't', 't')")
+    for uid, alias in (("actor_worker", "bot:a/worker"), ("actor_person", "human:pat")):
+        conn.execute("INSERT INTO identity_registry VALUES (?, 'actor', ?, NULL, 0, 't', 't')", (uid, alias))
+    wire = {"wire_sha256": "a" * 64, "wire_bytes": 40}
+    whole, cut = ({"received_sha256": digest * 64, "received_bytes": size, "destination": "worker"}
+                  for digest, size in (("a", 40), ("b", 12)))
+    # What is on record of each assignment's deliveries, message by message, and the answer.
+    cases = {
+        "nothing": ([], "none"),
+        "recorded": ([[]], None),  # a delivery without an attempt on record: it may have been typed
+        "typed": ([[("pane_submitted", wire)]], "typed"),
+        "perhaps": ([[("unknown", None)]], "typed"),
+        "failed": ([[("failed", None)]], "not_in"),
+        "again": ([[("failed", None), ("pane_submitted", wire)]], "typed"),
+        "refused": ([[("unknown", None), ("failed", None)]], "typed"),  # the first try may still have typed them
+        "arrived": ([[("pane_submitted", wire), ("received", whole)]], "received"),
+        "late": ([[("failed", None), ("received", whole)]], "received"),
+        "cut": ([[("pane_submitted", wire), ("received", cut)]], "not_in"),
+        "newest": ([[("pane_submitted", wire), ("received", whole)], [("failed", None)]], "not_in"),
+    }
+    number = 0
+    for name, (messages, _state) in cases.items():
+        _task(conn, f"wi_{name}")
+        _assignment(conn, f"asg_{name}", f"wi_{name}")
+        for rows in messages:
+            number += 1
+            message = f"msg_{number:032x}"
+            _delivery_message(conn, message, f"wi_{name}", f"asg_{name}")
+            for attempt, (event, detail) in enumerate(rows, 1):
+                _insert(conn, "events", kind="transmission", event=event, msg_id=message, carrier="tmux",
+                        attempt_no=attempt, detail=None if detail is None else json.dumps(detail))
+    _task(conn, "wi_person")
+    _assignment(conn, "asg_person", "wi_person")
+    conn.execute("UPDATE assignments SET assignee_uid='actor_person' WHERE assignment_id='asg_person'")
+    # An assignment of an older producer that names no message: its instructions may have gone out unlinked.
+    _task(conn, "wi_older", emitter="dispatch-task")
+    _assignment(conn, "asg_older", "wi_older", emitter="dispatch-task")
+    assignments = [show_assignment(conn, f"asg_{name}", fleet_uid="fleet_a").assignment
+                   for name in (*cases, "person", "older")]
+    found = task_queries.read_instructions(conn, assignments)
+    assert {assignment_id: one.state for assignment_id, one in found.items()} == {
+        **{f"asg_{name}": state for name, (_messages, state) in cases.items()},
+        "asg_person": None, "asg_older": None}
+    for one in assignments:  # the message is the one `assignment show` names
+        delivery = task_queries.assignment_delivery(conn, one)
+        assert found[one.assignment_id].message_id == (delivery.message_id if delivery else None)
+    assert task_queries.read_instructions(conn, []) == {}
+
+
+def test_instructions_take_four_statements_at_most_however_many_assignments(conn):
+    """#3578: `brief`, the inbox, the status and the board pay this on every call. A scan, or a seek on a fleet or
+    an event kind alone, walks the fleet's history."""
+    for n in range(30):
+        _task(conn, f"wi_{n}")
+        _assignment(conn, f"asg_{n}", f"wi_{n}")
+        if n % 2:
+            _delivery_message(conn, f"msg_{n:032x}", f"wi_{n}", f"asg_{n}")
+            _insert(conn, "events", kind="transmission", event="pane_submitted", msg_id=f"msg_{n:032x}",
+                    carrier="tmux", attempt_no=1)
+    assignments = [show_assignment(conn, f"asg_{n}", fleet_uid="fleet_a").assignment for n in range(30)]
+    for some in (assignments[:2], assignments):
+        ran = []
+        conn.set_trace_callback(ran.append)
+        found = task_queries.read_instructions(conn, some)
+        conn.set_trace_callback(None)
+        assert [one.state for one in found.values()] == ["none", "typed"] * (len(some) // 2)
+        assert len(ran) == 4
+        for sql in ran:
+            plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql)]
+            walks = [step for step in plan
+                     if step.startswith("SCAN") or re.search(r"\((fleet_uid|kind)=\?\)", step)]
+            assert plan and not walks, (sql, plan)
 
 
 def test_assignment_delivery_reads_by_index_never_a_scan(conn):

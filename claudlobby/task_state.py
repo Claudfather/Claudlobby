@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from typing import Iterable, Literal
 
 from .plane.queries import TERMINAL_TASK_EVENTS
+from .plane.time import instant_key
 from .runtime_versions import SQL_SCHEMA_VERSION
 
 TASK_EMITTER = "claudlobby.tasks.v1"
@@ -362,9 +363,45 @@ def workstream_task_ids(conn: sqlite3.Connection, *, fleet_uid: str, workstream_
     return tuple(ids), any(move.left == workstream_id for move in moves)
 
 
+def _as_of(moment, tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, moves):
+    """The rows as they stood at *moment* (an ``instant_key``): each goes by its own time, as the fact has it.
+
+    A task or assignment that a kept row names is kept whatever its own time: clocks differ, and without
+    it the task would drop out of the answer. A time that cannot be read counts, and is named."""
+    untimed = []
+
+    def then(rows, key=None, named=frozenset()):
+        kept = []
+        for row in rows:
+            at = instant_key(row["occurred_at"])
+            if at is None:
+                untimed.append(TaskIssue("unreadable_time", row["work_item_id"], row.get("assignment_id"),
+                                         row["event_id"], False))
+            if at is None or at <= moment or (key and row[key] in named):
+                kept.append(row)
+        return kept
+
+    events = then(events)
+    assignments = then(assignments, "assignment_id", {row["assignment_id"] for row in events})
+    tasks = then(tasks, "work_item_id", {row["work_item_id"] for row in (*events, *assignments)})
+    orphan_events, orphan_history = then(orphan_events), then(orphan_history)
+    orphan_assignments = then(orphan_assignments, "assignment_id",
+                              {row["assignment_id"] for row in (*orphan_events, *orphan_history)})
+    kept_moves = []
+    for move in moves:
+        at = instant_key(move.occurred_at)
+        if at is None:
+            untimed.append(TaskIssue("unreadable_time", move.task_id, event_id=move.event_id, blocking=False))
+        if at is None or at <= moment:
+            kept_moves.append(move)
+    return (tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, kept_moves,
+            tuple(untimed))
+
+
 def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
                task_ids: Iterable[str] | None = None,
-               moves: Iterable[TaskMove] | None = None) -> TaskSnapshot:
+               moves: Iterable[TaskMove] | None = None,
+               as_of: str | None = None) -> TaskSnapshot:
     """Read one fleet's work, or an explicit task-ID projection, in one snapshot.
 
     No assigner/name/source-prefix ownership inference. Fetch histories by
@@ -375,7 +412,8 @@ def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
     siblings needed for faithful selected-task state. Issues in the returned
     projection name selected tasks; only whole-fleet reads audit unrelated
     orphan history. *moves* is the fleet's ``read_moves`` that a caller
-    already holds in the same snapshot; None reads them here.
+    already holds in the same snapshot; None reads them here. *as_of* (an
+    ``instant_key``) reads the work as it stood then, from the same reducer.
     """
     if not fleet_uid:
         raise ValueError("fleet_uid is required")
@@ -447,10 +485,15 @@ def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
                                       [r["assignment_id"] for r in orphan_assignments], task_events=True)
         else:
             orphan_assignments = orphan_events = orphan_history = []
-        moves = (newest_moves(read_moves(conn, fleet_uid=fleet_uid) if moves is None else moves)
-                 if tasks else {})
+        moves = (read_moves(conn, fleet_uid=fleet_uid) if moves is None else moves) if tasks else ()
+        untimed = ()
+        if as_of is not None:
+            tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, moves, untimed = _as_of(
+                as_of, tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, moves)
         result = _reduce(version, fleet_uid, tasks, assignments, known_assignments,
-                         events, orphan_assignments, orphan_events, orphan_history, moves)
+                         events, orphan_assignments, orphan_events, orphan_history, newest_moves(moves))
+        if untimed:
+            result = replace(result, issues=result.issues + untimed)
         if selected is None:
             return result
         return replace(result,

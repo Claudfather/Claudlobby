@@ -393,6 +393,7 @@ def _work_section(
     *snapshot* is the fleet's reducer read, taken once in the brief's snapshot
     for this section and the workstream section; None reads it here."""
     import sqlite3
+    from . import task_queries, waiting_messages
     from .task_state import TaskStateError, read_tasks
 
     try:
@@ -448,6 +449,16 @@ def _work_section(
                         f"bots directory at {paths.runtime_bots} cannot be listed")
                        + "; session-restart observations are unavailable"))
 
+    try:
+        instructions = {assignment_id: one.state for assignment_id, one in task_queries.read_instructions(
+            plane.conn, [task.current_assignment for task in assigned_tasks],
+            waiting_messages.message_ids(paths.root)).items()}
+    except sqlite3.Error as exc:
+        instructions = {}
+        degraded.append(Degradation(
+            field="work.instructions_state", mode="labeled", issue="#3578",
+            reason=f"how far the instructions of open assignments got could not be read: {exc}"))
+
     items = []
     missing_attention = False
     unknown_attention: set[str] = set()
@@ -469,6 +480,7 @@ def _work_section(
                 "assigned_by_uid": assignment.assigned_by_uid,
                 "state": assignment.state,
                 "dispatched_at": assignment.occurred_at,
+                "instructions_state": instructions.get(assignment.assignment_id),
             } if assignment else None),
             "attention": attention,
             "historical_references": list(task.display_ids),
@@ -891,6 +903,15 @@ _WATCH_NOTES = {
 }
 
 
+#: Shown until the bot accepts its assignment. The other two states need no explanation.
+_INSTRUCTIONS_NOTES = {
+    "none": "instructions none: no delivery of this assignment is on record",
+    "waits": "instructions waits: nothing was typed yet, they go in by themselves once the bot is free",
+    "not_in": "instructions not_in: they did not arrive, or not as they were written; "
+              "`assignment show` has the last attempt",
+}
+
+
 def _short(ts: str | None) -> str:
     return (ts or "—")[:19].replace("T", " ")
 
@@ -998,10 +1019,14 @@ def format_brief(brief: dict) -> str:
             if assignment:
                 attention = item["attention"]
                 status = attention["status"] if attention else "unavailable"
+                told = assignment["instructions_state"] if assignment["state"] == "assigned" else None
                 out.append(
                     f"      assignment {assignment['assignment_id']}"
                     f"  due {_short(item['deadline'])}  attention {status}"
+                    + (f"  instructions {told}" if told else "")
                 )
+                if told in _INSTRUCTIONS_NOTES:
+                    out.append(f"      {_INSTRUCTIONS_NOTES[told]}")
                 if attention and attention.get("past_due"):
                     out.append("      PAST DUE (literal deadline; watchdog status above)")
                 note = _WATCH_NOTES.get((status, attention.get("reason"))) if attention else None

@@ -688,8 +688,8 @@ class TestCollectFleetStatus:
             busy = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                         if bs.name == "alice")
         assert busy.state == "working" and busy.current_task == "Canonical work"
-        assert [(a.task_id, a.assignment_id, a.state) for a in busy.work_assignments] == [
-            ("wi_canonical", "asg_canonical", "blocked")]
+        assert [(a.task_id, a.assignment_id, a.state, a.instructions_state) for a in busy.work_assignments] == [
+            ("wi_canonical", "asg_canonical", "blocked", "none")]
 
         _land_heartbeats(mock_paths.root, "test-fleet", "alice", ["IDLE", "IDLE"])
         with (
@@ -737,6 +737,47 @@ class TestCollectFleetStatus:
         assert any(issue["code"] == "dangling_task_event" for issue in unresolved.work_issues)
         assert unresolved.work_unavailable and unresolved.work_unresolved
         assert "work unresolved" in format_table([unresolved], "test-fleet")
+
+    def test_a_failed_read_of_the_instructions_costs_only_that_field(self, mock_fleet, mock_paths, monkeypatch):
+        """#3578: the work itself was read, so it stays; the JSON and the bot's own page say what is unknown and why."""
+        import sqlite3
+
+        from claudlobby.plane.db import connect, db_file
+        from claudlobby.plane.identity import resolve_party
+        from tests.test_task_state import _insert
+
+        _land_heartbeats(mock_paths.root, "test-fleet", "alice", ["IDLE", "IDLE"])
+        conn = connect(db_file(mock_paths.root))
+        fleet_uid = conn.execute("SELECT uid FROM identity_registry WHERE kind='fleet'"
+                                 " AND alias='test-fleet'").fetchone()[0]
+        alice_uid = resolve_party(conn, "bot:test-fleet/alice", now="2026-09-28T00:00:00Z")
+        _insert(conn, "work_items", fleet_uid=fleet_uid, work_item_id="wi_canonical",
+                title="Canonical work", created_by_uid=alice_uid)
+        _insert(conn, "assignments", fleet_uid=fleet_uid, assignment_id="asg_canonical",
+                work_item_id="wi_canonical", assignee_uid=alice_uid, assigned_by_uid=alice_uid)
+        conn.close()
+
+        copy = mock_paths.root / "state/waiting-messages/test-fleet/alice" / f"0-msg_{'a' * 32}.json"
+        copy.parent.mkdir(parents=True)
+        copy.write_text("{}")
+
+        def broken(conn, assignments, waiting):
+            assert waiting == {copy.stem[2:]}, "what waits on this computer is looked up for it"
+            raise sqlite3.OperationalError("no such column")
+
+        monkeypatch.setattr("claudlobby.status.read_instructions", broken)
+        with (
+            patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
+            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+        ):
+            results = collect_fleet_status(mock_fleet, mock_paths)
+        alice = next(bs for bs in results if bs.name == "alice")
+        assert alice.current_task == "Canonical work" and not alice.work_unavailable
+        assert [(a.assignment_id, a.state, a.instructions_state) for a in alice.work_assignments] == [
+            ("asg_canonical", "assigned", None)]
+        row = next(bot for bot in json.loads(format_json(results, "test-fleet"))["bots"] if bot["name"] == "alice")
+        assert "no such column" in row["instructions_unavailable"]
+        assert "  Instructions: unknown (no such column)" in format_bot_detail(alice).splitlines()
 
     def test_plane_unavailable_never_resurrects_stale_file_work(self, mock_fleet, mock_paths):
         """An unavailable canonical read is unknown even if a stale file exists."""

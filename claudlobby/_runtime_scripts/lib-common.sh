@@ -261,6 +261,24 @@ fleet_claude_bin() {
     printf 'claude'
 }
 
+# fleet_claude_source
+# Which of fleet_claude_bin's answers applies, as one word: env (CLAUDE_BIN),
+# setup (website setup's pin), staged (the fleet link) or path (the bare name,
+# looked up on the launch PATH). `host doctor` says from it who moves the
+# program (#1639).
+fleet_claude_source() {
+    if [ -n "${CLAUDE_BIN:-}" ]; then
+        printf 'env'
+    elif fleet_provider_claude >/dev/null; then
+        printf 'setup'
+    else
+        case "$(fleet_claude_bin)" in
+            */*) printf 'staged' ;;
+            *) printf 'path' ;;
+        esac
+    fi
+}
+
 # atomic_link_swap <link> <target>
 # Point <link> at <target> in ONE rename(2), so a reader at any instant finds
 # the old link or the new one, never neither (#1768: the fleet link every bot
@@ -328,7 +346,9 @@ fleet_claude_path() {
 # THE one reader of a Claude Code version (#1767, #1772). It RAN (exit 0) and
 # the first line of its stdout carries a parseable X.Y.Z: sets CLAUDE_VERSION and
 # returns 0. Otherwise it leaves CLAUDE_VERSION empty, sets CLAUDE_VERSION_WHY
-# and returns 1. There is deliberately NO sentinel value: a could-not-measure
+# and returns 1. CLAUDE_VERSION_UNREAD is then 1 when the measurement itself did
+# not happen (no way to bound the run, or it did not finish), which says nothing
+# against the binary. There is deliberately NO sentinel value: a could-not-measure
 # rendered as a string gets logged, compared, pinned and seeded like a version —
 # "unknown" once compared equal to itself and reported a broken binary as a
 # no-op. Callers branch on the return code, never on the text.
@@ -347,6 +367,7 @@ claude_version_bounder_available() {
 measure_claude_version() {
     CLAUDE_VERSION=""
     CLAUDE_VERSION_WHY=""
+    CLAUDE_VERSION_UNREAD=""
     local p out first said rc=0 re='[0-9]+\.[0-9]+\.[0-9]+' secs="${CLAUDE_VERSION_TIMEOUT_S:-10}"
     if [ "$#" -gt 0 ]; then p="$1"; else p="$(fleet_claude_path)"; fi
     if [ -z "$p" ]; then
@@ -355,6 +376,7 @@ measure_claude_version() {
     fi
     if ! claude_version_bounder_available; then
         CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; no admitted Python to bound --version"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     local python="" probe=""
@@ -465,6 +487,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     fi
     if [ "$rc" -eq 124 ]; then
         CLAUDE_VERSION_WHY="$p --version did not finish within ${secs}s"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     # Could not measure: say why in the binary's own words. stderr is where a

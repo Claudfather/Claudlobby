@@ -2566,16 +2566,22 @@ def test_a_stages_reason_outlives_a_failed_save_of_it(update, monkeypatch, capsy
     ([("running", "done", None), ("running", "done", "files")], "The team is stopped"),
     ([("running", "done", None), ("running", "done", "done")], "1 of 2 bots are stopped"),
     ([("running", "done", None), ("stopped", "done", None)], "The team is stopped"),  # the second never ran
+    ([("running", "done", "pending"), ("running", "done", "pending")],
+     "2 of 2 bots were told to start, and nobody has looked yet whether they run"),
+    ([("running", "done", None), ("running", "done", "pending"), ("running", "done", "done")],
+     "1 of 3 bots are stopped. 1 of 3 bots were told to start, and nobody has looked yet whether they run"),
+    ([("running", "done", "failed"), ("running", "done", "done")], "1 of 2 bots are stopped"),  # asked for, and not ready
     ([("running", "done", "done"), ("running", "done", "done")], ""),
     ([("running", None, None)], ""),
-], ids=["all", "some", "one-was-paused", "back", "before-the-stop"])
+], ids=["all", "some", "one-was-paused", "all-asked", "some-of-each", "asked-and-failed", "back", "before-the-stop"])
 def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, said):
     """#3529: in status after a refusal and after a killed run, and in the notice."""
     from claudlobby import git_update as updater
     record = _progress_record()
     record["consumers"] = {f"bot-{index}": {
         "intent": {"bot_binding": ["/data/bot", "bot", "/data"], "disposition": disposition},
-        **{key: value for key, value in (("stop", stop), ("restore", restore)) if value}}
+        **{key: value for key, value in (("stop", stop), ("restore", restore)) if value},
+        **({"restore": "pending", "restore_error": "it did not report ready"} if restore == "failed" else {})}
         for index, (disposition, stop, restore) in enumerate(rows)}
     record["consumers"]["example.timer"] = {"intent": {"bot_binding": None, "disposition": "resident"}, "stop": "done"}
     end = f"{said}: claudlobby host update continue finishes the update and starts what it stopped."
@@ -2588,6 +2594,9 @@ def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, sa
         assert f": refused. {said}. Whatever it stopped and has not restored stays down: " in notice
     else:
         assert "stopped:" not in killed + refused and ": refused. Whatever it stopped" in notice
+    long = updater._long_command_text("/data", {**record, "updater_job": {"manager": "Linux", "target": "a.service"}},
+                                      "git", 900, True)
+    assert "run until then" not in long and all(words in long for words in said.split(". ") if words)
 
 
 def _refusing_git(monkeypatch, line):
@@ -4676,7 +4685,7 @@ def test_a_version_not_known_to_have_passed_is_never_taken_and_settings_still_ar
     said = capsys.readouterr().err
     why = {None: NO_BRANCH, "{inner}\n": f"The version named as tested, {commits['inner']}, is not on the main line of",
            "f" * 40: "is not on the main line of refs/heads/updates, which this installation was prepared with."}
-    assert why.get(named, NONE_NAMED) in said and "This update keeps your version" in said, said
+    assert why.get(named, NONE_NAMED) in said and "Your version stays " in said, said
 
 
 @pytest.mark.parametrize("installed,passed,why", [
