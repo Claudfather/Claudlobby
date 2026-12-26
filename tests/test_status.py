@@ -757,7 +757,12 @@ class TestCollectFleetStatus:
                 work_item_id="wi_canonical", assignee_uid=alice_uid, assigned_by_uid=alice_uid)
         conn.close()
 
-        def broken(conn, assignments):
+        copy = mock_paths.root / "state/waiting-messages/test-fleet/alice" / f"0-msg_{'a' * 32}.json"
+        copy.parent.mkdir(parents=True)
+        copy.write_text("{}")
+
+        def broken(conn, assignments, waiting):
+            assert waiting == {copy.stem[2:]}, "what waits on this computer is looked up for it"
             raise sqlite3.OperationalError("no such column")
 
         monkeypatch.setattr("claudlobby.status.read_instructions", broken)

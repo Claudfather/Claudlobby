@@ -518,6 +518,22 @@ def recent_progress_epoch(conn: sqlite3.Connection, fleet: str, uids: list[str],
     return _epoch(row[0]) if row and row[0] else None
 
 
+# When an assignment's instructions were last typed to its bot, or may have been: a failed attempt typed nothing. A delivery
+# is a `task` message that names the assignment. Both indexes are named: without planner statistics SQLite takes others.
+INSTRUCTIONS_TYPED_SQL = (
+    "SELECT MAX(e.occurred_at) FROM communications c INDEXED BY idx_intents_work_item"
+    " JOIN events e INDEXED BY idx_events_msg ON e.msg_id = c.msg_id"
+    " WHERE c.work_item_id = ? AND c.assignment_id = ? AND c.command_type = 'task'"
+    " AND e.kind = 'transmission' AND e.event <> 'failed'"
+)
+
+
+def instructions_typed_epoch(conn: sqlite3.Connection, task_id: str, assignment_id: str) -> Optional[int]:
+    """When the newest attempt typed the assignment's instructions, or may have. None when none did."""
+    row = conn.execute(INSTRUCTIONS_TYPED_SQL, (task_id, assignment_id)).fetchone()
+    return _epoch(row[0]) if row and row[0] else None
+
+
 def deadline_status(now: int, dispatched_at: int, expected_by: Optional[int],
                     last_progress: Optional[int], max_age: int, progress_grace: int,
                     deadline_set_at: Optional[int] = None) -> str:
