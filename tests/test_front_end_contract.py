@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -39,8 +40,8 @@ from claudlobby.first_use import FirstUse
 from claudlobby.git_update import UpdateError
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
-from claudlobby.plane import (owner_answers, owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
-                              view)
+from claudlobby.plane import (owner_answers, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
+                              team_projects, view)
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
@@ -58,6 +59,7 @@ from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
+                   test_key_problems as key_check, test_plane_problems_read as problem_rows,
                    test_projects_read as projects_read, test_team_answer as answer_run,
                    test_team_projects as project_run, test_team_run as team_run, test_team_run_choices as by_choice,
                    test_fleet_stop as fleet_stop, test_team_running as running_team,
@@ -413,6 +415,43 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         emit_batch(done, [{"event_type": "system", "emitter": tasks.TASK_EMITTER, "fleet": "shop", "payload": {
             "event": "task_moved", "subject_kind": "fleet", "subject": "shop", "data": {"task_id": "not a move"}}}])
         ask(read, "a-team-it-cannot-read-in-full", TODAY)
+    team.conn.close(), shop.conn.close()
+
+    broken = computer("broken")
+    team, shop = Team(broken, moment), Team(broken, moment, "shop")
+    hourly, units = {FLEET: True, "shop": True}, []
+    monkeypatch.setattr(problems_read, "_teams", lambda *_: hourly)
+    monkeypatch.setattr("claudlobby.failed_units.read_failed_units", lambda *_, **__: {"units": units})
+
+    def checked(which, *rows, **ago):
+        moment.ago(**ago)
+        run = key_check.Run(broken)
+        run.context.fleet = SimpleNamespace(name=which.name, manager="lead", bots=which.fleet.bots)
+        run(key_check.check(*rows), datetime.fromtimestamp(moment.at, timezone.utc))
+        moment.at = NOW
+
+    key, dead = key_check.row, problem_rows.dead
+    checked(team, key(bot="engineer", level="host"), hours=3)
+    checked(shop, key(bot="lead", level="host"), hours=3)
+    with connected(broken, profile, PANES) as read:
+        ask(read, "every-key-works", "keys")
+        ask(read, "nothing-failed", "jobs")
+        checked(team, dead(bot="engineer", level="host"), key(bot="lead"), hours=2)
+        checked(shop, dead(bot="lead", level="host"), hours=1, minutes=55)
+        checked(team, dead(bot="engineer", level="host"), dead(bot="lead", level="", key="SENTRY_AUTH_TOKEN", service="sentry",
+                                                              result="missing"),
+                key(bot="reviewer", key="NOTION_TOKEN", service="notion", result="no_answer"), minutes=48)
+        ask(read, "one-key-that-two-teams-use", "keys")
+        ask(read, "one-team", "keys?fleet=shop")
+        hourly["shop"] = False
+        ask(read, "a-check-that-is-off", "keys")
+        problem_rows.half_a_record(broken, "shop", moment.iso())
+        ask(read, "a-team-it-cannot-read-in-full", "keys")
+        units += [problem_rows.failed("claudlobby-disk-monitor.service"), problem_rows.between_starts("claudlobby-plane-daemon.service"),
+                  problem_rows.failed("com.example.shop.creds-check.service", "fleet", "shop")]
+        ask(read, "jobs-that-failed", "jobs")
+        monkeypatch.setattr("claudlobby.failed_units.read_failed_units", problem_rows.refuses(OSError("gone")))
+        ask(read, "it-cannot-tell", "jobs")
     team.conn.close(), shop.conn.close()
 
     busy = computer("busy")

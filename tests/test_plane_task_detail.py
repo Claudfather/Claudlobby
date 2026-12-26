@@ -361,6 +361,31 @@ def test_detail_retains_canonical_reports_outside_recent_feed_with_lineage_admis
     assert hashlib.sha256(db_file(tmp_path).read_bytes()).hexdigest() == before
 
 
+def test_each_assignment_has_what_its_bot_was_given_to_do(tmp_path, monkeypatch):
+    _seed(tmp_path)
+    c = client(tmp_path)
+    assert [a["brief"] for a in c.get(URL).json()["data"]["task"]["assignments"]] == [None], "nothing on record"
+
+    def told(body, **change):
+        emit_batch(tmp_path, [{"event_type": "communication", "emitter": "t", "fleet": "engineering", "payload": {
+            "msg_id": "msg_" + uuid4().hex, "sender": "bot:engineering/mgr", "recipient": "bot:engineering/one",
+            "message_class": "task_request", "command_type": "task", "work_item_id": TASK,
+            "assignment_id": "asg_" + "a" * 32, "body": body, **change}}], require_commit=True)
+    (tmp_path / "state/plane/capture.json").write_text(json.dumps({"*": "full"}))
+    told("Compare three shops.\nNote what each does well.")
+    told("Somebody else's", assignment_id="asg_" + "f" * 32)
+    told("A chat about it", message_class="chat", command_type=None)
+    data = c.get(URL).json()["data"]
+    task = data["task"]
+    assert [a["brief"] for a in task["assignments"]] == ["Compare three shops.\nNote what each does well."]
+    assert task["current_assignment"]["brief"] == task["assignments"][0]["brief"]
+    # Past the limit the text goes, and the task stays.
+    monkeypatch.setattr(view, "_TASK_DETAIL_BYTES", len(json.dumps(data, ensure_ascii=False).encode()) - 90)
+    limited = c.get(URL).json()
+    assert limited["state"] == "ok" and limited["data"]["task"]["title"] == task["title"]
+    assert limited["data"]["task"]["assignments"][0]["brief"] is None
+
+
 def test_report_count_and_byte_limits_preserve_task_detail(tmp_path, monkeypatch):
     _seed(tmp_path)
     for i in range(4):

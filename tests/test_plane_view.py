@@ -153,7 +153,7 @@ def test_connections_are_query_only(tmp_path):
 
 @pytest.mark.parametrize("path", ["/api/summary", "/api/channel",
                                   "/api/tasks", "/api/waiting", "/api/identities",
-                                  "/api/fleets", "/api/overview"])
+                                  "/api/fleets", "/api/overview", "/api/keys", "/api/jobs"])
 def test_absent_db_is_a_typed_state(client, path):
     body = client.get(path).json()
     assert body["state"] == "absent"

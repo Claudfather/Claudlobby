@@ -7,7 +7,7 @@ owns every screen and needs only what is here.
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
-- **Over the website's page:** a device that isn't on Tailscale gets a session that can do less. It has the reads `overview`, `fleets`, `waiting`, `finished`, `presence`, `tasks`, one task, `channel`, `inventory`, `org` and `equipment`, and the steps of a message and of an answer to a question. Everything else answers 403, setup too, and it is over 12 hours after its sign-in ([what it may do](owner-connected-read.md#a-session-for-a-connection-over-the-websites-page)). Such a screen doesn't offer the rest.
+- **Over the website's page:** a device that isn't on Tailscale gets a session that can do less. It has the reads `overview`, `fleets`, `waiting`, `keys`, `jobs`, `finished`, `presence`, `tasks`, one task, `channel`, `inventory`, `org` and `equipment`, and the steps of a message and of an answer to a question. Everything else answers 403, setup too, and it is over 12 hours after its sign-in ([what it may do](owner-connected-read.md#a-session-for-a-connection-over-the-websites-page)). Such a screen doesn't offer the rest.
 
 ## Read an example
 
@@ -74,6 +74,8 @@ services and Tailscale are invented, and only the step that looks at them is rea
 | A question somebody answered | `what-a-person-answered` in `reads/channel`; `an-answer-that-waits` in `reads/task`; `already-answered` in `actions/answer` |
 | A question nobody can answer now | `a-team-that-keeps-no-words-is-stopped` in `reads/waiting`; `not-proven` and `start-the-team-first` in `actions/answer` |
 | A waiting approval | `a-team-at-work` in `reads/waiting`; `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
+| A key that doesn't work, or a job that failed | `one-key-that-two-teams-use` in `reads/keys`; `jobs-that-failed` in `reads/jobs` |
+| Whether the keys and the jobs are well can't be told | `one-key-that-two-teams-use` (`unsure`), `a-check-that-is-off` and `a-team-it-cannot-read-in-full` in `reads/keys`; `it-cannot-tell` in `reads/jobs` |
 
 Four rules follow from them:
 
@@ -99,8 +101,10 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
+| `keys` | `fleet` | 100, oldest first, then `more`; no next page | `connector keys list`, one team at a time |
+| `jobs` | nothing | none | `host supervision failed`, which lists bots too |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
-| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
+| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; an assignment's `brief` that no longer fits is null; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
 | `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item`; `--show TEAM` for `manager` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
@@ -135,6 +139,36 @@ can hide another's. A team with more than 1,000 requests on record is in `unread
 the older ones was never answered, even if its task has ended. A request from a bot that has left the team is still listed,
 though it can't be approved. Showing a request does not mean that this road can answer it: an approval needs an answer
 run, and a question the [`answer` action](#answering-a-question).
+
+**`keys` and `jobs` are what a person has to put right on the computer.** Their `data` never has a value or a part of
+one, a line of a log or a path. A row goes away by itself once the thing works again.
+- A row of `keys` is one key in one `place`: `computer` for what every team there reads, `team`, or `bot`. `place_bot`
+  names that bot, and is null when several bots each have one of their own that fails. `teams` are those that have it from
+  there, with the bots that need it. `since` is when it was found. `id` names the row: the key and where it is set, and the
+  team unless it is one problem for all of them. It can change when `why` does.
+- `why` says what is wrong by the newest answer: the provider refuses the key (`rejected`), the key can't do what the bots need
+  (`lacks_permission`), there is none (`missing`), or another setting that goes with it is wrong (`other_value`).
+  `fix_key` is the one to change: the key itself, but for `other_value`. Two of them are no key: `github-sign-in`, the computer's
+  own sign-in to GitHub, and `alert-chat`, the chat that a team's alerts can't reach.
+- `help` says what a person does. `set_key` has the `command`; it asks for the value in a terminal of the person's own, so
+  no screen takes a key. `sign_in_github` has one too. `change_shared_file`, `change_team_file` and `change_bot_file` name
+  the kind of file, with no command: [Replace a key](../runbooks/replace-a-key.md) has the steps. A Telegram token that nothing
+  sets has `change_bot_file` with the place `team`. `alert_chat` has no command either.
+- It shows what the last check recorded. That runs hourly, so a key changed in a file stays listed until the next one, or until
+  `claudlobby --fleet TEAM host credentials check`. A key set with the command is tested at once.
+- `checks` has a row for each team. `hourly` says whether its check is switched on, or null when that can't be told.
+  `checked_at` is when all its keys were last checked, or null when that isn't on record; a team without any key has none
+  either. `unsure` is how many keys have no row and no answer that they work: the provider gave none, or there is no check for such a key.
+- `unread` names each team with a record that isn't in the expected shape. Nothing of that record is shown.
+- Say "every key works" only when `problems` and `unread` are empty, `more` is false, and each team has `hourly` true, `unsure` 0
+  and a `checked_at` of the last few hours. Say nothing otherwise, or say what can't be told.
+- Claude's sign-in isn't here: `presence` says `signed_out`.
+- `jobs` has the installation's own jobs, with `fleet` null, and its teams'. Nothing of another installation on the same
+  computer is in it. `job` is the name in the installation's settings, such as `disk-monitor`. A row's `state` is `failed`
+  when the last run failed, or `restarting` for a service that ended with an error and is about to be started again. One that
+  fell over once is `restarting` for a few seconds: show it when a second read, a minute later, still has it. On a Mac such a
+  service isn't listed.
+- An answer whose own `state` is `unavailable` means that the service manager gave none. That is "can't tell", never "all is well".
 
 **Questions and answers read back.** A question waits until it is answered, the bots take it back or its task ends;
 progress on the task does not end it. So one task can have up to 10 waiting: `waiting` has a row for each, and a card's
@@ -659,6 +693,11 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.state`, `provider.link` | `linked`, `not_linked`, `signed_out` (a sign-in is saved and Claude refused it: offer a new one), *`unknown`* (the settings file is there and can't be read: say you can't tell); `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
+| a key problem's `why` | `rejected`, *`lacks_permission`*, `missing`, *`other_value`* |
+| a key problem's `place` | `computer`, `team`, *`bot`* |
+| a key problem's `help.code` | `set_key`, `change_shared_file`, *`change_team_file`*, *`change_bot_file`*, *`sign_in_github`*, *`alert_chat`* |
+| a team's `hourly` in `keys` | true, false, *null*: can't tell |
+| a job's `help.code` | `show_failed` |
 | `stopping` | null, `waiting`, `unreadable` |
 | `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them), *`failed_try`* (the last try to stop it did not work), *`team`* (a lead that stops after its team, and still takes messages). Null while a stop waits means nobody has looked yet, or that it is being stopped now. |
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_busy`* (another program on the computer held it until the sign-in's time was up, and nothing was saved), *`environment_format`* (it holds a line that can't be read), *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
