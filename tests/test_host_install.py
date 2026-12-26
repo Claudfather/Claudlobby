@@ -1258,11 +1258,11 @@ class LocalRunner(original):
   key=" ".join(args[9:]) if launcher and " ".join(args[9:]) in updater else args[9] if launcher else None
   if key in updater:
    # The stand-in for host update apply|continue, or for one exact status read: an
-   # exit, its output and optionally the record the updater left.
+   # exit, its output and optionally the files the updater left, such as its record.
    code,out,*left=updater[key]
    if key.startswith("status ") and left:
     return m.subprocess.CompletedProcess(args,code,out.encode(),left[0].encode())
-   if left: Path(left[0][0]).write_text(left[0][1])
+   for path,text in left: Path(path).write_text(text)
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
   if launcher and args[9:11]==["status","--browser-status-v2"]:
    return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)

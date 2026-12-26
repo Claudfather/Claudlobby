@@ -677,14 +677,15 @@ A client that sends `"closed_version":1` with any of the three is told (never be
   - `kind`: `update`, or `addition` for an added team or bot.
   - `why`: `refused` while it was being prepared, or `timed_out` when its wait for the bots ran out.
   - `at`: when it was closed, in epoch seconds.
-- `update` answers `closed` (exit 4) when the update it asked for was refused and closed.
-  `update-status` then says which one it was.
+- `update` answers `closed` (exit 4) when an update to that commit closed itself during this call and
+  no new one is on record. `update-status` then says which one it was.
 - `update-continue` answers `closed` (exit 4) for a `request_id` that was closed, by itself or by a
   person.
 
 `closed` is there until another update is asked for, as in `host update status`. It's null for an
-update that a person closed, while an update is unfinished, and when the updater's own note can't be
-read. The reason in words can be long and is about files of this computer, so it isn't in the answer:
+update that a person closed and while an update is unfinished. A note of the updater's that can't be
+read is left out, and the next older one for the same update on record counts, if there is one. The
+reason in words can be long and is about files of this computer, so it isn't in the answer:
 `claudlobby host update status` says it there.
 
 A read pinned with `expected_update` answers `unavailable` once its update has closed. The client then

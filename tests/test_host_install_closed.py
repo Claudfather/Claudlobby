@@ -153,6 +153,48 @@ def test_a_client_that_asks_is_told_of_an_update_that_closed_itself(tmp_path, lo
     assert ask("update-status", closed_version=1)[1]["closed"] is None
 
 
+def test_an_update_answers_closed_only_for_what_the_status_then_names(tmp_path, local_install_source):  # noqa: F811
+    """One `apply` can close an older update and put a new one on record, and somebody else can close one meanwhile."""
+    _remote, _wheels, revision = local_install_source
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    later, _git = _commit(family / "install/src", "HEAD")
+    done, record = _record(home, revision, phase="done"), _installation(home).data_root / "state/update.json"
+    finished = record.read_text()
+
+    def pending(request_id, target=later):
+        return json.dumps({**json.loads(finished), "request_id": request_id, "target": target, "phase": "quiesce"},
+                          sort_keys=True)
+
+    def answer(before, target, how, after, code=6):
+        """The answer to an update to ``later`` whose apply leaves a note of a closing and the record ``after``."""
+        path = _note(updater.UpdateStore(_installation(home)), {**GONE, "target": target}, stands=done, **how)
+        note = path.read_text()
+        path.unlink()
+        record.write_text(before)
+        asked = update_frame(closed_version=1, expected_installed_revision=revision, target_revision=later)
+        left = {"apply": [code, "", [str(path), note], [str(record), after]]}
+        code = invoke_update(tmp_path, home, "update", asked, left)[1]["code"]
+        path.unlink()
+        return code
+
+    older, team = pending(CLOSED), updater.NOT_CONTINUABLE_EXIT
+    assert {
+        "a new one to this commit is on record": answer(older, later, TIMED_OUT, pending(OTHER)),
+        "a team's preparation is on record": answer(older, later, TIMED_OUT, pending(OTHER), team),
+        "a file had changed and the new one was never on record": answer(older, later, {}, finished),
+        "its wait had run out and the new one was never on record": answer(older, later, TIMED_OUT, finished),
+        "another commit was asked for, which closed this one": answer(finished, later, {}, pending(OTHER, "d" * 40)),
+        "one to another commit closed itself": answer(finished, "d" * 40, REFUSED, finished),
+    } == {
+        "a new one to this commit is on record": "unavailable",
+        "a team's preparation is on record": "update_in_progress",
+        "a file had changed and the new one was never on record": "unavailable",
+        "its wait had run out and the new one was never on record": "closed",
+        "another commit was asked for, which closed this one": "unavailable",
+        "one to another commit closed itself": "unavailable",
+    }
+
+
 @pytest.mark.parametrize("action, keys", [
     ("update-status", {}), ("update-continue", {"request_id": REQUEST_ID}),
     ("update", {"expected_installed_revision": "a" * 40, "target_revision": "b" * 40})])

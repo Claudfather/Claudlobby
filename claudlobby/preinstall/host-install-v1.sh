@@ -2275,12 +2275,12 @@ def update_execute(action, value, deadline):
             answer = dispatched(result, target=target)
             if answer is not None:
                 return answer
-            gone = {request_id for request_id, note in closed_notes(found["data"]).items()
-                    if request_id not in before and note["target"] == target} if closed else set()
-            if gone:
-                standing = read_record(runner, env, python, found)
-                if standing is None or standing["request_id"] not in gone:
-                    # Refused while it was prepared. One whose closing stopped part way is still on record.
+            after = closed_notes(found["data"]) if closed else {}
+            if after.keys() - before.keys():
+                # Only what update-status then names too. It names none while an update is unfinished, such as
+                # one whose closing stopped part way, or a new one to this commit that an older one was closed for.
+                told = closed_since(after, read_record(runner, env, python, found))
+                if told and told["request_id"] not in before and told["target"] == target:
                     raise Refusal("closed")
             if result.returncode == NOT_CONTINUABLE_EXIT:
                 # A team preparation for this target appeared after the read above.
