@@ -580,11 +580,11 @@ def test_link_marker_does_not_depend_on_an_approval(link_signin,profile,monkeypa
     assert signin['phase']=='approved' and shown==without.json() and shown['provider']['link']=='available'
 
 
-def _link_app(link,profile):
+def _link_app(link,profile,package=None):
     """The lasting service's door on link_signin's computer, and the tuple session() reads."""
     async def verify(scope):return OWNER
     app=create_owner_browser_app(link.access.root,verify_principal=verify,expected_origin=HOST,
-        sampler=_Sampler({}),workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN))
+        sampler=_Sampler({}),workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN),package=package)
     app.access._clock=link.access._clock
     async def keys(_):return json.dumps({'keys':[profile[1]]}).encode()
     app.workspace_bootstrap.keys.get=keys

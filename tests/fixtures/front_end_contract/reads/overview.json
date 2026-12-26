@@ -43,7 +43,8 @@
             "ingest_lag_s": null,
             "ingest_lag_state": "none",
             "samples": null,
-            "wal_state": null
+            "wal_state": null,
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "capture_config": "ok",
           "totals": {
@@ -145,7 +146,8 @@
             "ingest_lag_s": 300.0,
             "ingest_lag_state": "warn",
             "samples": null,
-            "wal_state": null
+            "wal_state": null,
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "capture_config": "ok",
           "totals": {
@@ -272,7 +274,8 @@
                 "occurred_at": "2027-01-15T07:59:00+00:00"
               }
             },
-            "wal_state": "ok"
+            "wal_state": "ok",
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "capture_config": "ok",
           "totals": {

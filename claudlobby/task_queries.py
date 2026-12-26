@@ -577,28 +577,33 @@ def assignment_delivery(conn: sqlite3.Connection, assignment: Assignment) -> Ass
 class Instructions(NamedTuple):
     """How far one assignment's instructions got, and the message that carried them (read_instructions)."""
 
-    state: Literal["none", "typed", "received", "not_in"] | None
+    state: Literal["none", "waits", "typed", "received", "not_in"] | None
     message_id: str | None
     #: DELIVERY_STATUS_SQL's verdict on that message.
     integrity: str | None
 
 
-def _instructions_state(assignment: Assignment, person: bool, message_id: str | None, attempts, proof):
+def _instructions_state(assignment: Assignment, person: bool, message_id: str | None, attempts, proof, waits: bool):
     if message_id is None:
         # An older producer did not always link the message to its assignment, so there no link says nothing.
         return "none" if assignment.emitter == TASK_EMITTER and not person else None
     if proof is not None and proof[4] is not None:  # the receiver's own row
         return "not_in" if proof[3] in ("truncated", "altered") else "received"
+    typed_nothing = attempts and set(attempts.values()) == {"failed"}
+    if waits and (not attempts or typed_nothing):
+        return "waits"
     if not attempts:
         return None
-    return "not_in" if set(attempts.values()) == {"failed"} else "typed"
+    return "not_in" if typed_nothing else "typed"
 
 
-def read_instructions(conn: sqlite3.Connection, assignments) -> dict[str, Instructions]:
+def read_instructions(conn: sqlite3.Connection, assignments, waiting=frozenset()) -> dict[str, Instructions]:
     """By assignment ID, how far the instructions of these assignments got: one answer for every read (#3578).
 
     The newest delivery counts, as in assignment_delivery.
     ``none``: no delivery is on record.
+    ``waits``: nothing was typed yet, and they go in once their bot is free. ``waiting`` holds the messages that wait
+    (waiting_messages.message_ids), looked up before this read: one that goes in meanwhile then has its attempt on record.
     ``typed``: an attempt typed them, or may have, and nothing shows yet that they arrived.
     ``received``: they arrived.
     ``not_in``: every attempt failed, or they arrived cut or altered.
@@ -628,6 +633,6 @@ def read_instructions(conn: sqlite3.Connection, assignments) -> dict[str, Instru
             proof = proofs.get(message_id)
             found[one.assignment_id] = Instructions(
                 _instructions_state(one, one.assignee_uid in people, message_id,
-                                    attempts.get((message_id, one.host_uid, one.fleet_uid)), proof),
+                                    attempts.get((message_id, one.host_uid, one.fleet_uid)), proof, message_id in waiting),
                 message_id, proof[3] if proof else None)
     return found

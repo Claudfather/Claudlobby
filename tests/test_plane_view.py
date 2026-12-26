@@ -13,6 +13,7 @@ from tests.plane_setup import initialize_plane
 
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1441,7 +1442,8 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
         conn.set_trace_callback(queries.append)
         return conn
     monkeypatch.setattr(view, "_ro_conn", traced_connect)
-    client = TestClient(create_app(tmp_path, sampler=_TwinSampler(), package=source_package()))
+    package = replace(source_package(), source_revision="b" * 40)
+    client = TestClient(create_app(tmp_path, sampler=_TwinSampler(), package=package))
     ov = client.get("/api/overview").json()
     assert not any("COUNT(" in query.upper() and "INGEST_LEDGER" in query.upper()
                    for query in queries)
@@ -1468,6 +1470,7 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
     assert (h["spool_files"], h["spool_state"]) == (0, "ok")
     assert isinstance(h["ingest_lag_s"], float)
     assert h["rows"] is None and h["rows_reason"] == "not_counted"
+    assert h["version"] == "b" * 40
     # Exact counts remain available when the operator requests diagnostics.
     summary = client.get("/api/summary?counts=true").json()
     assert summary["state"] == "ok" and summary["data"]["counts"]["ingest_ledger"] > 0
@@ -1553,6 +1556,7 @@ def test_overview_discloses_a_missing_live_poll_and_a_malformed_policy(tmp_path)
     # nothing at all under a malformed file — CaptureConfigError — so no body is
     # stored on the strength of this display.)
     assert {r["capture"] for r in ov["fleets"]} == {"full"}
+    assert ov["host"]["version"] is None, "this copy has no commit to name"
 
 
 # --- chunk L (#1479): what the operator reads ---------------------------------
