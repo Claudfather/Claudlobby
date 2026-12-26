@@ -157,7 +157,7 @@ def test_a_job_that_was_never_installed_says_off_apply_on_apply(tmp_path, monkey
     assert line.count(f"`{APPLY_SETTINGS}`") == 2
     assert "turn it off in fleet.yaml (`defaults.jobs.NAME.enroll: false`)" in line
     assert "turn it on again" in line
-    assert passed(report).startswith("0 timed job(s) scheduled")
+    assert passed(report).startswith("off in the settings: ")
 
 
 @pytest.mark.parametrize("name, setting", [
