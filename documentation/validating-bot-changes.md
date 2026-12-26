@@ -233,8 +233,8 @@ For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
 The only additional fixture option allowed here is `--slow-manager`.
 This adds three observation rosters, `legacy`, `paired` and `outage`, inside the
 disposable installation. Only `canary` owns the sessions. Use a **fresh
-installation for each view** because the alert history uses bot names
-across rosters. The `legacy` roster observes those same private
+installation for each view** because every view sends its alerts to the
+same manager's pane. The `legacy` roster observes those same private
 sockets with no manager service name and a different, absent worker service.
 The legacy roster also declares `absent`, a second worker with no service
 binding and no running session. It starts no additional unit or pane.
@@ -246,8 +246,8 @@ worker and the original manager. Run the second `--fleet legacy fleet pulse`
 before recovery. Expect `worker DOWN unit-missing` while the manager stays up.
 No observation roster installs units, channels or timers.
 **For this socket check, pulse only the legacy roster.**
-The original pulse stores pane clocks and alert history by
-bot name across fleets. Run `canary tick ID` to recover the real worker
+Another roster's pulse would send its own alerts to the same
+manager's pane. Run `canary tick ID` to recover the real worker
 before the third pulse. Verify a new worker pane and the original manager with
 `canary servers ID`. Pulse the legacy roster a third time. The worker is up,
 but its legacy unit is still absent. Expect three `unit_missing` events
@@ -295,7 +295,7 @@ unit was recorded on all eight sweeps. Recover the worker before teardown.
 For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
 Run `bot stop worker --now --reason "offline maintenance"` on `canary`. Verify
 the operator and reason on the committed `bot_stopped` event. Pulse the
-owning roster first so shared alert history cannot mask a push. Before
+owning roster first, before `legacy` sends an alert to that manager. Before
 three days, the worker should read `stopped stopped` and only the two
 control messages bracketing the pulse should be submitted.
 

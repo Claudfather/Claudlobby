@@ -192,7 +192,7 @@ def test_how_long_the_condition_has_been_true_is_reported_and_RESETS(wip_root, *
     # untouched and real: it is what decides whether this stamp counts at all.
     state = root / "state" / "pulse"
     stamps = list(state.glob("*.wip_ts"))
-    assert len(stamps) == 1, [p.name for p in stamps]
+    assert [p.name for p in stamps] == [f"{FLEET}.{BOT}.demo.wip_ts"]
     stamps[0].write_text(str(int(time.time()) - 7200))
 
     held = _one_row(root, scratch_plane_env=scratch_plane_env)

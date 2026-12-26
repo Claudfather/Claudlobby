@@ -20,6 +20,7 @@ case nests that fleet and kills the worker's tmux server.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shlex
@@ -51,7 +52,7 @@ class Fleet:
     """Fleet f: the manager mgr and the worker w1, and the pages the sweep posted."""
 
     def __init__(self, tmp: Path):
-        self.tmp = tmp
+        self.tmp, self.team = tmp, F
         self.root = plane_root(tmp)
         (self.root / ".claudlobby-harness-root").write_text(str(self.root.resolve()))
         (self.root / "home").mkdir()
@@ -77,6 +78,19 @@ class Fleet:
                 "MANAGER_TMUX=mgr\nMANAGER_TMUX_SOCKET=t997-mgr\n")
         r = self.tmux_cmd("-L", "t997-w1", "new-session", "-d", "-s", "w1", "sleep 3600")
         assert r.returncode == 0, r.stderr
+
+    def twin(self):
+        """Team g of the same installation: its bots have the same names, and here the same panes."""
+        other = copy.copy(self)
+        other.team, home = "g", self.root / "local" / "g"
+        other.bots = home / "runtime" / "bots"
+        for bot in ("mgr", "w1"):
+            (other.bots / bot / "data").mkdir(parents=True)
+            conf = (self.bots / bot / "bot.conf").read_text()
+            (other.bots / bot / "bot.conf").write_text(conf.replace(f"FLEET_NAME={F}\n", "FLEET_NAME=g\n"))
+        (home / "fleet.yaml").write_text(
+            FLEET_YAML.replace(f"name: {F}\n", "name: g\n").replace("com.test", "com.other"))
+        return other
 
     def _lib(self, lib: Path) -> Path:
         lib.mkdir()
@@ -153,9 +167,9 @@ class Fleet:
         self.watch()
         result = subprocess.run(
             [sys.executable, str(REPO / "harness/compose.py"), "--root", str(self.root),
-             "--fleet", F, "--pulse", "--native-dir", str(self.lib)],
+             "--fleet", self.team, "--pulse", "--native-dir", str(self.lib)],
             env={"PATH": f"{self.bin}:/usr/local/bin:/usr/bin:/bin", "HOME": str(self.root / "home"),
-                 "LANG": "C.UTF-8", "CLAUDLOBBY_ROOT": str(self.root), "FLEET_NAME": F,
+                 "LANG": "C.UTF-8", "CLAUDLOBBY_ROOT": str(self.root), "FLEET_NAME": self.team,
                  "TMUX_TMPDIR": str(self.tmux), "BROWSER_SCAN_PROC": str(self.proc),
                  "PLANE_EMIT_DISABLED": "1",
                  "FLEET_PULSE_ESCALATION_CHAT_ID": "-1001234567890",
@@ -275,6 +289,30 @@ def test_reconcile_reports_session_presence_even_with_a_pre_spawn_tool_call(flee
     assert not (Path.home() / "Library/LaunchAgents/w1.plist").exists()
 
 
+def test_two_teams_with_bots_of_the_same_name_have_alerts_of_their_own(fleet):
+    """Each team's alert about its manager posts once (#1089). The folder of the markers is the
+    computer's, and no file in it names a bot without its team."""
+    fleet.start_box()
+    other = fleet.twin()
+    for team in (fleet, other, fleet, other):
+        team.stall("mgr")
+        team.sweep()
+    posts = fleet.posts()
+    assert [len(about(posts, f"FLEET ALERT ({name} manager): mgr activity_stuck")) for name in (F, "g")] == [1, 1], posts
+    assert [p.name for p in fleet.state.iterdir() if p.name.startswith(("mgr.", "w1."))] == []
+
+
+def test_the_end_of_one_teams_alert_leaves_the_other_teams_open(fleet):
+    fleet.start_box()
+    other = fleet.twin()
+    fleet.stall("mgr")
+    other.stall("mgr")
+    other.idle("mgr")
+    for team in (fleet, other, fleet):
+        team.sweep()
+    assert len(about(fleet.posts(), "mgr activity_stuck")) == 1, fleet.posts()
+
+
 def test_an_alert_about_the_manager_posts_to_the_channel_once_an_episode(fleet):
     """Both bots have made no tool call for two hours with no idle tick since, so the
     sweep raises activity_stuck about each. The manager's alert is pushed into its own
@@ -285,7 +323,7 @@ def test_an_alert_about_the_manager_posts_to_the_channel_once_an_episode(fleet):
     log = fleet.start_box()
     fleet.stall("mgr")
     fleet.stall("w1")
-    latch = fleet.state / "mgr.activity_alerted.paged"
+    latch = fleet.state / f"{F}.mgr.activity_alerted.paged"
     fleet.sweep()
     posts = fleet.posts()
     assert len(about(posts, "mgr activity_stuck")) == 1, posts
@@ -316,7 +354,7 @@ def test_a_push_the_managers_menu_refused_leaves_the_alert_open(fleet):
     keys = fleet.start_menu()
     fleet.idle("mgr")
     fleet.stall("w1")
-    marker = fleet.state / "w1.activity_alerted"
+    marker = fleet.state / f"{F}.w1.activity_alerted"
     fleet.sweep()
     time.sleep(0.5)  # any byte that did cross the pty has reached the record
     assert keys.read_bytes() == b"", "bytes were typed into the menu"
