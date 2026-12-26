@@ -7,6 +7,7 @@ import inspect
 import platform
 import re
 import shlex
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -290,3 +291,66 @@ def test_a_source_checkout_has_no_jobs_line(tmp_path, monkeypatch):
 
 def test_the_doctor_asks_about_the_jobs():
     assert "check_jobs(fleet, paths, report)" in inspect.getsource(doctor.run_doctor)
+    assert "check_update(paths, report)" in inspect.getsource(doctor.run_doctor)
+
+
+@pytest.mark.parametrize("state", [{"keepalive": "missing", "fleet-pulse": "missing"},
+                                   {"keepalive": "off", "fleet-pulse": "masked"}])
+def test_a_count_of_no_jobs_is_no_pass_when_some_should_run(tmp_path, monkeypatch, state):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = state
+    report = jobs.report()
+    assert "0 timed job(s)" not in passed(report)
+    assert passed(report).startswith("off in the settings: ")
+
+
+def open_update(jobs, *, began_ago=None, phase="quiesce"):
+    record = {"request_id": "r", "phase": phase}
+    if began_ago is not None:
+        record["coverage"] = {"request_id": "r", "fenced": {"at": int(time.time()) - began_ago}}
+    jobs.update = record
+
+
+def update_lines(jobs):
+    report = doctor.DoctorReport()
+    doctor.check_update(jobs.paths, report)
+    assert {check.name for check in report.checks} <= {"update"}
+    for command in re.findall(r"`(claudlobby [^`]+)`", said(report)):
+        accepted(command)
+    return [(check.status, check.detail) for check in report.checks]
+
+
+@pytest.mark.parametrize("ago, status, words", [(3500, "pass", "is under way"), (3700, "warn", "has not finished")])
+def test_an_open_update_is_information_for_an_hour_and_then_a_warning(tmp_path, monkeypatch, ago, status, words):
+    jobs = Jobs(tmp_path, monkeypatch)
+    open_update(jobs, began_ago=ago)
+    (got, detail), = update_lines(jobs)
+    assert got == status
+    assert re.fullmatch(rf"an update that began at \d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ {words}: "
+                        r"`claudlobby host update status`", detail)
+
+
+def test_an_open_update_with_no_start_on_record_says_so(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    open_update(jobs)
+    (got, detail), = update_lines(jobs)
+    assert got == "warn" and "since when is not on record" in detail
+
+
+def test_an_update_that_has_not_begun_to_stop_the_bots_is_no_warning(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    open_update(jobs, phase="prepare")
+    (got, detail), = update_lines(jobs)
+    assert got == "pass" and "has not begun to stop the bots" in detail
+
+
+def test_no_open_update_no_line(tmp_path, monkeypatch):
+    assert update_lines(Jobs(tmp_path, monkeypatch)) == []
+
+
+def test_a_mask_while_an_update_has_stopped_nothing_is_still_warned(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": "masked"}
+    open_update(jobs, phase="prepare")
+    report = jobs.report()
+    assert "keepalive" in warned(report) and "paused for an update" not in passed(report)
