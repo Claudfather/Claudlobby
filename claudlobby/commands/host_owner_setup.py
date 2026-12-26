@@ -1981,15 +1981,16 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
 
 def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
     """The computer run with the running-team intent (``run_team``: ``{"fleet", "do"}``): one whole team
-    stopped, or its stop taken back, through ``plane/team_running.py``.
+    stopped, its stop taken back, or started again, through ``plane/team_running.py``.
 
     Reached only after the run's own admission, as the answer intent is. Refused first ``not_here`` (not
     Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
     ``plan_running``'s refusals in its order. A stop shows one ``stop_team`` card; its yes says whether to
     cut the bots off. The owner, the workspace link and the configuration must still be the card's
     (``preview_lapsed``); then the stop is written down for every bot (``not_recorded``) and tried, and
-    the answer names what became of each. No card where nothing is left to approve, and none for taking
-    a stop back."""
+    the answer names what became of each. A start shows one ``start_again`` card, and after the same check
+    a process of its own runs the command (``not_handed_over``). No card where nothing is left to approve,
+    and none for taking a stop back."""
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
     from ..plane import team_running
@@ -2006,10 +2007,11 @@ def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
             return CommandOutput(plan.said)
         if plan.card is None:
             return CommandOutput(plan.keep())
-        now = consent.approve("stop_team", plan.card, expires_at=plan.expires_at)
+        starts = plan.do == team_running.START
+        now = consent.approve("start_again" if starts else "stop_team", plan.card, expires_at=plan.expires_at)
         consent.check_cancel()
         plan.stands()
-        return CommandOutput(plan.stop(now))
+        return CommandOutput(plan.start() if starts else plan.stop(now))
     except AccessDenied as exc:
         raise StdioRefused(exc.code) from None
 

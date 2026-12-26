@@ -2187,12 +2187,13 @@ def test_project_in_use_on_the_wire_names_the_open_work(fixed_profile, monkeypat
     assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "task_title", "type", "version"]
 
 
-# The computer run's running-team intent: a team's stop or its taking back. The answer to its card says
-# whether the bots may finish their step.
+# The computer run's running-team intent: a team's stop, its taking back or a start. The answer to a stop's
+# card says whether the bots may finish their step.
 RUNNING = {"fleet": "web-app", "do": "stop"}
 
 
-@pytest.mark.parametrize("value", [RUNNING, {"fleet": "A_b-9", "do": "stop_now"}, {"fleet": "a" * 64, "do": "keep"}])
+@pytest.mark.parametrize("value", [RUNNING, {"fleet": "A_b-9", "do": "stop_now"}, {"fleet": "a" * 64, "do": "keep"},
+                                   {"fleet": "web-app", "do": "start"}])
 @pytest.mark.parametrize("first", [False, True])
 def test_stdio_computer_start_takes_the_running_team_intent(pipes, value, first):
     how = {"binding_sha256": None} if first else {}
@@ -2202,7 +2203,7 @@ def test_stdio_computer_start_takes_the_running_team_intent(pipes, value, first)
 
 @pytest.mark.parametrize("extra", [
     *[{"run_team": value} for value in (True, None, 1, "stop", [], {}, {"fleet": "web-app"}, {"do": "stop"},
-                                        {**RUNNING, "bot": "ivo"}, {**RUNNING, "do": "start"}, {**RUNNING, "do": "Stop"},
+                                        {**RUNNING, "bot": "ivo"}, {**RUNNING, "do": "restart"}, {**RUNNING, "do": "Stop"},
                                         {**RUNNING, "do": None}, {**RUNNING, "do": ["stop"]}, {**RUNNING, "fleet": ""},
                                         {**RUNNING, "fleet": "-web"}, {**RUNNING, "fleet": "a" * 65},
                                         {**RUNNING, "fleet": "web/app"}, {**RUNNING, "fleet": 1})],
