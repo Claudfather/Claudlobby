@@ -16,12 +16,12 @@ from unittest.mock import patch
 import pytest
 
 import claudlobby.status as status_mod
-from claudlobby import task_state
+from claudlobby import stop_request, task_state
 from claudlobby.brief import TEXT_ROW_LIMIT, build_brief, format_brief
 from claudlobby.config import BotConfig, FleetConfig
 from claudlobby.first_use import FirstUse
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.status import BotStatus, OpenAssignment, collect_fleet_status
+from claudlobby.status import BotStatus, OpenAssignment, collect_fleet_status, format_json
 from tests.plane_fixtures import _live_dispatch
 from tests.test_activity_stuck_no_turn import _age
 from tests.test_status import _land_heartbeats, mock_fleet, mock_paths, no_color  # noqa: F401
@@ -283,6 +283,66 @@ def test_a_bot_that_went_down_in_a_turn_comes_first(computer):
     row = computer.brief()["bots"]["items"][0]
     assert (row["bot"], row["group"], row["state"], row["turn"]["state"]) == (
         "alice", "needs_a_person", "down", "cut_off")
+
+
+# --- a stop on record: `fleet status` says it, so does the brief ------------------------
+
+
+def _stop(computer, mode="after_step", *, waits_for="step"):
+    """A stop asked for alice that the every-minute job looks at, as `bot stop` records it."""
+    (computer.data.parent / "bot.conf").write_text("BOT_SERVICE=com.test.alice\n")
+    (computer.paths.root / "state").mkdir(exist_ok=True)
+    stop_request.ask(computer.paths.root, "com.test.alice", request_id="1", fleet="test-fleet", bot="alice",
+                     mode=mode, by="operator", team=waits_for == "team")
+    stop_request.looked(computer.paths.root, "com.test.alice", request_id="1", waits_for=waits_for)
+    (computer.data / ".observed").touch()
+
+
+def _alice(computer):
+    """Her row, the first line of the section and her own, and what `fleet status --json` has of the stop."""
+    brief = computer.brief()
+    found = computer.look(lambda: collect_fleet_status(computer.fleet, computer.paths))
+    said, = (bot for bot in json.loads(format_json(found, "test-fleet"))["bots"] if bot["name"] == "alice")
+    row, lines = computer.rows(brief)["alice"], format_brief(brief).splitlines()
+    assert {key: row[key] for key in row if key.startswith("stopping")} == {
+        key: said[key] for key in said if key.startswith("stopping")}, "the same fields, with the same values"
+    first = next(n for n, line in enumerate(lines) if line.startswith("BOTS ("))
+    return row, lines[first], next(line for line in lines[first:] if line.startswith("  alice "))
+
+
+@pytest.mark.parametrize("mode, waits_for, said", [
+    ("after_step", "step", "stopping after this step"), ("now", "failed_try", "stopping as soon as it can"),
+    ("after_step", "team", "stopping after its team")])
+def test_a_bot_that_is_to_stop_says_so_and_keeps_its_place(computer, mode, waits_for, said):
+    _stop(computer, mode, waits_for=waits_for)
+    row, first, line = _alice(computer)
+    assert (row["group"], row["stopping"], row["stopping_nobody_looks"]) == ("idle", "waiting", False)
+    assert first == "BOTS (2): 1 idle, 1 working"
+    assert line.startswith(f"  alice  idle 6m, nothing open; {said}; context ")
+
+
+def test_a_stop_that_nothing_is_finishing_needs_a_person(computer):
+    _stop(computer)
+    _age(computer.data / ".observed", computer.now, 3600)
+    row, first, line = _alice(computer)
+    assert (row["group"], row["stopping"], row["stopping_nobody_looks"]) == ("needs_a_person", "waiting", True)
+    assert first == "BOTS (2): 1 with a stop that nothing is finishing, 1 working"
+    assert line.startswith("  alice  idle 6m, nothing open; stopping after this step, but nothing on this computer "
+                           "is finishing this stop; context ")
+
+
+def test_a_stop_that_cannot_be_read_needs_a_person(computer):
+    _stop(computer)
+    stop_request.request_path(computer.paths.root, "com.test.alice").write_text("{")
+    row, first, line = _alice(computer)
+    assert (row["group"], row["stopping"], row["stopping_nobody_looks"]) == ("needs_a_person", "unreadable", None)
+    assert first == "BOTS (2): 1 with a stop that can't be read, 1 working"
+    assert line.startswith("  alice  idle 6m, nothing open; a stop is on record but can't be read, and new messages "
+                           "to it are refused; context ")
+    computer.up = {"bob"}
+    row, first, line = _alice(computer)
+    assert (row["group"], first) == ("needs_a_person", "BOTS (2): 1 down, 1 working")
+    assert line.startswith("  alice  down, last seen ") and "; a stop is on record but can't be read" in line
 
 
 def test_only_the_full_brief_of_a_manager_has_the_section(computer):

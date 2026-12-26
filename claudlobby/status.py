@@ -1158,12 +1158,26 @@ def format_bot_detail(bs: BotStatus) -> str:
     return "\n".join(lines) + "\n"
 
 
+def stopping_facts(bs: BotStatus) -> dict:
+    """The stop that waits for its step to end, as `presence` names it, for the `--json` of `fleet status` and of
+    the brief. null for every other bot, and all but `stopping` when it is `unreadable`."""
+    stop = bs.stopping if isinstance(bs.stopping, stop_request.StopRequest) else None
+    return {
+        "stopping": "waiting" if stop else bs.stopping,
+        "stopping_since": stop and stop_request.iso(stop.requested_ns),
+        "stopping_by": stop and stop.by,
+        "stopping_now": stop and stop.mode == stop_request.NOW,
+        "stopping_waits_for": stop and stop.waits_for,
+        "stopping_waits_on": stop and stop.waits_on,
+        "stopping_looked_at": stop and stop_request.iso(stop.looked_ns),
+        "stopping_nobody_looks": stop and bs.stopping_nobody_looks}
+
+
 def format_json(statuses: list[BotStatus], fleet_name: str,
                 switch_states: list | None = None) -> str:
     """JSON output for scripting."""
     bots = []
     for bs in statuses:
-        stop = bs.stopping if isinstance(bs.stopping, stop_request.StopRequest) else None
         bots.append(
             {
                 "name": bs.name,
@@ -1209,16 +1223,7 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "restarting_since": bs.restarting_since,
                 # null unless the turn needs a look: `state` is "quiet", "failed" or "cut_off"
                 "turn": bs.turn,
-                # The stop that waits for its step to end, as `presence` names it;
-                # null for every other bot, and all but `stopping` when it is `unreadable`.
-                "stopping": "waiting" if stop else bs.stopping,
-                "stopping_since": stop and stop_request.iso(stop.requested_ns),
-                "stopping_by": stop and stop.by,
-                "stopping_now": stop and stop.mode == stop_request.NOW,
-                "stopping_waits_for": stop and stop.waits_for,
-                "stopping_waits_on": stop and stop.waits_on,
-                "stopping_looked_at": stop and stop_request.iso(stop.looked_ns),
-                "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
+                **stopping_facts(bs),
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
                 # null unless state is "first_use": the screen, and what to do

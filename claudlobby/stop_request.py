@@ -233,15 +233,21 @@ def nobody_looks(bot_dir: Path, request: StopRequest | None = None, *, now: floa
     return now - seen > _SILENT_S
 
 
+def stopping_when(*, now: bool, waits_for: str | None) -> str:
+    """How such a line begins, which is all that the brief's one line for a bot has room for."""
+    if waits_for == "team":
+        return "stopping after its team"
+    return f"stopping {'as soon as it can' if now else 'after this step'}"
+
+
 def waiting_line(*, since: str, by: str, now: bool, waits_for: str | None, waits_on: str | None,
                  begun: bool = False) -> str:
     """One stop that waits, in the words every command uses for it."""
     if begun:
         return f"being stopped now (asked {since} by {by}). If that is cut short, it is tried again every minute."
-    if waits_for == "team":
-        return f"stopping after its team (asked {since} by {by}): {_WORDS[waits_for]}."
-    why = f"{waits_on}, which it started, is still running" if waits_on else _WORDS[waits_for]
-    return f"stopping {'as soon as it can' if now else 'after this step'} (asked {since} by {by}): {why}."
+    why = (f"{waits_on}, which it started, is still running" if waits_on and waits_for != "team"
+           else _WORDS[waits_for])
+    return f"{stopping_when(now=now, waits_for=waits_for)} (asked {since} by {by}): {why}."
 
 
 def unreadable_line(bot: str) -> str:

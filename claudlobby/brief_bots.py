@@ -1,6 +1,6 @@
 """BOTS, the part of a manager's brief that says how each bot of the team stands (#1361, #2206).
 
-Every fact is ``collect_fleet_status``'s, so the brief and `fleet status` can't disagree about one moment.
+Every fact is ``collect_fleet_status``'s, the function behind `fleet status`: for the same moment both say the same.
 Here is only the order, those that need a person first, and the words. What could not be read is `unknown`
 with its reason, never an empty place: ``unreadable`` names it in the row, ``degraded`` its source.
 """
@@ -11,7 +11,8 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from .plain_words import visible
-from .status import SESSION_SILENT, BotStatus, short_count
+from .status import SESSION_SILENT, BotStatus, short_count, stopping_facts
+from .stop_request import UNREADABLE, stopping_when
 from .uptime import _fmt_duration
 
 #: The groups in the order of the section.
@@ -28,6 +29,8 @@ _WINDOW_WAITS = {"HELD": "a text in its input box was never sent", "LIMIT": "its
 
 def _group(bs: BotStatus) -> str:
     if bs.turn or bs.state in {"down", "signed_out", "first_use"}:
+        return "needs_a_person"
+    if bs.stopping == UNREADABLE or bs.stopping_nobody_looks:  # neither ends by itself; any other stop does
         return "needs_a_person"
     if bs.state in {"stopped", "restarting"}:
         return "away"
@@ -95,6 +98,7 @@ def _row(bs: BotStatus, now: datetime) -> dict:
         "open": bs.open_assignments,
         "task": {"task_id": first.task_id, "title": first.title} if first and bs.open_assignments else None,
         "context_tokens": context.get("tokens"),
+        **stopping_facts(bs),
         "unreadable": {field: why for field, why in unread.items() if why}}
 
 
@@ -146,7 +150,9 @@ def _kind(row: dict) -> str:
     turn = (row["turn"] or {}).get("state")
     return {"down": "down", "signed_out": "signed out of Claude", "first_use": "at Claude's first-use screens",
             "stopped": "stopped on purpose", "restarting": "restarting for an update"}.get(row["state"]) or {
-        "quiet": "quiet in the middle of a turn", "failed": "after a failed turn"}.get(turn) or {
+        "quiet": "quiet in the middle of a turn", "failed": "after a failed turn"}.get(turn) or (
+        "with a stop that can't be read" if row["stopping"] == UNREADABLE else
+        "with a stop that nothing is finishing" if row["stopping_nobody_looks"] else None) or {
         # A turn was open, the session is gone and nobody can say why: it needs a look and counts as unknown.
         "needs_a_person": "unknown", "idle_with_work": "idle with open work"}.get(row["group"], row["group"])
 
@@ -185,10 +191,20 @@ def _stands(row: dict) -> str:
     return said
 
 
+def _stop(row: dict) -> str:
+    """The stop on record for it, in the words of ``stop_request``."""
+    if row["stopping"] == UNREADABLE:
+        return "a stop is on record but can't be read, and new messages to it are refused"
+    said = stopping_when(now=row["stopping_now"], waits_for=row["stopping_waits_for"])
+    return said + (", but nothing on this computer is finishing this stop" if row["stopping_nobody_looks"] else "")
+
+
 def _line(row: dict, width: int) -> str:
     from .brief import _row_text
 
     unread, said = row["unreadable"], [_stands(row)]
+    if row["stopping"]:
+        said.append(_stop(row))
     if row["open"] is None:
         said.append(f"open work unknown ({_reason(unread['open'])})")
     elif row["open"]:
