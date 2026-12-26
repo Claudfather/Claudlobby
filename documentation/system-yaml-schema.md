@@ -6,12 +6,9 @@ those docs for the other two tiers). Unlike the other two, it is
 **package-owned, not fleet-owned**: the live file is `claudlobby/system.yaml`,
 shipped inside the compositor install. There is no per-fleet overlay copy —
 every fleet on a host reads the same file, from the same install.
-`system.yaml.example` at the repo root is a read-only reference copy (kept
-byte-identical to the package file by a unit test, per its own header
-comment) so the three-tier story is readable without installing anything;
-**do not copy it into a fleet** the way you would `fleet.yaml.example` or
-`projects.yaml.example` — editing it means editing `claudlobby/system.yaml`
-in the shared install itself, which affects every fleet that install serves.
+Read it there, but **do not copy it into a fleet** the way you would
+`fleet.yaml.example` or `projects.yaml.example`: editing it changes the shared
+install itself, which affects every fleet that install serves.
 
 Composed by the managed Git update — unconditionally, on every run, for any
 fleet (see [Composition & enrollment](#composition--enrollment)). After an edit of the host's override,
