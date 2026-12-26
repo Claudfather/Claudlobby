@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import connectors
 from .mcp_direct import installer_env
 
 if TYPE_CHECKING:  # pragma: no cover — typing only
@@ -117,8 +118,8 @@ class Finding:
         return f"{where}: could NOT check whether '{self.spec}' resolves — {self.detail}"
 
 
-def declared_fragments(fleet: "FleetConfig", paths: "Paths") -> list[str]:
-    """The fragment files THIS FLEET declares — resolved WITHOUT the grammar.
+def declared_servers(fleet: "FleetConfig", paths: "Paths") -> list[connectors.Server]:
+    """The servers THIS FLEET declares, one per file — resolved WITHOUT the grammar.
 
     Separate from `fleet_declarations` so a caller can ask "is there anything
     here to check?" before reaching for anything that can fail. A fleet that
@@ -131,18 +132,20 @@ def declared_fragments(fleet: "FleetConfig", paths: "Paths") -> list[str]:
     fleet is not served by warnings about a fragment it never names. The library
     as a whole is the operator's question, which `claudlobby host doctor` answers.
     """
-    wanted: list[str] = []
-    for bot in fleet.bots.values():
-        for entry in bot.mcp:
-            frag = paths.find_library_file("mcp", entry.name, ".json")
-            if frag is not None and str(frag) not in wanted:
-                wanted.append(str(frag))
-    return sorted(wanted)
+    names = {entry.name for bot in fleet.bots.values() for entry in bot.mcp}
+    found = [connectors.find_server(paths, name) for name in sorted(names)]
+    return [server for server in found if server is not None]
 
 
 def fleet_declarations(fleet: "FleetConfig", paths: "Paths", grammar) -> list[tuple]:
-    """The grammar's rows for the fragments this fleet declares."""
-    return grammar.declared_packages(declared_fragments(fleet, paths))
+    """The grammar's rows for the fragments this fleet declares that can be read."""
+    read = []
+    for server in declared_servers(fleet, paths):
+        try:
+            read.append((str(server.path), server.entries))
+        except ValueError:
+            continue
+    return grammar.declared_packages(read)
 
 
 def pinning_findings(rows: list[tuple]) -> list[Finding]:

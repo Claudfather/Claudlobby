@@ -61,6 +61,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import connectors
 from .dotenv import read as read_env_file
 
 # Frontmatter key a consumer would use to declare what it actually READS —
@@ -95,47 +96,6 @@ class Finding:
 # ----------------------------------------------------------------------
 # Declaration side
 # ----------------------------------------------------------------------
-
-
-def parse_frontmatter_block(text: str, key: str) -> dict:
-    """Pull one nested mapping out of a library file's YAML frontmatter.
-
-    Hand-rolled rather than pulling yaml in, matching `dotenv.py`'s reasoning:
-    the shape is fixed and shallow (`key:` then indented `VAR:` then indented
-    attributes). A malformed block yields {} rather than raising — one bad
-    integration file must not take out the whole inventory, and the file is
-    reported as contributing nothing rather than silently as contributing
-    correctly.
-    """
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}
-    front = text[3:end]
-
-    out: dict[str, dict] = {}
-    in_block = False
-    current: str | None = None
-    for raw in front.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip())
-        stripped = raw.strip()
-
-        if indent == 0:
-            in_block = stripped.rstrip(":") == key and stripped.endswith(":")
-            current = None
-            continue
-        if not in_block:
-            continue
-        if indent == 2 and stripped.endswith(":"):
-            current = stripped[:-1].strip()
-            out[current] = {}
-        elif indent >= 4 and current and ":" in stripped:
-            attr, _, value = stripped.partition(":")
-            out[current][attr.strip()] = value.strip()
-    return out
 
 
 class DeclarationsUnreadable(RuntimeError):
@@ -439,11 +399,8 @@ def _own_way(var: str, bot_name: str, bot, needs, values) -> str | None:
     return None
 
 
-def reconcile(
-    paths, fleet, library_dir: Path | None = None
-) -> tuple[list[Finding], dict]:
+def reconcile(paths, fleet) -> tuple[list[Finding], dict]:
     """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN."""
-    library_dir = Path(library_dir or paths.base_library)
     declarations, integrations = declared_for_fleet(fleet, paths)
 
     label, visible, resolutions = resolved_view(paths)
@@ -553,15 +510,15 @@ def reconcile(
         )
 
     # ---- shape 3: UNKNOWN unless a consumer contract exists -----------
+    # Read from the install's own guide: a fleet's copy publishes nothing.
+    shipped = {guide.name: guide for guide in connectors.all_guides(paths)
+               if guide.path.is_relative_to(paths.base_library)}
     for name in sorted(integrations):
-        path = library_dir / "integrations" / f"{name}.md"
-        contract = {}
-        if path.is_file():
-            contract = parse_frontmatter_block(
-                path.read_text(encoding="utf-8", errors="replace"),
-                CONSUMER_CONTRACT_KEY,
-            )
-        if contract:
+        try:
+            contract = name in shipped and shipped[name].head.get(CONSUMER_CONTRACT_KEY)
+        except ValueError:
+            contract = None
+        if isinstance(contract, dict) and contract:
             findings.append(
                 Finding(
                     3,
