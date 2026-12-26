@@ -1442,6 +1442,7 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     run("update", "continued", tmp_path, home, "update-continue", {"continue": [0, host._outcome(stopped)]},
         request_id=stopped["request_id"])
     run("update", "nothing-by-that-id", tmp_path, home, "update-continue", request_id="00000000-0000-4000-8000-0000000000ff")
+    (host._installation(home).data_root / "state/update.json").unlink()
     done = host._record(home, revision, phase="done", job_dispatch={"state": "finished", "attempt": 1})
     gone = "00000000-0000-4000-8000-0000000000c1"
     note = {"request_id": gone, "target": later, "addition": False, "at": host.NOW, "file": None, "by_itself": True,
