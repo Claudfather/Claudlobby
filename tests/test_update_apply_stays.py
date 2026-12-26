@@ -61,7 +61,7 @@ def _at(phase, *done, field=None):
     return record
 
 
-def _follows(monkeypatch, capsys, frames, record=None):
+def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere")):
     """What a person reads while the update goes through `frames`: (exit status, what is printed, what is on stderr)."""
     left = iter(frames)
 
@@ -74,7 +74,7 @@ def _follows(monkeypatch, capsys, frames, record=None):
     monkeypatch.setattr(updater, "read_update", lambda _installation: record)
     monkeypatch.setattr(updater, "_status_now", lambda *_args: {})
     monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: True)
-    code = updater._follow_progress(SimpleNamespace(data_root="/nowhere"), SimpleNamespace(
+    code = updater._follow_progress(SimpleNamespace(data_root=root), SimpleNamespace(
         expected_request=REQUEST, watch=True, json=False), stay=True)
     return code, *capsys.readouterr()
 
@@ -123,7 +123,7 @@ def test_a_wait_for_running_commands_names_no_bot():
 
 # How it ends.
 
-def test_a_good_end_is_one_sentence_and_exit_0(terminal, monkeypatch, capsys):
+def test_a_good_end_says_how_long_the_bots_were_away_and_exits_0(terminal, monkeypatch, capsys):
     record = _done()
     code, out, err = _follows(monkeypatch, capsys, [_frame(_progress_record()), _frame(record, "inactive")], record)
     assert (code, err, terminal.waits) == (0, "", [2])
@@ -183,12 +183,50 @@ def test_a_bad_end_says_why_and_the_whole_command_and_exits_6(terminal, monkeypa
         assert out.endswith(f"\nTo go on: {CONTINUE}\n")
 
 
-def test_a_run_that_left_no_reason_still_names_the_way_on(terminal, monkeypatch, capsys):
-    record = _bad("interrupted")
-    frame = {**_frame(record, "inactive", repeated=True), "stopped": None}
+@pytest.mark.parametrize("kind", ["health_issues", "interrupted"])
+def test_a_run_that_left_no_reason_still_says_what_is_down_and_names_the_way_on(terminal, monkeypatch, capsys, kind):
+    """Its process is gone, and nothing was saved of its end. A finished update names what it left down."""
+    record = _bad(kind)
+    for held in record, record["runner_progress"]:
+        for name in "job_outcome", "outcome", "stage_error":
+            held.pop(name, None)
+    record["job_dispatch"]["state"] = "entered"
+    frame = _frame(record, "inactive", repeated=True)
+    assert (frame["state"], frame["stopped"]) == (kind, None)
     code, out, _ = _follows(monkeypatch, capsys, [frame], record)
-    assert (code, out) == (6, "The update's job has ended before the update was done, and left no reason.\n"
-                              f"To go on: {CONTINUE}\n")
+    assert code == 6 and out.count(CONTINUE) == 1
+    if kind == "health_issues":
+        assert "lead (team studio)" in out and "before the update was done" not in out
+    else:
+        assert out == ("The update's job has ended before the update was done, and left no reason.\n"
+                       f"To go on: {CONTINUE}\n")
+
+
+def test_an_update_whose_closing_stopped_part_way_names_one_command(terminal, monkeypatch, capsys, tmp_path):
+    """It gave up before its first stop. The record alone still names `apply`, and `continue` finishes the closing."""
+    record = _bad("interrupted")
+    del record["stage_error"]
+    for item in record["consumers"].values():
+        for name in "stop", "checkpoint_state", "checkpoint_operation":
+            item.pop(name, None)
+    record.update(git_complete=False,
+                  waited_out={"can_close": True, "busy": ["studio/lead"], "down": [], "limit_s": 1800})
+    assert updater.stopped_view(record)["next"] == "claudlobby host update apply"
+    closed = {"request_id": REQUEST, "at": 141, "reason": "studio/lead was still at work. The update was closed."}
+    kept = tmp_path / "state/closed-updates" / f"{REQUEST}.json"
+    kept.parent.mkdir(parents=True)
+    kept.write_text(json.dumps(closed))
+    view = updater._closing_view(closed)
+    frame = {**_frame(record, "inactive", repeated=True), "stopped": view["message"]}
+    code, out, _ = _follows(monkeypatch, capsys, [frame], record, root=tmp_path)
+    assert (code, out) == (6, f"{closed['reason']} Run host update continue to finish closing it.\n")
+
+
+def test_a_bad_end_whose_record_cannot_be_read_again_names_no_way_on_of_its_own(terminal, monkeypatch, capsys):
+    """Only the record tells which command goes on, and `status` reads it."""
+    frame = _frame(_bad("interrupted"), "inactive", repeated=True)
+    code, out, _ = _follows(monkeypatch, capsys, [frame], record=None)
+    assert (code, out) == (6, f"{frame['stopped']}\nTo see how to go on: {STATUS}\n")
 
 
 def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monkeypatch, capsys):
@@ -239,11 +277,14 @@ def installed(update):  # noqa: F811
 
 
 def _host_update(monkeypatch, capsys, computer, *argv, answer=None, follows=None, tty=True):
-    """`claudlobby host update <argv>` as its entry runs it: (exit status, stdout, stderr)."""
+    """`claudlobby host update <argv>` as its entry runs it: (exit status, stdout, stderr). `tty=None`: started with its
+    standard output closed."""
     capsys.readouterr()
     with monkeypatch.context() as patch:
         patch.setattr(updater, "__file__", str(computer.installation.bin / "claudlobby-update"))
         patch.setattr(updater.sys.stdout, "isatty", lambda: tty)
+        if tty is None:
+            patch.setattr(updater.sys, "stdout", None)  # as Python itself has it then
         if answer is not None:
             patch.setattr(updater, "apply_or_continue", lambda *_args, **_kwargs: answer)
         if follows is not None:
@@ -252,8 +293,8 @@ def _host_update(monkeypatch, capsys, computer, *argv, answer=None, follows=None
     return code, *capsys.readouterr()
 
 
-def _answer(dispatch="started", **changes):
-    record = {**_progress_record(), **changes}
+def _answer(dispatch="started", attempt=1, **changes):
+    record = {**_progress_record(), "job_dispatch": {"state": "pending", "attempt": attempt}, **changes}
     return {"update": record, "job": {"request_id": REQUEST, "dispatch": dispatch}}
 
 
@@ -287,6 +328,18 @@ def test_a_pipe_and_json_get_the_record_at_once(installed, monkeypatch, capsys, 
 
 
 @pytest.mark.parametrize("action", ["apply", "continue"])
+def test_a_command_with_its_output_closed_starts_the_update_and_says_nothing(
+        installed, monkeypatch, capsys, followed, action):
+    assert _host_update(monkeypatch, capsys, installed, action, answer=_answer(), follows=followed, tty=None) == (
+        0, "", "")
+    assert followed.asked == []
+
+
+FILES = (" It works with the files as they were when it was prepared: after a later edit, run this again when it is "
+         "done.")
+
+
+@pytest.mark.parametrize("action", ["apply", "continue"])
 def test_a_person_at_a_terminal_stays_with_the_update_that_was_started(
         installed, terminal, monkeypatch, capsys, followed, action):
     answer = _answer()
@@ -297,13 +350,23 @@ def test_a_person_at_a_terminal_stays_with_the_update_that_was_started(
 
 
 @pytest.mark.parametrize("action", ["apply", "continue"])
+def test_an_update_that_stopped_before_is_not_called_a_new_one(
+        installed, terminal, monkeypatch, capsys, followed, action):
+    """After a bad end `apply` can go on with the same update, which knows nothing of a later edit."""
+    answer = _answer(attempt=2)
+    code, out, _ = _host_update(monkeypatch, capsys, installed, action, answer=answer, follows=followed)
+    assert (code, followed.asked) == (6, [(REQUEST, True, False, True)])
+    assert out == (f"The update to {answer['update']['target']} goes on, as a job of its own."
+                   f"{FILES if action == 'apply' else ''} {ONLY_WATCHING}\n")
+
+
+@pytest.mark.parametrize("action", ["apply", "continue"])
 def test_the_same_command_joins_the_update_that_runs(
         installed, terminal, monkeypatch, capsys, followed, action):
     """`apply` was asked to take in the files as they are now, and says that this update does not."""
     answer = _answer("attached")
     code, out, _ = _host_update(monkeypatch, capsys, installed, action, answer=answer, follows=followed)
-    files = (" It works with the files as they were when it was prepared: after a later edit, run this again when it "
-             "has ended." if action == "apply" else "")
+    files = FILES if action == "apply" else ""
     assert (code, followed.asked) == (6, [(REQUEST, True, False, True)])
     assert out == f"The update to {answer['update']['target']} is running already.{files} {ONLY_WATCHING}\n"
 
@@ -314,7 +377,7 @@ def test_apply_does_not_take_the_start_of_a_team_for_an_update(
     code, out, err = _host_update(monkeypatch, capsys, installed, "apply", answer=answer, follows=followed)
     assert (code, out, followed.asked) == (6, "", [])
     assert err == ("claudlobby update: The start of a new team is running, so no update was started. To watch it: "
-                   f"{WATCH}. When it has ended, run this again.\n")
+                   f"{WATCH}. When it is done, run this again.\n")
     _, out, _ = _host_update(monkeypatch, capsys, installed, "continue", answer=answer, follows=followed)
     assert out == f"The start of a new team is running already. {ONLY_WATCHING}\n" and len(followed.asked) == 1
 
@@ -336,7 +399,8 @@ OTHER_COMMIT = "another frozen target is running; continue its original operatio
 
 
 @pytest.mark.parametrize("state, commit, said, script", [
-    ("running", "f" * 40, "is running, so no other update was started. To watch it: " + WATCH, OTHER_COMMIT),
+    ("running", "f" * 40, f"is running, so no other update was started. To watch it: {WATCH}. When it is done, run "
+     "this again.", OTHER_COMMIT),
     ("inactive", None, "Another terminal or program is at work on an update. Nothing was changed.",
      "update lock is occupied; native attachment is not established"),
     ("inactive", "f" * 40, "Another terminal or program is at work on an update. Nothing was changed.", OTHER_COMMIT)])
