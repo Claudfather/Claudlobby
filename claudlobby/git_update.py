@@ -3494,6 +3494,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 if (not named and not conversion and settled_update(record)
                         and record["target"] == target == _head(installation)):
                     # An update stops every bot, so one that would change nothing is not begun.
+                    _say("Checking whether there is anything to do. This can take a few minutes, and no bot is stopped "
+                         "for it.")
                     if (why := _something_to_do(store)) is None:
                         return record
                     _say(f"{why} So the update goes on.")
