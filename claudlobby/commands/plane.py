@@ -103,7 +103,7 @@ def cmd_plane_doctor(args) -> int:
 
         path = db_file(root)
         if not path.exists():
-            rung(True, "db", f"absent — recording blocked until host activation"
+            rung(True, "db", f"absent — recording blocked until the first setup"
                              f" initializes the plane: {path}")
         else:
             conn = connect_ro(path)

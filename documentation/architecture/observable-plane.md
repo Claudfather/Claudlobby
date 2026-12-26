@@ -482,7 +482,8 @@ host:
 The origin, socket and workspace pair are optional; without the workspace fields
 the service answers only `/owner`. Retain the foreground server's exact socket path when Serve
 already points at it. The socket directory must exist with mode 0700. Configuration
-uses literal arguments, not shell expansion; `script` is fixed to the sealed CLI.
+uses literal arguments, not shell expansion; `script` is fixed to `$CLAUDLOBBY_CLI`,
+the installed `claudlobby` command.
 Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
