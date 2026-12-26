@@ -81,7 +81,9 @@ from tests.test_plane_workspace_assertion import profile  # noqa: F401
 from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
 from tests.test_setup_commands import team_setup  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
+from tests.test_team_bot import TEAM as SHOP, join, wanted  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
+from tests.test_team_run_choices import computer  # noqa: F401
 from tests.test_team_settings import press  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
@@ -337,8 +339,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     quiet = computer("quiet")
     team = Team(quiet, moment)
     monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
-        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "settings_change": None,
-                "projects_change": None}})
+        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes",
+                "settings_change": None, "projects_change": None, "bot_change": None}})
     moment.ago(minutes=5)
     team.scan(library)
     moment.at = NOW
@@ -1420,6 +1422,29 @@ def settings(owner_clock, press):
 
 
 @pytest.fixture
+def more_bot(owner_clock, join):  # noqa: F811
+    samples = Samples()
+
+    def run(case, name, mark="cast.sol", *, decline=False, **more):
+        ran(samples, "add-bot", case, {"add_bot": {"fleet": SHOP, "bot": wanted(name, mark, **more)}},
+            lambda: join.channel, lambda: join(name, mark, decline=decline, **more))
+        return join.told()
+
+    run("said-no", "Sol", decline=True)
+    told = {"changing": run("a-bot-joins", "Sol")}
+    run("one-joins-already", "Max")
+    join.work()
+    told["done"] = join.told()
+    run("a-name-another-has", "Sol")
+    run("a-name-that-reads-like-the-person", "You")
+    run("could-not-start", "Pat", "cast.nova", voice="deadpan-wit", model="opus", job="Water the plants.")
+    join.waits_in_vain(f"{SHOP}/zoe")
+    told["refused"] = join.told()
+    samples.add("runs/add-bot", "what-the-overview-says", **told)
+    return samples
+
+
+@pytest.fixture
 def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     records = answer_run.Team(estate, tmp_path, monkeypatch)
@@ -1661,7 +1686,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "settings", "answers", "question_answers", "run_team", "updates", "start_again")
+          "settings", "more_bot", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

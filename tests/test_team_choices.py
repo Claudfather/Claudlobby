@@ -5,7 +5,8 @@ import pytest
 
 from claudlobby.config import FleetConfig, _coerce_bot, _display_name
 from claudlobby.known_values import is_known_model
-from claudlobby.team_choices import (ID_MAX, MODELS, VOICES, ChoicesRefused, Place, already_started, names, read)
+from claudlobby.team_choices import (
+    BOTS_MAX, ID_MAX, MODELS, VOICES, ChoicesRefused, Place, already_started, free_id, names, read, read_bot, takes_bot)
 from tests.package_fixtures import source_package
 
 PLACES = {"store.lead": Place("lead", "lead"), "cast.kay": Place("adviser", "customer-care"),
@@ -184,6 +185,36 @@ def test_a_taken_name_is_refused(code, raw, taken):
     with pytest.raises(ChoicesRefused) as refused:
         called(raw, **taken)
     assert refused.value.code == code
+
+
+def test_one_more_bot_is_checked_as_one_of_a_new_team():
+    raw = {key: value for key, value in bot(1, "cast.nova", " Zoë ", voice="deadpan-wit", job=" Water the plants. ").items() if key != "id"}
+    more = read_bot(raw, PLACES)
+    assert (more.place, more.name, more.voice, more.model, more.job) == ("cast.nova", "Zoë", "deadpan-wit", "sonnet", "Water the plants.")
+    for code, change in (("too_long", {"name": "x" * 41}), ("name_reads_as_person", {"name": "You"}), ("hidden_text", {"name": "a\u200bb"})):
+        with pytest.raises(ChoicesRefused) as refused:
+            read_bot({**raw, **change}, PLACES)
+        assert refused.value.code == code
+
+
+def test_one_more_bot_gets_the_first_free_name():
+    taken = {"zoe", "zoe-2", "helper"}
+    assert (free_id("Zoë", "helper", lambda name: name not in taken), free_id("李", "helper", lambda name: name not in taken)) == (
+        "zoe-3", "helper-2")
+    assert free_id("Max", "lead", lambda _name: True) == "max" and free_id("李", "lead", lambda _name: True) == "member"
+    assert free_id("Zoë", "helper", lambda _name: False) is None
+
+
+def test_which_team_takes_one_more_bot():
+    def team(*names, jobs=("project-team", "specialist-team"), **lead):
+        bots = {name: {"made_from": "cast.ivo", "expertise": ["project-team"]} for name in names}
+        bots[names[0]] |= {"expertise": list(jobs), "manages": list(names[1:]), **lead}
+        return {"manager": names[0], "bots": bots}
+    assert takes_bot(team("dee", "ivo")) == "yes"
+    assert takes_bot(team("dee")) == "works_alone" and takes_bot(team("dee", "ivo", jobs=("project-team",))) == "one_job"
+    assert takes_bot({"manager": "dee", "bots": {"dee": None}}) == takes_bot(team("dee", "ivo", made_from=None)) == "made_another_way" and takes_bot(team("dee", "ivo", manages=None)) == "one_job"
+    sizes = {size: takes_bot(team(*(f"b{n}" for n in range(size)))) for size in (BOTS_MAX - 1, BOTS_MAX)}
+    assert sizes == {BOTS_MAX - 1: "yes", BOTS_MAX: "full"}
 
 
 def test_what_is_offered_is_in_the_library():

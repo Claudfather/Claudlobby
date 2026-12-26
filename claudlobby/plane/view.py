@@ -1991,8 +1991,9 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       (provisional) part disclosed beside it, never absorbed.
     * `crew` — the bots on record now with their shown names, so a screen that has only the strip can
       name one. `bots` counts more: removed ones, and those only a message named.
-    * `mission`, `mission_more`, `settings_change`, `projects_change` — the team's saved mission, and where a change of
-      the team, of a bot or of the team's projects stands (`mission_read.missions`); None where nobody can tell, never "" for that.
+    * `mission`, `mission_more`, `takes_bot`, `settings_change`, `projects_change`, `bot_change` — the team's saved
+      mission, whether it takes one more bot, and where a change of the team, of a bot, of the team's projects or a bot that
+      joins stands (`mission_read.missions`); None where nobody can tell, never "" for that.
     * `presence` — `derive_presence` over the SAME scoped halves the
       presence panel uses; `live_poll` says whether the sampler answered.
     * `open` — the MATCHER's rule, `OPEN_ASSIGNMENTS_AT_SQL` per actor as

@@ -389,6 +389,7 @@
       "changing": {
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
         "mission_more": false,
+        "takes_bot": "made_another_way",
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
           "target": "team",
@@ -398,11 +399,13 @@
           "state": "changing",
           "busy": []
         },
-        "projects_change": null
+        "projects_change": null,
+        "bot_change": null
       },
       "done": {
         "mission": "Sell tea to people who like it.",
         "mission_more": false,
+        "takes_bot": "made_another_way",
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
           "target": "team",
@@ -412,11 +415,13 @@
           "state": "done",
           "busy": []
         },
-        "projects_change": null
+        "projects_change": null,
+        "bot_change": null
       },
       "refused": {
         "mission": "Sell tea to people who like it.",
         "mission_more": false,
+        "takes_bot": "made_another_way",
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000005",
           "target": "bot:engineer",
@@ -428,7 +433,8 @@
             "web-app/engineer"
           ]
         },
-        "projects_change": null
+        "projects_change": null,
+        "bot_change": null
       }
     }
   }

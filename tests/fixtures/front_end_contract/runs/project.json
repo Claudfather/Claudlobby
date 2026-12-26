@@ -338,6 +338,7 @@
       "changing": {
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
         "mission_more": false,
+        "takes_bot": "made_another_way",
         "settings_change": null,
         "projects_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
@@ -345,11 +346,13 @@
           "name": "notes",
           "state": "changing",
           "busy": []
-        }
+        },
+        "bot_change": null
       },
       "done": {
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
         "mission_more": false,
+        "takes_bot": "made_another_way",
         "settings_change": null,
         "projects_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
@@ -357,11 +360,13 @@
           "name": "notes",
           "state": "done",
           "busy": []
-        }
+        },
+        "bot_change": null
       },
       "refused": {
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
         "mission_more": false,
+        "takes_bot": "made_another_way",
         "settings_change": null,
         "projects_change": {
           "request_id": "00000000-0000-4000-8000-000000000005",
@@ -371,7 +376,8 @@
           "busy": [
             "web-app/engineer"
           ]
-        }
+        },
+        "bot_change": null
       }
     }
   }

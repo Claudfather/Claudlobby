@@ -17,6 +17,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 import json
 from pathlib import Path
+import re
 from uuid import uuid4
 
 import yaml
@@ -393,17 +394,22 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
                     splice=lambda content: splice_projects(content, edit["change"]), names=TEAM_FILES)
 
 
-def prove_candidate(current, candidate, rendered, edit, *, package, candidate_source, splice, names, stays=None):
+def prove_candidate(current, candidate, rendered, edit, *, package, candidate_source, splice, names, stays=None,
+                    joins=None, proves=None):
     """The candidate publishes ``splice`` of the team's declaration and nothing else; anything more is a conflict.
 
     Only ``names`` of the team's bots and the teams' stamps may differ from what is published: what a bot may do
     (its settings and hooks, its tools) is not among them unless ``names`` says so. ``stays(name, content)`` gives the
     part of one of those files that must be the same before and after; a file in a folder of skills goes by its name
-    there. ``candidate_source`` is the checkout the candidate was rendered from (the record's), when it is not this
+    there. ``joins`` is the one bot that the splice adds to the team: then its own service and what is made in its own
+    folder, where nothing is yet, may be there too, the computer's list of bots' names may gain it, and the bots after
+    it in the computer's start order may wait longer before they start (``_starts_later``).
+    ``proves(prior, spliced)`` gets this stage's two renders last, and raises for what else must hold.
+    ``candidate_source`` is the checkout the candidate was rendered from (the record's), when it is not this
     stage's own.
     """
     try:
-        _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays)
+        _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays, joins, proves)
     except MissionConflict:
         raise
     except (MissionError, ValueError, KeyError, TypeError, OSError, yaml.YAMLError, RecursionError) as exc:
@@ -483,7 +489,29 @@ def _staying(builder, target, stays):
     return {name: stays(name, builder.contents[file["sha256"]]) for name, file in files.items()}
 
 
-def _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays):
+#: How long a bot's service waits before it starts, so that not all of them start at once (``composer.bot_boot_delay_s``).
+_WAITS = re.compile(rb"^ExecStartPre=/bin/sleep [0-9]+\n", re.MULTILINE)
+
+
+def _starts_later(target, old, prior, spliced):
+    """Whether this published file is a service that one more bot on the computer gives another place in the start order,
+    and nothing else."""
+    before, after = prior.changes.get(target), spliced.changes.get(target)
+    if not target.endswith(".service") or before is None or after is None or before.after != old:
+        return False
+    was, now = (render.contents[change.after["sha256"]] for render, change in ((prior, before), (spliced, after)))
+    return _but_content(after.after) == _but_content(old) and _WAITS.sub(b"", was) == _WAITS.sub(b"", now)
+
+
+def _other_units(units, fleet, joins):
+    """The services but those of the bot that joins. With one, the content of the others is left to each file."""
+    if joins is None:
+        return units
+    return [{key: value for key, value in unit.items() if key != "sha256"} for unit in units
+            if (unit["scope"], unit["fleet"], unit["bot"]) != ("bot", fleet, joins)]
+
+
+def _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays, joins, proves):
     from .config_install import change_effect
     from .config_plan import ConfigChange
 
@@ -495,13 +523,20 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
     expected[fleet] = {**original, "fleet": proposed.decode()}
     if (current["fingerprint"] != edit["snapshot"] or expected != candidate["fleets"]
             or _digest(content) != edit["source"] or _digest(proposed) != edit["proposed"]
-            or current["units"] != candidate["units"]):
+            or _other_units(current["units"], fleet, joins) != _other_units(candidate["units"], fleet, joins)):
         raise MissionConflict("other team configuration changed; recompose refused")
     manifest = original["manifest"]
     if rendered.effects.get("authored_edit") != manifest:
         raise MissionConflict("reviewed declaration is missing from publication")
     changes = [change for change in rendered.changes if change.target != manifest]
     previous = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    home = Path(rendered.effects["bot_paths"][f"{fleet}/{joins}"][0]) if joins is not None else None
+
+    def of_the_new_bot(target):
+        return home is not None and Path(target).is_relative_to(home)
+
+    own = {change.target: change for change in changes if of_the_new_bot(change.target)}
+    changes = [change for change in changes if change.target not in own]
     # The builder proposes an ordinary directory only on its first creation.
     retained = {target for target, state in previous.items() if state["kind"] != "directory"}
     if retained != {change.target for change in changes if change.after["kind"] != "directory"}:
@@ -516,12 +551,20 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
     if not _same_shared_inputs(prior.inputs, spliced.inputs) or not _same_inputs(spliced, rendered, source, checkout):
         raise MissionConflict("configuration inputs changed during recompose")
     moved = (checkout, source) if source is not None and checkout is not None and checkout != source else None
-    team = _team_files(rendered.effects, fleet, names)
+    team = {target for target in _team_files(rendered.effects, fleet, names) if not of_the_new_bot(target)}
     if team != _team_files(prior.effects, fleet, names) or not _as_published(prior, previous, team):
         raise MissionConflict("the team's published files differ from its declaration; recompose refused")
     # Every stamp carries its compose time, and this team's its declaration's digest too.
     stamps = {str(Path(path).parent / "runtime" / "composed.json")
               for path in rendered.effects["fleet_manifests"].values()}
+    # A new bot's own service and files: nothing was there, and all of it is as this stage renders it.
+    if joins is not None and (
+            json.loads(json.dumps(spliced.effects["units"])) != candidate["units"]
+            or any(target in previous or change.before["node"]["kind"] != "absent" for target, change in own.items())
+            or {target: change.after for target, change in own.items()} != {
+                target: change.after for target, change in spliced.changes.items() if of_the_new_bot(target)}):
+        raise MissionConflict("the new bot differs from the reviewed change")
+    handles = str(package.installation.data_root / "runtime/_host/bot-handles") if joins is not None else None
     for change in changes:
         if change.after["kind"] == "directory" and change.target not in previous:
             raise MissionConflict("new runtime directories require a separate update")
@@ -543,5 +586,8 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
                 raise MissionConflict("rendered team files differ from the reviewed change")
             if stays is not None and _staying(prior, change.target, stays) != _staying(spliced, change.target, stays):
                 raise MissionConflict("the reviewed change reaches further into a team file than it may")
-        elif change.after != old or not as_ours:
+        elif not as_ours or change.after != old and not (joins is not None and (
+                change.target == handles or _starts_later(change.target, old, prior, spliced))):
             raise MissionConflict("other generated settings changed; recompose refused")
+    if proves is not None:
+        proves(prior, spliced)

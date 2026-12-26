@@ -334,6 +334,16 @@ without waiting for the bots. That update changes those lines of the team file a
 bots' own instructions and starts; a difference in what a bot may do ends it. The `overview` read tells each team's
 mission and where a change stands.
 
+### One more bot from the workspace
+
+The `add_bot` intent adds one bot to a team that runs already: the start carries `{"fleet", "bot"}`, the bot chosen as for a
+new team. It is refused as the `settings` intent is, then by `plan_bot` in `plane/team_bot.py`, which lists those refusals in
+order. Its one card, `add_bot`, says who the bot is, what it may do and asks first, what another bot may do because of
+it, and every bot that restarts. On its yes the computer dispatches one reviewed update (`bot_edit.py`) and answers
+`bot_joining` with its request ID. The team file gains what `bot add` writes for that bot
+(`bot_add.splice_bot`). What every bot may do is worked out for the card and again before anything stops: a difference that
+the card had no words for ends it. The `overview` read tells whether a team takes a bot, and where one that joins stands.
+
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).
 
