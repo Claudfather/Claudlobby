@@ -87,7 +87,7 @@ def _read(args) -> CommandOutput:
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError, require_current_schema
     from ..releases import ReleaseError
-    from ..task_queries import (TaskQueryError, assignment_delivery, list_tasks,
+    from ..task_queries import (TaskQueryError, assignment_delivery, list_tasks, read_instructions,
                                 show_assignment, show_task)
     from ..task_state import TaskStateError
 
@@ -159,14 +159,17 @@ def _read(args) -> CommandOutput:
                 view = show_assignment(conn, args.assignment_id, fleet_uid=bindings["fleet_uid"], prefix=True)
                 # The delivery, from the rows `assignment deliver` recorded (#2379).
                 delivery = assignment_delivery(conn, view.assignment)
+                state = read_instructions(conn, [view.assignment])[view.assignment.assignment_id].state
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         **_assignment_show_data(view),
-                        "delivery": asdict(delivery) if delivery else None}
+                        "delivery": asdict(delivery) if delivery else None, "instructions_state": state}
                 lines = (f"{view.assignment.assignment_id}\t{view.assignment.state}\t"
                          f"{view.task.task_id}",)
                 if delivery:
                     lines += (f"delivery\t{delivery.message_id}\t{delivery.receipt_observation}\t"
                               f"{delivery.integrity_verdict}",)
+                if state:
+                    lines += (f"instructions_state\t{state}",)
                 lines = note_prefix(data, lines, args.assignment_id, view.assignment.assignment_id)
         if args.public_command == "task.show":
             # Release the local read snapshot before waiting for remote PRs.

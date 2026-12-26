@@ -322,7 +322,8 @@
                 "shown": 2,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -800,7 +801,8 @@
                 "shown": 2,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -1053,7 +1055,8 @@
                 "shown": 1,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -1416,7 +1419,8 @@
                 "shown": 1,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -1585,7 +1589,8 @@
                 "shown": 0,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none"
             },
             "assignments": [
               {

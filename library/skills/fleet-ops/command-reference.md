@@ -29,6 +29,16 @@ On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
 workstream), and the text view groups the open tasks by workstream.
 
+How far an assignment's instructions got is its `instructions_state`: in `assignment show`,
+in the brief's `work.items[].assignment`, in `fleet status`'s `work_assignments`, and by
+assignment ID in the inbox's `work.instructions_states`.
+- `none`: no delivery is on record.
+- `typed`: they were typed, or may have been, and nothing shows yet that they arrived.
+- `received`: they arrived. That is not the bot's acceptance.
+- `not_in`: every attempt failed, or they arrived cut or altered.
+- null: the record can't tell (an older assignment that names no message, or a delivery
+  without an attempt on record), or a person holds the assignment.
+
 On the brief's `reports`:
 Unacknowledged report rows (`reports.unacked`) are in the fleet manager's view only, the
 oldest 50; any other view carries their number (`reports.count`) and the command that

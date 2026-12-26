@@ -1747,6 +1747,14 @@ def test_board_joins_canonical_task_delivery_not_only_dispatch_msg_id(tmp_path):
     assert rows[fine]["attention"] is False
     assert rows[fine]["delivery"]["integrity"] == "unconfirmed"
     assert rows[stray]["attention"] is False and rows[stray]["delivery"] is None
+    # How far the instructions got (#3578), on the card and on the task's own page. Without a delivery an older
+    # producer's assignment can't tell.
+    assert {name: rows[name]["current_assignment"]["instructions_state"] for name in (failed, queued, fine, stray)} == {
+        failed: "not_in", queued: "typed", fine: "typed", stray: None}
+    client = TestClient(create_app(tmp_path, package=source_package()))
+    page = client.get("/api/tasks/wi_" + "c1" * 16 + "?fleet=f").json()["data"]["task"]
+    assert page["delivery"] == {"message_id": "msg_" + "c1" * 16, "integrity": None}
+    assert page["current_assignment"]["instructions_state"] == "not_in"
 
 
 def test_overview_attention_is_the_boards_owning_fleet_count(tmp_path):
@@ -1781,9 +1789,9 @@ def test_overview_summary_skips_board_presentation_and_delivery_evidence(tmp_pat
     # only the board's presentation and extra evidence reads are unnecessary.
     def no_cards(*args, **kwargs):
         pytest.fail("overview constructed board presentation")
-    for name in ("_fetch_tasks", "_task_assignment", "_task_event"):
+    for name in ("_fetch_tasks", "_task_assignment", "_task_event", "read_instructions"):
         monkeypatch.setattr(view, name, no_cards)
-    for name in ("NUDGE_STATE_SQL", "ASSIGNMENT_DELIVERY_MSG_SQL", "DELIVERY_STATUS_SQL"):
+    for name in ("NUDGE_STATE_SQL", "DELIVERY_STATUS_SQL"):
         monkeypatch.setattr(view, name, "INVALID presentation-only SQL")
     body = client.get("/api/overview").json()
     assert body["state"] == "ok"
