@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import inspect
 import os
 import plistlib
 from datetime import datetime, timedelta, timezone
@@ -9,7 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import active_config, host_boot_record, job_runs
+from claudlobby import active_config, context, doctor, host_boot_record, job_runs
+from claudlobby.commands import host_jobs
+from claudlobby.commands._parsers import register_subparsers
 
 UTC = timezone.utc
 AHEAD = timezone(timedelta(hours=2))
@@ -320,3 +324,49 @@ def test_every_run_seen_is_said_as_that(tmp_path, monkeypatch):
 
 def test_a_computer_with_no_timed_job_gets_no_line(tmp_path, monkeypatch):
     assert job_runs.summary(Computer(tmp_path, monkeypatch).survey()) is None
+
+
+# -- the command and the doctor ----------------------------------------------
+
+def test_a_team_that_the_applied_settings_do_not_have_is_refused(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    real = computer.snapshot
+    monkeypatch.setattr(active_config, "read_current_config",
+                        lambda root, **kwargs: {**real(root), "fleets": {"example": {}}})
+    with pytest.raises(LookupError):
+        computer.survey("exmaple")
+
+
+def test_the_command_is_one_of_the_cli_and_gives_the_same_rows_to_a_program(tmp_path, monkeypatch):
+    parser = argparse.ArgumentParser()
+    register_subparsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["host", "job", "status", "--json"])
+    assert args.public_command == "host.job.status"
+
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
+    computer.ran("claudlobby-plane-prune", at(9, 5))
+    monkeypatch.setattr(context, "generated_selectors", lambda *, fleet=None: (None, None))
+    monkeypatch.setattr(context, "resolve_paths",
+                        lambda *, root=None: SimpleNamespace(root=tmp_path, package=computer.package))
+    monkeypatch.setattr(job_runs, "_now", lambda: NOW)
+    output = host_jobs.dispatch(SimpleNamespace(public_command="host.job.status", seed=False, fleet=None, root=None))
+    row, = output.data["jobs"]
+    assert (row["name"], row["state"], row["planned"], row["last_run"]) == (
+        "plane-prune", "missed", "2031-03-10T05:00:00+00:00", "2031-03-09T05:00:00+00:00")
+    assert any("plane-prune" in line for line in output.lines)
+
+
+def test_the_doctor_says_job_runs_once_for_an_installed_release_only(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
+    computer.ran("claudlobby-plane-prune", at(9, 5))
+    monkeypatch.setattr(job_runs, "_now", lambda: NOW)
+    fleet = SimpleNamespace(name="example")
+    report = doctor.DoctorReport()
+    doctor.check_job_runs(fleet, SimpleNamespace(root=tmp_path, package=computer.package), report)
+    assert [(check.name, check.status) for check in report.checks] == [("job runs", "warn")]
+    source = doctor.DoctorReport()
+    doctor.check_job_runs(fleet, SimpleNamespace(root=tmp_path, package=SimpleNamespace(installation=None)), source)
+    assert source.checks == []
+    assert "check_job_runs(fleet, paths, report)" in inspect.getsource(doctor.run_doctor)

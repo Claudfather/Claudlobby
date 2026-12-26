@@ -79,6 +79,10 @@ class Survey:
     issues: tuple[str, ...] = field(default=())  # what could not be read
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def systemd_schedule(text: str) -> Schedule | None:
     """The schedule one timer file states, or None where this cannot read it."""
     values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#"))
@@ -242,12 +246,14 @@ def survey(root: Path, package, fleet: str | None, *, now: datetime | None = Non
     """Every timed job that the applied settings give this computer and *fleet* (every team when None)."""
     from .config import load_host_jobs
 
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     snapshot = active_config.read_current_config(root, installation=package.installation,
                                                  revision=package.source_revision)
     placement = snapshot.get("supervision") or {}
     manager = placement.get("manager") or platform.system()
     linux = manager == "Linux"
+    if fleet is not None and fleet not in snapshot.get("fleets", {fleet: None}):
+        raise LookupError(fleet)
     native = Path(placement["directory"])
     issues = []
     try:
@@ -318,6 +324,18 @@ def survey(root: Path, package, fleet: str | None, *, now: datetime | None = Non
             verdict = judge(schedule, due, observed, on=on, written=written, offs=offs, linux=linux)
         jobs.append(Job(name, scope, team, verdict, due, observed))
     return Survey(tuple(jobs), zone, linux, tuple(issues))
+
+
+def payload(found: Survey, fleet: str | None) -> dict:
+    """The same rows for a program to read; times carry the computer's offset."""
+    def stamp(moment):
+        return moment.astimezone(found.zone).isoformat() if moment else None
+
+    return {"fleet": fleet, "not_read": list(found.issues), "jobs": [
+        {"name": job.name, "scope": job.scope, "fleet": job.fleet, "state": job.verdict.state,
+         "why": job.verdict.why, "planned": stamp(job.planned), "last_run": stamp(job.seen.started),
+         "last_result": job.seen.result if job.seen.started and not job.seen.running_since else None}
+        for job in found.jobs]}
 
 
 def _when(moment: datetime, zone) -> str:
