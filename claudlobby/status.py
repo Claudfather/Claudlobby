@@ -104,6 +104,8 @@ class BotStatus:
     work_assignments: tuple[OpenAssignment, ...] = ()
     work_issues: tuple[dict, ...] = ()
     work_unavailable: str = ""
+    #: Why no assignment's instructions_state could be read; "" when the read answered.
+    instructions_unavailable: str = ""
 
     @property
     def work_unresolved(self) -> bool:
@@ -524,6 +526,8 @@ def collect_fleet_status(
     plane_fleet = ""
     work = None
     work_unavailable = ""
+    instructions: dict[str, str | None] = {}
+    instructions_unavailable = ""
     plane, plane_unreachable = plane_session(paths)      # the overlay's fleet, else the manifest's
     if plane is not None:
         try:
@@ -541,11 +545,14 @@ def collect_fleet_status(
         except Exception as exc:                 # a schema the reader cannot use: say so, never blank
             plane_unreachable = f"the plane could not answer: {exc}"
         try:
-            read = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
+            work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
                                    fleet=plane.fleet, bot_names=list(fleet.bots))
-            instructions = read_instructions(plane.conn, [task.current_assignment for task in read.tasks
-                                                          if task.open and task.current_assignment is not None])
-            work = read
+            try:
+                instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
+                    plane.conn, [task.current_assignment for task in work.tasks
+                                 if task.open and task.current_assignment is not None]).items()}
+            except Exception as exc:             # the work itself was read: only this field is unknown
+                instructions_unavailable = str(exc)
         except Exception as exc:
             work_unavailable = f"the Task snapshot could not answer: {exc}"
         finally:
@@ -565,8 +572,9 @@ def collect_fleet_status(
             bs.open_assignments = bot_work.open_assignments
             bs.last_completed = bot_work.last_completed
             bs.work_assignments = tuple(
-                OpenAssignment(**asdict(one), instructions_state=instructions[one.assignment_id].state)
+                OpenAssignment(**asdict(one), instructions_state=instructions.get(one.assignment_id))
                 for one in bot_work.assignments)
+            bs.instructions_unavailable = instructions_unavailable
             bs.work_issues = tuple(asdict(issue) for issue in work.issues)
             bs.work_unavailable = bot_work.unavailable
         else:
@@ -1046,6 +1054,8 @@ def format_bot_detail(bs: BotStatus) -> str:
         told = (f", instructions {assignment.instructions_state}"
                 if assignment.state == "assigned" and assignment.instructions_state else "")
         lines.append(f"  Assignment: {assignment.assignment_id} / {assignment.task_id} ({assignment.state}{told})")
+    if bs.instructions_unavailable and bs.work_assignments:
+        lines.append(f"  Instructions: unknown ({bs.instructions_unavailable})")
     if bs.last_completed:
         lines.append(f"  Last:       {bs.last_completed}")
     if bs.work_unavailable:
@@ -1097,6 +1107,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "work_issues": list(bs.work_issues),
                 "work_unresolved": bs.work_unresolved,
                 "work_unavailable": bs.work_unavailable or None,
+                # why every instructions_state above is null, else null
+                "instructions_unavailable": bs.instructions_unavailable or None,
                 # #2243: null unless state is "stopped"
                 "stopped_since": bs.stopped_since,
                 "stopped_by": bs.stopped_by,
