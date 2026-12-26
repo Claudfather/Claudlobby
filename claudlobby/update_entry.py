@@ -376,7 +376,19 @@ def _switches(argv):
     return 0
 
 
+def _something_to_do(argv):
+    """Read-only entry, like `_switches`: what an update to this installed version would take in, in words, or null
+    (nothing_to_do.something_to_do). The updater holds the update lock meanwhile."""
+    from .nothing_to_do import something_to_do
+
+    directory, _ = argv
+    print(json.dumps(something_to_do(read_installation(Path(directory)).data_root)))
+    return 0
+
+
 def main(argv=None):
+    if argv is not None and argv[1:2] == ["something-to-do"]:
+        return _something_to_do(argv)
     if argv is not None and argv[1:2] == ["inspect"]:
         return _inspect(argv)
     if argv is not None and argv[1:2] == ["switches"]:

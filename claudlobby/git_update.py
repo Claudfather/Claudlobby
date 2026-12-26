@@ -410,7 +410,7 @@ def _newest_tested(installation, before, ref, tip, named):
     else:
         why = (f"The version named as tested, {named}, is not on the main line of {ref}, which this installation was "
                "prepared with.")
-    _say(f"{why} This update keeps your version, {before}, and takes in edited settings.")
+    _say(f"{why} Your version stays {before}.")
     return before
 
 
@@ -1301,6 +1301,9 @@ def _verify_inherited_lock(path, fd):
 #: Seconds a stage process may run without getting through a unit, or, in a stage with
 #: no units, at all. The longest honest step is a bot's 900 s capture wait (#2734).
 _STAGE_TIMEOUT = 1200
+#: What the look for something to do may take, which searches for the bots' sessions for up to a minute. After it the
+#: update goes on.
+_LOOK_TIMEOUT = 300
 #: Seconds between looks at the record while a stage runs.
 _STAGE_POLL = 5
 #: The stages that work through units, and the progress field a finished one sets.
@@ -1968,6 +1971,24 @@ def _changed_switches(installation, fingerprint, *, source, python, timeout=None
             f"{row['was'] or 'not set'} and "
             + (said.get(row["now"], "is no longer 0 or 1 in {}").format(row["file"]) if row["file"]
                else "no .env file sets it now") for row in json.loads(answer.stdout)]
+
+
+def _something_to_do(store):
+    """What an update to the installed version would take in, in words, or None when it would change nothing
+    (``nothing_to_do.something_to_do``). The installed application looks, and only reads. Whatever it cannot tell
+    counts as something to do, so a look that fails holds no update back."""
+    installation = store.installation
+    python = installation.environment / "bin/python"
+    try:
+        said = json.loads(subprocess.run(
+            [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(installation.source), str(installation.directory),
+             "something-to-do"], cwd=installation.data_root, env=_application_environment(installation, python),
+            capture_output=True, text=True, timeout=_LOOK_TIMEOUT, check=True).stdout)
+        if said is not None and not isinstance(said, str):
+            raise ValueError("no sentence came back")
+        return said
+    except _READ_ERRORS as exc:
+        return f"Whether there is anything to do could not be found out: {_unread(exc).rstrip('.')}."
 
 
 def _unread(exc):
@@ -3469,7 +3490,15 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         authorized = _authorize_operator(store, **options)
         if not pending:
             if from_prepared_remote:
-                target = _fetch_prepared_target(installation, target)
+                named, target = target is not None, _fetch_prepared_target(installation, target)
+                if (not named and not conversion and settled_update(record)
+                        and record["target"] == target == _head(installation)):
+                    # An update stops every bot, so one that would change nothing is not begun.
+                    _say("Checking whether there is anything to do. This can take a few minutes, and no bot is stopped "
+                         "for it.")
+                    if (why := _something_to_do(store)) is None:
+                        return record
+                    _say(f"{why} So the update goes on.")
             if target is None:
                 return record
             intent = {'initialization_scope': initial_scope} if initial_scope is not None else {}
@@ -3547,6 +3576,10 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
             store.save(record)
             return {"update": record, "dispatch": "prepared", "message": f"{TEAM_PREPARED} Review it with claudlobby "
                     "host update status. To start it, run claudlobby host update continue again."}
+        if from_prepared_remote and target is None and not _pending(record):
+            return {"update": record, "dispatch": "nothing_to_do", "message": "Nothing to do: every running bot already "
+                    "has this version and the newest settings and keys, so none was stopped. To restart them all anyway, "
+                    f"for example for a new sign-in or plugin: claudlobby host update apply {record['target']}"}
         closed = None if stood is None or record is not None and record["request_id"] == stood["request_id"] \
             else _read_closed(store.state, stood["request_id"])
         if closed is not None and not _pending(record):
