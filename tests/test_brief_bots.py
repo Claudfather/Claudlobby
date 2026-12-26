@@ -89,6 +89,9 @@ def test_the_section_reads_as_a_manager_needs_it():
 SAID = [
     (_bot("a", "down", last_heartbeat=NOW - HOUR), "needs_a_person", "down, last seen 1h00m ago; nothing open"),
     (_bot("b", "down", last_heartbeat=None), "needs_a_person", "down, no heartbeat on record; nothing open"),
+    (_bot("s", "unknown", tmux_alive=False, turn=_turn("cut_off")), "needs_a_person",
+     "unknown, its session is gone and nobody can tell whether it was stopped on purpose, in the middle of a turn; "
+     "nothing open"),
     (_bot("c", "signed_out", signed_out_since=_z(NOW - 9 * MIN), turn=_turn("failed", 9 * MIN, "authentication")),
      "needs_a_person", "signed out of Claude for 9m; nothing open"),
     (_bot("d", "first_use", first_use=FirstUse("trust-folder")), "needs_a_person",
@@ -132,12 +135,22 @@ def test_those_that_need_a_person_come_first_and_the_manager_last_in_its_group()
     order = [row["bot"] for row in rows]
     groups = list(dict.fromkeys(group for _bot, group, _said in SAID))
     assert [row["group"] for row in rows] == sorted((row["group"] for row in rows), key=groups.index)
-    assert order[:6] == ["f", "e", "d", "b", "a", "c"], "in the team's own order, and the manager's line last"
-    assert order[6:10] == ["j", "i", "h", "g"]
+    assert order[:7] == ["f", "e", "d", "s", "b", "a", "c"], "in the team's own order, and the manager's line last"
+    assert order[7:11] == ["j", "i", "h", "g"]
     assert lines[0] == (
-        "BOTS (18): 1 after a failed turn, 1 quiet in the middle of a turn, 1 at Claude's first-use screens, "
-        "2 down, 1 signed out of Claude, 4 unknown, 3 waiting, 1 idle with open work, 1 idle, 1 working, "
+        "BOTS (19): 1 after a failed turn, 1 quiet in the middle of a turn, 1 at Claude's first-use screens, "
+        "5 unknown, 2 down, 1 signed out of Claude, 3 waiting, 1 idle with open work, 1 idle, 1 working, "
         "1 stopped on purpose, 1 restarting for an update")
+
+
+def test_no_count_shows_the_inner_name_of_a_group():
+    turns = (None, _turn("quiet", HOUR), _turn("failed", HOUR, "server_error"), _turn("cut_off"))
+    for state in ("working", "idle", "blocked", "stale", "unknown", "down", "signed_out", "first_use", "stopped",
+                  "restarting"):
+        for turn in turns:
+            for titles in ((), ("One",)):
+                (_row,), lines = _team(_bot("ada", state, *titles, turn=turn))
+                assert lines[0].startswith("BOTS (1): 1 ") and "_" not in lines[0], (state, turn, lines[0])
 
 
 def test_a_big_team_is_cut_in_the_text_and_says_so():
@@ -183,6 +196,10 @@ def test_without_the_plane_a_bot_is_unknown_whether_its_session_is_there_or_not(
     why = "the plane could not be read"
     assert lines[1:] == [f"  ada  unknown, {why}; open work unknown ({why}); context 40k",
                          f"  ben  unknown, its session is gone and {why}; open work unknown ({why}); context 40k"]
+    (row,), lines = _team(_bot("ben", "unknown", tmux_alive=False, plane_unreachable=gone, turn=_turn("cut_off")))
+    assert row["group"] == "needs_a_person"
+    assert lines == ["BOTS (1): 1 unknown", f"  ben  unknown, its session is gone and {why}, in the middle of a turn; "
+                     "nothing open; context 40k"]
 
 
 # --- the brief itself, on a throwaway plane --------------------------------------------

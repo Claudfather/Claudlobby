@@ -147,7 +147,8 @@ def _kind(row: dict) -> str:
     return {"down": "down", "signed_out": "signed out of Claude", "first_use": "at Claude's first-use screens",
             "stopped": "stopped on purpose", "restarting": "restarting for an update"}.get(row["state"]) or {
         "quiet": "quiet in the middle of a turn", "failed": "after a failed turn"}.get(turn) or {
-        "idle_with_work": "idle with open work"}.get(row["group"], row["group"])
+        # A turn was open, the session is gone and nobody can say why: it needs a look and counts as unknown.
+        "needs_a_person": "unknown", "idle_with_work": "idle with open work"}.get(row["group"], row["group"])
 
 
 def _stands(row: dict) -> str:
@@ -176,7 +177,7 @@ def _stands(row: dict) -> str:
     if row["group"] == "waiting":
         return f"waiting, {_WINDOW_WAITS[row['pane_state']]}"
     if why := row["unreadable"].get("state"):
-        return f"unknown, {why}"
+        return f"unknown, {why}" + (", in the middle of a turn" if turn else "")
     said = " ".join(filter(None, (state, ago)))
     if state == "idle":
         said += {"idle_with_work": " with open work", "idle": ", nothing open"}.get(row["group"], "")
