@@ -601,6 +601,96 @@ def test_native_owner_service_can_send_once_with_exact_grant(native_owner_gatewa
                if name in {'svc_inventory_properties', 'svc_bot_unit_owned_by'})
 
 
+def _proofs(host):
+    return [name for name, _ in host.calls].count('svc_activation_assert_external')
+
+
+def test_a_send_and_the_look_at_its_proof_share_one_process_proof_and_no_other_does(
+        native_owner_gateway, monkeypatch):
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    calls = native_receiver(monkeypatch)
+    observed = adapter.send_and_inspect(reader, text='one request', **options)
+    assert observed.receiver.integrity_verdict == 'delivered' and _proofs(host) == 1
+    # Nothing of it is left for whoever asks next, on the same object either.
+    with pytest.raises(AccessDenied, match='generated_context_refused'):
+        adapter._authorize(reader, options['fleet_uid'], options['expected_grant'])
+    adapter.inspect(reader, **options)
+    assert _proofs(host) == 2
+    adapter.send_and_inspect(reader, text='one request', **options)
+    assert _proofs(host) == 3 and len(calls) == 1
+    host.external_result = 0
+    for look in (lambda: adapter.inspect(reader, **options),
+                 lambda: adapter.send_and_inspect(reader, text='one request', **options)):
+        with pytest.raises(AccessDenied, match='generated_context_refused'):
+            look()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('selector', ['CLAUDLOBBY_ROOT', 'CLAUDLOBBY_CLI', 'BOT_ID'])
+def test_a_selector_that_changes_after_the_send_refuses_the_look_at_its_proof(
+        native_owner_gateway, monkeypatch, selector):
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    calls = native_receiver(monkeypatch)
+    look = OwnerMessages._inspect
+    def changed(self, *args, **kwargs):
+        monkeypatch.setenv(selector, 'wrong')
+        return look(self, *args, **kwargs)
+    monkeypatch.setattr(OwnerMessages, '_inspect', changed)
+    with pytest.raises(AccessDenied, match='generated_context_refused'):
+        adapter.send_and_inspect(reader, text='sent before the change', **options)
+    assert len(calls) == 1 and _proofs(host) == 1
+
+
+@pytest.mark.parametrize('failure', ['send', 'proof'])
+def test_the_look_after_a_failed_send_proves_the_process_itself(native_owner_gateway, monkeypatch, failure):
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    calls = native_receiver(monkeypatch, received=False)
+    monkeypatch.setattr(OwnerMessages, '_inspect', lambda *a, **k: pytest.fail('looked inside the failed send'))
+    if failure == 'proof':
+        host.external_result = 0
+    with pytest.raises(CommandFailure if failure == 'send' else AccessDenied):
+        adapter.send_and_inspect(reader, text='not confirmed', **options)
+    assert len(calls) == (1 if failure == 'send' else 0) and _proofs(host) == 1
+    host.external_result = 0
+    with pytest.raises(AccessDenied, match='generated_context_refused'):
+        adapter.inspect(reader, **options)
+    assert _proofs(host) == 2
+
+
+def test_two_requests_at_the_same_moment_never_share_a_process_proof(native_owner_gateway, monkeypatch):
+    """One waits between its send and its look; the other meets no proof but its own."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    native_receiver(monkeypatch)
+    sent, go_on, look = threading.Event(), threading.Event(), OwnerMessages._inspect
+    first = threading.local()
+    def held(self, *args, **kwargs):
+        if getattr(first, 'is_it', False):
+            sent.set()
+            assert go_on.wait(20)
+        return look(self, *args, **kwargs)
+    monkeypatch.setattr(OwnerMessages, '_inspect', held)
+    def send():
+        first.is_it = True
+        return adapter.send_and_inspect(reader, text='the first one', **options)
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(send)
+        try:
+            assert sent.wait(20) and _proofs(host) == 1
+            with pytest.raises(AccessDenied, match='generated_context_refused'):
+                adapter._authorize(reader, options['fleet_uid'], options['expected_grant'])
+            assert adapter.inspect(reader, **options).receiver.integrity_verdict == 'delivered'
+            assert _proofs(host) == 2
+            host.external_result = 0
+            with pytest.raises(AccessDenied, match='generated_context_refused'):
+                adapter.inspect(reader, **options)
+        finally:
+            go_on.set()
+        assert waiting.result(20).receiver.integrity_verdict == 'delivered'
+    assert _proofs(host) == 3
+
+
 @pytest.fixture
 def native_owner_gateway_with_template(cold, monkeypatch):
     return native_owner_gateway.__wrapped__(cold, monkeypatch, with_template=True)

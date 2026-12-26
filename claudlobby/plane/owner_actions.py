@@ -232,12 +232,12 @@ class OwnerActions:
             if action == "send":
                 raise ActionNotStarted(exc) from exc
             raise
-        conflicting_send = False
+        observed, conflicting_send = None, False
         if action == "send":
             # Every failure from adapter entry onward is potentially post-effect.
             try:
                 with phase("send"):
-                    adapter.send(reader, **options, text=payload["body"], provenance=provenance)
+                    observed = adapter.send_and_inspect(reader, **options, text=payload["body"], provenance=provenance)
             except (AccessDenied, AccessUnavailable):
                 raise
             except ReceiptConflict:
@@ -254,8 +254,9 @@ class OwnerActions:
                 self._recheck(reader, context, grant)
                 return {"version": 1, **{key: payload[key] for key in fields},
                         "status": "unknown"}
-            with phase("inspect"):
-                observed = adapter.inspect(reader, **options)
+            if observed is None:
+                with phase("inspect"):
+                    observed = adapter.inspect(reader, **options)
             if action == "send":
                 # Recovery may find an older use of this UUID after validation
                 # or activation failed before the canonical reservation check.

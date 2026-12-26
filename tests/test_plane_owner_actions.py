@@ -129,12 +129,12 @@ def test_source_or_grant_revoked_during_effect_hides_response(message_http, monk
     _, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = metadata(context(client), ctx.bots["worker"].uid)
-    original = owner_actions.OwnerMessages.inspect
+    original = owner_actions.OwnerMessages._inspect
     def revoke(self, *args, **kwargs):
         observed = original(self, *args, **kwargs)
         adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
         return observed
-    monkeypatch.setattr(owner_actions.OwnerMessages, "inspect", revoke)
+    monkeypatch.setattr(owner_actions.OwnerMessages, "_inspect", revoke)
     response = post(client, "send", {**request, "body": "Already admitted"})
     assert response.status_code == 403 and response.json() == {"state": "denied"}
     assert len(calls) == 1
@@ -344,13 +344,13 @@ def test_post_adapter_failure_never_marks_not_started(message_http, monkeypatch,
     calls = native_receiver(monkeypatch)
     request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Admitted effect"}
     if where == "adapter":
-        original = owner_actions.OwnerMessages.send
+        original = owner_actions.OwnerMessages._send
         def revoke(self, *args, **kwargs):
             result = original(self, *args, **kwargs)
             adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
             from claudlobby.plane.owner_access import AccessDenied
             raise AccessDenied("private post effect refusal")
-        monkeypatch.setattr(owner_actions.OwnerMessages, "send", revoke)
+        monkeypatch.setattr(owner_actions.OwnerMessages, "_send", revoke)
     else:
         def broken(*args): raise KeyError("private response error")
         monkeypatch.setattr(app.connected_actions.actions, "admit_response", broken)
@@ -433,13 +433,13 @@ def test_same_actor_reallow_during_inspection_hides_effect_result(message_http, 
     _, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = metadata(context(client), ctx.bots["worker"].uid)
-    original = owner_actions.OwnerMessages.inspect
+    original = owner_actions.OwnerMessages._inspect
     def rotate_after_inspect(self, *args, **kwargs):
         observed = original(self, *args, **kwargs)
         reallow_same_actor(adapter, owner, ctx)
         return observed
     with monkeypatch.context() as held:
-        held.setattr(owner_actions.OwnerMessages, "inspect", rotate_after_inspect)
+        held.setattr(owner_actions.OwnerMessages, "_inspect", rotate_after_inspect)
         response = post(client, "send", {**request, "body": "Admitted old generation"})
     assert response.status_code == 403 and response.json() == {"state": "denied"}
     assert len(calls) == 1
