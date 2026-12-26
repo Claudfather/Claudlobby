@@ -115,9 +115,9 @@ def test_the_state_of_a_bridge_is_its_fault_and_not_how_it_stands(paths):  # noq
 
 def test_two_problems_of_one_name_say_what_differs(paths):  # noqa: F811
     failed = {"script": "a.sh", "exit_code": 1}
-    _record(paths, *(("service_down", ago, {"unit": "alex.service", "state": "failed", "session": session})
-                     for ago, session in ((40, "up"), (30, "missing"))),
-            *(("script_error", ago, failed | {"message": message}) for ago, message in ((20, "no list"), (10, "x" * 99))))
+    down = {"unit": "alex.service", "state": "failed"}
+    _record(paths, ("service_down", 40, down | {"session": "up"}), ("service_down", 30, down | {"session": "missing"}),
+            ("script_error", 20, failed | {"message": "no list"}), ("script_error", 10, failed | {"message": "x" * 99}))
     long = "exit_code 1, message " + "x" * 39 + "…"  # cut at 60 characters
     assert _brief(paths)[1][1:] == [f"  script_error          a.sh  {long}  once, 09-02 11:55",
                                     "  script_error          a.sh  exit_code 1, message no list  once, 09-02 11:45",
