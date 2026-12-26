@@ -45,6 +45,13 @@ setup_log_dir "$LOG"
 TS=$(ts_iso)
 FLEET="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
 
+# Each start of the computer goes on record once, with how the boot before it
+# ended (`claudlobby host boots` reads it). It records only, and a failure of
+# it is only logged. It runs as the check ends, however it ends: its reads can
+# take a while, and an alert does not wait for them. This trap replaces the
+# shared library's own, so it calls that one's cleanup.
+trap 'claudlobby_cli --root "$CLAUDLOBBY_ROOT" _host-boot-tick >>"$LOG" 2>&1 </dev/null || true; _lc_cleanup' EXIT
+
 # --- Probe 1: under-voltage / throttling (Raspberry Pi vcgencmd) --------------
 # get_throttled returns throttled=0xN. Bit 0 under-voltage NOW, 1 arm-freq-cap
 # NOW, 2 throttled NOW, 3 soft-temp-limit NOW; bits 16-19 are the same four as

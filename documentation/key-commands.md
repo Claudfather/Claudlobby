@@ -80,6 +80,7 @@ claudlobby host job show <job>  # one host job's effective settings
 claudlobby host channels check  # computer-wide channel-plugin approvals; "approve" writes them
 claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
+claudlobby host boots  # each start of this computer on record, and whether an orderly shutdown had begun before it
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
 claudlobby host usage-reading show  # the readings that stand now, with their age

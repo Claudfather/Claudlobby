@@ -496,6 +496,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # A person wrote down how much of the week's limit is used (usage_reading, #2461). An event of no team,
     # because all teams on the computer can use the same login. Kept for good.
     "usage_reading": "notice",
+    # Each start of the computer, with how the boot before it ended (host_boot_record, #1644, #995). An event of
+    # no team. Kept for good: one row a boot.
+    "host_rebooted": "notice",
 }
 
 # ---------------------------------------------------------------------------
