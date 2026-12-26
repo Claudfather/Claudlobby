@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..utilization import compute_busy_pct, find_state_transition
 from .queries import fleet_alias_range
-from .time import instant_key, register_instant_key
+from .time import first_row_since, instant_key, register_instant_key
 
 # Fleet scope is applied IN SQL (an alias range) — the lens measured
 # 730 ms at 21 bots × 7 d when every fleet's rows were fetched and parsed
@@ -37,6 +37,10 @@ HEARTBEAT_SERIES_SQL = (
     "SELECT i.alias AS alias, m.occurred_at AS occurred_at, m.value AS value"
     " FROM identity_registry i CROSS JOIN metric_samples m"
     "  ON m.subject_uid = i.uid AND m.metric = 'bot.heartbeat'"
+    # Where the window can begin in the record (first_row_since): the index ends
+    # with this number and has no time in it, so without a first number each
+    # bot's samples are all read, back to the oldest one kept.
+    "  AND m.ingest_seq >= ?"
     # The text bound only narrows the rows the instant key reads: it sits a day
     # below the window in UTC, and ingest writes every occurred_at as an aware
     # isoformat, whose offset is under a day. The instant key alone decides the
@@ -73,7 +77,8 @@ def _samples(conn, sql: str, now: datetime, fleet: str | None, days: int, bot: s
     floor = (start - timedelta(days=1)).astimezone(timezone.utc).isoformat()
     # Fetched whole before parsing: over the live cursor, the snapshot would be
     # held while every one of tens of thousands of rows is parsed (#1905).
-    return conn.execute(sql, (floor, since, fleet, fleet, fleet, bot, bot, bot)).fetchall()
+    return conn.execute(sql, (first_row_since(conn, start), floor, since,
+                              fleet, fleet, fleet, bot, bot, bot)).fetchall()
 
 
 def down_moments(conn, *, now: datetime, fleet: str, days: int = 7) -> dict[str, list[datetime]]:
