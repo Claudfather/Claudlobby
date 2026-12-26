@@ -21,7 +21,7 @@
       }
     },
     "said-no": {
-      "about": "The card: the projects the team would have, and every bot that would restart. Nothing changed.",
+      "about": "The card: the projects the team would have, and every bot that would restart, with its step. Nothing changed.",
       "world": "project",
       "request": {
         "project": {
@@ -34,6 +34,23 @@
         {
           "action": "new_project",
           "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
             "expires_at": 1800000600.0,
             "fleet": "web-app",
             "name": "notes",
@@ -44,12 +61,7 @@
               "first-project",
               "notes"
             ],
-            "request_id": "00000000-0000-4000-8000-000000000001",
-            "restart": [
-              "web-app/engineer",
-              "web-app/lead",
-              "web-app/reviewer"
-            ]
+            "request_id": "00000000-0000-4000-8000-000000000001"
           }
         }
       ],
@@ -59,7 +71,7 @@
       }
     },
     "a-new-project": {
-      "about": "Under way. Follow `team.projects_change` in setup/state.",
+      "about": "Under way. Follow `projects_change` in reads/overview.",
       "world": "project",
       "request": {
         "project": {
@@ -72,6 +84,23 @@
         {
           "action": "new_project",
           "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
             "expires_at": 1800000600.0,
             "fleet": "web-app",
             "name": "notes",
@@ -82,12 +111,7 @@
               "first-project",
               "notes"
             ],
-            "request_id": "00000000-0000-4000-8000-000000000002",
-            "restart": [
-              "web-app/engineer",
-              "web-app/lead",
-              "web-app/reviewer"
-            ]
+            "request_id": "00000000-0000-4000-8000-000000000002"
           }
         }
       ],
@@ -144,6 +168,23 @@
         {
           "action": "remove_project",
           "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
             "expires_at": 1800000600.0,
             "fleet": "web-app",
             "name": "notes",
@@ -153,12 +194,7 @@
             "projects": [
               "first-project"
             ],
-            "request_id": "00000000-0000-4000-8000-000000000004",
-            "restart": [
-              "web-app/engineer",
-              "web-app/lead",
-              "web-app/reviewer"
-            ]
+            "request_id": "00000000-0000-4000-8000-000000000004"
           }
         }
       ],
@@ -181,6 +217,23 @@
         {
           "action": "add_project",
           "scope": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
             "expires_at": 1800000600.0,
             "fleet": "web-app",
             "name": "notes",
@@ -191,12 +244,7 @@
               "first-project",
               "notes"
             ],
-            "request_id": "00000000-0000-4000-8000-000000000005",
-            "restart": [
-              "web-app/engineer",
-              "web-app/lead",
-              "web-app/reviewer"
-            ]
+            "request_id": "00000000-0000-4000-8000-000000000005"
           }
         }
       ],
@@ -283,6 +331,48 @@
         "installation_changed",
         "other"
       ]
+    },
+    "what-the-overview-says": {
+      "about": "The team's fields in reads/overview while the first change runs, after it, and after the last one, whose bots never all paused. That one stopped and changed nothing, and it can be asked for again.",
+      "world": "project",
+      "changing": {
+        "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+        "mission_more": false,
+        "mission_change": null,
+        "projects_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "does": "add",
+          "name": "notes",
+          "state": "changing",
+          "busy": []
+        }
+      },
+      "done": {
+        "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+        "mission_more": false,
+        "mission_change": null,
+        "projects_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "does": "add",
+          "name": "notes",
+          "state": "done",
+          "busy": []
+        }
+      },
+      "refused": {
+        "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
+        "mission_more": false,
+        "mission_change": null,
+        "projects_change": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "does": "add",
+          "name": "notes",
+          "state": "refused",
+          "busy": [
+            "web-app/engineer"
+          ]
+        }
+      }
     }
   }
 }

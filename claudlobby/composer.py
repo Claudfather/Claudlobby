@@ -179,11 +179,37 @@ def _compose_expertise(
 # ----------------------------------------------------------------------
 
 
+_BLOCK = re.compile(r" {0,3}<(?:[?!]|(?:script|pre|style|textarea)(?:[\s>]|$))", re.IGNORECASE)
+_FENCE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)")
+_TAG = re.compile(r" {0,3}</?[A-Za-z]")
+_ONE_LINE = re.compile(r"""[ ]{0,3}(?:\#{1,6}(?:\s|$)
+    |\[(?:[^\[\]\\]|\\.)+\]:\s*(?:<[^<>]*>|[^\s<]\S*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*$)""", re.VERBOSE)
+
+
+def _keeps_to_its_part(text: str) -> bool:
+    """Whether this text, as it was written, is one part of the file and no more."""
+    lines, opened, fenced, tagged = re.split(r"\r\n?|\n", text), None, False, False
+    for line in lines:
+        if opened is None and _BLOCK.match(line):
+            return False
+        tagged = tagged or opened is None and _TAG.match(line) is not None
+        if fence := _FENCE.match(line):
+            margin, marks, rest = fence.groups()
+            if opened is None:
+                opened = marks if marks[0] == "~" or "`" not in rest else None
+            elif marks.startswith(opened) and not rest.strip(" \t"):
+                opened = None
+            fenced = True
+            if margin and len(lines) > 1:  # it may belong to a list
+                return False
+    return opened is None and not (fenced and tagged) and not (len(lines) == 1 and _ONE_LINE.match(text))
+
+
 def _own_words(text: str) -> str:
-    """A mission or a job as its owner wrote it, as plain words in a bot's instructions.
+    """A mission or a job as its owner wrote it, as plain words in a bot's instructions, always kept to its own part.
 
     One with signs of markup stands in a code block. Any other stays as it is, so no other team's file changes."""
-    if "@" not in text and "<!--" not in text:
+    if "@" not in text and "<!--" not in text and _keeps_to_its_part(text):
         return text
     fence = "`" * max(3, 1 + max(map(len, re.findall("`+", text)), default=0))
     return f"{fence}\n{text}\n{fence}"

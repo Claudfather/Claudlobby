@@ -938,11 +938,12 @@ def test_computer_with_the_project_key_takes_the_same_route(installed, tmp_path)
     assert snapshot(home) == before
 
 
-# The computer run's running-team intent: run_team, held to the same rules as the project key.
+# The computer run's running-team and mission intents: run_team and mission, held to the same rules as the project key.
+@pytest.mark.parametrize("key", ["run_team", "mission"])
 @pytest.mark.parametrize("extra", [{}, {"update_record": RECORD}, {"binding_sha256": None}])
-def test_prelude_computer_request_takes_the_running_team_key(extra):
+def test_prelude_computer_request_takes_the_running_team_and_mission_keys(extra, key):
     module = payload()
-    raw = frame(**{"update_record": None, "run_team": True, **extra})
+    raw = frame(**{"update_record": None, key: True, **extra})
     assert read_with(module, raw, "computer") == json.loads(raw)
 
 
@@ -955,8 +956,16 @@ def test_prelude_computer_request_takes_the_running_team_key(extra):
     *[(action, frame(run_team=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, run_team=True)) for action in ("setup", "status", "api")],
     ("computer", frame(update_record=RECORD, binding_sha256=None, run_team=True)),  # a record the page never read
+    *[("computer", frame(update_record=None, mission=value))
+      for value in (False, None, 1, "true", {"fleet": "web-app", "target": "team", "text": "Sell tea."})],
+    *[("computer", frame(update_record=None, mission=True, **{other: True}))
+      for other in ("link_claude", "start_team", "answer", "project", "run_team")],
+    ("computer", frame(mission=True)),
+    *[(action, frame(mission=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, mission=True)) for action in ("setup", "status", "api")],
+    ("computer", frame(update_record=RECORD, binding_sha256=None, mission=True)),
 ])
-def test_prelude_running_team_key_refuses_anything_else(action, raw):
+def test_prelude_running_team_and_mission_keys_refuse_anything_else(action, raw):
     module = payload()
     with pytest.raises(module.Refusal) as error:
         read_with(module, raw, action)
