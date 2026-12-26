@@ -212,6 +212,18 @@ svc_start_cause_note() {
     return 0
 }
 
+# svc_bot_start_loop <unit>: one word for this unit's start, for the Python readers (host doctor). It is
+# service_is_crash_looping's (lib-common.sh), and `overdue` where that says `starting` and
+# service_is_starting no longer does: a start past its time. The watchdogs ask both. Reads only.
+svc_bot_start_loop() (
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    service_is_crash_looping "$1" || true
+    if [ "$CRASH_LOOP_VERDICT" = starting ] && ! service_is_starting "$1"; then
+        CRASH_LOOP_VERDICT=overdue
+    fi
+    printf '%s\n' "$CRASH_LOOP_VERDICT"
+)
+
 # The note itself, in a subshell that loads lib-common.sh (a no-op where it is
 # already loaded). Every refusal is said here and returns 0, so a nonzero rc
 # means the load itself failed: lib-common.sh exits when it cannot start.
@@ -789,25 +801,40 @@ _svc_stop_look_locked() {
 
 # svc_background_name <pane_pid>
 # The name of the program a bot left running in the background, or nothing when that
-# is not one name. Claude Code runs a command in a shell that loads its own snapshot
-# file; the program is that shell's child. Only the name is printed, never the
-# arguments, which can hold a secret: some programs put them in their title, so it is
-# the first word. A path with a space in it may be a folder name or a path and its
-# arguments: nobody can tell, so that program has no name.
+# is not one name.
 svc_background_name() {
-    case "$1" in ''|*[!0-9]*) return 0 ;; esac
-    { ps -axwwo pid=,ppid=,args= && echo '--' && ps -axo pid=,comm=; } 2>/dev/null | LC_ALL=C awk -v root="$1" '
+    svc_background_command "$1" || true
+}
+
+# svc_background_command <pane_pid>
+# Does a command that Claude Code started still run in this session? 0 when one does,
+# with the name of its program, or with nothing when that is not one name; 1 when none
+# does; 2 when the processes cannot be read. Claude Code runs a command in a shell that
+# loads its own snapshot file; the program is that shell's child. Only the name is
+# printed, never the arguments, which can hold a secret: some programs put them in
+# their title, so it is the first word. A path with a space in it may be a folder name
+# or a path and its arguments: nobody can tell, so that program has no name.
+svc_background_command() {
+    case "$1" in ''|*[!0-9]*) return 2 ;; esac
+    { ps -axwwo pid=,ppid=,args= && echo '--' && ps -axo pid=,comm= && echo '=='; } 2>/dev/null | LC_ALL=C awk -v root="$1" '
+        function below(at) {
+            for (; at in up && at != root && at > 1; at = up[at]) ;
+            return at == root
+        }
         $0 == "--" { names = 1; next }
+        $0 == "==" { whole = 1; next }
         !names { up[$1] = $2; if (index($0, "/shell-snapshots/")) shell[$1] = 1; next }
         { pid = $1; sub(/^ *[0-9]+ +/, ""); sub(/ +$/, ""); if (/^\/.* /) $0 = ""; sub(/ .*/, ""); sub(/^.*\//, ""); name[pid] = $0 }
         END {
+            if (!whole) exit 2
+            for (pid in shell) if (below(pid)) runs = 1
             for (pid in up) {
                 if (!(up[pid] in shell) || pid in shell) continue
-                for (at = pid; at in up && at != root && at > 1; at = up[at]) ;
-                if (at == root && name[pid] ~ /^[A-Za-z0-9._+-]+$/ && length(name[pid]) <= 64 && !seen[name[pid]]++) { n++; one = name[pid] }
+                if (below(pid) && name[pid] ~ /^[A-Za-z0-9._+-]+$/ && length(name[pid]) <= 64 && !seen[name[pid]]++) { n++; one = name[pid] }
             }
             if (n == 1) printf "%s", one
-        }' || true
+            exit !runs
+        }'
 }
 
 # Exact native-session generation; hooks additionally prove their nearest
