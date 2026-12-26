@@ -677,7 +677,7 @@ def _package_copy(package, checkout):
 
     for name in ("library", "templates", "claudlobby/_runtime_scripts"):
         shutil.copytree(getattr(package, {"library": "library", "templates": "templates"}.get(name, "native")),
-                        checkout / name, symlinks=True)
+                        checkout / name, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(package.system_yaml, checkout / "claudlobby/system.yaml")
     for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
         shutil.copy2(package.seeds / name, checkout / name)

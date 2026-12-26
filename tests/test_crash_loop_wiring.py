@@ -62,7 +62,7 @@ class Scene:
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.lib = self.tmp / "native"
-        shutil.copytree(LIB, self.lib)
+        shutil.copytree(LIB, self.lib, ignore=shutil.ignore_patterns("__pycache__"))
         # The stdlib client imports its package's shared capture policy.
         (self.lib / "plane-socket-client.py").unlink()
         (self.lib / "plane-socket-client.py").symlink_to(Path(LIB) / "plane-socket-client.py")
