@@ -136,10 +136,11 @@ ALERT_WINDOW_H = 24
 ALERT_PROBLEM_LIMIT = 20
 
 # The details of an event that only measure: how long, a moment, how often it was
-# started again. They differ from one sweep to the next, so they do not tell two
-# problems apart. Every other detail does, one that no reader knows yet included:
-# that can give a line too many, never one that hides a problem.
-_MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts)$")
+# started again, whether a turn was running just then. They differ from one sweep to
+# the next, so they do not tell two problems apart. Every other detail does, one that
+# no reader knows yet included: that can give a line too many, never one that hides a
+# problem.
+_MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|turn)$")
 
 # The detail that names a problem in the text form, the first of these it has.
 _PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script")
