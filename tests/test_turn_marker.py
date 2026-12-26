@@ -138,7 +138,8 @@ def _named(*names, count=None):
 
 def test_a_turns_end_notes_what_still_runs_in_the_background(bot):
     """Its kind and the bot's own words, for the bot's owner alone. Never the command: it can hold a key."""
-    assert _ends(bot, [SHELL, MONITOR]) == _named('shell "run the new tests"', 'monitor "watch the pull request\'s jobs"')
+    named = _named('shell "run the new tests"', 'monitor "watch the pull request\'s jobs"')
+    assert _ends(bot, [SHELL, MONITOR]) == named
     assert (bot / "data/.turn-tasks").stat().st_mode & 0o777 == 0o600
 
 

@@ -895,7 +895,10 @@ held_press_tick() {
 # last turn was still open (data/.turn-open; see turn-marker.sh), or was refused
 # for its sign-in: the marker then holds "signed-out", and the prompt is dropped
 # when the refusal is over, because Claude has taken the sign-in since. Claude Code
-# closes such a turn itself when it resumes, and does not carry on. On the
+# closes such a turn itself when it resumes, and does not carry on. A marker that
+# begins with "background" is turn-marker.sh's note of the work that still ran when
+# the last turn had ended: its line only names what the restart ended, and a note
+# this cannot read is dropped. On the
 # first IDLE tick that tried nothing else (no reload, no later press),
 # work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
@@ -911,7 +914,8 @@ held_press_tick() {
 _WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
 
 work_resume_tick() {
-    local rc=0 why owed cut="a restart cut off" prompt="$_WORK_RESUME_PROMPT"
+    local rc=0 why owed re what="a restart cut off its last turn"
+    local prompt="$_WORK_RESUME_PROMPT" data='{"outcome":"submitted"}'
     owed=$(cat "$BOT_DIR/data/.interrupted" 2>/dev/null || true)
     if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
@@ -922,17 +926,27 @@ work_resume_tick() {
         return 0
     fi
     if [ "$owed" = signed-out ]; then
-        prompt="${prompt/$cut your last turn/Claude refused your sign-in during your last turn}"
-        cut="Claude refused its sign-in during"
+        prompt="${prompt/a restart cut off your last turn/Claude refused your sign-in during your last turn}"
+        what="Claude refused its sign-in during its last turn"
+    fi
+    if [[ $owed = background* ]]; then
+        re=$'^background\n([1-9][0-9]*)\n([^\n]+)$'
+        if ! [[ $owed =~ $re ]]; then
+            echo "$(ts_iso) RESUME-PROMPT — not sent: the note of the background work a restart ended cannot be read" >> "$LOG"
+            return 0
+        fi
+        prompt="Recovery check: a restart ended your session while work you had put in the background was still running: ${BASH_REMATCH[2]}. It did not finish, and no notice of its end will come."
+        what="a restart ended work it had running in the background"
+        data='{"outcome":"submitted","owed":"background","jobs":'"${BASH_REMATCH[1]}}"
     fi
     _work_resume_tried=1
     PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$prompt" || rc=$?
     if [ "$rc" -eq 0 ]; then
-        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt: $cut its last turn" >> "$LOG"
-        emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
+        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt: $what" >> "$LOG"
+        emit_fleet_event work_resume_prompt keepalive "$data" "$BOT_DIR" "$BOT_NAME" || true
         return 0
     fi
-    if [ "$rc" -eq 4 ] && { printf '%s' "$owed" >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
+    if [ "$rc" -eq 4 ] && { (umask 177; printf '%s' "$owed" >"$BOT_DIR/data/.interrupted"); } 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — not sent, nothing typed: the pane went busy, held text, showed a menu or could not be read (rc 4); data/.interrupted put back for a later idle tick" >> "$LOG"
         return 0
     fi
@@ -944,7 +958,7 @@ work_resume_tick() {
     esac
     echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
     emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
-        "$BOT_NAME: $cut its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
+        "$BOT_NAME: $what, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
 }
 
 # ---------------------------------------------------------------------------
