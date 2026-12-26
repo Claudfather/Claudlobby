@@ -102,8 +102,10 @@ def test_a_bot_an_update_took_down_is_restarting_not_down(team):
     team.mark(".turn-open", MIN)
     assert team.alice(up=False)[1]["state"] == "down"
     team.updating(now=team.now - 5 * MIN)
+    assert team.alice()[1]["restarting_since"] is None, "its session is there"
     bot, row, table = team.alice(up=False)
     assert (row["state"], row["turn"]) == ("restarting", None), "it was stopped on purpose, whatever it did"
+    assert row["restarting_since"] == _iso(team.now - 5 * MIN)
     line = next(line for line in table.splitlines() if " alice " in line)
     assert line.split()[:3] == ["-", "alice", "restarting"], "no fault, so not the sign of one"
     assert "1/2 up" in table and "1 restarting for an update" in table
@@ -161,6 +163,20 @@ def test_the_pulses_verdict_ends_with_any_mark_it_was_judged_by(team, key):
     assert quiet_since(team.folder, data) is None
 
 
+@pytest.mark.parametrize("ended, turn", [("Stop", None), ("StopFailure server_error", "failed")])
+def test_a_verdict_does_not_outlive_the_turn_it_was_about(team, ended, turn):
+    """A turn can end without another tool call, and keepalive may not have looked since."""
+    data = team.marks(last_tool_call_epoch=3 * HOUR, last_no_turn_epoch=4 * HOUR, spawn_epoch=8 * HOUR)
+    team.row(data)
+    team.mark(".turn-open", 3 * HOUR)
+    _land_heartbeats(team.paths.root, "test-fleet", "alice", ["IDLE"] * 3)
+    assert team.alice()[1]["turn"]["state"] == "quiet"
+    (team.folder / "data/.turn-open").unlink()
+    team.mark(".turn-ended", HOUR, ended + "\n")
+    said = team.alice()[1]["turn"]
+    assert (said and said["state"]) == turn
+
+
 def test_only_the_newest_verdict_counts(team):
     old = team.marks(last_tool_call_epoch=3 * HOUR)
     team.row(old)
@@ -177,6 +193,9 @@ def test_a_turn_that_ended_on_an_error_is_named_until_something_follows_it(team)
         "idle", {"state": "failed", "since": _iso(team.now - 40 * MIN), "error": "server_error"})
     said = "its last turn ended on an error (server_error) 40m ago, and nothing has come after it"
     assert f"alice: {said}" in table and said in format_bot_detail(bot)
+    team.mark(".turn-ended", 0, "StopFailure server_error\n")
+    assert team.alice()[1]["turn"] is None, "nobody has looked at its window since"
+    team.mark(".turn-ended", 40 * MIN, "StopFailure server_error\n")
     team.mark(".turn-input", MIN)
     assert team.alice()[1]["turn"] is None
 
