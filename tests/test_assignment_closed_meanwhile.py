@@ -64,7 +64,7 @@ def _ask(ctx, command, routed, request):
     if command == "reassign":
         return tasks.reassign(ctx, request, routed.task_id, bot_id="other", reason="Needs a specialist")
     if command == "reschedule":
-        return tasks.reschedule(ctx, request, aid, expected_by="none", reason="Waits for the owner")
+        return tasks.reschedule(ctx, request, aid, expected_by="2099-01-01T00:00:00Z", reason="Waits for the owner")
     return tasks.withdraw(ctx, request, routed.task_id, reason="No longer wanted")
 
 
