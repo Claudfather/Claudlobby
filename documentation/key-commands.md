@@ -283,6 +283,10 @@ names them under `replaces`. This is also so when the newer ones then don't go i
 says that you deliver the newer ones again. While they wait, `instructions_state` reads `waits`. When the deadline has passed
 already, the option is refused.
 
+When another bot leads the team by the time the wait is over, a message still goes to the bot it names, and instructions still
+go in while their assignment is that bot's. The bot that led before can't give new ones, nor repeat the command of those that
+wait; `request show` tells how they stand.
+
 After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
 `projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch
 it stands on and the days, and `--json` has the same under `checkout`: the work may begin on old code. The bot is told nothing

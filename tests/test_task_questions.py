@@ -782,7 +782,7 @@ def test_a_first_answer_needs_no_proof_about_earlier_ones_and_a_later_try_says_t
 def test_the_bot_named_is_the_one_the_message_went_to(desk, monkeypatch):
     desk.outcome, request_id = "failed", str(uuid4())
     desk.answer(request_id=request_id)
-    monkeypatch.setattr(application_questions, "bot_for", lambda ctx, question: "worker")
+    monkeypatch.setattr(application_questions, "recipient", lambda *args: "worker")
     from claudlobby.__main__ import main
     assert main(["--root", str(desk.root), "--fleet", "example", "task", "question", "answer", desk.id, "--text",
                  "Yes, until noon.", "--request-id", request_id]) == 0
