@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TextIO
 
 import yaml
 
@@ -2958,13 +2958,15 @@ def host_unit_name(name: str, *, prefix: str | None = None) -> str:
 def _read_host_override(path: Path) -> tuple[dict, str]:
     if not path.is_file():
         return {}, _HOST_UNIT_PREFIX
-    return _parse_host_override(path, path.read_bytes())
+    with path.open() as f:
+        return _parse_host_override(path, f)
 
 
-def _parse_host_override(path: Path, content: bytes | None) -> tuple[dict, str]:
+def _parse_host_override(path: Path, f: TextIO | str) -> tuple[dict, str]:
+    """Validate the host override identically from an open file or its captured text."""
     where = f"{path} (this host's override of system.yaml host)"
     try:
-        override = yaml.safe_load(content.decode() if content is not None else "") or {}
+        override = yaml.safe_load(f) or {}
     except yaml.YAMLError as exc:
         raise RuntimeError(f"{where} does not parse: {shown_error(exc)}") from exc
     host = override.get("host") or {} if isinstance(override, dict) else None
@@ -2983,7 +2985,8 @@ def _parse_host_override(path: Path, content: bytes | None) -> tuple[dict, str]:
 def host_jobs_snapshot(path: Path, content: bytes | None) -> tuple[dict, str]:
     """Apply one captured override to every job, including the updater's own."""
     packaged = (_load_system_defaults().get("host") or {}).get("jobs") or {}
-    override = _parse_host_override(path, content)
+    text = (content or b"").decode(locale.getpreferredencoding(False))
+    override = _parse_host_override(path, text)
     return _apply_host_override(packaged, path, override=override), override[1]
 
 
