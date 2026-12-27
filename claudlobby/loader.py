@@ -32,6 +32,19 @@ from .shown_text import shown_error
 log = logging.getLogger("claudlobby.loader")
 
 
+class PlacedLoader(yaml.SafeLoader):
+    """Says where a value stands that its type does not fit, such as a date that does not exist, as for any other
+    mistake in YAML. The parser alone ends there in Python's own words."""
+
+    def construct_object(self, node, deep=False):
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, LookupError, AttributeError) as exc:
+            no_date = isinstance(exc, ValueError) and node.tag.endswith(":timestamp")
+            said = "a date or a time that does not exist" if no_date else "a value that does not fit its type"
+            raise yaml.constructor.ConstructorError(None, None, said, node.start_mark) from exc
+
+
 @dataclass
 class LibraryItem:
     title: str
@@ -62,7 +75,7 @@ def _parsed(head: str) -> tuple[object, str | None]:
     files thousands of times, and reading YAML took nearly half of its time, so the last 1,024 texts are kept. They are
     kept by the text itself: a changed file is another text. Nobody may change what this returns."""
     try:
-        return yaml.safe_load(head), None
+        return yaml.load(head, Loader=PlacedLoader), None
     except yaml.YAMLError as exc:
         said = shown_error(exc, above="---\n")
         return None, f"malformed YAML frontmatter: {said}"
