@@ -122,9 +122,10 @@ def test_a_line_that_another_one_overrules_is_named(tmp_path, monkeypatch):
     kept = ("'notion' has its server in spite of `server: false`, since another line lists it with the server, in `defaults:` "
             "or on the bot")
     assert _overruled(tmp_path, {"connectors": ["notion"]}, {"connectors": [guide]}) == [kept]
-    assert _overruled(tmp_path, {"connectors": [guide]}, {"mcp": ["notion"]}) == [kept]
-    # Nothing is lost here: the same accounts, no accounts of its own, a guide that the older list adds to its server.
-    for defaults, own in (([work], [work]), ([work], ["gws"]), ([guide], [guide])):
+    assert _overruled(tmp_path, {"mcp": ["notion"]}, {"connectors": [guide]}) == [kept]
+    assert _overruled(tmp_path, {"connectors": [guide, "notion"]}, {}) == _overruled(tmp_path, {}, {"connectors": ["notion", guide]}) == [kept]
+    # Nothing is lost here: the same accounts, no accounts of its own, a guide alone that a bot or the older list adds to.
+    for defaults, own in (([work], [work]), ([work], ["gws"]), ([guide], [guide]), ([guide], ["notion"])):
         assert _overruled(tmp_path, {"connectors": defaults}, {"connectors": own}) == []
     assert _overruled(tmp_path, {"mcp": ["notion"]}, {"integrations": ["notion"]}) == []
     monkeypatch.setattr(validator, "_validate_mcp_packages", lambda *a: None)

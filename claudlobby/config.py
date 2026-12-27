@@ -1491,22 +1491,25 @@ def _merge_connectors(*lists: list[ConnectorEntry]) -> list[ConnectorEntry]:
 
 
 def overruled_connectors(fleet: dict) -> list[str]:
-    """What a line about a connector asks for and the bot doesn't get, since another line counts: one text each."""
-    lines = []
+    """What a line about a connector asks for and the bot doesn't get, since another line counts: one text each.
+
+    A bot that adds the server to its team's guide overrules nothing, so the team's lines count among themselves."""
+    lines, defaults = [], fleet.get("defaults") or {}
+    team = _connectors_of(defaults, where="")
     for name, bot in (fleet.get("bots") or {}).items():
-        holders = (fleet.get("defaults") or {}, bot or {})
-        listed = [[(entry, "connectors" in holder) for entry in _connectors_of(holder, where="")] for holder in holders]
-        counts = {entry.name: entry for entry in _merge_connectors(*([entry for entry, _new in part] for part in listed))}
-        for entry, new in chain.from_iterable(listed):
-            has = counts[entry.name].instances
-            missing = [instance for instance in entry.instances if instance not in has]
-            if entry.server and missing and entry.instances != ["default"]:
-                lines.append(f"bot '{name}': connector '{entry.name}' has the accounts {', '.join(has) or 'none'}, not "
-                             f"{', '.join(missing)}. The first line that gives its server counts, the team's before the bot's. "
-                             "Name all its accounts there")
-            elif new and not entry.server and counts[entry.name].server:
-                lines.append(f"bot '{name}': connector '{entry.name}' has its server in spite of `server: false`, since another "
-                             "line lists it with the server, in `defaults:` or on the bot. Change that line")
+        own = _connectors_of(bot or {}, where="")
+        for holder, listed, beside in ((defaults, team, [team]), (bot or {}, own, [team, own])):
+            counts = {entry.name: entry for entry in _merge_connectors(*beside)}
+            for entry in listed:
+                has = counts[entry.name].instances
+                missing = [instance for instance in entry.instances if instance not in has]
+                if entry.server and missing and entry.instances != ["default"]:
+                    lines.append(f"bot '{name}': connector '{entry.name}' has the accounts {', '.join(has) or 'none'}, not "
+                                 f"{', '.join(missing)}. The first line that gives its server counts, the team's before the "
+                                 "bot's. Name all its accounts there")
+                elif "connectors" in holder and not entry.server and counts[entry.name].server:
+                    lines.append(f"bot '{name}': connector '{entry.name}' has its server in spite of `server: false`, since "
+                                 "another line lists it with the server, in `defaults:` or on the bot. Change that line")
     return lines
 
 
