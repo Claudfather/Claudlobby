@@ -1495,9 +1495,8 @@ def overruled_connectors(fleet: dict) -> list[str]:
 
     A bot that adds the server to its team's guide overrules nothing, so the team's lines count among themselves."""
     lines, defaults = [], fleet.get("defaults") or {}
-    team = _connectors_of(defaults, where="")
     for name, bot in (fleet.get("bots") or {}).items():
-        own = _connectors_of(bot or {}, where="")
+        team, own = _connectors_of(defaults, where=""), _connectors_of(bot or {}, where="")
         for holder, listed, beside in ((defaults, team, [team]), (bot or {}, own, [team, own])):
             counts = {entry.name: entry for entry in _merge_connectors(*beside)}
             for entry in listed:
