@@ -400,6 +400,9 @@ def test_a_bot_of_another_team_restarts_only_where_its_place_in_the_start_order_
         return {name: re.findall(r"/bin/sleep (\d+)", (folder / name / f"com.claudlobby.shop.{name}.service").read_text())
                 for name in names}
     before, was = waits(), {name: case.native.states[f"com.claudlobby.shop.{name}.service"] for name in names}
+    with monkeypatch.context() as patch:  # any other difference in another team's files has no line on the card
+        patch.setattr(off_edit, "_starts_later", lambda *_args: False)
+        off.refuses("permissions", "zoe")
     asked = off("zoe")["request_id"]
     named = {row["bot"] for row in off.channel.scopes[0]["bots"]}
     assert all(row["fleet"] == "shop" for row in off.channel.scopes[0]["bots"])
