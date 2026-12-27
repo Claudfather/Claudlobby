@@ -132,7 +132,7 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
 
 ## Leave a bot alone for now
 
-Somebody who looks into why a bot misbehaves needs its session as it is. `bot leave-alone BOT --reason TEXT` asks for that, for 4 hours or for as long as `--for` says, 72 hours at most. Until then `bot restart`, `bot start`, `bot stop` and `bot compact` refuse for this bot and name who asked, why and until when. `fleet restart`, `fleet start`, `fleet stop`, the weekly and the rolling restart and a key change leave it out and say so. Keepalive does not restart it, also when its session is gone, and holds back the reload and the compaction that it would type.
+Somebody who looks into why a bot misbehaves needs its session as it is. `bot leave-alone BOT --reason TEXT` asks for that, for 4 hours or for as long as `--for` says, 72 hours at most. Until then `bot restart`, `bot start`, `bot stop` and `bot compact` refuse for this bot, also when it asks itself, and name who asked for the note, why and until when. `fleet restart`, `fleet start`, `fleet stop`, the weekly and the rolling restart and a key change leave it out and say so. Keepalive does not restart it, also when its session is gone, and holds back the reload and the compaction that it would type. A compaction that the bot asked for before the note waits on record, and is still dropped once its request is 2 hours old.
 
 The note is for one session. It is over at its end, when somebody takes it away with `--end`, or as soon as the bot has a new session.
 

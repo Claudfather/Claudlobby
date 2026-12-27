@@ -31,7 +31,7 @@ Each row in the protocol keeps what its event means and what the manager does; t
 - `unit_failed` — `data.surface` and `data.detail` say what was read: systemd's `ActiveState=failed` with its `Result`, or launchd's last exit status.
 - `compaction_sent` — It carries the request, the host compaction slot's lease and each guard's reading.
 - `compaction_proven` — The host's compaction slot is free again.
-- `compaction_skipped` — `request: kept` while a guard says not now (a PreCompact hook that refuses, the slot held or load1 at 40, a screen that changed under the send lock); `request: dropped` when it ended unsent (2 hours old, an assignment delivered since it, a compaction since it, a close's context under the floor).
+- `compaction_skipped` — `request: kept` while a guard says not now (a PreCompact hook that refuses, the slot held or load1 at 40, a screen that changed under the send lock, a note to leave the bot alone); `request: dropped` when it ended unsent (2 hours old, an assignment delivered since it, a compaction since it, a close's context under the floor).
 - `compaction_carry_on_failed` — `reason`: `not_ready` (no ready pane for 10 minutes; `detail` is what the last look read), `not_submitted` (typed, and still in the input box), `send_failed`, `cut_off` (keepalive ended while it typed), `note_not_written` or `note_unreadable` (its own note of the line owed).
 
 ### A bot stopped through `bot stop` raises no alert (#2243)
