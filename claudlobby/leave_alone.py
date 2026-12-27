@@ -2,29 +2,35 @@
 
 One JSON line, keys sorted, in ``<bot_dir>/data/.leave-alone``. It protects one session: it is over at its end, or
 as soon as the bot has a new session (``start-bot.sh`` writes ``data/.spawn`` at every start), so nothing has to
-clear it. A file that can't be read, or is no plain file, counts as a note for the longest time from its own date;
-one whose reason alone breaks the rules counts until its own end.
-The scripts read the same line in ``bot_left_alone`` (lib-common.sh), which knows its exact form.
+clear it, and it counts for 72 hours from the time of its file at most. Anything else in its place counts as a note
+that can't be read, for those 72 hours. One whose reason breaks the rules can't be read either, but counts until its
+own end; with an empty reason, for the 72 hours.
+The scripts read the same line in ``bot_left_alone`` (lib-common.sh). Both compare times in whole seconds.
 
 As with a stop and a team's pause, a person's word outranks a bot's.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
+import os
 from pathlib import Path
 import re
 import stat
 import time
 
 from .shown_text import has_hidden, something_to_see
-from .stdio_json import unique_object
-from .stop_record import _BY, write_line
+from .stop_record import write_line
 from .stop_request import _is_bot, iso
 
 RECORD_NAME = ".leave-alone"
 DEFAULT, LONGEST_S = "4h", 72 * 3600
 _REASON_MAX = 200
+#: The one line that ``leave`` writes. ``_LEAVE_ALONE_LINE`` in lib-common.sh is the same pattern.
+_LINE = re.compile(
+    rb'\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": "([] !#-[^-~]|\\["\\bfnrt]|\\u[0-9a-f]{4})+", '
+    rb'"set_at": "([0-9TZ:-]{20})", "set_epoch": ([1-9][0-9]{0,10}), '
+    rb'"until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}' b"\n")
 _TIME = re.compile(r"([1-9][0-9]{0,4})([mhd])")
 _UNIT_S = {"m": 60, "h": 3600, "d": 86400}
 
@@ -101,11 +107,14 @@ def standing(bot_dir: Path, *, now: float | None = None) -> Note | None:
     except OSError:
         return None
     try:
-        if (path.parent / ".spawn").stat().st_mtime_ns > written.st_mtime_ns:
+        if _second((path.parent / ".spawn").lstat()) > _second(written):
             return None
     except OSError:
         pass
-    note = _read(path) or Note(until=int(written.st_mtime) + LONGEST_S)
+    latest = _second(written) + LONGEST_S
+    note = _read(path) or Note(until=latest)
+    if note.until > latest + 1:  # a second more: the time of a file can lag a moment behind the clock
+        note = replace(note, until=latest)
     return note if now < note.until else None
 
 
@@ -144,6 +153,10 @@ def _path(bot_dir: Path) -> Path:
     return Path(bot_dir) / "data" / RECORD_NAME
 
 
+def _second(info: os.stat_result) -> int:
+    return info.st_mtime_ns // 10**9
+
+
 def _record(note: Note) -> dict:
     return {"by": note.by, "reason": note.reason, "set_at": note.since, "set_epoch": note.set_at,
             "until": note.end, "until_epoch": note.until}
@@ -155,20 +168,21 @@ def _is_a_reason(text: str) -> bool:
 
 
 def _read(path: Path) -> Note | None:
-    """None for anything that hasn't the form of what ``leave`` writes. With a reason that ``leave`` would refuse
-    only the end counts, which ``bot_left_alone`` reads too."""
-    from .supervision_inventory import read_bounded_regular
+    """None for anything but the line that ``leave`` writes. With a reason that ``leave`` would refuse only the end
+    counts, which ``bot_left_alone`` reads too."""
+    from .supervision_inventory import InventoryError, read_bounded_regular
 
     try:
         _, raw = read_bounded_regular(path, 16384)
-        held = json.loads(raw, object_pairs_hook=unique_object)
-        note = Note(until=held["until_epoch"], by=held["by"], reason=held["reason"], set_at=held["set_epoch"])
-        if (type(note.until) is int and type(note.set_at) is int and 0 < note.until - note.set_at <= LONGEST_S
-                and isinstance(note.reason, str) and note.reason and _BY.fullmatch(note.by) and held == _record(note)):
-            return note if _is_a_reason(note.reason) else Note(until=note.until)
-    except (KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
-        pass
-    return None
+    except (OSError, InventoryError):
+        return None
+    if not _LINE.fullmatch(raw):
+        return None
+    held = json.loads(raw)
+    note = Note(until=held["until_epoch"], by=held["by"], reason=held["reason"], set_at=held["set_epoch"])
+    if not 0 < note.until - note.set_at <= LONGEST_S or held != _record(note):  # its times as text are the same times
+        return None
+    return note if _is_a_reason(note.reason) else Note(until=note.until)
 
 
 def _may_change(note: Note, by: str) -> bool:
