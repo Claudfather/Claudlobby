@@ -301,8 +301,9 @@ def test_a_team_that_was_started_again_keeps_the_bot(off, monkeypatch, name, lat
         return False
     if late:
         monkeypatch.setattr(operation, "_wait_for_commands", starts)
-    else:
+    else:  # it is said at once, not after the wait for everybody on the computer
         starts()
+        monkeypatch.setattr(operation, "_wait_for_all", lambda *_args: pytest.fail("waited"))
     off.ends(f"{TEAM}/{name} was not stopped")
     assert off.told()["off_change"] == {"request_id": asked, "bot": "rhea", "name": "Rhea", "folder": None, "state": "refused",
                                         "busy": [f"{TEAM}/{name}"]}
