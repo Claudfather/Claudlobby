@@ -85,7 +85,8 @@ def test_a_person_sets_a_note_changes_it_and_takes_it_away(worker, capsys):  # n
     assert 4 * HOUR <= note.until - before < 4 * HOUR + 60
     assert said == [
         f"example/worker: left alone until {note.end} (set by operator): looking into a hang",
-        "Nothing restarts or stops it before then, but for a host update or a restart of the computer. "
+        "Nothing restarts or stops it before then, but for a host update, a restart of the computer or a stop of the "
+        "whole team on the website. "
         "To take the note away, run bot leave-alone worker --end."]
     data = worker.call("bot", "leave-alone", "worker", "--reason", "still at it", "--for", "3d")["data"]
     note = _note(worker)
@@ -409,6 +410,18 @@ def test_a_fleet_stop_leaves_the_bot_out_and_the_lead_runs_on_with_it(team, caps
 
 
 @whole_team
+@AT_ONCE
+def test_a_lead_that_is_stopped_already_is_not_said_to_run_on(team, capsys, now):  # noqa: F811
+    _set(team.dir("worker"))
+    team.call("bot", "stop", "manager", "--now")
+    assert team.down() == ["manager"]
+    assert main(["--root", str(team.root), "fleet", "stop", *("--now",) * now]) == 0
+    said = capsys.readouterr().out
+    assert "example/worker: left alone until " in said and "keeps running too" not in said
+    assert team.down() == ["worker-b", "manager"]
+
+
+@whole_team
 @pytest.mark.parametrize("late", ["worker-b", "manager"])
 def test_a_note_set_while_the_team_stops_at_once_counts_like_an_early_one(team, monkeypatch, late):  # noqa: F811
     stop, notes = bot_stop.stop_bot, {}
@@ -549,7 +562,8 @@ ASKS = {  # the place, and what it calls before it acts
 }
 DOES_NOT_ASK = {  # why, and the places
     "it runs the function that set_bot_running names": ["bot_operations.py: _native"],
-    "the website's stop goes past the note and takes it away": ["fleet_stop.py: _record"],
+    "stop_fleet leaves the bots with a note out first; the website's stop goes past the note and takes it away": [
+        "fleet_stop.py: _record"],
     "an update restarts every bot that it changes": [f"update_services.py: {name}" for name in (
         "_start_past_first_use", "quiesce_consumer", "unload_again", "_started_since", "_turn_off", "restore_consumer",
         "_restore_added")],

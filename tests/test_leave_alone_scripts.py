@@ -15,7 +15,7 @@ import pytest
 from claudlobby import leave_alone
 from tests.conftest import constructed_env
 from tests.test_fleet_pulse_stopped import Fleet
-from tests.test_keepalive_compact import Rig, _sent
+from tests.test_keepalive_compact import Rig
 from tests.test_signin_restart import SignedOut
 
 LIB = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts"
@@ -50,6 +50,7 @@ def test_a_new_sign_in_waits_for_the_end_and_is_not_counted_as_tried(signed_out)
     note = _set(rig.bot)
     rig.tick()
     assert rig.kicks() == [] and _held(note, "new Claude sign-in") in rig.log()
+    assert "the restart waits, because" not in rig.log()  # its reasons are others
     assert not (rig.data / ".signin-restart").exists() and rig.rows("signin_restart_failed") == []
     leave_alone.end(rig.bot, by="operator")
     rig.tick()
@@ -73,36 +74,95 @@ def test_a_dead_connection_waits_for_the_end_and_no_attempt_is_counted(signed_ou
     assert rig.kicks() == ["watchdog"] and (rig.data / ".bridge-heal").read_text() == "1"
 
 
-def test_a_reload_and_a_compaction_wait_for_the_end(tmp_path):
+def test_a_reload_waits_for_the_end(tmp_path):
     rig = Rig(tmp_path)
-    rig.request()
     (rig.data / ".reload-pending").touch()
     rig.show("idle-before-turn", on_submit="idle-before-turn")
     _set(rig.bot)
     rig.tick()
-    assert rig.keys() == [] and rig.pending() and (rig.data / ".reload-pending").exists()
+    assert rig.keys() == [] and (rig.data / ".reload-pending").exists()
     leave_alone.end(rig.bot, by="operator")
     rig.tick()
     assert rig.keys()[:1] == ["TEXT /reload-plugins"] and not (rig.data / ".reload-pending").exists()
-    rig.tick()
-    assert _sent(rig.keys()) == 1 and not rig.pending()
 
 
-def test_a_compaction_that_waits_for_the_end_is_recorded_once_and_still_gets_too_old(tmp_path):
+def _ended_by(rig, note):
+    """The one row of the request that the note ended; nothing of it waits any more."""
+    (row,) = rig.rows("compaction_skipped")
+    assert {key: row["data"][key] for key in ("request_id", "by", "reason", "request", "until")} == {
+        "request_id": "req-1", "by": "bot:kfleet/b1", "reason": "left_alone", "request": "dropped", "until": note.end}
+    assert not rig.pending()
+
+
+def test_a_compaction_that_waits_is_ended_at_the_next_look_and_not_made_up_later(tmp_path):
     rig = Rig(tmp_path)
-    rig.show("idle-before-turn", on_submit="idle-before-turn")
     rig.request()
     note = _set(rig.bot)
+    (rig.data / ".turn-open").touch()
     rig.tick()
+    _ended_by(rig, note)
+    assert f"request req-1 dropped unsent: bot is left alone until {note.end}" in rig.compact_log()[-1]
+    leave_alone.end(rig.bot, by="operator")
+    (rig.data / ".turn-open").unlink()
     rig.tick()
-    (row,) = rig.rows("compaction_skipped")
-    assert {key: row["data"][key] for key in ("request_id", "reason", "request", "until")} == {
-        "request_id": "req-1", "reason": "left_alone", "request": "kept", "until": note.end}
-    assert rig.pending() and rig.compact_log()[-1].endswith(f"request req-1 kept: bot is left alone until {note.end}")
-    rig.request(ago=7200)
+    assert rig.keys() == [] and len(rig.rows()) == 1
+
+
+def test_a_bot_that_asked_with_carry_on_is_told_that_it_was_not_compacted_and_goes_on(tmp_path):
+    rig = Rig(tmp_path)
+    rig.request(carry_on=True)
+    note = _set(rig.bot)
+    (rig.data / ".turn-open").touch()
+    rig.show("running-turn")
     rig.tick()
-    assert rig.rows("compaction_skipped")[1]["data"]["reason"] == "request_expired"
-    assert not rig.pending() and rig.keys() == []
+    assert rig.keys() == [] and rig.rows() == [] and rig.pending()  # its turn goes on, so it needs no line yet
+    (rig.data / ".turn-open").unlink()
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    _ended_by(rig, note)
+    line = f"Your compaction was not done: you are left alone until {note.end}. Carry on with your open work."
+    assert rig.keys() == [f"TEXT {line}", "KEY Enter"]
+    (sent,) = rig.rows("compaction_carry_on_sent")
+    assert sent["data"]["request_id"] == "req-1"
+    leave_alone.end(rig.bot, by="operator")
+    rig.show("idle-before-turn")
+    rig.tick()
+    assert rig.keys() == [f"TEXT {line}", "KEY Enter"] and len(rig.rows()) == 2
+
+
+def test_a_note_that_is_over_before_the_turn_leaves_the_compaction_to_be_done(tmp_path):
+    rig = Rig(tmp_path)
+    rig.request(carry_on=True)
+    _set(rig.bot)
+    (rig.data / ".turn-open").touch()
+    rig.tick()
+    leave_alone.end(rig.bot, by="operator")
+    (rig.data / ".turn-open").unlink()
+    rig.show("idle-before-turn", on_submit="idle-before-turn")
+    rig.tick()
+    assert rig.keys() == ["TEXT /compact", "KEY Enter"] and rig.rows("compaction_skipped") == []
+
+
+def test_the_line_to_a_bot_that_was_not_compacted_waits_for_a_ready_pane(tmp_path):
+    rig = Rig(tmp_path)
+    rig.request(carry_on=True)
+    note = _set(rig.bot)
+    rig.show("held-box")
+    rig.tick()
+    _ended_by(rig, note)
+    assert rig.keys() == []
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    assert rig.keys()[0].startswith(f"TEXT Your compaction was not done: you are left alone until {note.end}.")
+
+
+def test_nothing_but_a_time_is_typed_from_the_note_of_the_line(tmp_path):
+    rig = Rig(tmp_path)
+    (rig.data / ".compact-carry-on").write_text(f"{rig.now}\t{rig.now}\treq-1\tbot:kfleet/b1\t-\t/clear\n")
+    rig.tick()
+    (row,) = rig.rows()
+    assert row["type"] == "compaction_carry_on_failed" and row["data"]["reason"] == "note_unreadable"
+    assert rig.keys() == [] and not (rig.data / ".compact-carry-on").exists()
 
 
 def _team(tmp_path):

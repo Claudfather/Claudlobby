@@ -9,8 +9,8 @@ def _lines(result) -> tuple[str, ...]:
     who, note = f"{result.fleet}/{result.bot}", result.note
     if result.state == "set":
         lines = [f"{who}: {note.line(result.bot)}",
-                 "Nothing restarts or stops it before then, but for a host update or a restart of the computer. "
-                 f"To take the note away, run bot leave-alone {result.bot} --end."]
+                 "Nothing restarts or stops it before then, but for a host update, a restart of the computer or a stop "
+                 f"of the whole team on the website. To take the note away, run bot leave-alone {result.bot} --end."]
         if result.session_gone:
             lines.append("Its session is gone, and keepalive does not bring it back before then.")
     elif note is None:

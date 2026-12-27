@@ -512,7 +512,6 @@ fi
 #     and the last turn ended COMPACT_TURN_SETTLE_S (10 s) ago or more;
 #   - the whole screen (pane_compact_ready): no running turn, no menu or dialog,
 #     no text in the box, and a prompt;
-#   - no note to leave the bot alone (`bot leave-alone`, #4075);
 #   - the host's compaction slot (compaction-slot.py): free, and taken.
 # Then, holding the pane's send lock, it reads the request, the markers and the
 # screen again: a screen that changed since the tick's read, or any other fact
@@ -526,9 +525,11 @@ fi
 # compaction_not_proven (critical), and nothing resends. While a send waits for
 # its proof (data/.compact-sent), no request is acted on. A guard that says
 # "not now" writes compaction_skipped once per reason per request
-# (data/.compact-skipped); one that ends a request writes it once. A typed
-# /compact runs no UserPromptSubmit hook and no Stop (measured on 2.1.319), so
-# the executor's own send moves neither turn marker.
+# (data/.compact-skipped); one that ends a request writes it once. A note to
+# leave the bot alone (`bot leave-alone`, #4075) ends it too: at once, or, for a
+# request made with --carry-on, once the bot's turn is over. A typed /compact runs
+# no UserPromptSubmit hook and no Stop (measured on 2.1.319), so the executor's own
+# send moves neither turn marker.
 #
 # A request made with --carry-on (#3779) is owed one line more: after the proof,
 # _compact_carry_on tells the bot to go on with its open work. The proof leaves
@@ -540,7 +541,8 @@ fi
 # start-bot.sh still has that to type, the line waits. A pane that is not ready
 # is looked at again each tick; one still not ready after 10 minutes ends it. A
 # send that did not work or was cut off is never repeated. Both are
-# compaction_carry_on_failed (critical).
+# compaction_carry_on_failed (critical). Where a note to leave the bot alone ended
+# the request, the line says that the compaction was not done, and until when.
 _COMPACT_SENT="$BOT_DIR/data/.compact-sent"
 _COMPACT_SKIPPED="$BOT_DIR/data/.compact-skipped"
 _COMPACT_CARRY="$BOT_DIR/data/.compact-carry-on"
@@ -653,7 +655,7 @@ _compact_turn_since() {
     return 1
 }
 
-# _compact_carry_locked <frame>: run under the pane's send lock. The run that
+# _compact_carry_locked <frame> <line>: run under the pane's send lock. The run that
 # renames the note types the line. A note still renamed once the lock is free
 # belongs to a send that was cut off (6). A 4 typed nothing: the line stays owed.
 _compact_carry_locked() {
@@ -669,7 +671,7 @@ _compact_carry_locked() {
         *) printf 'veto the mark of a start could not be read'; return 5 ;;
     esac
     mv "$_COMPACT_CARRY" "$_COMPACT_CARRY.typing" 2>/dev/null || { printf 'veto note_gone'; return 5; }
-    PANE_SEND_IDLE_ONLY=1 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" "$_COMPACT_CARRY_LINE" || rc=$?
+    PANE_SEND_IDLE_ONLY=1 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" "$2" || rc=$?
     [ "$rc" -ne 4 ] || mv "$_COMPACT_CARRY.typing" "$_COMPACT_CARRY"
     return "$rc"
 }
@@ -686,14 +688,18 @@ _compact_carry_end() {
     echo "$(ts_iso) COMPACT — the carry-on line of request $rid: ${1##*_}${2:+, $2}${3:+ ($3)}" >> "$LOG"
 }
 
-# _compact_carry_on: the line owed after a proof: send it, wait, or end it.
+# _compact_carry_on: the line owed after a proof, or after a note ended the
+# request (its sixth field: until when): send it, wait, or end it.
 _compact_carry_on() {
-    local note="$_COMPACT_CARRY" owed="" t0="" rid="" by="" req_at="" why="" frame="" out rc=0
+    local note="$_COMPACT_CARRY" owed="" t0="" rid="" by="" req_at="" end="" why="" frame="" out rc=0
+    local line="$_COMPACT_CARRY_LINE"
     [ -e "$note" ] || note="$note.typing"
-    IFS=$'\t' read -r owed t0 rid by req_at < "$note" 2>/dev/null || true
+    IFS=$'\t' read -r owed t0 rid by req_at end < "$note" 2>/dev/null || true
+    case "$end" in *[!0-9TZ:-]*) t0="" ;; esac   # nothing but a time is typed from it
     case "$owed:$t0" in
         :*|*:|*[!0-9:]*) _compact_carry_end compaction_carry_on_failed note_unreadable; return 0 ;;
     esac
+    [ -z "$end" ] || line="Your compaction was not done: you are left alone until $end. Carry on with your open work."
     if [ "$note" = "$_COMPACT_CARRY" ]; then
         if _compact_turn_since "$t0"; then
             _compact_carry_end compaction_carry_on_skipped turn_since_compaction; return 0
@@ -702,7 +708,7 @@ _compact_carry_on() {
     fi
     if [ -z "$why" ]; then
         out=$(_pane_with_send_lock carry-on "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
-            _compact_carry_locked "$frame") || rc=$?
+            _compact_carry_locked "$frame" "$line") || rc=$?
         case "$rc" in
             0) _compact_carry_end compaction_carry_on_sent; return 0 ;;
             3) _compact_carry_end compaction_carry_on_failed not_submitted; return 0 ;;
@@ -758,6 +764,29 @@ _compact_proof() {
     fi
 }
 
+# _compact_left_alone: a note to leave the bot alone ends compact_tick's request,
+# with one row. With --carry-on it waits until the bot's turn is over, since the line
+# is owed then; a note that is over by that time leaves the request to go its way.
+_compact_left_alone() {
+    local now
+    if [ "$carry" = 1 ] && ! why=$(_compact_markers_idle); then
+        echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0
+    fi
+    case "$(_compact_guard take --bot-dir "$BOT_DIR")" in taken*) ;; *) return 0 ;; esac
+    _compact_request_over
+    emit_fleet_event compaction_skipped keepalive "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","reason":"left_alone","request":"dropped","until":"%s","guard":%s}' \
+        "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" "$(json_escape "$end")" "$data")" \
+        "$BOT_DIR" "$BOT_NAME" || true
+    echo "$(ts_iso) COMPACT — request $rid dropped unsent: bot is left alone until $end" >> "$LOG"
+    [ "$carry" = 1 ] || return 0
+    now=$(date +%s)
+    if printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$now" "$rid" "$by" "$req_at" "$end" 2>/dev/null > "$_COMPACT_CARRY"; then
+        _compact_carry_on
+    else
+        _compact_carry_end compaction_carry_on_failed note_not_written
+    fi
+}
+
 compact_tick() {
     local transcripts out verdict reason hook rid by req_at req_epoch carry="" data why frame
     local slot srsn lease ends end rc t0 sent
@@ -785,13 +814,7 @@ compact_tick() {
     case "$data" in '{'*'}') ;; *) data='{}' ;; esac
     case "$verdict" in
         go | skip)
-            if end=$(bot_left_alone "$BOT_DIR"); then
-                _compact_once "$rid" left_alone "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","reason":"left_alone","request":"kept","until":"%s","guard":%s}' \
-                    "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" \
-                    "$(json_escape "$end")" "$data")"
-                echo "$(ts_iso) COMPACT — request $rid kept: bot is left alone until $end" >> "$LOG"
-                return 0
-            fi ;;
+            if end=$(bot_left_alone "$BOT_DIR"); then _compact_left_alone; return 0; fi ;;
     esac
     case "$verdict" in
         none) return 0 ;;
@@ -1115,7 +1138,7 @@ _signin_due() {
 }
 
 # _signin_restart_locked <the screen this tick started from>: run under the pane's send lock. Returns 5 when it tried nothing, 6 when the
-# restart failed.
+# restart failed, 7 for a bot that is to be left alone, which the log then says.
 _signin_restart_locked() {
     local saved frame rc=0
     saved=$(_signin_due) || return 5  # an overlapping tick got here first
@@ -1125,7 +1148,7 @@ _signin_restart_locked() {
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
     ! stop_is_waiting "$TMUX_SOCKET" || return 5
     if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
-    if _left_alone "new Claude sign-in"; then return 5; fi
+    if _left_alone "new Claude sign-in"; then return 7; fi
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
     restart_bot_service "new Claude sign-in" 9>&- || rc=$?
@@ -1147,6 +1170,7 @@ signin_tick() {
             emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
                 "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." || true
             return 0 ;;
+        7) return 1 ;;
     esac
     echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is compacting, is being stopped, or is not known to be idle" >> "$LOG"
     return 1

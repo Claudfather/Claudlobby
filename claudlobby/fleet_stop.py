@@ -47,9 +47,10 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
     rows, failed = [], []
 
     def left_out(bot):
+        keeps_lead = bot == kept_by and lead in targets and lead not in notes and _state(destination, lead) == "running"
         return BotLifecycleResult(
             fleet, bot, None, "", "skipped", False, "not_checked", reason="left_alone", left_alone=notes[bot].data(),
-            lead_kept=lead if bot == kept_by and lead in targets and lead not in notes else None)
+            lead_kept=lead if keeps_lead else None)
 
     for bot in targets:
         if bot in notes:
