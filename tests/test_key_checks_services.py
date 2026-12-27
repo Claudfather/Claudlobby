@@ -415,6 +415,9 @@ def test_live_names_every_address_the_run_contacts(service, estate, fake, monkey
     assert bool(contacted) == asks
     assert set(contacted) == set(named)
     assert "" not in named
+    # The key goes to all of them but the page that says whether the service is up.
+    page = kc.load_table(LIBRARY)[case.service][case.short or case.key].check.get("status_page")
+    assert {host for target in plan.targets for host in target.sent_to} == {*named} - ({kc._host(page["url"])} if page else set())
 
 
 def test_an_address_that_is_empty_is_not_named():

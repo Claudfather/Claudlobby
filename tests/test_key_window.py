@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ import pytest
 from claudlobby import connector_changes, dotenv
 from claudlobby.command_result import CommandFailure
 from claudlobby.dotenv import read
-from claudlobby.key_window import KeyWindow
+from claudlobby.key_window import KeyWindow, _as_it_is
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY
 from tests.test_connector_key_addresses import HA, NEW, OWN, TEAMS, URL, _asked, _own, home  # noqa: F401 - a fixture
@@ -225,6 +226,7 @@ def test_a_new_address_goes_with_the_key_that_is_typed_with_it(home, page, fake)
     state = window.enter({HA: NEW, URL: f"{fake.base}/new"}, shown=[_host(fake)])
     assert state["state"] == "checked" and _asked(fake) == [("/new", NEW)]
     assert (_named(state)[URL]["kind"], _named(state)[URL]["shown"]) == ("address", f"{fake.base}/new")
+    assert _named(state)[HA]["goes_to"] == [_host(fake)]  # said once more, right above Save
     assert window.save(state["number"])["state"] == "saved" and read(home.level) == {HA: NEW, URL: f"{fake.base}/new"}
 
 
@@ -276,6 +278,18 @@ def test_a_change_in_the_very_last_moment_counts_too(crew, page, fake, monkeypat
     monkeypatch.setattr(dotenv, "edit", first_theirs)
     state = window.save(checked["number"])
     assert (state["state"], state["changed"]) == ("found", True) and read(crew.level)[KEY] == "lin-made-up-by-another-1"
+
+
+def test_a_file_that_a_value_names_is_part_of_the_yes(tmp_path):
+    """A test reads such a file, so a yes is for what it was then."""
+    file = tmp_path / "account.json"
+    file.write_text("one")
+    was = _as_it_is(("kind", (str(file), "other")))
+    assert _as_it_is(("kind", (str(file), "other"))) == was
+    os.utime(file, ns=(1, 1))
+    changed = _as_it_is(("kind", (str(file), "other")))
+    file.unlink()
+    assert len({was, changed, _as_it_is(("kind", (str(file), "other")))}) == 3
 
 
 def test_what_has_nothing_to_do_with_it_can_change(crew, page, fake):  # noqa: F811
