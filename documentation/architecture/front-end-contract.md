@@ -726,6 +726,13 @@ the bot left running in the background doesn't count here. If somebody pressed E
 `running` until its next step ends. A bot interrupted by command reads `cant_tell` until its next step ends. One that shows
 a suggested prompt in its box reads `cant_tell` too. A computer that doesn't send the field can't tell.
 
+`step_input_at` is when input last reached the open step, by the computer's clock, in UTC with milliseconds, whoever or
+whatever it came from: a person, another bot or the computer itself. It is null unless `step` is `running`, and also when
+the newest input belongs to a step that is over or the time can't be right. It says neither which message that was nor
+that the bot answers it. So say that a bot is writing to somebody only while its step is `running`, their message was
+sent before that time and has reached the bot, and the bot hasn't answered it. With null, or without the field, say
+nothing.
+
 **Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
 asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is
 `stopped`. A bot whose stop is only half done, or that was started again since, is `down` when it isn't running. When the
