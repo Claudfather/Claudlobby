@@ -1,0 +1,535 @@
+{
+  "door": "The computer guide with `set_lead`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here the page's own ending is `approved` for a yes, and what became of the change is in `lead_change` in reads/overview.",
+  "command_line": "None yet. In the team's file it is `manager`, with what the two bots do, and then `claudlobby host update apply`.",
+  "guesses": {
+    "cards[].scope.bots[].step": "Read from the bot's own marks and one look at its screen when the card is made, so it can be over a moment later. `cant_tell` isn't `none`.",
+    "cards[].scope.open": "Counted when the card is made. A bot can take or finish a task a moment later."
+  },
+  "cases": {
+    "said-no": {
+      "about": "The card: what the lead does from then on (`leads`), the bot that led as it is from then on (`was`), and what each of the two may do more or no longer (`others`). Dee takes requests apart and changes nothing itself, so with Zoë as the lead nobody changes files: `nobody_changes`.",
+      "world": "another_lead",
+      "request": {
+        "set_lead": {
+          "fleet": "online-store",
+          "lead": "zoe"
+        }
+      },
+      "cards": [
+        {
+          "action": "set_lead",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "lead": "zoe",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "was": {
+              "name": "dee",
+              "shown": "Dee",
+              "from": "cast.dee",
+              "job": "Takes a request apart: what comes first, and what could go wrong.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "nobody_checks": false,
+            "nobody_changes": true,
+            "others": [
+              {
+                "bot": "zoe",
+                "can": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them."
+                ],
+                "no_longer": [
+                  "Change files in the project."
+                ]
+              },
+              {
+                "bot": "dee",
+                "can": [],
+                "no_longer": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them.",
+                  "Write files outside projects."
+                ]
+              }
+            ],
+            "open": {
+              "all": 0,
+              "lead": 0,
+              "was": 0
+            },
+            "again": [],
+            "again_more": 0,
+            "bots": [
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "a-request-waits": {
+      "about": "The bot that leads asked for something that the person hasn't answered. Refused with no card: answer it first, then ask again.",
+      "world": "another_lead",
+      "request": {
+        "set_lead": {
+          "fleet": "online-store",
+          "lead": "zoe"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "request_waits",
+        "data": {
+          "task_title": "Add the shop page"
+        }
+      }
+    },
+    "something-was-approved": {
+      "about": "The person approved something for the bot that leads, and nobody used it yet. `again` names its task: the new lead has to ask anew. `open` counts the open tasks, all of them and those of the two bots.",
+      "world": "another_lead",
+      "request": {
+        "set_lead": {
+          "fleet": "online-store",
+          "lead": "zoe"
+        }
+      },
+      "cards": [
+        {
+          "action": "set_lead",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "lead": "zoe",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "was": {
+              "name": "dee",
+              "shown": "Dee",
+              "from": "cast.dee",
+              "job": "Takes a request apart: what comes first, and what could go wrong.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "nobody_checks": false,
+            "nobody_changes": true,
+            "others": [
+              {
+                "bot": "zoe",
+                "can": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them."
+                ],
+                "no_longer": [
+                  "Change files in the project."
+                ]
+              },
+              {
+                "bot": "dee",
+                "can": [],
+                "no_longer": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them.",
+                  "Write files outside projects."
+                ]
+              }
+            ],
+            "open": {
+              "all": 4,
+              "lead": 1,
+              "was": 2
+            },
+            "again": [
+              "Add the shop page"
+            ],
+            "again_more": 0,
+            "bots": [
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "another-lead": {
+      "about": "Under way. Follow `lead_change` in reads/overview; until it is `done` the earlier lead runs the team.",
+      "world": "another_lead",
+      "request": {
+        "set_lead": {
+          "fleet": "online-store",
+          "lead": "zoe"
+        }
+      },
+      "cards": [
+        {
+          "action": "set_lead",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "lead": "zoe",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "was": {
+              "name": "dee",
+              "shown": "Dee",
+              "from": "cast.dee",
+              "job": "Takes a request apart: what comes first, and what could go wrong.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "nobody_checks": false,
+            "nobody_changes": true,
+            "others": [
+              {
+                "bot": "zoe",
+                "can": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them."
+                ],
+                "no_longer": [
+                  "Change files in the project."
+                ]
+              },
+              {
+                "bot": "dee",
+                "can": [],
+                "no_longer": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them.",
+                  "Write files outside projects."
+                ]
+              }
+            ],
+            "open": {
+              "all": 0,
+              "lead": 0,
+              "was": 0
+            },
+            "again": [],
+            "again_more": 0,
+            "bots": [
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "lead_changing",
+        "request_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "a-change-already-runs": {
+      "about": "Refused with no card until every bot is back; try again then.",
+      "world": "another_lead",
+      "request": {
+        "set_lead": {
+          "fleet": "online-store",
+          "lead": "rhea"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "busy",
+        "data": {}
+      }
+    },
+    "leads-already": {
+      "about": "This bot runs the team.",
+      "world": "another_lead",
+      "request": {
+        "set_lead": {
+          "fleet": "online-store",
+          "lead": "zoe"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_set",
+        "data": {}
+      }
+    },
+    "could-not-start": {
+      "about": "The one that checks the others' work leads from then on, so nobody checks: `nobody_checks`. What came of it is `refused` below.",
+      "world": "another_lead",
+      "request": {
+        "set_lead": {
+          "fleet": "online-store",
+          "lead": "rhea"
+        }
+      },
+      "cards": [
+        {
+          "action": "set_lead",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000004",
+            "lead": "rhea",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Asks for your OK before a change goes into the project.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "was": {
+              "name": "zoe",
+              "shown": "Zoë",
+              "from": "cast.ivo",
+              "job": "Builds features, and finds the cause of a fault before fixing it.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "changes"
+            },
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "rhea",
+                "can": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them.",
+                  "Write files outside projects."
+                ],
+                "no_longer": []
+              },
+              {
+                "bot": "zoe",
+                "can": [
+                  "Change files in the project."
+                ],
+                "no_longer": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Start, stop and look after the others.",
+                  "Write to you first.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use administrator rights, where this account has them."
+                ]
+              }
+            ],
+            "open": {
+              "all": 0,
+              "lead": 0,
+              "was": 0
+            },
+            "again": [],
+            "again_more": 0,
+            "bots": [
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "lead_changing",
+        "request_id": "00000000-0000-4000-8000-000000000004"
+      }
+    },
+    "what-the-overview-says": {
+      "about": "The team's fields in reads/overview while the first change runs, after it, and after the last one, for which the others never all paused. That one stopped and changed nothing, and the same can be asked for again.",
+      "world": "another_lead",
+      "changing": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "lead": "zoe",
+          "was": "dee",
+          "state": "changing",
+          "busy": []
+        }
+      },
+      "done": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "lead": "zoe",
+          "was": "dee",
+          "state": "done",
+          "busy": []
+        }
+      },
+      "refused": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "lead": "rhea",
+          "was": "zoe",
+          "state": "refused",
+          "busy": [
+            "online-store/zoe"
+          ]
+        }
+      }
+    }
+  }
+}
