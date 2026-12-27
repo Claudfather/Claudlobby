@@ -2981,7 +2981,7 @@ def _settings_files(record):
             continue
         said.append(f"{name} has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
                     + ("You said yes to what that changed." if agreed else "Nothing changed for a bot."))
-        if row.get("kept"):
+        if row.get("kept") and os.path.lexists(row["kept"]):
             said.append(f"The file from before is beside it: {Path(row['kept']).name}.")
     said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`: {_short_paths(record, why)}. "
              "Both forms are read." for path, why in sorted((record.get("lists_kept") or {}).items())]
@@ -6108,7 +6108,7 @@ def _last_words(installation, frame, away):
                 _restart_notice_failed(record)) if record else ()
         return " ".join(filter(None, (said, away, *left))), 0
     if ended is not None:
-        said, command = ended["message"], ended.get("next", _CONTINUE)
+        said, command = " ".join(filter(None, (ended["message"], _settings_files(record)))), ended.get("next", _CONTINUE)
         # Some of these texts name the way on themselves, without the program's name.
         return said + ("" if command.removeprefix("claudlobby ") in said else f"\nTo go on: {command}"), 6
     if frame["next"] in ("continue", "repair"):  # only the record tells which command goes on

@@ -310,6 +310,22 @@ def test_the_old_file_itself_stays_beside_the_new_one(writing):
     assert writing.instructions.read_bytes() == b"new instructions\n"
 
 
+def test_where_the_old_file_is_stands_at_the_end_as_long_as_it_is_there(writing, monkeypatch):
+    root = writing.installation.data_root
+    record = {"publication": {"rows": [_apply(writing)]}, "request_id": "r", "phase": "done", "config_committed": True,
+              "data_root": str(root), "health_errors": {"ada": "is down"}}
+    said = ("<data root>/local/acme/fleet.yaml has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
+            "Nothing changed for a bot.")
+    where = " The file from before is beside it: fleet.yaml.before-connectors."
+    assert _said(record, root) == said + where
+    monkeypatch.setattr(updater, "read_update", lambda _installation: record)
+    monkeypatch.setattr(updater, "_why_it_ended", lambda *_args: {"message": "ada is down.", "next": "NEXT"})
+    frame = {"state": "unhealthy", "next": "continue", "request_id": "r"}
+    assert updater._last_words(None, frame, None) == (f"ada is down. {said}{where}\nTo go on: NEXT", 6)
+    writing.settings.with_name("fleet.yaml.before-connectors").unlink()
+    assert _said(record, root) == said
+
+
 def test_a_taken_name_is_never_overwritten_and_stops_nothing(writing):
     taken = {"fleet.yaml.before-connectors": b"an earlier one\n", "fleet.yaml.before-connectors-2": b"another\n"}
     for name, content in taken.items():

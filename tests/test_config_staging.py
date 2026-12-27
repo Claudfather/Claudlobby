@@ -1730,8 +1730,8 @@ def test_a_render_records_what_the_check_warned_about_but_for_a_reviewed_edit(st
     monkeypatch.setattr(update_entry, "_render_paths", lambda *args: [case.paths])
     saved = []
     record = {"target": case.package.source_revision, **({"mission_edit": {"fleet": "primary"}} if edit else {})}
-    update_entry._render_candidate(SimpleNamespace(root=case.root, save=lambda kept: saved.append(json.dumps(kept))),
-                                   record, case.package)
+    update_entry._render_candidate(SimpleNamespace(root=case.root, installation=case.package.installation,
+                                                   save=lambda kept: saved.append(json.dumps(kept))), record, case.package)
     [kept] = map(json.loads, saved)
     assert kept["candidate_render"]
     if edit:
