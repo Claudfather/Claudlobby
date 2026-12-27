@@ -926,6 +926,8 @@ Sandbox network and filesystem allowlists, written to `settings.local.json`. Mer
 - `filesystem_allow_write` — additional writable paths beyond the bot directory
 - `auto_allow_bash` — skip Bash tool permission prompts when running in sandbox mode
 
+Both lists are written to the bot's settings whether the sandbox is on or off. With `enabled` off or not set they are not applied, unless the computer's managed settings turn the sandbox on. `claudlobby config validate` says so in a `note:` line, which never changes its exit status. Before you turn the sandbox on, check that the lists name everything the bot needs. The lists cover hosts and folders only. The sandbox also keeps commands from Unix sockets, which `claudlobby message send` needs to reach another bot's tmux, so try it with one bot first. In the permission mode `bypassPermissions` Claude Code connects to a host that is not listed without asking, so there the network list alone is no limit.
+
 ### `fleet.defaults.projects` / `bots.<name>.projects`
 
 The git projects a bot works on. Each bot keeps its own clone of each one at

@@ -58,6 +58,7 @@ one key from another. A pipe, a file, ``--json`` and a bot get "set".
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -243,6 +244,18 @@ def shown_ending(value: str) -> str:
     four characters, or "set" for a value under 12, of which four say too much, and for
     a private key, which ends as every other one does."""
     return f"ending in {value[-4:]}" if len(value) >= 12 and not value.endswith("----") else "set"
+
+
+def shown_address(value: str) -> str:
+    """An address as a person's own terminal shows it, so that they see where a key goes: its computer in full, and no
+    password. What follows a ``?`` can be a key too, and with an ``@`` in the path, or a ``:`` before no port, the rest can
+    be half a password."""
+    scheme, host, path, more = re.match(r"((?:[^/?#]*://)?)([^/?#]*)([^?#]*)(.?)", value, re.S).groups()
+    _login, at, host = host.rpartition("@")
+    if "@" in path or not re.fullmatch(r"(\[[^]]*\]|[^:]*)(:\d*)?", host):
+        name, port, _rest = host.partition(":")
+        host, path, more = f"{name}{port or '/'}...", "", ""
+    return scheme + "...@" * bool(at) + host + (path if len(path) <= 60 else f"{path[:60]}...") + "?..." * bool(more)
 
 
 def unset(res) -> str | None:
