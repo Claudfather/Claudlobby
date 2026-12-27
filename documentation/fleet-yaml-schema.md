@@ -926,6 +926,8 @@ Sandbox network and filesystem allowlists, written to `settings.local.json`. Mer
 - `filesystem_allow_write` — additional writable paths beyond the bot directory
 - `auto_allow_bash` — skip Bash tool permission prompts when running in sandbox mode
 
+Both lists are written to the bot's settings whether the sandbox is on or off. With `enabled` off or not set they are not applied, unless the computer's managed settings turn the sandbox on. `claudlobby config validate` says so in a `note:` line, which never changes its exit status. Before you turn the sandbox on, check that the lists name everything the bot needs.
+
 ### `fleet.defaults.projects` / `bots.<name>.projects`
 
 The git projects a bot works on. Each bot keeps its own clone of each one at
