@@ -221,7 +221,7 @@ class Computer:
             return REAL_RUN(command, **kwargs)
         if self.tmux:
             raise self.tmux
-        return subprocess.CompletedProcess(command, 0 if command[-1] in self.up else 1)
+        return subprocess.CompletedProcess(command, 0 if command[command.index("-t") + 1] in self.up else 1, "")
 
     def look(self, read):
         with (patch("claudlobby.status.platform.system", return_value="Linux"),
