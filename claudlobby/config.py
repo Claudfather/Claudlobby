@@ -1457,7 +1457,7 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
     old = [key for key in ("mcp", "integrations") if holder.get(key)]
     if "connectors" not in holder:
         return [*_parse_mcp_list(holder.get("mcp")),
-                *(ConnectorEntry(str(name), server=False) for name in _as_list(holder.get("integrations")))]
+                *(ConnectorEntry(str(name), server=False) for name in holder.get("integrations") or [])]
     if old:
         raise ValueError(f"{where}: `connectors:` takes the place of `mcp:` and `integrations:`. "
                          f"Move what `{old[0]}:` lists to it, and remove `{old[0]}:`")
@@ -1465,7 +1465,7 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
     if not isinstance(raw, (list, type(None))):
         raise ValueError(f"{where}: `connectors:` must be a list, such as `connectors: [posthog]`")
     for number, item in enumerate(raw or [], 1):
-        (name, more), = item.items() if isinstance(item, dict) and len(item) == 1 else [(item, None)]
+        name, more = next(iter(item.items())) if isinstance(item, dict) and len(item) == 1 else (item, None)
         more = {} if more is None else more
         if not (isinstance(name, str) and name.strip() and isinstance(more, dict) and set(more) <= {"instances", "server"}
                 and type(more.get("server", True)) is bool and _instance_names(more.get("instances", []))
@@ -1501,8 +1501,9 @@ def overruled_connectors(fleet: dict) -> list[str]:
             has = counts[entry.name].instances
             missing = [instance for instance in entry.instances if instance not in has]
             if entry.server and missing and entry.instances != ["default"]:
-                lines.append(f"bot '{name}': connector '{entry.name}' has the accounts {', '.join(has) or 'none'}, not {', '.join(missing)}. The "
-                             "first line that gives its server counts, the team's before the bot's. Name all its accounts there")
+                lines.append(f"bot '{name}': connector '{entry.name}' has the accounts {', '.join(has) or 'none'}, not "
+                             f"{', '.join(missing)}. The first line that gives its server counts, the team's before the bot's. "
+                             "Name all its accounts there")
             elif new and not entry.server and counts[entry.name].server:
                 lines.append(f"bot '{name}': connector '{entry.name}' has its server in spite of `server: false`, since another "
                              "line lists it with the server, in `defaults:` or on the bot. Change that line")

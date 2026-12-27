@@ -517,11 +517,11 @@ def _resolve_integration_grants(bot: BotConfig, paths: Paths) -> list[str]:
 def _instance_rules(bot: BotConfig, name: str, rules: list[str]) -> list[str]:
     """``rules`` with each ``mcp__<name>__`` prefix rewritten per instance.
 
-    Applies when the bot's connector of that name has its server (``default`` ->
-    ``mcp__<name>__``; named -> ``mcp__<name>-<instance>__``); every other rule,
-    and every rule of a guide without a server, is kept as written.
+    ``default`` stays ``mcp__<name>__``, and a named one is ``mcp__<name>-<instance>__``.
+    Every other rule is kept as written, and so is each rule of a guide without a
+    server, which has no accounts.
     """
-    entry = next((e for e in bot.connectors if e.name == name and e.server), None)
+    entry = next((e for e in bot.connectors if e.name == name), None)
     if entry is None:
         return list(rules)
     prefix = f"mcp__{name}__"

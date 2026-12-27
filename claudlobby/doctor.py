@@ -279,7 +279,9 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
 
     for bot in fleet.bots.values():
         for entry in bot.connectors:
-            server = connectors.find_server(paths, entry.name) if entry.server else None
+            if not entry.server:  # a guide alone. A name that no library has is said by ``config validate``
+                continue
+            server = connectors.find_server(paths, entry.name)
             try:
                 entries = {} if server is None and connectors.guides(paths, [entry.name]) else server and server.entries
             except ValueError:

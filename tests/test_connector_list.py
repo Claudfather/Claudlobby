@@ -6,7 +6,7 @@ import itertools
 import pytest
 import yaml
 
-from claudlobby import composer, connectors, validator
+from claudlobby import composer, connectors, doctor, validator
 from claudlobby.__main__ import main
 from claudlobby.config import _connectors_of, _merge_connectors, load_fleet_snapshot
 from claudlobby.paths import Paths
@@ -49,7 +49,8 @@ def test_one_place_has_the_one_list_or_the_two_before_it(tmp_path, old):
     with pytest.raises(ValueError, match=f"bot 'lead': `connectors:` takes the place of .* Move what `{old}:` lists to it"):
         read(connectors=["posthog"], **{old: ["neon"]})
     # An old list with nothing in it, as in the ready-made teams, is no second answer.
-    assert read(connectors=["posthog"], **{old: []}) == read(connectors=["posthog"], **{old: None}) == [("posthog", ["default"], True)]
+    for empty in ([], None):
+        assert read(connectors=["posthog"], **{old: empty}) == [("posthog", ["default"], True)]
     # The team's defaults and a bot are two places.
     for defaults, own in (({old: ["neon"]}, {"connectors": ["posthog"]}), ({"connectors": ["posthog"]}, {old: ["neon"]})):
         bot = _team(tmp_path, defaults, own)[0].bots["lead"]
@@ -76,7 +77,8 @@ def test_an_old_entry_is_one_new_entry_for_every_shipped_service(tmp_path):
     def bot(**own):
         return _team(tmp_path, {}, own)[0].bots["lead"]
     paths = _team(tmp_path, {}, {})[1]
-    servers, guides = ({found.name for found in found if found.shipped} for found in (connectors.servers(paths), connectors.all_guides(paths)))
+    servers, guides = ({one.name for one in found if one.shipped} for found in (
+        connectors.servers(paths), connectors.all_guides(paths)))
     assert len(servers) > 10 and len(guides - servers) > 5
     for name in servers:
         assert bot(mcp=[name]) == bot(connectors=[name]) == bot(mcp=[name], integrations=[name])
@@ -114,7 +116,8 @@ def test_a_line_that_another_one_overrules_is_named(tmp_path, monkeypatch):
     assert _overruled(tmp_path, {}, {"connectors": [work, home]}) == _overruled(tmp_path, {}, {"mcp": [work, home]}) == [lost]
     assert _overruled(tmp_path, {"connectors": ["gws"]}, {"connectors": [work]}) == ["'gws' has the accounts default, not work"]
     guide = {"notion": {"server": False}}
-    kept = "'notion' has its server in spite of `server: false`, since another line lists it with the server, in `defaults:` or on the bot"
+    kept = ("'notion' has its server in spite of `server: false`, since another line lists it with the server, in `defaults:` "
+            "or on the bot")
     assert _overruled(tmp_path, {"connectors": ["notion"]}, {"connectors": [guide]}) == [kept]
     assert _overruled(tmp_path, {"connectors": [guide]}, {"mcp": ["notion"]}) == [kept]
     # Nothing is lost here: the same accounts, no accounts of its own, a guide that the older list adds to its server.
@@ -176,6 +179,16 @@ def test_the_order_of_the_lines_means_nothing(own_files):
     first = _files(own_files, *NEW)
     for more in itertools.islice(itertools.permutations(own), 0, None, 131):
         assert _files(own_files, {"connectors": shared[::-1]}, {"connectors": [*more]}) == first
+
+
+def test_doctor_looks_for_the_servers_alone(tmp_path):
+    """That a guide is missing is a warning of ``config validate``, not a failure here."""
+    for listed, status in (
+            ({"integrations": ["nowhere"]}, "pass"), ({"connectors": [{"nowhere": {"server": False}}]}, "pass"),
+            ({"connectors": ["neon"]}, "pass"), ({"mcp": ["nowhere"]}, "fail"), ({"connectors": ["nowhere"]}, "fail")):
+        report = doctor.DoctorReport()
+        doctor.check_mcp_configs(*_team(tmp_path, {}, listed), report)
+        assert [check.status for check in report.checks] == [status], listed
 
 
 def test_what_validate_says_of_a_name(own_files, monkeypatch):
