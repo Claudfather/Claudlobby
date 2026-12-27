@@ -404,7 +404,7 @@
             "org.example.claudlobby-canary.manager",
             "/tmp"
           ],
-          "timeout": 10
+          "timeout": 75
         }
       ]
     },
@@ -725,7 +725,7 @@
             "org.example.claudlobby-canary.worker",
             "/tmp"
           ],
-          "timeout": 10
+          "timeout": 75
         }
       ]
     }

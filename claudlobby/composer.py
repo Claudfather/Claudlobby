@@ -37,6 +37,7 @@ from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
 from .git_projects import commit_identity, commit_title
+from .installation import _SWAP_WAIT_S
 from .resources import selected_cli
 from .config import (
     GITHUB_APP_ENV_VARS,
@@ -2555,6 +2556,11 @@ def _compose_hooks(hooks: dict[str, list[dict[str, Any]]]) -> dict[str, list]:
 # approaches this, the held #1123 lazy-import branch lands before arming).
 BRIEF_HOOK_TIMEOUT_S = 10
 
+#: Seconds for the hook that notes which conversation a bot is in. It is a claudlobby command, so it can have to wait while
+#: a change of a team puts its files in place. Cut off then, a bot that has just cleared its conversation would go back to
+#: the one before at its next start.
+_CAPTURE_HOOK_TIMEOUT_S = _SWAP_WAIT_S + 15
+
 #: The heavy-job slot's PreToolUse hook (#1686), composed for a bot that set
 #: `heavy_slot: true` and for no other. Its script and the wrapper it inserts
 #: are the selected release's native code, like every other composed bot hook;
@@ -3509,7 +3515,7 @@ def compose_settings_local(
         bot_hooks = {key: list(value) for key, value in bot_hooks.items()}
         capture = shlex.join([str(installation.cli), "--root", str(paths.root), "_native-session", "capture",
                               str(bot_dir), f"{fleet.service_prefix}.{bot.bot_id}", _TMUX_TMPDIR])
-        bot_hooks.setdefault("SessionStart", []).append({"command": capture, "timeout": 10})
+        bot_hooks.setdefault("SessionStart", []).append({"command": capture, "timeout": _CAPTURE_HOOK_TIMEOUT_S})
     hooks = _compose_hooks(bot_hooks)
     # No vault, no hooks: an explicit `claudron_session_loop: true` with no
     # `claudron_vault_path` has no address to render. The engine refuses to
