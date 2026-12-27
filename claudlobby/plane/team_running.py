@@ -31,7 +31,7 @@ come up could hold everything up for minutes.
 """
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 import fcntl
 import os
@@ -216,6 +216,21 @@ def _end_start(root, fleet):
         os.close(fd)
 
 
+@contextmanager
+def _hears_ctrl_c():
+    """What begins meanwhile hears Ctrl-C, with which ``_end_start`` ends it. A run that a script began in the
+    background ignores Ctrl-C, and a program inherits that from the one that begins it, but it inherits no handler:
+    so there is one meanwhile, and it does nothing, since the run itself goes on ignoring it."""
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
+        yield
+        return
+    signal.signal(signal.SIGINT, lambda *_: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def _start_alone(root, installation, fleet):
     """Run ``fleet start`` for this team in a process of its own, as setup's own finish is started
     (``host_owner_setup._start_waiter``): its own session, ``/``, no terminal, what it says in a private log,
@@ -235,10 +250,11 @@ def _start_alone(root, installation, fleet):
         log = _private(root, f"team-start-{fleet}.log", os.O_WRONLY | os.O_CREAT)
         try:
             os.ftruncate(log, 0)
-            start = subprocess.Popen([str(python), "-I", "-S", "-B", str(installation.cli), "--root", str(root),
-                                      "--fleet", fleet, "fleet", "start"],
-                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd="/",
-                                     start_new_session=True, close_fds=True, pass_fds=(alive,), umask=0o077)
+            with _hears_ctrl_c():
+                start = subprocess.Popen([str(python), "-I", "-S", "-B", str(installation.cli), "--root", str(root),
+                                          "--fleet", fleet, "fleet", "start"],
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd="/",
+                                         start_new_session=True, close_fds=True, pass_fds=(alive,), umask=0o077)
             with suppress(OSError):  # it runs all the same; only a stop cannot end it then, and says so
                 os.pwrite(alive, f"{fleet}\n{start.pid}".encode(), 0)
         finally:
