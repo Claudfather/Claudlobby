@@ -87,9 +87,11 @@
               "mission": "Keep the shop's website up to date.",
               "mission_more": false,
               "takes_bot": "yes",
+              "takes_lead": "yes",
               "settings_change": null,
               "projects_change": null,
               "bot_change": null,
+              "lead_change": null,
               "crew": [
                 {
                   "bot": "engineer",
@@ -200,9 +202,11 @@
               "mission": "Keep the shop's website up to date.",
               "mission_more": false,
               "takes_bot": "yes",
+              "takes_lead": "yes",
               "settings_change": null,
               "projects_change": null,
               "bot_change": null,
+              "lead_change": null,
               "crew": [
                 {
                   "bot": "engineer",

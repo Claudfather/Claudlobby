@@ -207,8 +207,7 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
     except AlreadyOpened as exc:
         raise already from exc
     except NotGoallessStart as exc:
-        raise CommandFailure("conflict", "not_a_goalless_start: only the lead of a team started with no goal "
-                             "opens with its person", data={"reason": "not_a_goalless_start"},
+        raise CommandFailure("conflict", f"not_a_goalless_start: {exc}", data={"reason": "not_a_goalless_start"},
                              release_id=release_id) from exc
     except ReceiptBusy as exc:
         raise CommandFailure("conflict", "another invocation holds the opening", retryable=True,

@@ -41,7 +41,7 @@ from claudlobby.git_update import UpdateError
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
 from claudlobby.plane import (owner_answers, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
-                              team_projects, view)
+                              team_lead, team_projects, view)
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
@@ -84,6 +84,7 @@ from tests.test_setup_commands import team_setup  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_bot import TEAM as SHOP, join, wanted  # noqa: F401
 from tests.test_team_grows import chief, site  # noqa: F401
+from tests.test_team_lead import leads  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
 from tests.test_team_run_choices import computer  # noqa: F401
 from tests.test_stays_up import up  # noqa: F401
@@ -344,8 +345,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     quiet = computer("quiet")
     team = Team(quiet, moment)
     monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
-        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes",
-                "settings_change": None, "projects_change": None, "bot_change": None}})
+        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes", "takes_lead": "yes",
+                "settings_change": None, "projects_change": None, "bot_change": None, "lead_change": None}})
     claude.update(state="linked", can_replace=True)
     moment.ago(minutes=5)
     team.scan(library)
@@ -1478,6 +1479,35 @@ def first_bot(owner_clock, chief, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def another_lead(owner_clock, leads, monkeypatch):  # noqa: F811
+    samples = Samples()
+
+    def run(case, lead, **how):
+        ran(samples, "set-lead", case, {"set_lead": {"fleet": SHOP, "lead": lead}}, lambda: leads.channel, lambda: leads(lead, **how))
+        return leads.told()
+
+    def waits(*_):
+        raise team_lead.RequestWaits("Add the shop page")
+    run("said-no", "zoe", decline=True)
+    with monkeypatch.context() as asked:
+        asked.setattr(team_lead, "_work", waits)
+        run("a-request-waits", "zoe")
+        asked.setattr(team_lead, "_work", lambda *_: (
+            {"all": 4, "lead": 1, "was": 2}, {"perm_1": "Add the shop page"}, {"perm_2": "Fix the opening hours"}))
+        run("something-was-approved", "zoe", decline=True)
+    told = {"changing": run("another-lead", "zoe")}
+    run("a-change-already-runs", "rhea")
+    leads.work()
+    told["done"] = leads.told()
+    run("leads-already", "zoe")
+    run("could-not-start", "rhea")
+    leads.waits_in_vain(f"{SHOP}/zoe")
+    told["refused"] = leads.told()
+    samples.add("runs/set-lead", "what-the-overview-says", **told)
+    return samples
+
+
+@pytest.fixture
 def website_bot(owner_clock, site):  # noqa: F811
     samples = Samples()
     _first_other(samples, site, "the-website-team", "Sol", "cast.sol", decline=True)
@@ -1726,7 +1756,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "settings", "more_bot", "first_bot", "website_bot", "answers", "question_answers", "run_team", "updates", "start_again")
+          "settings", "more_bot", "first_bot", "website_bot", "another_lead", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

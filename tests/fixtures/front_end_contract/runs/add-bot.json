@@ -361,6 +361,7 @@
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
+        "takes_lead": "yes",
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -370,12 +371,14 @@
           "project": null,
           "state": "changing",
           "busy": []
-        }
+        },
+        "lead_change": null
       },
       "done": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
+        "takes_lead": "yes",
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -385,12 +388,14 @@
           "project": null,
           "state": "done",
           "busy": []
-        }
+        },
+        "lead_change": null
       },
       "refused": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
+        "takes_lead": "yes",
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -402,7 +407,8 @@
           "busy": [
             "online-store/zoe"
           ]
-        }
+        },
+        "lead_change": null
       }
     },
     "a-first-other-bot": {
@@ -661,6 +667,7 @@
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
+        "takes_lead": "one_bot",
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -670,7 +677,8 @@
           "project": "errands",
           "state": "changing",
           "busy": []
-        }
+        },
+        "lead_change": null
       }
     },
     "the-website-team": {

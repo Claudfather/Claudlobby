@@ -70,14 +70,17 @@ class MissionConflict(UpdateError):
 # (no `kind`, the original shape), a team's git projects (`kind: projects`), what a team or a
 # bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`, and in
 # `restarts` the bots that its approval named; a record without them restarts every bot),
-# or one more bot (`kind: bot`: its `name`, and in `shown` the one that people see; the team's whole `file` with it;
+# one more bot (`kind: bot`: its `name`, and in `shown` the one that people see; the team's whole `file` with it;
 # whether the team `grows` into one that shares the work, and the first `project` it gets with that, or none; and in
-# `rights` the digest of what everybody may do and is told).
+# `rights` the digest of what everybody may do and is told), or another lead (`kind: lead`: the bot that leads from then
+# on and the one that `was` it, each with its registered number; the team's whole `file` with that; and `rights`).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
 _SETTINGS_EDIT = {"kind", "target", "fleet", "snapshot", "source", "proposed", "set", "authority", "review"}
 _BOT_EDIT = {"kind", "fleet", "name", "shown", "file", "grows", "project", "rights", "snapshot", "source", "proposed",
              "authority", "review"}
+_LEAD_EDIT = {"kind", "fleet", "lead", "lead_uid", "was", "was_uid", "file", "rights", "snapshot", "source", "proposed",
+              "authority", "review"}
 # config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
 _PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 _PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
@@ -118,6 +121,10 @@ def _valid_edit(edit):
         shape = set(edit) == _BOT_EDIT and type(edit["grows"]) is bool and (
             edit["project"] is None or isinstance(edit["project"], str) and _PROJECT_NAME.fullmatch(edit["project"]) is not None)
         digests, texts = ("source", "proposed", "rights", "snapshot", "review"), ("fleet", "name", "shown", "file", "authority")
+    elif edit.get("kind") == "lead":
+        shape = set(edit) == _LEAD_EDIT and edit["lead"] != edit["was"]
+        digests = ("source", "proposed", "rights", "snapshot", "review")
+        texts = ("fleet", "lead", "lead_uid", "was", "was_uid", "file", "authority")
     elif edit.get("kind") in {"projects", "settings"}:
         shape = (set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"]) if edit["kind"] == "projects"
                  else set(edit) - {"restarts"} == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"])
@@ -1025,6 +1032,7 @@ def mission_outcome(record):
     outcome = {"request_id": record["request_id"], "fleet": edit["fleet"],
                **({"kind": kind, "change": edit["change"]} if kind == "projects"
                   else {"kind": kind, "name": edit["name"]} if kind == "bot"
+                  else {"kind": kind, "name": edit["lead"]} if kind == "lead"
                   else {"kind": kind, "target": edit["target"], "fields": sorted(edit["set"])} if kind == "settings"
                   else mission_target_fields(mission_target(edit))),
                "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"]}
