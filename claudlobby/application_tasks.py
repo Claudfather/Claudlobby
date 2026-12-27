@@ -42,7 +42,7 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
     from .message_operations import (RenderedNativeEnvelope, read_recipient_box,
                                       repair_held_delivery, send_committed_native_attempt)
     from .message_queries import receipt as observe_receipt
-    from .request_receipts import ReceiptConflict, locked_request
+    from .request_receipts import ReceiptConflict, locked_request, same_native_route
 
     data = {"message_id": result.message_id, "recipient_uid": result.recipient_uid,
             "notification": "unknown", "transport": "unknown", "transport_reason": None,
@@ -55,7 +55,8 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
         # released. This is the same request lock, never a nested one.
         with locked_request(ctx.root, ctx.fleet_uid, result.request_id) as store:
             frozen = store.load()
-            if (frozen is None or frozen.intent.route != route.receipt_binding()
+            if (frozen is None
+                    or not same_native_route(frozen.intent.route, route.receipt_binding(), frozen.intent.operation)
                     or frozen.intent.message_id != result.message_id
                     or frozen.intent.task_id != result.task_id
                     or frozen.intent.assignment_id != result.assignment_id
