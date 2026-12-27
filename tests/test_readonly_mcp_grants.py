@@ -28,7 +28,7 @@ from claudlobby.composer import (
     _resolve_mcp_permissions,
     compose_settings_local,
 )
-from claudlobby.config import BotConfig, FleetConfig, McpEntry
+from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 from tests.conftest import shipped_servers
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
@@ -88,7 +88,7 @@ def _bot(
         name="worker",
         expertise=["eng"],
         skills=skills or [],
-        mcp=[McpEntry(name="shopify", instances=instances or ["default"])],
+        connectors=[ConnectorEntry(name="shopify", instances=instances or ["default"])],
     )
 
 
@@ -648,7 +648,7 @@ class TestShippedHomeAssistantGrant:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="homeassistant", instances=["default"])],
+            connectors=[ConnectorEntry(name="homeassistant", instances=["default"])],
         )
         bot.tool_permissions.allow.extend(operator_allow)
         settings = compose_settings_local(bot, _single_bot_fleet(bot), paths)
@@ -690,7 +690,7 @@ class TestShippedPrintifyIsDeprecated:
     def test_the_fragment_is_marked_and_names_its_replacement(self, tmp_path):
         note = connectors.find_server(self._paths(tmp_path), "printify").deprecated
         assert note is not None
-        assert "skills: [printify]" in note and "integrations: [printify]" in note
+        assert "skills: [printify]" in note and "printify: {server: false}" in note
 
     def test_the_integration_keeps_its_env_contract_and_grants_no_mcp_tool(self, tmp_path):
         guide = connectors.find_guide(self._paths(tmp_path), "printify")
@@ -706,7 +706,7 @@ class TestShippedPrintifyIsDeprecated:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="printify", instances=["default"])],
+            connectors=[ConnectorEntry(name="printify", instances=["default"])],
         )
         settings = compose_settings_local(bot, _single_bot_fleet(bot), paths)
         composed = sorted(

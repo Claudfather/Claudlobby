@@ -1070,15 +1070,15 @@ def library_paths(tmp_path, monkeypatch):
 
 
 ROSTERS = {
-    "mcp and integration": {"manager": {"mcp": ["github"]}, "worker": {"integrations": ["railway"]}},
+    "connectors only": {"manager": {"connectors": ["github"]}, "worker": {"connectors": ["railway"]}},
     "github_app only": {"manager": {"github_app": True}},
-    "github_app and the App fragment": {"manager": {"github_app": True, "mcp": ["github-app"]}},
+    "github_app and the App connector": {"manager": {"github_app": True, "connectors": ["github-app"]}},
     "git_credentials only": {"manager": {"git_credentials": {"Acme-Org": "ACME_PUSH_TOKEN"}}},
     "telegram token only": {"manager": {}, "worker": {"telegram": ("w_bot", "WORKER_TG_TOKEN")}},
     "all of them": {
-        "manager": {"github_app": True, "mcp": ["github"],
+        "manager": {"github_app": True, "connectors": ["github"],
                     "git_credentials": {"Acme-Org": "ACME_PUSH_TOKEN", "Gamma": "GITHUB_PAT"}},
-        "worker": {"integrations": ["railway"], "telegram": ("w_bot", "WORKER_TG_TOKEN"),
+        "worker": {"connectors": ["railway"], "telegram": ("w_bot", "WORKER_TG_TOKEN"),
                    "git_credentials": {"Beta": "BETA_PUSH_TOKEN"}}},
 }
 
@@ -1090,15 +1090,13 @@ def test_the_key_check_and_the_reconcile_read_one_walk(fake, library_paths, rost
     roster the check tests exactly the keys the reconcile counts, each for
     the bots that declare it. Here no level sets any, so each is missing and
     nothing is sent."""
-    from claudlobby.config import McpEntry
+    from claudlobby.config import ConnectorEntry
     from claudlobby.credentials import declared_for_fleet
 
     def equipment(spec):
         out = {"channels": []}
-        if "mcp" in spec:
-            out["mcp"] = [McpEntry(name) for name in spec["mcp"]]
-        if "integrations" in spec:
-            out["integrations"] = spec["integrations"]
+        if "connectors" in spec:
+            out["connectors"] = [ConnectorEntry(name) for name in spec["connectors"]]
         if spec.get("github_app"):
             out["github_app"] = GithubAppConfig()
         if "git_credentials" in spec:

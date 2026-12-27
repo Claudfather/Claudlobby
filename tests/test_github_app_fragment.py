@@ -7,7 +7,7 @@ synthetic fixture: the contract under test is the file a fleet equips.
 from pathlib import Path
 
 from claudlobby.composer import compose_mcp_json, compose_settings_local
-from claudlobby.config import BotConfig, FleetConfig, McpEntry
+from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 from claudlobby.mcp_resolve import required_vars
 
 from tests.conftest import make_paths, shipped_servers
@@ -28,7 +28,7 @@ def _bot():
         bot_id="worker",
         name="worker",
         expertise=["eng"],
-        mcp=[McpEntry(name="github-app")],
+        connectors=[ConnectorEntry(name="github-app")],
     )
 
 
@@ -129,7 +129,7 @@ class TestFragmentContract:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="github"), McpEntry(name="github-app")],
+            connectors=[ConnectorEntry(name="github"), ConnectorEntry(name="github-app")],
         )
         mcp = compose_mcp_json(bot, _paths())
         assert set(mcp["mcpServers"]) == {"github", "github-app"}

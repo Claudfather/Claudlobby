@@ -1,6 +1,6 @@
 # Gmail (native connector)
 
-Claude's **native Gmail connector** — tools under the `mcp__claude_ai_Gmail__*` namespace (`search_threads`, `get_message`, `get_thread`, `create_draft`, `label_message`, …). There is no `server:` wire fragment and no `${...}` env var: the connector authenticates through the Claude account running the bot, not a fleet-managed OAuth secret. Equip it explicitly with `integrations: [gmail]`.
+Claude's **native Gmail connector** — tools under the `mcp__claude_ai_Gmail__*` namespace (`search_threads`, `get_message`, `get_thread`, `create_draft`, `label_message`, …). There is no `server:` wire fragment and no `${...}` env var: the connector authenticates through the Claude account running the bot, not a fleet-managed OAuth secret. Equip it with `connectors: [gmail]`.
 
 > **Backend cross-ref — pick ONE Google email path per bot.** This native connector and the self-hosted `gws` MCP (`library/connectors/gws/guide.md`) both reach Gmail. Equip **`gmail`** for the account-native connector (zero fleet secrets, `mcp__claude_ai_Gmail__*`); equip **`gws`** for the self-hosted OAuth MCP (`${GOOGLE_OAUTH_CLIENT_ID}` etc., multi-instance, `mcp__gws__*`). Do **not** equip both for the same capability on one bot — the grants and prose duplicate and it is ambiguous which one answers a request.
 
@@ -8,7 +8,7 @@ Claude's **native Gmail connector** — tools under the `mcp__claude_ai_Gmail__*
 
 Three conditions must hold for a Gmail tool to return data headless:
 
-1. **Grant** — equipping `integrations: [gmail]` composes the `mcp__claude_ai_Gmail__*` allowlist entry into `settings.local.json`. This is what equipping this integration does.
+1. **Grant** — `connectors: [gmail]` composes the `mcp__claude_ai_Gmail__*` allowlist entry into `settings.local.json`.
 2. **Availability** — the connector must actually be enabled and reachable for the running session. A grant on an unreachable connector yields a permanently empty result, not an error. Verify reachability in a real headless session before building a briefing section on it.
 3. **Not turned off** — `account_connectors: false`, on the bot or under `fleet.defaults`, turns off every connection of the Claude account. `config validate` refuses this integration on such a bot.
 

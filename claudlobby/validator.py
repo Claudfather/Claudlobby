@@ -171,8 +171,9 @@ WARNING_CATEGORIES: dict[str, str] = {
     "voice-missing": "a declared voice is not in any library/voices/",
     "voice-legacy-path": "a voice resolves from the overlay's old voices/; move it to library/voices/ before #2202 stops reading there",
     "skill-missing": "a declared skill or skill folder is not in any library/skills/",
-    "integration-missing": "a declared integration is in neither library/connectors/ nor the fleet's library/integrations/",
-    "mcp-missing": "a declared MCP server is in neither library/connectors/ nor the fleet's library/mcp/",
+    "connector-missing": "a declared connector is in neither library/connectors/ nor the fleet's own library/mcp/ or "
+                         "library/integrations/",
+    "connector-overruled": "a line about a connector asks for accounts, or for no server, and another line counts",
     "connectors-unread": "a fleet's own library/connectors/ is not read yet; use its library/mcp/ and library/integrations/",
     "mcp-deprecated": "a declared MCP fragment is marked deprecated; the warning names what replaces it",
     "guardrail-missing": "a declared guardrail is not in any library/guardrails/",
@@ -690,7 +691,7 @@ def _validate_bots(
         migration_reader = claudron_compat.vault_migration_reader()
     # Pre-compute available names for suggestion hints (avoids per-bot re-scan)
     avail_expertise = _available_names(paths, "expertise")
-    avail_mcp = {server.name for server in connectors.servers(paths)}
+    avail_connectors = {found.name for found in (*connectors.servers(paths), *connectors.all_guides(paths))}
     avail_tools = set(paths.library_dir_names("tools", "tool.yaml"))
 
     # The claudron CLI door is host state, not per-bot state — probe once.
@@ -873,17 +874,25 @@ def _validate_bots(
                     "the automatic injection is withheld."
                 )
 
-        # MCP fragment existence (warn). bot.mcp is list[McpEntry]; the file
-        # on disk is named after .name regardless of how many instances the
-        # entry composes into .mcp.json.
-        for mcp in bot.mcp:
-            server = connectors.find_server(paths, mcp.name)
+        # Connector existence (warn). An entry is a service, a fleet's own
+        # `dir/name`, or `dir/` for every guide of its own below that folder.
+        for entry in bot.connectors:
+            server = connectors.find_server(paths, entry.name) if entry.server else None
             if server is None:
-                report.warn(
-                    "mcp-missing",
-                    f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured"
-                    f"{hint(mcp.name, avail_mcp)}"
-                )
+                if not connectors.guides(paths, [entry.name]):
+                    has_server = not entry.server and connectors.find_server(paths, entry.name) is not None
+                    report.warn(
+                        "connector-missing",
+                        f"bot '{bot_name}': connector '{entry.name}' " + (
+                            "has no guide, and `server: false` leaves out its server" if has_server else
+                            "is in neither library/connectors/ nor the fleet's library/mcp/ or library/integrations/, "
+                            f"so the bot goes without it{hint(entry.name, avail_connectors)}")
+                    )
+                elif entry.server and entry.instances != ["default"]:
+                    report.warn(
+                        "connector-missing",
+                        f"bot '{bot_name}': connector '{entry.name}' has a guide and no server, so its `instances:` do nothing"
+                    )
             else:
                 if _starts_the_app_wrapper_itself(server):
                     # A fleet's own copy of github-app.json from before 1e.
@@ -910,17 +919,17 @@ def _validate_bots(
                 # been given covering tool_grants would be dropped by the eventual
                 # cut. A read-only-split fragment must NOT be covered by a wildcard —
                 # the hint mirrors what compose will actually accept.
-                guide = connectors.find_guide(paths, mcp.name)
+                guide = connectors.find_guide(paths, entry.name)
                 if server.tools and not (guide and guide.tool_grants):
                     remedy = (
-                        f"mirror its read_only_tools as exact mcp__{mcp.name}__<tool> entries"
+                        f"mirror its read_only_tools as exact mcp__{entry.name}__<tool> entries"
                         if server.read_only is not None
-                        else f'add tool_grants: ["mcp__{mcp.name}__*"]'
+                        else f'add tool_grants: ["mcp__{entry.name}__*"]'
                     )
                     report.warn(
                         "grant-migration",
-                        f"bot '{bot_name}': mcp '{mcp.name}' grants tools via _permissions_contract "
-                        f"but the paired integration '{mcp.name}.md' has no tool_grants — the grant "
+                        f"bot '{bot_name}': mcp '{entry.name}' grants tools via _permissions_contract "
+                        f"but the paired integration '{entry.name}.md' has no tool_grants — the grant "
                         f"won't migrate ({remedy})"
                     )
 
@@ -1033,27 +1042,11 @@ def _validate_bots(
                     f"bot '{bot_name}': credential_sources['{var_name}'] = "
                     f"'mint:github-app' is RESERVED — no boot-time resolver "
                     f"reads it (deliberate; App-auth mints at use time via "
-                    f"claudlobby/_runtime_scripts/git-credential-github-app, see mcp: [github-app] "
+                    f"claudlobby/_runtime_scripts/git-credential-github-app, see connectors: [github-app] "
                     f"and claudlobby/_runtime_scripts/mint-github-token.sh). Supply {var_name} in a "
                     f".env tier or adopt App mode; the resolver arm belongs "
                     f"to #252's per-bot sidecar",
                     key=var_name,
-                )
-
-        # Integrations (warn). Accepts `name`, `dir/name`, or `dir/`.
-        for integ in bot.integrations:
-            if integ.endswith("/"):
-                if not connectors.guides(paths, [integ]):
-                    report.warn(
-                        "integration-missing",
-                        f"bot '{bot_name}': integration folder '{integ}' empty or missing in the fleet's "
-                        "library/integrations/ — skipped"
-                    )
-            elif connectors.find_guide(paths, integ) is None:
-                report.warn(
-                    "integration-missing",
-                    f"bot '{bot_name}': integration '{integ}' in neither library/connectors/ nor the fleet's "
-                    "library/integrations/ — skipped"
                 )
 
         # Grant contracts on equipped sources — expertise (deny-capable
@@ -1169,14 +1162,14 @@ def _validate_bots(
             )
 
         # Briefing source coverage (warn). A briefing-equipped bot with no
-        # integrations and no mcp servers has nothing to summarize — the skill
+        # connectors has nothing to summarize — the skill
         # would render only self-derivable sections. Parse-time already
         # hard-rejects malformed slot names / cron (config._coerce_briefing).
-        if bot.briefing and not bot.integrations and not bot.mcp:
+        if bot.briefing and not bot.connectors:
             report.warn(
                 "briefing-no-source",
-                f"bot '{bot_name}': briefing equipped but no integrations/mcp "
-                "source coverage — sections that read external data will be empty"
+                f"bot '{bot_name}': briefing equipped but no connectors "
+                "to read from — sections that read external data will be empty"
             )
 
         # Guardrails / protocols / resources / lessons / post_actions (warn).
@@ -1835,6 +1828,8 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
     """Fleet-level dependency checks."""
     for line in fleet.unknown_keys:
         report.warn("unknown-key", line)
+    for line in fleet.overruled_connectors:
+        report.warn("connector-overruled", line)
     # Warn about disabling defaults — unusual, worth flagging
     if not fleet.plugins.include_defaults:
         report.warn(

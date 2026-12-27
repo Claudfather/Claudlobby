@@ -37,8 +37,7 @@ fleet:
     prefers_reduced_motion: true | false # settings.local prefersReducedMotion (default: true)
     expertise: [<list>]                 # appended to bot's expertise
     skills: [<list>]
-    mcp: [<list>]
-    integrations: [<list>]
+    connectors: [<list>]                # the services every bot works with
     guardrails: [<list>]
     protocols: [<list>]
     resources: [<list>]
@@ -98,8 +97,7 @@ fleet:
       effort: <effort>
       agent_cli: <agent_cli>
       skills: [<list>]                  # appended to defaults.skills
-      mcp: [<list>]
-      integrations: [<list>]            # auto-paired with mcp; an explicit list adds to it
+      connectors: [<list>]              # added to defaults.connectors
       guardrails: [<list>]
       protocols: [<list>]
       resources: [<list>]
@@ -395,7 +393,7 @@ fleet:
 - **Slot values are systemd `OnCalendar`**, the same dialect as `fleet.sweep.schedule` — not 5-field cron. A 5-field cron value (`30 8 * * *`) is a **hard parse error** (the chain has no cron-translation layer).
 - Composed into the equipped bot's `bot.conf`: `BRIEFING_SLOTS` (space-separated slot names), `BRIEFING_SOURCES`, and one `BRIEFING_SECTIONS_<SLOT>` per slot that declares sections — **`<SLOT>` is upper-cased** (shell-var convention; the skill upper-cases the dispatched slot to read it). The `/briefing` skill falls back to sensible per-slot defaults when a var is unset, so equipping with zero personalization works.
 - **Enrollment** is owned by the Git update's native step. The unit set includes each declared `<prefix>.briefing-*` timer; taking a slot out of the file turns its timer off at the next update ([how](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on)). The updater does not disable unrelated timers.
-- The validator **warns** when a briefing-equipped bot has no `integrations`/`mcp` source coverage (sections that read external data would be empty).
+- The validator **warns** when a briefing-equipped bot has no `connectors` to read from (sections that read external data would be empty).
 
 ### `fleet.workstreams`
 
@@ -638,23 +636,27 @@ Subagent model preferences (`explore`, `plan`, `general`) control which model su
 
 List of skill basenames from `library/skills/`. Generator symlinks each into `runtime/bots/<name>/.claude/skills/`. Bot accumulates `defaults.skills` + bot-level (deduped, in order).
 
-### `bots.<name>.mcp` and `bots.<name>.integrations`
+### `bots.<name>.connectors`
 
-`mcp:` lists services from `library/connectors/` whose MCP server the bot uses. The generator merges their servers into `.mcp.json`.
-
-For a bot that needs **multiple instances** of the same server (e.g. two Notion workspaces), use the mapping form with an `instances:` list instead of a bare string:
+The services the bot works with, by their folder in [`library/connectors/`](../library/connectors/README.md). A connector gives the bot what the service has: its MCP server, merged into `.mcp.json`; its guide, in `CLAUDE.md`; and the keys and permissions both need.
 
 ```yaml
-mcp:
-  - notion:
-      instances: [default, work]
+connectors:
+  - posthog                               # the server and the guide
+  - vercel                                # a guide alone: the bot uses the CLI
+  - gws: {instances: [personal, work]}    # one server for each account, and the guide
+  - notion: {server: false}               # the guide without the server
 ```
 
-This emits one `.mcp.json` server per instance — `notion` (the `default`) and `notion-work` — and namespaces each instance's env-var placeholders by an uppercased prefix: the `default` instance keeps `NOTION_` (so it reads `NOTION_TOKEN`), while `work` becomes `NOTION_WORK_` (so it reads `NOTION_WORK_TOKEN`). Set one env var per instance in `.env`. Parsed by `config.py` (`_parse_mcp_list` → `McpEntry`); placeholder resolution lives in `claudlobby/mcp_resolve.py`. See the Notion integration guide for a worked example.
+A bot has the team's connectors (`defaults.connectors`) and its own. When both name a service, the bot has its server if one of the two lines gives it, with the `instances:` of the team's line when that one does. `config validate` names a line that another one overrules (`connector-overruled`): accounts that the bot doesn't get, or `server: false` for a service whose server the bot gets from the team all the same. The order of a list means nothing. An entry that can't be read is refused, with its place in the list. When a service has a guide, its server never comes without it.
 
-`integrations:` lists services from `library/connectors/` whose guide and keys the bot uses. By default, integrations are **auto-paired with mcp** — listing `mcp: [github]` automatically pulls in `library/connectors/github/guide.md` (when it exists). An explicit `integrations:` list adds to the auto-paired docs; it never replaces them.
+**Several accounts of one service.** Each name in `instances:` gives one server in `.mcp.json`. For `notion: {instances: [default, work]}` they are `notion` and `notion-work`. Each has keys of its own: `default` keeps the service's prefix (`NOTION_TOKEN`), and `work` has `NOTION_WORK_` (`NOTION_WORK_TOKEN`). Set each in `.env`. The [Notion guide](integrations/notion-integration.md) shows a whole example.
 
-An integration can also bring skills and protocols, through `requires:` in its `connector.yaml` ([library/connectors/README.md](../library/connectors/README.md)). A bot that equips the integration composes with them as if it had declared them, and loses them when the integration goes, unless it declares them itself.
+**A fleet's own files.** A server or a guide of the fleet's own (`library/mcp/<name>.json`, `library/integrations/<name>.md` in its overlay) is listed by its name in the same way, and replaces the shipped half of that name. A guide in a folder is `dir/name`, and `dir/` stands for every guide in that folder.
+
+**What a connector brings along.** A guide can bring skills and protocols, through `requires:` in its `connector.yaml`. The bot composes with them as if it had declared them, and loses them when the connector goes, unless it declares them itself.
+
+**The two older lists.** Before `connectors:` there were two: `mcp:` for a service with its server and its guide, and `integrations:` for a guide alone. A file that has them works as before: `mcp: [notion]` is `connectors: [notion]`, and `integrations: [notion]` is `- notion: {server: false}`. One bot, or `defaults:`, has either the one list or the older two: with both, the file is refused and the message says which key to move. An older list with nothing in it, such as `mcp: []`, may stay.
 
 ### `bots.<name>.heavy_slot` / `fleet.defaults.heavy_slot`
 
@@ -1160,7 +1162,7 @@ Boolean. `false` means the bot doesn't use the connections, such as Gmail or Goo
 
 `true` does not turn connections on: Claude Code obeys a `disableClaudeAiConnectors: true` from any settings file, so if the person's own settings have it, they stay off for the bot as well.
 
-`gmail` and `google-calendar` in `library/connectors/` need these connections. `config validate` refuses a bot that lists one while its value is `false`. The skills `emails`, `calendar` and `network` name the same tools; a bot that has one of them is not refused, so give it another way to that data. Connections the team file sets up itself (`mcp:`) are not affected.
+`gmail` and `google-calendar` in `library/connectors/` need these connections. `config validate` refuses a bot that lists one while its value is `false`. The skills `emails`, `calendar` and `network` name the same tools; a bot that has one of them is not refused, so give it another way to that data. The servers that the team file sets up itself are not affected.
 
 ### `bots.<name>.prompt_suggestions`
 
@@ -1304,7 +1306,7 @@ The generator assembles `runtime/bots/<name>/CLAUDE.md` in this exact order:
 11. **Commands that need root** — `## Commands that need root`, on a worker only (a bot its fleet does not name as manager): the commands its settings deny and what to do when the deny refuses one (#2464). Fixed in the template; its size, its remedy's commands and its reach are pinned by `tests/test_worker_root_steps.py`.
 12. **Team roster** — `## Fleet You Manage` table for managers (auto-generated from `teams`), then, for the fleet manager, `## Workstreams` and `## Projects` (when the fleet has projects).
 13. **Resources** — `## Resources` section, each `library/resources/<name>.md` concatenated.
-14. **Integrations** — `## Integrations` section (auto-paired with mcp by default).
+14. **Integrations** — `## Integrations` section: the guide of each connector, in the order of the names.
 15. **Principles** — `## Principles` section.
 16. **Permissions** — `## Permissions` section.
 17. **Protocols** — `## Protocols` section.
@@ -1350,9 +1352,9 @@ rung reports the state of a checkout claudlobby does not own.
 - **Hard fail** — bot's `expertise:` list is empty or references missing files
 - **Hard fail** — `fleet.yaml` itself is invalid YAML or missing required keys
 - **Hard fail** — a bot's `agent_cli:` is not `claude` (`execution adapter not shipped`, until #2149)
-- **Hard fail** — a bot lists an integration that needs its Claude account's connections, such as `gmail`, while its `account_connectors` is `false`
+- **Hard fail** — a bot lists a connector that needs its Claude account's connections, such as `gmail`, while its `account_connectors` is `false`
 - **Hard fail** — a leftover `runtime:` key (bot or `defaults:`) whose value is not the bot's `agent_cli` (warn, `retired-key`, when it matches)
-- **Warn** — bot references a `skill` / `mcp` / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)
+- **Warn** — bot references a `skill` / connector / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)
 - **Warn** — the fleet's own copy of a shared skill lacks entries of the shared skill's `tool_grants`, `ask_grants` or `deny_grants` (`skill-grants`). The copy replaces the shared skill whole, so its bots do not get them from the skill
 - **Warn** — MCP fragment references an env var (`${FOO}`) that's not set in the current environment
 - **Warn** — `voice:` path doesn't resolve
@@ -1360,7 +1362,7 @@ rung reports the state of a checkout claudlobby does not own.
 - **Warn** — `teams.<X>.workers` references a bot not defined in `bots:`
 - **Warn** — `claudron_vault_path` is set but the `claudron` CLI is not on PATH, the path is not a full one, or it does not resolve to a vault
 - **Warn** — `fleet.sweep.audit_types` names a type the `code-audit-sweep` skill does not run (`audit-type`): the line names the type that replaced a renamed name, or else the closest type when one is close, and no type when neither applies; `data-model` and its old name `data-model-audit` are named as a lens that runs only by hand
-- **Warn** — a key that nothing reads, such as a misspelled one (`unknown-key`). The line names the place, the key and a close name when there is one, never the value; a key that is no plain name is shown cut. It also names a key that only a bot reads when it stands under `defaults:`, and a fleet key written outside `fleet:`. The removed field `bench` is left alone. Not checked: the names in maps such as `env` and `mounts`, what is inside one entry of `mcp`, `tools`, `external_paths`, `hooks` or `plugins.marketplaces`, the other keys of `scope`, the entries of `defaults.jobs`, and other top-level keys, which may hold a YAML anchor. A block kept only for its anchor belongs above `fleet:`, since under `fleet:` it is named
+- **Warn** — a key that nothing reads, such as a misspelled one (`unknown-key`). The line names the place, the key and a close name when there is one, never the value; a key that is no plain name is shown cut. It also names a key that only a bot reads when it stands under `defaults:`, and a fleet key written outside `fleet:`. The removed field `bench` is left alone. Not checked: the names in maps such as `env` and `mounts`, what is inside one entry of the older `mcp` list, of `tools`, `external_paths`, `hooks` or `plugins.marketplaces`, the other keys of `scope`, the entries of `defaults.jobs`, and other top-level keys, which may hold a YAML anchor. A block kept only for its anchor belongs above `fleet:`, since under `fleet:` it is named
 
 Generate proceeds through warnings. Pass `--strict` to make warnings errors (CI use).
 
@@ -1415,7 +1417,7 @@ fleet:
       expertise: [orchestration]
       mission: "Run the fleet day-to-day; flag anything that needs the human within 5 minutes."
       skills: [dispatch, fleet-status, lifecycle, prs]
-      mcp: [github, notion]
+      connectors: [github, notion]
       protocols: [dispatch]
       telegram:
         handle: my_lead_bot
@@ -1425,7 +1427,7 @@ fleet:
     eng-1:
       expertise: [software-engineering]
       mission: "Implement features and fix bugs. Branch + PR; tests pass before report-back."
-      mcp: [github]
+      connectors: [github]
       telegram:
         handle: my_eng_1_bot
         token_env: TELEGRAM_TOKEN_ENG1

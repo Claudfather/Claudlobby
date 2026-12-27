@@ -25,7 +25,7 @@
 #   * everything lives in a disposable `git archive` export;
 #   * HOME is redirected, so the operator real ~/.claude is never read OR
 #     written — asserted both ways (strace, and an mtime check at the end);
-#   * channels: [] and mcp: [] on the canary. Omitting the keys is NOT opting
+#   * channels: [] and connectors: [] on the canary. Omitting the keys is NOT opting
 #     out: the composer defaults a bot to --channels, and a canary that starts
 #     a channel it cannot authenticate poisons a HOST-GLOBAL MCP auth cache
 #     every bot reads. That took five bots across three fleets Telegram-dark
@@ -255,7 +255,7 @@ fleet:
       expertise:
         - ai-platform-reviewer
       channels: []
-      mcp: []
+      connectors: []
       tool_permissions:
         allow: [$allow]
         deny: [$deny]
@@ -289,7 +289,7 @@ harness_check "composed bot.conf carries NO --channels (channels: [] took)" yes
 mcp_empty=no
 if [ ! -s "$BOT_DIR/.mcp.json" ]; then mcp_empty=yes
 elif [ "$(jq -r '.mcpServers|length' "$BOT_DIR/.mcp.json" 2>/dev/null)" = 0 ]; then mcp_empty=yes; fi
-harness_check "composed .mcp.json absent-or-empty (mcp: [])" "$mcp_empty"
+harness_check "composed .mcp.json absent-or-empty (connectors: [])" "$mcp_empty"
 
 # ---- seed auth + trust into the redirected config dir -----------------------
 # A binary that cannot run is a precondition, never a cell result (#1772).
