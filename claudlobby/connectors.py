@@ -215,6 +215,14 @@ def all_guides(paths: Paths) -> list[Guide]:
     return _all(paths, _pack_guide) + _all_own(paths, "integrations", "**/*.md", _guide)
 
 
+def title(paths: Paths, name: str) -> str | None:
+    """What a person calls the service ``name``, by the install's folder, or None without one that can be used. A title can
+    say more, for the bot that reads it: "Linear MCP", "Google Calendar (native connector)"."""
+    path = _pack_file(paths.base_library, name)
+    pack = _held(_parsed, path, _read_pack, "cannot use") if path else None
+    return re.sub(r"(?: MCP)?(?: \(.*\))?$", "", pack["title"]) if isinstance(pack, dict) else None
+
+
 def key_tests(library: Path) -> dict[str, dict[str, dict]]:
     """How each key is tested, by service and key: what the folders of the install's ``library`` say, and
     never a fleet's file, since a test sends the key to the address it names. Raises for a broken folder."""

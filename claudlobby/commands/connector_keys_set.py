@@ -15,8 +15,8 @@ from pathlib import Path
 import sys
 
 from ..command_result import CommandFailure, CommandOutput
-from .connector_keys import (_addresses, _also, _answers, _data, _left, _names, _s, _several, _to_restart, _whose,
-                             at_a_terminal, finish, refuse_words)
+from .connector_keys import (_addresses, _also, _answers, _data, _left, _names, _s, _several, _whose, at_a_terminal, finish,
+                             refuse_words)
 
 
 def ask_and_save(args) -> CommandOutput:
@@ -194,7 +194,7 @@ def _summary(changes) -> list[str]:
     what = "key" if any(one.is_key for one in changes.keys) else "value"
     lines = [line for one in changes.keys for line in ("", *_one_key(one))]
     lines += ["", *_several("Left", _left(changes, now=True))] * bool(changes.left)
-    running, alone, stopping, stopped = _to_restart(changes)
+    running, alone, stopping, stopped = changes.to_restart()
     if (len(changes.keys) > 1 or changes.left) and (changes.elsewhere or running or alone or stopping or stopped):
         lines.append("")
     lines += _addresses(changes)

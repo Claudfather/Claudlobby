@@ -75,7 +75,7 @@ def test_several_keys_are_tested_saved_and_restarted_for_as_one(pair, set_key, f
   Saved in   {pair.level}, in place of the value there
   Test       works: HTTP 200 from 127.0.0.1
 
-  Key        PROJECT, set
+  Key        PROJECT, 2
   Saved in   {pair.level}, in place of the value there
   Test       TOKEN, which is tested with it, works: HTTP 200 from 127.0.0.1
 

@@ -248,7 +248,7 @@ def test_a_value_of_a_teams_own_connector(crew, set_key, fake, told, says):  # n
     _start(crew)
     status, _out, shown = set_key("b.example.com", "yes", "", words=("ACME_PLACE",))
     assert status == 0 and _addresses(shown) == says and "Asking" not in shown and fake.seen == []
-    assert ("  Key        ACME_PLACE, b.example.com\n" in shown) == bool(says)
+    assert "  Key        ACME_PLACE, b.example.com\n" in shown
 
 
 # --- what the terminal shows of an address ---------------------------------------------
