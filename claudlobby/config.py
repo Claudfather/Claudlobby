@@ -33,7 +33,7 @@ from .known_values import (
 )
 from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
-from .shown_text import has_hidden, something_to_see
+from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_key, something_to_see
 
 log = logging.getLogger(__name__)
 
@@ -108,8 +108,8 @@ class SystemDefaultsConfig:
 
     KNOWN BOUND: the keys below are a fixed set, not "one per entity type".
     Eight of the twelve library entity types still have no opt-out, and an
-    unrecognised key is silently dropped — so a fleet cannot yet tell a working
-    opt-out from a typo (#1168 Phase 3 finding 2). Adding a key here is what
+    unrecognised key is ignored; ``config validate`` names it (#1807), so a
+    fleet can tell a working opt-out from a typo. Adding a key here is what
     gives a type an opt-out; the check is in the code that consumes the default.
     """
 
@@ -1791,7 +1791,7 @@ def _parse_github_app(raw: object, *, where: str) -> dict:
     unknown = set(raw) - {"enabled", "slug", "bot_user_id", "orgs"}
     if unknown:
         raise ValueError(
-            f"{where}: github_app has unknown key(s) {sorted(unknown)!r} — "
+            f"{where}: github_app has unknown key(s) {sorted(shown_key(k) for k in unknown)!r} — "
             "known: enabled, slug, bot_user_id, orgs"
         )
     return out
@@ -2254,6 +2254,9 @@ def _strict_bool(label: str, value: object) -> bool:
     return value
 
 
+_BRIEF_KEYS = frozenset({"on_start"})
+
+
 def _parse_brief(raw: Any) -> bool:
     """Parse the bot-level ``brief:`` stanza (#904 M1) to its arming bool.
 
@@ -2289,7 +2292,7 @@ def _parse_isolation(defaults_raw: Any, bot_raw: Any, name: str) -> IsolationCon
         if raw is None:
             continue
         raw = _shaped(f"'{where}'", raw, dict, "{shared_config: true}")
-        unknown = sorted(str(k) for k in raw if k not in _ISOLATION_KEYS)
+        unknown = sorted(shown_key(k) for k in raw if k not in _ISOLATION_KEYS)
         if unknown:
             raise ValueError(
                 f"'{where}': unknown key(s) {', '.join(unknown)} — accepted:"
@@ -2342,7 +2345,7 @@ def _parse_strict_mapping(raw: Any, where: str, fields: dict[str, Callable[[str,
     if raw is None:
         return {}
     raw = _shaped(f"'{where}'", raw, dict, "{" + next(iter(fields)) + ": …}")
-    unknown = sorted(str(k) for k in raw if k not in fields)
+    unknown = sorted(shown_key(k) for k in raw if k not in fields)
     if unknown:
         raise ValueError(f"'{where}': unknown key(s) {', '.join(unknown)} — accepted: {', '.join(fields)}")
     return {k: parse(f"{where}.{k}", raw[k]) for k, parse in fields.items() if raw.get(k) is not None}
@@ -2741,7 +2744,7 @@ def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsCon
             f"{where} must be a mapping such as {{skills: false}}, got {raw!r}; "
             "the fleet-wide switches live under fleet.system_defaults"
         )
-    unknown = sorted(str(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
+    unknown = sorted(shown_key(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
     if unknown:
         raise ValueError(
             f"{where}: only {', '.join(_BOT_SYSTEM_DEFAULT_KEYS)} can be switched "
@@ -3165,10 +3168,11 @@ def _unread(where: str, raw: Any, known: frozenset[str], left_alone: tuple[str, 
     if not isinstance(raw, dict):
         return []
     lines = []
-    for key in (str(k) for k in raw if k not in known and k not in left_alone):
-        near = closest_match(key, known, cutoff=_NEAR_KEY)
-        lines.append(f"{where}: unknown key '{key}' is ignored"
-                     + (f" — did you mean '{near}'?" if near else ""))
+    for key in (k for k in raw if k not in known and k not in left_alone):
+        shown = shown_key(key)
+        near = closest_match(plain_start(key), known, cutoff=_NEAR_KEY)
+        said = shown if shown == NOT_A_NAME else f"unknown key '{shown}'"
+        lines.append(f"{where}: {said} is ignored" + (f" — did you mean '{near}'?" if near else ""))
     return lines
 
 
@@ -3183,7 +3187,7 @@ def _stanza_lines(where: str, stanza: Any, known: frozenset[str]) -> list[str]:
     blocks = {
         "telegram": _TELEGRAM_KEYS, "sandbox": _SANDBOX_KEYS, "tool_permissions": _TOOL_PERMISSIONS_KEYS,
         "model_strategy": _MODEL_STRATEGY_KEYS, "observability": _OBSERVABILITY_KEYS,
-        "briefing": _BRIEFING_KEYS, "autonomous_runner": _RUNNER_KEYS,
+        "briefing": _BRIEFING_KEYS, "brief": _BRIEF_KEYS, "autonomous_runner": _RUNNER_KEYS,
     }
     for key, keys in blocks.items():
         if key in known:
@@ -3215,10 +3219,10 @@ def unknown_fleet_keys(doc: Any) -> list[str]:
         lines += _unread(f"fleet.{key}", fleet.get(key), known)
     teams, bots = fleet.get("teams"), fleet.get("bots")
     for name, team in teams.items() if isinstance(teams, dict) else ():
-        lines += _unread(f"fleet.teams.{name}", team, _TEAM_KEYS)
+        lines += _unread(f"fleet.teams.{shown_key(name)}", team, _TEAM_KEYS)
     lines += _stanza_lines("fleet.defaults", fleet.get("defaults"), _DEFAULTS_KEYS)
     for name, bot in bots.items() if isinstance(bots, dict) else ():
-        lines += _stanza_lines(f"fleet.bots.{name}", bot, _BOT_KEYS)
+        lines += _stanza_lines(f"fleet.bots.{shown_key(name)}", bot, _BOT_KEYS)
     return lines
 
 

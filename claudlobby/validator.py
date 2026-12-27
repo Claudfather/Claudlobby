@@ -62,6 +62,7 @@ from .known_values import (
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
 from .reference_hints import APPLY_SETTINGS
+from .shown_text import plain_start, shown_key
 
 _CADENCE_RE = re.compile(r"^\d+[mhd]$")
 _ORG_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -1819,8 +1820,8 @@ def _validate_workstreams(fleet: FleetConfig, report: ValidationReport) -> None:
     for unknown in sorted(k for k in raw if k not in _WORKSTREAMS_KEYS):
         report.warn(
             "unknown-key",
-            f"fleet.workstreams: unknown key '{unknown}'"
-            f"{hint(unknown, _WORKSTREAMS_KEYS)}"
+            f"fleet.workstreams: unknown key '{shown_key(unknown)}'"
+            f"{hint(plain_start(unknown), _WORKSTREAMS_KEYS)}"
         )
 
 
@@ -2039,14 +2040,14 @@ def _validate_projects(
             else:
                 report.warn(
                     "unknown-key",
-                    f"{label}: unknown key '{unknown}'{hint(unknown, PROJECT_KEYS)}"
+                    f"{label}: unknown key '{shown_key(unknown)}'{hint(plain_start(unknown), PROJECT_KEYS)}"
                 )
 
         for unknown in sorted(project.validation.raw):
             report.warn(
                 "unknown-key",
                 f"{label}: unknown validation key "
-                f"'{unknown}'{hint(unknown, _PROJECT_VALIDATION_KEYS)}"
+                f"'{shown_key(unknown)}'{hint(plain_start(unknown), _PROJECT_VALIDATION_KEYS)}"
             )
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import datetime
 import re
 import textwrap
 from pathlib import Path
@@ -44,6 +45,8 @@ def _bot(**stanza):
     (_bot(tool_permissions={"denny": []}), "fleet.bots.a.tool_permissions", "denny", "deny"),
     (_bot(model_strategy={"escalate_too": "x"}), "fleet.bots.a.model_strategy", "escalate_too", "escalate_to"),
     (_bot(briefing={"slot": {}}), "fleet.bots.a.briefing", "slot", "slots"),
+    (_bot(brief={"on_strat": True}), "fleet.bots.a.brief", "on_strat", "on_start"),
+    ({"defaults": {"brief": {"on_strat": True}}}, "fleet.defaults.brief", "on_strat", "on_start"),
     (_bot(autonomous_runner={"skil": "x"}), "fleet.bots.a.autonomous_runner", "skil", "skill"),
     (_bot(autonomous_runner={"picker": {"lable": "x"}}),
      "fleet.bots.a.autonomous_runner.picker", "lable", "label"),
@@ -166,6 +169,7 @@ TIES = [
     ("_SWEEP_KEYS", "_coerce_sweep", "raw", set()),
     ("_FLEET_PULSE_KEYS", "_coerce_fleet_pulse", "raw", set()),
     ("_BRIEFING_KEYS", "_coerce_briefing", "raw", set()),
+    ("_BRIEF_KEYS", "_parse_brief", "raw", set()),
     ("_RUNNER_KEYS", "_coerce_autonomous_runner", "raw", set()),
     ("_PICKER_KEYS", "_coerce_autonomous_runner", "p", set()),
     ("_BYPASS_KEYS", "_coerce_autonomous_runner", "b", set()),
@@ -175,30 +179,139 @@ TIES = [
 READERS = {"_bool", "_role_bool", "_str", "_tristate", "_select_bot_scalar", "_int"}
 
 
-def _keys_read(function, mapping):
-    """The keys ``function`` takes from ``mapping``: ``.get``, ``[...]``, ``in``, and the readers above."""
+def _reads(function):
+    """(mapping, key) for each key by name that ``function`` takes: ``.get``, ``[...]``, ``in``, and the
+    readers above, which stand under ``"(reader)"``."""
     def name_of(value):  # ``(raw or {}).get`` reads ``raw``
         return getattr(value.values[0] if isinstance(value, ast.BoolOp) else value, "id", "")
 
     for node in ast.walk(function):
-        found = []
+        mapping, found = "", []
         if isinstance(node, ast.Call):
-            if getattr(node.func, "attr", "") == "get" and name_of(node.func.value) == mapping:
-                found = node.args[:1]
-            elif mapping in ("raw", "defaults") and getattr(node.func, "id", "") in READERS:
-                found = [a for a in node.args if isinstance(a, ast.Constant)][:1]
-        elif isinstance(node, ast.Subscript) and getattr(node.value, "id", "") == mapping:
-            found = [node.slice]
-        elif isinstance(node, ast.Compare) and getattr(node.comparators[0], "id", "") == mapping:
-            found = [node.left]
-        yield from (a.value for a in found if isinstance(a, ast.Constant) and isinstance(a.value, str))
+            if getattr(node.func, "attr", "") == "get":
+                mapping, found = name_of(node.func.value), node.args[:1]
+            elif getattr(node.func, "id", "") in READERS:
+                mapping, found = "(reader)", [a for a in node.args if isinstance(a, ast.Constant)][:1]
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            mapping, found = getattr(node.value, "id", ""), [node.slice]
+        elif isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+            mapping, found = getattr(node.comparators[0], "id", ""), [node.left]
+        for key in found:
+            if mapping and isinstance(key, ast.Constant) and isinstance(key.value, str) \
+                    and re.fullmatch(r"\w+", key.value):
+                yield mapping, key.value
+
+
+def _keys_read(function, mapping):
+    """The keys ``function`` takes from ``mapping``."""
+    readers = ("(reader)",) if mapping in ("raw", "defaults") else ()
+    return {key for name, key in _reads(function) if name in (mapping, *readers)}
+
+
+def _functions(path):
+    return {n.name: n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef)}
 
 
 @pytest.mark.parametrize(("name", "parsers", "mapping", "elsewhere"), TIES, ids=[t[0] for t in TIES])
 def test_each_key_set_is_what_its_parser_reads(name, parsers, mapping, elsewhere):
-    tree = ast.parse(Path(config.__file__).read_text())
-    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    functions = _functions(Path(config.__file__))
     read = {key for parser in parsers.split() for key in _keys_read(functions[parser], mapping)} | elsewhere
     known = getattr(config, name)
     assert not read - known, f"{parsers} reads {sorted(read - known)}: add to config.{name}"
     assert not known - read, f"config.{name} lists {sorted(known - read)}, which {parsers} does not read"
+
+
+# A mapping that a parser reads by key names has a row in TIES, or stands in one of these.
+NOT_CHECKED = {  # (parser, mapping): the words the guide's "Not checked" sentence names it by
+    ("_coerce_scope", "raw"): "`scope`",
+    ("_hook_key", "entry"): "`hooks`",
+    ("_parse_mcp_list", "config"): "`mcp`",
+    ("_parse_tools_list", "cfg"): "`tools`",
+    ("parse_external_decls", "entry"): "`external_paths`",
+    ("_fleet_document", "doc"): "top-level keys",
+}
+REFUSED = {  # the parser refuses a key it does not know
+    ("_coerce_bot_system_defaults", "raw"), ("_parse_isolation", "raw"), ("_parse_github_app", "raw"),
+    ("_merge_github_app", "merged"), ("_parse_projects", "entry"), ("_parse_projects", "origin"),
+}
+ELSEWHERE = {
+    ("_coerce_bot", "tg_bot"), ("_coerce_bot", "tg_defaults"),  # telegram, which TIES has as tg_raw
+    ("_fleet_document", "raw_system"), ("_fleet_document", "system_section"),  # system.yaml
+    ("_load_system_defaults", "_cache"),  # not a mapping of a file
+}
+
+
+def test_every_mapping_the_parsers_read_is_checked_refused_or_named():
+    functions = _functions(Path(config.__file__))
+    for node in ast.parse(Path(config.__file__).read_text()).body:  # and the parsers it imports
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+            other = _functions(Path(config.__file__).parent / f"{node.module}.py")
+            functions.update({a.name: other[a.name] for a in node.names if a.name in other})
+    reached, todo = set(), ["_fleet_document"]
+    while todo:
+        name = todo.pop()
+        if name not in reached and name != "unknown_fleet_keys":
+            reached.add(name)
+            todo += [n.id for n in ast.walk(functions[name]) if isinstance(n, ast.Name) and n.id in functions]
+    read = {(name, "raw" if mapping == "(reader)" else mapping)
+            for name in reached for mapping, _ in _reads(functions[name])}
+    tied = {(parser, mapping) for _, parsers, mapping, _ in TIES for parser in parsers.split()}
+    listed = set(NOT_CHECKED) | REFUSED | ELSEWHERE
+    assert not read - tied - listed, f"check the keys (TIES) or name the mapping: {sorted(read - tied - listed)}"
+    assert not listed - read, f"listed here and no longer read: {sorted(listed - read)}"
+    guide = (REPO / "documentation/fleet-yaml-schema.md").read_text()
+    [sentence] = re.findall(r"`unknown-key`.*Not checked: (.*)", guide)
+    assert not [words for words in NOT_CHECKED.values() if words not in sentence]
+
+
+@pytest.mark.parametrize(("key", "said", "near"), [
+    ("model two words", "model…", "model"),
+    ("mode\nl", "mode…", "model"),
+    ("effort\x1b[2J", "effort…", "effort"),
+    ("x" * 50, "x" * 40 + "…", None),
+    (datetime.datetime(2026, 1, 2, 3, 4), "2026-01-02…", None),
+])
+def test_a_key_that_is_no_plain_name_is_shown_cut(key, said, near):
+    [line] = _lines(**{"bots": {"a": {key: 1}}})
+    assert line == f"fleet.bots.a: unknown key '{said}' is ignored" + (f" — did you mean '{near}'?" if near else "")
+    assert line.isprintable()
+
+
+@pytest.mark.parametrize("key", [" model", "\x1b[2J", "{model}", ""])
+def test_a_key_with_no_plain_start_is_not_shown(key):
+    assert _lines(**{"bots": {"a": {key: 1}}}) == ["fleet.bots.a: a key that is not a name is ignored"]
+
+
+def test_the_name_of_a_team_or_a_bot_is_shown_the_same_way():
+    assert _lines(teams={"t one": {"manger": "a"}}, bots={"a two": {"modle": 1}}) == [
+        "fleet.teams.t…: unknown key 'manger' is ignored — did you mean 'manager'?",
+        "fleet.bots.a…: unknown key 'modle' is ignored — did you mean 'model'?",
+    ]
+
+
+@pytest.mark.parametrize(("parse", "said"), [
+    (lambda key: config._parse_isolation(None, {key: True}, "a"), "exempt…"),
+    (lambda key: config._parse_strict_mapping({key: 1}, "w", {"exempt": int}), "exempt…"),
+    (lambda key: config._parse_github_app({key: 1}, where="w"), "exempt…"),
+    (lambda key: config._coerce_bot_system_defaults({key: True}, "a"), "exempt…"),
+], ids=["isolation", "strict_mapping", "github_app", "bot_system_defaults"])
+def test_an_older_refusal_shows_a_key_the_same_way(parse, said):
+    with pytest.raises(ValueError) as refused:
+        parse("exempt two\nwords")
+    message = str(refused.value)
+    assert said in message and "two" not in message and message.isprintable()
+
+
+def test_the_older_lines_show_a_key_the_same_way(fleet_dir):
+    path = fleet_dir / "fleet.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc["fleet"]["workstreams"] = {"max_active two": 1}
+    path.write_text(yaml.safe_dump(doc))
+    (fleet_dir / "projects.yaml").write_text(yaml.safe_dump({"projects": {"shop": {
+        "title": "Shop", "repos": ["o/r"], "title two": 1, "validation": {"notes two": 1}}}}))
+    fleet, _ = load_fleet(path)
+    lines = [line for kind, line in validate(fleet, make_paths(fleet_dir)).categorized() if kind == "unknown-key"]
+    assert len(lines) == 3 and not [line for line in lines if " two" in line]
+    assert any("'max_active…'" in line and "max_active" in line.split("did you mean")[-1] for line in lines)
+    assert any("unknown key 'title…'" in line for line in lines)
+    assert any("unknown validation key 'notes…'" in line for line in lines)
