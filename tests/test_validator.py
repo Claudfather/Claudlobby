@@ -1740,7 +1740,8 @@ class TestSourceGuardParity:
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         fleet.bots["lead"].env = {"P": "${FLEET_ROOT}/$(touch pwned)/x"}
         report = validate(fleet, _make_paths(fleet_dir))
-        assert any("$(touch pwned)" in e and "lead" in e for e in report.errors)
+        [said] = [e for e in report.errors if e.startswith("bot 'lead': bots.lead.env.P — ")]
+        assert "'$' at character 15 (anchor on" in said and "pwned" not in said
 
     def test_tool_param_declared_external_is_clean(self, fleet_dir, monkeypatch):
         # #731 Fix 3: the validator must thread bot.external_paths into

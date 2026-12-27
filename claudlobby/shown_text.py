@@ -16,6 +16,8 @@ _PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]*")
 #: A key that begins like this was made by a program, not chosen by anybody: it names nothing.
 _GENERATED = re.compile(r"gh[oprsu]_|github_pat_|xox[abposr]-|sk-|AKIA|[0-9]{5,}:")
 NOT_A_NAME = "a key that is not a name"
+#: The parts of a path that are no name.
+_PATH_SIGNS = frozenset(("", "~", ".", "..", "*", "**"))
 
 
 def plain_start(key: object) -> str:
@@ -29,6 +31,17 @@ def shown_key(key: object) -> str:
     if not start or _GENERATED.match(str(key)):
         return NOT_A_NAME
     return start if start == str(key) else start + "…"
+
+
+def shown_path(path: str) -> str:
+    """``path`` as a printed line names it: its parts as long as each is a plain name, and "…" for the rest."""
+    shown = []
+    for part in path.split("/"):
+        whole = part in _PATH_SIGNS or shown_key(part) == part
+        shown.append(part if whole else ("" if _GENERATED.match(part) else plain_start(part)) + "…")
+        if not whole:
+            break
+    return "/".join(shown)
 
 
 def shown_shape(value: object) -> str:
@@ -64,17 +77,21 @@ def file_of(error: Exception, read: object) -> str:
     return str(read) if name.startswith("<") else name
 
 
-def shown_error(error: Exception) -> str:
-    """An error as a printed line says it. A YAML error quotes the line it stands on: here what is wrong and where."""
+def shown_error(error: Exception, above: str = "") -> str:
+    """An error as a printed line says it. A YAML error quotes the line it stands on: here what is wrong and where.
+    ``above`` is what stands in the file before the text that was read, so that the place is the file's."""
     if hasattr(error, "position"):  # a character that YAML refuses: no line is counted yet
-        return f"{error.reason}, position {error.position + 1}"
+        return f"{error.reason}, position {len(above) + error.position + 1}"
     if not hasattr(error, "problem"):
         return str(error)
     problem, mark = error.problem or "", error.problem_mark
     said = [words for start, words in _FIXED_WORDS.items() if problem.startswith(start)]
     if not said and problem and _PARSER_WORDS.fullmatch(problem):
         said = [problem]
-    return ", ".join([*said, f"line {mark.line + 1}, column {mark.column + 1}"] if mark else said) or "not readable as YAML"
+    if mark:
+        line = above.count("\n") + mark.line + 1
+        said = [*said, f"line {line}, column {mark.column + 1}"]
+    return ", ".join(said) or "not readable as YAML"
 
 
 def _unseen(char: str) -> bool:
