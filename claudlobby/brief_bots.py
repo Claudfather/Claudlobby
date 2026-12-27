@@ -115,7 +115,7 @@ def bots_section(fleet, paths, viewer: str, degraded: list, *, tasks=None) -> di
     from .status import collect_fleet_status
 
     try:
-        statuses = collect_fleet_status(fleet, paths, tasks=tasks)
+        statuses = collect_fleet_status(fleet, paths, tasks=tasks, processes=False)
     except Exception as exc:  # noqa: BLE001 - named in the brief, whose other sections stand
         degraded.append(Degradation(field="bots", mode="omitted", issue=_ISSUE,
                                     reason=f"how the team stands could not be read: {exc or type(exc).__name__}"))

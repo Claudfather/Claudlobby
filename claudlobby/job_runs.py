@@ -132,7 +132,7 @@ def planned(schedule: Schedule, now: datetime, zone) -> datetime | None:
         moment = datetime.combine(day, time(schedule.hour, schedule.minute, schedule.second), tzinfo=zone)
         if moment.astimezone(timezone.utc).astimezone(zone) != moment:
             continue  # the clock skips this time that day, and the service manager has no run for it
-        if moment + slack <= now:
+        if moment.astimezone(timezone.utc) + slack <= now:
             return moment
     return None
 

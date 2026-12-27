@@ -91,6 +91,15 @@ def test_a_time_the_clock_skips_is_no_planned_run():
     assert newest(daily, 10, 26) == datetime(2031, 10, 26, 2, 30, tzinfo=berlin)  # twice is not skipped
 
 
+def test_the_random_delay_counts_in_full_over_the_hour_the_clock_skips():
+    berlin = ZoneInfo("Europe/Berlin")
+    schedule = job_runs.Schedule("daily", None, 1, 55, delay=3600)
+    judged = datetime(2031, 3, 30, 0, 55, tzinfo=UTC) + timedelta(hours=1) + job_runs.GRACE  # 01:55 is 00:55 UTC
+    before = job_runs.planned(schedule, judged - timedelta(minutes=1), berlin)
+    assert before == datetime(2031, 3, 29, 1, 55, tzinfo=berlin), "the run can still come"
+    assert job_runs.planned(schedule, judged, berlin) == datetime(2031, 3, 30, 1, 55, tzinfo=berlin)
+
+
 def test_the_mark_of_the_composers_own_interval_form_is_the_one_it_writes():
     assert job_runs.ANCHORED in inspect.getsource(composer)
 

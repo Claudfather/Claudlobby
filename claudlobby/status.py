@@ -30,7 +30,7 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
-from . import first_use, planned_restart, stop_request
+from . import first_use, planned_restart, session_process, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_queries import read_instructions
 from .task_state import TaskSnapshot
@@ -160,6 +160,8 @@ class BotStatus:
     # tokens None with its reason when the transcript cannot answer; model
     # (#2979) is the same call's, None with them
     context: dict | None = None
+    # the process of its session (#3262): how long it has run and the memory it holds; None without a session
+    process: session_process.SessionProcess | None = None
 
     @property
     def service_undetermined(self) -> bool:
@@ -226,10 +228,12 @@ def service_running(observed: tuple, live: bool) -> bool:
     return active or bool(enrolled and live and state == "inactive" and platform.system() == "Darwin")
 
 
-def _check_tmux_sessions(fleet, paths, bots=None, unanswered: set[str] | None = None) -> set[str]:
+def _check_tmux_sessions(fleet, paths, bots=None, unanswered: set[str] | None = None,
+                         pids: dict[str, int | None] | None = None) -> set[str]:
     """Live bot session names across every per-bot tmux server.
 
     A bot whose look got no answer is not among them either; ``unanswered`` takes its name.
+    ``pids`` takes the process of each live session, None where tmux names no single running one.
 
     Each bot runs its own server (``tmux -L <socket>``, socket == BOT_SERVICE),
     so a single global ``tmux ls`` is blind to every other socket. Query each
@@ -261,14 +265,20 @@ def _check_tmux_sessions(fleet, paths, bots=None, unanswered: set[str] | None = 
             # set; fall back to the canonical service-name socket so one bad bot
             # doesn't blank the whole dashboard.
             socket = f"{fleet.service_prefix}.{bot_id}"
+        look = ["tmux", "-L", socket, "has-session", "-t", bot_id]
+        if pids is not None:  # the pane's process is the session's own (start-bot.sh), and the same call names it
+            look += [";", "list-panes", "-s", "-t", f"{bot_id}:", "-F", "#{pane_dead}:#{pane_pid}"]
         try:
             out = subprocess.run(
-                ["tmux", "-L", socket, "has-session", "-t", bot_id],
-                capture_output=True,
+                look,
+                capture_output=True, text=True, errors="replace",
                 timeout=5, **({"env": environment} if environment is not None else {}),
             )
             if out.returncode == 0:
                 alive.add(bot_id)
+                if pids is not None:
+                    only = re.fullmatch(r"0:([1-9][0-9]*)\n", out.stdout)
+                    pids[bot_id] = int(only[1]) if only else None
         except (FileNotFoundError, subprocess.TimeoutExpired):
             unanswered.add(bot_id)
     return alive
@@ -551,15 +561,19 @@ def collect_fleet_status(
     paths: Paths,
     only: str | None = None,
     tasks: TaskSnapshot | None = None,
+    processes: bool = True,
 ) -> list[BotStatus]:
     """Collect status for all bots in the fleet, or for the declared bot
     ``only``: its native tmux/service probes and its heartbeat alone, while
     the Task snapshot stays fleet-wide so work facts read the same either way.
-    ``tasks`` is that snapshot when the caller has read it already (the brief)."""
+    ``tasks`` is that snapshot when the caller has read it already (the brief).
+    ``processes=False`` leaves out the look at the sessions' processes, for a reader that shows none of it."""
     from .utilization import compute_bot_utilization, present_state_series
     bots = list(fleet.bots) if only is None else [only]
     unanswered: set[str] = set()
-    tmux_sessions = _check_tmux_sessions(fleet, paths, bots, unanswered)
+    pids: dict[str, int | None] | None = {} if processes else None
+    tmux_sessions = _check_tmux_sessions(fleet, paths, bots, unanswered, pids)
+    session_processes = session_process.read(pids, paths.lib) if pids else {}
     current_services = (_current_service_observations(fleet, paths, bots)
                         if paths.package.installation is not None else None)
     is_linux = platform.system() == "Linux"
@@ -636,6 +650,8 @@ def collect_fleet_status(
         # tmux
         bs.tmux_alive = bot_id in tmux_sessions
         bs.session_undetermined = bot_id in unanswered
+        bs.process = (session_process.SessionProcess(reason=SESSION_SILENT)
+                      if processes and bs.session_undetermined else session_processes.get(bot_id))
 
         # service supervision — key off the BOT_SERVICE label the installer
         # names the unit after (com.<fleet>.<bot>), not the bare bot id.
@@ -944,6 +960,39 @@ def _context_detail(context: dict | None) -> str:
     return line
 
 
+def _age_display(bs: BotStatus) -> str:
+    """How long the process of its session has run."""
+    if bs.process is None:
+        return _dim("--")
+    return _yellow("?") if bs.process.age_secs is None else _fmt_duration(bs.process.age_secs)
+
+
+def _mebibytes(kib: int) -> str:
+    """A size as the swap alert writes it."""
+    return f"{(kib + 512) // 1024:,} MiB"
+
+
+def _memory_display(bs: BotStatus) -> str:
+    """What that process and all below it hold, swapped out or not."""
+    if bs.process is None:
+        return _dim("--")
+    if bs.process.resident_kib is None:
+        return _yellow("?")
+    return _mebibytes(bs.process.resident_kib + (bs.process.swapped_kib or 0))
+
+
+def _process_detail(process: session_process.SessionProcess) -> str:
+    if process.age_secs is None:
+        return f"not known ({process.reason})"
+    age = f"up {_fmt_duration(process.age_secs)}"
+    if process.resident_kib is None:
+        return f"{age}, {process.reason}"
+    if process.swapped_kib is None:
+        return f"{age}, {_mebibytes(process.resident_kib)} of memory (what is swapped out is not known)"
+    return (f"{age}, {_mebibytes(process.resident_kib + process.swapped_kib)} of memory, "
+            f"{_mebibytes(process.swapped_kib)} of it swapped out")
+
+
 def format_table(statuses: list[BotStatus], fleet_name: str,
                  switch_states: list | None = None) -> str:
     """Format the status table as a string."""
@@ -977,6 +1026,8 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         f"{'IDLE':<8}  "
         f"{'BUSY AGE':<8}  "
         f"{'CONTEXT':<7}  "
+        f"{'UP FOR':<7}  "
+        f"{'MEMORY':<9}  "
         f"ACTIVITY"
     )
     lines.append(_dim(hdr))
@@ -1013,6 +1064,8 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
             f"{_pad(_idle_since_display(bs, now), 8)}  "
             f"{_pad(_busy_age_display(bs), 8)}  "
             f"{_pad(_context_display(bs), 7)}  "
+            f"{_pad(_age_display(bs), 7)}  "
+            f"{_pad(_memory_display(bs), 9)}  "
             f"{activity_display}"
         )
         lines.append(row)
@@ -1135,6 +1188,8 @@ def format_bot_detail(bs: BotStatus) -> str:
     lines.append(f"  Idle since: {_idle_since_display(bs, now)}")
     lines.append(f"  Busy age:   {_busy_age_display(bs)}")
     lines.append(f"  Context:    {_context_detail(bs.context)}")
+    if bs.process is not None:
+        lines.append(f"  Process:    {_process_detail(bs.process)}")
 
     if bs.current_task:
         of = (f" (1 of {bs.open_assignments} open)"
@@ -1207,6 +1262,9 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # reason when the transcript cannot answer, never 0. Its model
                 # (#2979) is null with them.
                 "context": bs.context,
+                # The session's process, null without a session (#3262). What was not read is null with a
+                # reason, never 0; on a Mac nothing says what is swapped out.
+                "process": bs.process and asdict(bs.process),
                 "current_task": bs.current_task,
                 "open_assignments": bs.open_assignments,
                 "last_completed": bs.last_completed,
