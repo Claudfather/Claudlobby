@@ -72,6 +72,8 @@ claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
 claudlobby --fleet F fleet pause --reason "…"  # hold the check-in beat until resume (a person or the fleet's manager); no bot is stopped, and other timers keep running (the health check, scheduled briefings, the audit sweep)
 claudlobby --fleet F fleet resume  # end the pause; a manager cannot end one that a person set
+claudlobby bot leave-alone <bot> --reason "…" [--for 4h]  # nothing restarts or stops this bot before then (72h at most), so that somebody can look at it
+claudlobby bot leave-alone <bot> --end  # take that note away
 claudlobby bot status <name>  # one bot in detail
 claudlobby bot capabilities <name>  # one bot's effective skills, plugins and other equipment
 claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it
@@ -127,6 +129,21 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <status|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## Leave a bot alone for now
+
+Somebody who looks into why a bot misbehaves needs its session as it is. `bot leave-alone BOT --reason TEXT` asks for that, for 4 hours or for as long as `--for` says, 72 hours at most. Until then `bot restart`, `bot start`, `bot stop` and `bot compact` refuse for this bot and name who asked, why and until when. `fleet restart`, `fleet start`, `fleet stop`, the weekly and the rolling restart and a key change leave it out and say so. Keepalive does not restart it, also when its session is gone, and holds back the reload and the compaction that it would type.
+
+The note is for one session. It is over at its end, when somebody takes it away with `--end`, or as soon as the bot has a new session.
+
+It does not hold everything back:
+
+- **A host update restarts the bot**, as every other one, and the note is over then.
+- **A stop of the whole team on the website stops it too,** and takes the note away.
+- **Alerts go on.** When the bot is down, the alert says that it is left alone and until when.
+- **Messages still reach the bot,** and Claude Code still compacts a full conversation by itself.
+
+`fleet status` shows the note. It can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note that can't be read counts for 72 hours from the time of its file, and a person can take it away with `--end`.
 
 ## A team's keys
 

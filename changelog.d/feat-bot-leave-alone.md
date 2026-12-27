@@ -1,0 +1,3 @@
+### Added — `bot leave-alone`: nothing restarts or stops a bot while somebody looks at it (#4075)
+
+`claudlobby bot leave-alone BOT --reason TEXT` asks that a bot keeps its session for 4 hours, or for as long as `--for` says, 72 hours at most. `bot restart`, `bot start`, `bot stop` and `bot compact` then refuse and say who asked and why. `fleet restart`, `fleet start`, `fleet stop`, the weekly and the rolling restart, a key change and keepalive leave the bot out. The note ends by itself, with `--end`, or with the bot's next session. `fleet status` shows it, and an alert that the bot is down names it. A host update still restarts the bot.
