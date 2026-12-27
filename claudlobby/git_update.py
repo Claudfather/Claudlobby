@@ -2962,24 +2962,25 @@ def _candidate_kept(record):
 
 
 def _settings_files(record):
-    """What status says of a finished update that put one list, ``connectors:``, into a settings file (#2156), or had to
-    leave one as it is, or None."""
-    if not healthy_done(record):
+    """What status says of an update that has put one list, ``connectors:``, into a settings file (#2156), or had to leave
+    one as it is, or None. It is so whether or not every bot came back."""
+    if record.get("phase") != "done" or not record.get("config_committed"):
         return None
-    said = []
+    said, agreed = [], record.get("settings_yes")
+    before = "what you said yes to" if agreed else "what the file said before"
     for row in (record.get("publication") or {}).get("rows", ()):
         if not row.get("rewritten"):
             continue
         name = _short_paths(record, row["target"])
         if row["status"] == "left":
             said.append(f"{name} couldn't be replaced ({row['left']}), so it keeps its two lists, `mcp:` and `integrations:`. "
-                        "Nothing is different for a bot. claudlobby host update apply tries again."
+                        + ("The bots run with what you said yes to." if agreed else "Nothing is different for a bot.")
+                        + " claudlobby host update apply tries again."
                         if row["left"] else f"{name} was saved while the update was at work, and it stays as it was saved. That "
-                        "isn't in effect yet: the bots run with what the file said before. claudlobby host update apply takes "
-                        "it in.")
+                        f"isn't in effect yet: the bots run with {before}. claudlobby host update apply takes it in.")
             continue
         said.append(f"{name} has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
-                    + ("You said yes to what that changed." if record.get("settings_yes") else "Nothing changed for a bot."))
+                    + ("You said yes to what that changed." if agreed else "Nothing changed for a bot."))
         if row.get("kept"):
             said.append(f"The file from before is beside it: {Path(row['kept']).name}.")
     said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`: {_short_paths(record, why)}. "

@@ -164,6 +164,19 @@ def _new(text):
           a:
             connectors: [{linear: {server: false}}]
         """, id="a word in place of a list"),
+    pytest.param("""
+        defaults:
+          connectors: [linear, notion: {server: false}]
+        bots:
+          a:
+            integrations: [linear, notion]
+        """, """
+        defaults:
+          connectors: [linear, notion: {server: false}]
+        bots:
+          a:
+            connectors: [linear, {notion: {server: false}}]
+        """, id="the team has the one list already"),
 ])
 def test_the_lists_become_one_in_their_own_text(before, after):
     text = _new(_file(before))

@@ -29,6 +29,8 @@ from .connector_lists import CannotRewrite, rewritten
 from .git_update import UpdateError, _named
 from .plain_words import visible
 
+_STAYS = "this computer stays on its version and gets no later updates, security fixes included"
+
 
 def rewritten_files(store, record, package, fleet_paths) -> dict:
     """Each settings file that this update rewrites, with its bytes now and then. ``record`` keeps why another one stays."""
@@ -58,24 +60,25 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
     if not files:
         return {}
     names = _named([os.path.relpath(path, store.root) for path in files])
-    try:
-        was, now = _both(fleet_paths, files, store.root, package)
-    except _Before:
-        return {}  # The update's own render refuses the teams as they are, and says why.
-    except (ConfigInputChanged, LevelUnopened):
-        raise
-    except PlanError as exc:
-        raise UpdateError(f"it puts one list, `connectors:`, into {names}, and whether that changes something for a bot can't "
-                          f"be told: {exc}") from exc
-    if was != now:
-        _ask(store, record, files, names, was, now)
-    return files
+    while True:
+        try:
+            was, now = _both(fleet_paths, files, store.root, package)
+        except _Before:
+            return {}  # The update's own render refuses the teams as they are, and says why.
+        except (ConfigInputChanged, LevelUnopened):
+            raise
+        except PlanError as exc:
+            raise UpdateError(f"it puts one list, `connectors:`, into {names}, and nobody can tell whether that changes "
+                              f"something for a bot. Until that can be told, {_STAYS}. The reason: "
+                              + " ".join(str(exc).split())) from exc
+        if was == now or _agreed(store, record, files, names, was, now):
+            return files
 
 
 def _stays(path, root) -> str | None:
     if path.is_symlink():
         return "it is a link to another file"
-    if not path.is_relative_to(root):
+    if not path.resolve().is_relative_to(root.resolve()):
         return "it lies outside this installation, where another computer may read it too"
     try:  # What the writing needs: a folder beside it, and a second name for the file itself.
         with tempfile.TemporaryDirectory(prefix=".claudlobby-config-", dir=path.parent) as beside:
@@ -124,8 +127,9 @@ def _made(builder) -> dict[str, tuple]:
     return made
 
 
-def _ask(store, record, files, names, was, now) -> None:
-    """Show every change and ask once. What was answered with yes isn't asked again while this update prepares."""
+def _agreed(store, record, files, names, was, now) -> bool:
+    """Whether the person has said yes to exactly these changes. If not, all of them are shown and asked about once, and a
+    yes is kept in the record. They are compared again after it, since other files can change while a person reads."""
     from .commands.connector_keys import NoTerminal, open_terminal
 
     shown = []
@@ -140,25 +144,24 @@ def _ask(store, record, files, names, was, now) -> None:
                 shown.append(f"  {_kind(kind, mode)} becomes {_kind(kind_now, mode_now)}")
     asked = hashlib.sha256("\n".join(shown).encode()).hexdigest()
     if record.get("settings_yes") == asked:
-        return
-    stays = "this computer stays on its version and gets no later updates, security fixes included"
+        return True
     try:
         with open_terminal() as terminal:
             terminal.say("", "This update puts one list, `connectors:`, in place of `mcp:` and `integrations:`. Here that "
                          "changes something for a bot. - is as it is now, + as it would be:", *map(visible, shown), "",
                          "With yes, the update writes this, keeps the old settings file beside the new one, and goes on.",
-                         f"Without it, {stays}, until you say yes.", "")
+                         f"Without it, {_STAYS}, until you say yes.", "")
             yes = terminal.ask("Type yes to go on: ") == "yes"
     except NoTerminal:
         why = (f"it puts one list, `connectors:`, into {names}, and that changes something for a bot. "
                "To see every change and answer, run claudlobby host update apply in a terminal on this computer. "
-               f"Until you say yes there, {stays}.")
+               f"Until you say yes there, {_STAYS}.")
     else:
         if yes:
             record["settings_yes"] = asked
             store.save(record)
-            return
-        why = (f"you didn't say yes to what it changes in {names}. Until you do, {stays}. "
+            return False
+        why = (f"you didn't say yes to what it changes in {names}. Until you do, {_STAYS}. "
                "claudlobby host update apply shows the changes again and asks.")
     record["needs_yes"] = True
     store.save(record)

@@ -270,7 +270,7 @@ def _publish_rewritten(directory: Path, journal: dict, row: dict, workspace: Pat
     except OSError as exc:
         if not _matches(row, row["work"]["desired"]):
             return _leave(directory, journal, row, exc.strerror)
-    if row.get("kept") and path_state(Path(row["kept"]))["node"] != original:
+    if row.get("kept") and path_state(Path(row["kept"]))["node"] not in (original, {"kind": "absent"}):
         # Saved in the last instant, into the file that has only its second name by now.
         _replace(Path(row["kept"]), target)
         return _leave(directory, journal, row)
@@ -375,10 +375,14 @@ def _begin(directory: Path, journal: dict, row: dict) -> None:
         raise ConfigInstallError(f"foreign configuration change at {target}")
     workspace = Path(tempfile.mkdtemp(prefix=f".claudlobby-config-{directory.parent.name}-",
                                      dir=target.parent))
-    _materialize(workspace / "next", desired,
-                 lambda digest: _blob(directory, digest, journal["_plan"]))
-    _sync(workspace)
-    _sync(workspace.parent)
+    try:
+        _materialize(workspace / "next", desired,
+                     lambda digest: _blob(directory, digest, journal["_plan"]))
+        _sync(workspace)
+        _sync(workspace.parent)
+    except BaseException:
+        shutil.rmtree(workspace, ignore_errors=True)  # Nothing on record names it yet.
+        raise
     row["work"] = {"path": str(workspace), "identity": _identity(workspace),
                    "original": original, "desired": desired}
     if row["ensure"]:
@@ -492,10 +496,9 @@ def _apply(directory, journal):
             else:
                 try:
                     _begin(directory, journal, row)
-                except ConfigInstallError:
-                    _leave(directory, journal, row)
-                except OSError as exc:
-                    _leave(directory, journal, row, exc.strerror)
+                except (ConfigInstallError, OSError) as exc:
+                    _leave(directory, journal, row, (getattr(exc, "strerror", None) or str(exc))
+                           if _matches(row, row["before"]["node"]) else None)
         if row["status"] == "installing":
             _finish(directory, journal, row)
         else:

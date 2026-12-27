@@ -14,6 +14,7 @@ from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanEr
 from claudlobby.config_staging import render_git_configuration
 from claudlobby.connector_lists import rewritten
 from claudlobby.git_update import UpdateError, read_update
+from claudlobby.plain_words import visible
 from claudlobby.published_state import changed_teams
 from tests.no_team_start import _commit, _run
 from tests.prepared_computer import put_back, saved_copies_unchanged  # noqa: F401
@@ -50,14 +51,15 @@ def _files(case, record=None, *paths):
     return conversion.rewritten_files(_store(case), {} if record is None else record, case.package, [case.paths, *paths])
 
 
-def _said(record, root):
+def _said(record, root, errors=None):
     """What status says of the settings files after a finished update."""
-    return updater.status_view({**record, "phase": "done", "health_errors": {}, "maintenance": False, "config_committed": True,
+    return updater.status_view({**record, "phase": "done", "health_errors": errors or {}, "maintenance": False,
+                                "config_committed": True,
                                 "stage_error": None, "data_root": str(root), "target": "a" * 40, "request_id": "r",
                                 "job_outcome": {"result": "finished"}})["finished"]["message"]
 
 
-def _asks(monkeypatch, answer):
+def _asks(monkeypatch, answer, meanwhile=lambda: None):
     """The person's terminal, or none for an ``answer`` of None. Returns what was shown and how often it asked."""
     shown = SimpleNamespace(lines=[], asked=0)
 
@@ -68,6 +70,7 @@ def _asks(monkeypatch, answer):
 
         def ask(_prompt):
             shown.asked += 1
+            meanwhile()
             return answer
         yield SimpleNamespace(say=lambda *lines: shown.lines.extend(lines), ask=ask)
     monkeypatch.setattr(connector_keys, "open_terminal", terminal)
@@ -83,7 +86,7 @@ def _published(case, **options):
 
 def test_every_file_of_every_bot_is_as_before_and_nobody_is_asked(case, monkeypatch, tmp_path):
     asked, path = _asks(monkeypatch, "no"), case.paths.fleet_yaml
-    record, old = {}, path.read_bytes()
+    record, old = {"needs_yes": True, "lists_kept": {"x": "y"}}, path.read_bytes()  # Of a run of this update that was cut off.
     files = _files(case, record)
     new = old.replace(b"    mcp:\n", b"    connectors:\n").replace(
         b"integrations: [linear, posthog, style]", b"connectors: [{linear: {server: false}}, posthog, style]")
@@ -150,10 +153,11 @@ def test_a_file_outside_the_installation_stays(case, tmp_path):
     from tests.test_config_staging import _fleet
     outside = _fleet(case.root, tmp_path / "shared/other", "other", case.package)
     outside.fleet_yaml.write_text(outside.fleet_yaml.read_text().replace("    channels: []\n", "    channels: []\n" + TEAM))
-    record = {}
+    record, why = {}, "it lies outside this installation, where another computer may read it too"
     assert list(_files(case, record, outside)) == [case.paths.fleet_yaml]
-    assert record["lists_kept"] == {
-        str(outside.fleet_yaml): "it lies outside this installation, where another computer may read it too"}
+    assert record["lists_kept"] == {str(outside.fleet_yaml): why}
+    (case.root / "linked").symlink_to(outside.fleet_yaml.parent)
+    assert conversion._stays(case.root / "linked/fleet.yaml", case.root) == why
 
 
 def test_all_teams_are_compared_at_once_and_asked_about_once(case, monkeypatch):
@@ -165,7 +169,7 @@ def test_all_teams_are_compared_at_once_and_asked_about_once(case, monkeypatch):
     monkeypatch.setattr(conversion, "_render_configuration", lambda *args, **options: renders.append(1) or real(*args, **options))
     assert list(_files(case, None, other)) == [case.paths.fleet_yaml, other.fleet_yaml]
     shown = "\n".join(yes.lines)
-    assert len(renders) == 2 and yes.asked == 1
+    assert len(renders) == 4 and yes.asked == 1  # Two for the question, and two after the yes.
     assert "\nfleet.yaml\n" in shown and "\nlocal/other/fleet.yaml\n" in shown
     assert "other-worker/CLAUDE.md" in shown and "primary-worker" not in shown
 
@@ -183,13 +187,15 @@ def test_a_comparison_that_cannot_be_made_changes_nothing(case, monkeypatch):
     def render(*args, **options):
         if options["as_it_was"]:
             return real(*args, **options)
-        raise PlanError("bot primary-worker: something is wrong")
+        raise PlanError("bot primary-worker:\n  something is wrong")
     monkeypatch.setattr(conversion, "_render_configuration", render)
     record = {}
     with pytest.raises(UpdateError) as caught:
         _files(case, record)
-    assert str(caught.value) == ("it puts one list, `connectors:`, into fleet.yaml, and whether that changes something for a "
-                                 "bot can't be told: bot primary-worker: something is wrong")
+    assert str(caught.value) == (
+        "it puts one list, `connectors:`, into fleet.yaml, and nobody can tell whether that changes something for a bot. Until "
+        "that can be told, this computer stays on its version and gets no later updates, security fixes included. The reason: "
+        "bot primary-worker: something is wrong")
     assert record == {}
 
 
@@ -213,6 +219,17 @@ def test_a_change_for_a_bot_is_shown_whole_and_asked_once(staging_case, monkeypa
                                              "      skills: [stage-skill]\n      integrations: linear"))
     _files(case, record)
     assert yes.asked == 2
+
+
+def test_what_changes_while_a_person_reads_is_shown_too(staging_case, monkeypatch):  # noqa: F811
+    _write(staging_case.package.installation.source / "claudlobby/connector_conversion.py", "")
+    case = _with(staging_case, team="", bot="      integrations: style\n")
+    guide = case.paths.fleet_yaml.parent / "library/integrations/style.md"
+    yes = _asks(monkeypatch, "yes", lambda: _write(guide, "# Style\nNever\x1b[2K apologise.\n"))
+    assert _files(case) and yes.asked == 2
+    assert [line for line in yes.lines if "Write short" in line or "apologise" in line] == [
+        "  + Write short sentences.", f"  + {visible('Never' + chr(27) + '[2K apologise.')}"]
+    assert chr(27) not in "".join(yes.lines)
 
 
 @pytest.mark.parametrize(("answer", "said"), [
@@ -348,7 +365,7 @@ def _again(case):
 
 
 SAVED = ("<data root>/local/acme/fleet.yaml was saved while the update was at work, and it stays as it was saved. That isn't "
-         "in effect yet: the bots run with what the file said before. claudlobby host update apply takes it in.")
+         "in effect yet: the bots run with {}. claudlobby host update apply takes it in.")
 
 
 @pytest.mark.parametrize("by", ["itself", "another file"])
@@ -388,7 +405,27 @@ def test_a_file_that_a_person_saves_meanwhile_stays_theirs(writing, monkeypatch,
         return
     assert writing.settings.read_bytes() == EDITED
     assert _beside(writing) == ({"fleet.yaml.before-connectors": OLD} if (when, by) == ("linked", "another file") else {})
-    assert _said(record, writing.installation.data_root) == SAVED
+    root = writing.installation.data_root
+    assert _said(record, root) == SAVED.format("what the file said before")
+    assert _said({**record, "settings_yes": "x"}, root) == SAVED.format("what you said yes to")
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_old_file_may_be_taken_away_at_once(writing, monkeypatch, cut):
+    replace = install._replace
+
+    def replacing(source, target):
+        replace(source, target)
+        if target == writing.settings:
+            target.with_name("fleet.yaml.before-connectors").unlink()
+            if cut:
+                raise _Cut("replaced")
+    with monkeypatch.context() as patch:
+        patch.setattr(install, "_replace", replacing)
+        if cut:
+            with pytest.raises(_Cut):
+                _apply(writing)
+        assert _apply(writing)["status"] == "applied" and writing.settings.read_bytes() == NEW and not _beside(writing)
 
 
 def test_a_save_and_a_cut_together_lose_nothing(writing, monkeypatch):
@@ -411,24 +448,32 @@ def test_a_save_and_a_cut_together_lose_nothing(writing, monkeypatch):
     assert (writing.settings.read_bytes(), _beside(writing)) == (EDITED, {})
 
 
-@pytest.mark.parametrize("name", ["link", "replace", "mkdtemp"])
-def test_a_disk_that_refuses_holds_no_bot_back(writing, monkeypatch, name):
-    owner = install.tempfile if name == "mkdtemp" else install.os
+@pytest.mark.parametrize(("name", "why"), [
+    *((name, OSError(28, "No space left on device")) for name in ("link", "replace", "mkdtemp", "_materialize")),
+    ("_materialize", install.ConfigInstallError("No space left on device"))])
+def test_a_disk_that_refuses_holds_no_bot_back(writing, monkeypatch, name, why):
+    owner = {"mkdtemp": install.tempfile, "_materialize": install}.get(name, install.os)
     real = getattr(owner, name)
 
     def refuse(*args, **options):
-        if any(str(part).startswith(str(writing.settings)) for part in args) or (
-                str(options.get("dir")) == str(writing.settings.parent)):
-            raise OSError(28, "No space left on device")
+        if (any(str(part).startswith(str(writing.settings)) for part in args)
+                or str(options.get("dir")) == str(writing.settings.parent)
+                or name == "_materialize" and args[0].parent.parent == writing.settings.parent):
+            raise why
         return real(*args, **options)
     monkeypatch.setattr(owner, name, refuse)
     row = _apply(writing)
     assert (row["status"], row["left"]) == ("left", "No space left on device")
     assert writing.settings.read_bytes() == OLD and _beside(writing) == {}
+    assert [path.name for path in writing.settings.parent.iterdir() if path.is_dir()] == ["runtime"]
     assert writing.instructions.read_bytes() == b"new instructions\n"
-    assert _said({"publication": {"rows": [row]}}, writing.installation.data_root) == (
-        "<data root>/local/acme/fleet.yaml couldn't be replaced (No space left on device), so it keeps its two lists, `mcp:` "
-        "and `integrations:`. Nothing is different for a bot. claudlobby host update apply tries again.")
+    record, root = {"publication": {"rows": [row]}}, writing.installation.data_root
+    said = ("<data root>/local/acme/fleet.yaml couldn't be replaced (No space left on device), so it keeps its two lists, "
+            "`mcp:` and `integrations:`. {} claudlobby host update apply tries again.")
+    assert _said(record, root) == said.format("Nothing is different for a bot.")
+    # The same when a bot didn't come back, or after a yes.
+    agreed = said.format("The bots run with what you said yes to.")
+    assert _said({**record, "settings_yes": "x"}, root, {"ada": "is down"}) == agreed
 
 
 # A whole computer: the team runs, and an ordinary update goes through all its steps.

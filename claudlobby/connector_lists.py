@@ -15,6 +15,8 @@ from typing import Callable, NamedTuple
 
 import yaml
 
+from .config import _connectors_of
+
 OLD = ("mcp", "integrations")
 _NULL = "tag:yaml.org,2002:null"
 _TEXT = "tag:yaml.org,2002:str"
@@ -276,8 +278,12 @@ def rewritten(content: bytes, has_server: Callable[[str], bool]) -> bytes | None
             (key.value, bot, fleet["bots"][key.value]) for key, bot in (bots.value if fleet.get("bots") else ()))]
         edits, wanted, given = _Edits(text), {}, set()
         for name, holder, read in holders:
-            if not isinstance(read, dict) or "connectors" in read:
-                continue  # A file with both has nothing in the old lists: anything else is refused where it is read.
+            if not isinstance(read, dict):
+                continue
+            if "connectors" in read:  # With both, the old lists are empty: anything else is refused where it is read.
+                if holder is defaults:
+                    given = {entry.name for entry in _connectors_of(read, where="`defaults:`") if entry.server}
+                continue
             nodes = {key.value: (key, value) for key, value in holder.value if key.value in OLD}
             if nodes.keys() != read.keys() & set(OLD):
                 raise CannotRewrite(f"`{name}:` takes a list from another place of the file")
