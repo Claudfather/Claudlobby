@@ -1413,7 +1413,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
             wait_marker="$state_dir/${fleet}.${bot_id}.turn_wait"
             wait_data=""
             stuck_why="while not idle (likely hung mid-task)"
-            if [ "$gap" -ge 600 ] && _wait_name=$(_turn_waits_on); then
+            if [ "$gap" -ge 600 ] && _wait_name=$(trap - ERR; _turn_waits_on); then
                 wait_data='"waits_on":null'
                 [ -z "$_wait_name" ] || wait_data='"waits_on":"'"$_wait_name"'"'
                 stuck_why="while a command it started still runs${_wait_name:+ ($_wait_name)}: its turn waits on that, or hangs"

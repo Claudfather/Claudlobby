@@ -452,7 +452,8 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                         name, settings = f"{prefix}.{job}", explicit[job]
                         if name not in jobs or not isinstance(settings, dict):
                             return "unknown"
-                        if "enroll" in settings and jobs[name] != bool(settings["enroll"]):
+                        if "enroll" in settings and (type(settings["enroll"]) is not bool
+                                                     or jobs[name] != settings["enroll"]):
                             return "unknown"
                     # An inherited default can share the sweep's basename.
                     # Without even a header we cannot prove its membership.

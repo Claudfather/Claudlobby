@@ -3667,6 +3667,7 @@ def render_bot_files(
     from .path_audit import (
         _wiring_files, _without_deny_rules, assert_bot_sources, improper_fleet_paths,
     )
+    from .shown_text import shown_path
 
     bot_dir = paths.assert_writable(paths.bot_runtime(bot.bot_id))
     for name in (".claude", ".claude/skills", ".cli", ".cli/bin", "memory", "projects",
@@ -3714,7 +3715,7 @@ def render_bot_files(
         if name == ".claude/settings.local.json":
             text = _without_deny_rules(text)
         for path, reason in improper_fleet_paths(text, bot, paths):
-            findings.append(f"  {name}: {path}\n      {reason}")
+            findings.append(f"  {name}: {shown_path(path)}\n      {reason}")
     if findings:
         raise ValueError(
             f"bot {bot.bot_id!r}: improper absolute fleet path(s) in rendered wiring:\n"

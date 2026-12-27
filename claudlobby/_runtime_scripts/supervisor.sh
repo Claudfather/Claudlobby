@@ -1215,7 +1215,7 @@ svc_activation_stop_private_server() (
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
     [ "$(tmux_socket_for_bot "$bot_dir")" = "$expected" ] || return 3
     session=$(tmux_session_name "$bot_dir") || return 3
-    if ! sessions=$(LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
+    if ! sessions=$(trap - ERR; LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
         # Diagnostics classify the exact endpoint; they do not prove absence.
         # A full live-server backlog can also print no-server text.
         case "$absent" in retired|retired-purge) ;; *) return 3 ;; esac

@@ -24,6 +24,8 @@ import re
 import sys
 
 RUNNING, NONE, CANT_TELL = "running", "none", "cant_tell"
+#: After any of these an input belongs to a step that is over: its end, a look that saw none, a start.
+_STEP_OVER = (".turn-ended", ".last-no-turn", ".spawn")
 #: The marks fleet-pulse.sh times a turn without a tool call from, by their names in its ``activity_stuck`` row.
 _TIMED_FROM = {"last_tool_call_epoch": ".last-tool-call", "last_no_turn_epoch": ".last-no-turn",
                "observed_since_epoch": ".observed-since", "spawn_epoch": ".spawn"}
@@ -45,9 +47,10 @@ _ENDS_WITH_THE_SESSION = ("shell", "monitor")
 
 
 def turn_marks(bot_dir: Path) -> tuple[str, float]:
-    """``(running, 0)``, ``(cant_tell, 0)``, or ``(none, <epoch the last turn ended>)`` when the
-    marks say it ended with nothing after it. An Escape pressed in the bot's own window ends a
-    turn and leaves ``.turn-open``, so that bot reads ``running`` until its next turn ends."""
+    """``(running, <epoch input last reached this turn>)``, ``(cant_tell, 0)``, or ``(none, <epoch
+    the last turn ended>)`` when the marks say it ended with nothing after it. An Escape pressed in
+    the bot's own window ends a turn and leaves ``.turn-open``, so that bot reads ``running`` until
+    its next turn ends."""
     data = Path(bot_dir) / "data"
 
     def changed(name):
@@ -58,12 +61,25 @@ def turn_marks(bot_dir: Path) -> tuple[str, float]:
 
     try:
         if changed(".turn-open") is not None:
-            return RUNNING, 0
+            return RUNNING, _input_reached(changed)
         ended = changed(".turn-ended")
         later = [when for name in (".turn-input", ".last-tool-call") if (when := changed(name)) is not None]
     except OSError:
         return CANT_TELL, 0
     return (NONE, ended) if ended is not None and ended >= max(later, default=0) else (CANT_TELL, 0)
+
+
+def _input_reached(changed) -> float:
+    """When input last reached the turn that is open now, by ``changed``, which gives a mark's time. 0
+    when nobody can say, and when the newest input came before a sign that its turn was over: work
+    that ran on in the background can begin a turn, and a message queued behind the last one is
+    marked before its end."""
+    try:
+        came = changed(".turn-input")
+        over = [when for name in _STEP_OVER if (when := changed(name)) is not None]
+    except OSError:
+        return 0
+    return came if came is not None and came > max(over, default=0) else 0
 
 
 def last_turn(bot_dir: Path, now: float) -> tuple[float, str] | None:

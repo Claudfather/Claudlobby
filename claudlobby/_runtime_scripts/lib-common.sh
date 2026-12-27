@@ -809,8 +809,8 @@ job_observation() {
 #
 # A script that sets LIB_COMMON_NO_SCRATCH=1 gets no directory, so it also starts
 # when there is no room for one: disk-monitor.sh and tg-post.sh carry the alert
-# about a full disk, data-sweep.sh frees space on it, and fleet-memory-check.sh
-# has an alert of its own to send.
+# about a full disk, data-sweep.sh shows how much each bot keeps on it, and
+# fleet-memory-check.sh has an alert of its own to send.
 if [ "${LIB_COMMON_NO_SCRATCH:-}" = 1 ]; then
     _LC_TMPDIR=""
 elif ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
@@ -1666,7 +1666,7 @@ bridge_state() {
 
     # One ps for the target pid (-ww: no arg truncation). A non-empty line proves
     # the pid is alive and yields comm + ppid + full args in a single call.
-    psline="$(ps -ww -o comm=,ppid=,args= -p "$pid" 2>/dev/null)" || true
+    psline="$(ps -ww -o comm=,ppid=,args= -p "$pid" 2>/dev/null || true)"
     if [ -z "$psline" ]; then printf '%s' "no_bridge"; return 1; fi
     read -r comm ppid args <<<"$psline"
 
@@ -1714,7 +1714,7 @@ bridge_state() {
         # so each KEY=VALUE is its own line for the exact match (mirrors the Linux
         # NUL split). A space-bearing value would split — macOS home dirs carry
         # none. Empty (a ps with no env support, or the pid gone) → unknown.
-        environ_lines="$(ps eww -p "$pid" 2>/dev/null | tr '[:space:]' '\n')"
+        environ_lines="$(ps eww -p "$pid" 2>/dev/null | tr '[:space:]' '\n' || true)"
         if [ -z "$environ_lines" ]; then printf '%s' "unknown"; return 1; fi
     fi
     if ! grep -qxF "TELEGRAM_STATE_DIR=$state_dir" <<<"$environ_lines"; then
@@ -1739,7 +1739,7 @@ bridge_state() {
     pcomm=""
     for _hop in 1 2 3 4 5 6 7 8; do
         [ -n "$_anc" ] && [ "$_anc" -gt 1 ] || break
-        psline="$(ps -o ppid=,comm= -p "$_anc" 2>/dev/null)" || true
+        psline="$(ps -o ppid=,comm= -p "$_anc" 2>/dev/null || true)"
         [ -n "$psline" ] || break
         _claude_pid="$_anc"                              # the pid we are ABOUT to describe
         read -r _anc pcomm <<<"$psline"                  # _anc advances to the parent
@@ -2396,7 +2396,7 @@ mcp_auth_cache_note() {
         printf 'AUTH_CACHE_UNKNOWN — could not read %s: no python3 to parse it. This is NOT evidence the cache is clear.\n' "$f"
         return 0
     fi
-    out="$(python3 - "$f" 2>/dev/null <<'PY'
+    out="$(trap - ERR; python3 - "$f" 2>/dev/null <<'PY'
 import json, os, sys, datetime
 
 path = sys.argv[1]
@@ -3886,7 +3886,7 @@ _pane_box_end() {
 # which run under the recipient's send lock, so the cancel is a locked keystroke.
 _pane_leave_mode() {
     local socket="$1" target="$2" look mode attached
-    look=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
+    look=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
     # Split in the shell. A here-string can need a file (see first_bot_with_conf_any_fleet),
     # and with no room for one the payload was typed and its Enter not pressed.
     mode=${look%% *} attached=${look#* }
@@ -3897,7 +3897,7 @@ _pane_leave_mode() {
         return 4
     fi
     bot_tmux "$socket" send-keys -t "$target" -X cancel >/dev/null 2>&1 || true
-    mode=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
+    mode=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
     [ "$mode" = 0 ] && return 0
     printf 'recipient-mode-not-left'
     return 4
@@ -4334,7 +4334,7 @@ _pane_send_verified_locked() {
     # stays, nothing is typed. An unreadable look is refused only where an
     # unreadable capture is (idle-only), as above.
     local mode_rc=0 mode_why
-    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
     if [ "$mode_rc" -eq 4 ]; then
         emit_fleet_event send_miss dispatch \
             "$(printf '{"session":"%s","reason":"%s"}' \
@@ -4377,7 +4377,7 @@ _pane_send_verified_locked() {
     fi
     # #3301: the pane may have entered a tmux mode since the payload was typed.
     mode_rc=0
-    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
     if [ "$mode_rc" -ne 0 ]; then
         [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
         emit_fleet_event send_unsubmitted dispatch \
@@ -4430,7 +4430,7 @@ _pane_send_verified_locked() {
         # send_miss -- the send DID reach the pane, so this must not read as a
         # dropped dispatch to fleet-pulse's escalation.
         mode_rc=0
-        mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+        mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
         if [ "$mode_rc" -ne 0 ]; then
             [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
             emit_fleet_event send_unsubmitted dispatch \
@@ -4831,7 +4831,7 @@ _pane_utf8_locale() {
 # messages, and a message to send again after an API error.
 pane_at_rest() {
     local why region
-    why=$(pane_compact_ready "$1") && return 0
+    why=$(trap - ERR; pane_compact_ready "$1") && return 0
     [ "$why" = no_prompt ] || return 1
     region=$(pane_input_region "$1")
     case "${region%%$'\n'*}" in
@@ -6321,9 +6321,9 @@ resolve_boot_epoch() {
         printf '%s\n' "$CLAUDLOBBY_BOOT_EPOCH"; return 0
     fi
     local s e
-    s="$(uptime -s 2>/dev/null)" || true
+    s="$(uptime -s 2>/dev/null || true)"
     if [ -n "$s" ]; then
-        e="$(date -d "$s" +%s 2>/dev/null)" || true
+        e="$(date -d "$s" +%s 2>/dev/null || true)"
         case "$e" in ''|*[!0-9]*) e="" ;; esac
         if [ -n "$e" ] && [ "$e" -ge 1000000000 ]; then printf '%s\n' "$e"; return 0; fi
     fi
@@ -7096,7 +7096,7 @@ systemd_user_bus_available() {
 # the rewrite is a transport detail.
 repo_remote_org() {
     local url
-    url=$(git -C "${1:?repo_remote_org: <checkout> required}" config --get remote.origin.url 2>/dev/null) || return 0
+    url=$(trap - ERR; git -C "${1:?repo_remote_org: <checkout> required}" config --get remote.origin.url 2>/dev/null) || return 0
     url=${url%.git}
     url=${url%/}
     # Branch on the URL FORM. An unconditional strip chain cannot do this: the
@@ -7128,7 +7128,7 @@ repo_remote_org() {
 # that admits it, because silence reads as coverage.
 repo_default_branch() {
     local ref
-    ref=$(git -C "${1:?repo_default_branch: <checkout> required}" symbolic-ref --quiet \
+    ref=$(trap - ERR; git -C "${1:?repo_default_branch: <checkout> required}" symbolic-ref --quiet \
         refs/remotes/origin/HEAD 2>/dev/null) || true
     [ -n "$ref" ] && printf '%s' "${ref##*/}" && return 0
     printf 'main'
@@ -7258,7 +7258,7 @@ repo_pull_blocker() {
     # A read that takes no lock (#3276): a plain `status` creates .git/index.lock
     # on every run, so each check wrote in the repo it was only looking at.
     [ -n "$(git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
-    branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
+    branch=$(trap - ERR; git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
         || { printf 'detached HEAD'; return 0; }
     git -C "$repo" rev-parse --verify --quiet "origin/$branch" >/dev/null 2>&1 \
         || { printf 'no upstream origin/%s' "$branch"; return 0; }
@@ -7368,7 +7368,7 @@ discover_framework_checkouts() {
 
     while IFS= read -r loc; do
         [ -n "$loc" ] && [ -d "$loc" ] || continue
-        top=$(git -C "$loc" rev-parse --show-toplevel 2>/dev/null) || continue
+        top=$(trap - ERR; git -C "$loc" rev-parse --show-toplevel 2>/dev/null) || continue
         # claudlobby is itself an editable install, so without this it would be
         # fetched, reported and pulled twice.
         seen=0
@@ -7676,6 +7676,9 @@ emit_fleet_notice() {
 # tolerated function: `f() { echo "$(boom)"; }; f || true` emits two diagnostic
 # rows. The child cannot observe its parent's tolerance; the shell test pins
 # this known diagnostic limitation without changing the script's exit status.
+# So a script asks for an answer that may be a no as `$(trap - ERR; f)`, which
+# reaches everything f calls, or as `$(cmd || true)` where nobody reads the exit
+# status of cmd (tests/test_expected_no.py).
 #
 # The handler's stdout is discarded because under errtrace the trap fires INSIDE
 # the failing command substitution, so anything it printed would be captured as
