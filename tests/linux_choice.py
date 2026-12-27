@@ -5,6 +5,7 @@ a recorded time. A slower test runs when
 
 - its file is one the change touches, or a test file of a changed file: by name, or because it
   uses that file (tests/macos_choice.py: candidates), or
+- it runs a shell suite, tests/test_*.sh, that the change touches or whose text names a changed file, or
 - it is marked `every_push`, with the reason (tests/quarantine_policy.py), or `pin`: a pinned list
   holds what many changes must refresh.
 
@@ -22,7 +23,7 @@ Main's Linux runs and release runs always hold everything.
     python3 tests/linux_choice.py choose            the job `choose` of test.yml
     python3 tests/linux_choice.py shards RESULTS N  the gate of the N shards, with `choose`'s answer in EVERYTHING
     python3 tests/linux_choice.py check RESULTS     the gate of a change to documents
-    pytest -p tests.linux_choice                    leaves out the slow tests of every file but SLOW_TESTS_OF
+    pytest -p tests.linux_choice                    leaves out the slow tests but those of SLOW_TESTS_OF, files and single tests
 
 Standard library only: the three commands run with the runner's own python3.
 """
@@ -66,6 +67,7 @@ HARNESS = (
 DOCUMENT = re.compile(r"(?<![\w./-])(?:(?:documentation|changelog\.d)(?:/[\w./-]*)?|README\.md|CHANGELOG\.md)(?![\w/-])")
 # They read documents whose names stand elsewhere: in claudlobby/switches.py, and in tests/test_script_consumers.sh.
 MORE_READERS = ("tests/test_switches.py", "tests/test_sh_suites.py")
+SHELL_SUITES = "tests/test_sh_suites.py"  # it runs them, each as a case of its own
 LANE = "Linux tests of these documents"
 SUITE_LANE = "pull request tests (ubuntu-latest, py3.10)"
 
@@ -125,7 +127,7 @@ def readers(paths):
 
 
 def _test_files_of(path):
-    """The test files of a changed file, or None when they can't be told. Where macos_choice finds none, a
+    """The test files of a changed file and the tests of its shell suites, or None when they can't be told. Where macos_choice finds none, a
     module has those of the modules that import it, a command's parsers also those named after its first word, and a fixture or a text those that say its name
     without its ending. A helper of the tests also has those of the helpers that use it."""
     rule = macos_choice._test_local()
@@ -157,8 +159,28 @@ def _test_files_of(path):
             mine |= set(filter(rule._is_test_file, users))
             todo += [name for name in users if not rule._is_test_file(name)]
         found |= mine
+    found |= _suites_of(path)
     told = found or rule._is_test_file(path) or of_the_harness(path)  # only harness tests use some files
     return found if told else None
+
+
+@functools.cache
+def _shell_suites():
+    """The text of each shell suite, and what runs it: its case in SHELL_SUITES, or the test file that WRAPPED names there."""
+    code = ast.parse((REPO / SHELL_SUITES).read_text(encoding="utf-8")).body
+    wrapped = next(ast.literal_eval(node.value) for node in code if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "WRAPPED")
+    names = [name for name in macos_choice._test_local()._git("ls-files", "tests/test_*.sh").splitlines() if (REPO / name).is_file()]
+    return {name: ((REPO / name).read_text(encoding="utf-8"), f"tests/{wrapped[Path(name).name]}.py" if Path(name).name in wrapped
+                   else f"{SHELL_SUITES}::test_hermetic_bash_suite[{Path(name).name}]") for name in names}
+
+
+def _suites_of(path):
+    """What runs the shell suites of a changed file: the file itself when it is one, and each whose text names it. A script
+    that a suite reaches only through another script is not seen: main has that run."""
+    if macos_choice._test_local()._called(path) in macos_choice._test_local().COMMON_NAMES:
+        return set()
+    uses = macos_choice._uses(path)
+    return {runs for name, (text, runs) in _shell_suites().items() if name == path or uses.search(text)}
 
 
 def _called_without_ending(path):
@@ -192,9 +214,14 @@ def _recorded():
     return json.loads((REPO / ".test_durations").read_text(encoding="utf-8"))
 
 
+def _among(test, chosen):
+    """Whether a test's file is one of these, or the test itself."""
+    return test in chosen or test.split("::")[0] in chosen
+
+
 def choose(paths):
     """What a change to these paths runs. `suite` is false when `tests`, some whole files, stand in for it.
-    Else `slow` holds the files whose slow tests run too, unless `everything_for` names a reason to run
+    Else `slow` holds the files whose slow tests run too, and single slow tests, unless `everything_for` names a reason to run
     everything, on so many `machines`. `harness` names why the harness runs."""
     harness = sorted(filter(of_the_harness, paths))
     documents = [path for path in paths if _matches(path, DOCS)]
@@ -207,8 +234,10 @@ def choose(paths):
     documents = [path for path in documents if not path.startswith("changelog.d/")]
     slow = {*(readers(documents) if documents else ()), *(name for files in found.values() for name in files or ())}
     recorded = _recorded()
-    slow &= {test.split("::")[0] for test, taken in recorded.items() if taken > SLOW_SECONDS}
-    seconds = sum(taken for test, taken in recorded.items() if taken <= SLOW_SECONDS or test.split("::")[0] in slow)
+    long = {test for test, taken in recorded.items() if taken > SLOW_SECONDS}
+    slow &= long | {test.split("::")[0] for test in long}
+    slow -= {test for test in slow if "::" in test and test.split("::")[0] in slow}  # its whole file runs
+    seconds = sum(taken for test, taken in recorded.items() if test not in long or _among(test, slow))
     machines = MACHINES if everything_for else min(MACHINES, math.ceil(seconds / 60 / WORKERS / MACHINE_MINUTES) or 1)
     return {"suite": True, "harness": harness, "tests": [], "everything_for": everything_for,
             "slow": [] if everything_for else sorted(slow), "machines": machines}
@@ -222,8 +251,9 @@ def described(choice):
         yield ("Every Linux test runs, because these decide how tests run, or no test was found for them: "
                + ", ".join(choice["everything_for"]) + ".")
     else:
+        cases = sum("::" in name for name in choice["slow"])
         yield (f"The tests of at most {SLOW_SECONDS} seconds run, those without a recorded time, and the slower ones of "
-               f"{len(choice['slow'])} test files that belong to this change, on {choice['machines']} machine(s). "
+               f"{len(choice['slow']) - cases} test files and {cases} shell suite(s) that belong to this change, on {choice['machines']} machine(s). "
                "The check's log says how many were left out.")
         yield "Their slower tests run: " + (", ".join(choice["slow"]) or "none") + "."
     yield ("The harness runs, for " + ", ".join(choice["harness"]) + "." if choice["harness"] else
@@ -232,12 +262,12 @@ def described(choice):
 
 
 def pytest_collection_modifyitems(config, items):
-    """In a pull request's shards: leave out each slow test, unless its file is one of SLOW_TESTS_OF or it
+    """In a pull request's shards: leave out each slow test, unless it or its file is one of SLOW_TESTS_OF or it
     must run on every push. By its exact id, so that a test whose id has changed runs."""
-    recorded, files = _recorded(), set(os.environ["SLOW_TESTS_OF"].split())
+    recorded, chosen = _recorded(), set(os.environ["SLOW_TESTS_OF"].split())
     left_out, kept = [], []
     for item in items:
-        slow = recorded.get(item.nodeid, 0) > SLOW_SECONDS and item.nodeid.split("::")[0] not in files
+        slow = recorded.get(item.nodeid, 0) > SLOW_SECONDS and not _among(item.nodeid, chosen)
         always = item.get_closest_marker("every_push") or item.get_closest_marker("pin")
         (left_out if slow and not always else kept).append(item)
     items[:] = kept
