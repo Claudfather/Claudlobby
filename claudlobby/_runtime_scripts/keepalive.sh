@@ -1266,9 +1266,7 @@ _rests_at_suggestion() {
     [ ! -e "$BOT_DIR/data/.turn-open" ] && [ ! -L "$BOT_DIR/data/.turn-open" ] || return 1
     [ "$BOT_DIR/data/.turn-ended" -nt "$BOT_DIR/data/.interrupted" ] || return 1
     ! svc_refused "$BOT_DIR" || return 1
-    # bash 3.2 runs the ERR trap for the "no" that pane_at_rest expects inside
-    # its own $( ), so the trap is dropped here, in a subshell.
-    (trap - ERR; pane_at_rest "$pane_content")
+    pane_at_rest "$pane_content"
 }
 
 # ---------------------------------------------------------------------------

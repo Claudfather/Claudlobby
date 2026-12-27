@@ -162,6 +162,10 @@ bot_tmux() {
         capture-pane)
             local remaining fixture caller="${FUNCNAME[1]:-}"
             [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
+            # NO_ATTRIBUTES=1: a tmux that cannot print attributes refuses -e.
+            if [ -n "${NO_ATTRIBUTES:-}" ]; then
+                case " $* " in *' -e '*) return 1 ;; esac
+            fi
             # FAIL_LOCKED_CAPTURE=1: the capture under the send lock fails, as
             # when the pane went away after its box was drawn.
             if [ -n "${FAIL_LOCKED_CAPTURE:-}" ] &&
@@ -829,6 +833,77 @@ box_end no "another message's, then this one's" "$other" "row 9 of the text[Past
 { printf '  %s\n' "$ROW8" "row 9 of the text[Pasted text #1 +2 lines]"; printf '%s\n%s\n' "$RULE" "$FOOTER"; } > "$TMPD/fold.txt"
 r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
 assert_eq "tall box, no border drawn: this message's end? yes" "yes" "$r"
+
+echo "=== an empty box shows no text: its hint and the lines under it are not the message ==="
+
+# empty_frame <out> <hint> <the line under the box>: an empty box as Claude Code
+# draws it, the hint faint behind the cursor cell. No <hint> gives a bare box.
+empty_frame() {
+    local hint=""
+    [ -z "$2" ] || hint=$'\033[7m'"${2:0:1}"$'\033[0;2m'"${2:1}"$'\033[0m'
+    { printf '%s\n' "$DONE" "" "$RULE" "$(printf '\342\235\257\302\240')$hint" "$RULE"
+      printf '  %s\n' "$3"; } > "$1"
+}
+# typed_rows <out> <row>...: the same box with typed text in it, its rows after
+# the first one indented.
+typed_rows() {
+    local out="$1" first="$2"; shift 2
+    { printf '%s\n' "$DONE" "" "$RULE" "$(printf '\342\235\257\302\240')$first"
+      [ "$#" -eq 0 ] || printf '  %s\n' "$@"
+      printf '%s\n' "$RULE" "$FOOTER"; } > "$out"
+}
+cmd=/reload-plugins
+CLEAN="$FIXTURES/input-clean-submit.txt"
+typed_rows "$TMPD/cmd-typed.txt" "$cmd"
+empty_frame "$TMPD/hint-names-it.txt" "Run $cmd to load the new ones" "auto mode on"
+empty_frame "$TMPD/hint-is-it.txt" "$cmd" "auto mode on"
+empty_frame "$TMPD/footer-names-it.txt" "" "Run $cmd to load the new ones"
+empty_frame "$TMPD/footer-is-it.txt" "" "$cmd"
+
+for f in hint-names-it hint-is-it footer-names-it footer-is-it; do
+    # (a) The text never arrives: no Enter, which could send the hint.
+    r=$(run_send_rc "$cmd" "$TMPD/$f.txt")
+    assert_eq "$f, the text never arrives: no Enter, not submitted (rc 3)" "0 3" "$(enters) ${r#* }"
+    # (b) It arrives late: the Enter waits for it.
+    r=$(run_send_rc "$cmd" "$TMPD/$f.txt" "$TMPD/$f.txt" "$TMPD/cmd-typed.txt" "$CLEAN")
+    assert_eq "$f, the text arrives late: the Enter follows it" "yes" "$(enter_follows cmd-typed.txt)"
+    assert_eq "$f, the text arrives late: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+    # (c) The box is empty again after the Enter: submitted, and no second Enter.
+    r=$(run_send_rc "$cmd" "$HINT" "$TMPD/cmd-typed.txt" "$TMPD/$f.txt")
+    assert_eq "$f after the Enter: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+done
+
+# (d) A message that is itself written as a hint is text, and so is one that
+# begins with a blank line and a rule of its own: shown before the Enter, and
+# still there after it, so it gets another.
+as_hint='Try "fix the short tests"'
+typed_rows "$TMPD/as-hint.txt" "$as_hint"
+blank_first=$'\n'"$RULE"$'\n'"the words under a rule"
+typed_rows "$TMPD/blank-first.txt" "" "$RULE" "the words under a rule"
+r=$(run_send_rc "$as_hint" "$HINT" "$TMPD/as-hint.txt" "$TMPD/as-hint.txt" "$CLEAN")
+assert_eq "a message written as a hint: Enter, again while it stays, submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+r=$(run_send_rc "$blank_first" "$HINT" "$TMPD/blank-first.txt" "$TMPD/blank-first.txt" "$CLEAN")
+assert_eq "a message with a blank first line: Enter, again while it stays, submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+
+# A message of ">" signs alone is text too, not a second prompt sign.
+typed_rows "$TMPD/signs.txt" ">>"
+r=$(run_send_rc ">>" "$HINT" "$TMPD/signs.txt" "$CLEAN")
+assert_eq "a message of prompt signs: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+
+# (e) Attributes that cannot be read: the plain frame decides, where a hint is
+# known by its form, Try "...".
+empty_frame "$TMPD/hint-try.txt" "Try \"$cmd\"" "auto mode on"
+r=$(NO_ATTRIBUTES=1 run_send_rc "$cmd" "$TMPD/hint-try.txt")
+assert_eq "no attributes, a hint in its known form: no Enter, not submitted (rc 3)" "0 3" "$(enters) ${r#* }"
+r=$(NO_ATTRIBUTES=1 run_send_rc "$cmd" "$TMPD/hint-try.txt" "$TMPD/cmd-typed.txt" "$TMPD/hint-try.txt")
+assert_eq "no attributes, the text typed: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+
+# (f) A pane that cannot be read: no Enter before the text was seen, and nothing
+# more after it.
+r=$(run_send_rc "$cmd" "$HINT" "$TMPD/no-such-frame.txt")
+assert_eq "no read before the Enter: no Enter (rc 3)" "0 3" "$(enters) ${r#* }"
+r=$(run_send_rc "$cmd" "$HINT" "$TMPD/cmd-typed.txt" "$TMPD/no-such-frame.txt")
+assert_eq "no read after the Enter: one Enter (rc 0)" "1 0" "$(enters) ${r#* }"
 
 echo "=== pane_send_verified: the poll gives a slow render time to settle ==="
 
