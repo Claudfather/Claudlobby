@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
+import sys
 from datetime import datetime, timezone
 
 import pytest
@@ -297,8 +299,8 @@ def test_an_import_edited_after_a_spooled_try_is_kept_in_quarantine(root):
             doc, {}, fleet="example-fleet", import_batch=batch).events]
 
     ends = []
-    for batch in rows("the first step", "batch-1"), rows("the first step", "batch-2"), rows("an edited step", "batch-3"):
-        _spooled(root, [batch])
+    for step, batch in (("the first step", "batch-1"), ("the first step", "batch-2"), ("an edited step", "batch-3")):
+        _spooled(root, [rows(step, batch)])
         report = _drain(root)
         ends.append((report.ingested, report.duplicates, report.quarantined))
     assert ends == [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -310,3 +312,27 @@ def test_an_import_edited_after_a_spooled_try_is_kept_in_quarantine(root):
 
 def test_an_id_that_nobody_used_yet_is_stored_as_ever(root):
     assert emit(root, _raw("task", event_id=mint_event_id())).status == "committed"
+
+
+def test_the_command_refuses_another_event_and_names_what_differs(root):
+    """The case as it was reported: progress, then completed, by the command and under one ID."""
+    def ask(**changes) -> tuple:
+        done = subprocess.run(
+            [sys.executable, "-m", "claudlobby", "--root", str(root), "--json", "plane", "emit", "task",
+             "--file", "-", "--require-commit"],
+            input=json.dumps(_raw("task", **changes)), capture_output=True, text=True)
+        return done.returncode, json.loads(done.stdout), done.stdout + done.stderr
+
+    def status(answer: dict) -> str:
+        return answer["data"]["outcomes"][0]["status"]
+
+    code, answer, _ = ask()
+    assert (code, status(answer)) == (0, "committed")
+    code, answer, _ = ask(occurred_at=LATER)
+    assert (code, status(answer)) == (0, "duplicate")
+    before = _dump(root)
+    code, answer, printed = ask(event="completed", summary="all of it")
+    assert (code, answer["ok"], answer["error"]["code"]) == (2, False, "invalid_argument")
+    assert f"{_id('ev', 'a')} is already stored as another event; differs: event" in answer["error"]["message"]
+    assert "completed" not in printed and "all of it" not in printed
+    assert _dump(root) == before
