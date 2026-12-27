@@ -1557,6 +1557,7 @@ def test_overview_discloses_a_missing_live_poll_and_a_malformed_policy(tmp_path)
     # stored on the strength of this display.)
     assert {r["capture"] for r in ov["fleets"]} == {"full"}
     assert ov["host"]["version"] is None, "this copy has no commit to name"
+    assert ov["host"]["claude"] is None, "nobody told this app how Claude is signed in"
 
 
 # --- chunk L (#1479): what the operator reads ---------------------------------

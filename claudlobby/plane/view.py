@@ -2384,7 +2384,7 @@ async def _idle_tick(app, seconds: float) -> bool:
 def create_app(
     root: Path, sampler: PaneSampler | None = None, *,
     package: PackageResources | None = None,
-    admit_connection=None,
+    admit_connection=None, claude=None,
 ):
     if FastAPI is None:  # pragma: no cover
         raise RuntimeError(
@@ -2627,9 +2627,13 @@ def create_app(
         live_poll = ("unavailable" if not sampler.available
                      else "degraded" if degraded else "ok")
         diagnostic = _OverviewQueryDiagnostic()
-        return JSONResponse(envelope(
+        answer = envelope(
             lambda c: _fetch_overview(c, paths, live, live_poll, diagnostic=diagnostic),
-            snapshot=True, diagnostic=diagnostic))
+            snapshot=True, diagnostic=diagnostic)
+        if answer["state"] == SOURCE_OK:
+            # How Claude is signed in here is no record of the plane's: the app's owner says it. None: it can't.
+            answer["data"]["host"]["claude"] = claude() if claude else None
+        return JSONResponse(answer)
 
     @app.get("/api/inventory")
     def inventory(fleet: str | None = None):

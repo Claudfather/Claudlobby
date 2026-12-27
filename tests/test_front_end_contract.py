@@ -341,12 +341,17 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
         FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes",
                 "settings_change": None, "projects_change": None, "bot_change": None}})
+    claude = {"state": "linked", "can_replace": True}  # nor one that Claude was signed in on
+    monkeypatch.setattr("claudlobby.plane.provider_signin.signin_told", lambda access, installation: dict(claude))
     moment.ago(minutes=5)
     team.scan(library)
     moment.at = NOW
     with connected(quiet, profile, PANES) as read:
         ask(read, "a-team-with-no-work-yet", "overview", *(name + here for name in (
             "channel", "tasks", "utilization", "presence")))
+        claude["state"] = "signed_out"
+        ask(read, "claude-refused-its-sign-in", "overview")
+        claude.update(state="linked", can_replace=False)  # a sign-in or an update is under way from here on
         made = [team.act(tasks.admit, "lead", title=f"Task {number + 1}", project_key="first-project").task_id for number in range(201)]
         first = read("tasks" + here)
         after = first.json()["data"]["task_page"]["next_cursor"]
