@@ -63,12 +63,12 @@ from typing import Any, Callable, NamedTuple
 import unicodedata
 from urllib.parse import unquote
 
-from . import dotenv, env_tiers, key_problems, session_environment, stop_request
+from . import dotenv, env_tiers, key_addresses, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
-from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_ending, unset
-from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _may_set_at_all,
-                         _openssl, _set_unseen, ask, channel_token, plan_fleet)
+from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_address, shown_ending, unset
+from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, FleetPlan, _gh_token, _may_set,
+                         _may_set_at_all, _openssl, _set_unseen, ask, channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
 from .reference_hints import APPLY_SETTINGS
@@ -793,6 +793,10 @@ class KeyChange:
     shared: tuple[Path, ...] = ()
     #: The file's lines for the name, as they were read. A yes is for these and no others.
     lines: list[str] = field(default_factory=list, repr=False)
+    #: Whether the value says, or may say, where a key goes.
+    is_address: bool = False
+    #: The patterns that a new value has to match, each with what the value is (``key_addresses.forms``).
+    forms: dict[str, str] = field(default_factory=dict)
     #: The value to save, once there is one (``take``).
     value: str = field(default="", repr=False)
     #: The provider's own words for that, when it is one that a key was found to reach (``KeyChanges.choices``).
@@ -850,6 +854,21 @@ class KeyChange:
         """Make ``value`` the one to save. When the file has it already, there is nothing to save or record for this one
         (``kept``), and the keys before it are what the bots are seen with."""
         self.value, self.kept = value, self._holds(value)
+
+    def why_again(self, value: str) -> str | None:
+        """Why ``value`` cannot be the one to save, as ``why_again`` says it, or since its service takes none like it."""
+        return why_again(self.name, value) or next((
+            f"does not look like {self.name}, which is: {what}" for pattern, what in self.forms.items()
+            if value and not re.fullmatch(pattern, value)), None)
+
+    def changed(self, declared: dict) -> dict:
+        """``declared``, as `declared_and_resolved` gives it, once this change is made."""
+        then = dict(declared)
+        for bot in self.bots:
+            needs, values = declared[bot]
+            then[bot] = needs, copy.copy(values)
+            then[bot][1][self.name] = env_tiers.Resolution(self.name, self.tried, self.level, None)
+        return then
 
     def same_lines(self, done: str) -> None:
         """Refuse, right before the write, a file with other lines for the name by now."""
@@ -922,7 +941,8 @@ class KeyChange:
     @property
     def shown(self) -> str:
         """What a person's own terminal shows of the new value. What was chosen is the provider's own answer, and no key."""
-        return f"{self.value}: {self.chosen}" if self.chosen else shown_ending(self.value)
+        return (f"{self.value}: {self.chosen}" if self.chosen else
+                shown_address(self.value) if self.is_address else shown_ending(self.value))
 
     @property
     def already(self) -> str:
@@ -1016,8 +1036,9 @@ class KeyChange:
                 else f"so {do} there first, and restart the bots that start from it" if path.name in _CLAUDES else
                 f"so {do} there first")
 
-    #: What the bots have instead of an old key, as `keep` calls it.
+    #: What the bots have instead of an old key, as `keep` calls it, and the other keys that some have in its place.
     this = "this one"
+    in_its_place = ()
 
     @property
     def unproven(self) -> list[str]:
@@ -1459,6 +1480,11 @@ class KeyChanges:
         self.context, self.fleet, self.bot, self.level, self.path = first.context, first.fleet, first.bot, first.level, first.path
         #: The names that stay as they are, each with why.
         self.left: dict[str, str] = {}
+        #: The saved keys that go to another address with these changes, as of the last test.
+        self.elsewhere: list[key_addresses.Elsewhere] = []
+        #: What that test asks for each key, and what of it waits for the person's yes (``test_there``).
+        self._asks: list[FleetPlan] = []
+        self._waiting: list = []
         self.restarted = first.restarted
         self._reading = reading
         for one in keys:
@@ -1485,16 +1511,13 @@ class KeyChanges:
         """Something was changed: the file, or what a bot runs with."""
         return bool(self.restarted) or any(one.changed_at for one in self.keys)
 
+    def _then(self) -> dict:
+        """What each bot of the fleet declares and gets once these changes are made."""
+        return reduce(lambda declared, one: one.changed(declared), self.keys, self._reading.declared)
+
     def _plan(self):
         """The test of every key of the fleet, with the new values for the bots that get them."""
-        proposed = {}
-        for bot, (needs, values) in self._reading.declared.items():
-            if theirs := [one for one in self.keys if bot in one.bots]:
-                values = copy.copy(values)
-                for one in theirs:
-                    values[one.name] = env_tiers.Resolution(one.name, one.tried, one.level, None)
-            proposed[bot] = needs, values
-        return plan_fleet(self.context.paths, self.context.fleet, declared=proposed)
+        return plan_fleet(self.context.paths, self.context.fleet, declared=self._then())
 
     def lacks(self) -> list[tuple[KeyChange, str]]:
         """The other values that a test of these keys needs and that a bot has nowhere, each as a change to take a value for,
@@ -1518,22 +1541,61 @@ class KeyChanges:
             return None
         return change if bots & {*change.bots} else None
 
-    def test(self, plan: Callable | None = None) -> None:
+    def test(self, plan: Callable | None = None, asking: Callable = lambda: None) -> None:
         """Ask the providers about the keys as the bots would have them, before anything is saved: about the new values, or
         about what ``plan`` returns. A request that says something of several keys is sent once.
 
-        A provider that refuses a key, or gives no answer, is an answer here. A test that breaks leaves ``untested``."""
-        try:
+        A key that was saved before, and that no bot sends to this address yet, is not sent there either: ``elsewhere`` has
+        it, for the person to say yes to first. ``asking`` is called once something is about to be sent. A provider that
+        refuses a key, or gives no answer, is an answer here. A test that breaks leaves ``untested``."""
+        def typed(bot: str, name: str) -> bool:
+            return any(one.name == name and one.tried and bot in one.bots for one in self.keys)
+
+        self._asks, self._waiting = [], []
+        self.elsewhere = key_addresses.elsewhere(self.context.paths, self._reading.declared, self._then(), typed)
+        new = {(one.bot, one.key) for one in self.elsewhere if one.new}
+
+        def plan_it() -> None:
             whole = (plan or self._plan)()
-            plans = [whole.only(one.name, one.bots) for one in self.keys]
-            ask([target for one in plans for target in one.targets])
-            for one, its in zip(self.keys, plans):
+            self._waiting = [target for target in whole.targets if target.pending and any(
+                (target.bot, name) in new for name in (target.key, *target.reads))]
+            for target in self._waiting:
+                target.answer, target.checked = _WAITS, False
+            self._asks = [whole.only(one.name, one.bots) for one in self.keys]
+
+        self._ask(plan_it, asking)
+        self.look()
+
+    @property
+    def waits(self) -> bool:
+        """Whether the test of a saved key at another address waits for the person's yes."""
+        return bool(self._waiting)
+
+    def test_there(self) -> list[KeyChange]:
+        """Ask what waited for the person's yes, now that they gave it. The changes that this says something of."""
+        def let_go() -> None:
+            for target in self._waiting:
+                target.answer, target.checked = None, True
+
+        about = [one for one, its in zip(self.keys, self._asks) if any(
+            target is other for target in its.targets for other in self._waiting)]
+        self._ask(let_go)
+        self._waiting = []
+        return about
+
+    def _ask(self, begin: Callable, asking: Callable = lambda: None) -> None:
+        try:
+            begin()
+            targets = [target for its in self._asks for target in its.targets]
+            if any(target.pending for target in targets):
+                asking()
+            ask(targets)
+            for one, its in zip(self.keys, self._asks):
                 one.check, one.untested = its.run(), None
                 one.read_back()
         except Exception as exc:  # noqa: BLE001 - a test that breaks never stops the change
             for one in self.keys:
                 one.check, one.untested = None, f"the test could not run ({type(exc).__name__})"
-        self.look()
 
     def choices(self) -> list[Choice]:
         """What the last test found that a key reaches, where that settles a value that its bots have nowhere: what is so
@@ -1669,8 +1731,11 @@ class KeyChanges:
         those go together: to the change of the key that they are about, or else to the first that asked."""
         saved = [one for one in self.keys if not one.kept]
         answers, teller = {}, {}
+        unasked = {(target.bot, target.key) for target in self._waiting}
         for one in saved:
             for answer in one.check.results if one.check else ():
+                if (answer.bot, answer.part_of or answer.key) in unasked:
+                    continue
                 answers[answer.bot, answer.key] = answer
                 teller.setdefault(answer.part_of or answer.key, one)
         teller |= {one.name: one for one in saved}
@@ -1706,6 +1771,10 @@ class KeyChanges:
         if done is not None and done.recording == "degraded":
             about = next((one for one in self.keys if one.late(bot)), self.keys[0])
             about.gaps.append(f"The restart of {bot} was not recorded, so the events don't show who asked for it.")
+
+
+#: What stands for the answer about a saved key that no bot sends to this address yet, until the person says yes.
+_WAITS = Answer("unknown", "a saved key is sent to no new address before your yes")
 
 
 class Choice(NamedTuple):
@@ -2022,6 +2091,7 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
         shared=tuple(tier.path for tier in wider if bot), lines=lines,
         hides=tuple(tier for tier, found in at.items() if not found.empty),
         replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value",
+        is_address=name in key_addresses.names(context.paths, declared), forms=key_addresses.forms(context.paths, needs),
         **({"now": told} if is_file else {}))
 
 

@@ -321,6 +321,91 @@ class TestHowAKeyIsTested:
         assert [target.hosts for target in planned.targets if target.key == "ACME_TOKEN"] == [("acme.example.com",)]
 
 
+class TestWhichValuesAreAnAddress:
+    """``connectors.addresses``: where a service's keys are sent, by its own files."""
+
+    @staticmethod
+    def of(paths, request, *more, wire="command: npx") -> dict:
+        """What is said of ACME_HOST and ACME_PATH, with this request in the test of the key."""
+        text = PACK.replace("GET https://acme.example.com/me", request).replace("check: {", "check: {" + "".join(more))
+        pack(paths, "acme", text.replace("command: npx", wire).replace("    ACME_HOST: {", (
+            "    ACME_PATH: {description: The path, level: fleet, secret: false}\n    ACME_HOST: {")))
+        return connectors.addresses(paths, "acme")
+
+    def test_every_shipped_value_that_is_no_key_is_known_to_be_one_or_not(self):
+        """A new connector's too: `address` in its file says it where its server and its key's test do not."""
+        paths = Paths(root=SHIPPED.parent, fleet_dir=None, package=source_package())
+        said = {name: connectors.addresses(paths, name) for name in os.listdir(SHIPPED / "connectors") if "." not in name}
+        assert [(name, key) for name, its in said.items() for key, one in its.items() if not one.sure] == []
+        # And none that a file calls no address stands in the computer's part of one.
+        for name in said:
+            found = [one for one in (connectors.find_guide(paths, name), connectors.find_server(paths, name)) if one]
+            assert not {key for one in found for key, held in one.keys.items() if held.get("address") is False} & {*said[name]}
+        assert {key for its in said.values() for key in its} >= {
+            "HA_URL", "POSTHOG_HOST", "POSTHOG_BASE_URL", "GITGUARDIAN_API_URL", "SHOPIFY_STORE_DOMAIN", "SNOWFLAKE_ACCOUNT"}
+
+    @pytest.mark.parametrize("request_, usual", [
+        ("GET https://${ACME_HOST}/me", False), ("GET ${ACME_HOST}/me", False), ("GET https://${ACME_HOST}.example.com:8/", False),
+        ("GET ${ACME_HOST:-https://acme.example.com}/me", True), ("GET https://${ACME_HOST:-acme.example.com}/me?a=1", True)])
+    def test_a_value_in_the_computers_part_of_the_tests_request(self, paths, request_, usual):
+        said = self.of(paths, request_ + "${ACME_PATH}")
+        assert said == {"ACME_HOST": (True, usual)}  # and one behind it is none
+
+    def test_a_region_says_nothing_of_it(self, paths):
+        text = PACK.replace('request: "GET https://acme.example.com/me"', "request: {US: 'GET https://us.example.com/${ACME_HOST}'}")
+        pack(paths, "acme", text)
+        assert connectors.addresses(paths, "acme") == {}
+
+    @pytest.mark.parametrize("more", ["only: {ACME_HOST: [a.example.com]}, ",
+                                      "instead: {ACME_HOST: 'GET ${ACME_HOST}/me'}, "])
+    def test_a_value_that_a_test_takes_the_address_from(self, paths, more):
+        assert self.of(paths, "GET https://acme.example.com/${ACME_PATH}", more) == {"ACME_HOST": (True, True)}
+
+    @pytest.mark.parametrize("wire", ["url: 'https://${ACME_HOST}/mcp?of=${ACME_PATH}'",
+                                      "command: npx\n  # x"])
+    def test_a_value_in_the_servers_own_address(self, paths, wire):
+        if "url" in wire:
+            text = PACK[:PACK.index("server:")] + f"""server:
+  type: http
+  {wire}
+  keys: {{ACME_HOST: {{description: h, level: fleet, secret: false}}, ACME_PATH: {{description: p, level: fleet, secret: false}}}}
+"""
+        else:
+            text = PACK.replace("[-y, acme-mcp@1.0.0]", "[-y, acme-mcp@1.0.0, 'https://${ACME_HOST}/mcp?of=${ACME_PATH}']").replace(
+                "    ACME_HOST: {", "    ACME_PATH: {description: The path, level: fleet, secret: false}\n    ACME_HOST: {")
+        pack(paths, "acme", text)
+        assert connectors.addresses(paths, "acme") == {"ACME_HOST": (True, False)}
+
+    def test_what_no_address_has_is_not_known(self, paths):
+        """It may be one that the server's program puts together."""
+        assert self.of(paths, "GET https://acme.example.com/me") == {"ACME_HOST": (False, True), "ACME_PATH": (False, True)}
+
+    @pytest.mark.parametrize("told, said", [("true", {"ACME_HOST": (True, True)}), ("false", {})])
+    def test_until_the_file_says_it(self, paths, told, said):
+        pack(paths, "acme", PACK.replace("level: fleet, secret: false", f"level: fleet, secret: false, address: {told}"))
+        assert connectors.addresses(paths, "acme") == said
+
+    def test_a_fleets_own_files_say_it_too(self, paths):
+        contract = {"ACME_TOKEN": {"secret": True}, "ACME_HOST": {"secret": False}, "ACME_AT": {"secret": False},
+                    "ACME_TEAM": {"secret": False, "address": False}}
+        wire = {"type": "http", "url": "https://${ACME_AT}/mcp", "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}}
+        server(paths, "acme", {"_env_contract": contract, "acme": wire})
+        guide(paths, "acme", GUIDE.replace("secret: true}", "secret: true}\n  ACME_PLACE: {secret: false, address: true}"))
+        assert connectors.addresses(paths, "acme") == {
+            "ACME_AT": (True, False), "ACME_HOST": (False, True), "ACME_PLACE": (True, True)}
+
+    def test_a_key_is_none_even_as_an_address(self, paths):
+        """Such as a webhook's, which is not to be shown."""
+        text = PACK.replace("https://acme.example.com/me", "${ACME_TOKEN}/me")
+        pack(paths, "acme", text.replace("secret: false}", "secret: false, address: false}"))
+        assert connectors.addresses(paths, "acme") == {}
+
+    def test_a_broken_file_of_a_fleets_own_says_nothing(self, paths):
+        pack(paths, "acme")
+        server(paths, "acme", "{")
+        assert connectors.addresses(paths, "acme") == {}  # but what the other half and the key's test say
+
+
 class TestAFleetsOwnFile:
     def test_a_server(self, paths):
         path = server(paths, "acme")

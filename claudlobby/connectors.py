@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+from contextlib import suppress
 from dataclasses import dataclass, fields
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import yaml
 
@@ -80,6 +82,13 @@ class Guide(_Found):
     requires: dict[str, list[str]]
 
 
+class Address(NamedTuple):
+    """A value that says where its service's keys are sent."""
+
+    sure: bool  # it stands where an address names its computer; otherwise nothing says that it is no address
+    usual: bool  # without it they go to the provider's usual address
+
+
 # ----------------------------------------------------------------------
 # connector.yaml: its fields, each with the kind of its value
 # ----------------------------------------------------------------------
@@ -90,7 +99,7 @@ _CHECK = dict.fromkeys(
     "lacks_permission wrong_value status_page reaches choices settles empty refused clock means needs".split(),
     object,
 )
-_KEY = {"description": str, "level": str, "secret": bool, "source": str}
+_KEY = {"description": str, "level": str, "secret": bool, "source": str, "address": bool}
 _TESTED = {"docs": [str], "read": date, "check": _CHECK, "not_checked": str, "either": str}
 _WIRE = {"command": str, "args": [str], "env": {str: str}, "type": str, "url": str, "headers": {str: str}}
 _PACK = {
@@ -201,13 +210,59 @@ def all_guides(paths: Paths) -> list[Guide]:
 def key_tests(library: Path) -> dict[str, dict[str, dict]]:
     """How each key is tested, by service and key: what the folders of the install's ``library`` say, and
     never a fleet's file, since a test sends the key to the address it names. Raises for a broken folder."""
-    out: dict[str, dict[str, dict]] = {}
-    for name in _names(library):
-        pack = _parsed(_pack_file(library, name), _read_pack, "cannot use")
-        for key, held in {**pack.get("keys", {}), **pack.get("server", {}).get("keys", {})}.items():
-            if "check" in held or "not_checked" in held:
-                out.setdefault(name, {})[key] = held
-    return out
+    return {name: tests for name in _names(library) if (tests := _tests(library, name))}
+
+
+def _tests(library: Path, name: str) -> dict[str, dict]:
+    path = _pack_file(library, name)
+    pack = _parsed(path, _read_pack, "cannot use") if path else {}
+    return {key: held for key, held in {**pack.get("keys", {}), **pack.get("server", {}).get("keys", {})}.items()
+            if "check" in held or "not_checked" in held}
+
+
+def addresses(paths: Paths, name: str) -> dict[str, Address]:
+    """The values that say where the keys of the service ``name`` are sent, by the names in its files: what stands in the
+    computer's part of an address that its server or the test of a key asks. Any other value that is no key counts too,
+    though not surely, unless it stands behind that part or its file says ``address: false``."""
+    keys, texts, usual = {}, [], set()
+    for found in (find_guide(paths, name), find_server(paths, name)):
+        with suppress(ValueError):  # a file that can't be used is reported where its fields are needed
+            keys |= found.keys if found else {}
+            wire = isinstance(found, Server) and found.wire or {}
+            texts += [text for text in (wire.get("url"), *(wire.get("args") or ())) if "://" in str(text)]
+    for held in _tests(paths.base_library, name).values():
+        check = held.get("check", {})
+        request, instead = check.get("request", ""), check.get("instead", {})
+        texts += [str(one).partition(" ")[2] for one in (
+            *(request.values() if isinstance(request, dict) else [request]), check.get("token", ""), *instead.values())]
+        usual |= {*instead, *check.get("only", {})}
+    hosts, behind = {*usual}, set()
+    for text in map(str, texts):
+        usual |= {one for one, default in _NAMED.findall(text) if default}
+        text = _NAMED.sub(r"${\1}", text)
+        host = re.match(r"(?:[^/?#]*://)?[^/?#]*", text)[0]
+        hosts |= {one for one, _ in _NAMED.findall(host)}
+        behind |= {one for one, _ in _NAMED.findall(text[len(host):])}
+    is_key = {key for key, held in keys.items() if isinstance(held, dict) and held.get("secret")}  # such as a webhook's address
+    said = {key: held.get("address") for key, held in keys.items() if isinstance(held, dict) and key not in is_key}
+    return {**{key: Address(told is True, True) for key, told in said.items() if told is not False and key not in behind},
+            **{key: Address(True, key in usual) for key in hosts - is_key}}
+
+
+def signing(paths: Paths, name: str) -> set[str]:
+    """The keys of the service ``name`` that sign on this computer and are never sent."""
+    return {key for key, held in _tests(paths.base_library, name).items()
+            if held.get("check", {}).get("kind") in ("google", "snowflake")}
+
+
+def shapes(paths: Paths, name: str) -> dict[str, str]:
+    """The patterns that values of the service ``name`` have to match for a test of its keys to ask with them."""
+    return {key: pattern for held in _tests(paths.base_library, name).values()
+            for key, pattern in held.get("check", {}).get("shape", {}).items()}
+
+
+#: ``${NAME}``, or ``${NAME:-default}``.
+_NAMED = re.compile(r"\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}")
 
 
 def unread_folder(paths: Paths) -> Path | None:
