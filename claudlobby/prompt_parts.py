@@ -25,6 +25,7 @@ from .composer import (_bot_template_context, _expand, _expand_item, claude_md_i
                        resolve_effective_protocols, resolve_effective_skills,
                        resolve_skill_sources)
 from .loader import load_voice, parse_expertise_file
+from .shown_text import something_to_see, without_hidden
 
 WARN_CHARS = 150_000
 LARGEST = 5
@@ -154,6 +155,12 @@ def size_lines(report):
     return lines
 
 
+def _heading_name(words):
+    """A heading's words on one line, without hidden characters."""
+    name = " ".join(filter(None, map(without_hidden, words.split())))
+    return name if something_to_see(name) else "a heading with nothing to see"
+
+
 def _by_heading(text):
     """Cut a CLAUDE.md at its headings down to ``###``: {name: [text, ...]}, every character in one of them.
 
@@ -170,7 +177,7 @@ def _by_heading(text):
         elif mark and mark[1].startswith(fence) and line.strip() == mark[1]:
             fence = ""
         if heading:
-            name = heading[2].strip()
+            name = _heading_name(heading[2])
             if len(heading[1]) < 3:
                 above = name
             elif above:

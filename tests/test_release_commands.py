@@ -396,6 +396,12 @@ def test_a_pending_render_names_the_five_parts_that_grew_most(held, lost, others
     assert [row["part"] for row in result.data["claude_md"][0]["grew"]] == [f"Rules: Rule {n}" for n in range(6, 0, -1)]
 
 
+def test_a_pending_render_names_a_part_without_hidden_characters(held):
+    result = held(ada=(_md(("## Rules", "One.")), _md(("## \x1bRu\N{ZERO WIDTH SPACE}les\b", "One, two."))))
+    assert _about_claude_md(result)[2:] == ["    +8 Rules"]
+    assert [row["part"] for row in result.data["claude_md"][0]["grew"]] == ["Rules"]
+
+
 def test_a_pending_render_says_that_no_claude_md_grows(held):
     assert _about_claude_md(held(ada=(OLD, OLD), dan=(NEW, OLD))) == ["No bot's CLAUDE.md grows."]
 

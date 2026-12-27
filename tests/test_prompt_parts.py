@@ -191,6 +191,28 @@ def test_a_heading_that_stands_twice_does_not_mix_its_parts():
         "part": "Principles (all parts with this heading: 1 before, 2 after)", "before": before, "after": sum(after)}
 
 
+@pytest.mark.parametrize("hidden", ["\x1b", "\b", "\N{RIGHT-TO-LEFT OVERRIDE}", "\N{ZERO WIDTH SPACE}"])
+def test_a_part_is_named_without_hidden_characters(hidden):
+    after = _doc((f"## Pro{hidden}tocols", ""), (f"### {hidden}Dispatch{hidden}", "One."))
+    assert [row["part"] for row in prompt_parts.growth("", after)] == ["Protocols: Dispatch", "Protocols"]
+
+
+def test_two_headings_that_look_the_same_are_one_heading():
+    before, after = _doc(("## Rules", "One.")), _doc(("## Ru\N{ZERO WIDTH SPACE}les", "One, two."))
+    assert prompt_parts.growth(before, after) == [{"part": "Rules", "before": len(before), "after": len(after)}]
+
+
+@pytest.mark.parametrize("heading, name", [
+    ("Two\twords", "Two words"), ("Two \N{ZERO WIDTH SPACE} words", "Two words"),
+    ("\N{ZERO WIDTH SPACE}", "a heading with nothing to see"),
+    # A non-joiner is spelling between two letters only, and a filler is no letter to the eye.
+    ("a\N{ZERO WIDTH NON-JOINER}\N{HANGUL FILLER}", "a"),
+    *[(shown, shown) for shown in ("\N{ARABIC LETTER HEH}\N{ZERO WIDTH NON-JOINER}\N{ARABIC LETTER ALEF}",
+                                   "\N{WOMAN}\N{ZERO WIDTH JOINER}\N{PERSONAL COMPUTER}")]])
+def test_a_name_keeps_what_belongs_to_its_words(heading, name):
+    assert [row["part"] for row in prompt_parts.growth("", _doc((f"## {heading}", "One.")))] == [name]
+
+
 def test_growth_accounts_for_every_character_of_a_real_render(staging_case):
     bot, fleet = _equipped(staging_case)
     rendered = composer.compose_claude_md(bot, fleet, staging_case.paths)
