@@ -20,6 +20,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | What's the bot doing right now? | tmux pane | `tmux -L "$(tmux_socket_for_bot runtime/bots/<bot>)" capture-pane -t <bot> -p \| tail -10` |
 | Which version of Claudlobby was here at a given time? | Git's log of the installation and what the updater keeps | `claudlobby host update history` lists them all; `claudlobby host update history --as-of 2026-05-03T00:00:00+02:00` names one |
 | Did the computer restart, and had an orderly shutdown begun before it? | The plane's record of each start | `claudlobby host boots` |
+| Did a timed job miss its planned run? | The service manager and the record of starts | `claudlobby host job status` |
 | How long has the fleet been up? | Uptime metrics | `claudlobby fleet uptime` |
 | What work completed? | The plane's fleet reports | `claudlobby --json fleet reports list --status completed --since "$CUTOFF"` (`CUTOFF` must be an offset-bearing RFC3339 instant derived for the intended window; follow `next_cursor`) |
 | What did a manager decide at its last check-in, and why? | The plane (the check-in's `checkin_decision` rows, joined through `checkin_dispatch` to the task's status) | `claudlobby --json --fleet <F> checkin list --bot <b> --last`; inspect `data.items[0]` |
@@ -76,6 +77,28 @@ records: it sends nothing and changes nothing on the computer. It is kept for go
 - **Reading the system journal** takes the right to do so. Without it the end of a start is `not known`.
 - **On a Mac** the answer comes from `last` and is about the start just before this one, also when that start is not on
   record. No count of starts between is given, and the clock cannot be asked, so each row says `clock not confirmed`.
+
+## Timed jobs that were missed
+
+`claudlobby host job status` lists the timed jobs of this computer and of the selected team (of every team when none is
+selected): when each was last planned to run, when it last ran, and whether the planned run was missed. `--json` has the
+same for a script. `claudlobby host doctor` adds one line, `job runs`, which warns for a missed run and for something
+it cannot read. It only reads.
+
+- **Daily and weekly jobs are judged.** A job that runs by interval shows its last run only: it goes on by itself.
+  A planned time is judged once the timer's random delay and 15 minutes more are past.
+- **`missed (computer off)`**: the record of starts shows the computer off at the planned time. **`missed (computer was
+  on)`** (Linux): the timer has been active since before the planned time, and the job did not run.
+- **After a shutdown that was not clean** the last thing on record can be well before the computer stopped, so the time
+  it was off is counted from an hour after that: a run planned in that hour is not called `missed (computer off)`.
+- **`caught up`**: the computer was off at the planned time and the job ran afterwards; the row gives both times. On
+  Linux a job with `Persistent=true` in its timer is caught up after the start, once its random delay has passed; until
+  then its row can read `missed (computer off)`.
+- **`not known`** is never taken to mean that the job ran, and the row says why. On Linux the last run is the job
+  service's own start time, which lasts until the computer starts again. An update starts each job's timer without
+  running the job and that drops the start time, so those rows read `not known` until the next run.
+- **On a Mac** a daily or weekly job that fell into a time the computer was off reads `not known`: no last run is on
+  record there, and the record of starts cannot confirm a Mac's clock.
 
 ## Event Data Flow
 
