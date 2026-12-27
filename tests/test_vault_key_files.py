@@ -139,6 +139,47 @@ def test_a_staged_file_is_said_to_be_staged_and_the_advice_clears_it(tmp_path):
     assert rows(vault) == [("pass", f"{vault}: no file is named like a key or credential file")]
 
 
+@pytest.mark.parametrize("born", [True, False], ids=["with a commit", "before the first commit"])
+def test_an_announced_file_is_not_called_staged_and_the_advice_clears_it(tmp_path, born):
+    vault = tmp_path / "vault"
+    if born:
+        repository(vault, new=("id_rsa",))
+    else:
+        vault.mkdir()
+        git(vault, "init", "-q")
+        write(vault, "id_rsa")
+    git(vault, "add", "-N", "id_rsa")
+    assert rows(vault, engine="0.6.1") == [("warn", (
+        f"{vault}: id_rsa has the name of a key or credential file and was announced with `git add -N`: "
+        "a plain git commit leaves it, `git commit -a` or `git add -A` takes it. "
+        "Run `git rm --cached FILE`, then add it to the vault's .gitignore. The next vault sync would commit it."))]
+    git(vault, "rm", "-q", "--cached", "id_rsa")  # no force flag, and the file stays
+    assert (vault / "id_rsa").exists()
+    (vault / ".gitignore").write_text("id_rsa\n")
+    assert rows(vault) == [("pass", f"{vault}: no file is named like a key or credential file")]
+
+
+def test_an_announced_file_that_is_gone_from_the_folder_gets_no_line(tmp_path):
+    vault = repository(tmp_path / "vault", new=("id_rsa",))
+    git(vault, "add", "-N", "id_rsa")
+    (vault / "id_rsa").unlink()  # no commit takes it
+    assert rows(vault, engine="0.6.1") == [("pass", f"{vault}: no file is named like a key or credential file")]
+
+
+def test_new_staged_and_announced_files_are_told_apart(tmp_path):
+    vault = repository(tmp_path / "vault", new=(".env", "a.pem", "b.pem", "c.pem"))
+    git(vault, "add", "a.pem")
+    git(vault, "add", "-N", "b.pem", "c.pem")
+    assert rows(vault) == [("warn", (
+        f"{vault}: .env has the name of a key or credential file and git does not ignore it. "
+        "Move it out of the vault or add it to the vault's .gitignore. "
+        "a.pem may hold a key and is staged, so a plain git commit takes it, whatever .gitignore says. "
+        "Run `git rm --cached FILE`, then add it to the vault's .gitignore. "
+        "b.pem, c.pem may hold keys and were announced with `git add -N`: a plain git commit leaves them, "
+        "`git commit -a` or `git add -A` takes them. "
+        "Run `git rm --cached FILE` for each, then add them to the vault's .gitignore."))]
+
+
 def test_a_staged_file_that_is_gone_from_the_folder_is_still_named(tmp_path):
     vault = repository(tmp_path / "vault", new=("id_rsa",))
     git(vault, "add", "id_rsa")
