@@ -166,6 +166,6 @@ def test_the_look_starts_no_program_while_there_is_no_note(tmp_path):
     """Keepalive looks at every tick."""
     (tmp_path / "data").mkdir()
     done = subprocess.run(
-        ["/bin/bash", "-c", f'. "{LIB}/lib-common.sh"; PATH=/nowhere; bot_left_alone "$1"; echo "rc $?"', "_",
+        ["/bin/bash", "-c", f'. "{LIB}/lib-common.sh"; PATH=/nowhere; bot_left_alone "$1" || echo "rc $?"', "_",
          str(tmp_path)], capture_output=True, text=True, timeout=30, env=constructed_env(HOME=tmp_path))
     assert (done.stdout, done.stderr) == ("rc 1\n", "")

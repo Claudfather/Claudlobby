@@ -5,9 +5,11 @@ The note itself is in tests/test_leave_alone.py. Here the worker CLI runs over i
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -484,3 +486,132 @@ def test_a_website_stop_that_cannot_be_recorded_leaves_the_note(team, monkeypatc
     with pytest.raises(AccessDenied):
         _website_stops(team, False)
     assert leave_alone.standing(team.dir("worker")) is not None and team.down() == []
+
+
+# Every place that stops or starts a bot
+
+PACKAGE = Path(leave_alone.__file__).parent
+ACTS = re.compile(r"systemctl --user (?:re)?(?:start|stop|enable|disable|kill)\b|"
+                  r"launchctl (?:bootstrap|bootout|kickstart)\b|\bkill-(?:session|server)\b")
+ASKS = {  # the place, and what it calls before it acts
+    "bot_operations.py: set_bot_running": "heed_note",
+    "bot_stop.py: stop_bot": "heed_note",
+    "_runtime_scripts/keepalive.sh: restart_bot_service": "_left_alone",
+}
+DOES_NOT_ASK = {  # why, and the places
+    "it runs the function that set_bot_running names": ["bot_operations.py: _native"],
+    "the website's stop goes past the note and takes it away": ["fleet_stop.py: _record"],
+    "an update restarts every bot that it changes": [f"update_services.py: {name}" for name in (
+        "_start_past_first_use", "quiesce_consumer", "unload_again", "_started_since", "_turn_off", "restore_consumer",
+        "_restore_added")],
+    "the canary's own bots": [f"canary.py: {name}" for name in ("_start", "_stop_recorder", "_stop_worker_server")],
+    "a timed job, no bot": ["host_job_operations.py: _request_job", "job_operations.py: _stop_pinned", *(
+        f"update_job.py: {name}" for name in ("prepare_update_job", "set_restart_notice", "run_update_job"))],
+    "it names a stop or a start and does neither": ["_runtime_scripts/fleet-memory-check.sh: (top)"],
+    "a script that a person runs": ["_runtime_scripts/spin-up-bot.sh: _spin_up_bot",
+                                    "_runtime_scripts/spin-down-bot.sh: (top)"],
+    "a part of the start itself": [f"_runtime_scripts/{name}: (top)" for name in (
+        "start-bot.sh", "install-bot.sh", "install-bot-systemd.sh")],
+    "a session that has no service yet": ["_runtime_scripts/reconcile-fleet.sh: (top)"],
+}
+
+
+def _shell_parts(path):
+    """The script's functions by name, and the rest of it as ``(top)``, without the lines that are comments."""
+    parts, name = {}, "(top)"
+    for line in path.read_text().splitlines():
+        begins = re.match(r"(\w+)\(\) *[({]", line)
+        name = begins[1] if begins else name
+        if not line.lstrip().startswith("#"):
+            parts[name] = parts.get(name, "") + line + "\n"
+        if re.match(r"[)}]", line) or begins and re.search(r"[)}]\s*$", line):
+            name = "(top)"
+    return parts
+
+
+def _uses(text, doors):
+    """Where the text first acts on a service, by itself or through one of the doors, or None."""
+    named = "|".join(rf'/{re.escape(door)}"' if door.endswith(".sh") else rf"\b{door}\b" for door in sorted(doors))
+    found = re.search(f"{ACTS.pattern}|{named}" if doors else ACTS.pattern, text)
+    return found and found.start()
+
+
+def _doors(scripts):
+    """The functions of supervisor.sh and lib-common.sh that stop or start a service, by what they run and call, and
+    the scripts that do so and don't ask."""
+    parts = {name: text for script in ("supervisor.sh", "lib-common.sh")
+             for name, text in _shell_parts(scripts / script).items() if name != "(top)"}
+    parts.update({path.name: "".join(_shell_parts(path).values()) for path in scripts.glob("*.sh")
+                  if path.name not in {"supervisor.sh", "lib-common.sh", "keepalive.sh", "fleet-memory-check.sh"}})
+    doors = set()
+    while more := {name for name, text in parts.items() if name not in doors and _uses(text, doors) is not None}:
+        doors |= more
+    return doors
+
+
+def _python_parts(package, *names):
+    """Every function, method and other top-level piece of the modules that hold one of these names."""
+    for path in package.rglob("*.py"):
+        text = path.read_text()
+        for node in ast.parse(text).body if any(name in text for name in names) else ():
+            for part in node.body if isinstance(node, ast.ClassDef) else [node]:
+                yield f"{path.relative_to(package)}: {getattr(part, 'name', '(top)')}", part
+
+
+def _calls(part):
+    return [(node, ast.unparse(node.func).rpartition(".")[2]) for node in ast.walk(part) if isinstance(node, ast.Call)]
+
+
+def _who_acts(package):
+    """Each place that stops or starts a service or records a stop, and what it calls before that."""
+    scripts, found = package / "_runtime_scripts", {}
+    doors = _doors(scripts)
+    for path in scripts.rglob("*.sh"):
+        for name, text in _shell_parts(path).items() if path.name not in {"supervisor.sh", "lib-common.sh"} else ():
+            at = _uses(text, doors)
+            if at is not None:
+                found[f"{path.relative_to(package)}: {name}"] = set(re.findall(r"\w+", text[:at]))
+    verbs = {door for door in doors if not door.endswith(".sh")}
+    for place, part in _python_parts(package, "stop_request", *verbs):
+        acts = [node.lineno for node in ast.walk(part) if isinstance(node, ast.Constant) and node.value in verbs
+                or isinstance(node, ast.Attribute) and ast.unparse(node) == "stop_request.ask"]
+        if acts and place != "supervision_inventory.py: (top)":  # its list of every name
+            found[place] = {name for node, name in _calls(part) if node.lineno < min(acts)}
+    return found
+
+
+def test_every_place_that_stops_or_starts_a_bot_asks_for_the_note_or_says_why_not():
+    found = _who_acts(PACKAGE)
+    allowed = {place for places in DOES_NOT_ASK.values() for place in places}
+    new = sorted(found.keys() - ASKS.keys() - allowed)
+    assert not new, ("these stop or start a bot: let them ask for its note first (heed_note, or bot_left_alone in a "
+                     f"script) and name them in ASKS, or say in DOES_NOT_ASK why they don't: {new}")
+    assert sorted((ASKS.keys() | allowed) - found.keys()) == []  # gone from the code, so gone from here
+    assert {place: ask in found[place] for place, ask in ASKS.items()} == dict.fromkeys(ASKS, True)
+
+
+def test_only_the_websites_stop_goes_past_the_note():
+    past = {place for place, part in _python_parts(PACKAGE, "past_note", "record_fleet_stop")
+            for node, name in _calls(part)
+            if name == "record_fleet_stop" or {"past_note", "past_notes"} & {how.arg for how in node.keywords}}
+    assert past == {"plane/team_running.py: stop", "fleet_stop.py: stop_fleet"}  # the second hands on what it was given
+
+
+def test_a_new_place_that_forgets_to_ask_is_found(tmp_path):  # noqa: F811
+    scripts = tmp_path / "_runtime_scripts"
+    scripts.mkdir()
+    (scripts / "supervisor.sh").write_text(
+        'svc_again() {\n    systemctl --user restart "$1"\n}\nsvc_over() {\n    svc_again "$1"\n}\n'
+        "svc_look() {\n    :\n}\n")
+    (scripts / "lib-common.sh").write_text("")
+    (scripts / "later.sh").write_text("# svc_again\nsvc_look a\nagain() {\n    svc_over a\n}\n"
+                                      "if bot_left_alone a; then exit; fi\nsvc_again a\n")
+    (scripts / "last.sh").write_text('"$LIB_DIR/later.sh" a\n')
+    (tmp_path / "later.py").write_text(
+        'def again(adapter):\n    adapter.call("svc_over")\n    heed_note()\n\n\n'
+        'def look(adapter):\n    adapter.call("svc_look")\n\n\n'
+        "class Later:\n    def stop(self):\n        bot_operations.heed_note()\n        stop_request.ask(self)\n")
+    found = _who_acts(tmp_path)
+    assert {place: bool({"heed_note", "bot_left_alone"} & asked) for place, asked in found.items()} == {
+        "_runtime_scripts/later.sh: again": False, "_runtime_scripts/later.sh: (top)": True,
+        "_runtime_scripts/last.sh: (top)": False, "later.py: again": False, "later.py: stop": True}
