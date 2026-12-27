@@ -86,6 +86,7 @@ emit_keepalive_event() {
 # records (unpinned, disclosed).
 plane_presence_samples() {
     local verdict="$1"   # BUSY|IDLE|HELD|UNKNOWN, or DOWN (the dead-session fact)
+    local idle_cpu="${2:-}"   # what idle_cpu_tick printed
     # THE arming predicate (lib-common) — a hand-rolled copy here re-forked
     # what #1384 consolidated, with silent identity skips the ruling calls
     # drift (r2 gauntlet). plane_armed is if-safe under set -e.
@@ -138,7 +139,7 @@ plane_presence_samples() {
             if [ "$age" -lt 0 ]; then age=0; fi
             agefrag=',"marker_age_s":'"$age"
         fi
-        payload='{"subject_kind":"bot_instance","subject":"'"$subj"'","metric":"bot.heartbeat","value":{"state":"'"$verdict"'"'"$agefrag"'}}'
+        payload='{"subject_kind":"bot_instance","subject":"'"$subj"'","metric":"bot.heartbeat","value":{"state":"'"$verdict"'"'"$agefrag$idle_cpu"'}}'
     fi
     # The background emit is WALL-CLOCK BOUNDED (retro round): under a
     # permanently wedged rung (the estate's documented D-state SD stall)
@@ -182,6 +183,73 @@ plane_presence_samples() {
         _kill_tree "$_w"
     ) >/dev/null 2>&1 &
     printf '%d' $! > "$pidf" 2>/dev/null || true
+}
+
+# ---- idle CPU (#3262) -------------------------------------------------------
+# The share of one core that the bot's Claude process takes while no turn runs: the processor
+# time it had between two IDLE ticks with no turn in between, over the time that passed, so no
+# tick waits for it. data/.idle-cpu-look keeps the last IDLE look ("pid start cpu at"),
+# data/.idle-cpu the newest share ("pid tenths-of-a-percent at"). It is the process tmux names
+# for the session, without what runs below it. Another process, a turn since the look, or looks
+# too close or too far apart give no new share, and what cannot be read gives none. The heartbeat
+# carries the newest share with its age and its process, so a reader sees whose it is.
+
+# _process_cpu <pid>: "<its start> <hundredths of a second of processor time it has had>", or rc 1.
+_process_cpu() {
+    local line=""
+    if { read -r line < "/proc/$1/stat"; } 2>/dev/null; then
+        # After the name, which can hold spaces. The kernel counts in hundredths of a second.
+        # shellcheck disable=SC2086
+        set -- ${line##*) }
+        [ "$#" -ge 20 ] || return 1
+        printf '%s %s' "${20}" "$((${12} + ${13}))"
+        return 0
+    fi
+    LC_ALL=C TZ=UTC ps -p "$1" -o lstart=,time= 2>/dev/null | awk '
+        NF == 6 && split($6, t, ":") == 2 {
+            printf "%s_%s_%s_%s %d", $2, $3, $4, $5, (t[1] * 60 + t[2]) * 100 + 0.5; found = 1 }
+        END { exit !found }'
+}
+
+# _all_numbers <word>...: is every one a whole number as this script writes them, without a zero in
+# front and of eleven digits at most? Any other could spoil the heartbeat's JSON.
+_all_numbers() {
+    local word
+    for word in "$@"; do case "$word" in ''|*[!0-9]*|0?*|????????????*) return 1 ;; esac; done
+}
+
+# idle_cpu_tick <verdict>: takes the look, and prints the heartbeat's part. Called in a subshell
+# of its own, so that nothing that goes wrong here can end the tick or change what it does.
+idle_cpu_tick() {
+    trap - ERR
+    local look="$BOT_DIR/data/.idle-cpu-look" share="$BOT_DIR/data/.idle-cpu"
+    local now pid="" seen="" o_pid="" o_start="" o_cpu="" o_at="" took tenths="" at=""
+    now=$(date +%s)
+    if [ "$1" = IDLE ]; then
+        # one live pane, or nobody says which process is the bot's
+        pid=$(bot_tmux "$TMUX_SOCKET" list-panes -s -t "=${TMUX_SESSION}:" -F '#{pane_dead}:#{pane_pid}')
+        pid=${pid#0:}
+        if _all_numbers "$pid"; then seen=$(_process_cpu "$pid"); fi
+    fi
+    if [ -z "$seen" ]; then
+        rm -f "$look"
+    else
+        if [ -f "$look" ]; then read -r o_pid o_start o_cpu o_at < "$look"; fi
+        printf '%s %s %s\n' "$pid" "$seen" "$now" > "$look"
+        if [ "$o_pid $o_start" = "$pid ${seen% *}" ] && _all_numbers "$o_cpu" "$o_at"; then
+            took=$((now - o_at))
+            if [ "$took" -ge 30 ] && [ "$took" -le 300 ] && ! _compact_turn_since "$o_at"; then
+                printf '%s %s %s\n' "$pid" "$((((${seen#* } - o_cpu) * 10 + took / 2) / took))" "$now" > "$share"
+            fi
+        fi
+    fi
+    [ -f "$share" ] || return 0
+    read -r o_pid tenths at < "$share"
+    if [ -n "$seen" ] && [ "$o_pid" != "$pid" ]; then rm -f "$share"; return 0; fi
+    _all_numbers "$o_pid" "$tenths" "$at" || return 0
+    at=$((now - at))
+    [ "$at" -ge 0 ] || at=0
+    printf ',"idle_cpu":{"pid":%s,"pct":%s.%s,"age_s":%s}' "$o_pid" "$((tenths / 10))" "$((tenths % 10))" "$at"
 }
 
 # send_reload_command <slash-command>
@@ -1370,6 +1438,8 @@ else
     touch "$BOT_DIR/data/.observed-since" "$BOT_DIR/data/.observed"
 fi
 
+_idle_cpu=$(idle_cpu_tick "$state" 2>/dev/null) || _idle_cpu=""
+
 UNKNOWN_COUNTER="$BOT_DIR/.keepalive-unknown-count"
 UNKNOWN_THRESHOLD="${KEEPALIVE_UNKNOWN_THRESHOLD:-3}"
 
@@ -1444,7 +1514,7 @@ else
 fi
 
 if signin_tick; then
-    plane_presence_samples "$state"
+    plane_presence_samples "$state" "$_idle_cpu"
     exit 0
 fi
 
@@ -1546,4 +1616,4 @@ if [ "$state" != LIMIT ] && [ -z "${_reload_tried:-}" ] && [ -z "${_held_press_t
     compact_tick
 fi
 _channel_check
-plane_presence_samples "$state"
+plane_presence_samples "$state" "$_idle_cpu"

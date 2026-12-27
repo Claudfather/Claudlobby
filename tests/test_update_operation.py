@@ -1398,6 +1398,7 @@ def test_a_computer_starts_with_no_team(tmp_path, monkeypatch, owner):
     from claudlobby.git_update import read_update
     from claudlobby.installation import _runtime_lock
     from claudlobby.plane.owner_source import inspect_source
+    from claudlobby.update_job import RESTART_NOTICE, update_job_label
     from tests.no_team_start import Case, default_on_jobs, job_name
     case = Case(tmp_path, monkeypatch, owner=owner)
     lease = _runtime_lock(case.installation)  # the guide's reader lease
@@ -1438,7 +1439,9 @@ def test_a_computer_starts_with_no_team(tmp_path, monkeypatch, owner):
     expected = default_on_jobs() | ({"plane-owner"} if owner == "on" else set())
     assert {job_name(key) for key in result["consumers"]} == expected
     assert all(item["restore"] == "done" for item in result["consumers"].values())
-    assert {path.name for path in case.directory.iterdir() if path.is_file()} == set(result["consumers"])
+    # The notice of a restart is no consumer: the end of the start puts it in beside them.
+    notice = update_job_label(case.installation, RESTART_NOTICE) + ".service"
+    assert {path.name for path in case.directory.iterdir() if path.is_file()} == {*result["consumers"], notice}
 
 
 OWNER, RECORDER = "claudlobby-plane-owner.service", "claudlobby-plane-daemon.service"

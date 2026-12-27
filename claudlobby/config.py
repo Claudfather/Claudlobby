@@ -2864,7 +2864,22 @@ def host_override_path() -> Path:
     return Path(named) if named else Path.home() / ".config" / "claudlobby" / "system.yaml"
 
 
+#: ``unit: updater`` in ``host.jobs``: the end of an update puts this one in (``update_job``), not the composer.
+_UPDATER_UNIT = "updater"
+
+
 def load_host_jobs() -> dict:
+    """Return the jobs of ``host.jobs`` the composer makes a unit of, with THIS host's override applied."""
+    return composed_host_jobs(load_all_host_jobs())
+
+
+def composed_host_jobs(jobs: dict) -> dict:
+    """The jobs the composer makes a unit of. An update stops each of those and moves its unit away, so the
+    one that tells people of an update that was cut off can't be among them."""
+    return {name: cfg for name, cfg in jobs.items() if cfg.get("unit") != _UPDATER_UNIT}
+
+
+def load_all_host_jobs() -> dict:
     """Return ``host.jobs`` from system.yaml, with THIS host's override applied.
 
     Host jobs are host-global singletons (one instance per host, default
@@ -2955,6 +2970,9 @@ def _apply_host_override(packaged: dict, path: Path) -> dict:
             raise RuntimeError(f"{where}: host.jobs.{name}: no host job has a field {', '.join(unknown)}")
         if "enroll" in fields and not isinstance(fields["enroll"], bool):
             raise RuntimeError(f"{where}: host.jobs.{name}.enroll must be true or false, not {fields['enroll']!r}")
+        if _UPDATER_UNIT in (packaged[name].get("unit"), fields.get("unit")) and set(fields) - {"enroll"}:
+            raise RuntimeError(f"{where}: host.jobs.{name}: the updater's own unit has one setting, enroll, and no "
+                               "other job can become one")
         merged[name].update(fields)
     return merged
 

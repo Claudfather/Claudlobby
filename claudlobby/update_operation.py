@@ -1534,6 +1534,33 @@ def _record_changed_teams(store, record, current):
 _BOTS = 3
 
 
+def _finish(store, record, adapter):
+    """Save that the update is done. Then put the notice of a restart in, or take it away, as this computer's settings
+    said when the update was prepared.
+
+    Only once everything is back: a first start that left something down can be started over, which refuses every
+    unit that the start's record doesn't name. `host update continue` or the next update does it then. And only after
+    "done" is saved, so that no cut leaves the job beside an unfinished start. A cut in between leaves a finished
+    update without its change to the job, and the record says so.
+
+    No bot needs this job. So a failure doesn't fail the update: the record says why, and the next update tries
+    again."""
+    record["phase"], wanted = "done", record.get("restart_notice")
+    if wanted is None or record["health_errors"]:  # None: prepared by a version without it
+        store.save(record)
+        return
+    record["restart_notice"] = {**wanted, "job": "failed: the update was cut off before that"}
+    store.save(record)
+    from .update_job import set_restart_notice
+    try:
+        said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
+                                  on=wanted["on"])
+    except Exception as exc:  # noqa: BLE001 - named in the record
+        said = "failed: " + _reason(record, exc)
+    record["restart_notice"] = {**wanted, "job": said}
+    store.save(record)
+
+
 def _place(key, row):
     """How long a bot's unit waits before it starts: a team's leads come first. The one that starts first is also the
     first to be watched, so the times on the record are close to those at which each was back, unless one before it
@@ -1609,6 +1636,5 @@ def restore_operation(store, adapter):
         record["restarted_notified"] = True
         store.save(record)  # the step below can be cut off as well, and they are told once
     _record_changed_teams(store, record, current)
-    record["phase"] = "done"
-    store.save(record)
+    _finish(store, record, adapter)
     return record

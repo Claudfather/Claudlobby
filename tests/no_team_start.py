@@ -16,6 +16,7 @@ from contextlib import contextmanager, redirect_stderr, suppress
 from copy import copy, deepcopy
 from dataclasses import replace
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -69,12 +70,12 @@ def nobody_reads():
 
 
 def default_on_jobs() -> set[str]:
-    """Every host job the shipped system.yaml switches on."""
+    """Every host job the shipped system.yaml switches on, but the updater's own unit, which has no script."""
     jobs = yaml.safe_load((REPO / "claudlobby/system.yaml").read_text())["host"]["jobs"]
     return {
         name
         for name, item in jobs.items()
-        if (item or {}).get("enroll", True) is not False
+        if (item or {}).get("enroll", True) is not False and (item or {}).get("unit") != "updater"
     }
 
 
@@ -109,8 +110,24 @@ class Native:
         self.calls = []
 
     def read(self, function, *args):
-        assert function == "svc_inventory_catalog", function
-        return f"manager\tLinux\ndirectory\t{self.directory}\n"
+        if function == "svc_inventory_catalog":
+            return f"manager\tLinux\ndirectory\t{self.directory}\n"
+        # The end of an update looks at the notice of a restart that it has just put in, and at nothing else.
+        target = args[-1]
+        assert target.startswith("com.claudlobby.update.restart."), (function, target)
+        installation = self.package.installation
+        updater = str(installation.bin / "claudlobby-update")
+        argv = [updater, "_restart-notice"]
+        if function == "svc_inventory_state":
+            return self.state(self.directory / target, target)
+        if function == "svc_update_job_exec":
+            return json.dumps({"type": "a(sasbttttuii)", "data": [[updater, argv, False, 0, 0, 0, 0, 0, 0, 0]]})
+        assert function == "svc_inventory_properties", function
+        return "\n".join(f"{key}={value}" for key, value in {
+            "Id": target, "LoadState": "loaded", "ActiveState": "inactive", "UnitFileState": "enabled",
+            "FragmentPath": self.directory / target, "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "",
+            "TriggeredBy": "", "WorkingDirectory": installation.directory, "Environment": "",
+            "ExecStart": f"{{ path={updater} ; argv[]={' '.join(argv)} ; }}"}.items())
 
     def state(self, installed, target):
         if target in self.states:
@@ -136,6 +153,11 @@ class Native:
             if os.path.lexists(args[0]):
                 return SimpleNamespace(returncode=3, stdout="", stderr="still has a definition")
             self.states.pop(args[1], None)
+        elif function == "svc_restart_notice_enable_exact":
+            output = "enabled"
+        elif function == "svc_restart_notice_remove_exact":
+            Path(args[0]).unlink()
+            output = "removed"
         elif function in {"svc_inventory_state", "svc_activation_snapshot"}:
             output = self.state(args[0], args[1])
         elif function == "svc_activation_quiet":

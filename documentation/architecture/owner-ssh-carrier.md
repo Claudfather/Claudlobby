@@ -817,7 +817,8 @@ On Linux a start that the updater got is no such sign either, when its record sa
 its units: the updater's job (`updater_job`) and each of its `consumers`, with the digest of each file. Then
 `data/runtime`, `config.json`, `plane.db*` and those unit files are its own. It is still `started` when
 
-- the record says `done` with no `health_errors`: that start finished well;
+- the record says `done` with no `health_errors`: that start finished well, and only then does the updater put in
+  the unit of `update-restart-notice`, which the record doesn't name;
 - a unit file is there that the record doesn't name, or one of them holds something else than the record says;
 - systemd has one of the named units from another file, or with a drop-in;
 - `data/runtime/bots` is there, or any other sign from the list above.

@@ -248,11 +248,11 @@ def test_the_shipped_tier_agrees_with_the_registry():
     estate's recurring defect is two spellings drifting (#892/#1143). Pinned
     together so a future `enroll: false` in the yaml with no registry row — or
     the reverse — fails here rather than on a host."""
-    from claudlobby.config import load_host_jobs
+    from claudlobby.config import load_all_host_jobs
 
     from claudlobby.config import _load_system_defaults
 
-    host = load_host_jobs()
+    host = load_all_host_jobs()
     fleet_jobs = (_load_system_defaults().get("defaults") or {}).get("jobs") or {}
     checked = 0
     for s in sw.SWITCHES:
