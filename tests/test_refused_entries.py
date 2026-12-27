@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import argparse
+
 import pytest
 import yaml
 
 from claudlobby import newbot, shown_text
+from claudlobby.commands import orientation
 from claudlobby.commands._helpers import _load_fleet_or_exit
-from claudlobby.config import _coerce_bot
+from claudlobby.command_result import CommandFailure
+from claudlobby.composer import compose_settings_local
+from claudlobby.config import ToolPermissionsConfig, _coerce_bot, load_fleet
 from claudlobby.path_audit import assert_bot_sources
 from claudlobby.paths import Paths
 from tests.package_fixtures import source_package
+from tests.conftest import MINIMAL_FLEET_YAML
+from tests.test_composer import _make_paths
 from tests.test_infra_spec import fleet_root, pi, read
 from tests.test_newbot import _wizard_answers
 from tests.test_source_audit import _fleet
@@ -24,6 +31,10 @@ REFUSED = {
         {"tools": ["notes", {"notes": {}, "other": TEXT}]},
         "tools entry 2 has no usable form, got a mapping with the keys notes, other"),
     "tools, a list in the list": ({"tools": [[TEXT]]}, "tools entry 1 has no usable form, got a list of 1"),
+    "tools, settings that are a text": (
+        {"tools": ["notes", {"other": TEXT}]}, "tools entry 2 (other): the settings must be a mapping, got a text"),
+    "tools, a name of two lines": (
+        {"tools": [{f"other\n{TEXT}": TEXT}]}, "tools entry 1 (other…): the settings must be a mapping, got a text"),
     "external_paths, a text": (
         {"external_paths": [GOOD_PATH, TEXT]},
         "external_paths entry 2 must be a mapping with 'path' and 'purpose', got a text"),
@@ -91,12 +102,43 @@ def test_a_denied_path_is_named_without_the_rest_of_its_setting():
     assert TEXT not in str(refused.value)
 
 
+def test_a_denied_grant_is_named_by_its_start_and_its_path(fleet_dir):
+    fleet, _defaults = load_fleet(fleet_dir / "fleet.yaml")
+    bot = fleet.bots["lead"]
+    bot.tool_permissions = ToolPermissionsConfig(allow=[f"Bash(/Users/x/tool {TEXT})"])
+    with pytest.raises(ValueError) as refused:
+        compose_settings_local(bot, fleet, _make_paths(fleet_dir))
+    assert "fleet.yaml bots.lead grant Bash…\n      grant path: /Users/x/tool\n" in str(refused.value)
+    assert TEXT not in str(refused.value)
+
+
+GENERATED = [f"{start}{'x' * 36}" for start in ("ghp_", "ghs_", "github_pat_", "xoxb-", "sk-", "AKIA", "12345678:")]
+
+
+@pytest.mark.parametrize("key", GENERATED, ids=range(len(GENERATED)))
+def test_a_key_that_a_program_made_is_no_name(key):
+    assert shown_text.shown_key(key) == shown_text.NOT_A_NAME
+    for entry in ({"git_credentials": {key: "my-org"}}, {"git_credentials": {key: "ghp_x"}},
+                  {"tools": [{key: 1}]}, {"tools": [{key: 1, "other": 1}]}):
+        assert key not in _refusal(entry)
+
+
+@pytest.mark.parametrize("key", ["github_app", "ghost_writer", "disk-alert", "task-list", "skills", "12345", "akia"])
+def test_a_name_that_only_looks_near_stays_whole(key):
+    assert shown_text.shown_key(key) == key
+
+
 NOT_YAML = {
     "a second colon": (f"fleet:\n  env: A: {TEXT}\n", "mapping values are not allowed here, line 2, column 9"),
     "a tab": (f"fleet:\n\tname: {TEXT}\n", "found character '\\t' that cannot start any token, line 2, column 1"),
     "an open bracket": (f"fleet: [{TEXT}\n", "expected ',' or ']', but got '<stream end>', line 2, column 1"),
-    "an alias": (f"fleet: *{WORD}\n", "line 1, column 8"),
-    "a tag": (f"fleet: !{WORD} x\n", "line 1, column 8"),
+    "an alias": (f"fleet: *{WORD}\n", "an alias that nothing defines, line 1, column 8"),
+    "an anchor twice": (f"a: &{WORD} 1\nb: &{WORD} 2\n", "an anchor that is defined twice, line 2, column 4"),
+    "a tag": (f"fleet: !{WORD} x\n", "a tag that is not known here, line 1, column 8"),
+    "a tag with a handle": (f"fleet: !{WORD}!x y\n", "a tag that is not known here, line 1, column 8"),
+    "a tag handle twice": (
+        f"%TAG !{WORD}! x\n%TAG !{WORD}! y\n---\na: 1\n", "a tag handle that is defined twice, line 2, column 1"),
+    "a control character": (f"fleet: {TEXT}\x07\n", "special characters are not allowed, position 26"),
 }
 
 
@@ -111,11 +153,21 @@ def test_any_other_error_keeps_its_words():
     assert shown_text.shown_error(ValueError("fleet.manager is missing")) == "fleet.manager is missing"
 
 
-@pytest.fixture
-def broken(tmp_path):
-    """A data root whose second team's file has a YAML mistake: (root, its file)."""
-    root = fleet_root(tmp_path, NOT_YAML["a second colon"][0])
-    return root, root / "local" / "second" / "fleet.yaml"
+@pytest.fixture(params=["fleet.yaml", "projects.yaml"])
+def broken(request, tmp_path):
+    """A data root whose second team has a YAML mistake in one of its two files: (root, that file)."""
+    root = fleet_root(tmp_path, MINIMAL_FLEET_YAML)
+    file = root / "local" / "second" / request.param
+    file.write_text(NOT_YAML["a second colon"][0])
+    return root, file
+
+
+def test_a_character_that_yaml_refuses_is_looked_for_in_its_file(tmp_path):
+    file = tmp_path / "projects.yaml"
+    file.write_text(NOT_YAML["a control character"][0])
+    with file.open() as stream, pytest.raises(yaml.YAMLError) as refused:
+        yaml.safe_load(stream)
+    assert shown_text.file_of(refused.value, "fleet.yaml") == str(file)
 
 
 def test_a_command_that_loads_the_team_says_it_so(broken, caplog):
@@ -131,8 +183,16 @@ def test_the_new_bot_questions_say_it_so(broken, caplog, monkeypatch):
     answers = iter(_wizard_answers(""))
     monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
     newbot.interactive_collect(Paths(root=root, fleet_dir=file.parent, package=source_package()))
-    assert "could not load fleet.yaml for team listing: mapping values are not allowed here, line 2" in caplog.text
+    assert f"could not load {file.name} for team listing: mapping values are not allowed here, line 2" in caplog.text
     assert TEXT not in caplog.text
+
+
+def test_the_commands_that_show_a_team_say_it_so(broken):
+    root, file = broken
+    args = argparse.Namespace(root=root, fleet="second", bot_id=None, seed=False, public_command="project.list")
+    with pytest.raises(CommandFailure) as refused:
+        orientation._context(args)
+    assert refused.value.error.hint == f"mapping values are not allowed here, line 2, column 9; fix the selected {file.name}"
 
 
 def test_the_count_of_bots_says_it_so(broken):

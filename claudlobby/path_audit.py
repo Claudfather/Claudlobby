@@ -29,7 +29,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from .shown_text import shown_shape
+from .shown_text import shown_key, shown_shape
 
 if TYPE_CHECKING:
     from .config import BotConfig, FleetConfig
@@ -886,7 +886,8 @@ def source_findings_error(bot_id: str, findings: list[SourceFinding]) -> ValueEr
     fragment / grant / tool / timer sites), so the remediation reads the same
     wherever a denied path is found."""
     detail = "\n".join(
-        f"  fleet.yaml {f.source}\n      {f.reason}: {f.path}"
+        # A grant is its own name: its start is enough, its path stands in the next line.
+        f"  fleet.yaml {f.source.replace(f' grant {f.value}', f' grant {shown_key(f.value)}')}\n      {f.reason}: {f.path}"
         for f in findings
     )
     tips = [

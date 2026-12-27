@@ -1521,7 +1521,8 @@ def _parse_tools_list(raw_list, *, where: str) -> list[ToolEntry]:
             name, cfg = next(iter(item.items()))
             cfg = cfg or {}
             if not isinstance(cfg, dict):
-                raise ValueError(f"{where}: tool '{name}' config must be a mapping")
+                raise ValueError(f"{where}: tools entry {n} ({shown_key(name)}): "
+                                 f"the settings must be a mapping, got {shown_shape(cfg)}")
             params = dict(cfg.get("params") or {})
         else:
             raise ValueError(f"{where}: tools entry {n} has no usable form, got {shown_shape(item)}; "
@@ -1685,17 +1686,17 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for n, (key, env_name) in enumerate(mapping.items(), 1):
         org = str(key)
-        field = f"git_credentials key {n} ({shown_key(org)})"
+        named = f"git_credentials key {n} ({shown_key(org)})"
         if "/" in org:
             raise ValueError(
-                f"{where}: {field} must be an org name, not "
+                f"{where}: {named} must be an org name, not "
                 f"'org/repo' — credential routing is org-scoped and a repo-scoped "
                 f"key would silently never match"
             )
-        _check_org_name(org, where=where, field=field)
+        _check_org_name(org, where=where, field=named)
         if not isinstance(env_name, str) or not SHELL_IDENT_RE.match(env_name):
             raise ValueError(
-                f"{where}: git_credentials['{org}'] must be an env var NAME "
+                f"{where}: git_credentials['{shown_key(org)}'] must be an env var NAME "
                 f"(e.g. MYORG_GITHUB_PAT), not the token itself"
             )
         # SHELL_IDENT_RE alone cannot catch this: a real token like
@@ -1705,7 +1706,7 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
         # the one place a leak could be introduced by a plausible typo.
         if env_name.lower().startswith(_GITHUB_TOKEN_PREFIXES):
             raise ValueError(
-                f"{where}: git_credentials['{org}'] looks like a TOKEN VALUE, not "
+                f"{where}: git_credentials['{shown_key(org)}'] looks like a TOKEN VALUE, not "
                 f"an env var name. Put the value in .env and name the var here"
             )
         out[org] = env_name

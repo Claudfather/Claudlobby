@@ -13,6 +13,8 @@ _IGNORABLE = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x1
               (0x3164, 0x3164), (0xFE00, 0xFE0D), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0xE0000, 0xE0FFF))
 _BLANK_BRAILLE = "\u2800"
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]*")
+#: A key that begins like this was made by a program, not chosen by anybody: it names nothing.
+_GENERATED = re.compile(r"gh[oprsu]_|github_pat_|xox[abposr]-|sk-|AKIA|[0-9]{5,}:")
 NOT_A_NAME = "a key that is not a name"
 
 
@@ -24,7 +26,7 @@ def plain_start(key: object) -> str:
 def shown_key(key: object) -> str:
     """``key`` as a printed line names it: its plain start, with "…" where something was cut."""
     start = plain_start(key)
-    if not start:
+    if not start or _GENERATED.match(str(key)):
         return NOT_A_NAME
     return start if start == str(key) else start + "…"
 
@@ -46,14 +48,32 @@ def shown_shape(value: object) -> str:
 #: What PyYAML says of a mistake, as long as it quotes no more of the file than one character. An alias and a tag
 #: are quoted whole; a word in <> is the parser's own.
 _PARSER_WORDS = re.compile(r"""(?:[^'"]|'(?:<[a-z ]+>|\\?[^'])'|"'")*""")
+#: The mistakes that PyYAML names by a word of the file, or by too little, and what is said of them here.
+_FIXED_WORDS = {
+    "found undefined alias": "an alias that nothing defines",
+    "second occurrence": "an anchor that is defined twice",
+    ("could not determine a constructor for the tag", "found undefined tag handle"): "a tag that is not known here",
+    "duplicate tag handle": "a tag handle that is defined twice",
+}
+
+
+def file_of(error: Exception, read: object) -> str:
+    """The file a YAML error stands in: the one the parser names, or ``read`` where it was given a text."""
+    at = error if hasattr(error, "position") else getattr(error, "problem_mark", None)
+    name = getattr(at, "name", "<")
+    return str(read) if name.startswith("<") else name
 
 
 def shown_error(error: Exception) -> str:
     """An error as a printed line says it. A YAML error quotes the line it stands on: here what is wrong and where."""
+    if hasattr(error, "position"):  # a character that YAML refuses: no line is counted yet
+        return f"{error.reason}, position {error.position + 1}"
     if not hasattr(error, "problem"):
         return str(error)
-    problem, mark = error.problem, error.problem_mark
-    said = [problem] if problem and _PARSER_WORDS.fullmatch(problem) else []
+    problem, mark = error.problem or "", error.problem_mark
+    said = [words for start, words in _FIXED_WORDS.items() if problem.startswith(start)]
+    if not said and problem and _PARSER_WORDS.fullmatch(problem):
+        said = [problem]
     return ", ".join([*said, f"line {mark.line + 1}, column {mark.column + 1}"] if mark else said) or "not readable as YAML"
 
 

@@ -31,7 +31,7 @@ from .config import _check_token_env, load_fleet
 from .dotenv import name_refusal
 from .paths import INSTRUCTION_FILE_NAMES, Paths
 from .prompts import ask as _ask, ask_yn as _ask_yn, ask_pick as _ask_pick
-from .shown_text import shown_error
+from .shown_text import file_of, shown_error
 
 
 # ----------------------------------------------------------------------
@@ -432,7 +432,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
         fleet, _md = load_fleet(paths.fleet_yaml)
         team_options = list(fleet.teams.keys())
     except (FileNotFoundError, ValueError, yaml.YAMLError) as e:
-        log.warning("could not load fleet.yaml for team listing: %s", shown_error(e))
+        log.warning("could not load %s for team listing: %s", Path(file_of(e, "fleet.yaml")).name, shown_error(e))
         team_options = []
     if team_options:
         print()
