@@ -313,12 +313,12 @@ def test_another_bot_leads_on_one_card(leads):
     assert {name: _rules(leads, name) for name in before} == before
 
 
-def test_a_message_sent_while_the_team_restarts_for_another_lead_arrives_once(leads, monkeypatch, capsys):
-    """The whole way: the card, the updater's own stages, and the commands of a bot and of the person at the computer. All bots
-    are down when they send, and the lead that the message was sent under leads no more when it goes in."""
-    case, root, sent, typed = leads.computer.case, leads.computer.root, [], []
-    down, mark, send = [], operation._mark_restarting, message_operations.send_message
-    began = {"dee": "I asked you before the change.", "zoe": "The list is ready.", "rhea": "Is the shop open on Sunday?"}
+def _sends_meanwhile(join, monkeypatch, capsys, led, says, fleet=TEAM):
+    """The updater's own stages, with a message sent while every bot is down and ``led`` still runs the team: ``says`` has
+    who sends it (None for the person at the computer), to whom and the words. Gives what each send answered, and what was
+    typed into which window."""
+    case, root, sent, typed = join.computer.case, join.computer.root, [], []
+    down, mark, resume, send = [], operation._mark_restarting, operation._resume_restarted, message_operations.send_message
 
     def screen(_package, destination, *, body, **_options):
         if down:
@@ -326,34 +326,42 @@ def test_a_message_sent_while_the_team_restarts_for_another_lead_arrives_once(le
         typed.append((destination.session, body))
         return TransportOutcome("submitted", "sha256:" + "0" * 64, len(body), 0)
 
-    def say(sender, recipient):
+    def say(sender, recipient, words):
         with monkeypatch.context() as patch:
-            _human(patch, leads.installation)
-            package, installation = case.native.package, leads.installation
+            _human(patch, join.installation)
+            package, installation = case.native.package, join.installation
             identity = RuntimeIdentity(installation.cli, installation.native, "", installation, package.source_revision)
             patch.setattr(context, "get_resources", lambda: package)
             patch.setattr(RuntimeIdentity, "current", classmethod(lambda cls: identity))
             where = {} if sender is None else {
-                "FLEET_NAME": TEAM, "BOT_ID": sender, "CLAUDLOBBY_ROOT": str(root), "FLEET_ROOT": str(root / f"local/{TEAM}"),
-                "BOT_DIR": str(leads.folder / sender)}
+                "FLEET_NAME": fleet, "BOT_ID": sender, "CLAUDLOBBY_ROOT": str(root), "FLEET_ROOT": str(root / f"local/{fleet}"),
+                "BOT_DIR": str(join.folder / sender)}
             for key, value in where.items():
                 patch.setenv(key, value)
-            sent.append(_call(capsys, root, *(("--fleet", TEAM) if sender is None else ()), "message", "send", "--to", recipient,
-                              "--text", began[recipient], "--request-id", str(uuid4()))["data"]["delivery"])
+            sent.append(_call(capsys, root, *(("--fleet", fleet) if sender is None else ()), "message", "send", "--to", recipient,
+                              "--text", words, "--request-id", str(uuid4()))["data"]["delivery"])
 
     def told(record):
         mark(record)
         down.append(True)
-        assert _runs_it(leads) == "dee"
-        for sender, recipient in (("rhea", "dee"), ("rhea", "zoe"), (None, "rhea")):
-            say(sender, recipient)
-    resume = operation._resume_restarted
+        assert join.config()["identities"]["fleets"][fleet]["manager"] == led
+        for each in says:
+            say(*each)
     monkeypatch.setattr(operation, "_mark_restarting", told)
     monkeypatch.setattr(operation, "_resume_restarted", lambda *args: (down.clear(), resume(*args))[1])
     monkeypatch.setattr(message_operations, "send_message", lambda *args, **options: send(
         *args, **{**options, "transport": screen, "notify": lambda *a, **k: None, "clear": lambda *a, **k: None}))
     monkeypatch.setattr(message_operations, "read_recipient_box", lambda *args, **options: None)
     monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
+    return sent, typed
+
+
+def test_a_message_sent_while_the_team_restarts_for_another_lead_arrives_once(leads, monkeypatch, capsys):
+    """The whole way: the card, the updater's own stages, and the commands of a bot and of the person at the computer. All bots
+    are down when they send, and the lead that the message was sent under leads no more when it goes in."""
+    began = {"dee": "I asked you before the change.", "zoe": "The list is ready.", "rhea": "Is the shop open on Sunday?"}
+    sent, typed = _sends_meanwhile(leads, monkeypatch, capsys, "dee", [
+        (sender, recipient, began[recipient]) for sender, recipient in (("rhea", "dee"), ("rhea", "zoe"), (None, "rhea"))])
     leads()
     assert leads.work()["phase"] == "done" and _runs_it(leads) == "zoe"
     assert sent == ["held"] * 3 and {bot: body.rsplit("\n", 1)[1] for bot, body in typed} == began and len(typed) == 3
