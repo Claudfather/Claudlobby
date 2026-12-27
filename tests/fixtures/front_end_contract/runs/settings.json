@@ -172,6 +172,11 @@
                 "step": "running"
               },
               {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
                 "bot": "lead",
                 "fleet": "web-app",
                 "step": "none"
@@ -260,7 +265,23 @@
         {
           "action": "change_settings",
           "scope": {
-            "bots": [],
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
             "changes": {
               "name": {
                 "old": null,
@@ -270,7 +291,13 @@
             "expires_at": 1800000600.0,
             "fleet": "web-app",
             "request_id": "00000000-0000-4000-8000-000000000004",
-            "target": "team"
+            "target": "team",
+            "names": {
+              "teams": {},
+              "bots": {
+                "web-app/engineer": "Zoë"
+              }
+            }
           }
         }
       ],
