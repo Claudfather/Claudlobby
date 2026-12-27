@@ -79,7 +79,7 @@ for bot_dir in "${sweep_dirs[@]}"; do
     if [ "$_OS" = "Darwin" ]; then
         if [ ! -f "$AGENTS_DIR/$svc.plist" ]; then
             # Fallback: check for legacy plist pattern (*.$bot_name.plist)
-            plist=$(find "$AGENTS_DIR" -maxdepth 1 -name "*.$bot_name.plist" 2>/dev/null | head -1) || true
+            plist=$(trap - ERR; find "$AGENTS_DIR" -maxdepth 1 -name "*.$bot_name.plist" 2>/dev/null | head -1) || true
             [ -n "$plist" ] || continue
         fi
     else
@@ -112,8 +112,8 @@ done
 _kf_name="${_kf_fleet:-$(basename "$(dirname "$(dirname "$BOTS_DIR")")")}"
 for request in "$CLAUDLOBBY_ROOT"/state/stop-requests/*.json; do
     [ -f "$request" ] || continue
-    [ "$(sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null)" = "$_kf_name" ] || continue
-    bot_name=$(sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null) || continue # taken back meanwhile
+    [ "$(trap - ERR; sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null)" = "$_kf_name" ] || continue
+    bot_name=$(trap - ERR; sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null) || continue # taken back meanwhile
     bot_in_fleet "$bot_name" "$_sweep_members" || continue
     _claudlobby_sweep_current
     [ -n "$bot_name" ] && [ -d "$BOTS_DIR/$bot_name" ] || continue

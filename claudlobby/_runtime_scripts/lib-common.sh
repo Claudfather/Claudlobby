@@ -1561,7 +1561,7 @@ _bot_token_places_read() (
         path="${path%$'\t'*}"
         case "$path" in /*) ;; *) exit 1 ;; esac
         if [ -f "$path" ]; then
-            held="$(cat "$path" 2>/dev/null)" || exit 1
+            held="$(trap - ERR; cat "$path" 2>/dev/null)" || exit 1
             case "$held" in *$'\r'*) exit 1 ;; esac
             if [ "${row%%$'\t'*}" = channel ]; then
                 # The plugin takes the first line that begins with the name, as it is.
@@ -1663,7 +1663,7 @@ bridge_state() {
     pidfile="$state_dir/bot.pid"
     if [ -z "$state_dir" ] || [ ! -f "$pidfile" ]; then printf '%s' "no_bridge"; return 1; fi
 
-    pid="$(tr -cd '0-9' < "$pidfile" 2>/dev/null)" || true
+    pid="$(trap - ERR; tr -cd '0-9' < "$pidfile" 2>/dev/null)" || true
     if [ -z "$pid" ]; then printf '%s' "no_bridge"; return 1; fi
 
     # One ps for the target pid (-ww: no arg truncation). A non-empty line proves
@@ -2577,7 +2577,7 @@ _resolve_cross_fleet_bot_dir() {
 #      when FLEET_NAME is unset, or the production fail-fast on an empty socket).
 tmux_socket_for_session() {
     local target
-    target=$(_session_candidate_dir tmux_socket_for_session "$@") || return $?
+    target=$(trap - ERR; _session_candidate_dir tmux_socket_for_session "$@") || return $?
     tmux_socket_for_bot "$target"
 }
 
@@ -2721,11 +2721,11 @@ bot_subreaper_lost() {
     local socket="${1?Usage: bot_subreaper_lost <socket>}" server="" up="" name="" try
     [ "$_OS" = Linux ] && [ -n "$socket" ] || return 0
     for try in 1 2; do
-        server=$(bot_tmux "$socket" display-message -p '#{pid}' 2>/dev/null) || return 0
+        server=$(trap - ERR; bot_tmux "$socket" display-message -p '#{pid}' 2>/dev/null) || return 0
         case "$server" in ''|*[!0-9]*) return 0 ;; esac
-        up=$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$server/stat" 2>/dev/null) || return 0
+        up=$(trap - ERR; awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$server/stat" 2>/dev/null) || return 0
         case "$up" in ''|*[!0-9]*) return 0 ;; esac
-        name=$(cat "/proc/$up/comm" 2>/dev/null) || return 0
+        name=$(trap - ERR; cat "/proc/$up/comm" 2>/dev/null) || return 0
         [ "$name" = bot-subreaper ] && return 0
         [ "$try" = 2 ] || sleep 1
     done
@@ -2840,7 +2840,7 @@ fleet_event_recorded() {
     local type="$1" needle="$2" since="$3" bot="$4" rows
     local fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}"
     [ -n "$fleet" ] && [ -n "$bot" ] && [ -n "${CLAUDLOBBY_ROOT:-}" ] || return 3
-    rows=$(python3 -S -E "${BASH_SOURCE[0]%/*}/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --events \
+    rows=$(trap - ERR; python3 -S -E "${BASH_SOURCE[0]%/*}/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --events \
         --fleet "$fleet" --bot "$bot" --type "$type" --since "$since" 2>/dev/null) || return 3
     case "$rows" in *"$needle"*) return 0 ;; esac
     return 1
@@ -3603,7 +3603,7 @@ pane_await_input_box() {
     local ticks="${PANE_READY_TICKS:-0}"
     [ "$ticks" -gt 0 ] || { printf '%s\n' "$_PANE_BOX_UNWAITED"; return 0; }
     while [ "$tick" -lt "$ticks" ]; do
-        pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) \
+        pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) \
             || { printf '%s\n' "$_PANE_BOX_UNVERIFIED"; return 0; }
         # Ready on a glyph — the box exists, send into it. Matches the glyph SSOT
         # directly rather than through pane_input_region: the question here is
@@ -3951,7 +3951,7 @@ _pane_await_payload_shown() {
     while [ "$tick" -lt "$ticks" ]; do
         [ "$tick" -eq 0 ] || sleep "$_PANE_VERIFY_POLL_S"
         tick=$((tick + 1))
-        pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 1
+        pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 1
         # No box at all (a blank pane has not drawn yet): nothing to rule on,
         # keep waiting. Blankness by builtin first, as pane_await_input_box
         # does, so a pre-draw wait pays no fork per tick.
@@ -4232,7 +4232,7 @@ _LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": "([] !#-[^-~]|
 bot_left_alone() {
     local file="$1/data/.leave-alone" line="" LC_ALL=C begin end now from until
     [ -e "$file" ] || [ -L "$file" ] || return 1
-    from=$(stat_mtime "$file" 2>/dev/null) || return 1
+    from=$(trap - ERR; stat_mtime "$file" 2>/dev/null) || return 1
     [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -le "$from" ] || return 1
     now=$(date +%s)
     until=$((from + 259200))
@@ -4292,7 +4292,7 @@ _pane_send_verified_locked() {
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
     local before captured=0
-    if before=$(pane_capture "$socket" "$session" 2>/dev/null); then
+    if before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
         captured=1
     fi
     # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
@@ -4403,7 +4403,7 @@ _pane_send_verified_locked() {
         while [ "$tick" -lt "$limit" ]; do
             sleep "$_PANE_VERIFY_POLL_S"
             tick=$((tick + 1))
-            pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 0
+            pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 0
             # #1236: record the tick before deciding, so the tracer sits outside
             # the decision entirely and cannot contribute to it.
             # The knob is tested at the CALL SITE, not only inside the tracer, and
@@ -4607,7 +4607,7 @@ pane_capture() {
     shift 2
     # awk reads from a pipe, not a here-string, which can need a file (see
     # first_bot_with_conf_any_fleet). It reads to the end, so no pipe closes early.
-    if frame=$(bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
+    if frame=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
         frame=$(printf '%s\n' "$frame" | LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK"); then
         printf '%s\n' "$frame"
     else
@@ -4733,7 +4733,7 @@ pane_first_use() {
 # pane_first_use of the window as it is now.
 window_first_use() {
     local pane
-    pane=$(bot_tmux "$1" capture-pane -t "$2" -p 2>/dev/null) || return 1
+    pane=$(trap - ERR; bot_tmux "$1" capture-pane -t "$2" -p 2>/dev/null) || return 1
     pane_first_use "$pane"
 }
 
@@ -4995,7 +4995,7 @@ held_later_match() {
     box=$(_held_box_squeezed "$(_held_box_region "$pane")")
     id=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/.*⟦plane:(msg_[0-9a-f]+)⟧$/\1/p')
     if [ -z "$id" ]; then printf no-trailer; return 1; fi
-    verdict=$(held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
+    verdict=$(trap - ERR; held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
     case "$verdict" in
         text|tail) ;;
         *) printf '%s' "$verdict"; return 1 ;;
@@ -5010,7 +5010,7 @@ held_later_match() {
 # Returns 1 (empty stdout) when no fleet has such a bot; rc 2 on empty arg.
 bot_dir_for_session() {
     local target
-    target=$(_session_candidate_dir bot_dir_for_session "$@") || return $?
+    target=$(trap - ERR; _session_candidate_dir bot_dir_for_session "$@") || return $?
     [ -d "$target" ] || return 1
     printf '%s' "$target"
 }
@@ -5082,13 +5082,13 @@ bot_is_busy() {
         return 2
     fi
     if [ -z "$bot_dir" ]; then
-        bot_dir=$(bot_dir_for_session "$session" 2>/dev/null) || true
+        bot_dir=$(trap - ERR; bot_dir_for_session "$session" 2>/dev/null) || true
     fi
     if [ -n "$bot_dir" ] && marker_age_within "$bot_dir/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_S:-$_ACTIVE_WINDOW_DEFAULT}"; then
         return 0
     fi
     local pane fleet
-    pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null | tail -10) || true
+    pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null | tail -10) || true
     pane_is_busy "$pane" && return 0
     # #1053 (build PR 6): the slot's lease decides for a compacting bot. On
     # Claude Code 2.1.319 its pane's footer draws "esc to interrupt" while the box
@@ -5110,8 +5110,8 @@ marker_is_newer() {
     [ -f "$a" ] || return 1
     [ -f "$b" ] || return 0
     local a_epoch b_epoch
-    a_epoch=$(stat_mtime "$a" 2>/dev/null) || return 1
-    b_epoch=$(stat_mtime "$b" 2>/dev/null) || return 0
+    a_epoch=$(trap - ERR; stat_mtime "$a" 2>/dev/null) || return 1
+    b_epoch=$(trap - ERR; stat_mtime "$b" 2>/dev/null) || return 0
     [ "$a_epoch" -ge "$b_epoch" ]
 }
 
@@ -5125,7 +5125,7 @@ marker_age_within() {
     local marker="$1" max_age="$2"
     [ -f "$marker" ] || return 1
     local m_epoch now_epoch
-    m_epoch=$(stat_mtime "$marker" 2>/dev/null) || return 1
+    m_epoch=$(trap - ERR; stat_mtime "$marker" 2>/dev/null) || return 1
     now_epoch=$(date +%s)
     [ "$(( now_epoch - m_epoch ))" -le "$max_age" ]
 }
@@ -5941,7 +5941,7 @@ host_bots_dirs() {
 read_changing_folder() {
     local folder="$1" said="" line rc=0
     shift
-    { said=$(LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
+    { said=$(trap - ERR; LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
     [ "$rc" -ne 0 ] || return 0
     [ "$rc" -eq 1 ] && [ -n "$said" ] && [ -d "$folder" ] || return "$rc"
     printf '%s\n' "$said" 2>/dev/null | while IFS= read -r line; do
@@ -6308,7 +6308,7 @@ sysctl_bin() {
 boot_epoch_from_sysctl() {
     local bin s e
     bin="$(sysctl_bin 2>/dev/null)" || return 1
-    s="$("$bin" -n kern.boottime 2>/dev/null)" || true
+    s="$(trap - ERR; "$bin" -n kern.boottime 2>/dev/null)" || true
     [ -n "$s" ] || return 1
     e="$(printf '%s\n' "$s" | sed -n 's/[^0-9]*\([0-9][0-9]*\).*/\1/p' | head -1)"
     case "$e" in ''|*[!0-9]*) return 1 ;; esac
@@ -6335,7 +6335,7 @@ resolve_boot_epoch() {
         if [ -n "$e" ] && [ "$e" -ge 1000000000 ]; then printf '%s\n' "$e"; return 0; fi
     fi
     # macOS has no `uptime -s`; kern.boottime through the one parser above.
-    if e="$(boot_epoch_from_sysctl 2>/dev/null)"; then printf '%s\n' "$e"; return 0; fi
+    if e="$(trap - ERR; boot_epoch_from_sysctl 2>/dev/null)"; then printf '%s\n' "$e"; return 0; fi
     # Linux without uptime(1): /proc/uptime is monotonic seconds since boot.
     if [ -r /proc/uptime ]; then
         local up now
@@ -6420,7 +6420,7 @@ inject_stamp() {
     # place a rollout can be staged one fleet at a time.
     [ "${BOOT_CAPTURE_ENABLED:-0}" = "1" ] || return 0
     [ -n "$bot_dir" ] && [ -d "$bot_dir" ] || return 0
-    boot="$(resolve_boot_epoch 2>/dev/null)" || boot=""
+    boot="$(trap - ERR; resolve_boot_epoch 2>/dev/null)" || boot=""
     [ -n "$begin" ] && dur=$(( now - begin ))
     mkdir -p "$bot_dir/data" 2>/dev/null || true
     printf 'state=%s kind=%s at=%s epoch=%s boot=%s rc=%s dur=%s\n' \
@@ -6731,7 +6731,7 @@ plugin_ensure() {
 bot_planned_restart() {
     local marker="$1/data/.restarting" root="${2:-${CLAUDLOBBY_ROOT:-}}" line="" epoch="" request="" update=""
     [ -f "$marker" ] && [ -n "$root" ] || return 1
-    line=$(head -n 1 "$marker" 2>/dev/null) || return 1
+    line=$(trap - ERR; head -n 1 "$marker" 2>/dev/null) || return 1
     case "$line" in *'"by": "update"'*) ;; *) return 1 ;; esac
     epoch=$(printf '%s' "$line" | sed -n 's|.*"started_epoch": *\([0-9]\{1,12\}\)[^0-9].*|\1|p')
     request=$(printf '%s' "$line" | sed -n 's|.*"request_id": *"\([0-9a-f-]\{36\}\)".*|\1|p')
@@ -6739,7 +6739,7 @@ bot_planned_restart() {
     local age=$(( $(date +%s) - 10#$epoch ))
     [ "$age" -ge 0 ] && [ "$age" -lt 3600 ] || return 1
     # update.json is compact, sorted JSON (git_update.UpdateStore.save); a mismatch reads as no restart.
-    update=$(cat "$root/state/update.json" 2>/dev/null) || return 1
+    update=$(trap - ERR; cat "$root/state/update.json" 2>/dev/null) || return 1
     case "$update" in *'"request_id":"'"$request"'"'*) ;; *) return 1 ;; esac
     case "$update" in *'"phase":"done"'*) return 1 ;; esac
     return 0
@@ -7008,7 +7008,7 @@ host_boot_id() {
     local id="" bin
     case "$_OS" in
     Linux) read -r id 2>/dev/null </proc/sys/kernel/random/boot_id || id="" ;;
-    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$("$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
+    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$(trap - ERR; "$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
     esac
     case "$id" in "" | *[!0123456789abcdefABCDEF-]*) return 0 ;; esac
     printf '%s' "$id"
@@ -7264,7 +7264,7 @@ repo_pull_blocker() {
     git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { printf 'not a git checkout'; return 0; }
     # A read that takes no lock (#3276): a plain `status` creates .git/index.lock
     # on every run, so each check wrote in the repo it was only looking at.
-    [ -n "$(git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
+    [ -n "$(trap - ERR; git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
     branch=$(trap - ERR; git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
         || { printf 'detached HEAD'; return 0; }
     git -C "$repo" rev-parse --verify --quiet "origin/$branch" >/dev/null 2>&1 \
@@ -7688,7 +7688,7 @@ emit_fleet_notice() {
 # this known diagnostic limitation without changing the script's exit status.
 # So a script asks for an answer that may be a no as `$(trap - ERR; f)`, which
 # reaches everything f calls, or as `$(cmd || true)` where nobody reads the exit
-# status of cmd (tests/test_expected_no.py).
+# status of cmd (tests/test_guarded_substitutions.py finds the places without).
 #
 # The handler's stdout is discarded because under errtrace the trap fires INSIDE
 # the failing command substitution, so anything it printed would be captured as

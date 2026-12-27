@@ -73,7 +73,7 @@ _stop_record_read() {
     local record="$1/data/.stopped" line=""
     _STOP_EPOCH=""; _STOP_BY=""
     [ -f "$record" ] || return 1
-    line=$(head -n 1 "$record" 2>/dev/null) || line=""
+    line=$(trap - ERR; head -n 1 "$record" 2>/dev/null) || line=""
     # At most 12 digits, so no sum below can overflow: a longer stamp is one
     # that cannot be read, and the file's own time stands in for it.
     _STOP_EPOCH=$(printf '%s' "$line" | sed -n 's|.*"stopped_epoch": *\([0-9]\{1,12\}\)[^0-9].*|\1|p')
@@ -167,7 +167,7 @@ _PUSH_BOX_TICKS_DEFAULT=60
 _held_push_floor_holds() {
     local marker="$1" floor="$2" age
     [ -f "$marker" ] || return 1
-    [ "$(cat "$marker" 2>/dev/null)" = "$_mgr_token" ] || return 1
+    [ "$(trap - ERR; cat "$marker" 2>/dev/null)" = "$_mgr_token" ] || return 1
     age=$(( $(date +%s) - $(stat_mtime "$marker" 2>/dev/null || echo 0) ))
     [ "$age" -ge 0 ] && [ "$age" -le "$floor" ]
 }
@@ -196,7 +196,7 @@ notify_manager() {
         echo "fleet-pulse: $mgr did not take a push less than ${floor}s ago; $(basename "$bot_dir")'s alert waits for the floor to lapse" >&2
         return 3
     fi
-    pane=$(pane_capture "$mgr_socket" "$mgr" 2>/dev/null) || pane=""
+    pane=$(trap - ERR; pane_capture "$mgr_socket" "$mgr" 2>/dev/null) || pane=""
     if pane_is_held "$pane"; then
         echo "fleet-pulse: $mgr's box holds text; $(basename "$bot_dir")'s alert is not typed into it" >&2
         return 3
@@ -274,7 +274,7 @@ _push_current_bot() {
 _turn_waits_on() {
     local _pid
     [ -e "$_current_bot_dir/data/.turn-open" ] || return 1
-    _pid=$(bot_tmux "$_bot_socket" list-panes -t "=${session_name}:" -F '#{pane_pid}' 2>/dev/null) || return 1
+    _pid=$(trap - ERR; bot_tmux "$_bot_socket" list-panes -t "=${session_name}:" -F '#{pane_pid}' 2>/dev/null) || return 1
     svc_background_command "$_pid" || return 1
 }
 
@@ -513,7 +513,7 @@ for folder in sys.argv[2:]:
     said = last_turn(folder, time.time())
     if said:
         print("%s\t%d\t%s" % (os.path.basename(folder.rstrip("/")), *said))'
-_last_turns=$(python3 -I -S -c "$_LAST_TURNS" "$LIB_DIR/lib-common.sh" "${sweep_dirs[@]}") || {
+_last_turns=$(trap - ERR; python3 -I -S -c "$_LAST_TURNS" "$LIB_DIR/lib-common.sh" "${sweep_dirs[@]}") || {
     echo "fleet-pulse: cannot read how the bots' last turns ended; no failed turn is judged this sweep" >&2
     _last_turns=""
 }
@@ -851,7 +851,7 @@ for bot_dir in "${sweep_dirs[@]}"; do
         _session_alive=1
         # Not the plain capture: Check 3 asks whether the input box is empty, and a
         # hint whose words no list holds would read as typed text there.
-        _pane_buf=$(pane_capture "$_bot_socket" "=${session_name}:" 2>/dev/null) || _member_observed=0
+        _pane_buf=$(trap - ERR; pane_capture "$_bot_socket" "=${session_name}:" 2>/dev/null) || _member_observed=0
     fi
 
     # --- No installed unit: stopped on purpose, or a unit gone missing (#2243) ---
