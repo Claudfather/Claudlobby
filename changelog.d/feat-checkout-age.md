@@ -1,0 +1,3 @@
+### Added — `assignment deliver` tells the manager when the bot's checkout was not fetched for days (#1571)
+
+Work sent into an old checkout is done on old code, and the checkout can't say so itself: its own `origin/main` is as old as it is. When nothing was fetched into any of the bot's checkouts of the task's repository for three days or more, `assignment deliver` now adds one line for the manager, after the delivery, with the newest checkout, the branch it stands on and the days; `--json` has the same under `checkout`. The bot gets nothing new. The look reads small files of git in the bot's `projects/` folder: it runs no git, uses no network, writes nothing, and never stops or fails a delivery. When it can't be sure of the age, it says nothing.
