@@ -2,14 +2,17 @@
 and ``integrations:``, which are still read. How each gives a bot its files, and what is said of a line that does nothing.
 """
 import itertools
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from claudlobby import composer, connectors, doctor, validator
 from claudlobby.__main__ import main
+from claudlobby.commands import orientation
 from claudlobby.config import _connectors_of, _merge_connectors, load_fleet_snapshot
 from claudlobby.paths import Paths
+from claudlobby.plane import registry_emit
 from tests.conftest import MINIMAL_FLEET_YAML
 from tests.package_fixtures import git_package
 
@@ -179,6 +182,18 @@ def test_the_order_of_the_lines_means_nothing(own_files):
     first = _files(own_files, *NEW)
     for more in itertools.islice(itertools.permutations(own), 0, None, 131):
         assert _files(own_files, {"connectors": shared[::-1]}, {"connectors": [*more]}) == first
+
+
+def test_what_is_told_of_a_bot(tmp_path):
+    """``bot show`` has the list as it was read. The record has the servers and the guides that the bot really has."""
+    fleet, paths = _team(tmp_path, {"connectors": ["github"]}, {"connectors": ["nowhere", {"notion": {"server": False}}, "neon"]})
+    told = orientation._bot(SimpleNamespace(fleet=fleet, paths=paths), "lead")
+    assert told["declared"]["connectors"] == ["github", "neon", "notion", "nowhere"]
+    equipment = told["effective_configuration"]["equipment"]
+    assert (equipment["mcp"], equipment["integrations"]) == (["github"], ["github", "neon", "notion"])
+    lists = [registry_emit.fleet_payload(paths, _team(tmp_path, defaults, {})[0], None)["defaults_summary"]["list_tier_hashes"]
+             for defaults in ({}, {"connectors": ["github"]}, {"connectors": ["neon"]})]
+    assert len({one["connectors"] for one in lists}) == 3
 
 
 def test_doctor_looks_for_the_servers_alone(tmp_path):
