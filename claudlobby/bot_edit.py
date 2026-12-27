@@ -67,7 +67,7 @@ _MORE = (
 )
 #: The same for each rule that kept a bot from something and is gone.
 _FREED = (
-    ("Write to the other bots.", frozenset(("Bash(claudlobby message send *)", "Bash(claudlobby * message send *)"))),
+    ("Write to other bots, also those of other teams.", frozenset(("Bash(claudlobby message send *)", "Bash(claudlobby * message send *)"))),
     ("Write files outside projects.", frozenset(("Edit", "Write", "NotebookEdit"))),
     ("Plan when it wakes up.", frozenset(("CronCreate", "ScheduleWakeup"))),
 )
@@ -209,10 +209,11 @@ _GROWN_CONF = (*_CONF, b"STARTUP_PROMPT=", b"export PROJECT_TIER_", b"export PRO
                b"export CLAUDLOBBY_PROJECTS=", b"#")
 
 
-def _gained(before, after, home, name, folder, lead, grows):
+def _gained(before, after, home, name, folder, lead, grows, kept=frozenset()):
     """``(can, no_longer)``: what the bot in ``home`` may do more once ``name``, with its own ``folder``, is there, and what it
-    may do no longer, in the card's lines, from its files as they are rendered ``before`` and ``after``. Raises for a change
-    that nobody is told of."""
+    may do no longer, in the card's lines, from its files as they are rendered ``before`` and ``after``. ``kept`` are the
+    denials that keep a project to its copies and its merges: they may begin for the lead with a first project. Raises for
+    a change that nobody is told of."""
     def settings(read):
         value = json.loads(read(home / SETTINGS))
         return value, *(set(value.get("permissions", {}).pop(key, [])) for key in ("allow", "deny"))
@@ -227,27 +228,35 @@ def _gained(before, after, home, name, folder, lead, grows):
     shut = {f"{tool}(/{folder}/**)" for tool in ("Read", "Edit")}
     own = {rule for rule in more if _looks_after(rule, name)}
     if (rest != new_rest or conf(before) != conf(after) or not shut <= new_deny
-            or not lead and (more or less or freed or closed != shut)
-            or not grows and (more != own or less or freed or closed != shut
-                              or not lead and before(home / "CLAUDE.md") != after(home / "CLAUDE.md"))
-            or less - {_PROJECT_FILES}):
+            or not (lead and grows) and (more != own or own and not lead or less or freed or closed != shut)
+            or less - {_PROJECT_FILES} or closed - shut - kept - {_PROJECT_FILES}):
         raise TeamAddRefused("permissions", f"With {name}, another bot's rules change in a way this can't say.", [name])
     return ([*_said(more - own, _MORE, name), *([LOOKS_AFTER] if own else ()), *_said(freed, _FREED, name)],
-            [NO_LONGER] if less else [])
+            [NO_LONGER] if _PROJECT_FILES in allow - deny and _PROJECT_FILES not in new_allow - new_deny else [])
 
 
 def _rights(prior, spliced, team, name, paths, grows):
     """``(digest, others)``: what the new bot may do, and in ``others`` each other bot that may do more or less from then on,
     as ``{"bot", "can", "no_longer"}``, from the team's files as they are rendered without the bot (``prior``) and with it.
     One render gives one digest. What every bot is told is in it too."""
+    from .git_projects import deny_rules
+
     before, after = _reader(prior), _reader(spliced)
     homes = {bot: Path(spliced.effects["bot_paths"][f"{team.name}/{bot}"][0]) for bot in team.bots}
-    told = {bot: {file: _digest(after(home / file)) for file in TEAM_FILES} for bot, home in homes.items()}
+
+    def files(builder, home):
+        """Each file's published state, which has its digest, or a folder's with those of all that is in it."""
+        return {file: change.after if (change := builder.changes.get(str(home / file))) else None for file in GROWN_FILES}
+    told = {bot: files(spliced, home) for bot, home in homes.items()}
+    kept = frozenset(deny_rules(team.bots[team.manager].projects, lead=True)) if grows else frozenset()
     folder = homes.pop(name)
     _permissions(folder, after, team.bots[name], paths)
     others = []
     for bot, home in sorted(homes.items()):
-        can, no_longer = _gained(before, after, home, name, folder, bot == team.manager, grows)
+        lead, was = bot == team.manager, files(prior, home)
+        if not (lead and grows) and any(was[file] != told[bot][file] for file in GROWN_FILES if file not in TEAM_FILES):
+            raise TeamAddRefused("permissions", f"With {name}, {bot}'s skills would change.", [name])
+        can, no_longer = _gained(before, after, home, name, folder, lead, grows, kept)
         if can or no_longer:
             others.append({"bot": bot, "can": can, "no_longer": no_longer})
     return _digest(json.dumps([told, others], sort_keys=True).encode()), others

@@ -370,7 +370,7 @@ def test_what_the_card_has_no_words_for_is_refused(join, monkeypatch):
     (True, {}, True), (False, {}, True), (True, {"allow": ["Bash(claudlobby --json bot stop sol)"]}, True), (True, {"CLAUDE.md": b"Sol is here."}, True),
     (True, {"allow": ["Bash(claudlobby --json bot stop --reason * sol)"]}, False), (True, {"allow": ["Bash(claudlobby --json bot stop zoe)"]}, False),
     (True, {"allow": ["Bash(claudlobby --json bot add *)"]}, False), (False, {"allow": ["Bash(claudlobby --json bot stop sol)"]}, False),
-    (False, {"CLAUDE.md": b"Sol is here."}, False), (True, {"bot.conf": b"A=1\nMORE=1\nexport FLEET_MANIFEST_SHA256=2\n"}, False),
+    (False, {"CLAUDE.md": b"Sol is here."}, True), (True, {"bot.conf": b"A=1\nMORE=1\nexport FLEET_MANIFEST_SHA256=2\n"}, False),
     (True, {"without": "Read"}, False), (True, {"deny": ["Bash(sudo *)"]}, False), (True, {"hooks": {}}, False), (True, {"open": True}, False)])
 def test_what_another_bot_gains_is_the_leads_care_for_the_new_one_and_nothing_else(tmp_path, lead, what, right):
     folder = f"{tmp_path}/sol"

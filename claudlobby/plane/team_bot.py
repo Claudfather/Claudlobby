@@ -53,8 +53,9 @@ def _first_project(access, package, name):
 
     def choose(fleet):
         fleets = read_current_config(access.root, installation=package.installation)["fleets"].values()
-        taken = {project["name"] for item in fleets
-                 for project in (yaml.safe_load(item["fleet"])["fleet"].get("defaults") or {}).get("projects") or ()}
+        teams = [yaml.safe_load(item["fleet"])["fleet"] for item in fleets]
+        taken = {project["name"] for team in teams for some in (team.get("defaults"), *(team.get("bots") or {}).values())
+                 for project in (some or {}).get("projects") or ()}
 
         def free(name):
             if name in taken:

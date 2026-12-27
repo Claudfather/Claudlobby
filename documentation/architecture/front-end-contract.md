@@ -609,10 +609,12 @@ after it, and after one that could not start.
   is. `project` is the first project that the team gets, with its `name` and `origin`, or null. `bots` are those that restart, as
   on [a change of a team's card](#changing-a-team-or-a-bot).
 - **What the others may do** is compared before and after, and so are their hooks and how they start. A change refuses when
-  the card would have no words for a difference. Each of them also gets the new bot's own folder closed to it.
+  the card would have no words for a difference. Two kinds of rules that only close something aren't on it: each of them
+  gets the new bot's own folder closed to it, and with a first project the lead gets those that every bot with a project has,
+  which keep the project itself to its copies and to the merges the person approves.
 - **A team's file can give its bots more** than a team made in the workspace has: a connection, a hook, a plugin or another
   rule that allows something. The card has no words for that either, so such a team refuses with `permissions`, though
-  `takes_bot` is `yes`. `claudlobby bot add` on the computer takes the bot.
+  `takes_bot` is `yes`. `claudlobby bot add` on the computer takes the bot. `team_file_differs`, below, can come with `yes` too.
 - **The answer is `bot_joining`** with a `request_id`, and the computer then does as after a change of the team itself.
   Nothing of the bot is there before the others have stopped. Stopping the team while it still waits for them doesn't take the
   new bot back: it starts, and the others stay stopped.
@@ -631,8 +633,9 @@ after it, and after one that could not start.
 - **The form is checked with the start,** as for a change of a team: every field is there, `from` is one of those marks, and
   `name` isn't empty.
 - **Refused after it:** `preview_lapsed`, also when the lead was stopped since; `goal_unsent`, `busy`, `bot_waiting`,
-  `bot_signed_out`, `needs_update` and `change_unconfirmed` as there. Once a first project was made, `ready_` stands before each
-  of them but `change_unconfirmed`, as for a new project.
+  `bot_signed_out`, `needs_update` and `change_unconfirmed` as there, and for a first project `project_unavailable`,
+  `copy_differs` and `unreadable`. Once that project was made, `ready_` stands before each of them but `change_unconfirmed`, as
+  for a new project.
 - **Not checked:** whether the computer has the memory for one more bot. An idle one took about 300 MB on a small computer.
 - **Longer lines:** as for a change of a team.
 - **An older version** doesn't know `add_bot` and refuses the start as `invalid_request`. Its `overview` has no `takes_bot`.

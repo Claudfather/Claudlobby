@@ -270,6 +270,7 @@ def test_what_a_person_chose_stays_when_the_team_begins_to_share(made, which):
 
     def change(team):
         team.update(display_name="Meine Läden", mission="Sell coffee: too.")
+        team["defaults"]["jobs"]["manager-checkin"] = {"enroll": True}  # as it would be anyway
         for bot in team["bots"].values():
             bot.update(mine)
         team["defaults"]["jobs"]["reload-fleet"] = {"enroll": True}
@@ -287,7 +288,7 @@ def test_what_a_person_chose_stays_when_the_team_begins_to_share(made, which):
     ("chief", lambda team: team["bots"]["pat0"].update(startup_prompt=team["bots"]["pat0"]["startup_prompt"] + " Hurry."),
      "pat0", "startup_prompt"),
     ("chief", lambda team: team["bots"]["pat0"]["tool_permissions"]["deny"].remove("Write"), "pat0", "tool_permissions.deny"),
-    ("chief", lambda team: team["defaults"]["jobs"]["manager-checkin"].update(enroll=True), None, "defaults.jobs.manager-checkin.enroll"),
+    ("chief", lambda team: team["defaults"]["jobs"].update({"manager-checkin": "never"}), None, "defaults.jobs.manager-checkin"),
     ("chief", lambda team: team["defaults"]["protocols"].append("report-back"), None, "defaults.protocols"),
     ("site", lambda team: team["bots"]["pat1"]["expertise"].append("mine"), "pat1", "expertise")])
 def test_a_place_that_has_to_change_and_was_changed_by_hand_is_named(made, which, change, bot, place):

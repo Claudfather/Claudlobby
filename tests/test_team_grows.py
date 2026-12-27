@@ -69,7 +69,7 @@ def test_a_chief_of_staff_gets_its_first_other_bot_and_a_project(chief):
         "others": [{"bot": "max", "no_longer": [], "can": [
             "Give the others their work, and follow how it goes.", "Put a change into the project, after your OK for each one.",
             "Read the files in its own copy of the project.", "Write to you on Telegram, once you connect it.", *STEP,
-            "Write to the other bots.", "Write files outside projects.", "Plan when it wakes up."]}],
+            "Write to other bots, also those of other teams.", "Write files outside projects.", "Plan when it wakes up."]}],
         "can": ["Run commands on this computer under your account.", "Look things up on the web.",
                 "Change files in its own copy of the project, on branches of its own.",
                 "Install what the project needs, and run its tests and build.", "Write to the others and hand work on."],
@@ -144,13 +144,21 @@ def test_a_change_that_did_not_happen_leaves_the_empty_project_for_the_next_try(
     assert chief.work()["phase"] == "done" and git_projects.root_commits(repository) == roots
 
 
-def test_the_first_projects_name_is_the_persons_or_a_free_one(chief):
+def test_the_first_projects_name_is_the_persons_or_a_free_one(chief, monkeypatch):
     taken = team_projects.project_path("my-day")
     taken.mkdir(parents=True)
     (taken / "mine").write_text("not a project\n")
     chief.refuses("project_exists", "Ivo", "cast.ivo", project="my-day")
     chief.refuses("declined", "Ivo", "cast.ivo", cards=1, decline=True)
     assert chief.channel.scopes[0]["project"]["name"] == "my-day-2"
+    # So is one that only a single bot of another team works on.
+    declared = yaml.safe_load(chief.file.read_bytes())
+    declared["fleet"]["bots"]["max"]["projects"] = [{"name": "my-day-2"}]
+    fleets = {"other": {"fleet": yaml.safe_dump(declared)}}
+    with monkeypatch.context() as patch:
+        patch.setattr("claudlobby.active_config.read_current_config", lambda *_args, **_how: {"fleets": fleets})
+        chosen = team_bot._first_project(SimpleNamespace(root=None), SimpleNamespace(installation=None), None)
+        assert chosen("my-day") == "my-day-3"
     chief("Ivo", "cast.ivo", project="tea-shop")
     assert chief.channel.scopes[0]["project"]["name"] == "tea-shop" and chief.work()["phase"] == "done"
     assert yaml.safe_load(chief.file.read_bytes())["fleet"]["defaults"]["projects"][0]["name"] == "tea-shop"
@@ -190,13 +198,15 @@ SKILL, MERGE, FILES = "Skill(dispatch)", "Bash(claudlobby --json project merge *
     (True, {"allow": [SKILL, MERGE]}, (["Give the others their work, and follow how it goes.",
                                         "Put a change into the project, after your OK for each one."], [])),
     (True, {"open": ["CronCreate"]}, (["Plan when it wakes up."], [])), (True, {"shut": [FILES]}, ([], ["Change files in the project."])),
-    (True, {"deny": ["Edit(./projects/**)"]}, ([], [])), (True, {"bot.conf": b"STARTUP_PROMPT='Hello.'\n"}, ([], [])),
+    (True, {"deny": [FILES]}, ([], ["Change files in the project."])), (True, {"deny": ["Bash(git *hooksPath*)"]}, ([], [])),
+    (True, {"deny": ["Bash(claudlobby * task assign *)"]}, None), (True, {"bot.conf": b"STARTUP_PROMPT='Hello.'\n"}, ([], [])),
     (False, {"told": b"Sol is here."}, ([], [])),
     (True, {"allow": ["Bash(claudlobby --json fleet stop *)"]}, None), (True, {"open": ["WebSearch"]}, None),
     (True, {"shut": ["Read(./**)"]}, None), (True, {"bot.conf": b"MORE=1\n"}, None), (True, {"hooks": {}}, None),
     (False, {"allow": [SKILL]}, None), (False, {"open": ["CronCreate"]}, None), (False, {"shut": [FILES]}, None),
     (False, {"deny": ["Read(./x/**)"]}, None)])
 def test_every_right_that_changes_has_a_line_or_the_change_is_refused(tmp_path, lead, what, said):  # noqa: F811
+    kept = frozenset(git_projects.deny_rules((), lead=True))
     folder, (allow, deny) = f"{tmp_path}/sol", ({"Read(./**)", FILES}, {"CronCreate", "WebSearch"})
 
     def files(allow, deny, conf=b"", told=b"The team.", **more):
@@ -207,11 +217,24 @@ def test_every_right_that_changes_has_a_line_or_the_change_is_refused(tmp_path, 
                   (deny - {*what.get("open", ())}) | {*what.get("deny", ()), f"Read(/{folder}/**)", f"Edit(/{folder}/**)"},
                   what.get("bot.conf", b""), what.get("told", b"The team."), **{key: what[key] for key in ("hooks",) if key in what})
     if said is not None:
-        assert bot_edit._gained(files(allow, deny), after, tmp_path, "sol", folder, lead, True) == said
+        assert bot_edit._gained(files(allow, deny), after, tmp_path, "sol", folder, lead, True, kept) == said
     else:
         with pytest.raises(TeamAddRefused) as refused:
-            bot_edit._gained(files(allow, deny), after, tmp_path, "sol", folder, lead, True)
+            bot_edit._gained(files(allow, deny), after, tmp_path, "sol", folder, lead, True, kept)
         assert refused.value.code == "permissions"
+
+
+def test_only_the_lead_gets_other_skills_or_another_git_identity(site, monkeypatch):
+    from claudlobby import composer
+    real = composer.render_bot_files
+
+    def more(bot, fleet, *rest, **how):
+        files = real(bot, fleet, *rest, **how)
+        if "sol" in fleet.bots and bot.bot_id == "ed":
+            files[".gitconfig"] = replace(files[".gitconfig"], content=files[".gitconfig"].content + "# more\n")
+        return files
+    monkeypatch.setattr(composer, "render_bot_files", more)
+    site.refuses("permissions")
 
 
 def test_what_the_card_of_a_growing_team_has_no_words_for_is_refused(chief, monkeypatch):

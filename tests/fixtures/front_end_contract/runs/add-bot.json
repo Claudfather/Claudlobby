@@ -475,7 +475,7 @@
                   "Read the files in its own copy of the project.",
                   "Write to you on Telegram, once you connect it.",
                   "Start, stop and look after the new bot.",
-                  "Write to the other bots.",
+                  "Write to other bots, also those of other teams.",
                   "Write files outside projects.",
                   "Plan when it wakes up."
                 ],
@@ -623,7 +623,7 @@
                   "Read the files in its own copy of the project.",
                   "Write to you on Telegram, once you connect it.",
                   "Start, stop and look after the new bot.",
-                  "Write to the other bots.",
+                  "Write to other bots, also those of other teams.",
                   "Write files outside projects.",
                   "Plan when it wakes up."
                 ],

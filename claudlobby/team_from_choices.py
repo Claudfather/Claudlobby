@@ -333,7 +333,7 @@ _NOTHING = object()
 def _carried(here, before, after, at: tuple[str, ...]):
     """``here`` with what differs between ``before`` and ``after``, in the order of ``after``."""
     if not all(type(value) is dict for value in (here, before, after)):
-        if before == after or at[:1] == ("fleet",) and at[1:2] == ("bots",) and at[3:] == ("mission",) and here != before:
+        if before == after or here == after or at[:1] == ("fleet",) and at[1:2] == ("bots",) and at[3:] == ("mission",) and here != before:
             return here  # a mission that the person gave stays
         if at[3:] == ("startup_prompt",) and before is not _NOTHING:
             first, _, rest = str(here).partition(_GOES_ON)
