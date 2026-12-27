@@ -34,7 +34,8 @@ def _git(folder: str, until: float, *args: str) -> subprocess.CompletedProcess:
     except Refused:
         raise Unread("git is not installed") from None
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(PATH=path, LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
+    env.update(PATH=path, LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
+               GIT_ALLOW_PROTOCOL="")
     try:
         return subprocess.run([program, *_OFF, "-C", folder, *args], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=left)
@@ -44,15 +45,28 @@ def _git(folder: str, until: float, *args: str) -> subprocess.CompletedProcess:
         raise Unread("git cannot be run") from None
 
 
+def _passed_over(vault: str, top: str | None) -> bool:
+    """Whether the vault, or a folder above it and below *top*, has a ``.git`` that git did not use."""
+    folder, below = os.path.realpath(vault), None
+    while folder not in (top, below):
+        if os.path.lexists(os.path.join(folder, ".git")):
+            return True
+        below, folder = folder, os.path.dirname(folder)
+    return False
+
+
 def _repository(vault: str, until: float) -> str | None:
     """The top of the repository the vault is in, or None when it is in none."""
     done = _git(vault, until, "rev-parse", "--show-toplevel")
-    if done.returncode:
-        # "(or any" is git's answer when it found no repository, not when it found one it cannot follow
-        if b"not a git repository (or any" in done.stderr:
-            return None
+    # "(or any" is git's answer when it used no repository. A ``.git`` folder it cannot use gets the same
+    # answer, or is passed over for a repository further up, so the folders are looked at as well.
+    none = bool(done.returncode) and b"not a git repository (or any" in done.stderr
+    if done.returncode and not none:
         raise Unread("git cannot read it")
-    return os.fsdecode(done.stdout).rstrip("\n")
+    top = None if none else os.fsdecode(done.stdout).rstrip("\n")
+    if _passed_over(vault, top):
+        raise Unread("git cannot read it")
+    return top
 
 
 def _names(repo: str, until: float, *args: str) -> set[str]:
@@ -64,19 +78,24 @@ def _names(repo: str, until: float, *args: str) -> set[str]:
     return {os.fsdecode(name) for name in done.stdout.split(b"\0") if name}
 
 
-def _look(repo: str, until: float) -> tuple[list[str], list[str]]:
-    """The key file names that are committed, and those that wait to be."""
+def _look(repo: str, until: float) -> tuple[list[str], list[str], list[str]]:
+    """The key file names that are committed, those git does not ignore, and those that are staged."""
     committed = set()
     if not _git(repo, until, "rev-parse", "-q", "--verify", "HEAD").returncode:
         committed = _names(repo, until, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")
-    listed = _names(repo, until, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    waiting = {name for name in listed - committed if os.path.lexists(os.path.join(repo, name))}
+    elif _git(repo, until, "symbolic-ref", "-q", "HEAD").returncode:  # succeeds where there is no commit yet
+        raise Unread("git cannot read it")
+    staged = _names(repo, until, "ls-files", "-z", "--cached")
+    new = _names(repo, until, "ls-files", "-z", "--others", "--exclude-standard")
 
     def keys(names):
         return sorted(name for name in names
                       if (kind := key_kind(name)) and not (kind == "maybe" and only_shows(name)))
 
-    return keys(committed), keys(waiting)
+    def waiting(names):
+        return keys(name for name in names - committed if os.path.lexists(os.path.join(repo, name)))
+
+    return keys(committed), waiting(new), waiting(staged)
 
 
 def _some(names: list[str]) -> str:
@@ -84,23 +103,34 @@ def _some(names: list[str]) -> str:
     return ", ".join(shown(name) for name in names[:SHOWN]) + (f" and {more} more" if more > 0 else "")
 
 
-def _detail(committed: list[str], waiting: list[str], place: str, commits_everything: bool) -> str:
+def _named(names: list[str], one_state: str, many_state: str) -> list[str]:
+    """A sentence for each kind of name: the names, what they hold, and their state in git."""
     said = []
-    for names in ([name for name in waiting if key_kind(name) == kind] for kind in ("key", "maybe")):
-        if not names:
+    for group in ([name for name in names if key_kind(name) == kind] for kind in ("key", "maybe")):
+        if not group:
             continue
-        one = len(names) == 1
-        if key_kind(names[0]) == "maybe":
+        one = len(group) == 1
+        if key_kind(group[0]) == "maybe":
             holds = "may hold a key" if one else "may hold keys"
         else:
             holds = "has the name of a key or credential file" if one else "have the names of key or credential files"
-        said.append(f"{_some(names)} {holds} and git does not ignore {'it' if one else 'them'}.")
-    if waiting:
-        it = "it" if len(waiting) == 1 else "them"
+        said.append(f"{_some(group)} {holds} and {one_state if one else many_state}.")
+    return said
+
+
+def _detail(committed: list[str], new: list[str], staged: list[str], place: str, commits_everything: bool) -> str:
+    said = _named(new, "git does not ignore it", "git does not ignore them")
+    if new:
+        it = "it" if len(new) == 1 else "them"
         where = f"the vault or add {it} to the vault's" if place == "vault" else f"the repository or add {it} to its"
         said.append(f"Move {it} out of {where} .gitignore.")
-        if commits_everything:
-            said.append(f"The next vault sync would commit {it}.")
+    said += _named(staged, "is staged, so a plain git commit takes it, whatever .gitignore says",
+                   "are staged, so a plain git commit takes them, whatever .gitignore says")
+    if staged:
+        each, it = ("", "it") if len(staged) == 1 else (" for each", "them")
+        said.append(f"Run `git rm --cached FILE`{each}, then add {it} to the {place}'s .gitignore.")
+    if commits_everything and new + staged:
+        said.append(f"The next vault sync would commit {'it' if len(new + staged) == 1 else 'them'}.")
     for names in ([name for name in committed if key_kind(name) == kind] for kind in ("key", "maybe")):
         if not names:
             continue
@@ -144,13 +174,14 @@ def rows(vaults: list[str], engine) -> list[tuple[str, str]]:
         whole = any(os.path.realpath(vault) != os.path.realpath(repo) for vault in held)
         name = repo if whole else held[0]
         try:
-            committed, waiting = _look(repo, time.monotonic() + TIMEOUT_S - spent)
+            committed, new, staged = _look(repo, time.monotonic() + TIMEOUT_S - spent)
         except Unread as why:
             found.append(("warn", f"{name}: not checked: {why}"))
             continue
-        if not committed and not waiting:
+        if not committed and not new and not staged:
             found.append(("pass", f"{name}: no file is named like a key or credential file"))
             continue
-        everything = bool(waiting) and _commits_everything(engine(held[0]))
-        found.append(("warn", f"{name}: {_detail(committed, waiting, 'repository' if whole else 'vault', everything)}"))
+        everything = bool(new or staged) and _commits_everything(engine(held[0]))
+        place = "repository" if whole else "vault"
+        found.append(("warn", f"{name}: {_detail(committed, new, staged, place, everything)}"))
     return found

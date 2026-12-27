@@ -100,6 +100,54 @@ def test_a_repository_git_cannot_find_its_way_into_is_still_a_warning(tmp_path):
     assert rows(folder) == [("warn", f"{folder}: not checked: git cannot read it")]
 
 
+@pytest.mark.parametrize("place", ["vault", "vault/inner", "outer/vault"])
+def test_a_git_folder_git_cannot_use_is_never_a_pass_or_a_look_elsewhere(tmp_path, place):
+    if place == "outer/vault":  # a bigger repository lies around the vault's own
+        repository(tmp_path / "outer", committed=("older.pem",))
+    top = tmp_path / place.removesuffix("/inner")
+    repository(top, committed=("id_rsa",))
+    (top / ".git" / "HEAD").write_text("")
+    write(tmp_path / place, "notes.md")
+    assert rows(tmp_path / place) == [("warn", f"{tmp_path / place}: not checked: git cannot read it")]
+
+
+def test_a_branch_git_cannot_follow_is_not_taken_for_one_without_a_commit(tmp_path):
+    vault = repository(tmp_path / "vault", committed=("id_rsa",))
+    head = (vault / ".git" / "HEAD").read_text().removeprefix("ref: ").strip()
+    (vault / ".git" / head).write_text("")
+    assert rows(vault) == [("warn", f"{vault}: not checked: git cannot read it")]
+
+
+def test_a_repository_without_a_commit_is_still_looked_at(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    git(vault, "init", "-q")
+    write(vault, "id_rsa")
+    assert rows(vault)[0][1].startswith(f"{vault}: id_rsa has the name of a key or credential file and git does not")
+
+
+def test_a_staged_file_is_said_to_be_staged_and_the_advice_clears_it(tmp_path):
+    vault = repository(tmp_path / "vault", new=("id_rsa",))
+    (vault / ".gitignore").write_text("id_rsa\n")
+    git(vault, "add", "-f", "id_rsa")
+    assert rows(vault, engine="0.6.1") == [("warn", (
+        f"{vault}: id_rsa has the name of a key or credential file and is staged, so a plain git commit takes it, "
+        "whatever .gitignore says. Run `git rm --cached FILE`, then add it to the vault's .gitignore. "
+        "The next vault sync would commit it."))]
+    git(vault, "rm", "-q", "--cached", "id_rsa")
+    assert rows(vault) == [("pass", f"{vault}: no file is named like a key or credential file")]
+
+
+def test_new_and_staged_files_each_get_their_own_advice(tmp_path):
+    vault = repository(tmp_path / "vault", new=(".env", "a.pem", "b.pem"))
+    git(vault, "add", "a.pem", "b.pem")
+    assert rows(vault) == [("warn", (
+        f"{vault}: .env has the name of a key or credential file and git does not ignore it. "
+        "Move it out of the vault or add it to the vault's .gitignore. "
+        "a.pem, b.pem may hold keys and are staged, so a plain git commit takes them, whatever .gitignore says. "
+        "Run `git rm --cached FILE` for each, then add them to the vault's .gitignore."))]
+
+
 @pytest.mark.parametrize("names, said", [
     (("old.pem",), "Removing it leaves it in history, so replace the key if it holds one."),
     (("old.pem", "older.pem"), "Removing them leaves them in history, so replace the keys if they hold any."),
@@ -116,6 +164,7 @@ def test_one_time_limit_covers_the_whole_look_at_a_repository(tmp_path, monkeypa
 
     def slow(command, **how):
         given.append(how["timeout"])
+        assert how["env"]["GIT_ALLOW_PROTOCOL"] == ""
         clock[0] += 12
         return run(command, **how)
 
