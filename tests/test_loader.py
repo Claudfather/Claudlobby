@@ -124,8 +124,8 @@ class TestEachHeadIsReadOnce:
     @pytest.fixture(autouse=True)
     def read(self, monkeypatch):
         """The texts that were really read, from an empty start."""
-        texts, real, kept = [], loader.yaml.safe_load, loader._parsed
-        monkeypatch.setattr(loader.yaml, "safe_load", lambda text: texts.append(text) or real(text))
+        texts, real, kept = [], loader.yaml.load, loader._parsed
+        monkeypatch.setattr(loader.yaml, "load", lambda text, *how, **more: texts.append(text) or real(text, *how, **more))
         kept.cache_clear()
         yield texts
         kept.cache_clear()
@@ -148,7 +148,8 @@ class TestEachHeadIsReadOnce:
 
     @pytest.mark.parametrize("head,why", [
         ("description: `x` bad\n", "malformed YAML frontmatter: "), (": [invalid yaml\n", "malformed YAML frontmatter: "),
-        ("- a\n- b\n", "frontmatter is not a mapping (got list)"), ("plain\n", "frontmatter is not a mapping (got str)")])
+        ("- a\n- b\n", "frontmatter is not a mapping (got list)"), ("plain\n", "frontmatter is not a mapping (got str)"),
+        ("when: 2026-13-45\n", "malformed YAML frontmatter: a date or a time that does not exist, line 2, column 7")])
     def test_a_malformed_one_says_the_same_each_time(self, read, caplog, head, why):
         text = f"---\n{head}---\n\nBody."
         said = [frontmatter_error(text) for _ in range(3)]
@@ -158,9 +159,9 @@ class TestEachHeadIsReadOnce:
         assert read == [head]
 
     def test_what_raises_is_not_kept(self, read):
-        text = "---\nwhen: 2026-13-45\n---\n\nBody."
+        text = f"---\nwhen: {'[' * 2000}{']' * 2000}\n---\n\nBody."
         for _ in range(2):
-            with pytest.raises(ValueError, match="month must be in 1..12"):
+            with pytest.raises(RecursionError):
                 parse_frontmatter(text)
         assert len(read) == 2
 

@@ -1425,7 +1425,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
 
     for k, v in bot.env.items():
         if not _SHELL_IDENT_RE.match(k):
-            raise ValueError(f"bot.env key {shown_key(k)!r} is not a valid shell identifier")
+            raise ValueError(f"bot {bot.bot_id!r}: env key {shown_key(k)!r} is not a valid shell identifier")
         rhs = f'"{v}"' if is_safe_anchored_path(v) else _shq(v)
         lines.append(f"export {k}={rhs}")
 
@@ -1435,12 +1435,12 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # closes → reject it loudly rather than bake it in. The path is emitted
     # double-quoted, so a shell metacharacter in the subpath would execute when
     # bot.conf is sourced — is_safe_relative_subpath closes that too (#731).
-    from .path_audit import is_safe_relative_subpath, why_no_subpath
+    from .path_audit import is_safe_relative_subpath, why_no_path
 
     for var, subpath in bot.secret_files.items():
         if not _SHELL_IDENT_RE.match(var):
             raise ValueError(
-                f"bot.secret_files key {shown_key(var)!r} is not a valid shell identifier"
+                f"bot {bot.bot_id!r}: secret_files key {shown_key(var)!r} is not a valid shell identifier"
             )
         if (
             subpath.startswith(("/", "~"))
@@ -1448,8 +1448,8 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
             or not is_safe_relative_subpath(subpath)
         ):
             raise ValueError(
-                f"bot.secret_files[{shown_key(var)!r}] must be a fleet-relative path of plain "
-                f"path segments, but {why_no_subpath(subpath)} — no absolute/~ head, no '..', and "
+                f"bot {bot.bot_id!r}: secret_files[{shown_key(var)!r}] must be a fleet-relative path of plain "
+                f"path segments: {why_no_path(subpath)} — no absolute/~ head, no '..', and "
                 "no shell metacharacter (the composer anchors it on FLEET_ROOT and "
                 "emits it double-quoted; a $() or backtick would execute on source)"
             )

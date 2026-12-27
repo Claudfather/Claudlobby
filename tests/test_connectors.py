@@ -207,6 +207,10 @@ class TestTheFormat:
         ("kind: http, ", "kind: http, sned: {}, ", "`keys.ACME_TOKEN.check.sned` is no field"),
         ("  as_of: 2026-01-02", "  as_of: soon", "`server.as_of` holds a text, which is not a date"),
         ("  wrapper: wrap.py", "  _wrapper: wrap.py", "`server._wrapper` is no field"),
+        ("  wrapper: wrap.py", "  MADE UP: wrap.py", "`server.MADE…` is no field of a connector.yaml"),
+        ("title: Acme", "title: Acme\nsk-made-up: red", "`…` is no field of a connector.yaml"),
+        ("title: Acme", "title: !!int Acme", "a value that does not fit its type, line 2, column 8"),
+        ("    read: 2026-01-01", "    read: 2026-13-45", "a date or a time that does not exist, line "),
         ("acme-mcp@1.0.0]", "acme-mcp@1.0.0, 3]", "`server.args` holds a number, which is not text"),
         ("[-y, acme-mcp@1.0.0]", "-y acme-mcp@1.0.0", "`server.args` is not a list"),
         ('HOST: "${ACME_HOST}"', "PORT: 8080", "`server.env.PORT` holds a number, which is not text"),
@@ -225,6 +229,7 @@ class TestTheFormat:
 
     @pytest.mark.parametrize("old, new, says", [
         ("title: Acme", "title: Acme\ntitle: Other", "`title` is written a second time in line 3"),
+        ("title: Acme", "title: Acme\nMADE UP: a\nMADE UP: b", "`MADE…` is written a second time in line 4"),
         ("server:", "  ACME_TOKEN: {secret: false}\nserver:", "`ACME_TOKEN` is written a second time in line 11"),
         ("    secret: true", "    secret: true\n    secret: false", "`secret` is written a second time in line 8"),
     ])

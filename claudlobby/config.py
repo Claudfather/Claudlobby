@@ -2967,15 +2967,15 @@ def _apply_host_override(packaged: dict, path: Path) -> dict:
         if name not in packaged:
             near = difflib.get_close_matches(str(name), packaged, n=1)
             log.warning("%s: host.jobs.%s is not a job this install ships -- ignored%s",
-                        where, name, f" (did you mean {near[0]}?)" if near else "")
+                        where, shown_key(name), f" (did you mean {near[0]}?)" if near else "")
             continue
         if not isinstance(fields, dict):
             raise RuntimeError(f"{where}: host.jobs.{name} must map fields to values")
-        unknown = sorted(set(fields) - fields_known)
+        unknown = sorted(map(shown_key, set(fields) - fields_known))
         if unknown:
-            raise RuntimeError(f"{where}: host.jobs.{name}: no host job has a field {', '.join(unknown)}")
+            raise RuntimeError(f"{where}: host.jobs.{name}: no host job has such a field: {', '.join(unknown)}")
         if "enroll" in fields and not isinstance(fields["enroll"], bool):
-            raise RuntimeError(f"{where}: host.jobs.{name}.enroll must be true or false, not {fields['enroll']!r}")
+            raise RuntimeError(f"{where}: host.jobs.{name}.enroll must be true or false, got {shown_shape(fields['enroll'])}")
         if _UPDATER_UNIT in (packaged[name].get("unit"), fields.get("unit")) and set(fields) - {"enroll"}:
             raise RuntimeError(f"{where}: host.jobs.{name}: the updater's own unit has one setting, enroll, and no "
                                "other job can become one")
