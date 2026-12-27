@@ -56,8 +56,8 @@ class RecordingAlertClear:
     telegram: bool
 
 
-# The only stdout is a deliberately small protocol line.  Native output is
-# contained because tg-post can echo carrier errors (and sometimes secrets).
+# The only stdout is a deliberately small protocol line, so what the two
+# senders below print is thrown away.
 # A failed persistence probe never blocks the alert: the selected carrier is
 # attempted once without a debounce marker, and the result reports that no
 # durable suppression window was available. Python holds the episode lock.

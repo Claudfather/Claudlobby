@@ -253,16 +253,20 @@ class TestTgPostArmed:
         )
         assert tx and tx[0]["event"] == "failed", r.stderr
 
-    def test_a_refusal_is_recorded_in_the_words_that_are_shown(self, tmp_path, armed, scratch_plane_env):
+    @pytest.mark.parametrize("said, words", [
+        ({"description": f"No way to bot8888888:{'x' * 34}/sendMessage"}, "No way to bot8888888:[token]/sendMessage"),
+        ({}, "the answer gave no reason"),
+    ], ids=["description", "no-description"])
+    def test_a_refusal_is_recorded_in_the_words_that_are_shown(self, tmp_path, armed, scratch_plane_env, said, words):
         libdir, env = armed
         part = "x" * 34
-        reply = json.dumps({"ok": False, "description": f"No way to bot8888888:{part}/sendMessage"})
+        reply = json.dumps({"ok": False, **said})
         tge = {**self._tg_env(tmp_path, env, reply), "TELEGRAM_BOT_TOKEN": f"8888888:{part}"}
         r = _bash_committed(tmp_path, scratch_plane_env, f'"{libdir}/tg-post.sh" "hello"', tge,
                             awaiting=(TRANSMISSION,))
         assert r.returncode == 3
-        words = "No way to bot8888888:[token]/sendMessage"
         assert json.loads(r.stdout) == {"ok": False, "error": words}
+        assert f"(ok=false; error: {words})" in r.stderr
         tx = _rows(tmp_path, "SELECT detail FROM events WHERE kind='transmission'")
         assert tx and json.loads(tx[0]["detail"])["error"] == words, r.stderr
 
