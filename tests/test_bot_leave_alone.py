@@ -63,6 +63,13 @@ def _unreadable(worker):  # noqa: F811
     (worker.dir / "data/.leave-alone").write_text("{}\n")
 
 
+def _event(row):
+    """Its type and what it says, without the ID that every such row has."""
+    said = dict(row["payload"]["data"]["data"])
+    assert said.pop("request_id")
+    return row["payload"]["event"], said
+
+
 # The command
 
 
@@ -99,13 +106,10 @@ def test_each_change_leaves_one_event_and_no_change_leaves_none(worker):  # noqa
     worker.call("bot", "leave-alone", "worker", "--end")
     left, ended = worker.rows
     for row in (left, ended):
-        assert (row["payload"]["subject_kind"], row["payload"]["subject"], row["payload"]["source"]) == (
-            "actor", "bot:example/worker", "lifecycle")
-        assert row["payload"]["data"].pop("request_id")
-    assert (left["payload"]["event"], left["payload"]["data"]) == (
-        "bot_left_alone", {"by": "operator", "reason": "a look", "until": note.end})
-    assert (ended["payload"]["event"], ended["payload"]["data"]) == (
-        "bot_leave_alone_ended", {"by": "operator", "set_by": "operator", "reason": "a look"})
+        assert (row["emitter"], row["payload"]["subject_kind"], row["payload"]["subject"]) == (
+            "lifecycle", "actor", "bot:example/worker")
+    assert _event(left) == ("bot_left_alone", {"by": "operator", "reason": "a look", "until": note.end})
+    assert _event(ended) == ("bot_leave_alone_ended", {"by": "operator", "set_by": "operator", "reason": "a look"})
 
 
 def test_an_unreadable_note_is_taken_away_and_said_to_be(worker, capsys):  # noqa: F811
@@ -113,7 +117,7 @@ def test_an_unreadable_note_is_taken_away_and_said_to_be(worker, capsys):  # noq
     assert _say(worker, capsys, "--end") == [
         "example/worker: no longer left alone. The note could not be read; it is removed."]
     assert _note(worker) is None
-    assert worker.rows[0]["payload"]["data"].items() >= {"by": "operator", "set_by": None, "reason": None}.items()
+    assert _event(worker.rows[0]) == ("bot_leave_alone_ended", {"by": "operator", "set_by": None, "reason": None})
     _unreadable(worker)
     data = worker.call("bot", "leave-alone", "worker", "--end")["data"]
     assert (data["state"], data["by"], data["reason"], data["set_at"]) == ("ended", None, None, None)
@@ -426,11 +430,11 @@ def test_the_websites_stop_goes_past_the_note_and_takes_it_away(team, monkeypatc
         assert rows == []
         return
     assert leave_alone.standing(team.dir("worker")) is None and not path.exists()
-    (event,) = [row["payload"] for row in rows]
+    (row,) = rows
     by = "bot:example/manager" if made == "a note" else None
-    assert (event["event"], event["subject"]) == ("bot_leave_alone_ended", "bot:example/worker")
-    assert {name: event["data"][name] for name in ("by", "set_by", "reason")} == {
-        "by": "operator", "set_by": by, "reason": "a look" if by else None}  # the owner, as every record names them
+    assert row["payload"]["subject"] == "bot:example/worker"
+    assert _event(row) == ("bot_leave_alone_ended", {  # by the owner, as every record names them
+        "by": "operator", "set_by": by, "reason": "a look" if by else None})
 
 
 @whole_team
