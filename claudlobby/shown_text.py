@@ -1,5 +1,7 @@
-"""Whether one line of a person's words can be shown exactly as it is: no line break, nothing hidden."""
+"""Whether one line of a person's words can be shown exactly as it is: no line break, nothing hidden.
+And how a key of a file is named in a line that is printed."""
 
+import re
 import unicodedata
 
 #: Between two letters U+200C is spelling, as in Persian. The others hold an emoji's parts or some letters
@@ -10,6 +12,21 @@ _HIDDEN = frozenset(("Cc", "Cf", "Co", "Cs", "Zl", "Zp"))
 _IGNORABLE = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2065, 0x2065),
               (0x3164, 0x3164), (0xFE00, 0xFE0D), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0xE0000, 0xE0FFF))
 _BLANK_BRAILLE = "\u2800"
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]*")
+NOT_A_NAME = "a key that is not a name"
+
+
+def plain_start(key: object) -> str:
+    """The start of ``key`` that is a plain name: letters, digits, ``_``, ``-`` and ``.``, 40 at most."""
+    return _PLAIN_NAME.match(str(key)).group()[:40]
+
+
+def shown_key(key: object) -> str:
+    """``key`` as a printed line names it: its plain start, with "…" where something was cut."""
+    start = plain_start(key)
+    if not start:
+        return NOT_A_NAME
+    return start if start == str(key) else start + "…"
 
 
 def _letter(char: str) -> bool:

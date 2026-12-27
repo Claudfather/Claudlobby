@@ -33,7 +33,7 @@ from .known_values import (
 )
 from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
-from .shown_text import has_hidden, something_to_see
+from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_key, something_to_see
 
 log = logging.getLogger(__name__)
 
@@ -108,8 +108,8 @@ class SystemDefaultsConfig:
 
     KNOWN BOUND: the keys below are a fixed set, not "one per entity type".
     Eight of the twelve library entity types still have no opt-out, and an
-    unrecognised key is silently dropped — so a fleet cannot yet tell a working
-    opt-out from a typo (#1168 Phase 3 finding 2). Adding a key here is what
+    unrecognised key is ignored; ``config validate`` names it (#1807), so a
+    fleet can tell a working opt-out from a typo. Adding a key here is what
     gives a type an opt-out; the check is in the code that consumes the default.
     """
 
@@ -1214,6 +1214,8 @@ class FleetConfig:
     workstreams: WorkstreamsConfig = field(default_factory=WorkstreamsConfig)
     # Names alone travel in the manifest. Routes belong to the initiating account.
     external_hosts: list[str] = field(default_factory=list)
+    #: One line for each key of the file that nothing reads; ``config validate`` warns each.
+    unknown_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.external_hosts, list):
@@ -1547,6 +1549,11 @@ def _merge_tool_lists(
     return list(merged.values())
 
 
+_PLUGINS_KEYS = frozenset({
+    "additional", "include_defaults", "marketplaces", "required", "startup_policy",
+})
+
+
 def _coerce_plugins(raw: dict | None) -> PluginsConfig:
     include_defaults = True
     additional: list[str] = []
@@ -1784,7 +1791,7 @@ def _parse_github_app(raw: object, *, where: str) -> dict:
     unknown = set(raw) - {"enabled", "slug", "bot_user_id", "orgs"}
     if unknown:
         raise ValueError(
-            f"{where}: github_app has unknown key(s) {sorted(unknown)!r} — "
+            f"{where}: github_app has unknown key(s) {sorted(shown_key(k) for k in unknown)!r} — "
             "known: enabled, slug, bot_user_id, orgs"
         )
     return out
@@ -1829,6 +1836,12 @@ def _coerce_workstreams(raw: dict | None) -> WorkstreamsConfig:
     )
 
 
+# explore, plan and general are read by the composer, from ``raw``.
+_MODEL_STRATEGY_KEYS = frozenset({
+    "base", "compact_when", "escalate_to", "escalate_when", "explore", "general", "plan",
+})
+
+
 def _coerce_model_strategy(raw: dict | None) -> ModelStrategyConfig | None:
     if not raw:
         return None
@@ -1843,6 +1856,11 @@ def _coerce_model_strategy(raw: dict | None) -> ModelStrategyConfig | None:
             if k not in {"base", "escalate_to", "escalate_when", "compact_when"}
         },
     )
+
+
+_SANDBOX_KEYS = frozenset({
+    "auto_allow_bash", "enabled", "filesystem_allow_write", "network_allowed_domains",
+})
 
 
 def _coerce_sandbox(raw: dict | None) -> SandboxConfig:
@@ -1872,6 +1890,11 @@ def _merge_sandbox(default: SandboxConfig, override: SandboxConfig) -> SandboxCo
         if override.auto_allow_bash is not None
         else default.auto_allow_bash,
     )
+
+
+_TOOL_PERMISSIONS_KEYS = frozenset({
+    "allow", "deny",
+})
 
 
 def _coerce_tool_permissions(raw: dict | None) -> ToolPermissionsConfig:
@@ -1914,6 +1937,10 @@ _RETIRED_BOT_NOTES: dict[str, str] = {
     ),
 }
 
+# Nothing reads `bench:` since #1858, which said a file that still sets it needs
+# no edit: it is known here, and nothing warns about it.
+_SILENT_BOT_KEYS = ("bench",)
+
 # Keys that once meant something and now have no reader. `observability.reap_days`
 # aged the per-bot event files (fleet-pulse's reap_events, keepalive's own
 # reaper); the F18 closure (#1467) removed the files and the reapers with them,
@@ -1924,6 +1951,12 @@ _RETIRED_OBSERVABILITY_KEYS: dict[str, str] = {
     "reap_days": "no reader since the F18 closure (#1467) — the event files it aged are gone;"
                  " the plane's `plane prune` retention replaced them",
 }
+
+
+_OBSERVABILITY_KEYS = frozenset({
+    "activity_stuck_threshold", "bridge_heal", "bridge_heal_max_attempts", "dispatch_deadline",
+    "pulse_interval", "unassigned_check", "unassigned_max_age", "unassigned_threshold",
+})
 
 
 def _coerce_observability(raw: dict | None) -> ObservabilityConfig:
@@ -1950,6 +1983,11 @@ def _coerce_observability(raw: dict | None) -> ObservabilityConfig:
     )
 
 
+_SWEEP_KEYS = frozenset({
+    "audit_types", "enabled", "label", "owner_bot", "repos", "schedule",
+})
+
+
 def _coerce_sweep(raw: dict | None) -> SweepConfig | None:
     """Coerce the fleet.yaml `sweep:` block. None when absent (opt-out)."""
     if not raw:
@@ -1964,6 +2002,12 @@ def _coerce_sweep(raw: dict | None) -> SweepConfig | None:
         schedule=str(raw.get("schedule", "*-*-* 03:00:00")),
         audit_types=audit_types,
     )
+
+
+_FLEET_PULSE_KEYS = frozenset({
+    "escalation_chat_id", "escalation_state_dir", "escalation_threshold", "escalation_window",
+    "rearm_window_s", "renotify_after_s", "stopped_remind_days", "timeout_s",
+})
 
 
 def _coerce_fleet_pulse(raw: dict | None) -> FleetPulseConfig | None:
@@ -1992,6 +2036,11 @@ def _coerce_fleet_pulse(raw: dict | None) -> FleetPulseConfig | None:
         stopped_remind_days=_int("stopped_remind_days"),
         timeout_s=_int("timeout_s"),
     )
+
+
+_BRIEFING_KEYS = frozenset({
+    "sections", "slots", "sources",
+})
 
 
 def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
@@ -2132,6 +2181,18 @@ def _merge_hooks_dedup(
     return merged
 
 
+_RUNNER_KEYS = frozenset({
+    "args", "bypass", "cadence", "on_outcome", "picker", "post_hooks", "pre_hooks", "skill",
+    "target_repo",
+})
+_PICKER_KEYS = frozenset({
+    "label", "score_by", "state", "type",
+})
+_BYPASS_KEYS = frozenset({
+    "block_on", "on_bypass", "risk_classifier",
+})
+
+
 def _coerce_autonomous_runner(
     raw: dict | None, bot_name: str
 ) -> AutonomousRunnerConfig | None:
@@ -2193,6 +2254,9 @@ def _strict_bool(label: str, value: object) -> bool:
     return value
 
 
+_BRIEF_KEYS = frozenset({"on_start"})
+
+
 def _parse_brief(raw: Any) -> bool:
     """Parse the bot-level ``brief:`` stanza (#904 M1) to its arming bool.
 
@@ -2228,7 +2292,7 @@ def _parse_isolation(defaults_raw: Any, bot_raw: Any, name: str) -> IsolationCon
         if raw is None:
             continue
         raw = _shaped(f"'{where}'", raw, dict, "{shared_config: true}")
-        unknown = sorted(str(k) for k in raw if k not in _ISOLATION_KEYS)
+        unknown = sorted(shown_key(k) for k in raw if k not in _ISOLATION_KEYS)
         if unknown:
             raise ValueError(
                 f"'{where}': unknown key(s) {', '.join(unknown)} — accepted:"
@@ -2281,7 +2345,7 @@ def _parse_strict_mapping(raw: Any, where: str, fields: dict[str, Callable[[str,
     if raw is None:
         return {}
     raw = _shaped(f"'{where}'", raw, dict, "{" + next(iter(fields)) + ": …}")
-    unknown = sorted(str(k) for k in raw if k not in fields)
+    unknown = sorted(shown_key(k) for k in raw if k not in fields)
     if unknown:
         raise ValueError(f"'{where}': unknown key(s) {', '.join(unknown)} — accepted: {', '.join(fields)}")
     return {k: parse(f"{where}.{k}", raw[k]) for k, parse in fields.items() if raw.get(k) is not None}
@@ -2380,6 +2444,33 @@ def _bot_role(raw: Any, *, bot: str) -> str | None:
     if not role.isprintable():
         raise ValueError(f"bot '{bot}': role must be one line of text (e.g. reviewer)")
     return role or None
+
+
+_TELEGRAM_KEYS = frozenset({
+    "chat_id", "handle", "require_mention", "token_env",
+})
+# The stanza keys that `defaults:` passes on to every bot, and those read on a bot only.
+_PASSED_ON_KEYS = frozenset({
+    "account", "account_connectors", "agent_cli", "auto_compact_window", "brief", "channels",
+    "claudna", "claudna_version", "claudosseum_tenant_id", "claudron_session_loop",
+    "claudron_vault_path", "credential_sources", "dangerously_skip_permissions",
+    "disable_nonessential_traffic", "effort", "expertise", "external_paths", "extra_flags",
+    "git_credentials", "github_app", "guardrails", "heavy_slot", "hooks", "integrations",
+    "isolation", "lessons", "mcp", "mission", "model", "model_strategy", "mounts", "observability",
+    "permission_mode", "permissions", "post_actions", "preferred_notif_channel",
+    "prefers_reduced_motion", "principles", "projects", "prompt_suggestions", "protocols",
+    "public_write_guard", "remote_control", "resources", "sandbox", "scope", "secret_files",
+    "skill_overrides", "skills", "skip_auto_permission_prompt",
+    "skip_dangerous_mode_permission_prompt", "spinner_tips_enabled", "telegram", "tool_permissions",
+    "tools",
+})
+_BOT_ONLY_KEYS = frozenset({
+    "autonomous_runner", "briefing", "display_name", "env", "made_from", "manages", "name",
+    "persona", "reports_to", "role", "startup_prompt", "system_defaults", "voice",
+})
+_BOT_KEYS = _PASSED_ON_KEYS | _BOT_ONLY_KEYS
+# `jobs` is read by the composer, from the merged defaults.
+_DEFAULTS_KEYS = _PASSED_ON_KEYS | {"jobs"}
 
 
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
@@ -2607,6 +2698,11 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
     )
 
 
+_SYSTEM_DEFAULTS_KEYS = frozenset({
+    "enabled", "guardrails", "hooks", "observability", "protocols", "resources", "skills", "timers",
+})
+
+
 def _coerce_system_defaults(raw: Any) -> SystemDefaultsConfig:
     """Parse the ``fleet.system_defaults`` field.
 
@@ -2648,7 +2744,7 @@ def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsCon
             f"{where} must be a mapping such as {{skills: false}}, got {raw!r}; "
             "the fleet-wide switches live under fleet.system_defaults"
         )
-    unknown = sorted(str(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
+    unknown = sorted(shown_key(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
     if unknown:
         raise ValueError(
             f"{where}: only {', '.join(_BOT_SYSTEM_DEFAULT_KEYS)} can be switched "
@@ -3050,6 +3146,86 @@ def decode_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes, projects_conte
     return model, document
 
 
+_FLEET_KEYS = frozenset({
+    "accounts", "bots", "defaults", "display_name", "external_hosts", "fleet_pulse", "github",
+    "human_telegram_id", "manager", "mission", "mission_file", "name", "plugins", "service_prefix",
+    "sweep", "system_defaults", "teams", "telegram_group_chat_id", "workstreams",
+})
+_TEAM_KEYS = frozenset({
+    "manager", "workers",
+})
+# ``fleet.github`` is read by the composer (the public-write guard's allowlist).
+_GITHUB_KEYS = frozenset({
+    "mention_allowlist",
+})
+
+# A name is suggested only when it is this close: a looser guess misleads.
+_NEAR_KEY = 0.8
+
+
+def _unread(where: str, raw: Any, known: frozenset[str], left_alone: tuple[str, ...] = ()) -> list[str]:
+    """One line for each key of a mapping that nothing reads. Never a value."""
+    if not isinstance(raw, dict):
+        return []
+    lines = []
+    for key in (k for k in raw if k not in known and k not in left_alone):
+        shown = shown_key(key)
+        near = closest_match(plain_start(key), known, cutoff=_NEAR_KEY)
+        said = shown if shown == NOT_A_NAME else f"unknown key '{shown}'"
+        lines.append(f"{where}: {said} is ignored" + (f" — did you mean '{near}'?" if near else ""))
+    return lines
+
+
+def _stanza_lines(where: str, stanza: Any, known: frozenset[str]) -> list[str]:
+    """The unread keys of a bot's stanza, or of ``defaults:``, and of the blocks in it."""
+    if not isinstance(stanza, dict):
+        return []
+    misplaced = [k for k in stanza if k in _BOT_KEYS and k not in known]
+    lines = [f"{where}: '{k}' is read on a bot only, so it is ignored here" for k in misplaced]
+    left_alone = (*misplaced, *_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES, *_SILENT_BOT_KEYS)
+    lines += _unread(where, stanza, known, left_alone)
+    blocks = {
+        "telegram": _TELEGRAM_KEYS, "sandbox": _SANDBOX_KEYS, "tool_permissions": _TOOL_PERMISSIONS_KEYS,
+        "model_strategy": _MODEL_STRATEGY_KEYS, "observability": _OBSERVABILITY_KEYS,
+        "briefing": _BRIEFING_KEYS, "brief": _BRIEF_KEYS, "autonomous_runner": _RUNNER_KEYS,
+    }
+    for key, keys in blocks.items():
+        if key in known:
+            retired = tuple(_RETIRED_OBSERVABILITY_KEYS) if key == "observability" else ()
+            lines += _unread(f"{where}.{key}", stanza.get(key), keys, retired)
+    runner = stanza.get("autonomous_runner") if "autonomous_runner" in known else None
+    if isinstance(runner, dict):
+        lines += _unread(f"{where}.autonomous_runner.picker", runner.get("picker"), _PICKER_KEYS)
+        lines += _unread(f"{where}.autonomous_runner.bypass", runner.get("bypass"), _BYPASS_KEYS)
+    return lines
+
+
+def unknown_fleet_keys(doc: Any) -> list[str]:
+    """The keys of a fleet.yaml document that nothing reads, one line each (#1807).
+
+    A wrong shape is left to the parser, which refuses it. A map whose keys are
+    names (``env``, ``mounts``, ``accounts``, ...) is not looked into, and nor is
+    ``scope``, whose other keys are shown in the bot's instructions.
+    """
+    fleet = doc.get("fleet") if isinstance(doc, dict) else None
+    if not isinstance(fleet, dict):
+        return []
+    # Any other top-level key may hold a YAML anchor, so only a fleet's own is named.
+    lines = [f"'{k}:' is outside 'fleet:', so it is ignored" for k in doc if k in _FLEET_KEYS]
+    lines += _unread("fleet", fleet, _FLEET_KEYS)
+    for key, known in (("plugins", _PLUGINS_KEYS), ("system_defaults", _SYSTEM_DEFAULTS_KEYS),
+                       ("sweep", _SWEEP_KEYS), ("fleet_pulse", _FLEET_PULSE_KEYS),
+                       ("github", _GITHUB_KEYS)):
+        lines += _unread(f"fleet.{key}", fleet.get(key), known)
+    teams, bots = fleet.get("teams"), fleet.get("bots")
+    for name, team in teams.items() if isinstance(teams, dict) else ():
+        lines += _unread(f"fleet.teams.{shown_key(name)}", team, _TEAM_KEYS)
+    lines += _stanza_lines("fleet.defaults", fleet.get("defaults"), _DEFAULTS_KEYS)
+    for name, bot in bots.items() if isinstance(bots, dict) else ():
+        lines += _stanza_lines(f"fleet.bots.{shown_key(name)}", bot, _BOT_KEYS)
+    return lines
+
+
 def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig, dict]:
 
     if not isinstance(doc, dict) or "fleet" not in doc:
@@ -3162,5 +3338,6 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         workstreams=_coerce_workstreams(fleet.get("workstreams")),
         external_hosts=fleet.get("external_hosts", []),
         display_name=_display_name("fleet", fleet.get("display_name"), TEAM_SHOWN_MAX),
+        unknown_keys=tuple(unknown_fleet_keys(doc)),
     )
     return fleet_cfg, merged_defaults
