@@ -267,6 +267,14 @@ def test_a_new_address_goes_with_the_key_that_is_typed_with_it(home, page, fake)
     assert window.save(state["number"])["state"] == "saved" and read(home.level) == {HA: NEW, URL: f"{fake.base}/new"}
 
 
+def test_a_field_is_taken_as_it_was_typed_also_when_it_says_what_is_there(home, page, fake):  # noqa: F811
+    """Whether it was changed is the page's to say: it sends only what the person typed."""
+    window = page(key=HA)
+    state = window.enter({HA: NEW, URL: f"{fake.base}/old"}, shown=[_host(fake)])
+    assert (state["state"], sorted(_named(state)), _asked(fake)) == ("checked", sorted([HA, URL]), [("/old", NEW)])
+    assert window.save(state["number"])["state"] == "saved" and read(home.level) == {HA: NEW, URL: f"{fake.base}/old"}
+
+
 def test_nor_does_that_of_a_bot_with_a_key_of_its_own(home, page, fake):  # noqa: F811
     _own(home, **{HA: OWN})
     window = page(key=HA)
