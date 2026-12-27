@@ -22,7 +22,7 @@ from claudlobby.git_update import UpdateError, UpdateStore, read_update
 from claudlobby.planned_restart import marker_path
 from claudlobby.standalone.installation import FencedError, _check_maintenance
 from claudlobby.standalone.supervision_inventory import Adapter
-from claudlobby.standalone.supervisor import SupervisorRefused
+from claudlobby.standalone.supervisor import SupervisorRefused, UnitState
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import BOTS, _add, _bots, _in_use
 from tests.test_git_update import _frame, _progress_record
@@ -56,7 +56,7 @@ class Clock:
                 self.then.pop(at)()
 
 
-UP = "enabled loaded active"
+UP = UnitState("enabled", "loaded", "active")
 
 
 class Sessions:
@@ -65,12 +65,13 @@ class Sessions:
     def __init__(self):
         self.busy, self.gone, self.unreadable, self.looks = set(), set(), set(), []
 
+    def activation_snapshot(self, file, target):
+        return UP  # every unit is as the update found it
+
     def call(self, function, *args, timeout=30):
         label = args[1]
         if function == "svc_bot_session_observe":
             return SimpleNamespace(returncode=0, stdout="absent" if label in self.gone else "ready", stderr="")
-        if function == "svc_activation_snapshot":  # every unit is as the update found it
-            return SimpleNamespace(returncode=0, stdout=UP, stderr="")
         assert function == "svc_bot_native_session", function
         self.looks.append(label)
         if label in self.gone | self.unreadable:
@@ -103,7 +104,7 @@ def scene(tmp_path, monkeypatch, clock, leads):
     data.update(maintenance=False, git_complete=False, job_dispatch={"state": "entered", "attempt": 1},
                 runner_progress={"entered": {}})
     for key in ("a-worker", "bot"):
-        data["consumers"][key]["intent"].update(installed=[{"path": f"/units/{key}"}], saved_native=UP)
+        data["consumers"][key]["intent"].update(installed=[{"path": f"/units/{key}"}], saved_native=str(UP))
     data["scope"] = _scope(data["consumers"])
     store, sessions, stops = Store(data), Sessions(), []
     store.state = tmp_path / "state"

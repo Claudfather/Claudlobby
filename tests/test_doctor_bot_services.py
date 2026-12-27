@@ -17,6 +17,7 @@ import pytest
 from claudlobby import composer, doctor, planned_restart, status, supervision
 from claudlobby.commands._parsers import register_subparsers
 from claudlobby.reference_hints import APPLY_SETTINGS
+from claudlobby.standalone.supervisor_systemd import Systemd
 from claudlobby.stop_record import record_path, write_stop
 from claudlobby.supervision_inventory import Adapter
 
@@ -346,8 +347,14 @@ def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkey
     fleet = SimpleNamespace(service_prefix="t", bots={"down": object(), "new": object()})
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.delenv("FLEET_NAME", raising=False)
-    monkeypatch.setattr(doctor.subprocess, "run", lambda argv, **kw: SimpleNamespace(
-        returncode=0 if "is-enabled" in argv and argv[-1] == "t.down" else 1, stdout="", stderr=""))
+
+    def run(argv, **kw):
+        enabled = argv == ["systemctl", "--user", "is-enabled", "t.down"]
+        return SimpleNamespace(returncode=0 if enabled else 1, stdout="", stderr="")
+
+    monkeypatch.setattr(doctor.subprocess, "run", run)  # tmux
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    monkeypatch.setattr(Adapter, "_run", staticmethod(run))
     report = doctor.DoctorReport()
     doctor.check_services(fleet, paths, report)
     assert [(check.status, check.detail.split(": ")[-1]) for check in report.checks] == [
