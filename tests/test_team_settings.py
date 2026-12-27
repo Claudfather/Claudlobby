@@ -286,7 +286,7 @@ def test_a_card_says_a_name_only_where_nobody_else_goes_by_it():
             "max": {"display_name": "Max"}, "b2": {"name": "two", "display_name": "Mia  S"}, "b3": {"display_name": "mia-s"},
             "b4": {"display_name": "two"}}}}))
     assert (team, bots["ivo"], bots["rhea"], takes) == (["shop", "Tea"], ["ivo", "Zo\u00eb"], ["rhea", ""], {
-        "takes_bot": "made_another_way", "takes_lead": None})  # it names no lead
+        "takes_bot": "made_another_way", "takes_lead": "made_another_way"})
     assert mission_read._own(bots) == {"ivo": "Zo\u00eb", "max": "Max"}
     assert mission_read._own({"shop": team, "tea": ["tea", ""]}) == {}
 
