@@ -6,6 +6,7 @@ from textwrap import dedent, indent
 
 import pytest
 
+from claudlobby import connector_lists
 from claudlobby.config import load_fleet_snapshot
 from claudlobby.connector_lists import CannotRewrite, rewritten
 
@@ -181,9 +182,20 @@ def test_a_file_without_the_two_lists_is_left_alone(body):
     ("bots:\n  a:\n    mcp: {posthog: null}", "line 5 has an entry"),
     ("bots:\n  a:\n    integrations: [linear, # why\n      null]", "line 5 has a comment inside a list in brackets"),
     ("defaults: &all\n  mcp: [posthog]\nbots:\n  a:\n    <<: *all", "`a:` takes a list from another place of the file"),
+    ("bots:\n  a:\n    mcp: &list\n      - posthog\n  b:\n    integrations: *list", "in a place that two bots share"),
 ])
 def test_a_text_that_cannot_be_rewritten_says_where(body, why):
     with pytest.raises(CannotRewrite, match=why):
+        _new(_file(body))
+
+
+@pytest.mark.parametrize(("said", "wrong"), [("posthog", "gws"), ("role: x", "role: y"), ("# s", "")])
+def test_a_result_that_is_not_the_same_is_never_used(monkeypatch, said, wrong):
+    body = "bots:\n  a:\n    mcp: [posthog]   # s\n    role: x"
+    assert _new(_file(body)) == _file(body.replace("mcp", "connectors"))
+    applied = connector_lists._Edits.applied
+    monkeypatch.setattr(connector_lists._Edits, "applied", lambda self, *part: applied(self, *part).replace(said, wrong))
+    with pytest.raises(CannotRewrite, match="in a way that an update can't change in place"):
         _new(_file(body))
 
 
@@ -233,3 +245,4 @@ def test_each_bot_keeps_its_servers_and_guides_however_the_lists_are_written():
         text = text.rstrip("\n") if seed % 3 == 0 else text.replace("\n", "\r\n") if seed % 7 == 0 else text
         new = rewritten(text.encode(), SERVED.__contains__)
         assert new is None or _gets(new) == _gets(text.encode()), f"seed {seed}\n{text}\n{new.decode()}"
+        assert new is None or "\r\n" not in text or new.count(b"\n") == new.count(b"\r\n"), f"seed {seed}"

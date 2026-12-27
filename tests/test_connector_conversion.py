@@ -434,14 +434,16 @@ def test_a_disk_that_refuses_holds_no_bot_back(writing, monkeypatch, name):
 # A whole computer: the team runs, and an ordinary update goes through all its steps.
 
 def _converts(_folder, monkeypatch):
-    """A running team, on a version that converts its settings from the next update on."""
+    """A running team, on a version that converts its settings from the next update on. Its file is one from before."""
     case = _in_use(None, monkeypatch)
+    path = _settings(case)
+    path.write_text(path.read_text().replace("    connectors: [", "    mcp: [", 1))
     head = updater._head(case.installation)
     _file(case.installation.source / "claudlobby/connector_conversion.py", b"# fixture: it is there\n")
     brings = _commit(case.installation, "It converts")
     _run(["git", "-C", case.installation.source, "checkout", "--quiet", head], case.root)
-    before = _settings(case).read_bytes()
-    assert case.update(brings)["phase"] == "done" and _settings(case).read_bytes() == before
+    before = path.read_bytes()
+    assert case.update(brings)["phase"] == "done" and path.read_bytes() == before and b" mcp: [" in before
     return case
 
 
