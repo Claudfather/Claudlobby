@@ -27,7 +27,7 @@ fleet:
     scope:
       org: example-org
       repos: [example-org/revenue-web-app]
-    mcp: [github]
+    connectors: [github]
     guardrails: [task-scoped-effects, no-push-main, no-destructive-git, pii-protection, no-fabrication]
     protocols: [report-back, worker-lifecycle, context-management]
 
