@@ -350,7 +350,7 @@ class TeamRun:
                 recorded = True
             if starting:
                 ended = _end_start(root, fleet)
-            rows = stop_fleet(root=root, fleet=fleet, now=now).completed
+            rows = stop_fleet(root=root, fleet=fleet, now=now, past_notes=True).completed
         except FleetLifecycleError as exc:
             rows = exc.completed  # every bot's own result; none when it ended before the first
         if not rows:

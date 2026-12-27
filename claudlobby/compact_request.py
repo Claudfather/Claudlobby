@@ -243,6 +243,7 @@ def request_at_close(paths, fleet, bot: str, *, assignment_id: str, request_id: 
     - ``requested``: the request and its row are recorded.
     - ``degraded``: the request stands, and the plane refused its row.
     - ``below_floor``: the context is under the floor; nothing is recorded.
+    - ``left_alone``: a note to leave the bot alone stands (leave_alone.py); nothing is recorded.
     - ``unread``: the context cannot be read; nothing is recorded.
     - ``pending``: an earlier request was still pending, and stands.
     - ``replayed``: this report asked before; nothing new is recorded.
@@ -259,6 +260,9 @@ def request_at_close(paths, fleet, bot: str, *, assignment_id: str, request_id: 
     if tokens < close_floor():
         return "below_floor"
     try:
+        from .leave_alone import standing
+        if standing(paths.bot_runtime(bot)) is not None:
+            return "left_alone"
         outcome, _, recording = record_own_compaction(
             paths.root, fleet=fleet.name, bot=bot, bot_dir=paths.bot_runtime(bot),
             request_id=request_id, cancel=False, context=lambda: live,
