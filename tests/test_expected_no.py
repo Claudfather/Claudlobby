@@ -66,7 +66,7 @@ class Host:
         self.bot = self.root / "local/team/runtime/bots/worker"
         self.plain, self.repo = tmp_path / "plain", tmp_path / "repo"
         for folder in (self.lib, self.bin, self.plain, self.bot / "data", self.bot / "logs",
-                       tmp_path / "marks", tmp_path / "home/telegram", tmp_path / "home/.claude"):
+                       tmp_path / "marks", tmp_path / "me/telegram", tmp_path / "me/.claude"):
             folder.mkdir(parents=True)
         for script in SCRIPTS.iterdir():
             (self.lib / script.name).symlink_to(script)
@@ -78,14 +78,14 @@ class Host:
                            "sysctl": f"#!/bin/sh\necho '{{ sec = {BOOT}, usec = 5 }} Mon'\n"}.items():
             _write_exec(self.bin / name, text)
         (self.bot / "bot.conf").write_text(
-            f'TELEGRAM_BOT_HANDLE="made_up"\nTELEGRAM_STATE_DIR="{tmp_path}/home/telegram"\n'
+            f'TELEGRAM_BOT_HANDLE="made_up"\nTELEGRAM_STATE_DIR="{tmp_path}/me/telegram"\n'
             f'TMUX_SOCKET="made-up"\nexport CLAUDRON_VAULT_PATH="{self.plain}"\n')
-        (tmp_path / "home/telegram/.env").write_text("TELEGRAM_BOT_TOKEN=made-up\n")
-        (tmp_path / "home/telegram/bot.pid").write_text("4242\n")
-        (tmp_path / "home/.claude/mcp-needs-auth-cache.json").write_text("not json")
+        (tmp_path / "me/telegram/.env").write_text("TELEGRAM_BOT_TOKEN=made-up\n")
+        (tmp_path / "me/telegram/bot.pid").write_text("4242\n")
+        (tmp_path / "me/.claude/mcp-needs-auth-cache.json").write_text("not json")
         (self.bot / "logs/a.log").write_text("one line\n")
         self.env = git_isolation_env("/dev/null", base=constructed_env(
-            PATH=f"{self.bin}:{os.environ['PATH']}", HOME=tmp_path / "home", TMPDIR=tmp_path,
+            PATH=f"{self.bin}:{os.environ['PATH']}", HOME=tmp_path / "me", TMPDIR=tmp_path,
             CLAUDLOBBY_ROOT=self.root, FLEET_NAME="team", FIRED=self.fired, MARKS=tmp_path / "marks",
             SCREEN="gone", BOT=self.bot, REPO=self.repo, PLAIN=self.plain, LIB=self.lib,
             PANE_SEND_SETTLE_S=0, PANE_SEND_VERIFY_TICKS=1))
