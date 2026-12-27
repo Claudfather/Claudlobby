@@ -24,6 +24,7 @@ def _context(args):
     from ..config import EmptyFleetConfigError
     from ..context import BotNotFoundError, generated_selectors, resolve_context
     from ..paths import InvalidPathSelector
+    from ..shown_text import file_of, shown_error
     import yaml
 
     try:
@@ -43,12 +44,8 @@ def _context(args):
         raise CommandFailure("not_found", "context source was not found",
                              hint="select --root DATA_ROOT and --fleet FLEET explicitly") from exc
     except yaml.YAMLError as exc:
-        # The parser's problem and position name no scalar; its snippet could.
-        mark = getattr(exc, "problem_mark", None)
-        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
         raise CommandFailure("conflict", "fleet configuration is not valid YAML",
-                             hint=f"{getattr(exc, 'problem', None) or 'YAML syntax error'}{where}; "
-                                  "fix the selected fleet.yaml") from exc
+                             hint=f"{shown_error(exc)}; fix the selected {Path(file_of(exc, 'fleet.yaml')).name}") from exc
     except EmptyFleetConfigError as exc:
         raise empty_fleet_conflict(exc.path, exc.size) from exc
     except ValueError as exc:
