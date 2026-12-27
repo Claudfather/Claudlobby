@@ -2958,10 +2958,13 @@ def host_unit_name(name: str, *, prefix: str | None = None) -> str:
 def _read_host_override(path: Path) -> tuple[dict, str]:
     if not path.is_file():
         return {}, _HOST_UNIT_PREFIX
+    return _parse_host_override(path, path.read_bytes())
+
+
+def _parse_host_override(path: Path, content: bytes | None) -> tuple[dict, str]:
     where = f"{path} (this host's override of system.yaml host)"
     try:
-        with path.open() as f:
-            override = yaml.safe_load(f) or {}
+        override = yaml.safe_load(content.decode() if content is not None else "") or {}
     except yaml.YAMLError as exc:
         raise RuntimeError(f"{where} does not parse: {shown_error(exc)}") from exc
     host = override.get("host") or {} if isinstance(override, dict) else None
@@ -2977,7 +2980,14 @@ def _read_host_override(path: Path) -> tuple[dict, str]:
     return jobs, prefix
 
 
-def _apply_host_override(packaged: dict, path: Path) -> dict:
+def host_jobs_snapshot(path: Path, content: bytes | None) -> tuple[dict, str]:
+    """Apply one captured override to every job, including the updater's own."""
+    packaged = (_load_system_defaults().get("host") or {}).get("jobs") or {}
+    override = _parse_host_override(path, content)
+    return _apply_host_override(packaged, path, override=override), override[1]
+
+
+def _apply_host_override(packaged: dict, path: Path, *, override=None) -> dict:
     """Overlay the override's ``host.jobs`` onto *packaged*, per job and per field.
 
     The override names only what it changes. A job it does not name keeps its
@@ -2997,7 +3007,7 @@ def _apply_host_override(packaged: dict, path: Path) -> dict:
     against, and a pull that retires a job must not stop every host-timers run.
     """
     where = f"{path} (this host's override of system.yaml host.jobs)"
-    jobs, prefix = _read_host_override(path)
+    jobs, prefix = _read_host_override(path) if override is None else override
     names = [host_unit_name(name, prefix=prefix) for name in packaged]
     if len(set(names)) != len(names):
         raise RuntimeError(f"{where}: host unit labels collide")

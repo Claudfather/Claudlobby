@@ -327,9 +327,7 @@ def _render_candidate(store, record, package):
             raise
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
-    from .config import load_all_host_jobs
-    from .update_job import restart_notice_on
-    record["restart_notice"] = {"on": restart_notice_on(load_all_host_jobs())}  # for the end of this update
+    record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
         record["render_warnings"] = warnings
     store.save(record)

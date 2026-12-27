@@ -1,4 +1,4 @@
-"""Private reader experiment for #3444. No publication or update admission.
+"""Read-only settings comparisons for #3444. No publication or update admission.
 
 A caller must independently pin the generation. Neither a snapshot nor a
 restored backup can supply that history. The trial compares merged fleet job
@@ -8,7 +8,7 @@ last category. A separate trial compares two whole rendered files per bot.
 A match says nothing about the remaining settings.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import re
@@ -18,10 +18,10 @@ from typing import Literal
 from . import config
 from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
-from .config_plan import PlanError, RenderedConfiguration, _digest, _json
+from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json
 from .context import Context
 from .installation import Installation, InstallationError, checkout_revision
-from .known_values import is_known_model
+from .known_values import KNOWN_EFFORTS, VALID_PERMISSION_MODES, is_known_model
 from .stdio_json import unique_object
 
 
@@ -262,3 +262,213 @@ def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
         return result
     except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
         return unknown
+
+
+# Each renderer records its own effective choices in the existing render, while it
+# still has the parser and resources that made them. Never reparse the previous
+# declarations with new defaults to infer those choices.
+_CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "connectors", "inputs", "outputs")
+
+
+def compare_settings(before, after, *, require_same=False):
+    """Only complete proof in both revisions can establish equality."""
+    def valid(proof):
+        return isinstance(proof, dict) and set(proof) == set(_CATEGORIES)
+
+    result = {}
+    for key in _CATEGORIES:
+        if not all(valid(side) and _is_sha256(side[key]) for side in (before, after)):
+            result[key] = "unknown"
+        else:
+            result[key] = "same" if before[key] == after[key] else "changed"
+    if require_same:
+        differences = [f"{key} {state}" for key, state in result.items() if state != "same"]
+        if differences:
+            raise ConfigInputChanged("cannot preserve published settings: " + ", ".join(differences))
+    return result
+
+
+def _connector_digest(paths, manifests):
+    """Ask the actual launcher about the staged entries without warming a copy.
+
+    A fallback to PATH or a package manager cannot prove which copy will run.
+    The composed manifest separately binds the fallback, wrapper and key names.
+    """
+    from . import mcp_direct
+    from .mcp_grammar import grammar
+
+    choices = {}
+    try:
+        for owner, content in manifests:
+            servers = json.loads(content, object_pairs_hook=unique_object)["mcpServers"]
+            if not isinstance(servers, dict) or not all(isinstance(row, dict) for row in servers.values()):
+                return None
+            if not servers:
+                continue
+            launch = mcp_direct.launcher(paths)
+            for name, entry, _ in launch.local_servers(servers):
+                if (entry is None or entry.server != name
+                        or servers[name]["command"] != str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)):
+                    return None
+                choice = launch.resolve(entry.command, entry.args, paths.root, grammar(paths), entry.binary,
+                                        as_of=entry.as_of)
+                if choice.how != "pinned":
+                    return None
+                # Resolve the actual entry and interpreter, including a uv environment's Python link.
+                origins = [str(Path(path).resolve(strict=True)) for path in choice.argv[:2] if Path(path).is_absolute()]
+                if not origins:
+                    return None
+                choices.setdefault(owner, {})[name] = [choice.how, choice.spec, entry.as_of, origins]
+        return _digest(_json(choices))
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
+        return None
+
+
+def verify_connector_selection(rendered, package):
+    """Recheck after approval and before effects, from the exact staged manifests."""
+    from .paths import Paths
+
+    targets = {row.target: row for row in rendered.changes}
+    files = ((owner, rendered.content(targets[str(Path(paths[0]) / ".mcp.json")]))
+             for owner, paths in rendered.effects["bot_paths"].items())
+    choice = _connector_digest(Paths(rendered.data_root, package=package), files)
+    if (package.installation is None or package.installation.data_root != rendered.data_root
+            or package.source_revision != rendered.revision or choice is None
+            or choice != rendered.effects.get("settings_proof", {}).get("connectors")):
+        raise ConfigInputChanged("connector launch selection changed or is unknown")
+
+
+def _launch_digest(contexts, content):
+    """Bind the actual emitted selector words, rejecting ambiguous shell overrides."""
+    launches = {}
+    for context in contexts:
+        for name, bot in context.fleet.bots.items():
+            if (bot.agent_cli != "claude" or bot.extra_flags or "CLAUDE_FLAGS" in bot.env
+                    or "CLAUDE_FLAGS" in bot.secret_files
+                    or bot.model and (bot.model == "default" or not is_known_model(bot.model))
+                    or bot.effort and bot.effort not in KNOWN_EFFORTS
+                    or bot.permission_mode and bot.permission_mode not in VALID_PERMISSION_MODES
+                    or any(not _literal_word(ch) or ch.startswith("-") for ch in bot.channels)):
+                return None
+            flags = _claude_flags(bot)
+            if any(not _literal_word(word) for flag in flags for word in flag.split(" ")):
+                return None
+            selectors = [flag.partition(" ")[0] for flag in flags]
+            if (selectors.count("--model") != int(bool(bot.model))
+                    or selectors.count("--effort") != int(bool(bot.effort))
+                    or selectors.count("--permission-mode") + selectors.count("--dangerously-skip-permissions") != 1
+                    or any("=" in selector or flag.count(" ") > 1 for selector, flag in zip(selectors, flags))):
+                return None
+            lines = content(context.paths.bot_runtime(name) / "bot.conf").decode().splitlines()
+            if [line for line in lines if line.startswith("CLAUDE_FLAGS=")] != [
+                    "CLAUDE_FLAGS=" + shlex.quote(" ".join(flags))]:
+                return None
+            launches[f"{context.fleet.name}/{name}"] = [
+                bot.agent_cli, flags, bot.account, bot.permissions, asdict(bot.tool_permissions),
+                sorted(bot.env), bot.secret_files, bot.credential_sources, bot.git_credentials]
+    return _digest(_json(launches))
+
+
+def _input_digest(builder, package, declarations):
+    """Only paths inside this renderer's package have request-specific roots."""
+    root = Path(config.__file__).resolve().parents[1]
+    if (package.system_yaml != root / "claudlobby/system.yaml" or package.library != root / "library"
+            or package.templates != root / "templates" or package.native != root / "claudlobby/_runtime_scripts"):
+        return None
+    external = {}
+    access = {path for paths in builder.effects["bot_paths"].values() for path in paths[1:]}
+    for path, observed in builder.inputs.items():
+        if path in declarations:
+            continue
+        state = observed["state"]
+        if path in access:
+            # access.json is both source and destination. Compare its actual preimage
+            # separately, then retain the postimage for the next generation.
+            if state["resolved"] != path:
+                return None
+            state = {"resolved": path, "node": builder.changes[path].after}
+        if Path(path).is_relative_to(root):
+            if state["resolved"] != path:
+                return None
+            if Path(path) == package.system_yaml:
+                # This package's defaults have their own resolved comparisons below.
+                if state["node"]["kind"] != "file":
+                    return None
+                continue
+            path = str(Path(path).relative_to(root))
+            state = dict(state, resolved=path)
+        external[path] = [observed["follow_links"], state]
+    return _digest(_json(external))
+
+
+def _output_digest(builder, contexts, package, content):
+    """Compare every generated file, tree member, mode and link, including unclassified rows."""
+    effects = builder.effects
+    outputs = {path: row.after for path, row in builder.changes.items()
+               if row.after["kind"] != "directory" and path != effects.get("authored_edit")}
+    required = {builder.root / "runtime/_host/timers": "tree"}
+    for context in contexts:
+        paths = context.paths
+        required[paths.runtime_fleet / "timers"] = "tree"
+        for bot in context.fleet.bots:
+            directory = paths.bot_runtime(bot)
+            for name in ("CLAUDE.md", ".claude/settings.local.json", "bot.conf", ".mcp.json", "tools", ".claude/skills"):
+                required[directory / name] = "tree" if name in ("tools", ".claude/skills") else "file"
+        path = paths.runtime / "composed.json"
+        stamp = json.loads(content(path), object_pairs_hook=unique_object)
+        if (stamp["schema"] != 1 or stamp["fleet"] != context.fleet.name
+                or stamp["files"]["system.yaml"]["path"] != str(package.system_yaml)):
+            return None
+        # Compose time and Git attribution vary independently of any settings.
+        # The package's system.yaml belongs to the checked revision, not to the host.
+        del stamp["composed_at"], stamp["git"]
+        system = stamp["files"]["system.yaml"]
+        if not system["present"] or system["sha256"] != builder.inputs[str(package.system_yaml)]["state"]["node"]["sha256"]:
+            return None
+        system["path"] = "claudlobby/system.yaml"
+        del system["sha256"]
+        outputs[str(path)] = dict(outputs[str(path)], sha256=_digest(_json(stamp)))
+    if any(outputs.get(str(path), {}).get("kind") != kind for path, kind in required.items()):
+        return None
+    return _digest(_json([outputs, effects["units"]]))
+
+
+def settings_proof(builder, contexts, package, host_jobs, tier_order):
+    """Private category digests bound by the render fingerprint. No environment values."""
+    from .paths import Paths
+    from .switches import SWITCHES
+
+    effects = builder.effects
+    sources = effects["fleet_sources"]
+    declarations = {item["path"] for pair in sources.values() for item in pair.values()}
+
+    def content(path):
+        return builder.contents[builder.changes[str(path)].after["sha256"]]
+
+    owners, jobs = {}, {}
+    proof = dict.fromkeys(_CATEGORIES)
+    try:
+        for context in contexts:
+            fleet = context.fleet
+            owners[fleet.name] = [
+                fleet.service_prefix, fleet.manager, fleet.accounts, asdict(fleet.plugins),
+                {name: asdict(project) for name, project in fleet.projects.items()},
+                {name: [bot.role, bot.manages, bot.reports_to, [asdict(item) for item in bot.projects]]
+                 for name, bot in fleet.bots.items()}]
+            jobs[fleet.name] = [context.merged_defaults.get("jobs"), fleet.sweep and asdict(fleet.sweep),
+                                {name: asdict(bot.briefing) for name, bot in fleet.bots.items() if bot.briefing}]
+        files = ((owner, content(Path(paths[0]) / ".mcp.json")) for owner, paths in effects["bot_paths"].items())
+        rules = [(row.key, row.polarity, row.carrier, row.env, row.job, row.config) for row in SWITCHES]
+        proof["declarations"] = _digest(_json(sources))
+        proof["owners"] = _digest(_json([owners, effects["bot_paths"]]))
+        proof["launch"] = _launch_digest(contexts, content)
+        proof["schedules"] = _digest(_json([jobs, host_jobs, config.load_host_boot()]))
+        proof["switches"] = _digest(_json([effects["switches"], rules, tier_order]))
+        proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files)
+        proof["inputs"] = _input_digest(builder, package, declarations)
+        proof["outputs"] = _output_digest(builder, contexts, package, content)
+    except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
+        # An unsupported historical or authored configuration is never a basis
+        # for automatic selection. Its ordinary validation contract is unchanged.
+        pass
+    return proof

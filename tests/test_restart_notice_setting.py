@@ -247,14 +247,21 @@ launchctl() {{
 @pytest.mark.parametrize("on", [True, False])
 def test_an_update_reads_the_setting_when_it_prepares_and_acts_on_it_at_its_end(computer, settings, monkeypatch, on):
     monkeypatch.setattr(update_entry, "_render_paths", lambda *args: [])
-    monkeypatch.setattr(config_staging, "render_git_configuration",
-                        lambda *args, **options: SimpleNamespace(fingerprint="made-up"))
+    render = config_staging.render_git_configuration
+    package = git_package(computer.installation.data_root)
+
+    def change_after_render(*args, **options):
+        rendered = render(*args, **options)
+        settings(update_restart_notice={"enroll": not on})
+        return rendered
+
+    monkeypatch.setattr(config_staging, "render_git_configuration", change_after_render)
     computer.set(not on)
     settings(update_restart_notice={"enroll": on})
-    record, saved = {"target": "made-up", "native_install_directory": str(computer.units), "health_errors": {}}, []
+    record, saved = {"target": package.source_revision, "native_install_directory": str(computer.units), "health_errors": {}}, []
     store = SimpleNamespace(root=computer.installation.data_root, installation=computer.installation,
                             save=lambda kept: saved.append(json.loads(json.dumps(kept))))
-    update_entry._render_candidate(store, record, source_package())
+    update_entry._render_candidate(store, record, package)
     assert saved[-1]["restart_notice"] == {"on": on}
     update_operation._finish(store, record, computer)
     assert saved[-1]["restart_notice"] == {"on": on, "job": "in place" if on else "off"}
