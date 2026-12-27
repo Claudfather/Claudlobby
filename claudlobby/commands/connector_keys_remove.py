@@ -9,8 +9,8 @@ from __future__ import annotations
 from functools import partial
 
 from ..command_result import CommandOutput
-from .connector_keys import (_also, _answers, _data, _names, _s, _several, _to_restart, _whose, at_a_terminal, finish,
-                             refuse_words)
+from .connector_keys import (_addresses, _also, _answers, _data, _names, _s, _several, _to_restart, _whose, at_a_terminal,
+                             finish, refuse_words)
 
 
 def remove(args) -> CommandOutput:
@@ -41,6 +41,7 @@ def _needed_by(change) -> list[str]:
 
 def _instead(change) -> list[str]:
     """What the bots have without it, and what stops working where that is nothing, or does not work already."""
+    from ..credentials import shown_address
     from ..key_listing import CHANNEL
 
     def works(uses) -> str:
@@ -54,7 +55,8 @@ def _instead(change) -> list[str]:
         if not source.level and source.unclear:
             said.append(f"what {_names(bots)} {gets} is not known: {source.unclear}")
         elif source.set is not False:
-            said.append(f"{_names(bots)} {gets} {change.gives(bots[0])}: {source.file}"
+            there = f", {shown_address(source.value)}" if change.is_address and source.value else ""
+            said.append(f"{_names(bots)} {gets} {change.gives(bots[0])}{there}: {source.file}"
                         + (f". Whether that is a value is not known: {source.unclear}" if source.unclear else ""))
         else:
             empty = f" (the line for it in {source.file} is empty)" if source.file and source.level != CHANNEL else ""
@@ -74,18 +76,19 @@ def _own(change) -> list[str]:
 
 def _summary(changes, change) -> list[str]:
     """What there is to say yes to, what it takes away first."""
-    from ..credentials import shown_ending
+    from ..credentials import shown_address, shown_ending
     from ..key_listing import in_words
 
-    value = change.values[-1]
-    what = "an empty line" if not value else shown_ending(value) if value in change.old else "set"
+    value, show = change.values[-1], shown_address if change.is_address else shown_ending
+    what = "an empty line" if not value else show(value) if value in change.old else "set"
     more = f", and {len(change.lines) - 1} more for it above that" if len(change.lines) > 1 else ""
     lines = ["", *_several("Needed by", _needed_by(change)), *_others(change),
              f"  Removes    {change.name}, {what}{more}",
              f"  From       {in_words(change.level, change.bot or '')}: {change.path}", *_several("Instead", _instead(change))]
     if change.left.still or any(source.level and source.set is not False for source in change.then.values()):
         # With nothing instead, or what is not known, there is nothing to test.
-        lines += _answers(change, change.left.enough.values())
+        lines += _answers(change)
+    lines += _addresses(changes)
     if told := {bot for group in change.answers if group.state == "failing" for bot in group.affected}:
         told = sorted(told - {change.context.fleet.manager})
         lines.append(f"  Message    {_names(['the manager', 'the alert chat', *told])} are told of this key problem, unless "
@@ -108,7 +111,8 @@ def _summary(changes, change) -> list[str]:
 
 def _others(change) -> list[str]:
     """Who loses the key in the other teams that read this file too."""
-    lines = _also(change, "they lose it there too, and no restart is offered for them here")
+    lines = _also(change, "they lose it there too, " + "their keys for it are used at another address then, " * change.is_address
+                  + "and no restart is offered for them here")
     return [*lines, *(f"             What each has then: claudlobby --fleet {team} connector keys list"
                       for team in dict.fromkeys(reader.at[0] for reader in change.also if reader.at))]
 
@@ -134,9 +138,7 @@ def _ask_and_remove(terminal, changes) -> CommandOutput:
     if not change.there:
         return CommandOutput(data(), lines=_nothing_there(change))
     terminal.say(f"{change.name}, for {_whose(change) if change.bot else f'the whole of {change.fleet}'}")
-    if change.gets_another or change.left.still:
-        terminal.say("  Asking the provider about what applies instead...")
-    changes.test(change.instead)
+    changes.test(change.instead, lambda: terminal.say("  Asking the provider about what applies instead..."))
     terminal.say(*_summary(changes, change))
     if terminal.ask("Remove it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data(), lines=("Nothing was changed.",))

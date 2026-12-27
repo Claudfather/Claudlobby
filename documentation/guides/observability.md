@@ -42,7 +42,7 @@ Each row gives the event's ID, its time, the bot, the type and the source, and t
 - `reason`, `cause`, `error`, `message`, `detail`, `state` and `outcome` come first, then other texts and true/false, then lists of texts, then numbers. Any other list or object is shown as its size, such as `[3 items]` or `{4 keys}`.
 - A list of texts shows its first entries and how many more there are. `request_id` and empty values are left out.
 - A long value is cut with `…`, and a `…` standing alone at the end says that more fields were left out. `(truncated)` says that the data was too large to keep.
-- The home folder is shown as `~`, and text shaped like a key is shown as `[redacted]`.
+- The home folder is shown as `~`, and text shaped like a key, or standing in a field named like one, is shown as `[redacted]`.
 
 A `bot_restarted` row and the rows of `event list --host` show their data as before. `--json` gives the data as it is recorded.
 

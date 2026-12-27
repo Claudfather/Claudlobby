@@ -45,16 +45,19 @@ server:
       description: OAuth credentials directory
       level: fleet
       secret: false
+      address: false
       scope: instance
     EMAIL:
       description: Google email address
       level: fleet
       secret: false
+      address: false
       scope: instance
     PORT:
       description: MCP server port
       level: fleet
       secret: false
+      address: false
       scope: instance
   tools:
     all:

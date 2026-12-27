@@ -267,6 +267,9 @@ _REF_MISSING = {
 class ValidationReport:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: What is so and is no fault: ``config validate`` says it. No exit status, count or other reader
+    #: takes a note for a warning.
+    notes: list[str] = field(default_factory=list)
     # Each warning's category, keyed by its index in ``warnings``. Keyed, not a
     # parallel list, so a warning appended directly cannot shift every later
     # category onto the wrong message: it has no entry and reads UNCATEGORIZED.
@@ -2938,6 +2941,23 @@ def _validate_mcp_packages(
         report.warn(mcp_kind.get(finding.kind, UNCATEGORIZED), finding.message())
 
 
+def _note_sandbox_off(fleet: FleetConfig, report: ValidationReport) -> None:
+    """One note for the team, naming the bots that declare a sandbox list while their sandbox is off (#1667).
+    No warning: the lists are composed as declared, and a team may keep them while the sandbox is off."""
+    bots = [name for name, bot in fleet.bots.items()
+            if not bot.sandbox.enabled
+            and (bot.sandbox.network_allowed_domains or bot.sandbox.filesystem_allow_write)]
+    if not bots:
+        return
+    if len(bots) > 4:
+        named = f"{', '.join(bots[:4])} and {len(bots) - 4} more"
+    else:
+        named = " and ".join(filter(None, (", ".join(bots[:-1]), bots[-1])))
+    whose, need = ("its", "this bot needs") if len(bots) == 1 else ("their", "these bots need")
+    report.notes.append(f"sandbox.enabled is off for {named}, so {whose} sandbox lists are not applied. "
+                        f"Turn it on once the lists name everything {need}, or remove the lists.")
+
+
 def validate(
     fleet: FleetConfig, paths: Paths, *, migration_reader: MigrationReader | None = None,
 ) -> ValidationReport:
@@ -2988,6 +3008,7 @@ def validate(
                     "library/mcp/<name>.json and library/integrations/<name>.md")
     _validate_mcp_packages(fleet, paths, report)
     _validate_isolation(fleet, paths, report)
+    _note_sandbox_off(fleet, report)
 
     return report
 

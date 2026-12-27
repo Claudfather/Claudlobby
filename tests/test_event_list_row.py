@@ -28,8 +28,8 @@ def _account(data):
 
 def test_the_reason_comes_first_and_lists_of_texts_stand_before_the_numbers():
     assert _account({"count": 3, "paths": ["a.py", "b.py"], "screen": "hit the limit", "ready": True,
-                     "state": "held", "reason": "late"}) == (
-        'reason=late state=held screen="hit the limit" ready=true paths="a.py, b.py" count=3')
+                     "state": "waiting", "reason": "late"}) == (
+        'reason=late state=waiting screen="hit the limit" ready=true paths="a.py, b.py" count=3')
 
 
 def test_other_lists_and_objects_are_a_size_and_come_last():
