@@ -1277,13 +1277,16 @@ def link_over_run(tmp_path, monkeypatch):  # noqa: F811
 @pytest.fixture
 def first_setup(owner_clock, tmp_path, monkeypatch):
     """The computer guide on a computer nobody has set up yet, from its first card to its last."""
+    from claudlobby.update_job import RESTART_NOTICE, RUN
     samples, website = Samples(), guide._WORKSPACE_ORIGINS
     computer = link_run.Computer(tmp_path, monkeypatch)
     case, home = computer.case, tmp_path / "home"
     # The user's own unit folder, which a new computer doesn't have yet.
     units = case.directory = case.native.directory = computer.profile.units = home / ".config/systemd/user"
     case.scope["directory"] = str(units)
-    samples.say(update_job_label(case.installation), update_job_label(SimpleNamespace(directory=INSTALLED)))
+    for word in (RUN, RESTART_NOTICE):
+        samples.say(update_job_label(case.installation, word),
+                    update_job_label(SimpleNamespace(directory=INSTALLED), word))
     samples.say(case.installation.directory, INSTALLED)
     samples.say(case.root.resolve(), DATA)
     samples.say(case.settings, str(computer.profile.policy))

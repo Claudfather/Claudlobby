@@ -84,7 +84,7 @@ built by one emitter (`_write_timer_units` in `composer.py`) for both:
 | `randomized_delay` | int (seconds) | both | `0` | systemd `RandomizedDelaySec=` — start jitter, used to desync calendar jobs across multi-fleet hosts hitting one shared resource (e.g. a daily job against one provider's API). Not for interval jobs: on an anchored one it delays each run and can move it into another unit's second; on one that keeps `OnUnitActiveSec=` each tick counts from the last start, so it lengthens the cadence, and with `FixedRandomDelay=` each unit gets a period of its own. The slots (see `startup_delay`) are what spread interval jobs on one host. They can't tell two hosts apart, so `vault-sync`, whose hosts share a remote, keeps a delay. No launchd equivalent. |
 | `slot` | bool | both | `false` | Calendar jobs: runs this copy in its owner's slot, in the order `startup_delay` describes. The first slot keeps the declared time, each later one runs a minute after the one before it, and the host's jobs take the slot after the last fleet's, so each copy is due in its own minute and, at the default `AccuracySec=60`, starts within it. launchd's copies move too. Only one plain time of day (`HH:MM` or `HH:MM:SS`) moves, and only within its day: any other expression, or a copy that would pass midnight, keeps its declared form. Inert on an interval job. Today `reload-fleet` and `connector-copies` declare it. |
 | `enroll` | bool | both | shape-dependent | Dormancy control. **The enforcement mechanism, and even the default polarity, differ by scope and shape** — see [Dormancy](#dormancy-enroll-semantics-differ-by-scope). Do not assume it behaves the same everywhere in this file. |
-| `unit` | string | `host.jobs` only | — | The only recognized value is `"service"` — see below. Declaring it under `defaults.jobs` has no effect; `compose_fleet_timers` never reads it. |
+| `unit` | string | `host.jobs` only | — | `"service"`, or `"updater"` for `update-restart-notice` alone — see below for both. Declaring it under `defaults.jobs` has no effect; `compose_fleet_timers` never reads it. |
 
 ### Scheduling caveat: launchd only sees the first `HH:MM`
 
@@ -165,6 +165,7 @@ leftover flag without anyone maintaining a list.
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
 | `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start) |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
+| `update-restart-notice` | **on** | host job | system.yaml enroll | host.jobs.update-restart-notice.enroll: false in this host's override, ~/.config/claudlobby/system.yaml, then claudlobby host update apply; its end removes the unit |
 
 <!-- END GENERATED: switches -->
 
@@ -216,6 +217,7 @@ the rendered table all read it that way.
 | `vault-sync` | every 900s | — | 120s | `false` |
 | `plane-owner` | — (`unit: service`) | — | — | `false` |
 | `boot-capture` | every 30s | — | — | `false` |
+| `update-restart-notice` | at each start of the computer (`unit: updater`) | — | — | `true` |
 
 What each script does is documented in the root `CLAUDE.md`'s "Key lifecycle
 scripts" table — this doc covers the config shape, not the script bodies.
@@ -243,6 +245,20 @@ no `.timer` sibling. On macOS the same update enrolls the service plist.
 Arming (`enroll: true`, then `claudlobby host update apply`) uses the
 managed Git updater. Removing an already-declared native consumer is currently
 refused; changing `enroll` to `false` is not a supported teardown recipe.
+
+### `unit: updater` — the notice of a restart
+
+`update-restart-notice` tells the alert chat that the computer restarted in the
+middle of a host update. An update stops every unit that the composer makes and
+moves it away, so the composer makes none of this one (`composed_host_jobs`,
+`claudlobby/config.py`). The end of an update puts the unit in beside the
+updater's own job, or takes it away (`set_restart_notice`,
+`claudlobby/update_job.py`), but only once everything is back: after an update
+that left something down, the unit stays as it was until `claudlobby host update
+continue` or the next update has brought it back. `enroll` is its only setting: `false`, then
+`claudlobby host update apply`, removes the unit, and no later update brings it
+back. No other job can have this unit. `claudlobby host job run` refuses it,
+because it runs by itself when the computer starts.
 
 ### `host.boot` — boot admission and readiness policy
 

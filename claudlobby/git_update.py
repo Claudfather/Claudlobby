@@ -1909,7 +1909,8 @@ def _run_points(record):
 def _ended_silently(record):
     """`stopped` for a run whose process ended without saving an outcome: it was killed, or the computer went down."""
     ended = (f"at or after {_utc(max(point['at'] for point in _run_points(record)))}, without giving a reason: "
-             "its process ended before it could save one.")
+             "its process ended before it could save one"
+             + (", and the computer has restarted since." if _restarted(record) else "."))
     return {"message": unhealthy_words(record, also=f"The last run stopped too, {ended}")
                        or f"The update stopped during {record['phase']}, {ended}" + _bring_back(record),
             "next": _CONTINUE}
@@ -1921,6 +1922,35 @@ def _status_now(installation, record):
         return job_now(installation, record) if record is not None else {}
     except _READ_ERRORS:
         return {}
+
+
+def _boot():
+    """The ID of this start of the computer, or None where it can't be read."""
+    try:
+        said = (subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True,
+                               timeout=5, check=True, env={"LC_ALL": "C"}).stdout if sys.platform == "darwin" else
+                Path("/proc/sys/kernel/random/boot_id").read_text())
+        return str(uuid.UUID(said.strip()))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _restarted(record):
+    """Whether the computer started anew since the last run of this update. False where either start can't be told."""
+    before, now = (record.get("runner_progress") or {}).get("boot"), _boot()
+    return before is not None and now is not None and before != now
+
+
+def _cut_by_restart(record):
+    """Whether the computer restarted while a run of this update was at work. A run that stops by itself saves how it
+    ended. One that lost its power saved nothing, and one that a shutdown ended saved that SIGTERM did it, as it does
+    when a person ends it that way."""
+    return _restarted(record) and (not record.get("job_outcome") or record["runner_progress"].get("ended") == "SIGTERM")
+
+
+def _turns_bots_away(record):
+    """Whether the launcher refuses every start of a bot, whoever asks for it (`installation._check_maintenance`)."""
+    return record.get("maintenance") is True or record["phase"] not in {"prepare", "commit", "restore", "done"}
 
 
 def _begin_progress(record, *, entering):
@@ -1950,7 +1980,7 @@ def _begin_progress(record, *, entering):
     facts = record["runner_progress"] = {
         "request_id": record["request_id"], "attempt": record["job_dispatch"]["attempt"],
         "entry_seq": previous.get("entry_seq", 0) + int(entering),
-        "phase": phase, "prior_error": prior,
+        "phase": phase, "prior_error": prior, "boot": _boot(),
     }
     if entering:
         facts["pid"] = os.getpid()
@@ -2901,8 +2931,9 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
-    if said := _not_recorded(store.load()):
-        _say(f"claudlobby update: {said}")
+    for words in (_not_recorded, _restart_notice_failed):
+        if said := words(store.load()):
+            _say(f"claudlobby update: {said}")
     if said := away_words(store.load()):
         _say(f"claudlobby update: {said}")
     try:
@@ -2928,6 +2959,18 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _restart_notice_failed(record):
+    """What status says of a finished update that could not put the notice of a restart in or take it away, or None."""
+    job = record.get("restart_notice") or {}
+    said = str(job.get("job") or "")
+    if not said.startswith("failed: ") or not healthy_done(record):
+        return None
+    return ("The update is done and its bots are back, but the job update-restart-notice, which tells the alert chat "
+            "when the computer restarts in the middle of an update, could not be "
+            f"{'put in' if job['on'] else 'taken away'}: {said.removeprefix('failed: ').rstrip('.')}. "
+            "The next update tries again.")
 
 
 def _not_recorded(record):
@@ -4620,8 +4663,10 @@ def stopped_view(record):
 
 
 def _bring_back(record, reason=""):
-    """The end of a `stopped` message when bots are down or may be: that they are, and what starts them again."""
-    bots = ". ".join(filter(None, (_bots_down(record), _bots_told_to_start(record))))
+    """The end of a `stopped` message when bots are down or may be: that they are, and what starts them again. A restart
+    of the computer ended those that the update had not stopped yet, too."""
+    bots = ("No bot can start until the update ends" if _restarted(record) and _turns_bots_away(record) else
+            ". ".join(filter(None, (_bots_down(record), _bots_told_to_start(record)))))
     return ((" " if not reason or reason.endswith(".") else ". ")
             + f"{bots}: claudlobby host update continue finishes the update and starts what it stopped.") if bots else ""
 
@@ -4997,6 +5042,8 @@ def _record_outcome(store, *, returned, entered, proven, failure):
         record["job_outcome"] = {"attempt": dispatch["attempt"], "at": _epoch(),
                                  "result": "refused" if not entered else
                                  "finished" if returned or not _pending(record) else "unfinished"}
+        if isinstance(failure, _Ended) and record.get("runner_progress"):
+            record["runner_progress"]["ended"] = "SIGTERM"  # `_cut_by_restart` asks for it; the next run drops it
     store.save(record)
 
 
@@ -5207,7 +5254,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    finished = " ".join(filter(None, (_candidate_kept(record), _not_recorded(record)))) if record.get("job_outcome") else ""
+    finished = (" ".join(filter(None, (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record))))
+                if record.get("job_outcome") else "")
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
@@ -6026,7 +6074,7 @@ def _last_words(installation, frame, away):
         return _closed_since(UpdateStore(installation), record) or "The change was refused. Nothing was changed.", 6
     if frame["state"] == "healthy":
         said = f"{_run_name(record) if record else 'The update'} is done, and all that it had to start is running."
-        left = (_candidate_kept(record), _not_recorded(record)) if record else ()
+        left = (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record)) if record else ()
         return " ".join(filter(None, (said, away, *left))), 0
     if ended is not None:
         said, command = ended["message"], ended.get("next", _CONTINUE)
@@ -6408,6 +6456,83 @@ def _plan_cli(installation, argv):
     return 6  # A forecast cannot yet prove the effective settings or exact effects.
 
 
+#: Seconds that the notice of a restart waits for the network at most, and between two looks.
+_RESTART_WAIT, _RESTART_LOOK = 3600, 15
+
+
+def _restart_text(root, record):
+    """The message about a restart that cut a run of an update, or None when there is nothing to tell. A preparation has
+    stopped nothing: its bots start with the computer."""
+    if (record is None or record["phase"] in {"prepare", "done"} or not _continues(record)
+            or not _cut_by_restart(record)):
+        return None
+    if not _turns_bots_away(record):
+        bots = _own_bots(record)
+        left = sum(row.get("stop") == "done" and not _unit_done(row, "restore") for row in bots)
+        stands = f"The update has not started {left} of {len(bots)} bots again yet. " if left else ""
+    else:
+        stands = "No bot can start until the update ends. "
+    request = record["request_id"]
+    pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    return ("FLEET ALERT: The computer restarted in the middle of a host update "
+            f"(root {root}, phase {record['phase']}). {stands}To go on with it and bring the bots back, run "
+            f"`claudlobby host update continue{pin}` from a shell outside any bot session.")
+
+
+def _carrier_answers():
+    """Whether the alert chat's service can be reached, without sending it anything."""
+    import socket
+    try:
+        socket.create_connection(("api.telegram.org", 443), 5).close()
+    except OSError:
+        return False
+    return True
+
+
+def tell_restart(installation):
+    """Tell the alert chat, once for each run that was cut, that the computer restarted in the middle of an update.
+
+    The service manager runs this when the computer starts. It only tells: it takes no lock of the update and never
+    goes on with it. A send that failed may still have arrived, so there is one try, and its mark is written before
+    it: a run that is cut off, or a second one, sends nothing more. The network can come up after this job, so it
+    waits for that first. True when the message went out.
+    """
+    store, subject = UpdateStore(installation), "the computer restarted in the middle of this update"
+    record = store.load()
+    if _restart_text(store.root, record) is None:
+        return False
+    # The run that was cut, by the start of the computer in which it ran. A later restart finds the same one.
+    run = [record["request_id"], record["runner_progress"]["boot"]]
+    descriptor = os.open(store.state / "update-restart.json", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "rb+", buffering=0) as mark:
+        try:
+            fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False  # another run of this job is at it
+        try:
+            if json.load(mark) == run:
+                return False
+        except ValueError:
+            pass
+        until = time.monotonic() + _RESTART_WAIT
+        while not _carrier_answers():
+            if time.monotonic() >= until:
+                _say(f"claudlobby update: nobody was told that {subject}: the alert chat could not be reached")
+                return False
+            time.sleep(_RESTART_LOOK)
+        if _restart_text(store.root, store.load()) is None:
+            return False  # somebody went on with it meanwhile
+        said = json.dumps(run).encode()
+        try:  # in place: the lock is on this very file
+            os.pwrite(descriptor, said, 0)
+            os.ftruncate(descriptor, len(said))
+            os.fsync(descriptor)
+        except OSError as exc:
+            _say(f"claudlobby update: nobody was told that {subject}: its mark cannot be written: {type(exc).__name__}")
+            return False
+        return bool(_notify(store, subject, lambda record: _restart_text(store.root, record)))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     directory = Path(__file__).absolute().parent.parent
@@ -6421,6 +6546,10 @@ def main(argv=None):
         # match it exactly.
         os.umask(0o077)
         _run_native_update(installation)
+        return 0
+    if argv == ["_restart-notice"]:  # the second fixed job, which the service manager runs when the computer starts
+        os.umask(0o077)
+        tell_restart(installation)
         return 0
     if namespace["_update_route"](argv) == "mission":
         return _mission_status_cli(installation, argv)

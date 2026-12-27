@@ -179,6 +179,9 @@ class Switch:
     #: an opt-out whose off value Git update REFUSES, before it stops any bot:
     #: its disarm line names that refusal instead of offering the value
     off_refused: bool = False
+    #: ENROLL_HOST only: the end of an update puts the unit in or takes it away
+    #: itself, so off is an ordinary setting here and no update refuses it
+    update_owns_unit: bool = False
     #: COMPOSE_BOT only: when what the key composes takes effect, once the
     #: setting is applied. The defaults are the deny-rule shape #1665 set;
     #: a key whose file is read at SESSION START (#1604's .mcp.json) must say
@@ -235,7 +238,8 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
             f"{key}: true in this host's override, ~/.config/claudlobby/system.yaml"
             f" (host jobs bypass the fleet merge){extra}, then {APPLY_SETTINGS}",
             f"{key}: false in this host's override, ~/.config/claudlobby/system.yaml"
-            "; removing an existing native consumer is currently refused by Git update",
+            + (f", then {APPLY_SETTINGS}; its end removes the unit" if sw.update_owns_unit else
+               "; removing an existing native consumer is currently refused by Git update"),
         )
     key = sw.config or f"defaults.jobs.{sw.job}.enroll"
     extra = f" (plus {sw.config_extra})" if sw.config_extra else ""
@@ -488,6 +492,17 @@ SWITCHES: tuple[Switch, ...] = (
              "one fleet link (state/bin/claude) in a single rename, keeping "
              "the previous version — no sudo, and a failed install never "
              "reaches a bot",
+    ),
+    Switch(
+        key="update-restart-notice",
+        scope=HOST_JOB,
+        polarity=OPT_OUT,
+        carrier=ENROLL_HOST,
+        job="update-restart-notice",
+        update_owns_unit=True,
+        what="tell the alert chat, once for each restart, that the computer "
+             "restarted in the middle of a host update, which stays stopped "
+             "until a person goes on with it",
     ),
     Switch(
         key="boot-capture",
@@ -906,7 +921,7 @@ def resolve(
     and say so, because the fleet tier was never read.
     """
     from . import env_tiers as _env_tiers
-    from .config import load_host_jobs
+    from .config import load_all_host_jobs
 
     unresolved = False
     if cascade is None:
@@ -921,7 +936,7 @@ def resolve(
 
     host_jobs_unread = ""
     try:
-        host_jobs = load_host_jobs()
+        host_jobs = load_all_host_jobs()
     except Exception as exc:  # noqa: BLE001 — a broken system.yaml must not kill the table
         # ...and must not be rendered as the shipped default either. An empty
         # dict reads as "every job as shipped", so a refused override that
