@@ -22,7 +22,7 @@ import platform
 import re
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -582,6 +582,7 @@ def collect_fleet_status(
     # The plane, opened ONCE: the newest heartbeat per bot (heartbeat + pane
     # state) and the heartbeat series (utilization). Unreachable is not
     # empty — every bot then carries the reason and its columns say unknown.
+    newest: dict[str, dict] = {}
     heartbeats: dict[str, tuple[datetime, str]] = {}
     first_calls: dict[str, dict] = {}
     verdicts: dict[str, dict] = {}
@@ -652,6 +653,8 @@ def collect_fleet_status(
         bs.session_undetermined = bot_id in unanswered
         bs.process = (session_process.SessionProcess(reason=SESSION_SILENT)
                       if processes and bs.session_undetermined else session_processes.get(bot_id))
+        key = bot_id.lower()
+        bs.process = _with_idle_cpu(bs.process, newest.get(key, {}).get("value"), heartbeats.get(key, (None,))[0], now)
 
         # service supervision — key off the BOT_SERVICE label the installer
         # names the unit after (com.<fleet>.<bot>), not the bare bot id.
@@ -981,6 +984,35 @@ def _memory_display(bs: BotStatus) -> str:
     return _mebibytes(bs.process.resident_kib + (bs.process.swapped_kib or 0))
 
 
+def _with_idle_cpu(process, value: str | None, at: datetime | None, now: datetime):
+    """The process with the idle CPU that its bot's newest heartbeat carries (#3262), if that is a reading of it."""
+    if process is None or process.age_secs is None or at is None:
+        return process
+    try:
+        said = json.loads(value)["idle_cpu"]
+        read = at - timedelta(seconds=int(said["age_s"]))
+        # a reading older than the process is of another one that had its number
+        if said["pid"] != process.pid or (now - read).total_seconds() > process.age_secs:
+            return process
+        return replace(process, idle_cpu_pct=float(said["pct"]), idle_cpu_at=read.isoformat())
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return process
+
+
+def _idle_cpu_display(bs: BotStatus) -> str:
+    """The share of one core that process takes while no turn runs."""
+    if bs.process is None:
+        return _dim("--")
+    return _yellow("?") if bs.process.idle_cpu_pct is None else f"{bs.process.idle_cpu_pct:.1f}%"
+
+
+def _idle_cpu_detail(process: session_process.SessionProcess, now: datetime) -> str:
+    if process.idle_cpu_pct is None:
+        return "not known (no reading of this process was found)"
+    ago = (now - datetime.fromisoformat(process.idle_cpu_at)).total_seconds()
+    return f"{process.idle_cpu_pct:.1f}% of one core, read {_fmt_duration(max(0, ago))} ago"
+
+
 def _process_detail(process: session_process.SessionProcess) -> str:
     if process.age_secs is None:
         return f"not known ({process.reason})"
@@ -1028,6 +1060,7 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         f"{'CONTEXT':<7}  "
         f"{'UP FOR':<7}  "
         f"{'MEMORY':<9}  "
+        f"{'IDLE CPU':<8}  "
         f"ACTIVITY"
     )
     lines.append(_dim(hdr))
@@ -1066,6 +1099,7 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
             f"{_pad(_context_display(bs), 7)}  "
             f"{_pad(_age_display(bs), 7)}  "
             f"{_pad(_memory_display(bs), 9)}  "
+            f"{_pad(_idle_cpu_display(bs), 8)}  "
             f"{activity_display}"
         )
         lines.append(row)
@@ -1190,6 +1224,7 @@ def format_bot_detail(bs: BotStatus) -> str:
     lines.append(f"  Context:    {_context_detail(bs.context)}")
     if bs.process is not None:
         lines.append(f"  Process:    {_process_detail(bs.process)}")
+        lines.append(f"  Idle CPU:   {_idle_cpu_detail(bs.process, now)}")
 
     if bs.current_task:
         of = (f" (1 of {bs.open_assignments} open)"
@@ -1263,7 +1298,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # (#2979) is null with them.
                 "context": bs.context,
                 # The session's process, null without a session (#3262). What was not read is null with a
-                # reason, never 0; on a Mac nothing says what is swapped out.
+                # reason, never 0; on a Mac nothing says what is swapped out. Its idle CPU is keepalive's last
+                # reading of this same process, with the time it was read.
                 "process": bs.process and asdict(bs.process),
                 "current_task": bs.current_task,
                 "open_assignments": bs.open_assignments,

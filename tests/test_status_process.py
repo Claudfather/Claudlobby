@@ -11,14 +11,17 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
 
 from claudlobby import brief_bots, session_process
+from claudlobby.plane.emit_api import emit_batch
 from claudlobby.session_process import GONE, NO_SIZE, NOT_LISTED, NOT_NAMED, SessionProcess
 from claudlobby.status import (SESSION_SILENT, _check_tmux_sessions, collect_fleet_status, format_bot_detail,
                                format_json, format_table)
+from tests.plane_setup import initialize_plane
 from tests.test_fleet_pulse_events_plane import needs_tmux
 from tests.test_status import REPO, mock_fleet, mock_paths, no_color  # noqa: F401
 
@@ -208,19 +211,20 @@ def status(fleet, paths, rows, *, pids, silent=()):
             for bs, line in zip(found, table)}
 
 
-def process_line(bs):
-    return next((line.strip() for line in format_bot_detail(bs).splitlines() if "Process:" in line), None)
+def process_line(bs, name="Process:"):
+    return next((line.strip() for line in format_bot_detail(bs).splitlines() if name in line), None)
 
 
 def test_the_table_the_detail_and_the_json_say_the_same(mock_fleet, mock_paths, no_color):  # noqa: F811
     found = status(mock_fleet, mock_paths, {100: (1, AGE, 1200 * MIB)}, pids={"alice": 100})
     alice, row, cells = found["alice"]
-    assert row == {"pid": 100, "age_secs": AGE, "resident_kib": 1200 * MIB, "swapped_kib": 100 * MIB, "reason": None}
-    assert [cell.strip() for cell in cells if cell.strip()] == ["12d2h", "1,300 MiB"]
+    assert row == {"pid": 100, "age_secs": AGE, "resident_kib": 1200 * MIB, "swapped_kib": 100 * MIB, "reason": None,
+                   "idle_cpu_pct": None, "idle_cpu_at": None}
+    assert [cell.strip() for cell in cells if cell.strip()] == ["12d2h", "1,300 MiB", "?"]
     assert process_line(alice) == "Process:    up 12d2h, 1,300 MiB of memory, 100 MiB of it swapped out"
     bob, row, cells = found["bob"]
     assert row is None and process_line(bob) is None, "no session, no process"
-    assert [cell.strip() for cell in cells if cell.strip()] == ["--", "--"]
+    assert [cell.strip() for cell in cells if cell.strip()] == ["--", "--", "--"]
 
 
 @pytest.mark.parametrize("rows, pid, reason", [
@@ -228,15 +232,16 @@ def test_the_table_the_detail_and_the_json_say_the_same(mock_fleet, mock_paths, 
 def test_what_was_not_read_is_not_known_and_never_zero(mock_fleet, mock_paths, no_color,  # noqa: F811
                                                        rows, pid, reason):
     bs, row, cells = status(mock_fleet, mock_paths, rows, pids={"alice": pid})["alice"]
-    assert row == {"pid": pid, "age_secs": None, "resident_kib": None, "swapped_kib": None, "reason": reason}
-    assert [cell.strip() for cell in cells if cell.strip()] == ["?", "?"]
+    assert row == {"pid": pid, "age_secs": None, "resident_kib": None, "swapped_kib": None, "reason": reason,
+                   "idle_cpu_pct": None, "idle_cpu_at": None}
+    assert [cell.strip() for cell in cells if cell.strip()] == ["?", "?", "?"]
     assert process_line(bs) == f"Process:    not known ({reason})"
 
 
 def test_a_session_that_did_not_answer_has_a_process_nobody_knows(mock_fleet, mock_paths, no_color):  # noqa: F811
     bs, row, cells = status(mock_fleet, mock_paths, {}, pids={}, silent={"alice"})["alice"]
     assert row["reason"] == SESSION_SILENT and row["pid"] is None and row["age_secs"] is None
-    assert [cell.strip() for cell in cells if cell.strip()] == ["?", "?"]
+    assert [cell.strip() for cell in cells if cell.strip()] == ["?", "?", "?"]
     assert process_line(bs) == f"Process:    not known ({SESSION_SILENT})"
 
 
@@ -246,6 +251,56 @@ def test_an_age_without_a_size_and_a_mac_are_said_as_they_are():
     assert _process_detail(SessionProcess(100, 125, reason=NO_SIZE)) == f"up 2m, {NO_SIZE}"
     assert _process_detail(SessionProcess(100, 125, 2048)) == (
         "up 2m, 2 MiB of memory (what is swapped out is not known)")
+
+
+# --- the idle CPU that keepalive's heartbeat carries ----------------------------------
+
+
+def beats(paths, **said):
+    """The newest heartbeat of each bot, a minute old, on a made-up plane."""
+    at = datetime.now(timezone.utc) - timedelta(seconds=60)
+    (paths.root / "state/plane").mkdir(parents=True, exist_ok=True)
+    initialize_plane(paths.root)
+    out = emit_batch(paths.root, [{
+        "event_type": "metric_sample", "emitter": "keepalive", "fleet": "test-fleet", "occurred_at": at.isoformat(),
+        "payload": {"subject_kind": "bot_instance", "subject": f"bot:test-fleet/{bot}", "metric": "bot.heartbeat",
+                    "value": {"state": "IDLE", **value}}} for bot, value in said.items()])
+    assert all(one.status == "committed" for one in out), out
+    return at
+
+
+def test_the_idle_cpu_is_said_with_its_age_and_only_of_the_same_process(mock_fleet, mock_paths,  # noqa: F811
+                                                                        no_color):  # noqa: F811
+    at = beats(mock_paths, alice={"idle_cpu": {"pid": 100, "pct": 27.2, "age_s": 60}},
+               bob={"idle_cpu": {"pid": 150, "pct": 3.0, "age_s": 60}})
+    found = status(mock_fleet, mock_paths, {100: (1, AGE, 5), 200: (1, AGE, 5)}, pids={"alice": 100, "bob": 200})
+    alice, row, cells = found["alice"]
+    assert (row["idle_cpu_pct"], row["idle_cpu_at"]) == (27.2, (at - timedelta(seconds=60)).isoformat())
+    assert [cell.strip() for cell in cells if cell.strip()][-1] == "27.2%"
+    assert process_line(alice, "Idle CPU:") == "Idle CPU:   27.2% of one core, read 2m ago"
+    bob, row, cells = found["bob"]
+    assert (row["idle_cpu_pct"], row["idle_cpu_at"]) == (None, None), "that was the process before this one"
+    assert [cell.strip() for cell in cells if cell.strip()][-1] == "?"
+    assert process_line(bob, "Idle CPU:") == "Idle CPU:   not known (no reading of this process was found)"
+
+
+@pytest.mark.parametrize("value", [
+    None, "no json", "7", '{"state": "IDLE"}', '{"idle_cpu": 7}', '{"idle_cpu": {"pid": 100}}',
+    '{"idle_cpu": {"pid": 100, "pct": null, "age_s": 5}}', '{"idle_cpu": {"pid": 100, "pct": 2.5, "age_s": "x"}}',
+    '{"idle_cpu": {"pid": 101, "pct": 2.5, "age_s": 5}}', '{"idle_cpu": {"pid": 100, "pct": 2.5, "age_s": 600}}',
+], ids=["no heartbeat", "no json", "a number", "not in it", "a number in it", "no share", "null", "no age",
+        "another process", "older than the process"])
+def test_what_no_heartbeat_says_of_this_process_stays_unknown(value):
+    from claudlobby.status import _with_idle_cpu
+
+    now = datetime.now(timezone.utc)
+    process = SessionProcess(100, 300, 5, 0)
+    assert _with_idle_cpu(process, value, now, now) == process
+    good = '{"idle_cpu": {"pid": 100, "pct": 2.5, "age_s": 5}}'
+    assert _with_idle_cpu(process, good, now, now).idle_cpu_pct == 2.5
+    assert _with_idle_cpu(process, good, None, now) == process
+    for one in (None, SessionProcess(100, reason=GONE)):
+        assert _with_idle_cpu(one, good, now, now) == one, "nothing to say it of"
 
 
 def test_the_brief_shows_neither_and_so_asks_for_neither(mock_fleet, mock_paths):  # noqa: F811
