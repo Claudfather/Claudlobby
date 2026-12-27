@@ -236,7 +236,7 @@ def dispatch(args) -> CommandOutput:
 
 def _dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
-    from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused,
+    from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused, LeftAlone,
                                   SessionStillExiting, TelegramTokenMissing, BotWaitsAtFirstUse, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
     from ..bot_stop import StopCancelResult, StopPending, cancel_stop, carry_out, stop_bot
@@ -296,6 +296,9 @@ def _dispatch(args) -> CommandOutput:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
         if action == "stop" and exc.skip_reason == "stopping":
             data["state"] = "stopping"
+        if isinstance(exc, LeftAlone):
+            data["left_alone"] = exc.note.data()
+            raise CommandFailure("conflict", str(exc), data=data, hint=exc.hint) from exc
         if isinstance(exc, StopPending):
             data.update(state="stopping", waits_for=exc.waits_for)
             if exc.waits_on:

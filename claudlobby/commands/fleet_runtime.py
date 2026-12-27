@@ -16,6 +16,13 @@ def _cancel_data(result) -> dict:
             **({"lead_kept": result.lead_kept} if result.lead_kept else {})}
 
 
+def _left_out_line(row, done: str) -> str:
+    """The bot's line when a note kept it out of the sweep."""
+    from ..leave_alone import refusal
+
+    return f"{row.fleet}/{row.bot}: {refusal(row.bot, done, **row.left_alone).removeprefix(f'{row.bot} is ')}"
+
+
 def dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
@@ -102,11 +109,15 @@ def dispatch(args) -> CommandOutput:
                     "requested": result.action, "workers_only": result.workers_only,
                     "completed": [asdict(bot) for bot in result.completed], "failed_bot": None, "failed_bots": [], **runtime_provenance(result)}
             # under each bot, what bot start or stop prints about its record (#2243)
+            done = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
             lines = tuple(line for bot in result.completed for line in (
                 stopping_lines(bot)[0] if bot.state == "stopping" else
+                _left_out_line(bot, done) if bot.left_alone else
                 f"{bot.fleet}/{bot.bot}: {bot.state}; readiness={bot.readiness}",
                 *(f"{bot.fleet}/{bot.bot}: {note}" for note in (
                     *lifecycle_notes(bot), *(restart_notes(bot) if action == "restart" else ())))))
+            if any(bot.left_alone for bot in result.completed):
+                lines += ("To do it anyway, take the note away first: bot leave-alone BOT --end",)
             waiting = [bot for bot in result.completed if bot.state == "stopping"]
             if waiting:
                 stop = f"fleet stop{' --workers' if result.workers_only else ''}"

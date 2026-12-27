@@ -23,7 +23,7 @@ def _read(args) -> CommandOutput:
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
     from ..message_queries import (MessageQueryError, list_messages, receipt, resolve_message_reference,
-                                   show_message, wait_for_reply)
+                                   show_message_and_request, wait_for_reply)
     from ..operation_context import (
         OperationContextError, OperationContextUnavailableError, _MissingHumanIdentity,
         _local_operator_alias, bind_task_context, resolve_operation_scope,
@@ -58,8 +58,8 @@ def _read(args) -> CommandOutput:
             message_id = resolve_message_reference(ctx, args.message_id)
 
         if args.public_command == "message.show":
-            message = show_message(ctx, message_id)
-            data = {"message": asdict(message)}
+            message, sent = show_message_and_request(ctx, message_id)
+            data = {"message": {**asdict(message), **sent}}
             header = (f"{message.message_id}\t{message.sender.alias}\t"
                       f"{message.destination.alias if message.destination else '-'}\t{message.content}")
             if message.content == "withheld":
@@ -68,6 +68,8 @@ def _read(args) -> CommandOutput:
                 lines = (header, message.body or "", "[content partial]")
             else:
                 lines = (header, message.body if message.body is not None else "[content unavailable]")
+            if sent:  # always the second line, so a body cannot pose as it
+                lines = (header, f"request {sent['request_id'] or '-'}", *lines[1:])
             lines = note_prefix(data, lines, args.message_id, message.message_id)
         elif args.public_command == "message.receipt":
             observation = receipt(ctx, message_id, destination=args.destination, wait=args.wait)

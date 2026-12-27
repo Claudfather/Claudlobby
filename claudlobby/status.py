@@ -30,7 +30,7 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
-from . import first_use, planned_restart, session_process, stop_request
+from . import first_use, leave_alone, planned_restart, session_process, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_queries import read_instructions
 from .task_state import TaskSnapshot
@@ -146,6 +146,8 @@ class BotStatus:
     # every-minute job, which would finish it, has stopped looking
     stopping: stop_request.StopRequest | str | None = None  # or stop_request.UNREADABLE
     stopping_nobody_looks: bool = False
+    # the note that nothing restarts or stops this bot for now (leave_alone.py)
+    left_alone: leave_alone.Note | None = None
     # state "restarting": since when an update, which brings the bot back itself, has it on its list
     restarting_since: str | None = None
     # a turn that needs a look (#2206), None for every other: {"state", "since", "error"} (_turn)
@@ -731,6 +733,7 @@ def collect_fleet_status(
             bs.stopping = stop_request.on_record(paths.root, bot_dir)
             bs.stopping_nobody_looks = (isinstance(bs.stopping, stop_request.StopRequest)
                                         and stop_request.nobody_looks(bot_dir, bs.stopping))
+        bs.left_alone = leave_alone.standing(bot_dir)  # of a stopped one too: `bot start` refuses for it
 
         results.append(bs)
 
@@ -1107,11 +1110,14 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
     waiting = [bs for bs in statuses if bs.stopping is not None]
     turns = [bs for bs in statuses if bs.turn]
     unseen = [bs for bs in statuses if bs.session_undetermined]
-    if waiting or turns or unseen:
+    alone = [bs for bs in statuses if bs.left_alone]
+    if waiting or alone or turns or unseen:
         lines.append("")
     for bs in waiting:
         lines.append(f"  {bs.name}: {_stopping_note(bs)}"
                      + (f" {stop_request.NOBODY_LOOKS}" if bs.stopping_nobody_looks else ""))
+    lines += [f"  {bs.name}: " + bs.left_alone.line(
+        bs.name, gone=not bs.tmux_alive and not bs.session_undetermined) for bs in alone]
     lines += [f"  {bs.name}: {_turn_note(bs.turn, now)}" for bs in turns]
     lines += [f"  {bs.name}: {_SILENT_NOTE}" for bs in unseen]
 
@@ -1204,6 +1210,12 @@ def format_bot_detail(bs: BotStatus) -> str:
             lines += [f"              {hint}" for hint in stop_request.waiting_hints(
                 bs.name, now=bs.stopping.mode == stop_request.NOW, waits_for=bs.stopping.waits_for,
                 nobody=bs.stopping_nobody_looks, begun=bs.stopping.begun)]
+    if bs.left_alone and bs.left_alone.by is None:
+        lines.append(f"  Left alone: {bs.left_alone.line(bs.name)}")
+    elif bs.left_alone:
+        lines += [f"  Left alone: until {bs.left_alone.end} (set {bs.left_alone.since} by {bs.left_alone.by}): "
+                  f"{bs.left_alone.reason}",
+                  f"              To take the note away, run bot leave-alone {bs.name} --end."]
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     if bs.first_use:
@@ -1319,6 +1331,11 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # null unless the turn needs a look: `state` is "quiet", "failed" or "cut_off"
                 "turn": bs.turn,
                 **stopping_facts(bs),
+                # null unless a note stands that nothing restarts or stops this bot; `state` is "set", or
+                # "unreadable" with only `until` known
+                "left_alone": bs.left_alone and {
+                    "state": "unreadable" if bs.left_alone.by is None else "set", **bs.left_alone.data(),
+                    "set_at": bs.left_alone.since},
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
                 # null unless state is "first_use": the screen, and what to do

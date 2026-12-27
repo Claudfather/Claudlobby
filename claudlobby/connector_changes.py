@@ -63,7 +63,7 @@ from typing import Any, Callable, NamedTuple
 import unicodedata
 from urllib.parse import unquote
 
-from . import dotenv, env_tiers, key_addresses, key_problems, session_environment, stop_request
+from . import dotenv, env_tiers, key_addresses, key_problems, leave_alone, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
 from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_address, shown_ending, unset
@@ -807,6 +807,8 @@ class KeyChange:
     had_it: set[str] = field(default_factory=set)
     #: The bots with a stop on record, which run on until it is carried out or taken back.
     stopping: frozenset[str] = frozenset()
+    #: The bots that somebody asked to be left alone for now, each with that note.
+    alone: dict[str, leave_alone.Note] = field(default_factory=dict)
     #: Where it found an old key as text, each file with the number of the line, and the files it could not read.
     written: list[tuple[Path, int]] = field(default_factory=list)
     unreadable: list[Path] = field(default_factory=list)
@@ -1079,9 +1081,9 @@ class KeyChange:
     def read_again(self) -> None:
         """Read again what else can have changed since the change was begun. For a new value that is nothing."""
 
-    def _see(self, look: Look, stopping: frozenset[str]) -> None:
+    def _see(self, look: Look, stopping: frozenset[str], alone: dict[str, leave_alone.Note]) -> None:
         """Take from ``look`` what each running bot has, and see where an old key is still written (``KeyChanges.look``)."""
-        seen, self.stopping = {}, stopping
+        seen, self.stopping, self.alone = {}, stopping, alone
         _names_in.cache_clear()
         if self.changed_at is None:
             # A bot with a value of its own, or that may have one, says nothing of the one that is saved here.
@@ -1657,9 +1659,9 @@ class KeyChanges:
         return change
 
     def look(self) -> None:
-        """See what each running bot of this installation has, which of this fleet's are being stopped, and where
-        an old key is still written. For the door to ask again each time it uses them: a bot can start, stop,
-        restart, or have its stop taken back meanwhile.
+        """See what each running bot of this installation has, which of this fleet's are being stopped or are to be
+        left alone, and where an old key is still written. For the door to ask again each time it uses them: a bot can
+        start, stop, restart, or have its stop taken back meanwhile.
 
         The stops come first. One leaves the record only after its session is gone, so a stop that ends
         between the two is seen as a bot that is not running, never as one that runs on.
@@ -1667,11 +1669,12 @@ class KeyChanges:
         paths = self.context.paths
         for one in self.keys:
             one.read_again()
-        stopping = frozenset(bot for bot in {bot for one in self.keys for bot in (*one.users, *one.reads)}
-                             if _is_stopping(paths.root, paths.bot_runtime(bot)))
+        bots = {bot: paths.bot_runtime(bot) for one in self.keys for bot in (*one.users, *one.reads)}
+        stopping = frozenset(bot for bot, folder in bots.items() if _is_stopping(paths.root, folder))
+        alone = {bot: note for bot, folder in bots.items() if (note := leave_alone.standing(folder))}
         look = Look(paths.root)
         for one in self.keys:
-            one._see(look, stopping)
+            one._see(look, stopping, alone)
 
     def saw_nothing(self) -> None:
         for one in self.keys:
@@ -1746,6 +1749,10 @@ class KeyChanges:
     @property
     def stopping(self) -> frozenset[str]:
         return frozenset().union(*(one.stopping for one in self.keys))
+
+    @property
+    def alone(self) -> dict[str, leave_alone.Note]:
+        return reduce(or_, (one.alone for one in self.keys), {})
 
     def late(self, bot: str) -> bool:
         """Whether a restart gives ``bot`` one of the keys that it was not seen with, as far as that can be told."""

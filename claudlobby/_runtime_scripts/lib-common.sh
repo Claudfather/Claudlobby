@@ -4199,6 +4199,31 @@ bot_is_stopping() {
     [ -n "$socket" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$socket.json" ]
 }
 
+# bot_left_alone <bot_dir>
+# Is this bot to be left alone (claudlobby/leave_alone.py, #4075)? Prints until when and returns 0 while its
+# note stands. A file that is not exactly what leave_alone.py writes counts for 72 hours from its own time.
+_LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": ".+", "set_at": "[0-9TZ:-]{20}", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}$'
+bot_left_alone() {
+    local file="$1/data/.leave-alone" line="" end="" now from until
+    [ -e "$file" ] || [ -L "$file" ] || return 1
+    from=$(stat_mtime "$file" 2>/dev/null) || return 1
+    now=$(date +%s)
+    until=$((from + 259200))
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+        [ ! "$1/data/.spawn" -nt "$file" ] || return 1
+        IFS= read -r -n 16384 line 2>/dev/null <"$file" || true
+        if [[ $line =~ $_LEAVE_ALONE_LINE ]] && [ "${BASH_REMATCH[3]}" -gt "${BASH_REMATCH[1]}" ] \
+            && [ "${BASH_REMATCH[3]}" -le $((BASH_REMATCH[1] + 259200)) ]; then
+            until=${BASH_REMATCH[3]} end=${BASH_REMATCH[2]}
+        fi
+    elif [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -gt "$from" ]; then
+        return 1
+    fi
+    [ "$now" -lt "$until" ] || return 1
+    [ -n "$end" ] || end=$(epoch_to_iso_utc "$until") || return 1
+    printf '%s\n' "$end"
+}
+
 # _pane_send_verified_locked <socket> <session> <text>
 # The send itself, run by pane_send_verified with the recipient's send lock
 # held. Never call it directly: without the lock it is the #2036 interleave.
@@ -8353,16 +8378,18 @@ def give_up(why):
 
 
 def remove_leftover(info):
-    """Remove the plain file of an earlier version. False: somebody holds it."""
-    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink == 1
+    """Remove the plain file of an earlier version, the one that was seen. False: somebody holds it, or was faster."""
+    # No link: somebody was just removing it at the look. What is there by now is another one, if anything.
+    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink < 2
             and info.st_uid == os.geteuid()):
         give_up(f"{lock} is in the way of Claude's lock, and it is not the empty file of an earlier version")
     fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if same(os.lstat(lock)) == same(os.fstat(fd)):
-            os.unlink(lock)
-            say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
+        if not same(info) == same(os.fstat(fd)) == same(os.lstat(lock)):
+            return False
+        os.unlink(lock)
+        say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
     except BlockingIOError:
         return False
     finally:
@@ -8410,7 +8437,9 @@ def write(new):
 
 def take():
     """Take Claude's lock. Ends the script when there is nothing to enter, or no lock to be had in time."""
+    cleared = False
     while True:
+        removed = False
         try:
             info = os.lstat(lock)
         except FileNotFoundError:
@@ -8423,17 +8452,19 @@ def take():
                 os.mkdir(lock)
                 return os.lstat(lock)
             if not stat.S_ISDIR(info.st_mode):
-                if remove_leftover(info):
-                    continue
-                if wanted() is None:
+                removed = remove_leftover(info)
+                if not removed and wanted() is None:
                     sys.exit(0)
             elif time.time() - info.st_mtime > LEFT_BEHIND_S:
                 # Somebody else can have taken it over while the file was read, and holds it now.
                 if same(os.lstat(lock)) == same(info):
                     os.rmdir(lock)
-                continue
-        except (FileExistsError, FileNotFoundError):
-            pass  # somebody was faster: look again
+                    removed = True
+        except (FileExistsError, FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            pass  # somebody was faster, and a file can be a folder by now: look again
+        if removed and not cleared:  # the place is free: once, that is worth a look after the deadline too
+            cleared = True
+            continue
         if time.monotonic() >= deadline:
             give_up(f"{lock} was held for {wait_s} s")
         time.sleep(0.05)

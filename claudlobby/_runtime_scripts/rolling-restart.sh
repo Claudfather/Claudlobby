@@ -165,6 +165,10 @@ rr_process_fleet() {
         if bot_is_stopping "$bot_dir"; then
             echo "$(ts_iso) SKIP (stopping): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
         fi
+        alone="$(bot_left_alone "$bot_dir" || true)"  # `bot leave-alone` (#4075)
+        if [ -n "$alone" ]; then
+            echo "$(ts_iso) SKIP (left alone until $alone): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
+        fi
         if [ "$SKIP_HEALTHY" -eq 1 ]; then
             state="$(bridge_state "$bot_dir" 2>/dev/null || true)"
             if [ "$state" = "up" ]; then
@@ -180,6 +184,8 @@ rr_process_fleet() {
             echo "$(ts_iso) READY: $bot_id" >> "$LOG"; RESTARTED=$((RESTARTED + 1))
         elif bot_is_stopping "$bot_dir"; then # the stop came while it waited to restart
             echo "$(ts_iso) SKIP (stopping): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1))
+        elif alone="$(bot_left_alone "$bot_dir" || true)"; [ -n "$alone" ]; then # and so did the note
+            echo "$(ts_iso) SKIP (left alone until $alone): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1))
         else
             # A failed canonical restart may be native or readiness failure.
             # Preserve the cache diagnostic for a bridge that cannot come up:

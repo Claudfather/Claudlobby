@@ -225,6 +225,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # local pause record; `fleet_resumed` counts as a change for its quiet gate.
     "fleet_paused": "notice",
     "fleet_resumed": "notice",
+    # #4075: who asked that nothing restarts or stops a bot for some hours, and who took that
+    # note away. A note that runs out, or ends with a new session, records nothing.
+    "bot_left_alone": "notice",
+    "bot_leave_alone_ended": "notice",
     # #1924: historical launchd reenrollment deferral, retained for old facts.
     "job_reenroll_deferred": "notice",
     "alert_delivery_failed": "notice",
