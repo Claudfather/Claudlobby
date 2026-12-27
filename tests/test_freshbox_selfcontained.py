@@ -19,7 +19,7 @@ import pytest
 from claudlobby.config import (
     BotConfig,
     FleetConfig,
-    McpEntry,
+    ConnectorEntry,
     PluginsConfig,
     TelegramConfig,
     ToolPermissionsConfig,
@@ -225,7 +225,7 @@ def test_sourced_ask_rules_are_the_ask_lists_of_skills_and_integrations(tmp_path
         name="w",
         expertise=["eng"],
         skills=["probe"],
-        mcp=[McpEntry(name="ledger", instances=["prod"])],
+        connectors=[ConnectorEntry(name="ledger", instances=["prod"])],
     )
 
     asked = _sourced_ask_rules(bot, _fleet({"w": bot}, manager="w"), paths)
@@ -363,7 +363,7 @@ def test_rich_multisource_bot_audits_clean(tmp_path):
         bot_id="rich",
         name="rich",
         expertise=["eng"],
-        integrations=["github"],
+        connectors=[ConnectorEntry("github", server=False)],
         guardrails=["safe"],
         telegram=TelegramConfig(handle="rich_bot"),
     )

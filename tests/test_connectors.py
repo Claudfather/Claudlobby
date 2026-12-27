@@ -20,7 +20,7 @@ from claudlobby.commands import library
 from claudlobby.commands.core import connector_packages
 from claudlobby.composer import (_resolve_integration_grants, _resolve_mcp_permissions, claude_md_items,
                                  collect_env_contracts, compose_mcp_json)
-from claudlobby.config import BotConfig, FleetConfig, McpEntry
+from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 from claudlobby.env_tiers import Resolution
 from claudlobby.mcp_grammar import grammar
 from claudlobby.mcp_resolve import required_vars
@@ -105,12 +105,14 @@ def _write(path: Path, content: str) -> Path:
     return path
 
 
-def bot(*mcp, **other) -> BotConfig:
-    return BotConfig(bot_id="worker", name="worker", expertise=["eng"], mcp=[McpEntry(name=n) for n in mcp], **other)
+def bot(*names, guides=(), **other) -> BotConfig:
+    """A bot with these connectors, and the ones of ``guides`` without their server."""
+    entries = [*map(ConnectorEntry, names), *(ConnectorEntry(name, server=False) for name in guides)]
+    return BotConfig(bot_id="worker", name="worker", expertise=["eng"], connectors=entries, **other)
 
 
-def fleet(*mcp, **other) -> FleetConfig:
-    return FleetConfig(manager="worker", name="t", service_prefix="com.example.t", bots={"worker": bot(*mcp, **other)})
+def fleet(*names, **other) -> FleetConfig:
+    return FleetConfig(manager="worker", name="t", service_prefix="com.example.t", bots={"worker": bot(*names, **other)})
 
 
 class TestAFolder:
@@ -142,8 +144,8 @@ class TestAFolder:
     def test_the_guide_alone_does_not_ask_for_the_servers_keys(self, paths):
         pack(paths, "acme")
         assert set(connectors.find_guide(paths, "acme").keys) == {"ACME_TOKEN"}
-        assert [var.name for var in required_vars(bot(integrations=["acme"]), paths)] == ["ACME_TOKEN"]
-        assert {var.name for var in collect_env_contracts(fleet(integrations=["acme"]), paths)} == {"ACME_TOKEN"}
+        assert [var.name for var in required_vars(bot(guides=["acme"]), paths)] == ["ACME_TOKEN"]
+        assert {var.name for var in collect_env_contracts(fleet(guides=["acme"]), paths)} == {"ACME_TOKEN"}
 
     def test_a_key_that_the_server_and_the_guide_share_is_one_record(self, paths):
         pack(paths, "acme")
@@ -165,12 +167,12 @@ class TestAFolder:
         pack(paths, "acme", f"title: Acme\nserver: {{command: acme, tools: {tools}}}\n")
         assert connectors.find_server(paths, "acme").read_only == read_only
         assert _resolve_mcp_permissions(bot("acme"), paths) == asks_nothing
-        assert _resolve_integration_grants(bot(integrations=["acme"]), paths) == guide_brings
+        assert _resolve_integration_grants(bot(guides=["acme"]), paths) == guide_brings
 
     def test_a_deprecated_servers_tools_go_only_to_a_bot_that_lists_it(self, paths):
         pack(paths, "acme", PACK.replace("  wrapper: wrap.py", "  deprecated: use acme2"))
         assert connectors.find_server(paths, "acme").deprecated == "use acme2"
-        assert _resolve_integration_grants(bot(integrations=["acme"]), paths) == []
+        assert _resolve_integration_grants(bot(guides=["acme"]), paths) == []
         assert _resolve_mcp_permissions(bot("acme"), paths) == ["mcp__acme__read"]
 
     def test_a_folder_without_a_server_and_one_with_nothing_but_a_title(self, paths):
@@ -495,8 +497,8 @@ class TestWhichFileIsFound:
         name = name.format(library=paths.base_library)
         assert connectors.find_server(paths, name) is connectors.find_guide(paths, name) is None
         monkeypatch.setattr(validator, "_validate_mcp_packages", lambda *a: None)
-        said = {kind for kind, _ in validator.validate(fleet(name, integrations=[name]), paths).categorized()}
-        assert {"mcp-missing", "integration-missing"} <= said
+        said = {kind for kind, _ in validator.validate(fleet(name), paths).categorized()}
+        assert "connector-missing" in said
 
     def test_the_entries_of_a_fleet_file(self, paths):
         pack(paths, "acme"), pack(paths, "care")
@@ -662,14 +664,14 @@ class TestWhatAReaderDoesWithABrokenFile:
     def test_a_guide_alone_composes_beside_a_server_that_does_not_parse(self, broken, caplog):
         header = "---\ntool_grants: [mcp__x__read]\n---\n"
         guide(broken, "text", header), guide(broken, "list", header)
-        assert _resolve_integration_grants(bot(integrations=["text"]), broken) == ["mcp__x__read"]
+        assert _resolve_integration_grants(bot(guides=["text"]), broken) == ["mcp__x__read"]
         assert "skipping MCP permissions" in caplog.text
         with pytest.raises(ValueError, match="mcp/list.json is not a mapping"):
-            _resolve_integration_grants(bot(integrations=["list"]), broken)
+            _resolve_integration_grants(bot(guides=["list"]), broken)
 
     def test_the_key_walk_leaves_out_only_what_does_not_parse(self, broken, caplog):
         guide(broken, "bad").write_bytes(b"\xff"), guide(broken, "odd", "---\nenv_contract: [x]\n---\n")
-        assert [var.origin for var in required_vars(bot("text", "acme", integrations=["bad", "odd"]), broken)] == [
+        assert [var.origin for var in required_vars(bot("text", "acme", guides=["bad", "odd"]), broken)] == [
             "mcp/acme"]
         assert "failed to parse" in caplog.text and "failed to parse frontmatter" in caplog.text
         with pytest.raises(ValueError, match="mcp/list.json is not a mapping"):
@@ -690,7 +692,7 @@ class TestWhatAReaderDoesWithABrokenFile:
     def test_doctor_names_it_and_goes_on(self, broken):
         report = doctor.DoctorReport()
         doctor.check_mcp_configs(fleet("text", "list", "ghost", "acme"), broken, report)
-        assert [(c.status, c.detail) for c in report.checks] == [("fail", "missing fragments: text, list, ghost")]
+        assert [(c.status, c.detail) for c in report.checks] == [("fail", "missing or unreadable connectors: text, list, ghost")]
 
     def test_the_package_walk_goes_on(self, broken):
         pack(broken, "folder", "[1]"), pack(broken, "care")
@@ -723,24 +725,24 @@ def test_validate_warns_once_of_a_fleets_own_connectors_folder(paths, monkeypatc
 
 def test_a_guide_that_two_entries_name_composes_once(paths):
     guide(paths, "mail/a"), guide(paths, "mail/b")
-    items = claude_md_items(bot(integrations=["mail/b", "mail/"]), paths, {}, protocol_names=[])["integrations"]
+    items = claude_md_items(bot(guides=["mail/b", "mail/"]), paths, {}, protocol_names=[])["integrations"]
     assert [item.source_path.stem for item in items] == ["b", "a"]
 
 
 def test_the_lists_a_person_sees(paths, monkeypatch):
     pack(paths, "acme"), pack(paths, "acme-b"), pack(paths, "care", "title: Care\n")
     server(paths, "acme"), server(paths, "mine"), guide(paths, "acme"), guide(paths, "mail/a")
-    rows = [tuple(row.values()) for row in library._list(paths).data["items"] if row["kind"] in ("integrations", "mcp")]
-    assert rows == [("integrations", "acme", "overlay"), ("integrations", "acme-b", "base"),
-                    ("integrations", "care", "base"), ("integrations", "mail/a", "overlay"),
-                    ("mcp", "acme", "base"), ("mcp", "acme-b", "base")]
+    rows = [tuple(row.values()) for row in library._list(paths).data["items"]
+            if row["kind"] in ("connectors", "integrations", "mcp")]
+    assert rows == [("connectors", "acme", "overlay"), ("connectors", "acme-b", "base"), ("connectors", "care", "base"),
+                    ("connectors", "mail/a", "overlay"), ("connectors", "mine", "overlay")]
 
     offered = {}
     monkeypatch.setattr(newbot, "_ask", lambda *a, default="bot", **kw: default)
     monkeypatch.setattr(newbot, "_ask_yn", lambda *a, **kw: False)
     monkeypatch.setattr(newbot, "_ask_pick", lambda title, options, **kw: offered.setdefault(title, options) and [])
     newbot.interactive_collect(paths)
-    assert offered["MCP servers:"] == ["acme", "acme-b"]
+    assert offered["Connectors:"] == ["acme", "acme-b", "care"]
 
 
 #: How code finds these files, or reads a part that only they have.

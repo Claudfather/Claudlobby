@@ -17,7 +17,7 @@ from . import connectors
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from .config import BotConfig, McpEntry
+    from .config import BotConfig, ConnectorEntry
     from .paths import Paths
 
 _log = logging.getLogger(__name__)
@@ -33,12 +33,12 @@ class ExpandedMcp(NamedTuple):
     output_name: str
 
 
-def expand_mcp_entries(entries: list[McpEntry]) -> list[ExpandedMcp]:
+def expand_mcp_entries(entries: list[ConnectorEntry]) -> list[ExpandedMcp]:
     """Expand the merged declarations, refusing ambiguous server identities.
 
     Repeated fragment names keep the loader's first-seen declaration; repeated
     instances within that declaration are collisions. An explicit empty
-    instance list contributes no identities. Naming remains McpEntry's contract.
+    instance list contributes no identities. Naming remains ConnectorEntry's contract.
     """
     expanded: list[ExpandedMcp] = []
     fragments: set[str] = set()
@@ -61,7 +61,7 @@ def expand_mcp_entries(entries: list[McpEntry]) -> list[ExpandedMcp]:
     return expanded
 
 
-def canonical_var_name(var: str, contract: dict, entry: McpEntry, instance: str) -> str:
+def canonical_var_name(var: str, contract: dict, entry: ConnectorEntry, instance: str) -> str:
     """Return the canonical env-var name for *var* given its contract scope.
 
     Instance-scoped vars get the entry/instance prefix
@@ -76,7 +76,7 @@ def canonical_var_name(var: str, contract: dict, entry: McpEntry, instance: str)
 
 
 def resolve_placeholders(
-    val: object, contract: dict, entry: McpEntry, instance: str
+    val: object, contract: dict, entry: ConnectorEntry, instance: str
 ) -> object:
     """Recursively resolve ``${VAR}`` placeholders in *val*.
 
@@ -182,7 +182,7 @@ RequiredVar = ContractVar
 
 
 def iter_operator_contract_vars(
-    contract: dict, entry: McpEntry, *, shipped: bool = False
+    contract: dict, entry: ConnectorEntry, *, shipped: bool = False
 ) -> Iterator[ContractVar]:
     """Single home for the operator-facing MCP ``_env_contract`` walk.
 
@@ -245,13 +245,10 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
     # --- MCP fragment contracts ---
     seen_mcp: set[str] = set()
     said: set[tuple] = set()  # each server's file, with each key it names
-    for entry in bot.mcp:
+    for entry, server in connectors.wired(paths, bot.connectors):
         if entry.name in seen_mcp:
             continue
         seen_mcp.add(entry.name)
-        server = connectors.find_server(paths, entry.name)
-        if server is None:
-            continue
         try:
             contract = server.keys
         except ValueError as exc:
@@ -269,8 +266,8 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
         said |= {(server.path, var_name) for var_name in contract}
 
     # --- Integration doc contracts ---
-    # The composer's own effective set: the explicit list plus every
-    # auto-paired name, so validate checks the contracts compose stubs.
+    # The composer's own set: every connector of the bot that has a guide,
+    # so validate checks the contracts compose stubs.
     # Imported here because the composer imports this module.
     from .composer import resolve_effective_integrations
 

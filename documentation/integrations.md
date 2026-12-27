@@ -2,7 +2,7 @@
 
 Every bot connects to external services via MCP (Model Context Protocol) servers configured in `.mcp.json`. This guide covers setup for each integration.
 
-`.mcp.json` is generated, so don't write it by hand: add the name to the bot's `mcp:` list in `fleet.yaml`, set its variables in `.env` (`chmod 600` a `.env` you make by hand, so it is for your user only), and apply with `claudlobby host update apply`. The JSON blocks below show the shape; the entries claudlobby composes, with their pinned versions, are in `library/connectors/`.
+`.mcp.json` is generated, so don't write it by hand: add the name to the bot's `connectors:` list in `fleet.yaml`, set its variables in `.env` (`chmod 600` a `.env` you make by hand, so it is for your user only), and apply with `claudlobby host update apply`. The JSON blocks below show the shape; the entries claudlobby composes, with their pinned versions, are in `library/connectors/`.
 
 ## Core Integrations
 
@@ -24,7 +24,7 @@ Access repos, PRs, issues, code search. The most common integration — nearly e
 
 **Setup:** GitHub Settings → Developer Settings → Personal Access Tokens → Generate. Scopes: `repo`, `read:org`, `read:user`. Set it as `GITHUB_PAT` in the fleet `.env`; the server receives it as `GITHUB_PERSONAL_ACCESS_TOKEN`.
 
-> **App identity alternative:** for fleet-scope work that shouldn't ride a developer's personal PAT, `mcp: [github-app]` authenticates as a GitHub App installation instead — short-lived (~1h) tokens minted at use time, stable across an org's team changes, and commits land as the App's own bot identity rather than a human's. See [library/connectors/github-app/guide.md](../library/connectors/github-app/guide.md) and the setup runbook, [github-app-setup.md](runbooks/github-app-setup.md). A fleet can equip both `github` and `github-app` side by side during a migration.
+> **App identity alternative:** for fleet-scope work that shouldn't ride a developer's personal PAT, `connectors: [github-app]` authenticates as a GitHub App installation instead — short-lived (~1h) tokens minted at use time, stable across an org's team changes, and commits land as the App's own bot identity rather than a human's. See [library/connectors/github-app/guide.md](../library/connectors/github-app/guide.md) and the setup runbook, [github-app-setup.md](runbooks/github-app-setup.md). A fleet can equip both `github` and `github-app` side by side during a migration.
 
 ### Notion
 
@@ -60,7 +60,7 @@ Issue tracking and project management — teams, projects, issues, comments, doc
 }
 ```
 
-**Setup:** Linear → Settings → Security & access → API keys → Create key. A key created with the `Read` permission is enough for a read-only bot. Set `LINEAR_API_KEY` in the fleet `.env` — a second workspace is a second `mcp:` instance (e.g. `LINEAR_ACME_API_KEY`), not a different URL. See [library/connectors/linear/guide.md](../library/connectors/linear/guide.md) for the full guide.
+**Setup:** Linear → Settings → Security & access → API keys → Create key. A key created with the `Read` permission is enough for a read-only bot. Set `LINEAR_API_KEY` in the fleet `.env` — a second workspace is a second name under `instances:` (e.g. `LINEAR_ACME_API_KEY`), not a different URL. See [library/connectors/linear/guide.md](../library/connectors/linear/guide.md) for the full guide.
 
 ### Gmail + Calendar (via `gws.json` / workspace-mcp)
 
@@ -68,7 +68,7 @@ Read, search, draft, and send emails. Calendar events, free/busy, reminders. Use
 
 > **Note:** The older `gmail.json` fragment has been removed. `gws.json` bundles both Gmail and Calendar in a single server instance.
 
-> **A second, zero-secret path also exists.** Claude's native `gmail` / `google-calendar` connectors (`library/connectors/gmail/guide.md`, `library/connectors/google-calendar/guide.md`) reach the same data with no MCP server and no OAuth client — they authenticate through the Claude account running the bot, not a fleet-managed secret. Equip with `integrations: [gmail]` / `integrations: [google-calendar]` instead of `mcp: [gws]` when you don't need multi-account support or self-hosted secret rotation. Don't equip both paths for the same capability on one bot.
+> **A second, zero-secret path also exists.** Claude's native `gmail` / `google-calendar` connectors (`library/connectors/gmail/guide.md`, `library/connectors/google-calendar/guide.md`) reach the same data with no MCP server and no OAuth client — they authenticate through the Claude account running the bot, not a fleet-managed secret. List `gmail` / `google-calendar` under `connectors:` instead of `gws` when you don't need multi-account support or self-hosted secret rotation. Don't equip both paths for the same capability on one bot.
 
 ```json
 {
@@ -150,8 +150,9 @@ Orders, products, customers, inventory. Essential for any e-commerce bot.
 Print-on-demand fulfillment, product management, order tracking. Reached through the Printify REST API with the `printify` skill, not an MCP server:
 
 ```yaml
-skills: [printify]          # library/skills/printify: reads, and draft-first writes
-integrations: [printify]    # library/connectors/printify/guide.md: the guide and the env contract
+skills: [printify]              # library/skills/printify: reads, and draft-first writes
+connectors:
+  - printify: {server: false}   # library/connectors/printify/guide.md: the guide and its keys
 ```
 
 ```bash
@@ -160,7 +161,7 @@ PRINTIFY_API_KEY=your_printify_token
 PRINTIFY_SHOP_ID=your_shop_id
 ```
 
-The Printify MCP fragment (`library/connectors/printify/connector.yaml`, `@tsavo/printify-mcp`) is deprecated. A bot that still lists `mcp: [printify]` composes as before, and `config validate` warns `mcp-deprecated`.
+The Printify MCP server (`library/connectors/printify/connector.yaml`, `@tsavo/printify-mcp`) is deprecated. A bot that lists `printify` without `server: false` still gets it, and `config validate` warns `mcp-deprecated`.
 
 **Setup:** Printify → Settings → Connections → Generate Personal Access Token. Get shop ID via `curl -s 'https://api.printify.com/v1/shops.json' -H 'Authorization: Bearer YOUR_TOKEN'`.
 
@@ -355,7 +356,7 @@ The errors, issues, logs and traces that your apps report to Sentry, through Sen
 **Setup:**
 1. In Sentry, open Account Settings → Developer Settings → Personal Tokens and create a token with **Read** for Issue & Event, Organization, Project and Team, and nothing else. An organization token can't read issues.
 2. Set `SENTRY_ACCESS_TOKEN` and `SENTRY_ORG` for the team. `SENTRY_ORG` is the short name in the address: `example-org` in `https://example-org.sentry.io`.
-3. Add `sentry` to the bot's `mcp:` list.
+3. Add `sentry` to the bot's `connectors:` list.
 
 With an empty `SENTRY_ORG`, the connection reaches every organization the token's owner belongs to. `config validate` and the key check say when it is empty.
 
@@ -386,7 +387,7 @@ Copy the tools a bot may use without asking from [`connector.yaml`](../library/c
 
 ## DevOps / Infrastructure
 
-These are CLI-based integrations, not MCP servers — none of them has a `server:` in its folder in `library/connectors/`. Each has a guide there. Some declare token variables (Railway, Modal, Neon, Snowflake); Vercel and DigitalOcean declare none and normally rely on a CLI login already made on the host (the `deploy-status` skill also passes `VERCEL_TOKEN`), since a bot is headless and has no browser to complete an OAuth flow in. List the service under the bot's `integrations:` key in `fleet.yaml` (it isn't auto-paired via `mcp:` the way GitHub/Notion/etc. are) — see [library/connectors/README.md](../library/connectors/README.md) for the full mechanism.
+These are CLI-based integrations, not MCP servers — none of them has a `server:` in its folder in `library/connectors/`. Each has a guide there. Some declare token variables (Railway, Modal, Neon, Snowflake); Vercel and DigitalOcean declare none and normally rely on a CLI login already made on the host (the `deploy-status` skill also passes `VERCEL_TOKEN`), since a bot is headless and has no browser to complete an OAuth flow in. List the service under the bot's `connectors:` key in `fleet.yaml` — see [library/connectors/README.md](../library/connectors/README.md) for the full mechanism.
 
 ### Vercel
 
@@ -441,7 +442,7 @@ Warehouse queries and schema exploration.
 Secret incidents: the secrets GitGuardian detected in the repositories it monitors. One entry equips a bot, through GitGuardian's REST API rather than an MCP server:
 
 ```yaml
-integrations: [gitguardian]   # library/connectors/gitguardian/guide.md: brings the gitguardian skill and the secret-incidents protocol
+connectors: [gitguardian]   # library/connectors/gitguardian/guide.md: brings the gitguardian skill and the secret-incidents protocol
 ```
 
 **Setup:** set `GITGUARDIAN_API_KEY` in the equipped bot's own `.env` (the bot tier, so no other bot holds it): a personal access token with the `incidents:read` scope only. An EU workspace also sets `GITGUARDIAN_API_URL=https://api.eu1.gitguardian.com`. The skill's helper sends only GET requests on the incident routes, whatever the token's scopes: the bot lists and triages incidents, and the operator closes them in GitGuardian's dashboard. Removing the entry leaves the token's line in the bot's `.env`, so delete that line and revoke the token too. See [library/connectors/gitguardian/guide.md](../library/connectors/gitguardian/guide.md).

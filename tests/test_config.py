@@ -257,7 +257,7 @@ class TestCoerceBot:
         assert bot.preferred_notif_channel == "notifications_disabled"
         assert bot.prefers_reduced_motion is True
         assert bot.channels == ["plugin:telegram@claude-plugins-official"]
-        assert bot.mcp == []
+        assert bot.connectors == []
         assert bot.skills == []
         assert bot.guardrails == []
 

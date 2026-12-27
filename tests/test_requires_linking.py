@@ -1060,7 +1060,7 @@ def _equip_sprocket(fleet_dir: Path) -> None:
         fleet_dir, "sprocket", title="Sprocket Service",
         requires_skills=["gadget"], requires_protocols=["gadget-incidents"],
     )
-    _equip(fleet_dir, "lead", integrations=["sprocket"])
+    _equip(fleet_dir, "lead", connectors=["sprocket"])
     _no_skill_defaults(fleet_dir)
     (fleet_dir / "templates" / "claude.md.j2").unlink()
 
@@ -1100,7 +1100,7 @@ def test_an_integration_brings_its_required_skill_and_protocol(fleet_dir):
 
 
 def test_removing_the_integration_removes_what_it_brought(fleet_dir):
-    # Delete the integrations: line and compose the same bot again: no skill
+    # Delete the connectors: line and compose the same bot again: no skill
     # link, allow rule or CLAUDE.md section the integration brought is left.
     _equip_sprocket(fleet_dir)
     bot_dir, allow, claude_md = _compose_lead(fleet_dir)
@@ -1108,7 +1108,7 @@ def test_removing_the_integration_removes_what_it_brought(fleet_dir):
     assert all(rule in allow for rule in _SPROCKET_RULES)
     assert all(heading in claude_md for heading in _SPROCKET_SECTIONS)
     text = (fleet_dir / "fleet.yaml").read_text()
-    line = "      integrations: [sprocket]\n"
+    line = "      connectors: [sprocket]\n"
     assert text.count(line) == 1
     (fleet_dir / "fleet.yaml").write_text(text.replace(line, "", 1))
 

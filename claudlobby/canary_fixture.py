@@ -98,7 +98,7 @@ def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
                             "guardrails": False, "protocols": False, "skills": False, "resources": False},
         "plugins": {"include_defaults": False},
         "accounts": {name: str(base / "home" / name) for name in BOTS},
-        "defaults": {"channels": [], "mcp": [], "model": "sonnet",
+        "defaults": {"channels": [], "connectors": [], "model": "sonnet",
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
         "bots": {name: {"account": name, "expertise": [expertise],
                         "env": dict(env),

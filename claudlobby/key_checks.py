@@ -67,7 +67,7 @@ import urllib.parse
 
 from . import connectors, dotenv, env_tiers, tool_resolve
 from .credentials import declared_and_resolved, unset
-from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, McpEntry, _own_chat,
+from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, ConnectorEntry, _own_chat,
                      alert_sender_candidates, telegram_channel_rel, telegram_handle)
 
 #: A refusal or an absence: the answers that open a problem.
@@ -1157,7 +1157,7 @@ def without_value(detail: str) -> set[str]:
 def _canonical(service: str, instance: str | None, short: str, per_instance: bool) -> str:
     if not per_instance:
         return short
-    return McpEntry(name=service).instance_prefix(instance or "default") + short
+    return ConnectorEntry(name=service).instance_prefix(instance or "default") + short
 
 
 def _row_for(table: dict[str, dict[str, Row]], service: str, name: str,

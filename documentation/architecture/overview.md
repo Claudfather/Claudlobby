@@ -96,7 +96,7 @@ fleet:
       expertise: [orchestration]
       voice: voices/lead.md
       skills: [dispatch, fleet-status, lifecycle]
-      mcp: [github, notion]
+      connectors: [github, notion]
       telegram:
         handle: my_lead_bot
         token_env: TELEGRAM_TOKEN_LEAD
@@ -104,7 +104,7 @@ fleet:
 
     eng-1:
       expertise: [software-engineering]
-      mcp: [github]
+      connectors: [github]
       telegram:
         handle: my_eng_1_bot
         token_env: TELEGRAM_TOKEN_ENG1
@@ -162,7 +162,7 @@ runtime/bots/<name>/
 14. Workstreams                the fleet manager only
 15. Projects                   auto-generated for managers (from projects.yaml, else derived from the bots)
 16. Resources                  library/resources/<each>.md
-17. Integrations               library/connectors/<each>/guide.md (auto-paired with mcp)
+17. Integrations               library/connectors/<each>/guide.md, in the order of the names
 18. Principles                 library/principles/<each>.md
 19. Permissions                library/permissions/<each>.md
 20. Protocols                  library/protocols/<each>.md
@@ -204,7 +204,7 @@ The recorder, this computer's local reads and related sweeps are host jobs enrol
 
 - **Hard error** — bot references an `expertise` that doesn't exist (can't generate without a base)
 - **Hard error** — `fleet.yaml` is invalid YAML or missing required keys
-- **Warn** — bot references a skill / mcp / guardrail / protocol that doesn't exist (skipped)
+- **Warn** — bot references a skill / connector / guardrail / protocol that doesn't exist (skipped)
 - **Warn** — MCP fragment uses `${FOO}` but `FOO` is unset (bot boots; MCP server fails loudly at runtime)
 - **Warn** — `voice:` path doesn't exist (bot uses persona's default tone)
 - **Warn** — `telegram.token_env` env var is unset (bot won't connect to Telegram)

@@ -20,8 +20,8 @@ keys:
 
 server:
   deprecated: >-
-    Use skills: [printify] with integrations: [printify], which call the Printify REST API directly
-    (library/connectors/printify/guide.md).
+    Use skills: [printify], and write the connector as printify: {server: false}. They call the Printify REST API
+    directly (library/connectors/printify/guide.md).
   command: npx
   args: [-y, '@tsavo/printify-mcp@0.1.1']
   env:

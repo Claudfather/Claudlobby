@@ -858,6 +858,15 @@ class TestWhatTheGitRoutingReadsIsDeclared:
         assert "declared by mcp:github-app" in shape1["GITHUB_APP_INSTALLATION_ID"].detail
         assert "github-app" not in scope["mcp_equipped"], "no bot is equipped with the App fragment"
 
+    @pytest.mark.parametrize("listed,equipped", [("integrations: [acme, github-app]", []), ("mcp: [github-app]", ["github-app"])])
+    def test_a_bot_with_the_apps_guide_alone_is_not_equipped_with_its_server(self, estate, listed, equipped):
+        _root, fleet_dir, _fleet, _paths = estate
+        (fleet_dir / "fleet.yaml").write_text(
+            FLEET_YAML.replace("integrations: [acme]", listed) + "      github_app: {enabled: true}\n")
+        from claudlobby.config import load_fleet
+        fleet, _ = load_fleet(fleet_dir / "fleet.yaml")
+        assert creds.reconcile(estate[3], fleet)[1]["mcp_equipped"] == equipped
+
     def test_a_bot_whose_declarations_cannot_be_read_refuses_the_reconcile(
         self, estate, monkeypatch, capsys
     ):
