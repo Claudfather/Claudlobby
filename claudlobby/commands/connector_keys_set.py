@@ -199,8 +199,8 @@ def _summary(changes) -> list[str]:
     what = "key" if any(one.is_key for one in changes.keys) else "value"
     lines = [line for one in changes.keys for line in ("", *_one_key(one))]
     lines += ["", *_several("Left", _left(changes, now=True))] * bool(changes.left)
-    running, stopping, stopped = _to_restart(changes)
-    if (len(changes.keys) > 1 or changes.left) and (running or stopping or stopped):
+    running, alone, stopping, stopped = _to_restart(changes)
+    if (len(changes.keys) > 1 or changes.left) and (running or alone or stopping or stopped):
         lines.append("")
     if running and changes.kept:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'was', 'were')} not seen to run with "
@@ -208,6 +208,9 @@ def _summary(changes) -> list[str]:
     elif running:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} a changed {what} only at a "
                      "restart, offered after the save")
+    if alone:
+        lines.append(f"  Left alone {_names(alone)} {_s(alone, 'is', 'are')} left alone for now and "
+                     f"{_s(alone, 'reads', 'read')} a changed {what} at {_s(alone, 'its', 'their')} next restart after that")
     if stopping:
         lines.append(f"  Stopping   {_names(stopping)} {_s(stopping, 'reads', 'read')} a changed {what} at the next "
                      "start after the stop")

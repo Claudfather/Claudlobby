@@ -5,6 +5,7 @@ The note itself is in tests/test_leave_alone.py. Here the worker CLI runs over i
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from types import SimpleNamespace
@@ -328,6 +329,36 @@ def test_a_stop_on_record_is_carried_out_past_a_note(worker):  # noqa: F811
     worker.ask()
     _set(worker.dir)
     assert worker.call("bot", "stop", "worker", "--carry-out")["data"]["state"] == "stopped"
+
+
+# What the views say
+
+
+def _views(note, **how):
+    from claudlobby.status import BotStatus, format_bot_detail, format_json, format_table
+
+    row = BotStatus(name="alex", left_alone=note, **how)
+    return format_table([row], "acme"), format_bot_detail(row), json.loads(
+        format_json([row], "acme"))["bots"][0]["left_alone"]
+
+
+def test_the_status_page_names_the_note():
+    note = leave_alone.Note(until=1767225600, by="bot:acme/ari", reason="a look", set_at=1767211200)
+    table, detail, said = _views(note, tmux_alive=True)
+    assert "  alex: left alone until 2026-01-01T00:00:00Z (set by bot:acme/ari): a look\n" in table
+    assert ("  Left alone: until 2026-01-01T00:00:00Z (set 2025-12-31T20:00:00Z by bot:acme/ari): a look\n"
+            "              To take the note away, run bot leave-alone alex --end.\n") in detail
+    assert said == {"state": "set", "until": "2026-01-01T00:00:00Z", "by": "bot:acme/ari", "reason": "a look",
+                    "set_at": "2025-12-31T20:00:00Z"}
+    gone = "a look. Its session is gone, and keepalive does not bring it back before then."
+    assert gone in _views(note)[0] and gone not in _views(note, session_undetermined=True)[0]
+    unread = ("a note to leave it alone is on record but can't be read; it counts until 2026-01-01T00:00:00Z. "
+              "To take it away, run bot leave-alone alex --end.")
+    table, detail, said = _views(leave_alone.Note(until=1767225600))
+    assert f"  alex: {unread}\n" in table and f"  Left alone: {unread}\n" in detail
+    assert said == {"state": "unreadable", "until": "2026-01-01T00:00:00Z", "by": None, "reason": None, "set_at": None}
+    table, detail, said = _views(None)
+    assert said is None and "alone" not in table + detail
 
 
 # A whole team

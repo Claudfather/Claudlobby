@@ -206,13 +206,15 @@ def _also(change, so: str = "this reaches them too") -> list[str]:
     return [f"  Also       {'; '.join(who)}: every team of this installation reads this file, so {so}"] if who else []
 
 
-def _to_restart(changes) -> tuple[list[str], list[str], list[str]]:
-    """The bots that a change reaches only when they start again: those that run, those that are stopping and those that
-    are not running."""
+def _to_restart(changes) -> tuple[list[str], list[str], list[str], list[str]]:
+    """The bots that a change reaches only when they start again: those that run, those that are to be left alone for
+    now, those that are stopping and those that are not running."""
     from ..connector_changes import STOPPED
 
     late = [bot for bot in sorted({bot for one in changes.keys for bot in (*one.users, *one.holders)}) if changes.late(bot)]
-    return ([bot for bot in late if bot not in changes.stopping], [bot for bot in late if bot in changes.stopping],
+    here = [bot for bot in late if bot not in changes.stopping]
+    return ([bot for bot in here if bot not in changes.alone], [bot for bot in here if bot in changes.alone],
+            [bot for bot in late if bot in changes.stopping],
             sorted({bot for one in changes.keys for bot in one.bots if one.saw(bot).has == STOPPED}))
 
 
@@ -269,6 +271,9 @@ def _stands(change, bot: str) -> str:
     again = f": {change.restart_command(bot)}"
     if change.late(bot) and bot in change.stopping:
         line += f", and is stopping. It reads {gets} at its next start. If you take the stop back, restart it."
+    elif change.late(bot) and not change.is_back(bot) and bot in change.alone:
+        line += (f", and is left alone until {change.alone[bot].end}. It reads {gets} at its next restart after that"
+                 f"{'.' if blank else again}")
     elif change.late(bot) and not change.is_back(bot):
         line += f". It reads {gets} when it is restarted{'.' if blank else again}"
     elif change.late(bot) and has != UNSEEN:
@@ -482,13 +487,13 @@ def finish(terminal, changes, done: str, write: Callable, data: Callable) -> Com
 def _restart(terminal, changes) -> None:
     """Restart the bots a person says yes to."""
     changes.look()
-    # `bot restart` is refused for a stopping bot, and the stop is somebody's wish.
+    # `bot restart` is refused for a stopping bot and for one to be left alone, and both are somebody's wish.
     offered = _to_restart(changes)[0]
     wanted = _wanted(terminal, changes, offered) if offered else []
     if wanted:
         changes.look()  # an answer can take minutes, and a bot can start or be stopped in them
     for bot in wanted:
-        if not changes.late(bot) or bot in changes.stopping:
+        if not changes.late(bot) or bot in changes.stopping or bot in changes.alone:
             continue
         terminal.say(f"Restarting {bot}...")
         try:
