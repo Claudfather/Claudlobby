@@ -126,6 +126,7 @@
               "claudlobby-plane-prune"
             ],
             "updater_job": "/home/claudlobby/.config/systemd/user/com.claudlobby.update.18ce37b5906eb72b.service",
+            "restart_notice_job": "/home/claudlobby/.config/systemd/user/com.claudlobby.update.restart.18ce37b5906eb72b.service",
             "installation_files": [
               "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby",
               "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby-update",
@@ -183,6 +184,7 @@
               "claudlobby-plane-prune"
             ],
             "updater_job": "/home/claudlobby/.config/systemd/user/com.claudlobby.update.18ce37b5906eb72b.service",
+            "restart_notice_job": "/home/claudlobby/.config/systemd/user/com.claudlobby.update.restart.18ce37b5906eb72b.service",
             "installation_files": [
               "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby",
               "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby-update",

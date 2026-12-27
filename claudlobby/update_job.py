@@ -28,6 +28,8 @@ from .supervision_inventory import (
 RUN, RESTART_NOTICE = "_run", "_restart-notice"
 #: The name of each job, up to the digest of its installation. supervisor.sh knows the same two.
 _LABELS = {RUN: "com.claudlobby.update.", RESTART_NOTICE: "com.claudlobby.update.restart."}
+#: The name of the second one among the computer's jobs, where a person switches it off.
+RESTART_NOTICE_JOB = "update-restart-notice"
 
 
 @dataclass(frozen=True)
@@ -275,6 +277,31 @@ def prepare_update_job(installation, adapter, install_directory):
     if outcome not in {"enrolled", "already-enrolled", "already-running"}:
         raise UpdateError("updater enrollment was not acknowledged")
     return {"target": job.target, "state": _observe(job, installation, adapter)}
+
+
+def restart_notice_on(jobs):
+    """Whether the settings of this computer's jobs have the notice of a restart on."""
+    job = jobs.get(RESTART_NOTICE_JOB)
+    return job is not None and job.get("enroll", True) is not False
+
+
+def set_restart_notice(installation, adapter, install_directory, *, on):
+    """Put the notice of a restart in, or take it away, and say which. A second call changes nothing.
+
+    It starts with the computer, so nothing starts it here. Only the exact file of this job is ever
+    removed: anything else under its name is refused, as every update refuses it."""
+    job = _definition(installation, adapter, install_directory, word=RESTART_NOTICE)
+    if on:
+        _publish_missing(job.installed, job.content)
+        if _native(adapter, "svc_restart_notice_enable_exact", job) != "enabled":
+            raise UpdateError("the notice of a restart was not acknowledged")
+        _observe(job, installation, adapter)
+        return "in place"
+    if job.installed.exists() or job.installed.is_symlink():
+        _check_file(job.installed, job.content)
+        if _native(adapter, "svc_restart_notice_remove_exact", job) != "removed":
+            raise UpdateError("the notice of a restart was not taken away")
+    return "off"
 
 
 def run_update_job(installation, adapter, install_directory, *, native_target=None):

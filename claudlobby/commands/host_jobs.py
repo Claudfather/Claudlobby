@@ -22,9 +22,9 @@ def dispatch(args) -> CommandOutput:
         return _run(args)
     if args.public_command == "host.job.status":
         return _status(args)
-    from ..config import load_host_jobs
+    from ..config import load_all_host_jobs
 
-    jobs = load_host_jobs()
+    jobs = load_all_host_jobs()
     if args.public_command == "host.job.list":
         items = [{"name": name, "enroll": cfg.get("enroll", True)}
                  for name, cfg in sorted(jobs.items())]

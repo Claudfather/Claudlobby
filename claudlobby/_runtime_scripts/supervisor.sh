@@ -364,6 +364,41 @@ svc_update_job_enroll_exact() {
     esac
 }
 
+# The notice of a restart: the end of an update puts it in or takes it away. It
+# starts with the computer, so the first verb starts nothing on Linux; launchd
+# runs a job it takes in once, and that run finds no restart. The second one
+# removes the installed file, whose exact bytes the Python owner has checked.
+svc_restart_notice_enable_exact() {
+    local file="$1" target="$2"
+    _svc_update_job_exact "$file" "$target" restart || return 3
+    case "$_OS" in
+        Linux)
+            systemctl --user daemon-reload || return $?
+            systemctl --user enable "$target" >&2 || return $?
+            ;;
+        Darwin)
+            _svc_activation_read "$file" "$target" || return 3
+            [ "$SVC_ACT_LOAD" = loaded ] || launchctl bootstrap "${target%/*}" "$file" || return $?
+            ;;
+    esac
+    printf 'enabled\n'
+}
+
+svc_restart_notice_remove_exact() {
+    local file="$1" target="$2"
+    _svc_update_job_exact "$file" "$target" restart || return 3
+    case "$_OS" in
+        Linux) systemctl --user disable --now "$target" >&2 || return $? ;;
+        Darwin)
+            _svc_activation_read "$file" "$target" || return 3
+            [ "$SVC_ACT_LOAD" != loaded ] || launchctl bootout "$target" || return $?
+            ;;
+    esac
+    rm -f -- "$file" || return $?
+    [ "$_OS" != Linux ] || systemctl --user daemon-reload || return $?
+    printf 'removed\n'
+}
+
 svc_update_job_run_exact() {
     local file="$1" target="$2"
     _svc_update_job_exact "$file" "$target" || return 3
