@@ -89,7 +89,17 @@ def test_git_native_wrappers_use_current_binding_and_honest_provenance(git_nativ
     if operation == 'reload':
         result = fleet_reload.reload_fleet(root=root, fleet='example')
     elif operation == 'pulse':
+        Path(snapshot["fleets"]["example"]["manifest"]).write_text("fleet:\n  bots:\n    pending:\n")
+        monkeypatch.setenv("CLAUDLOBBY_SWEEP_BOTS", "pending")
+
         def sweep(argv, environment, **kwargs):
+            assert environment["CLAUDLOBBY_SWEEP_BOTS"].splitlines() == ["manager", "worker"]
+            assert environment["CLAUDLOBBY_SWEEP_GENERATION"] == snapshot["fingerprint"]
+            scope = original_run(["/bin/bash", "-eu", "-c",
+                '. "$1/cli-context.sh"; _claudlobby_sweep_scope "$1" example; printf "%s\\n" "${sweep_dirs[@]}"',
+                "pulse", str(package.runtime_native)], env=environment, capture_output=True, text=True, timeout=5)
+            assert scope.returncode == 0, scope.stderr
+            assert [Path(path).name for path in scope.stdout.splitlines()] == ["manager", "worker"]
             seen.append((argv, environment))
             assert environment['CLAUDLOBBY_PRIVATE_PULSE_RUNTIME'] == '1'
             return 'Synthetic sweep\n', '', 0
@@ -135,3 +145,18 @@ def test_native_environment_refuses_foreign_git_config_before_child(git_native):
         with pytest.raises(ActivationError):
             native_environment(resolve_paths(root=root, fleet='example'),
                                current=replace(current, config_fingerprint='f' * 64))
+
+
+def test_pulse_refuses_changed_manager_configuration_before_both_workers(git_native, monkeypatch):
+    from claudlobby import fleet_pulse
+
+    root, _, _ = git_native
+    bot = root / "runtime/bots/worker/bot.conf"
+    with bot.open("a") as config:
+        config.write("MANAGER_TMUX=stale\n")
+    called = []
+    monkeypatch.setattr(fleet_pulse, "_remind", lambda *_: called.append("reminder"))
+    monkeypatch.setattr(fleet_pulse, "_sweep", lambda *_a, **_k: called.append("sweep"))
+    with pytest.raises(fleet_pulse.FleetPulseError, match="roster") as caught:
+        fleet_pulse.pulse_fleet(root=root, fleet="example")
+    assert not called and not caught.value.effect_attempted

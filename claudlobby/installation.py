@@ -1188,6 +1188,118 @@ def _committed_unit(installation, target, environment, *, directory=None):
         raise InstallationError("native command or context differs from committed configuration") from exc
 
 
+@dataclass(frozen=True)
+class SweepRoster:
+    """One admitted publication. No account settings or channel secrets cross into the sweep."""
+
+    generation: str
+    teams: dict[str, tuple[Path, tuple[str, ...]]]
+    owners: dict[str, str]
+
+    def environment(self, fleet, root):
+        if fleet not in self.teams or str(self.teams[fleet][0]) != root:
+            raise InstallationError("published supervision roster belongs to another team")
+        return {"CLAUDLOBBY_FLEET": fleet, "FLEET_NAME": fleet,
+                "CLAUDLOBBY_SWEEP_GENERATION": self.generation,
+                "CLAUDLOBBY_SWEEP_BOTS": "\n".join(self.teams[fleet][1]) or "-",
+                "CLAUDLOBBY_SWEEP_FIRST": min(self.teams),
+                "CLAUDLOBBY_SWEEP_UNITS": "\n".join(f"{label}={owner}" for label, owner in self.owners.items())}
+
+
+def sweep_roster(installation, snapshot, *, native_fleet=None):
+    """Join verified identities to published native owners and the exact bot.conf the shell will read.
+
+    Called under runtime admission, including in the standalone launcher. Never resolve a working fleet.yaml.
+    """
+    try:
+        platform = "Darwin" if sys.platform == "darwin" else "Linux"
+        teams, actors, members, owners = {}, set(), {}, {}
+        identities = snapshot["identities"]["fleets"]
+        if set(identities) != set(snapshot["fleets"]):
+            raise ValueError()
+        for fleet, item in sorted(identities.items()):
+            manifest = Path(snapshot["fleets"][fleet]["manifest"])
+            root = _path(manifest.parent)
+            bots = item["bots"]
+            if (manifest.name != "fleet.yaml" or (root != installation.data_root
+                    and not root.is_relative_to(installation.data_root / "local"))
+                    or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", fleet)
+                    or not isinstance(bots, dict) or (bots and bots[item["manager"]] != item["manager_uid"])):
+                raise ValueError()
+            teams[fleet] = root, tuple(sorted(bots))
+            for bot, actor in bots.items():
+                directory = _path(root / "runtime/bots" / bot)
+                if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", bot) or directory in members
+                        or not isinstance(actor, str) or not actor or actor in actors):
+                    raise ValueError()
+                actors.add(actor)
+                members[directory] = (fleet, bot)
+
+        units = {}
+        managed = {row["fleet"] for row in snapshot["units"]}
+        for row in snapshot["units"]:
+            if row["platform"] != platform or row["scope"] != "bot":
+                continue
+            directory = Path(row["working_directory"])
+            fleet, bot = members[directory]
+            label = row["admission"]["unit"]
+            if (directory in units or label in owners or row["enroll"] is not True
+                    or (row["fleet"], row["bot"]) != (fleet, bot)
+                    or row["environment"]["FLEET_ROOT"] != str(teams[fleet][0])
+                    or row["admission"]["command"] != [str(installation.native / "start-bot.sh"), str(directory)]):
+                raise ValueError()
+            units[directory] = label
+            owners[label] = f"{fleet}/{bot}"
+
+        states = {Path(row["target"]): row["state"] for row in snapshot["owned_outputs"]}
+        if len(states) != len(snapshot["owned_outputs"]):
+            raise ValueError()
+        # An observation-only team owns just its published bot.conf files. It can
+        # have no native unit on either platform, nor a timer, directory or other
+        # output. Losing even all the unit rows of a managed team must refuse.
+        for fleet, (root, bots) in teams.items():
+            if fleet not in managed:
+                owned = {path for path in states if path.is_relative_to(root / "runtime")}
+                if fleet == native_fleet or owned != {root / "runtime/bots" / b / "bot.conf" for b in bots}:
+                    raise ValueError()
+        for directory, (fleet, bot) in members.items():
+            conf = _path(directory / "bot.conf")
+            if not conf.is_file():
+                raise ValueError()
+            raw = conf.read_bytes()
+            if states[conf] != {"kind": "file", "mode": stat.S_IMODE(conf.stat().st_mode),
+                                "sha256": hashlib.sha256(raw).hexdigest()}:
+                raise ValueError()
+            fields = {}
+            for key, value in re.findall(
+                    rb"(?m)^(?:export )?(BOT_SERVICE|BOT_ID|FLEET_NAME|TMUX_SOCKET|MANAGER_TMUX(?:_SOCKET)?)=(.*)$", raw):
+                if key in fields:
+                    raise ValueError()
+                if len(value) >= 2 and value[:1] in (b'"', b"'") and value[-1:] == value[:1]:
+                    value = value[1:-1]
+                fields[key] = value.decode()
+            label = fields.get(b"BOT_SERVICE", "")
+            if label and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@:-]*", label):
+                raise ValueError()
+            if fleet in managed:
+                manager = identities[fleet]["manager"]
+                expected = {b"BOT_SERVICE": units[directory], b"BOT_ID": bot, b"FLEET_NAME": fleet,
+                            b"TMUX_SOCKET": label, b"MANAGER_TMUX": manager,
+                            b"MANAGER_TMUX_SOCKET": units[directory.parent / manager]}
+                if not label or any(value != expected[key] for key, value in fields.items()):
+                    raise ValueError()
+            elif label:
+                if label in owners:
+                    raise ValueError()
+                owners[label] = f"{fleet}/{bot}"
+        generation = snapshot["fingerprint"]
+        if _committed_snapshot(installation)["fingerprint"] != generation:
+            raise ValueError()
+        return SweepRoster(generation, teams, owners)
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
+        raise InstallationError("published supervision roster unavailable, ambiguous or changed") from exc
+
+
 def bots_not_put_back(update):
     """The folders of the bots whose service the restore of `update` could not put back (#2737).
 
@@ -1238,7 +1350,15 @@ def _native_shell(installation, arguments, environment):
             if (target.argv[0] != str(installation.cli) or target.root != installation.data_root
                     or target.command != (str(installation.native / "start-bot.sh"), str(directory))):
                 raise ValueError()
-            _committed_unit(installation, target, row["environment"], directory=directory)
+            _, current = _committed_unit(installation, target, row["environment"], directory=directory)
+            if operation == "keepalive" and "CLAUDLOBBY_SWEEP_GENERATION" in environment:
+                if (environment["CLAUDLOBBY_SWEEP_GENERATION"] != snapshot["fingerprint"]
+                        or current["fingerprint"] != snapshot["fingerprint"]
+                        or fleet != environment.get("CLAUDLOBBY_FLEET")
+                        or row["bot"] not in current["identities"]["fleets"][fleet]["bots"]
+                        or environment["CLAUDLOBBY_SWEEP_BOTS"].splitlines()
+                        != sorted(current["identities"]["fleets"][fleet]["bots"])):
+                    raise InstallationError("published supervision roster changed during keepalive")
             expected = row["environment"]
             keys = ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_INSTALLATION", "CLAUDLOBBY_CLI",
                     "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_LIBRARY_DIR", "FLEET_ROOT")
@@ -1383,9 +1503,17 @@ def _exec_git_unit(installation, target, environment):
         update = _check_maintenance(installation, native=True)
         row, snapshot = _committed_unit(installation, target, environment)
         clean = {key: value for key, value in environment.items()
-                 if key not in {"BASH_ENV", "ENV", "PYTHONPATH", "PYTHONHOME"} and not key.startswith("BASH_FUNC_")}
-        clean.pop("CLAUDLOBBY_JOB_FD", None)
+                 if key not in {"BASH_ENV", "ENV", "PYTHONPATH", "PYTHONHOME", "CLAUDLOBBY_JOB_FD"}
+                 and not key.startswith(("BASH_FUNC_", "CLAUDLOBBY_SWEEP_"))}
         if target.mode == "oneshot":
+            if recovery_job(installation, row) == "fleet-pulse":
+                clean["CLAUDLOBBY_SWEEP_GENERATION"] = snapshot["fingerprint"]
+            if target.command[0] == str(installation.native / "keepalive-all.sh"):
+                if recovery_job(installation, row) != "keepalive":
+                    raise InstallationError("unbound keepalive sweep")
+                roster = sweep_roster(installation, snapshot, native_fleet=row["fleet"])
+                clean.update(roster.environment(row["fleet"], row["environment"].get("FLEET_ROOT")),
+                             CLAUDLOBBY_NATIVE_PYTHON=sys.executable)
             try:
                 result = _job_observation(installation, row, snapshot, update)
                 if result is not None:

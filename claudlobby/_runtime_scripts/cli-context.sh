@@ -119,3 +119,59 @@ _claudlobby_require_pulse_runtime() {
     printf 'fleet-pulse: use claudlobby fleet pulse for the current runtime\n' >&2
     return 3
 }
+
+# Verify the one publication across exec, then compare its exact contents
+# before effects without running another interpreter per member.
+_claudlobby_sweep_current() {
+    local LC_ALL=C file="$CLAUDLOBBY_ROOT/state/config.json" current
+    if [[ -f "$file" && ! -L "$file" ]] && current=$(<"$file"); then
+        if [[ -n "${_sweep_publication+x}" ]]; then
+            [[ "$current" != "$_sweep_publication" ]] || return 0
+        elif [[ "${CLAUDLOBBY_NATIVE_PYTHON:-}" = /* ]] &&
+                printf '%s' "$current" | "$CLAUDLOBBY_NATIVE_PYTHON" -I -B -S -c '
+import hashlib, json, os, sys
+try:
+    data = json.load(sys.stdin)
+    generation = data.pop("fingerprint")
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    sys.exit(generation != os.environ["CLAUDLOBBY_SWEEP_GENERATION"] or
+             generation != hashlib.sha256(raw).hexdigest())
+except (AttributeError, KeyError, ValueError, TypeError):
+    sys.exit(1)
+'; then
+            _sweep_publication="$current"
+            return 0
+        fi
+    fi
+    printf '%s\n' 'published supervision roster changed or disappeared' >&2
+    exit 3
+}
+
+_claudlobby_sweep_scope() {
+    local name
+    _claudlobby_require_native "$1" || return $?
+    if [[ ! "$2" || "$2" != "${CLAUDLOBBY_FLEET:-}" || "${FLEET_ROOT:-}" != /* ||
+          ! "${CLAUDLOBBY_SWEEP_GENERATION:-}" =~ ^[0-9a-f]{64}$ ||
+          -z "${CLAUDLOBBY_SWEEP_FIRST:-}" || -z "${CLAUDLOBBY_SWEEP_UNITS+x}" ||
+          -z "${CLAUDLOBBY_SWEEP_BOTS:-}" ]]; then
+        echo 'published supervision roster unavailable' >&2
+        return 3
+    fi
+    unset _sweep_publication
+    _claudlobby_sweep_current
+    BOTS_DIR="$FLEET_ROOT/runtime/bots"
+    _sweep_members="$CLAUDLOBBY_SWEEP_BOTS"
+    if [ "$_sweep_members" = "-" ]; then
+        echo "published supervision roster empty for $2; nothing to supervise" >&2
+        exit 0
+    fi
+    _published_alert_members="$_sweep_members"
+    sweep_dirs=()
+    while IFS= read -r name; do
+        if [[ ! "$name" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ || ! -f "$BOTS_DIR/$name/bot.conf" ]]; then
+            echo 'invalid published supervision roster' >&2
+            return 3
+        fi
+        sweep_dirs+=("$BOTS_DIR/$name/")
+    done <<< "$_sweep_members"
+}

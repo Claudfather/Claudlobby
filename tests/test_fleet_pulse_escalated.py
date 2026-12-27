@@ -87,6 +87,8 @@ def _scene(tmp_path):
     """One declared bot holding one dispatched row, and the plane behind it."""
     root = plane_root(tmp_path)
     paths = _paths(root)
+    (paths.runtime_bots / "w2").mkdir(parents=True, exist_ok=True)
+    (paths.runtime_bots / "w2" / "bot.conf").write_text("TMUX_SOCKET=esc-none-w2\n")
     (paths.runtime_bots / "w1" / "data").mkdir(parents=True, exist_ok=True)
     (paths.runtime_bots / "w1" / "bot.conf").write_text("TMUX_SOCKET=esc-none-w1\n")
     (root / "tmux").mkdir()

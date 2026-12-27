@@ -42,6 +42,10 @@ load_bot_conf "$BOT_DIR"
 # shellcheck source=runtime-admission.sh
 . "$LIB_DIR/runtime-admission.sh"
 native_admission keepalive
+# Admission matched this exact membership under the runtime lock.
+if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
+    _published_alert_members="$CLAUDLOBBY_SWEEP_BOTS"
+fi
 install_error_trap "$BOT_DIR"
 TMUX_SESSION="$(tmux_session_name "$BOT_DIR")"
 # Per-bot tmux server socket (see start-bot.sh) — same SSOT resolver so the
