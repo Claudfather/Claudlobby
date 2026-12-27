@@ -160,10 +160,10 @@ def test_a_bot_joins_on_one_card(join):
     states = join.computer.case.native.states
     assert all(states[f"com.claudlobby.{TEAM}.{name}.service"].endswith(" active") for name in ("dee", "zoe", "rhea", "sol"))
 
-    # The others: the fingerprint of the team's file, its folder closed to each, and what each is told and the lead may do.
+    # The others: its folder closed to each, and what each is told and the lead may do.
     now = _kept(join)
     assert now.keys() - was.keys() == {key for key in now if key[0] == "sol"} and was.keys() <= now.keys()
-    assert {key for key in was if was[key] != now[key]} == {(name, file) for name in rules for file in bot_edit.TEAM_FILES}
+    assert {key for key in was if was[key] != now[key]} == {(name, file) for name in rules for file in ("CLAUDE.md", bot_edit.SETTINGS)}
     for name in ("rhea", "zoe"):
         gained = [line for line in _told(join, name) if line not in told[name]]
         assert gained == ["  - `sol`: Sol"] and [line for line in _told(join, name) if line not in gained] == told[name]
@@ -378,7 +378,7 @@ def test_what_the_card_has_no_words_for_is_refused(join, monkeypatch):
     (True, {"allow": ["Bash(claudlobby --json bot stop --reason * sol)"]}, False), (True, {"allow": ["Bash(claudlobby --json bot stop zoe)"]}, False),
     (True, {"allow": ["Bash(claudlobby --json bot add *)"]}, False), (False, {"allow": ["Bash(claudlobby --json bot stop sol)"]}, False),
     (False, {"CLAUDE.md": b"Sol is here."}, False), (False, {"CLAUDE.md": f"The team.\n{composer.NAMES_SAID}\n  - `sol`: Sol".encode()}, True),
-    (False, {"CLAUDE.md": f"The team!\n{composer.NAMES_SAID}\n  - `sol`: Sol".encode()}, False), (True, {"bot.conf": b"A=1\nMORE=1\nexport FLEET_MANIFEST_SHA256=2\n"}, False),
+    (False, {"CLAUDE.md": f"The team!\n{composer.NAMES_SAID}\n  - `sol`: Sol".encode()}, False), (True, {"bot.conf": b"A=1\nMORE=1\n"}, False),
     (True, {"without": "Read"}, False), (True, {"deny": ["Bash(sudo *)"]}, False), (True, {"hooks": {}}, False), (True, {"open": True}, False)])
 def test_what_another_bot_gains_is_the_leads_care_for_the_new_one_and_nothing_else(tmp_path, lead, what, right):
     folder = f"{tmp_path}/sol"
@@ -390,10 +390,10 @@ def test_what_another_bot_gains_is_the_leads_care_for_the_new_one_and_nothing_el
     closed = [f"Read(/{folder}/**)", f"Edit(/{folder}/**)"]
     more = {"hooks": what["hooks"]} if "hooks" in what else {}
     after = files(what.get("allow", []), [*(closed[:1] if "open" in what else closed), *what.get("deny", [])],
-                  what.get("bot.conf", b"A=1\nexport FLEET_MANIFEST_SHA256=2\n"), what.get("CLAUDE.md", b"The team."), **more)
+                  what.get("bot.conf", b"A=1\n"), what.get("CLAUDE.md", b"The team."), **more)
     if "without" in what:
         kept, after = after, lambda file: kept(file).replace(b'"Read(./**)"', b'"Glob(./**)"')
-    before = files([], [], b"A=1\nexport FLEET_MANIFEST_SHA256=1\n")
+    before = files([], [], b"A=1\n")
     if right:
         assert bot_edit._gained(before, after, tmp_path, "sol", folder, lead, False, line="  - `sol`: Sol") == (
             [bot_edit.LOOKS_AFTER] if "allow" in what else [], [])

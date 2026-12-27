@@ -37,6 +37,10 @@ class FencedError(InstallationError):
     """An update's fence turned a native start away: nothing failed, and a later start can pass."""
 
 
+class RuntimeInUse(InstallationError):
+    """An update and the commands of this computer are in each other's way right now."""
+
+
 def unit_systemd_command(argv) -> str:
     """Literal argv in systemd's quoted command syntax, including $/% escaping."""
     return " ".join('"' + part.replace("\\", "\\\\").replace('"', '\\"')
@@ -1030,6 +1034,8 @@ def _install_entry(installation, interpreter, source, destination):
         raise InstallationError("launcher needs an executable host Python outside source/environment")
     _path(installation.bin).mkdir(parents=True, exist_ok=True)
     content = f"#!{interpreter}\n".encode() + source.read_bytes()
+    if _is_in_place(destination, content):
+        return
     fd, name = tempfile.mkstemp(prefix=".launcher-", dir=installation.bin)
     temporary = Path(name)
     try:
@@ -1046,6 +1052,16 @@ def _install_entry(installation, interpreter, source, destination):
             os.close(directory_fd)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _is_in_place(destination, content):
+    """Whether this entry is there already, byte for byte. Each bot starts through it, so one written anew would tell every
+    bot that an update left running that something it started with has changed (``nothing_to_do.behind``)."""
+    try:
+        found = destination.lstat()
+        return stat.S_ISREG(found.st_mode) and stat.S_IMODE(found.st_mode) == 0o755 and destination.read_bytes() == content
+    except OSError:
+        return False
 
 
 def _sync_directory(path):
@@ -1078,9 +1094,50 @@ def _runtime_lock(installation, *, exclusive=False, inherited=None):
         fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         os.set_inheritable(fd, False)
         return fd
-    except OSError:
+    except OSError as exc:
         os.close(fd)
-        raise InstallationError("runtime is in use or its exclusion lock is unavailable") from None
+        refusal = RuntimeInUse if isinstance(exc, BlockingIOError) else InstallationError
+        raise refusal("runtime is in use or its exclusion lock is unavailable") from None
+
+
+#: Seconds a command waits while an update puts its files in place, before it is refused. The update first proves once more
+#: that each unit it stopped is down, and that took half a minute for 52 units on a small rented computer.
+_SWAP_WAIT_S = 60
+
+
+def _swap_under_way(installation):
+    """Whether an update is at work now that leaves bots running (``git_update.left_running``). Its process holds this lock
+    from start to end."""
+    try:
+        if not json.loads(_path(installation.data_root / "state/update.json").read_bytes()).get("stays"):
+            return False
+        fd = os.open(_path(installation.data_root / "state/update.lock"), os.O_RDONLY | os.O_NOFOLLOW)
+    except (OSError, ValueError, AttributeError, InstallationError):
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def _command_lock(installation, inherited=None):
+    """An ordinary command's shared runtime lock, outside of an update's maintenance.
+
+    An update can leave bots running, and their commands go on while it puts its files in place. Such a command waits for
+    that instead of failing. It doesn't wait for an update whose process is gone, because only a person ends that one, nor
+    for one that stops every bot."""
+    until = time.monotonic() + _SWAP_WAIT_S
+    while True:
+        try:
+            _check_maintenance(installation)
+            return _runtime_lock(installation, inherited=inherited)
+        except RuntimeInUse:
+            if inherited is not None or time.monotonic() >= until or not _swap_under_way(installation):
+                raise
+            time.sleep(0.2)
 
 
 @contextmanager
@@ -1512,7 +1569,7 @@ def _check_maintenance(installation: Installation, *, native=False) -> dict | No
                 or not isinstance(payload.get("phase"), str) or not payload["phase"]):
             raise InstallationError("maintenance record has an unsupported schema")
         if payload["maintenance"]:
-            raise InstallationError("maintenance is active; use host update status or recovery")
+            raise RuntimeInUse("maintenance is active; use host update status or recovery")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
         return payload
@@ -1783,10 +1840,10 @@ def _launch(argv: list[str]) -> int:
         if os.environ.get("CLAUDLOBBY_INSTALLATION") != str(installation.directory):
             raise InstallationError("native shell installation differs from its launcher")
         return _native_shell(installation, arguments[3:], environment)
-    _check_maintenance(installation)
     if len(arguments) > 2 and arguments[2] == "_native":
+        _check_maintenance(installation)
         return _run_git_unit(installation, [str(installation.cli), *arguments], environment)
-    fd = _runtime_lock(installation, inherited=inherited)
+    fd = _command_lock(installation, inherited)
     try:
         return _run_cli(installation, arguments, environment, runtime, fd)
     finally:

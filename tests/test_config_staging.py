@@ -1665,8 +1665,8 @@ def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
     assert mission.encode() in instructions
     assert snapshot["fleets"]["primary"]["fleet"].encode() == proposed
     assert str(path) not in {row["target"] for row in snapshot["owned_outputs"]}
-    assert f"export FLEET_MANIFEST_SHA256={_digest(proposed)}\n".encode() in candidate.content(
-        _changes(candidate)[case.paths.bot_runtime("engineer") / "bot.conf"])
+    conf = _changes(candidate)[case.paths.bot_runtime("engineer") / "bot.conf"]
+    assert conf.after == _changes(baseline)[case.paths.bot_runtime("engineer") / "bot.conf"].after
     assert json.loads(candidate.content(_changes(candidate)[case.paths.runtime / "composed.json"]))[
         "files"]["fleet.yaml"]["sha256"] == _digest(proposed)
     _write(case.root / "library/expertise/stage-role.md", "# Local edit\nUnpublished engineer instruction.\n")

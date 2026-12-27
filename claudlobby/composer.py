@@ -37,6 +37,7 @@ from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
 from .git_projects import commit_identity, commit_title
+from .installation import _SWAP_WAIT_S
 from .resources import selected_cli
 from .config import (
     GITHUB_APP_ENV_VARS,
@@ -1040,7 +1041,7 @@ def _claude_flags(bot: BotConfig) -> list[str]:
 
 
 def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
-                     *, cascade: dict | None = None, manifest_sha256: str | None = None) -> str:
+                     *, cascade: dict | None = None) -> str:
     """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
 
     ``cascade`` is the fleet's resolved ``.env`` tier cascade, threaded by
@@ -1136,14 +1137,9 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # #2145 §2.2: the doors derive the caller's session uid from its agent CLI's
     # session-id env; this names the agent CLI so they derive with the right rule.
     lines.append(f"export CLAUDLOBBY_AGENT_CLI={_shq(bot.agent_cli)}")
-    # #1722. The ONE provenance value that may live here, and only because it is
-    # CONTENT-derived: it changes exactly when fleet.yaml changes, which is
-    # exactly when `generate` would legitimately rewrite bot.conf anyway. So
-    # `diff` reporting it is the truth, never phantom drift. Everything volatile
-    # (the compose instant, the commit id, the checkout state) stays in
-    # composed.json, which diff does not compare as text.
-    manifest_sha256 = manifest_sha256 if manifest_sha256 is not None else _sha256_file(paths.fleet_yaml)
-    lines.append(f"export FLEET_MANIFEST_SHA256={_shq(manifest_sha256 or '')}")
+    # Nothing here says which fleet.yaml this file came from: composed.json does. A hash of the
+    # whole file would change every bot's bot.conf with any edit, and so restart bots that the
+    # edit doesn't touch (`stays_up`).
     lines.append(f"export SERVICE_PREFIX={_shq(fleet.service_prefix)}")
     # Pin the tmux tmpdir so `tmux -L <socket>` resolves to the same server in
     # every bot process (start parent, session, watchdog, cross-socket peers) —
@@ -2594,6 +2590,11 @@ def _compose_hooks(hooks: dict[str, list[dict[str, Any]]]) -> dict[str, list]:
 # approaches this, the held #1123 lazy-import branch lands before arming).
 BRIEF_HOOK_TIMEOUT_S = 10
 
+#: Seconds for the hook that notes which conversation a bot is in. It is a claudlobby command, so it can have to wait while
+#: a change of a team puts its files in place. Cut off then, a bot that has just cleared its conversation would go back to
+#: the one before at its next start.
+_CAPTURE_HOOK_TIMEOUT_S = _SWAP_WAIT_S + 15
+
 #: The heavy-job slot's PreToolUse hook (#1686), composed for a bot that set
 #: `heavy_slot: true` and for no other. Its script and the wrapper it inserts
 #: are the selected release's native code, like every other composed bot hook;
@@ -3548,7 +3549,7 @@ def compose_settings_local(
         bot_hooks = {key: list(value) for key, value in bot_hooks.items()}
         capture = shlex.join([str(installation.cli), "--root", str(paths.root), "_native-session", "capture",
                               str(bot_dir), f"{fleet.service_prefix}.{bot.bot_id}", _TMUX_TMPDIR])
-        bot_hooks.setdefault("SessionStart", []).append({"command": capture, "timeout": 10})
+        bot_hooks.setdefault("SessionStart", []).append({"command": capture, "timeout": _CAPTURE_HOOK_TIMEOUT_S})
     hooks = _compose_hooks(bot_hooks)
     # No vault, no hooks: an explicit `claudron_session_loop: true` with no
     # `claudron_vault_path` has no address to render. The engine refuses to
@@ -3715,7 +3716,6 @@ def render_bot_files(
     *,
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
-    manifest_sha256: str | None = None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3739,8 +3739,7 @@ def render_bot_files(
     files: dict[str, RenderedFile | None] = {
         "CLAUDE.md": RenderedFile(compose_claude_md(bot, fleet, paths)),
         ".mcp.json": RenderedFile(json.dumps(mcp, indent=2) + "\n"),
-        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade,
-                                                  manifest_sha256=manifest_sha256)),
+        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
             compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"])),
             indent=2,

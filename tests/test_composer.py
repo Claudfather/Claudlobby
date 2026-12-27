@@ -24,6 +24,7 @@ from claudlobby.config import (
     ToolPermissionsConfig,
     load_fleet,
 )
+from claudlobby.installation import _SWAP_WAIT_S
 from claudlobby.path_audit import ExternalDecl
 from tests.conftest import _write_exec, call_script_fn, constructed_env, git_isolation_env, install_real_template
 from claudlobby.composer import (
@@ -1535,7 +1536,7 @@ class TestHooksMergeAndSettings:
         assert len(hooks) == 1
         capture = hooks[0]
         assert capture["type"] == "command"
-        assert capture["timeout"] == 10
+        assert capture["timeout"] == 75 > _SWAP_WAIT_S  # the longest that the command itself waits
         assert shlex.split(capture["command"]) == [
             str(paths.package.installation.cli), "--root", str(root), "_native-session", "capture",
             str(root / "runtime/bots/worker"), "com.test.worker", "/tmp"]

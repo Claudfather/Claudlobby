@@ -218,10 +218,9 @@ def _said(rules, lines, name):
     return [line for line, known in lines if known & set(rules)]
 
 
-#: Lines of ``bot.conf`` that say nothing of what a bot may do: its file's digest, and where a team is told how to share the
-#: work also its first words and its projects.
-_CONF = (b"export FLEET_MANIFEST_SHA256=",)
-_GROWN_CONF = (*_CONF, b"STARTUP_PROMPT=", b"export PROJECT_TIER_", b"export PROJECT_REPOS_", b"export GIT_CONFIG_GLOBAL=",
+#: Lines of ``bot.conf`` that say nothing of what a bot may do, where a team is told how to share the work: its first words and
+#: its projects.
+_GROWN_CONF = (b"STARTUP_PROMPT=", b"export PROJECT_TIER_", b"export PROJECT_REPOS_", b"export GIT_CONFIG_GLOBAL=",
                b"export CLAUDLOBBY_PROJECTS=", b"#")
 
 
@@ -236,7 +235,7 @@ def _gained(before, after, home, name, folder, lead, grows, kept=frozenset(), li
         return value, *(set(value.get("permissions", {}).pop(key, [])) for key in ("allow", "deny"))
 
     def conf(read):
-        unsaid = _GROWN_CONF if grows else _CONF
+        unsaid = _GROWN_CONF if grows else ()
         return [line for line in read(home / "bot.conf").split(b"\n") if line and not line.startswith(unsaid)]
 
     (rest, allow, deny), (new_rest, new_allow, new_deny) = settings(before), settings(after)

@@ -6167,6 +6167,11 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     with monkeypatch.context() as m:
         m.delitem(record["coverage"], "stops")
         assert counts()["fleet-pulse"]["verified"] == 0
+    with monkeypatch.context() as m:  # The jobs look after a bot that the update left running as well.
+        m.setitem(record, "stays", {"lead": {"intent": record["consumers"]["lead"]["intent"]}})
+        for part in ("consumers", "scope", "quiet"):
+            m.delitem(record[part], "lead")
+        assert counts()["fleet-pulse"]["verified"] == 1
     assert all(item["verified"] == 1 for item in counts().values())
     frame = _frame(record, "inactive")
     frame["schedules"]["jobs"] = counts()
