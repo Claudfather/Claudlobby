@@ -13,6 +13,7 @@ from claudlobby import git_projects as gp, task_operations as tasks, task_permis
 from claudlobby.config import GitProject
 from claudlobby.plane import emit_api
 from claudlobby.plane.identity import resolve_party
+from claudlobby.plane.inventory import merged_last
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_project_create import git
 from tests.test_releases import installed  # noqa: F401
@@ -223,6 +224,9 @@ def test_only_an_approved_exact_request_merges_once(estate, shop, tmp_path):
         "project": "shop", "branch": "task/shop-page", "commit": commit, "before": start, "after": commit,
         "commit_subject": "Change page"}
     assert data["permission_id"] == permission.permission_id and data["task_id"] == task.task_id
+    ((where, told),) = merged_last(conn, ["example"]).items()
+    assert where == ("example", "shop") and told.pop("at")
+    assert told == {"branch": "task/shop-page", "task_id": task.task_id, "task_title": "Add the shop page"}
 
 
 def _merged(estate, bare, tmp_path, commit, branch="task/two"):
