@@ -56,12 +56,8 @@ class Note:
 
     def line(self, bot: str, *, gone: bool = False) -> str:
         """What a view says of it, after the bot's name; ``gone`` when the bot has no session."""
-        if self.by is None:
-            return (f"a note to leave it alone is on record but can't be read; it counts until {self.end}. "
-                    f"To take it away, run bot leave-alone {bot} --end.")
-        said = f"left alone until {self.end} (set by {self.by}): {self.reason}"
-        return said if not gone else (f"{said.removesuffix('.')}. Its session is gone, and keepalive does not bring it "
-                                      "back before then.")
+        return said(**self.data(), gone=gone) + (
+            f" To take it away, run bot leave-alone {bot} --end." if self.by is None else "")
 
     def refusal(self, bot: str, done: str) -> str:
         """Why a command did not do it; ``done`` is ``restarted``, ``started``, ``stopped`` or ``compacted``."""
@@ -133,6 +129,15 @@ def end(bot_dir: Path, *, by: str) -> Note | None:
     _refuse_a_bot(note, by)
     _remove(_path(bot_dir))
     return note
+
+
+def said(*, until: str, by: str | None, reason: str | None, gone: bool = False) -> str:
+    """A note in words, from what ``Note.data`` says of it. ``fleet status`` and a manager's brief both have these."""
+    if by is None:
+        return f"a note to leave it alone is on record but can't be read; it counts until {until}."
+    words = f"left alone until {until} (set by {by}): {reason}"
+    return words if not gone else (f"{words.removesuffix('.')}. Its session is gone, and keepalive does not bring it "
+                                   "back before then.")
 
 
 def _path(bot_dir: Path) -> Path:

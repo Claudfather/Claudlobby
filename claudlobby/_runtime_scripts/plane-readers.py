@@ -1280,6 +1280,7 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
 # as `? IS NULL OR …`, no index serves it, and every row of the fleet is read.
 # The filters ride in the SQL: brief asks for one bot's day.
 FLEET_UID_SQL = "SELECT uid FROM identity_registry WHERE kind = 'fleet' AND alias = ? LIMIT 1"
+RECORDED_FLEETS_SQL = "SELECT alias FROM identity_registry WHERE kind = 'fleet' AND alias <> '_host'"
 FLEET_EVENTS_PREFIX = "fleet-events:"
 FLEET_EVENTS_SQL = (
     "SELECT e.occurred_at, e.event, e.severity, e.subject_kind, e.subject_alias,"
@@ -1413,6 +1414,25 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
         rendered.update(_event_id=row[7], _ingest_seq=row[8], _occurred_at=row[0])
         rows.append(rendered)
     return rows
+
+
+def recorded_fleets(conn: sqlite3.Connection) -> list[str]:
+    """Every fleet the record holds, with or without a folder here; not the computer's own ``_host``."""
+    return [alias for alias, in conn.execute(RECORDED_FLEETS_SQL)]
+
+
+def every_fleet_events(conn: sqlite3.Connection, *, limit: int, **filters) -> list[dict]:
+    """``fleet_events`` over every recorded fleet, newest first, each row with its ``_fleet``.
+
+    One query for each fleet, so each keeps the fleet index and stops at ``limit``. The pages are merged on
+    (occurred_at, ingest_seq): ``ingest_seq`` is one sequence for the whole record, so one cursor serves all."""
+    rows = []
+    for fleet in recorded_fleets(conn):
+        for row in fleet_events(conn, fleet, descending=True, limit=limit, **filters):
+            row["_fleet"] = fleet
+            rows.append(row)
+    rows.sort(key=lambda row: (row["_occurred_at"], row["_ingest_seq"]), reverse=True)
+    return rows[:limit]
 
 
 def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str], *,

@@ -60,6 +60,13 @@ def test_a_reply_that_is_no_json_object_is_named_by_its_size_and_status(tmp_path
     _refused(_post(tmp_path, reply), f"{NOT_JSON}{len(reply)} characters, HTTP 502")
 
 
+@pytest.mark.parametrize("reply", [
+    "{}", '{"message": "made up"}', '{"ok": "no", "description": 5}', '{"description": " "}',
+], ids=["empty", "other-names", "other-kinds", "blank"])
+def test_an_object_with_neither_ok_nor_a_description_is_named_by_its_size_and_status(tmp_path, reply):
+    _refused(_post(tmp_path, reply), f"{NOT_JSON}{len(reply)} characters, HTTP 502")
+
+
 @pytest.mark.parametrize("status, tail", [("404", ", HTTP 404"), ("", "")], ids=["status", "no-status"])
 def test_a_status_is_never_read_from_a_reply_that_ends_in_digits(tmp_path, status, tail):
     reply = "Error\n502"
@@ -87,10 +94,12 @@ def test_only_true_and_false_are_shown_as_ok(tmp_path, reply):
     assert json.loads(ran.stdout)["ok"] is None
 
 
-def test_a_refusal_without_a_description_keeps_its_form(tmp_path):
-    ran = _post(tmp_path, '{"ok": false}')
-    assert (ran.returncode, json.loads(ran.stdout)) == (3, {"ok": False, "error": None})
-    assert "tg-post: send REJECTED — message NOT delivered (ok=false)" in ran.stderr.splitlines()
+@pytest.mark.parametrize("status, tail", [("400", ", HTTP 400"), ("", "")], ids=["status", "no-status"])
+@pytest.mark.parametrize("reply", [
+    '{"ok": false}', '{"ok": false, "description": " "}', '{"ok": false, "description": 5}',
+], ids=["none", "blank", "another-kind"])
+def test_a_refusal_without_a_description_is_named_by_its_status(tmp_path, reply, status, tail):
+    _refused(_post(tmp_path, reply, status=status), f"the answer gave no reason{tail}")
 
 
 @pytest.mark.parametrize("message_id, shown", [(42, 42), (ADDRESS, None)], ids=["number", "text"])
@@ -111,6 +120,14 @@ def test_a_very_long_page_is_read_only_in_part(tmp_path, line):
             f'[ "${{PIPESTATUS[2]}}" != 0 ] || : > "{whole}"\n')
     _refused(_post(tmp_path, "", curl=curl), f"{NOT_JSON}longer than 64 KB")
     assert not whole.exists()
+
+
+@pytest.mark.parametrize("length, words", [
+    (65527, "65527 characters, HTTP 502"), (65530, "longer than 64 KB"), (65532, "longer than 64 KB"),
+    (65533, "longer than 64 KB"),
+], ids=["65527", "65530", "65532", "65533"])
+def test_a_page_near_the_limit_is_read_whole_or_named_as_longer(tmp_path, length, words):
+    _refused(_post(tmp_path, "w" * length), f"{NOT_JSON}{words}")
 
 
 def _everything(tmp_path, *without):

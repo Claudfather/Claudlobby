@@ -1276,6 +1276,14 @@ def stopping_facts(bs: BotStatus) -> dict:
         "stopping_begun": stop and stop.begun}
 
 
+def left_alone_facts(bs: BotStatus) -> dict:
+    """The note that nothing restarts or stops this bot, for the same two. null without one; its `state` is `set`, or
+    `unreadable` with only `until` known."""
+    note = bs.left_alone
+    return {"left_alone": note and {"state": "unreadable" if note.by is None else "set", **note.data(),
+                                    "set_at": note.since}}
+
+
 def format_json(statuses: list[BotStatus], fleet_name: str,
                 switch_states: list | None = None) -> str:
     """JSON output for scripting."""
@@ -1331,11 +1339,7 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # null unless the turn needs a look: `state` is "quiet", "failed" or "cut_off"
                 "turn": bs.turn,
                 **stopping_facts(bs),
-                # null unless a note stands that nothing restarts or stops this bot; `state` is "set", or
-                # "unreadable" with only `until` known
-                "left_alone": bs.left_alone and {
-                    "state": "unreadable" if bs.left_alone.by is None else "set", **bs.left_alone.data(),
-                    "set_at": bs.left_alone.since},
+                **left_alone_facts(bs),
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
                 # null unless state is "first_use": the screen, and what to do
