@@ -32,6 +32,24 @@ def test_the_reason_comes_first_and_lists_of_texts_stand_before_the_numbers():
         'reason=late state=waiting screen="hit the limit" ready=true paths="a.py, b.py" count=3')
 
 
+def test_a_duration_comes_straight_after_the_words_said_first():
+    """The field names are those three events are written with; the values are made up."""
+    epoch, task, claim = 1900000000, "wi_" + "0" * 32, "asg_" + "0" * 32
+    stuck = {"last_tool_call_epoch": epoch, "last_no_turn_epoch": epoch, "observed_since_epoch": epoch,
+             "spawn_epoch": epoch, "elapsed_seconds": 5400}
+    late = {"dispatched_at": epoch, "expected_by": epoch, "elapsed_seconds": 5400,
+            "assignment_id": claim, "task_id": task}
+    dirty = {"repo": "demo", "dirty_files": 2, "dirty_tracked": 1, "dirty_untracked": 1,
+             "paths": [" M src/example.py", "?? notes.md"], "paths_shown": 2, "paths_total": 2,
+             "unchanged_for_s": 5400}
+    assert _account(stuck).startswith(f"elapsed_seconds=5400 last_tool_call_epoch={epoch} ")
+    assert _account(late) == f"elapsed_seconds=5400 assignment_id={claim} task_id={task} …"
+    assert _account(dirty).startswith(
+        'unchanged_for_s=5400 repo=demo paths="M src/example.py, ?? notes.md" dirty_files=2 ')
+    assert _account({"count": 2, "screen": "busy", "wait_s": 5, "reason": "late"}) == (
+        "reason=late wait_s=5 screen=busy count=2")
+
+
 def test_other_lists_and_objects_are_a_size_and_come_last():
     assert _account({"context": {"a": 1, "b": 2}, "rows": [{"a": 1}], "none_yet": [], "count": 3,
                      "request_id": "r-1", "note": None, "who": ""}) == (
@@ -54,9 +72,9 @@ def test_names_values_and_the_source_are_shown_without_breaks_or_hidden_characte
 
 
 def test_the_home_folder_is_shown_as_a_tilde(monkeypatch):
-    monkeypatch.setenv("HOME", "/home/username")
-    assert _account({"handoff": "/home/username/notes/a.md", "other": "/home/username2/x"}) == (
-        "handoff=~/notes/a.md other=/home/username2/x")
+    monkeypatch.setenv("HOME", "/srv/example")
+    assert _account({"handoff": "/srv/example/notes/a.md", "other": "/srv/example2/x"}) == (
+        "handoff=~/notes/a.md other=/srv/example2/x")
 
 
 def test_a_list_of_texts_shows_its_first_entries_and_how_many_more():
@@ -94,6 +112,18 @@ def test_what_is_shaped_like_a_key_is_masked_before_the_cut():
     assert "ghp_" not in told and "[redacted]" in told, told
     assert _account({"paths": [f"set {key}"]}) == 'paths="set [redacted]"'
     assert _columns({}, source=key)[4] == "[redacted]"
+
+
+def test_an_ordinary_file_name_stays_whole():
+    paths = ["?? notes/fix-disk-alert-on-a-full-disk.md", "?? task-list-for-the-next-week.md"]
+    assert _account({"paths": paths}) == f'paths="{", ".join(paths)}"'
+
+
+@pytest.mark.parametrize("before", ["", "key ", 'key "', "key='", "key=", "key:", "/v1/keys/"])
+def test_a_key_is_still_masked_where_no_letter_or_digit_stands_before_it(before):
+    key = "sk-" + "x" * 30
+    told = _account({"screen": before + key})
+    assert key not in told and "[redacted]" in told, told
 
 
 def test_a_compactions_token_counts_stay_readable():

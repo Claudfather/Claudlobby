@@ -245,8 +245,8 @@ def _fields(data: dict) -> list[tuple]:
     from ..finished_tasks import shortened
     from ..git_update import _SECRET_SET
 
-    # A place orders the row. 0 to 6 are the fields said first, then: 7 other texts and true/false, 8 lists of
-    # texts, 9 numbers, 10 what is shown only as a size.
+    # A place orders the row. 0 to 6 are the fields said first, then: 7 numbers named as seconds, which say how
+    # long, 8 other texts and true/false, 9 lists of texts, 10 other numbers, 11 what is shown only as a size.
     fields = []
     for key, value in data.items():
         if key == "request_id" or value is None or value == "":
@@ -266,18 +266,19 @@ def _fields(data: dict) -> list[tuple]:
 
             def words(limit, entries=entries, unheld=unheld):
                 return _quoted(_listed(entries, limit, unheld))
-            place = 8 if listed else 7
+            place = 9 if listed else 8
         else:
             if isinstance(value, (dict, list)):
                 of = "key" if isinstance(value, dict) else "item"
                 size = f"{len(value)} {of}{'' if len(value) == 1 else 's'}"
-                said, place = f"{{{size}}}" if of == "key" else f"[{size}]", 10
+                said, place = f"{{{size}}}" if of == "key" else f"[{size}]", 11
             else:
-                said, place = json.dumps(value), 7 if isinstance(value, bool) else 9
+                said = json.dumps(value)
+                place = 8 if isinstance(value, bool) else 7 if str(key).endswith(("_s", "_seconds")) else 10
 
             def words(limit, said=said):
                 return said
-        if key in _SAID_FIRST and place in (7, 9):
+        if key in _SAID_FIRST and place in (8, 10):
             place = _SAID_FIRST.index(key)
         fields.append((place, shortened(_plain(str(key)), _TEXT), words, text))
     return sorted(fields, key=lambda field: field[0])
