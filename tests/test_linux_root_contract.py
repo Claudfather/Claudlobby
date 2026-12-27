@@ -924,6 +924,9 @@ UNRESOLVED = {
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
+    # The sweep runs the Python already bound by the installed launcher to verify
+    # the publication. $2 and $name are operands of negated [[ tests.
+    "claudlobby/_runtime_scripts/cli-context.sh": ["$2", "$CLAUDLOBBY_NATIVE_PYTHON", "$name"],
     # $JQ, in two guards: jq, or the Python that they already run.
     "claudlobby/_runtime_scripts/credential-echo-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
