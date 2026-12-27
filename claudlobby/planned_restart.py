@@ -294,7 +294,8 @@ def first_lead(was: str, work: dict | None) -> str:
 def worked_alone(lead: str) -> str:
     """What the bot reads that worked alone until now."""
     return (f"{lead} runs this team now and gives you your work. Go on with the tasks that you have, and report to {lead}, "
-            f"who closes them. If you were given an approval and didn't use it, {lead} has to ask for it anew.")
+            f"who closes them. If you were given an approval to put a change into the project, or for a task that isn't yours, "
+            f"and didn't use it, {lead} has to ask for it anew.")
 
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from claudlobby import bot_edit, git_projects, git_update, lead_edit, team_from_choices
+from claudlobby import bot_edit, git_projects, git_update, lead_edit, projects_edit, team_from_choices
 from claudlobby import update_operation as operation
 from claudlobby.commands.setup import OPENING_RULE
 from claudlobby.composer import WORKER_SUDO_DENY
@@ -27,7 +27,7 @@ from claudlobby.team_from_choices import as_made, one_more
 from tests.test_add_team_or_bot import _after, _Killed, _native, _publication
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_answer import tmp_path  # noqa: F401
-from tests.test_team_bot import _kept, _known, _nothing_of, joining
+from tests.test_team_bot import GIVES, _kept, _known, _nothing_of, joining
 from tests.test_team_bot import _rules as rules_on_disk
 from tests.test_team_from_choices import CAST, SEATS, _choices, _rules, made  # noqa: F401
 from tests.test_team_grows import SHARES, STEP, _about, _up, _whole
@@ -162,6 +162,24 @@ def test_a_rule_that_no_line_is_about_refuses(tmp_path, what, said):  # noqa: F8
 def test_the_longest_line_names_its_rules_one_by_one():
     rules = bot_edit._LED_LESS[0][1]
     assert len(rules) == 32 and not any(rules & known for _, known in (*bot_edit._LED_MORE, *bot_edit._LED_FREED, *bot_edit._LED_LESS[1:]))
+
+
+@pytest.mark.parametrize("what", [None, *GIVES])
+def test_a_bot_alone_that_was_given_more_by_hand_is_not_as_made(made, what):  # noqa: F811
+    one, _, paths = made(_choices(["cast.ivo"]))
+    projects = Path.home().resolve() / "claudfather-projects"
+    team = yaml.safe_load(one.content)
+    team["fleet"]["defaults"].setdefault("tool_permissions", {}).setdefault("allow", [])
+    team["fleet"].setdefault("plugins", {})
+    if what is not None:
+        GIVES[what](team["fleet"])
+    file = _dee(made).grown(yaml.safe_dump(team, sort_keys=False, allow_unicode=True).encode(), "dee", "shop", made.package,
+                            projects, True)
+    assert as_made(made.folder / "fleet.yaml", file, paths, made.package, projects) is (what is None)
+
+
+def _dee(made):  # noqa: F811
+    return one_more({"from": "cast.dee", "name": "Dee", "voice": None, "model": "sonnet", "job": ""}, made.package)
 
 
 # --- a running team ---------------------------------------------------------------------------------
@@ -341,7 +359,7 @@ def test_a_bot_that_joins_has_no_work_and_no_approval_yet(team, monkeypatch):  #
 
 def test_the_candidate_brings_this_lead_and_nothing_else(ivo, monkeypatch):
     """What the updater rendered, changed in one place each: only the approved bot, as the lead, gets through."""
-    real, seen = bot_edit.prove_candidate, {}
+    real, render, seen = bot_edit.prove_candidate, projects_edit._render, {}
 
     def prove(current, candidate, rendered, edit, **how):
         monkeypatch.setattr(bot_edit, "prove_candidate", real)
@@ -355,25 +373,48 @@ def test_the_candidate_brings_this_lead_and_nothing_else(ivo, monkeypatch):
         def other(name):
             return changed(f"{ivo.folder}/ivo/{name}", {**after[f"{ivo.folder}/ivo/{name}"], "sha256": "0" * 64})
         tools = after[f"{ivo.folder}/ivo/tools"]
+        def ours(files):  # what this stage renders itself for the approved file, with that very change in it
+            def rendered(package, snapshot, path, content, updated=None):
+                made = render(package, snapshot, path, content, updated)
+                return made if updated is None else SimpleNamespace(
+                    effects=made.effects, inputs=made.inputs, contents=made.contents, changes={
+                        change.target: change for change in files.changes})
+            return rendered
+        more = changed(f"{ivo.folder}/ivo/tools", {**tools, "files": {
+            **tools["files"], "more.sh": {**next(iter(tools["files"].values())), "sha256": "0" * 64}}})
         tries = {"its rules": other(bot_edit.SETTINGS), "its text": other("CLAUDE.md"), "another file of it": other(".mcp.json"),
-                 "one tool more": changed(f"{ivo.folder}/ivo/tools", {**tools, "files": {
-                     **tools["files"], "more.sh": {**next(iter(tools["files"].values())), "sha256": "0" * 64}}})}
+                 "one tool more": more, "one tool more, by this stage too": more, "another file, by this stage too": other(".mcp.json")}
         for what, files in tries.items():
+            monkeypatch.setattr(projects_edit, "_render", ours(files) if what.endswith("too") else render)
             try:
                 real(current, candidate, files, edit, **how)
             except MissionConflict:
                 seen[what] = "refused"
             else:
                 seen[what] = "taken"
-        plain = {key: value for key, value in edit.items() if key not in {"was", "was_uid"}}
-        for what, wrong in (("other rights", {**edit, "rights": "0" * 64}), ("nobody led before", plain), ("another did", {**edit, "was": "sol"})):
+        monkeypatch.setattr(projects_edit, "_render", render)
+        for what, wrong in (("other rights", {**edit, "rights": "0" * 64}), ("another did", {**edit, "was": "sol"})):
             try:
                 bot_edit.check_candidate(current, candidate, rendered, wrong, package=how["package"], candidate_source=how["candidate_source"])
             except MissionConflict:
                 seen[what] = "refused"
     monkeypatch.setattr(bot_edit, "prove_candidate", prove)
     ivo("Dee", "cast.dee")
-    assert set(seen.values()) == {"refused"} and len(seen) == 7, seen
+    assert set(seen.values()) == {"refused"} and len(seen) == 8, seen
+
+
+def test_a_new_lead_is_taken_only_where_the_approved_change_says_whose_place_it_takes(ivo, monkeypatch):
+    ivo("Dee", "cast.dee")
+    edit = read_update(ivo.installation)["mission_edit"]
+    # Everything else about it is as approved.
+    monkeypatch.setattr(bot_edit, "prove_candidate", lambda *_args, proves, **_how: proves(None, None))
+    monkeypatch.setattr(bot_edit, "_rights", lambda *_args: (edit["rights"], None))
+
+    def check(edit):
+        bot_edit.check_candidate(ivo.config(), None, None, edit, package=ivo.computer.case.native.package)
+    check(edit)
+    with pytest.raises(MissionConflict, match="what the bots may do differs"):
+        check({key: value for key, value in edit.items() if key not in {"was", "was_uid"}})
 
 
 def test_the_record_names_the_bot_that_led_with_its_number_or_the_change_is_not_one(ivo, monkeypatch):

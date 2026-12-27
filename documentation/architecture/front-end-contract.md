@@ -602,9 +602,10 @@ after it, and after one that could not start.
   changes to the person and changes no files there itself.
 - **The first other bot of one that does its own work** (`needs_lead`) is `cast.dee`, and leads the team from the first moment.
   The other one goes on with its work and its open tasks, and gives up what only a lead does. On the card, `lead` is then the
-  new bot itself and `others` has the one that was alone, with what it may do more or no longer. An approval that it was given
-  and didn't use is named there too: nobody can use that from then on. The new lead is told how much work is open, and
-  doesn't greet the person.
+  new bot itself and `others` has the one that was alone, with what it may do more or no longer. An approval that it was given,
+  didn't use and can't use from then on, one to put a change into the project above all, is named there too: the new lead asks
+  for it anew. One for another step of a task that the bot goes on with stays good, and isn't named. The new lead is told how
+  much work is open, and doesn't greet the person.
 - **The first project** comes with the first other bot of a team that has none: a new, empty one on the computer, called as
   `project` says, or else like the team. The form is a project's name, as in [Changing a team's projects](#changing-a-teams-projects). It is
   made after the yes and before anything stops, so it stays when the bot can't join, and the next try uses it. `project` means
@@ -618,9 +619,9 @@ after it, and after one that could not start.
   on [a change of a team's card](#changing-a-team-or-a-bot).
 - **What the others may do** is compared before and after, and so are their hooks and how they start. A change refuses when
   the card would have no words for a difference. Two kinds of rules that only close something aren't on it: each of them
-  gets the new bot's own folder closed to it, and with a first project the lead gets those that every bot with a project has,
-  which keep the project itself to its copies and to the merges the person approves. A bot that worked alone, and is led from
-  then on, gets those that keep merges to the lead.
+  gets the new bot's own folder closed to it, and with a first project the lead, and a bot that worked alone and is led from
+  then on, get those that every bot with a project has, which keep the project itself to its copies and to the merges the
+  person approves. The bot that is led from then on also gets those that keep merges to the lead.
 - **A team's file can give its bots more** than a team made in the workspace has: a connection, a hook, a plugin or another
   rule that allows something. The card has no words for that either, so such a team refuses with `permissions`, though
   `takes_bot` is `yes`. `claudlobby bot add` on the computer takes the bot. `team_file_differs`, below, can come with `yes` too.
@@ -633,7 +634,7 @@ after it, and after one that could not start.
   `team_file_edited`, `name_text`, `name_reads_as_person`, `same_name` and `too_many_bots` as for a change of a team;
   `team_stopped` when the team's lead doesn't run; the reason in `takes_bot`, but `works_alone` instead of `needs_lead`, for a
   bot that isn't made to lead; `request_waits` while a request of the bot that works alone waits for the person's answer, which
-  nobody could use afterwards; `job_text` for a job that is missing, over 300
+  nobody could use afterwards, and `unreadable` when what it asked for can't be read in time; `job_text` for a job that is missing, over 300
   characters or not one paragraph that can be seen; `bot_waiting` while a bot waits for a Claude usage limit and
   `bot_signed_out` while one is signed out of Claude, because it could not come back; `recording_off`, `telegram`,
   `permissions` and `not_editable` when the team's file or settings need somebody at the computer; for a first project
@@ -644,8 +645,8 @@ after it, and after one that could not start.
 - **The form is checked with the start,** as for a change of a team: every field is there, `from` is one of those marks, and
   `name` isn't empty.
 - **Refused after it:** `preview_lapsed`, also when the lead was stopped since, or the bot that works alone was given another
-  approval; `request_waits` when it asked for one; `goal_unsent`, `busy`, `bot_waiting`,
-  `bot_signed_out`, `needs_update` and `change_unconfirmed` as there, and for a first project `project_unavailable`,
+  approval; `request_waits` when it asked for one, and `unreadable` when that can't be read in time; `goal_unsent`, `busy`,
+  `bot_waiting`, `bot_signed_out`, `needs_update` and `change_unconfirmed` as there, and for a first project `project_unavailable`,
   `copy_differs` and `unreadable`. Once that project was made, `ready_` stands before each of them but `change_unconfirmed`, as
   for a new project.
 - **Not checked:** whether the computer has the memory for one more bot. An idle one took about 300 MB on a small computer.

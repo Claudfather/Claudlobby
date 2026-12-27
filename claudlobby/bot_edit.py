@@ -418,7 +418,7 @@ def apply_bot(package, fleet, wanted, project, request_id, rights, review, *, au
     ``project`` and ``rights`` are the preview's, and ``check_candidate`` works the rights out anew from the candidate. A
     request id that already has a receipt is refused, never replayed."""
     def reviewed(authority):
-        intent = _intent(_refusing(_joining, package, fleet, wanted, lambda _fleet: project), rights, authority)
+        intent = _refusing(_intent, _refusing(_joining, package, fleet, wanted, lambda _fleet: project), rights, authority)
         if _review_of(request_id, intent) != review:
             raise MissionError("The team or the approval changed. Look at it again.", "preview_lapsed")
         return {**intent, "review": review}
@@ -451,7 +451,7 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
         path, root = Path(item["manifest"]), package.installation.data_root
         team = _load(path, edit["file"].encode(), item["projects"])
         paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
-        if (team.manager == edit["name"]) != (was is not None) or was not in {None, *team.bots} or _rights(
+        if (team.manager == edit["name"]) != (was is not None) or _rights(
                 prior, spliced, team, edit["name"], paths, edit["grows"], was)[0] != edit["rights"]:
             raise MissionConflict("what the bots may do differs from what was approved")
 

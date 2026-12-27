@@ -917,7 +917,7 @@
       }
     },
     "something-was-approved": {
-      "about": "Under way. The bot that works alone was given an approval and didn't use it yet: `no_longer` names it, and the new lead has to ask for it anew.",
+      "about": "Under way. The bot that works alone was given an approval to put a change into the project and didn't use it yet: `no_longer` names it, and the new lead has to ask for it anew.",
       "world": "first_lead",
       "request": {
         "add_bot": {

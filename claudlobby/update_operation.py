@@ -1223,10 +1223,12 @@ def _initialize_identities(store, rendered, *, current=None):
         if bot := added_bot(record):
             team = kept[bot["fleet"]]
             before = {name: uid for name, uid in team["bots"].items() if name != bot["name"]}
-            # The approved new lead stands in the registry now, where the bot that worked alone stood.
-            led = {"manager": bot["was"], "manager_uid": before.get(bot["was"])} if "was" in bot and (
-                team["manager"], team["manager_uid"]) == (bot["name"], team["bots"][bot["name"]]) else {}
-            kept[bot["fleet"]] = {**team, **led, "bots": before}
+            if "was" in bot:
+                # The approved new lead stands in the registry now, where the bot that worked alone stood.
+                if (team["manager"], team["manager_uid"]) != (bot["name"], team["bots"][bot["name"]]):
+                    raise UpdateError("the registered lead differs from the approved change")
+                team = {**team, "manager": bot["was"], "manager_uid": before.get(bot["was"])}
+            kept[bot["fleet"]] = {**team, "bots": before}
         if {**identities, "fleets": kept} != current["identities"]:
             raise UpdateError("registering the new names changed identities this computer already had")
     candidate = snapshot_from_plan(rendered, store.installation, record["target"], identities=identities,
