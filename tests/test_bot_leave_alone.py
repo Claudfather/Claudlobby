@@ -11,6 +11,7 @@ import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
+import uuid
 
 import pytest
 
@@ -292,7 +293,7 @@ def test_what_neither_restarts_nor_stops_goes_on(worker, monkeypatch):  # noqa: 
     worker.call("bot", "handoff", "worker")
     with monkeypatch.context() as as_bot:  # its own request waits on record, as keepalive reads it
         _act_as(as_bot, worker, "worker")
-        worker.call("bot", "compact", "worker", "--request-id", "6b0b2f0a-3f0e-4a57-9d3c-0c3f0a4f6a10", use_root=False)
+        worker.call("bot", "compact", "worker", "--request-id", str(uuid.uuid4()), use_root=False)
     assert _note(worker) is not None
 
 
