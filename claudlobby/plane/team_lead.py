@@ -11,7 +11,8 @@ also the one that led; the new lead has to run.
 
 An approval is good only for the bot that asked, and only while it leads or has the task. So a request of the earlier lead
 that waits for an answer refuses the change (``request_waits``), and one that was approved and not used is named on the card
-(``again``): the new lead has to ask for it anew.
+(``again``): the new lead has to ask for it anew. One that the new lead was given before, and that counts again once it
+leads, is among what that bot may do more (``COUNTS_AGAIN``).
 
 The card is made from the team's finished file and the finished permissions, never from what was asked. Its yes is the only
 authority, and the change is recorded under a label made from it (``CardChange``).
@@ -29,6 +30,9 @@ CARD_KEYS = ("again", "again_more", "bots", "expires_at", "fleet", "lead", "lead
              "others", "request_id", "was")
 #: The most requests that the card names; ``again_more`` says how many more there are.
 AGAIN_LIMIT = 10
+#: What the new lead may do more with an earlier approval, and the line for those that don't fit.
+COUNTS_AGAIN = "Use the yes that you gave it before, for \u201c{}\u201d."
+MORE_COUNT = "Use {} more that you gave it before."
 
 
 class RequestWaits(AccessDenied):
@@ -48,16 +52,18 @@ def _who(access, package, fleet):
 
 
 def _work(access, package, fleet, lead, was):
-    """``(open, again)``: how much work of the team is open (``lead_edit.open_work``), and ``{request: task title}`` of what
-    the owner approved for the bot ``was``, that nobody used, and that is good for nothing once it doesn't lead.
-    ``RequestWaits`` for one of its requests that waits for an answer, ``unreadable`` when they can't all be read in time."""
+    """``(open, again, counts)``: how much work of the team is open (``lead_edit.open_work``), and two times
+    ``{request: task title}`` of what the owner approved and nobody used: for the bot ``was``, good for nothing once it
+    doesn't lead, and for ``lead``, good again once it does. ``RequestWaits`` for a request of ``was`` that waits for an
+    answer, ``unreadable`` when they can't all be read in time."""
     from ..lead_edit import open_work
     from ..task_permissions import EMITTER, list_task_permissions
     from ..task_state import TASK_EMITTER, read_tasks
     from .team_answer import _snapshot
-    deadline, again = time.monotonic() + READ_SECONDS, {}
+    deadline = time.monotonic() + READ_SECONDS
     try:
         host_uid, fleet_uid, uids = _who(access, package, fleet)
+        approved = {uids[was]: {}, uids[lead]: {}}
         with _snapshot(access.root, host_uid) as conn:
             # One walk over the records tells which tasks have a request at all; each of those is then read by itself.
             asks = {row[0] for row in conn.execute(
@@ -69,23 +75,24 @@ def _work(access, package, fleet, lead, was):
                     continue
                 _left(deadline)
                 asked, more = list_task_permissions(conn, task.task_id, root=access.root, host_uid=host_uid, fleet_uid=fleet_uid)
-                has = task.current_assignment is not None and task.current_assignment.assignee_uid == uids[was]
+                has = task.current_assignment.assignee_uid if task.current_assignment else None
                 for item in asked:
-                    # A history that doesn't add up allows nothing, whoever leads.
-                    if (item["state"] == "unavailable" or not item["open"] or item["requester"]["uid"] != uids[was]
-                            or has and item["scope"]["action"] != "merge"):
+                    # A history that doesn't add up allows nothing, whoever leads. And what a bot asked about a task that it
+                    # has is good either way, but for a merge.
+                    if item["state"] == "unavailable" or not item["open"] or (by := item["requester"]["uid"]) not in approved or (
+                            has == by and item["scope"]["action"] != "merge"):
                         continue
-                    if item["state"] == "pending":
+                    if item["state"] == "pending" and by == uids[was]:
                         raise RequestWaits(task.title)
                     if item["state"] == "approved" and conn.execute(
                             "SELECT 1 FROM events WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
                             "AND event='project_merged' AND detail_truncated=0 "
                             "AND json_extract(detail, '$.permission_id')=? LIMIT 1",
                             (TASK_EMITTER, host_uid, fleet_uid, item["permission_id"])).fetchone() is None:
-                        again[item["permission_id"]] = bounded_title(task.title)
+                        approved[by][item["permission_id"]] = bounded_title(task.title)
                 if more:
                     raise AccessDenied("unreadable")
-            return open_work(conn, fleet_uid, uids[lead], uids[was]), again
+            return open_work(conn, fleet_uid, uids[lead], uids[was]), approved[uids[was]], approved[uids[lead]]
     except AccessDenied:
         raise
     except Exception:
@@ -93,9 +100,11 @@ def _work(access, package, fleet, lead, was):
 
 
 def _runs(access, package, fleet, name):
-    """Whether this bot runs and nobody asked it to stop. True for one that the team doesn't have: that has its own word."""
-    from .team_running import _bots
-    return all(bot.state == "running" for bot in _bots(access.root, package, fleet) if bot.name == name)
+    """Whether this bot's session answers and nobody asked it to stop. True for one that the team doesn't have: that has its
+    own word."""
+    from . import team_running
+    bots = [bot for bot in team_running._bots(access.root, package, fleet) if bot.name == name]
+    return not bots or all(bot.up and bot.state == "running" for bot in team_running._looked_at(access.root, fleet, bots))
 
 
 def plan_lead(access, package, fleet, lead):
@@ -126,12 +135,16 @@ def plan_lead(access, package, fleet, lead):
     if not _runs(access, package, fleet, lead):
         raise AccessDenied("bot_stopped")
     was = preview["was"]["name"]
-    work, again = _work(access, package, fleet, lead, was)
-    bots, titles = restarting(access, package, fleet), list(again.values())
-    card = with_names({**preview, "open": work, "again": titles[:AGAIN_LIMIT], "again_more": len(titles[AGAIN_LIMIT:]),
-                       "bots": bots, "expires_at": access._now() + PLAN_SECONDS}, access.root, package.installation,
-                      [(fleet, lead), (fleet, was), *((bot["fleet"], bot["bot"]) for bot in bots)])
-    return LeadChange(access, package, owner, card, rights, review, frozenset(again))
+    work, again, counts = _work(access, package, fleet, lead, was)
+    bots, titles, count = restarting(access, package, fleet), list(again.values()), list(counts.values())
+    others = [{**row, "can": [*row["can"], *map(COUNTS_AGAIN.format, count[:AGAIN_LIMIT]),
+                              *([MORE_COUNT.format(len(count) - AGAIN_LIMIT)] if len(count) > AGAIN_LIMIT else [])]}
+              if row["bot"] == lead else row for row in preview["others"]]
+    card = with_names({**preview, "others": others, "open": work, "again": titles[:AGAIN_LIMIT],
+                       "again_more": len(titles[AGAIN_LIMIT:]), "bots": bots, "expires_at": access._now() + PLAN_SECONDS},
+                      access.root, package.installation, [
+                          (fleet, lead), (fleet, was), *((bot["fleet"], bot["bot"]) for bot in bots)])
+    return LeadChange(access, package, owner, card, rights, review, frozenset((*again, *counts)))
 
 
 class LeadChange(CardChange):
@@ -140,18 +153,20 @@ class LeadChange(CardChange):
     action, kind, begun = ACTION, "lead", "lead_changing"
     told = ("busy", "bot_waiting", "bot_signed_out")
 
-    def __init__(self, access, package, owner, card, rights, review, again):
+    def __init__(self, access, package, owner, card, rights, review, approved):
         super().__init__(access, package, owner, card)
-        self._rights, self._review, self._again = rights, review, again
+        self._rights, self._review, self._approved = rights, review, approved
 
     @contextmanager
     def _locked(self):
         """Under the update lock, just before the change is reserved: ``still_right``, the new lead still runs, no request of
-        the earlier one waits, and nothing was approved for it that the card didn't name."""
+        the earlier one waits, and nothing was approved for either of them that the card didn't name."""
         self.still_right()
         lead, was = self.card["lead"], self.card["was"]["name"]
-        if not _runs(self.access, self.package, self.fleet, lead) or not (
-                _work(self.access, self.package, self.fleet, lead, was)[1].keys() <= self._again):
+        if not _runs(self.access, self.package, self.fleet, lead):
+            raise AccessDenied("preview_lapsed")
+        _, again, counts = _work(self.access, self.package, self.fleet, lead, was)
+        if not {*again, *counts} <= self._approved:
             raise AccessDenied("preview_lapsed")
         yield
 

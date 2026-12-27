@@ -1482,7 +1482,8 @@ def another_lead(owner_clock, leads, monkeypatch):  # noqa: F811
     with monkeypatch.context() as asked:
         asked.setattr(team_lead, "_work", waits)
         run("a-request-waits", "zoe")
-        asked.setattr(team_lead, "_work", lambda *_: ({"all": 4, "lead": 1, "was": 2}, {"perm_1": "Add the shop page"}))
+        asked.setattr(team_lead, "_work", lambda *_: (
+            {"all": 4, "lead": 1, "was": 2}, {"perm_1": "Add the shop page"}, {"perm_2": "Fix the opening hours"}))
         run("something-was-approved", "zoe", decline=True)
     told = {"changing": run("another-lead", "zoe")}
     run("a-change-already-runs", "rhea")

@@ -261,12 +261,12 @@ def takes_lead(team: Mapping) -> str:
 
     ``one_bot``: it works alone. ``made_another_way``: not every bot of it was chosen in the workspace, or its bots work
     together in a way that no team from there does. ``telegram``: the bot that runs it is connected to a chat."""
-    lead = team["bots"][team["manager"]] or {}
     if len(team["bots"]) == 1:
         return "one_bot"
     if takes_bot(team) in {"made_another_way", "one_job"}:
         return "made_another_way"
-    return "telegram" if lead.get("telegram") or lead.get("channels", team["defaults"].get("channels")) else "yes"
+    lead = {**team["defaults"], **(team["bots"][team["manager"]] or {})}
+    return "telegram" if lead.get("telegram") or lead.get("channels") else "yes"
 
 
 def read(value, places: Mapping[str, Place]) -> Choices:

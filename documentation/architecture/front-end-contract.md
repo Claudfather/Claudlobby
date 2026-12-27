@@ -648,7 +648,8 @@ the card, the endings, and what `overview` says while the team changes hands and
 
 - **Which teams can:** `takes_lead` in `overview` is `yes`, or says why not. `one_bot`: it has only one. `made_another_way`: a bot
   of it wasn't chosen in the workspace, or its bots work together as no team from there does. `telegram`: the bot that runs
-  it is connected to a chat, which would stay with that bot. Null when nobody can tell. Any bot of a team that says `yes` can lead.
+  it is connected to a chat, which would stay with that bot. Null when nobody can tell. Any bot of a team that says `yes` can lead,
+  unless the card has no words for what the team's file gives (`permissions`, below).
 - **The two bots change places.** The new lead hands out the work, talks to the person and puts the project's changes to them, and
   stops doing its own job. The one that led does the job it was chosen for. The team comes out as if it had been made with this lead.
   What the person called or chose stays with each bot, and so do its folder, its conversation and its open tasks. The
@@ -660,22 +661,26 @@ the card, the endings, and what `overview` says while the team changes hands and
   them, and those that the new `lead` and the one that `was` it have now. `bots` are those that restart, as on
   [a change of a team's card](#changing-a-team-or-a-bot).
 - **`again`** has the titles of the tasks for which the person approved something that nobody used yet and that the new lead has to
-  ask for anew: at most 10, and `again_more` says how many more there are.
+  ask for anew: at most 10, and `again_more` says how many more there are. The other way round, an earlier approval that the new
+  lead didn't use, and that counts again once it leads, is one more line in its `can`, with the title of the task.
 - **What the bots may do** is compared before and after, and so are their hooks and how they start. Every rule that a bot gains or
   loses belongs to one line of the card, and one that belongs to none refuses the change with `permissions`. So does a team
-  whose file gives its bots more than a team made in the workspace has, though `takes_lead` is `yes`.
+  whose file gives any of its bots more than a team made in the workspace has, connects one to a chat or starts it in another
+  way, though `takes_lead` is `yes`.
 - **The answer is `lead_changing`** with a `request_id`, and the computer then does as after a change of the team itself. Each of the
   two bots reads one line about it once it is back, when it can be told. A message that waits for a bot goes in whoever leads by then.
 - **Go by `overview`.** A team's `lead_change` is the last one, with the `request_id`, the bot that runs the team from then on in
-  `lead`, the one before in `was`, and `state` and `busy` as in `settings_change`. Until it is `done`, the one in `was` still leads.
+  `lead`, the one before in `was`, and `state` and `busy` as in `settings_change`. After `done` the one in `lead` runs the team, after
+  `refused` still the one in `was`. While it is `changing`, and after `failed`, it may be either: go by `manager` in `inventory`.
 - **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`, `busy`, `goal_unsent`,
   `team_file_edited` and `too_many_bots` as for a change of a team; the reason in `takes_lead`; `no_bot` and `already_set`;
   `bot_waiting` while the new lead waits for a Claude usage limit and `bot_signed_out` while it is signed out of Claude;
   `team_file_differs` with its `bot` and `place`, as for one more bot; `permissions`; `not_editable`; `bot_stopped` when the new
-  lead doesn't run; `request_waits` while a request of the bot that leads waits for the person's answer, with the
-  `task_title` in its `data`; and `unreadable` when the team's tasks and requests can't all be read.
-- **Refused after it:** `preview_lapsed`, also when the new lead was stopped since or something was approved that `again`
-  doesn't name; `request_waits` and `unreadable` as above; `goal_unsent`, `busy`, `bot_waiting`, `bot_signed_out`, `needs_update`
+  lead doesn't run, whether somebody stopped it or it went down by itself; `request_waits` while a request of the bot that
+  leads waits for the person's answer, with the `task_title` in its `data`; and `unreadable` when the team's tasks and requests
+  can't all be read.
+- **Refused after it:** `preview_lapsed`, also when the new lead went down since or something was approved that the
+  card doesn't name; `request_waits` and `unreadable` as above; `goal_unsent`, `busy`, `bot_waiting`, `bot_signed_out`, `needs_update`
   and `change_unconfirmed` as for a change of a team.
 - **A bot that was stopped** stays stopped, also the one that led.
 - **Longer lines:** as for a change of a team.

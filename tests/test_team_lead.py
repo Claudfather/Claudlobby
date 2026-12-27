@@ -14,7 +14,7 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from claudlobby import composer, lead_edit
+from claudlobby import composer, git_update, lead_edit
 from claudlobby import git_projects as gp
 from claudlobby import update_operation as operation
 from claudlobby.commands import host_owner_setup as guide
@@ -23,7 +23,7 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import MissionConflict, apply_or_continue, read_update
 from claudlobby.planned_restart import new_lead
-from claudlobby.plane import team_answer, team_lead, team_projects, team_running
+from claudlobby.plane import sampler, team_answer, team_lead, team_projects, team_running
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.stdio_json import wire
 from claudlobby.team_choices import BOTS_MAX, takes_lead
@@ -97,6 +97,18 @@ def test_administrator_rights_have_a_line_of_their_own():
     assert not any(keeps & (allows | denies) for line, allows, denies in lead_edit._LEADS if line != RAISE)
 
 
+@pytest.mark.parametrize("allow,deny,new_allow,new_deny", [
+    (set(), set(), {"Edit"}, set()), (set(), set(), {"Write"}, set()),  # an allow of its own, beside the ones about the project
+    (set(), {"Edit", "Write", "NotebookEdit"}, set(), {"Edit", "Write"}), (set(), {"Edit"}, set(), set()),  # not all three
+    (set(), set(), set(), {lead_edit._PROJECT}), (set(), {"Edit"}, {lead_edit._PROJECT}, {"Edit"}),  # without what it is said by
+    (set(), {"Bash(sudo *)"}, {"Bash(sudo *)"}, set())])  # one word on both sides: only the rule against it has a line
+def test_a_rule_that_only_looks_like_one_of_a_line_refuses(allow, deny, new_allow, new_deny):
+    assert "Bash(sudo *)" in composer.WORKER_SUDO_DENY
+    for before, after in (((allow, deny), (new_allow, new_deny)), ((new_allow, new_deny), (allow, deny))):
+        with pytest.raises(ValueError):
+            lead_edit.trades(before, after, ())
+
+
 def test_the_care_for_a_bot_that_is_not_of_this_team_belongs_to_no_line():
     care = {"Bash(claudlobby --json bot stop zoe)"}
     assert lead_edit.trades((set(), set()), (care, set()), {"zoe"}) == ([CARE], [])
@@ -153,6 +165,8 @@ def test_what_a_person_chose_stays_with_each_bot(made):  # noqa: F811
 
 @pytest.mark.parametrize("change,bot,place", [
     (lambda team: team["bots"]["pat0"].update(startup_prompt="Say hello."), "pat0", "startup_prompt"),
+    (lambda team: team["bots"]["pat0"].update(startup_prompt=team["bots"]["pat0"]["startup_prompt"].replace(WAITS, f" Hum.{WAITS}")),
+     "pat0", "startup_prompt"),
     (lambda team: team["bots"]["pat0"]["tool_permissions"]["deny"].clear(), "pat0", "tool_permissions.deny"),
     (lambda team: team["bots"]["pat1"]["expertise"].append("mine"), "pat1", "expertise"),
     (lambda team: team["bots"]["pat1"].update(reports_to="pat2"), "pat1", "reports_to")])
@@ -177,6 +191,7 @@ def test_a_team_that_was_given_more_by_hand_is_not_as_made(made, what):  # noqa:
 @pytest.mark.parametrize("change,said", [
     (lambda team: None, "yes"), (lambda team: team["bots"]["pat0"].update(telegram={"chat": "1"}), "telegram"),
     (lambda team: team["defaults"].update(channels=["telegram"]), "telegram"),
+    (lambda team: team["defaults"].update(telegram={"chat": "1"}), "telegram"),
     (lambda team: team["bots"]["pat1"].update(channels=["telegram"]), "yes"),
     (lambda team: team["bots"]["pat1"].pop("made_from"), "made_another_way"),
     (lambda team: [team["bots"].pop(name) for name in list(team["bots"]) if name != "pat0"], "one_bot")])
@@ -209,6 +224,10 @@ def leads(computer, monkeypatch):  # noqa: F811
         assert (refused.value.code, len(run.channel.cards)) == (code, cards)
         return refused.value.data
 
+    # These bots have no session: the look says so of the ones in ``down``, and that the others answer.
+    run.down = set()
+    monkeypatch.setattr(sampler, "look_once", lambda _root, panes: [
+        {**pane, "status": "gone" if pane["bot"] in run.down else "up"} for pane in panes])
     run.lines = []
     monkeypatch.setattr(operation, "_notify_lead", lambda context, _package, words, _request, event="team_restarted":
                         run.lines.append((context.fleet.manager, words)))
@@ -272,7 +291,8 @@ def test_another_bot_leads_on_one_card(leads):
     assert leads.lines == [
         ("zoe", "You run this team now. Before that it was dee. Open tasks: 0. Your team restarted for a change of who runs a team "
                 "and is back. Carry on with your work."),
-        ("dee", "zoe runs this team now. Hand it what you can't finish.")]
+        ("dee", "zoe runs this team now. Hand it what you can't finish. If you asked for an approval as the lead and didn't use it, "
+                "zoe has to ask for it anew.")]
 
     # And back: the same file and the same rules as before.
     leads.refuses("already_set", "zoe")
@@ -375,35 +395,96 @@ def test_only_the_lead_of_this_team_changes_in_the_registry():
     assert after == {**known, "fleets": {**known["fleets"], TEAM: {**known["fleets"][TEAM], "manager": "zoe", "manager_uid": "2"}}}
     assert all(lead_edit.identities_with(known, other) is known for other in (None, {"kind": "bot"}, {}))
     for wrong in ({"was": "zoe"}, {"was_uid": "2"}, {"lead_uid": "1"}, {"lead": "dee", "lead_uid": "1"}, {"fleet": "shop"}, {"fleet": "gone"}):
-        with pytest.raises((MissionConflict, KeyError)):
+        with pytest.raises(MissionConflict):
             lead_edit.identities_with(known, {**edit, **wrong})
+    for nobody in ({"lead": "max"}, {"was": "max"}):
+        with pytest.raises(MissionConflict):
+            lead_edit.identities_with(known, {**edit, **nobody})
 
 
-def _with_more(monkeypatch, who):
-    """From now on ``who`` may run any command as soon as Zoe leads. Nothing here makes such a file."""
+def _with_more(monkeypatch, who, file=lead_edit.SETTINGS, lead="zoe"):
+    """From now on ``who`` has more in one of its files as soon as ``lead`` leads. Nothing here makes such a file."""
     real = composer.render_bot_files
 
-    def more(bot, fleet, *rest, **how):
+    def rule(content):
+        settings = json.loads(content)
+        settings["permissions"]["allow"].append("Bash(*)")
+        return json.dumps(settings)
+    more = {lead_edit.SETTINGS: rule, "a setting": lambda content: json.dumps({**json.loads(content), "enableAllProjectMcpServers": True}),
+            "bot.conf": lambda content: f"{content}export MORE=1\n"}[file]
+    at = file if file == "bot.conf" else lead_edit.SETTINGS
+
+    def files_of(bot, fleet, *rest, **how):
         files = real(bot, fleet, *rest, **how)
-        if bot.bot_id == who and fleet.manager == "zoe":
-            settings = json.loads(files[lead_edit.SETTINGS].content)
-            settings["permissions"]["allow"].append("Bash(*)")
-            files[lead_edit.SETTINGS] = replace(files[lead_edit.SETTINGS], content=json.dumps(settings))
+        if bot.bot_id == who and lead in (None, fleet.manager):
+            files[at] = replace(files[at], content=more(files[at].content))
         return files
-    monkeypatch.setattr(composer, "render_bot_files", more)
+    monkeypatch.setattr(composer, "render_bot_files", files_of)
 
 
 def test_what_the_card_has_no_words_for_is_refused(leads, monkeypatch):
     before = read_update(leads.installation)
-    for who in ("zoe", "rhea"):
-        with monkeypatch.context() as patch:
-            _with_more(patch, who)
-            leads.refuses("permissions")
+    for who in ("zoe", "dee", "rhea"):
+        for file in (lead_edit.SETTINGS, "a setting", "bot.conf"):
+            with monkeypatch.context() as patch:
+                _with_more(patch, who, file)
+                leads.refuses("permissions")
     assert read_update(leads.installation) == before
     # The same between the card and the yes.
     with monkeypatch.context() as patch:
         leads.refuses("preview_lapsed", cards=1, during=lambda: _with_more(patch, "rhea"))
     assert _runs_it(leads) == "dee" and leads()["state"] == "lead_changing" and leads.work()["phase"] == "done"
+
+
+def test_skills_and_tools_of_another_bot_stay_as_they_are(leads, monkeypatch):
+    """``_rights`` is asked what it makes of two renders that differ in one more place."""
+    package, real = leads.computer.case.native.package, lead_edit._rights
+    renders = []
+    monkeypatch.setattr(lead_edit, "_rights", lambda *how: renders.append(how) or real(*how))
+    lead_edit.preview_unlabelled(package, TEAM, "zoe")
+    ((prior, spliced, team, was),) = renders
+    for name in lead_edit.FILES:
+        if name in lead_edit.TEAM_FILES:
+            continue
+        target = f"{leads.folder}/rhea/{name}"
+        assert target in spliced.changes
+        one = spliced.changes[target]
+        other = SimpleNamespace(**{**vars(spliced), "changes": {**spliced.changes, target: replace(one, after={**one.after, "mode": 0})}})
+        with pytest.raises(lead_edit.MissionError) as refused:
+            real(prior, other, team, was)
+        assert refused.value.code == "permissions"
+
+
+def test_a_team_whose_published_files_are_not_what_its_file_gives_waits(leads, monkeypatch):
+    """What changes is then more than the lead."""
+    with monkeypatch.context() as patch:
+        _with_more(patch, "rhea", lead=None)
+        leads.refuses("team_file_edited")
+
+
+def test_a_file_that_is_not_what_was_asked_for_is_refused(leads, monkeypatch):
+    real = lead_edit.led_by
+    for change in (lambda team: team.update(name="shop"), lambda team: team.update(manager="rhea"), lambda team: team["bots"].pop("rhea")):
+        with monkeypatch.context() as patch:
+            patch.setattr(lead_edit, "led_by", lambda *how, change=change: _changed(real(*how), change))
+            with pytest.raises(StdioRefused) as refused:
+                leads()
+            assert refused.value.code in {"team_file_edited", "not_editable"} and leads.channel.cards == []
+    from claudlobby import validator
+    with monkeypatch.context() as patch:
+        patch.setattr(validator, "validate", lambda *_args, **_how: SimpleNamespace(has_errors=True))
+        leads.refuses("not_editable")
+
+
+def test_the_file_that_was_approved_is_the_one_that_is_written(leads):
+    leads()
+    record = read_update(leads.installation)
+    lead_edit.reviewed_declaration(leads.computer.case.native.package, record)
+    edit = record["mission_edit"]
+    with pytest.raises(MissionConflict):
+        lead_edit.reviewed_declaration(leads.computer.case.native.package, {
+            **record, "mission_edit": {**edit, "file": edit["file"] + "# more\n"}})
+    assert git_update._valid_edit(edit) and not git_update._valid_edit({**edit, "was": edit["lead"]})
 
 
 def _state(patch, name, state):
@@ -417,10 +498,15 @@ def test_what_is_refused_before_any_card(leads, monkeypatch):
     for code, how in (("no_team", dict(fleet="shop")), ("not_here", dict(ssh=object())), ("not_started", dict(state="prepared")),
                       ("no_bot", dict(lead="max")), ("already_set", dict(lead="dee"))):
         leads.refuses(code, **how)
-    for state in ("stopped", "stopping"):
+    with monkeypatch.context() as patch:
+        _state(patch, "zoe", "stopping")
+        leads.refuses("bot_stopped")
+    for state in ("stopped", "running"):  # nobody stopped the second one: it is down all the same
         with monkeypatch.context() as patch:
             _state(patch, "zoe", state)
+            leads.down.add("zoe")
             leads.refuses("bot_stopped")
+            leads.down.clear()
     with monkeypatch.context() as patch:
         patch.setattr(team_projects, "RESTART_LIMIT", 2)
         leads.refuses("too_many_bots")
@@ -453,9 +539,27 @@ def test_what_is_refused_before_any_card(leads, monkeypatch):
 
 
 def test_a_lead_that_somebody_stopped_gives_the_team_away_and_stays_stopped(leads, monkeypatch):
+    states, unit = leads.computer.case.native.states, f"com.claudlobby.{TEAM}.dee.service"
+    states[unit] = states[unit].replace(" active", " inactive")
+    leads.down.add("dee")
     with monkeypatch.context() as patch:
         _state(patch, "dee", "stopped")
         assert leads()["state"] == "lead_changing"
+        assert {row["bot"] for row in leads.channel.scopes[0]["bots"]} == {"rhea", "zoe"}
+    done = leads.work()
+    assert (done["phase"], done["health_errors"], _runs_it(leads)) == ("done", {}, "zoe")
+    # Nobody tells a bot that is down: only the new lead reads something.
+    assert states[unit].endswith(" inactive") and [bot for bot, _ in leads.lines] == ["zoe"]
+
+
+def test_a_new_lead_is_told_that_it_leads_also_when_the_work_can_not_be_read(leads, monkeypatch):
+    leads()
+
+    def unreadable(*_args):
+        raise OSError
+    monkeypatch.setattr(lead_edit, "open_work", unreadable)
+    assert leads.work()["phase"] == "done"
+    assert leads.lines[0][1].startswith("You run this team now. Before that it was dee. Your team restarted")
 
 
 def test_what_changed_while_the_card_was_open_changes_nothing(leads, monkeypatch):
@@ -469,7 +573,9 @@ def test_what_changed_while_the_card_was_open_changes_nothing(leads, monkeypatch
         "file": lambda patch: leads.file.write_bytes(file + b"# by hand\n"),
         "owner": lambda patch: patch.setattr(team_answer, "_owner", lambda access: ("another", "binding")),
         "the new lead stops": lambda patch: _state(patch, "zoe", "stopping"),
-        "a request was approved": lambda patch: patch.setattr(team_lead, "_work", lambda *_args: (nothing, {"perm_1": "Add the page"})),
+        "the new lead is down": lambda patch: leads.down.add("zoe"),
+        "a request was approved": lambda patch: patch.setattr(team_lead, "_work", lambda *_args: (nothing, {"perm_1": "Add the page"}, {})),
+        "one of the new lead was": lambda patch: patch.setattr(team_lead, "_work", lambda *_args: (nothing, {}, {"perm_1": "Add the page"})),
         "one more bot runs": lambda patch: patch.setattr(team_projects, "restarting", lambda *_args: [
             *rows, {"fleet": TEAM, "bot": "max", "step": "none"}])}
     for change in changes.values():
@@ -477,15 +583,27 @@ def test_what_changed_while_the_card_was_open_changes_nothing(leads, monkeypatch
             leads.refuses("preview_lapsed", cards=1, during=lambda: change(patch))
         assert read_update(leads.installation) == before
         leads.file.write_bytes(file)
+        leads.down.clear()
+    for code, look in (("bot_waiting", "waiting_bots"), ("bot_signed_out", "signed_out_bots")):
+        with monkeypatch.context() as patch:
+            leads.refuses(code, cards=1, during=lambda: patch.setattr(lead_edit, look, lambda _snapshot: [f"{TEAM}/zoe"]))
+        assert read_update(leads.installation) == before
     with monkeypatch.context() as patch:  # one that came meanwhile has its own word: it can be answered
         assert leads.refuses("request_waits", cards=1, during=lambda: patch.setattr(team_lead, "_work", waits)) == {
             "task_title": "Add the shop page"}
     assert read_update(leads.installation) == before
     # A request that was used meanwhile, and work that came or ended, change nothing that the card said.
     with monkeypatch.context() as patch:
-        patch.setattr(team_lead, "_work", lambda *_args: (nothing, {"perm_1": "Add the page"}))
-        assert leads(during=lambda: patch.setattr(team_lead, "_work", lambda *_args: ({**nothing, "all": 1}, {})))["state"] == "lead_changing"
-        assert (leads.channel.scopes[0]["again"], leads.channel.scopes[0]["again_more"]) == (["Add the page"], 0)
+        counts = {f"perm_{n}": f"Page {n}" for n in range(2, 14)}
+        patch.setattr(team_lead, "_work", lambda *_args: (nothing, {"perm_1": "Add the page"}, counts))
+        assert leads(during=lambda: patch.setattr(team_lead, "_work", lambda *_args: ({**nothing, "all": 1}, {}, {})))["state"] == "lead_changing"
+        card = leads.channel.scopes[0]
+        assert (card["again"], card["again_more"]) == (["Add the page"], 0)
+        # What the new lead was given before counts again: the first ten by their titles.
+        assert card["others"][0]["can"] == [
+            *LEADS, *(f"Use the yes that you gave it before, for \u201cPage {n}\u201d." for n in range(2, 12)),
+            "Use 2 more that you gave it before."]
+        assert "yes" not in str(card["others"][1])
 
 
 def test_a_change_that_could_not_happen_is_told_with_who_was_at_work_and_the_next_try_may_follow(leads):
@@ -517,19 +635,24 @@ def _decide(team, asked, decision):
 
 
 def test_a_request_of_the_lead_that_waits_refuses_and_one_that_was_approved_is_asked_for_again(team):
-    assert team.work_of() == ({"all": 0, "lead": 0, "was": 0}, {})
+    assert team.work_of() == ({"all": 0, "lead": 0, "was": 0}, {}, {})
     task, commit = team.task(), team.commit("task/shop-page")
     asked = team.ask_merge(task, "task/shop-page", commit)
     with pytest.raises(team_lead.RequestWaits) as waits:
         team.work_of()
     assert (waits.value.code, waits.value.data) == ("request_waits", {"task_title": "Add the shop page"})
     # It is the request of this lead: it stops no change between two others.
-    assert team.work_of("reviewer", "engineer") == ({"all": 1, "lead": 0, "was": 1}, {})
+    assert team.work_of("reviewer", "engineer") == ({"all": 1, "lead": 0, "was": 1}, {}, {})
     _decide(team, asked, "approve")
-    assert team.work_of() == ({"all": 1, "lead": 1, "was": 0}, {asked.permission_id: "Add the shop page"})
-    # Once its task has ended nothing is left of it.
+    has = {asked.permission_id: "Add the shop page"}
+    assert team.work_of() == ({"all": 1, "lead": 1, "was": 0}, has, {})
+    # It counts again for this bot once it leads again, and the card says so.
+    assert team.work_of("manager", "engineer") == ({"all": 1, "lead": 0, "was": 1}, {}, has)
+    # Work that moved on, or that has ended, leaves nothing of it.
+    tasks.reassign(team.lead, str(uuid4()), task.task_id, bot_id="reviewer", reason="Review it")
+    assert team.work_of()[1:] == team.work_of("manager", "engineer")[1:] == ({}, {})
     tasks.withdraw(team.lead, str(uuid4()), task.task_id, reason="Not now")
-    assert team.work_of() == ({"all": 0, "lead": 0, "was": 0}, {})
+    assert team.work_of() == ({"all": 0, "lead": 0, "was": 0}, {}, {})
 
 
 def test_a_declined_request_or_one_that_was_used_is_not_asked_for_again(team):
@@ -550,14 +673,32 @@ def test_a_request_about_work_that_the_lead_keeps_goes_on(team):
     """A bot may ask for itself about a task that it has. Only a merge is the lead's alone."""
     task = tasks.admit(team.lead, str(uuid4()), title="Buy the domain")
     tasks.assign(team.lead, str(uuid4()), task.task_id, bot_id="manager")
-    team.ask(task, "spend", "A domain")
-    assert team.work_of() == ({"all": 1, "lead": 0, "was": 1}, {})
+    asked = team.ask(task, "spend", "A domain")
+    assert team.work_of() == ({"all": 1, "lead": 0, "was": 1}, {}, {})
+    _decide(team, asked, "approve")
+    assert team.work_of()[1:] == team.work_of("manager", "engineer")[1:] == ({}, {})
+    # A merge that it asked about for the same task is.
+    team.ask_merge(task, "task/shop-page", team.commit("task/shop-page"))
+    with pytest.raises(team_lead.RequestWaits):
+        team.work_of()
+
+
+def test_a_request_whose_history_does_not_add_up_allows_nothing_and_stops_nothing(team, monkeypatch):
+    task = team.task()
+    team.ask_merge(task, "task/shop-page", team.commit("task/shop-page"))
+    monkeypatch.setattr(permissions, "list_task_permissions", lambda *_args, **_how: (
+        ({"permission_id": "perm_1", "task_id": task.task_id, "state": "unavailable"},), False))
+    assert team.work_of() == ({"all": 1, "lead": 1, "was": 0}, {}, {})
 
 
 def test_open_work_that_cannot_be_read_refuses(team, monkeypatch):
     team.ask_merge(team.task(), "task/shop-page", team.commit("task/shop-page"))
     with monkeypatch.context() as patch:
         patch.setattr(team_lead, "READ_SECONDS", -1)
+        with pytest.raises(AccessDenied, match="^unreadable$"):
+            team.work_of()
+    with monkeypatch.context() as patch:  # more requests about one task than a look has
+        patch.setattr(permissions, "list_task_permissions", lambda *_args, **_how: ((), True))
         with pytest.raises(AccessDenied, match="^unreadable$"):
             team.work_of()
     monkeypatch.setattr(team_lead, "_who", lambda *_args: (_ for _ in ()).throw(OSError()))
@@ -587,6 +728,8 @@ def test_the_longest_card_fits_one_line():
         "was": was, "bots": bots, "names": names, "leads": ["x" * 100] * 6, "open": {"all": 10**6, "lead": 10**6, "was": 10**6},
         "again": ["\U0001f375" * 200] * team_lead.AGAIN_LIMIT,
         "others": [{"bot": "b" * 64, "can": ["x" * 80] * 8, "no_longer": ["x" * 80] * 8}] * 2}
+    card["others"][0] = {**card["others"][0], "can": [*["x" * 80] * 9, *[
+        team_lead.COUNTS_AGAIN.format("\U0001f375" * 200)] * team_lead.AGAIN_LIMIT]}
     line = wire({"type": "proposal", "action": team_lead.ACTION, "scope": card, "digest": "0" * 64})
     assert len(line) < owner_stdio.CHOICES_BYTES and BOTS_MAX <= team_projects.RESTART_LIMIT
 

@@ -88,28 +88,30 @@ def trades(before, after, others):
     ``(allow, deny)`` rules ``before`` and ``after``. ``others`` are the team's other bots. ``ValueError`` for a rule that
     comes or goes and belongs to no line."""
     (allow, deny), (new_allow, new_deny) = before, after
-    more, less = (new_allow - allow, deny - new_deny), (allow - new_allow, new_deny - deny)
-    known = {_PROJECT, *_ANYWHERE}
-
-    def lines(gained, freed):
-        said, left = [], set().union(gained, freed) - known
-        for line, allows, keeps in _LEADS:
-            mine = {rule for rule in gained if rule in allows or line == LOOKS_AFTER and any(
-                _looks_after(rule, name) for name in others)} | freed & keeps
-            left -= mine
-            if mine:
-                said.append(line)
-        if left:
-            raise ValueError(f"no line says this: {min(left)}")
-        return said
 
     def files(allow, deny):
-        return {line for line, may in ((CHANGES_PROJECT, _PROJECT in allow and not deny & {_PROJECT, "Edit"}),
-                                       (WRITES_ELSEWHERE, not deny & _ANYWHERE)) if may}
+        """What a bot may do with files, or None for rules that these two lines don't tell apart from others."""
+        kept, project = deny & _ANYWHERE, bool(deny & {_PROJECT, "Edit"})
+        if kept not in (set(), _ANYWHERE) or project == (_PROJECT in allow):
+            return None
+        return [line for line, may in ((CHANGES_PROJECT, not project), (WRITES_ELSEWHERE, not kept)) if may]
     was, now = files(allow, deny), files(new_allow, new_deny)
-    order = (CHANGES_PROJECT, WRITES_ELSEWHERE)
-    return ([*lines(*more), *(line for line in order if line in now - was)],
-            [*lines(*less), *(line for line in order if line in was - now)])
+    told = {_PROJECT, *_ANYWHERE} if None not in (was, now) else set()
+
+    def lines(gained, freed):
+        """For the rules that allow (``gained``) and the ones that keep a bot from something (``freed``), each by itself."""
+        said, gained, freed = [], gained - (told & {_PROJECT}), freed - told
+        for line, allows, keeps in _LEADS:
+            mine = {rule for rule in gained if rule in allows or line == LOOKS_AFTER and any(
+                _looks_after(rule, name) for name in others)}
+            if mine or freed & keeps:
+                said.append(line)
+            gained, freed = gained - mine, freed - keeps
+        if gained or freed:
+            raise ValueError(f"no line says this: {min(gained | freed)}")
+        return said
+    return ([*lines(new_allow - allow, deny - new_deny), *(line for line in now or () if line not in (was or ()))],
+            [*lines(allow - new_allow, new_deny - deny), *(line for line in was or () if line not in (now or ()))])
 
 
 @dataclass(frozen=True)
@@ -231,8 +233,9 @@ def identities_with(identities, edit):
     if (edit or {}).get("kind") != "lead":
         return identities
     team = identities["fleets"].get(edit["fleet"]) or {}
-    if (team.get("manager"), team.get("manager_uid")) != (edit["was"], edit["was_uid"]) or edit["lead"] == edit["was"] or (
-            _uids(identities, edit) != {key: edit[key] for key in ("lead_uid", "was_uid")}):
+    bots = team.get("bots") or {}
+    here = (team.get("manager"), team.get("manager_uid"), bots.get(edit["was"]), bots.get(edit["lead"]))
+    if here != (edit["was"], edit["was_uid"], edit["was_uid"], edit["lead_uid"]) or edit["lead"] == edit["was"]:
         raise MissionConflict("the team's bots differ from the approved change of its lead")
     return {**identities, "fleets": {**identities["fleets"], edit["fleet"]: {
         **team, "manager": edit["lead"], "manager_uid": edit["lead_uid"]}}}

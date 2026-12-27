@@ -130,7 +130,7 @@
       }
     },
     "something-was-approved": {
-      "about": "The person approved something for the bot that leads, and nobody used it yet. `again` names its task: the new lead has to ask anew. `open` counts the open tasks, all of them and those of the two bots.",
+      "about": "The person approved something for the bot that leads, and nobody used it yet. `again` names its task: the new lead has to ask anew. That one has a yes from before too, which counts again: the last line of its `can`. `open` counts the open tasks, all of them and those of the two bots.",
       "world": "another_lead",
       "request": {
         "set_lead": {
@@ -171,7 +171,8 @@
                   "Start, stop and look after the others.",
                   "Write to you first.",
                   "Write to you on Telegram, once you connect it.",
-                  "Use administrator rights, where this account has them."
+                  "Use administrator rights, where this account has them.",
+                  "Use the yes that you gave it before, for “Fix the opening hours”."
                 ],
                 "no_longer": [
                   "Change files in the project."

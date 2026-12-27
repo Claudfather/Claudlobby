@@ -274,8 +274,9 @@ def new_lead(was: str, work: dict | None) -> str:
 
 
 def led_until_now(lead: str) -> str:
-    """What the bot reads that ran the team until now."""
-    return f"{lead} runs this team now. Hand it what you can't finish."
+    """What the bot reads that ran the team until now. A request of its own that is open now can't be used any more."""
+    return (f"{lead} runs this team now. Hand it what you can't finish. If you asked for an approval as the lead and didn't "
+            f"use it, {lead} has to ask for it anew.")
 
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:

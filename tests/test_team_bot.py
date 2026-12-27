@@ -335,7 +335,14 @@ GIVES = {
     "a hook": lambda team: team["defaults"].update(hooks={"PreToolUse": [{"command": "true"}]}),
     "a rule": lambda team: team["defaults"]["tool_permissions"]["allow"].append("mcp__github"),
     "a GitHub sign-in": lambda team: team["defaults"].update(git_credentials={"example": "EXAMPLE_KEY"}),
-    "a plugin": lambda team: team["plugins"].update(additional=["more@example"])}
+    "a plugin": lambda team: team["plugins"].update(additional=["more@example"]),
+    "a chat": lambda team: team["defaults"].update(telegram={"handle": "example_bot", "token_env": "EXAMPLE_TOKEN", "chat_id": "1"}),
+    "a channel": lambda team: team["defaults"].update(channels=["plugin:telegram@claude-plugins-official"]),
+    "another way to ask": lambda team: team["defaults"].update(permission_mode="bypassPermissions"),
+    "no asking": lambda team: team["defaults"].update(dangerously_skip_permissions=True),
+    "a flag at its start": lambda team: team["defaults"].update(extra_flags=["--add-dir", "/"]),
+    "another program": lambda team: team["defaults"].update(agent_cli="codex"),
+    "a way in from outside": lambda team: team["defaults"].update(remote_control=True)}
 
 
 @pytest.mark.parametrize("what", [None, "a guardrail", "another rule against", *GIVES])
