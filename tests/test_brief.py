@@ -1770,6 +1770,20 @@ def test_manager_sees_queued_and_assigned_fleet_work_worker_sees_own(paths: Path
     assert "no open tasks for this bot" not in boot
 
 
+def test_the_brief_says_which_open_work_nobody_on_the_team_has(paths: Paths):
+    """A bot that was taken off the team keeps its open tasks: the manager hands them out again."""
+    gone, _ = _land(paths, _dispatch("rhea", NOW - 9000, NOW + 3000, task_id="old-page"), title="Check the page")
+    here, _ = _land(paths, _dispatch("alex", NOW - 9000, NOW + 3000, task_id="old-cart"), title="Fix the cart")
+    fleet = _fleet_with_manager()
+    brief = build_brief(fleet, paths, "mgr", NOW)
+    assert {item["task_id"]: item["assignment"]["left_team"] for item in brief["work"]["items"]} == {gone: "rhea", here: None}
+    said = format_brief(brief)
+    assert "  1 of them with a bot that isn't on the team any more: hand each to another one with claudlobby task reassign" in said
+    assert said.count("rhea left the team") == 1 and "alex left the team" not in said
+    fleet.bots["rhea"] = BotConfig(bot_id="rhea", name="Rhea", expertise=[])
+    assert "any more" not in format_brief(build_brief(fleet, paths, "mgr", NOW))
+
+
 def test_unresolved_history_alone_prevents_no_work_claim(paths: Paths):
     from claudlobby.plane.db import db_file
     from tests.test_task_state import _assignment

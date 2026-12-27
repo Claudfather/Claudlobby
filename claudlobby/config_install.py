@@ -198,7 +198,7 @@ def _prepare_rows(plan, changes):
     rows, contents = {}, {}
     staged = {path.name for path in (plan.directory / "files").iterdir()}
     reserved = [plan.data_root / "state" / name
-                for name in ("activations", "config-plans", "releases", "plane", "owner", "update-work")
+                for name in ("activations", "config-plans", "releases", "plane", "owner", "update-work", "left")
                 ] + [plan.data_root / "state/update.json", plan.data_root / "state/config.json"]
     for change in changes:
         target = Path(change.target)

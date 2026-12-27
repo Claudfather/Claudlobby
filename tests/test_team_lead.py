@@ -17,6 +17,7 @@ import yaml
 from claudlobby import application_messages, composer, context, git_update, lead_edit, message_operations
 from claudlobby import git_projects as gp
 from claudlobby import update_operation as operation
+from claudlobby.bot_left import left_rules
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
@@ -297,6 +298,7 @@ def test_another_bot_leads_on_one_card(leads):
         "CLAUDE.md", "bot.conf"}
     after = {name: _rules(leads, name) for name in before}
     assert after["rhea"] == before["rhea"]
+    assert all(set(left_rules(leads.computer.root)) <= set(rules[name][1]) for rules in (before, after) for name in rules)
     assert {MERGE_RULE in after[name][0]: name for name in ("dee", "zoe")} == {False: "dee", True: "zoe"}
     # What each of the two reads first; the other lines come from the restart as for every change.
     assert leads.lines == [
@@ -806,4 +808,4 @@ def test_the_longest_card_fits_one_line():
     ({"fleet": "../shop", "lead": "zoe"}, False), ({"fleet": TEAM, "lead": "../zoe"}, False), ({"fleet": TEAM, "lead": ""}, False),
     ({"fleet": TEAM, "lead": None}, False), ({"fleet": TEAM, "lead": ["zoe"]}, False), ({"fleet": TEAM, "lead": "x" * 65}, False), (True, False)])
 def test_the_start_names_one_team_and_one_bot(value, right):
-    assert owner_stdio._lead_intent(value) is right
+    assert owner_stdio._names(value, "lead") is right

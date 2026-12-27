@@ -97,6 +97,16 @@ def held_by_update(bot_dir: Path, root: Path) -> bool:
     return active(bot_dir, root) is not None or holding(bot_dir, root)
 
 
+def taking_off(root: Path, fleet: str) -> str | None:
+    """The bot that a change which isn't through yet takes off this team, else None. Until then the team stays down: a bot
+    that started now could still have the files or the rules of before. None too where the record can't be read."""
+    record = _running_update(root)
+    edit = record.get("mission_edit")
+    if not isinstance(edit, dict) or record.get("mission_refused") or (edit.get("kind"), edit.get("fleet")) != ("off", fleet):
+        return None
+    return str(edit.get("bot"))
+
+
 def describe(bot: str) -> str:
     return f"{bot} is restarting for an update and will be back on its own"
 
@@ -245,6 +255,7 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
 #: the computer reads it too.
 _CHANGES = {"projects": ("projects change", "A projects change", "the projects change"),
             "settings": ("team change", "A change of a team", "a change of a team"),
+            "off": ("bot change", "A change of a team's bots", "a change of a team's bots"),
             "lead": ("lead change", "A change of who runs a team", "a change of who runs a team")}
 _SAID = {reason: words for reason, *words in _CHANGES.values()}
 

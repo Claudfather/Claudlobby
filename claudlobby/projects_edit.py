@@ -396,7 +396,7 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
 
 
 def prove_candidate(current, candidate, rendered, edit, *, package, candidate_source, splice, names, stays=None,
-                    joins=None, begins=(), trades=(), proves=None):
+                    joins=None, begins=(), trades=(), leaves=None, ends=(), proves=None):
     """The candidate publishes ``splice`` of the team's declaration and nothing else; anything more is a conflict.
 
     Only ``names`` of the team's bots and the teams' stamps may differ from what is published: what a bot may do
@@ -408,13 +408,16 @@ def prove_candidate(current, candidate, rendered, edit, *, package, candidate_so
     jobs that may start or change with that bot; then a file or a skill in ``names`` that wasn't there may come too.
     ``trades`` are the two bots of which one runs the team in the other's place: their skills and who they sign as may
     change with that, and so may the computer's start order.
+    ``leaves`` is the one bot that the splice takes off the team, and ``ends`` are the team's timed jobs that go with it:
+    then its service and what was made in its own folder have to be gone from the candidate, the computer's list of bots'
+    names loses it, and the bots after it in the start order may wait less.
     ``proves(prior, spliced)`` gets this stage's two renders last, and raises for what else must hold.
     ``candidate_source`` is the checkout the candidate was rendered from (the record's), when it is not this
     stage's own.
     """
     try:
         _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays, joins, begins, trades,
-               proves)
+               leaves, ends, proves)
     except MissionConflict:
         raise
     except (MissionError, ValueError, KeyError, TypeError, OSError, yaml.YAMLError, RecursionError) as exc:
@@ -499,8 +502,8 @@ _WAITS = re.compile(rb"^ExecStartPre=/bin/sleep [0-9]+\n", re.MULTILINE)
 
 
 def _starts_later(target, old, prior, spliced):
-    """Whether this published file is a service that one more bot on the computer, or another lead, gives another place in
-    the start order, and nothing else."""
+    """Whether this published file is a service that one bot more or less on the computer, or another lead, gives another
+    place in the start order, and nothing else."""
     before, after = prior.changes.get(target), spliced.changes.get(target)
     if not target.endswith(".service") or before is None or after is None or before.after != old:
         return False
@@ -508,14 +511,14 @@ def _starts_later(target, old, prior, spliced):
     return _but_content(after.after) == _but_content(old) and _WAITS.sub(b"", was) == _WAITS.sub(b"", now)
 
 
-def _other_units(units, fleet, joins, begins, trades):
-    """The services but those of the bot that joins and of the jobs that begin with it. With such a bot, or with two that
-    change places, the content of the others is left to each file."""
-    if joins is None and not trades:
+def _other_units(units, fleet, one, jobs, trades):
+    """The services but those of the ``one`` bot that joins or leaves and of the ``jobs`` that begin or end with it. With
+    such a bot, or with two that change places, the content of the others is left to each file."""
+    if one is None and not trades:
         return units
     return [{key: value for key, value in unit.items() if key != "sha256"} for unit in units
-            if (unit["scope"], unit["fleet"], unit["bot"]) != ("bot", fleet, joins)
-            and not ((unit["scope"], unit["fleet"]) == ("fleet", fleet) and _job(unit["source"]) in begins)]
+            if (unit["scope"], unit["fleet"], unit["bot"]) != ("bot", fleet, one)
+            and not ((unit["scope"], unit["fleet"]) == ("fleet", fleet) and _job(unit["source"]) in jobs)]
 
 
 def _job(path):
@@ -523,10 +526,10 @@ def _job(path):
     return Path(path).stem.rpartition(".")[2]
 
 
-def _other_timers(state, begins):
-    """A team's folder of timed jobs without those in ``begins``, and without its list of what is switched off."""
+def _other_timers(state, jobs):
+    """A team's folder of timed jobs without ``jobs``, and without its lists of what is switched off and of briefings."""
     return {**state, "files": {name: file for name, file in state["files"].items()
-                               if name != "DORMANT" and _job(name) not in begins}}
+                               if name not in {"DORMANT", "BRIEFING_EXPECTED"} and _job(name) not in jobs}}
 
 
 def _only_more(old, new):
@@ -550,11 +553,11 @@ def _traded(name, old, new):
 
 
 def _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays, joins, begins, trades,
-           proves):
+           leaves, ends, proves):
     from .config_install import change_effect
     from .config_plan import ConfigChange
 
-    fleet = edit["fleet"]
+    fleet, one, jobs = edit["fleet"], joins if leaves is None else leaves, (*begins, *ends)
     expected = dict(current["fleets"])
     original = expected[fleet]
     content = original["fleet"].encode()
@@ -562,14 +565,19 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
     expected[fleet] = {**original, "fleet": proposed.decode()}
     if (current["fingerprint"] != edit["snapshot"] or expected != candidate["fleets"]
             or _digest(content) != edit["source"] or _digest(proposed) != edit["proposed"]
-            or _other_units(current["units"], fleet, joins, begins, trades) != _other_units(
-                candidate["units"], fleet, joins, begins, trades)):
+            or _other_units(current["units"], fleet, one, jobs, trades) != _other_units(
+                candidate["units"], fleet, one, jobs, trades)):
         raise MissionConflict("other team configuration changed; recompose refused")
     manifest = original["manifest"]
     if rendered.effects.get("authored_edit") != manifest:
         raise MissionConflict("reviewed declaration is missing from publication")
     changes = [change for change in rendered.changes if change.target != manifest]
-    previous = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    left = Path(manifest).parent / "runtime/bots" / leaves if leaves is not None else None
+
+    def of_the_one_that_left(target):
+        return left is not None and Path(target).is_relative_to(left)
+
+    previous = {row["target"]: row["state"] for row in current["owned_outputs"] if not of_the_one_that_left(row["target"])}
     home = Path(rendered.effects["bot_paths"][f"{fleet}/{joins}"][0]) if joins is not None else None
 
     def of_the_new_bot(target):
@@ -592,7 +600,8 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
         raise MissionConflict("configuration inputs changed during recompose")
     moved = (checkout, source) if source is not None and checkout is not None and checkout != source else None
     team = {target for target in _team_files(rendered.effects, fleet, names) if not of_the_new_bot(target)}
-    if team != _team_files(prior.effects, fleet, names) or not _as_published(prior, previous, team):
+    was = {target for target in _team_files(prior.effects, fleet, names) if not of_the_one_that_left(target)}
+    if team != was or not _as_published(prior, previous, team):
         raise MissionConflict("the team's published files differ from its declaration; recompose refused")
     # Every stamp carries its compose time, and this team's its declaration's digest too.
     stamps = {str(Path(path).parent / "runtime" / "composed.json")
@@ -605,11 +614,11 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
                 target: change.after for target, change in spliced.changes.items() if of_the_new_bot(target)}):
         raise MissionConflict("the new bot differs from the reviewed change")
     # The services were compared without their content: what these hold is what this stage renders.
-    if trades and json.loads(json.dumps(spliced.effects["units"])) != candidate["units"]:
+    if (trades or leaves is not None) and json.loads(json.dumps(spliced.effects["units"])) != candidate["units"]:
         raise MissionConflict("the team's services differ from the reviewed change")
     traded = {str(Path(rendered.effects["bot_paths"][f"{fleet}/{bot}"][0]) / name): name for bot in trades for name in names}
-    handles = str(package.installation.data_root / "runtime/_host/bot-handles") if joins is not None else None
-    timers = str(Path(manifest).parent / "runtime/fleet/timers") if begins else None
+    handles = str(package.installation.data_root / "runtime/_host/bot-handles") if one is not None else None
+    timers = str(Path(manifest).parent / "runtime/fleet/timers") if jobs else None
     for change in changes:
         if change.after["kind"] == "directory" and change.target not in previous:
             raise MissionConflict("new runtime directories require a separate update")
@@ -634,10 +643,10 @@ def _check(current, candidate, rendered, edit, package, candidate_source, splice
                 raise MissionConflict("the reviewed change reaches further into a team file than it may")
         elif change.target == timers:
             if (not as_ours or not _as_published(prior, previous, [timers])
-                    or _other_timers(change.after, begins) != _other_timers(old, begins)):
+                    or _other_timers(change.after, jobs) != _other_timers(old, jobs)):
                 raise MissionConflict("the team's timed jobs differ from the reviewed change")
         elif not as_ours or change.after != old and change.target != handles and not (
-                (joins is not None or trades) and _starts_later(change.target, old, prior, spliced)):
+                (one is not None or trades) and _starts_later(change.target, old, prior, spliced)):
             raise MissionConflict("other generated settings changed; recompose refused")
     if proves is not None:
         proves(prior, spliced)

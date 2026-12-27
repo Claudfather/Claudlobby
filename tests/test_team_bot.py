@@ -17,6 +17,7 @@ import yaml
 from claudlobby import bot_add, bot_edit, composer, projects_edit, team_choices
 from claudlobby import update_operation as operation
 from claudlobby.active_config import read_current_config
+from claudlobby.bot_left import left_rules
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
@@ -172,6 +173,7 @@ def test_a_bot_joins_on_one_card(join):
         gained = [rule for rule in new_allow if rule not in allow]
         assert sorted(set(new_deny) - set(deny)) == [f"Edit(/{join.folder}/sol/**)", f"Read(/{join.folder}/sol/**)"]
         assert set(allow) <= set(new_allow) and set(deny) <= set(new_deny)
+        assert set(left_rules(join.computer.root)) <= set(deny)  # so these two are no difference
         assert bool(gained) is (name == "dee") and all(" bot " in rule and " sol" in rule for rule in gained)
 
     # A name that is in use is refused; the next bot's card has this one too.

@@ -15,6 +15,7 @@ from textwrap import dedent
 import pytest
 import yaml
 
+from claudlobby.bot_left import left_rules
 from claudlobby.config import (
     BotConfig,
     FleetConfig,
@@ -719,9 +720,10 @@ class TestComposeSettingsLocal:
         fleet = self._make_fleet_with_bots("bot-a", "bot-b", manager="bot-b")
         result = compose_settings_local(fleet.bots["bot-a"], fleet, paths)
         assert "permissions" in result
-        # Operator command denies are independent of sibling file isolation.
+        # Operator command denies are independent of sibling file isolation, and so are the two rules
+        # that every bot has about what others left behind (tests/test_bot_left.py).
         deny = [rule for rule in result["permissions"]["deny"]
-                if not rule.startswith("Bash(")]
+                if not rule.startswith("Bash(") and rule not in left_rules(paths.root)]
         assert len(deny) == 2
         assert {d.split("(")[0] for d in deny} == {"Read", "Edit"}
         assert all("bot-b" in d for d in deny)
