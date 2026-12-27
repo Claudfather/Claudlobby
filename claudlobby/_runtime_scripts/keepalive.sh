@@ -1259,10 +1259,9 @@ classify_pane() {
 # (data/.interrupted). Whatever they leave open stays UNKNOWN, which
 # fleet-pulse's pane_unknown names. So does a refused sign-in.
 _rests_at_suggestion() {
-    local data="$BOT_DIR/data"
-    [ -f "$data/.turn-ended" ] && [ -r "$data/.turn-ended" ] || return 1
-    [ ! -e "$data/.turn-open" ] && [ ! -L "$data/.turn-open" ] || return 1
-    [ "$data/.turn-ended" -nt "$data/.interrupted" ] || return 1
+    [ -f "$BOT_DIR/data/.turn-ended" ] && [ -r "$BOT_DIR/data/.turn-ended" ] || return 1
+    [ ! -e "$BOT_DIR/data/.turn-open" ] && [ ! -L "$BOT_DIR/data/.turn-open" ] || return 1
+    [ "$BOT_DIR/data/.turn-ended" -nt "$BOT_DIR/data/.interrupted" ] || return 1
     ! svc_refused "$BOT_DIR" || return 1
     # bash 3.2 runs the ERR trap for the "no" that pane_at_rest expects inside
     # its own $( ), so the trap is dropped here, in a subshell.
