@@ -84,6 +84,10 @@ class WorkstreamClosedError(TaskConflictError):
     """Admit refused to join a workstream that has ended; nothing was recorded."""
 
 
+class AssignmentClosedError(TaskConflictError):
+    """The assignment changed between a command's check and its write; nothing was recorded."""
+
+
 class TaskRecordingError(TaskQueryError):
     code = "unavailable"
     recording = "unknown"
@@ -457,10 +461,11 @@ def _commit(store, ctx, conn, receipt, raws, check_lock, *, admit_read=None, pre
     store.begin_attempt()
     store.stage(0)  # durable unknown before SQLite; crashes never authorize blind replay
     try:
-        # Only a join and a move pass a precondition; every other batch keeps its call.
+        # A join, a move and the commands on an assignment pass a precondition;
+        # every other batch keeps its call.
         emit_batch(ctx.root, list(raws), require_commit=True,
                    **({} if precondition is None else {"precondition": precondition}))
-    except WorkstreamClosedError:
+    except (WorkstreamClosedError, AssignmentClosedError):
         # Raised only by the precondition, after BEGIN IMMEDIATE and before any
         # row: the rolled-back batch is definitely absent. A failed outcome
         # write leaves it unknown, which the next attempt reconciles.
@@ -598,14 +603,13 @@ def accept(ctx: TaskOperationContext, request_id: str, assignment_id: str) -> Ta
                 if _replayed(store, previous, conn):
                     return _result(ctx, conn, previous, True)
                 view = show_assignment(conn, assignment_id, fleet_uid=ctx.fleet_uid)
-                task = _current_assignee(ctx, view)
-                if task.state != "assigned":
-                    raise TaskConflictError("assignment is already accepted")
+                task = _not_accepted(_current_assignee(ctx, view))
                 _identities(ctx, conn, (ctx.caller,))
                 raw = _raw(ctx, request_id, "task", dict(work_item_id=task.task_id,
                            assignment_id=assignment_id, event="accepted", actor=ctx.caller.alias), previous)
                 receipt = _prepare(store, ctx, "assignment.accept", semantic, (raw,), task.task_id, assignment_id)
-                return _commit(store, ctx, conn, receipt, (raw,), check)
+                return _commit(store, ctx, conn, receipt, (raw,), check,
+                               precondition=_still_current(ctx, assignment_id, "accept"))
 
 
 def _current_assignee(ctx, view):
@@ -623,6 +627,50 @@ def _current_assignment(view):
     if not task.open or task.current_assignment != view.assignment:
         raise TaskConflictError("assignment is stale or closed")
     return task
+
+
+def _not_accepted(task):
+    if task.state != "assigned":
+        raise TaskConflictError("assignment is already accepted")
+    return task
+
+
+_ASSIGN_AGAIN = "the task is back in the queue: ask your manager to assign it again"
+#: What a command on an assignment didn't do, and what to do now, when the expiry was faster.
+_EXPIRED_MEANWHILE = {
+    "accept": "nothing was accepted, and " + _ASSIGN_AGAIN,
+    "progress": "your report was not recorded, and " + _ASSIGN_AGAIN,
+    "block": "your report was not recorded, and " + _ASSIGN_AGAIN,
+    "return": "nothing was returned, and the task is back in the queue already",
+    "complete": "nothing was recorded: report the finished work to your manager without the assignment",
+    "fail": "nothing was recorded, and the task is back in the queue: tell your manager what failed,"
+            " without the assignment",
+    "reassign": "nothing was reassigned, and the task is back in the queue: assign it again",
+    "reschedule": "its deadline was not moved, and the task is back in the queue: assign it again with"
+                  " the new deadline",
+}
+
+
+def _still_current(ctx, assignment_id, verb):
+    """The precondition of a batch that acts on an assignment: it is still the task's open current one.
+
+    The expiry sweep (``commands.plane_expire``) doesn't take the task's lock, so it can close an
+    assignment after the command's own check. This repeats that check under the plane's write lock,
+    where nobody else writes. A withdrawal passes none: the expiry leaves its task open.
+    """
+    def check(write):
+        view = show_assignment(write, assignment_id, fleet_uid=ctx.fleet_uid)
+        try:
+            task = _current_assignment(view)
+            if verb == "accept":
+                _not_accepted(task)
+        except TaskConflictError as exc:
+            ended = view.assignment.terminal_event
+            if ended is None or ended.event != "expired" or not view.task.open:
+                raise AssignmentClosedError(str(exc)) from exc
+            raise AssignmentClosedError("this assignment was closed just now, because its deadline passed long ago; "
+                                        + _EXPIRED_MEANWHILE[verb]) from exc
+    return check
 
 
 def _assignment_report(ctx, request_id, assignment_id, report, *, verb, status, transition,
@@ -675,7 +723,8 @@ def _assignment_report(ctx, request_id, assignment_id, report, *, verb, status, 
                                    route=previous.intent.route if previous else route)
                 # Only the recording stage is attempted. The notification
                 # stays prepared for the later messaging owner, never sent here.
-                return _commit(store, ctx, conn, receipt, raws, check)
+                return _commit(store, ctx, conn, receipt, raws, check,
+                               precondition=_still_current(ctx, assignment_id, verb))
 
 
 def progress(ctx: TaskOperationContext, request_id: str, assignment_id: str,
@@ -929,7 +978,8 @@ def reschedule(ctx: TaskOperationContext, request_id: str, assignment_id: str, *
                            deadline=None if expected_by == OPEN_ENDED else expected_by), previous)
                 receipt = _prepare(store, ctx, "assignment.reschedule", semantic, (raw,), task.task_id,
                                    assignment_id, actors=(provenance,))
-                return _commit(store, ctx, conn, receipt, (raw,), check)
+                return _commit(store, ctx, conn, receipt, (raw,), check,
+                               precondition=_still_current(ctx, assignment_id, "reschedule"))
 
 
 def nudge_body(task_id: str, assignment_id: str | None, by: str, reason: str) -> str:
@@ -1113,4 +1163,5 @@ def reassign(ctx: TaskOperationContext, request_id: str, task_id: str, *, bot_id
                 # a different closure under this UUID, even when no fact landed.
                 receipt = _prepare(store, ctx, "task.reassign", semantic, raws,
                                    task_id, successor, worker.uid, (worker, provenance), expected_by=frozen)
-                return _commit(store, ctx, conn, receipt, raws, check)
+                return _commit(store, ctx, conn, receipt, raws, check, precondition=_still_current(
+                    ctx, task.current_assignment.assignment_id, "reassign"))
