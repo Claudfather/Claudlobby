@@ -1,8 +1,8 @@
 """Private reader experiment for #3444. No publication or update admission.
 
 A caller must independently pin the generation. Neither a snapshot nor a
-restored backup can supply that history. The trial compares merged fleet job
-schedules before host slot placement, an external policy proof and the bot
+restored backup can supply that history. The trial compares merged job schedules
+before host slot placement, an external policy proof and the effort and
 model selectors seen by each renderer. Only live render contexts supply the
 last category. A separate trial compares two whole rendered files per bot.
 A match says nothing about the remaining settings.
@@ -21,7 +21,7 @@ from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_sch
 from .config_plan import PlanError, RenderedConfiguration, _digest, _json
 from .context import Context
 from .installation import Installation, InstallationError, checkout_revision
-from .known_values import is_known_model
+from .known_values import KNOWN_EFFORTS, is_known_model
 from .stdio_json import unique_object
 
 
@@ -38,6 +38,7 @@ class _Projection:
     schedules_sha256: str | None
     policy_sha256: str | None
     models_sha256: str | None = None
+    effort_sha256: str | None = None
 
 
 def _is_sha256(value) -> bool:
@@ -109,13 +110,13 @@ def _literal_word(word: str) -> bool:
     return isinstance(word, str) and not word.startswith("=") and shlex.quote(word) == word
 
 
-def _model_digest(contexts: dict[str, Context]) -> str | None:
-    """Bind the renderer's --model selectors. Provider alias resolution stays outside the trial."""
-    models = {}
+def _selector_digest(contexts: dict[str, Context], option: Literal["--model", "--effort"]) -> str | None:
+    """Bind one emitted option across all bots. Never infer a provider default for an omitted flag."""
+    values = {}
     for fleet, context in contexts.items():
         if not context.fleet.bots:
             return None
-        models[fleet] = {}
+        values[fleet] = {}
         for name, bot in context.fleet.bots.items():
             if (not isinstance(name, str) or not name or name != bot.bot_id
                     or bot.agent_cli != "claude" or bot.extra_flags
@@ -128,17 +129,20 @@ def _model_digest(contexts: dict[str, Context]) -> str | None:
             selectors = []
             for flag in _claude_flags(bot):
                 for word in flag.split(" "):
-                    if not _literal_word(word):
+                    if word == "--" or not _literal_word(word):
                         return None
-                    if word.partition("=")[0] == "--model":
+                    if word.partition("=")[0] == option:
                         selectors.append(flag)
-            if len(selectors) != 1 or not selectors[0].startswith("--model "):
+            if len(selectors) != 1 or not selectors[0].startswith(option + " "):
                 return None
-            model = selectors[0].removeprefix("--model ")
-            if model == "default" or not is_known_model(model):
+            value = selectors[0].removeprefix(option + " ")
+            if option == "--effort":
+                if value not in KNOWN_EFFORTS:
+                    return None
+            elif value == "default" or not is_known_model(value):
                 return None
-            models[fleet][name] = model
-    return _digest(_json(models)) if models else None
+            values[fleet][name] = value
+    return _digest(_json(values)) if values else None
 
 
 def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...],
@@ -194,7 +198,8 @@ def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...
         schedules_sha256 = _digest(_json(schedules))
     except (AttributeError, ValueError, TypeError):
         schedules_sha256 = None
-    return _Projection(schedules_sha256, policy_sha256, _model_digest(contexts))
+    return _Projection(schedules_sha256, policy_sha256,
+                       _selector_digest(contexts, "--model"), _selector_digest(contexts, "--effort"))
 
 
 def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]:
@@ -205,7 +210,8 @@ def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]
 
     return {"schedules": compare(before.schedules_sha256, after.schedules_sha256),
             "policy": compare(before.policy_sha256, after.policy_sha256),
-            "models": compare(before.models_sha256, after.models_sha256)}
+            "models": compare(before.models_sha256, after.models_sha256),
+            "effort": compare(before.effort_sha256, after.effort_sha256)}
 
 
 _POLICY_FILES = {"instructions": "CLAUDE.md", "settings": ".claude/settings.local.json"}
