@@ -37,7 +37,7 @@ from .paths import Paths
 from .projects_edit import _as_published, _render, _team_files, prove_candidate
 from .team_add import signed_out_bots, waiting_bots
 from .team_choices import takes_lead
-from .team_from_choices import Differs, as_made, card_of_lead, led_by
+from .team_from_choices import MAY_RAISE, Differs, as_made, card_of_lead, led_by
 
 #: The files of the team's bots that the change may touch. The last two only for the two that change places.
 FILES = (*TEAM_FILES, ".claude/skills", "tools")
@@ -51,7 +51,6 @@ _TAKES_NONE = {"one_bot": "This bot works alone. A team needs a second one befor
                "telegram": "The bot that runs this team is connected to a Telegram chat, which would stay with it."}
 
 LOOKS_AFTER = "Start, stop and look after the others."
-MAY_RAISE = "Use administrator rights, where this account has them."
 CHANGES_PROJECT = "Change files in the project."
 WRITES_ELSEWHERE = "Write files outside projects."
 _LISTS = ("list", "list *", "show *")

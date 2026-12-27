@@ -780,6 +780,283 @@
         "code": "declined",
         "data": {}
       }
+    },
+    "a-bot-that-is-made-to-lead": {
+      "about": "A bot that works alone and does its own work takes a bot that is made to lead, and that one runs the team from then on: `lead` is the new bot, `leads` what it does, and `others` what the first one may do more or no longer. Nothing changed.",
+      "world": "first_lead",
+      "request": {
+        "add_bot": {
+          "fleet": "tea-shop",
+          "bot": {
+            "from": "cast.dee",
+            "name": "Dee",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "tea-shop",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "lead": "dee",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Asks for your OK before a change goes into the project.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "project": null,
+            "bot": {
+              "name": "dee",
+              "shown": "Dee",
+              "from": "cast.dee",
+              "job": "Takes your requests, plans the work, hands it out and reports back to you.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Write to the others and hand work on.",
+              "Use administrator rights, where this account has them."
+            ],
+            "asks_first": [
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "ivo",
+                "can": [
+                  "Write to other bots, also those of other teams.",
+                  "Plan when it wakes up."
+                ],
+                "no_longer": [
+                  "Give itself work, and say when it's done.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Write to you on Telegram, once you connect it."
+                ]
+              }
+            ],
+            "bots": [
+              {
+                "bot": "ivo",
+                "fleet": "tea-shop",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "tea-shop": "Tea shop"
+              },
+              "bots": {
+                "tea-shop/ivo": "Ivo"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "one-that-is-not-made-to-lead": {
+      "about": "Any other bot would have nobody to work for. Refused with no card.",
+      "world": "first_lead",
+      "request": {
+        "add_bot": {
+          "fleet": "tea-shop",
+          "bot": {
+            "from": "cast.sol",
+            "name": "Sol",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "works_alone",
+        "data": {}
+      }
+    },
+    "a-request-waits": {
+      "about": "The bot that works alone asked for something and waits for the person's answer. Afterwards nobody could use that, so it comes first.",
+      "world": "first_lead",
+      "request": {
+        "add_bot": {
+          "fleet": "tea-shop",
+          "bot": {
+            "from": "cast.dee",
+            "name": "Dee",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "request_waits",
+        "data": {}
+      }
+    },
+    "something-was-approved": {
+      "about": "Under way. The bot that works alone was given an approval and didn't use it yet: `no_longer` names it, and the new lead has to ask for it anew.",
+      "world": "first_lead",
+      "request": {
+        "add_bot": {
+          "fleet": "tea-shop",
+          "bot": {
+            "from": "cast.dee",
+            "name": "Dee",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "tea-shop",
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "lead": "dee",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Asks for your OK before a change goes into the project.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "project": null,
+            "bot": {
+              "name": "dee",
+              "shown": "Dee",
+              "from": "cast.dee",
+              "job": "Takes your requests, plans the work, hands it out and reports back to you.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Write to the others and hand work on.",
+              "Use administrator rights, where this account has them."
+            ],
+            "asks_first": [
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "ivo",
+                "can": [
+                  "Write to other bots, also those of other teams.",
+                  "Plan when it wakes up."
+                ],
+                "no_longer": [
+                  "Give itself work, and say when it's done.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Use the yes that you gave it for “Add the shop page”."
+                ]
+              }
+            ],
+            "bots": [
+              {
+                "bot": "ivo",
+                "fleet": "tea-shop",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "tea-shop": "Tea shop"
+              },
+              "bots": {
+                "tea-shop/ivo": "Ivo"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "bot_joining",
+        "request_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    "a-first-lead-in-the-overview": {
+      "about": "The team's fields in reads/overview before, while the new lead joins, and after it. From then on the team takes any bot, and another one can run it.",
+      "world": "first_lead",
+      "alone": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "needs_lead",
+        "takes_lead": "one_bot",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": null
+      },
+      "changing": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "needs_lead",
+        "takes_lead": "one_bot",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "bot": "dee",
+          "name": "Dee",
+          "project": null,
+          "state": "changing",
+          "busy": []
+        },
+        "lead_change": null
+      },
+      "done": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "bot": "dee",
+          "name": "Dee",
+          "project": null,
+          "state": "done",
+          "busy": []
+        },
+        "lead_change": null
+      }
     }
   }
 }
