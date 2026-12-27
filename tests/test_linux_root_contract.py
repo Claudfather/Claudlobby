@@ -917,6 +917,7 @@ UNRESOLVED = {
     "claudlobby/project_folder.py": 1, "claudlobby/project_folder_scan.py": 4, "claudlobby/project_result.py": 1,
     "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
+    "claudlobby/vault_key_files.py": 1,  # git, found the same way as the folder scan finds it
     "claudlobby/validator.py": 1,  # a declared tool's name, looked up on this computer and never run
 }
 # Shell commands held in a variable the scan cannot read (one assigned anything but
