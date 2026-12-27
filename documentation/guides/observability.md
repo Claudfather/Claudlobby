@@ -10,6 +10,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Question | Where to look | Command |
 |----------|---------------|---------|
 | Is the fleet healthy? | Fleet status dashboard | `claudlobby fleet status` |
+| How long has a bot's session run, and how much memory does it hold? | The computer's list of processes | `claudlobby fleet status` (UP FOR and MEMORY) / `claudlobby bot status <bot>`. It is the session's Claude process with everything below it. `?` means not known, never 0; a Mac says nothing about swap |
 | Which bot of the team needs a person? | BOTS in the manager's full brief: the facts of `fleet status`, those that need a person first | `claudlobby brief --bot <manager>`. In `--json`, `bot` is the name of the bot the brief is for, and `bots` is the team's state |
 | What happened recently? | The plane (`state/plane/plane.db`) | `claudlobby event list --critical --limit 20` |
 | Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
@@ -97,8 +98,7 @@ it cannot read. It only reads.
 - **`not known`** is never taken to mean that the job ran, and the row says why. On Linux the last run is the job
   service's own start time, which lasts until the computer starts again. An update starts each job's timer without
   running the job and that drops the start time, so those rows read `not known` until the next run.
-- **On a Mac** a daily or weekly job that fell into a time the computer was off reads `not known`: no last run is on
-  record there, and the record of starts cannot confirm a Mac's clock.
+- **On a Mac** every daily and weekly job reads `not known`: no last run is on record there.
 
 ## Event Data Flow
 

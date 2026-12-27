@@ -1394,6 +1394,23 @@ def check_claudron(
                 report.add(*row)
 
 
+def check_vault_key_files(fleet: FleetConfig, report: DoctorReport) -> None:
+    """Key and credential file names in the repository of a vault that the fleet's bots are wired to (#1968)."""
+    from . import vault_key_files
+
+    wired = {bot.claudron_vault_path for bot in fleet.bots.values() if bot.claudron_vault_path}
+    held = sorted(str(path) for path in {Path(vault).expanduser() for vault in wired} if path.is_dir())
+
+    def engine(vault: str):
+        if shutil.which("claudron") is None:
+            return None
+        _, _, data = _claudron_probe(vault, run=_run, timeout=10.0)
+        return (data or {}).get("engine_version")
+
+    for row in vault_key_files.rows(held, engine):
+        report.add("vault key files", *row)
+
+
 # ----------------------------------------------------------------------
 # Check: a residual pre-cutover workstream file the plane does not hold (#1635)
 # ----------------------------------------------------------------------
@@ -1928,6 +1945,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_job_runs(fleet, paths, report)
     check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
+    check_vault_key_files(fleet, report)
     check_workstream_residual(fleet, paths, report)
     if claude is not None:
         claude.check_fleet(fleet, report, paths)
