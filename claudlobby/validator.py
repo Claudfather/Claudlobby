@@ -1826,6 +1826,8 @@ def _validate_workstreams(fleet: FleetConfig, report: ValidationReport) -> None:
 
 def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
     """Fleet-level dependency checks."""
+    for line in fleet.unknown_keys:
+        report.warn("unknown-key", line)
     # Warn about disabling defaults — unusual, worth flagging
     if not fleet.plugins.include_defaults:
         report.warn(

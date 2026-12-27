@@ -1357,6 +1357,7 @@ rung reports the state of a checkout claudlobby does not own.
 - **Warn** — `teams.<X>.workers` references a bot not defined in `bots:`
 - **Warn** — `claudron_vault_path` is set but the `claudron` CLI is not on PATH, the path is not a full one, or it does not resolve to a vault
 - **Warn** — `fleet.sweep.audit_types` names a type the `code-audit-sweep` skill does not run (`audit-type`): the line names the type that replaced a renamed name, or else the closest type when one is close, and no type when neither applies; `data-model` and its old name `data-model-audit` are named as a lens that runs only by hand
+- **Warn** — a key that nothing reads, such as a misspelled one (`unknown-key`). The line names the place, the key and a close name when there is one, never the value. It also names a key that only a bot reads when it stands under `defaults:`, and a fleet key written outside `fleet:`. Not checked: the names in maps such as `env` and `mounts`, what is inside one entry of `mcp`, `tools` or `plugins.marketplaces`, the other keys of `scope`, the entries of `defaults.jobs`, and other top-level keys, which may hold a YAML anchor
 
 Generate proceeds through warnings. Pass `--strict` to make warnings errors (CI use).
 
