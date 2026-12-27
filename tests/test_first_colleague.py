@@ -16,7 +16,6 @@ from claudlobby import bot_edit, git_projects, git_update, lead_edit, projects_e
 from claudlobby import update_operation as operation
 from claudlobby.commands.setup import OPENING_RULE
 from claudlobby.composer import WORKER_SUDO_DENY
-from claudlobby.config_plan import PlanError
 from claudlobby.git_update import MissionConflict, UpdateError, apply_or_continue, read_update
 from claudlobby.plane import team_bot, team_lead, team_projects
 from claudlobby.plane.owner_access import AccessDenied
@@ -443,10 +442,14 @@ def test_the_record_names_the_bot_that_led_with_its_number_or_the_change_is_not_
     assert added("ivo", was=None, was_uid=None) == [TEAM]  # a bot that joins a team which keeps its lead
 
 
-@pytest.mark.parametrize("change", [
-    lambda team: team.update(manager="ivo", manager_uid=team["bots"]["ivo"]), lambda team: team.update(manager_uid="another"),
-    lambda team: team["bots"].update(ivo="another"), lambda team: team.update(fleet_uid="another")])
-def test_a_registry_that_says_anything_else_is_never_published(ivo, monkeypatch, change):
+LEAD, REST = "the registered lead differs from the approved change", "changed identities this computer already had"
+
+
+@pytest.mark.parametrize("change,says", [
+    (lambda team: team.update(manager="ivo", manager_uid=team["bots"]["ivo"]), LEAD),
+    (lambda team: team.update(manager_uid="another"), LEAD),
+    (lambda team: team["bots"].update(ivo="another"), REST), (lambda team: team.update(fleet_uid="another"), REST)])
+def test_a_registry_that_says_anything_else_is_never_published(ivo, monkeypatch, change, says):
     from copy import deepcopy
     before, real = ivo.config(), operation.read_registry_identity_bindings
     ivo("Dee", "cast.dee")
@@ -457,7 +460,7 @@ def test_a_registry_that_says_anything_else_is_never_published(ivo, monkeypatch,
         return identities
     with monkeypatch.context() as patch:
         patch.setattr(operation, "read_registry_identity_bindings", changed)
-        with pytest.raises((UpdateError, PlanError)):
+        with pytest.raises(UpdateError, match=says):
             ivo.work()
     assert ivo.config() == before
     apply_or_continue(ivo.installation)
