@@ -956,6 +956,17 @@ def _stop_carried_out(adapter, row, key):
             in {"not-found not-found inactive", "unchanged unloaded inactive"})
 
 
+def _end_note(bot_dir):
+    """End a note to leave this bot alone (`bot leave-alone`). The session that it protected is gone, and the restore
+    starts the bot. When that start fails before the bot has a new session, keepalive brings it back, which it would
+    not do while the note stands."""
+    from . import leave_alone
+    try:
+        leave_alone.end(bot_dir, by="update")
+    except leave_alone.LeaveAloneError:
+        pass  # it can't be removed, and then it ends with the bot's new session
+
+
 def quiesce_consumer(store, key, adapter):
     record, progress, row = _row(store, key)
     if row.get("kind") == "added":
@@ -1040,6 +1051,8 @@ def quiesce_consumer(store, key, adapter):
     observe_quiet(store, key, adapter)
     # observe_quiet reloads the same record; preserve its fresh receipt.
     record, progress, row = _row(store, key)
+    if row["bot_binding"] and row["disposition"] == "running":
+        _end_note(Path(row["bot_binding"][0]))
     progress["stop"] = "done"
     record_coverage(record, "quiet", key)
     store.save(record)
