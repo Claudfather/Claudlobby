@@ -838,7 +838,7 @@ for bot_dir in "${sweep_dirs[@]}"; do
     # Resolve the bot's private tmux socket the same way keepalive/start-bot do
     # (TMUX_SOCKET, else BOT_SERVICE) so session liveness is checked on the right
     # server. In production this equals BOT_SERVICE; the indirection also lets the
-    # validate-bot-change harness (empty BOT_SERVICE) resolve its fallback socket.
+    # validate-bot-change harness name a private socket without a service.
     _member_observed=1
     _bot_socket=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null) || _member_observed=0
 

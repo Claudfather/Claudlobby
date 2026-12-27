@@ -1212,7 +1212,7 @@ def sweep_roster(installation, snapshot, *, native_fleet=None):
     Called under runtime admission, including in the standalone launcher. Never resolve a working fleet.yaml.
     """
     try:
-        platform = "Darwin" if sys.platform == "darwin" else "Linux"
+        host_platform = "Darwin" if sys.platform == "darwin" else "Linux"
         teams, actors, members, owners = {}, set(), {}, {}
         identities = snapshot["identities"]["fleets"]
         if set(identities) != set(snapshot["fleets"]):
@@ -1238,7 +1238,7 @@ def sweep_roster(installation, snapshot, *, native_fleet=None):
         units = {}
         managed = {row["fleet"] for row in snapshot["units"]}
         for row in snapshot["units"]:
-            if row["platform"] != platform or row["scope"] != "bot":
+            if row["platform"] != host_platform or row["scope"] != "bot":
                 continue
             directory = Path(row["working_directory"])
             fleet, bot = members[directory]
