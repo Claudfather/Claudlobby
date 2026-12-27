@@ -32,10 +32,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 from ..stop_request import UNREADABLE, iso
-from ..turn_marks import CANT_TELL, NONE, step
+from ..turn_marks import CANT_TELL, NONE, RUNNING, step
 
 # 3 keepalive ticks: a recording quiet this long has stopped being current.
 # Derived from keepalive's own active window (KEEPALIVE_ACTIVE_WINDOW_S,
@@ -71,6 +71,7 @@ class Presence:
     stopped_by: str | None = None
     signed_out_since: str | None = None   # with `signed_out` only: the first refusal
     step: str = CANT_TELL                 # in the middle of a step: running | none | cant_tell
+    step_input_at: str | None = None      # with step `running` only: when input last reached it
     # Only while a stop waits for the step to end (stop_request.py): `waiting`, since when, who
     # asked, what it waits for (a background command by its program's name) and the last look.
     # `unreadable`, with the rest null: one is on record that cannot be read, so nothing
@@ -90,6 +91,14 @@ def _parse_iso(ts: str) -> datetime | None:
         return None
 
 
+def _input_at(at: float, now: datetime) -> str | None:
+    """The time input last reached a step, for the read. None without one, or with one that cannot be:
+    a mark from the future says nothing."""
+    if not 0 < at <= now.timestamp():
+        return None
+    return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None, marks=None, stopping=None,
                     stale_after_s: float = STALE_AFTER_S) -> list[Presence]:
     """Join the recorded and live halves into one verdict per bot.
@@ -104,8 +113,8 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
     signed_out: ``{alias: claude_signin.signed_out(...)}`` for the bots that
       have such a record.
     marks: ``{alias: turn_marks.turn_marks(...)}`` for the bots whose folder was
-      found. ``step`` comes from them and the pane, beside the verdict, and never
-      changes it. ``down`` is no proof that nothing runs, since a look that timed
+      found. ``step`` and ``step_input_at`` come from them and the pane, beside the
+      verdict, and never change it. ``down`` is no proof that nothing runs, since a look that timed
       out reads the same: only a recorded stop is, and any other is ``cant_tell``.
     stopping: ``{alias: stop_request.on_record(...)}`` for the bots with a stop that
       waits, or one that cannot be read. The verdict stays what it is: the bot is still at work.
@@ -176,6 +185,8 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
         else:                       # UNKNOWN heartbeat, or an unmapped state
             presence = "unknown"
 
+        mark = marks.get(alias, (CANT_TELL, 0))
+        its = NONE if presence == "stopped" else step(mark, panes.get(alias, {}), now.timestamp())
         waits = stopping.get(alias) if presence != "stopped" else None
         out.append(Presence(
             alias=alias, presence=presence,
@@ -190,8 +201,7 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
             stopped_since=stop["since"] if stop else None,
             stopped_by=stop["by"] if stop else None,
             signed_out_since=signed_out[alias]["since"] if presence == "signed_out" else None,
-            step=NONE if presence == "stopped" else step(
-                marks.get(alias, (CANT_TELL, 0)), panes.get(alias, {}), now.timestamp()),
+            step=its, step_input_at=_input_at(mark[1], now) if its == RUNNING else None,
             **({} if waits is None else {"stopping": UNREADABLE} if waits == UNREADABLE else {
                 "stopping": "waiting",
                 "stopping_since": iso(waits.requested_ns), "stopping_by": waits.by,

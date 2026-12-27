@@ -35,6 +35,36 @@ def test_the_marks_need_a_turn_that_ended_last(tmp_path, marks, says):
     assert turn_marks(tmp_path) == (says, 5 if says == "none" else 0)
 
 
+@pytest.mark.parametrize("marks, came", [
+    ({".turn-input": 6, ".turn-ended": 5}, 6),
+    ({".turn-input": 6, ".turn-ended": 5, ".last-tool-call": 8}, 6),
+    ({".turn-input": 6}, 6),                                      # its first step ever
+    ({".turn-input": 4, ".turn-ended": 5}, 0),                    # queued behind the last one, or begun by itself
+    ({".turn-ended": 5}, 0),
+    ({".turn-input": 6, ".turn-ended": 5, ".spawn": 3, ".last-no-turn": 4}, 6),
+    ({".turn-input": 6, ".turn-ended": 5, ".last-no-turn": 7}, 0),  # that turn was cancelled, and this one began by itself
+    ({".turn-input": 6, ".turn-ended": 5, ".spawn": 7}, 0),       # cut off by a restart
+])
+def test_an_open_turn_says_when_input_last_reached_it(tmp_path, marks, came):
+    data = tmp_path / "data"
+    data.mkdir()
+    for name, when in {".turn-open": 1, **marks}.items():
+        (data / name).touch()
+        os.utime(data / name, (when, when))
+    assert turn_marks(tmp_path) == ("running", came)
+
+
+@pytest.mark.parametrize("name", [".turn-input", ".turn-ended", ".last-no-turn", ".spawn"])
+def test_an_open_turn_stays_one_when_nobody_can_say_what_reached_it(tmp_path, name):
+    data = tmp_path / "data"
+    data.mkdir()
+    for each in (".turn-open", ".turn-input"):
+        (data / each).touch()
+    (data / name).unlink(missing_ok=True)
+    (data / name).symlink_to(name)  # goes round in a circle: a look at it fails
+    assert turn_marks(tmp_path) == ("running", 0)
+
+
 def test_marks_that_cannot_be_looked_at_are_not_an_answer(tmp_path):
     assert turn_marks(tmp_path / "gone")[0] == "cant_tell"
     (tmp_path / "data").write_text("a file where the folder should be")

@@ -518,6 +518,9 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.sample.{bot}\n")
         marks = busy / "local" / FLEET / "runtime/bots"
         (marks / "engineer/data/.turn-open").touch()
+        came = marks / "engineer/data/.turn-input"
+        came.touch()
+        os.utime(came, (NOW - 45, NOW - 45))
         ended = marks / "lead/data/.turn-ended"
         ended.touch()
         os.utime(ended, (NOW - 600, NOW - 600))
@@ -526,6 +529,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         (busy / "state").mkdir(exist_ok=True)
         # Its turn is over and a command it started runs on: a turn still open would come first.
         (marks / "engineer/data/.turn-open").unlink()
+        came.unlink()
         over = marks / "engineer/data/.turn-ended"
         over.touch()
         os.utime(over, (NOW - 60, NOW - 60))
