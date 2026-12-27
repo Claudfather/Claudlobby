@@ -173,6 +173,8 @@ NO_PLAIN = "a value for bot.conf that is no plain path"
     ("secret_files: {K: files/../x}", f"secret_files.K — {NO_PLAIN}: a '..' part"),
     ("{secret_files: {K: /srv/x}, external_paths: [{path: /srv/x, purpose: a}]}",
      f"secret_files.K — {NO_PLAIN}: a '/' at the start"),
+    ("secret_files: {K: /srv/x}", "secret_files.K — denied absolute path: /srv/x"),
+    ("env: {K: '${FLEET_ROOT}/a b'}", f"env.K — {NO_PLAIN}: ' ' at character 16"),
 ])
 def test_validate_names_what_generate_refuses(fleet_dir, capsys, setting, said):
     file = fleet_dir / "fleet.yaml"
@@ -181,11 +183,18 @@ def test_validate_names_what_generate_refuses(fleet_dir, capsys, setting, said):
     file.write_text(yaml.safe_dump(document))
     assert main(["--root", str(fleet_dir), "--json", "config", "validate"]) == 4
     [error] = [one for one in json.loads(capsys.readouterr().out)["data"]["errors"] if "bots.lead." in one]
-    tail = " (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare in external_paths, or write a plain path)"
-    assert error == f"bot 'lead': bots.lead.{said}{tail if NO_PLAIN in said else ''}"
+    advice, tips = "", []
+    if "path" in said:
+        advice = " (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare in external_paths, or write a plain path)"
+        tips = ["anchor it", "declare it", "behind the anchor in env.", "Triage"]
+    if "path" in said and said.startswith("secret_files"):  # it takes only a path from the team's folder
+        advice, tips = " (write a plain path from the team's folder)", ["from the team's folder in secret_files."]
+    assert error == f"bot 'lead': bots.lead.{said}{advice}"
     fleet = load_fleet(file)[0]
     text = str(source_findings_error("lead", audit_bot_sources(fleet.bots["lead"], fleet)))
-    assert ("anchor it" in text) is (NO_PLAIN in said) and said.partition(" — ")[2] in text
+    assert said.partition(" — ")[2] in text
+    assert [one for one in ("anchor it", "declare it", "behind the anchor in env.",
+                            "from the team's folder in secret_files.", "Triage") if one in text] == tips
 
 
 def test_a_mistake_in_the_override_of_this_host_is_named_by_its_place(tmp_path, monkeypatch):

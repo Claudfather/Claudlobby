@@ -555,6 +555,28 @@ class TestWarnBaseline:
             base.write_text(bad)
             assert _public_rc(fleet_dir, warn_baseline=str(base)) == 6, bad
 
+    @pytest.mark.parametrize("write", [True, False])
+    def test_a_check_that_ended_early_leaves_the_baseline_alone(
+        self, fleet_dir, tmp_path, monkeypatch, caplog, capsys, write
+    ):
+        _red_fleet(fleet_dir, monkeypatch)
+        base, other = tmp_path / "baseline.json", tmp_path / "other.json"
+        assert _public_rc(fleet_dir, warn_baseline=str(base), write=True) == 0
+        recorded = base.read_text()
+        path = fleet_dir / "fleet.yaml"
+        path.write_text(path.read_text() + "      env: {K: 5}\n")  # onto w5
+        for file in (base, other):
+            capsys.readouterr()
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="claudlobby"):
+                assert _public_rc(fleet_dir, warn_baseline=str(file), write=write) == 4
+            result = json.loads(capsys.readouterr().out)
+            assert result["data"]["error_count"] == 1 and result["data"]["baseline_written"] is False
+            assert [one.getMessage() for one in caplog.records if "baseline" in one.getMessage()] == [
+                f"warning baseline {file} was not {'written' if write else 'compared'}: "
+                "the check ended at an error, before it looked for warnings"]
+        assert base.read_text() == recorded and not other.exists()
+
     def test_write_without_a_baseline_file_is_refused(self, fleet_dir, monkeypatch):
         _red_fleet(fleet_dir, monkeypatch)
         assert _public_rc(fleet_dir, write=True) == 2
