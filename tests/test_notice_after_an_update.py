@@ -89,6 +89,28 @@ def test_after_an_update_a_refused_notice_goes_in_once_without_a_second_report(u
 
 
 @_UPDATES
+def test_after_an_update_a_plain_repeat_makes_the_first_try_that_never_was(update, active, monkeypatch, capsys):
+    root, host = active
+    assignment = _worker_assignment(monkeypatch, root, host)
+    pane = _Pane(monkeypatch, _SUBMITTED)
+    pane.native(monkeypatch, message_operations, "send_committed_native_attempt")
+    command = ("assignment", "complete", assignment, "--summary", "Finished", "--request-id", str(uuid4()))
+
+    def ends(*_args, **_options):
+        raise RuntimeError("the command ends between its record and its notice")
+    with monkeypatch.context() as cut:
+        cut.setattr(message_operations, "send_committed_native_attempt", ends)
+        first = _run(capsys, root, *command, expected=5)["data"]
+    recorded = _counts(root)
+    assert pane.sends == [] and first["recording"] == "committed"
+    update(monkeypatch, root, host)
+    for _again in range(2):
+        repeated = _run(capsys, root, *command, expected=0)["data"]
+        assert (repeated["replayed"], repeated["notification"]) == (True, "received")
+        assert pane.sends == [first["message_id"]] and _counts(root) == recorded
+
+
+@_UPDATES
 def test_after_an_update_a_repeat_answers_with_the_receipt_of_a_notice_that_arrived(update, active, monkeypatch,
                                                                                     capsys):
     root, host = active
