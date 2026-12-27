@@ -4199,6 +4199,31 @@ bot_is_stopping() {
     [ -n "$socket" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$socket.json" ]
 }
 
+# bot_left_alone <bot_dir>
+# Is this bot to be left alone (claudlobby/leave_alone.py, #4075)? Prints until when and returns 0 while its
+# note stands. A file that is not exactly what leave_alone.py writes counts for 72 hours from its own time.
+_LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": ".+", "set_at": "[0-9TZ:-]{20}", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}$'
+bot_left_alone() {
+    local file="$1/data/.leave-alone" line="" end="" now from until
+    [ -e "$file" ] || [ -L "$file" ] || return 1
+    from=$(stat_mtime "$file" 2>/dev/null) || return 1
+    now=$(date +%s)
+    until=$((from + 259200))
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+        [ ! "$1/data/.spawn" -nt "$file" ] || return 1
+        IFS= read -r -n 16384 line 2>/dev/null <"$file" || true
+        if [[ $line =~ $_LEAVE_ALONE_LINE ]] && [ "${BASH_REMATCH[3]}" -gt "${BASH_REMATCH[1]}" ] \
+            && [ "${BASH_REMATCH[3]}" -le $((BASH_REMATCH[1] + 259200)) ]; then
+            until=${BASH_REMATCH[3]} end=${BASH_REMATCH[2]}
+        fi
+    elif [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -gt "$from" ]; then
+        return 1
+    fi
+    [ "$now" -lt "$until" ] || return 1
+    [ -n "$end" ] || end=$(epoch_to_iso_utc "$until") || return 1
+    printf '%s\n' "$end"
+}
+
 # _pane_send_verified_locked <socket> <session> <text>
 # The send itself, run by pane_send_verified with the recipient's send lock
 # held. Never call it directly: without the lock it is the #2036 interleave.
