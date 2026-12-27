@@ -566,10 +566,10 @@ def check_conversion_before_retirement(store, adapter):
 
 
 def _fleets(root, record, package):
-    """Each fleet with a bot in this update, as the active configuration reads it."""
+    """Each fleet with a bot in this update, one that it leaves running among them, as the active configuration reads it."""
     from .active_config import resolve_active_context
-    fleets = {(item["intent"].get("declaration") or {}).get("fleet") for item in record["consumers"].values()
-              if item["intent"]["bot_binding"]}
+    fleets = {(item["intent"].get("declaration") or {}).get("fleet")
+              for item in [*record["consumers"].values(), *record.get("stays", {}).values()] if item["intent"]["bot_binding"]}
     managers = {}
     for fleet in fleets - {None}:
         try:
@@ -632,10 +632,10 @@ def _resume_restarted(store, record, package):
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
         outcome = report.get(fleet, {"delivered": [], "undelivered": []})
         bots, down = _restarts_of(record, fleet), " ".join(failed_words(record, team=fleet))
-        if bots == [] and not down:
-            continue  # nothing of this team restarted
+        if bots == [] and not down and not outcome["undelivered"]:
+            continue  # nothing of this team restarted, and nothing that it sent meanwhile was lost
         notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]), reason=restart_reason(record),
-                             down=down, bots=bots or None, lead=context.fleet.manager)
+                             down=down, bots=bots, lead=context.fleet.manager)
         try:
             _notify_lead(context, package, notice, record["request_id"])
         except Exception as exc:
@@ -709,23 +709,27 @@ def _settle(store, adapter):
     _refuse_a_change(store, adapter)
     if _wait_for_all(store, adapter):
         _refuse_a_change(store, adapter)
-    if left_running(store.load()):
-        _wait_for_commands(store, adapter)
+    if left_running(store.load()) and _wait_for_commands(store, adapter):
+        _refuse_a_change(store, adapter)
 
 
-#: Seconds that an update which leaves bots running looks for a moment without any claudlobby command.
-_COMMANDS_S = 10
+#: Seconds that an update which leaves bots running looks for a moment without any claudlobby command. Most commands end
+#: in an instant, but a bot also waits with one for an answer, up to a minute at a time.
+_COMMANDS_S = 180
 
 
 def _wait_for_commands(store, adapter):
     """To put its files in place, an update needs a moment in which no claudlobby command runs. Once every bot is down that
     comes by itself. A bot that keeps running can hold it back with a long command, and the others stay down meanwhile. So
-    the moment is looked for once now, while nobody is down. For a command that begins later the update waits."""
-    until = time.monotonic() + _COMMANDS_S
+    the moment is looked for once now, while nobody is down. For a command that begins later the update waits. True when
+    there was one to wait for."""
+    until, waited = time.monotonic() + _COMMANDS_S, False
     while True:
         try:
-            return os.close(_runtime_lock(store.installation, exclusive=True))
+            os.close(_runtime_lock(store.installation, exclusive=True))
+            return waited
         except RuntimeInUse:
+            waited = True
             if time.monotonic() >= until:
                 _give_up(store, adapter, command=True, limit_s=_COMMANDS_S)
             time.sleep(0.05)

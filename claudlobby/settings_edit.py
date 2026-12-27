@@ -175,9 +175,7 @@ def _review(package, fleet, target, wanted, request_id, authority, for_card=Fals
     preview = {"fleet": fleet, "target": target, "request_id": request_id,
                "changes": {key: {"old": old[key], "new": value} for key, value in values.items()}}
     if for_card:  # the updater renders the change again and asks once more, so the yes doesn't
-        spliced = _render(package, snapshot, path, content, updated)
-        about = set() if member is None else {f"{fleet}/{member}"}
-        preview["restarts"] = sorted(about | that_restart(spliced, root))
+        preview["restarts"] = sorted(that_restart(_render(package, snapshot, path, content, updated), root))
     return preview, intent
 
 
@@ -211,8 +209,8 @@ def settings_status(package, fleet, request_id):
 
 
 def apply_settings(package, fleet, target, values, request_id, review, *, restarts, authorize, guard=nullcontext, by):
-    """Dispatch one reviewed change of exactly ``values``, and return its receipt. ``restarts`` is the preview's: no other
-    bot restarts for it, and a change that would need another is refused.
+    """Dispatch one reviewed change of exactly ``values``, and return its receipt. ``restarts`` are the bots ("team/bot") that
+    the approval named: no other one restarts for it, and a change that would need another is refused.
 
     ``authorize()`` returns the approval's label, the same at both calls under the update lock, or raises; ``guard`` is
     what else must hold there, just before the change is reserved; ``by`` is who the history of a mission names. A

@@ -1100,15 +1100,19 @@ def _runtime_lock(installation, *, exclusive=False, inherited=None):
         raise refusal("runtime is in use or its exclusion lock is unavailable") from None
 
 
-#: Seconds a command waits while an update puts its files in place, which takes about one, before it is refused.
-_SWAP_WAIT_S = 4
+#: Seconds a command waits while an update puts its files in place, before it is refused. The update first proves once more
+#: that each unit it stopped is down, and that took half a minute for 52 units on a small rented computer.
+_SWAP_WAIT_S = 60
 
 
-def _updater_runs(installation):
-    """Whether an update is at work now: its process holds this lock from start to end."""
+def _swap_under_way(installation):
+    """Whether an update is at work now that leaves bots running (``git_update.left_running``). Its process holds this lock
+    from start to end."""
     try:
+        if not json.loads(_path(installation.data_root / "state/update.json").read_bytes()).get("stays"):
+            return False
         fd = os.open(_path(installation.data_root / "state/update.lock"), os.O_RDONLY | os.O_NOFOLLOW)
-    except (OSError, InstallationError):
+    except (OSError, ValueError, AttributeError, InstallationError):
         return False
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -1122,17 +1126,18 @@ def _updater_runs(installation):
 def _command_lock(installation, inherited=None):
     """An ordinary command's shared runtime lock, outside of an update's maintenance.
 
-    An update can leave bots running, and their commands go on while it puts its files in place. Such a command waits a
-    moment instead of failing. It doesn't wait for an update whose process is gone: only a person ends that one."""
+    An update can leave bots running, and their commands go on while it puts its files in place. Such a command waits for
+    that instead of failing. It doesn't wait for an update whose process is gone, because only a person ends that one, nor
+    for one that stops every bot."""
     until = time.monotonic() + _SWAP_WAIT_S
     while True:
         try:
             _check_maintenance(installation)
             return _runtime_lock(installation, inherited=inherited)
         except RuntimeInUse:
-            if inherited is not None or time.monotonic() >= until or not _updater_runs(installation):
+            if inherited is not None or time.monotonic() >= until or not _swap_under_way(installation):
                 raise
-            time.sleep(0.05)
+            time.sleep(0.2)
 
 
 @contextmanager

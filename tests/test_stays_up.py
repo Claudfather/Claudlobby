@@ -19,10 +19,11 @@ from claudlobby import nothing_to_do, planned_restart, stays_up, update_operatio
 from claudlobby.config_install import bots_reached
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
 from claudlobby.installation import InstallationError, RuntimeInUse
-from tests.test_add_team_or_bot import KILLS, _Killed
+from tests.test_add_team_or_bot import KILLS, _Killed, _second
 from tests.test_config_staging import staging_case  # noqa: F401
 from tests.test_team_projects import _project, running  # noqa: F401
 from tests.test_team_settings import ENGINEER, TEXT, native_job, press  # noqa: F401
+from tests.test_update_addition import _start
 
 _REAL_LEVELS, _REAL_CHECK = env_tiers.read_tiers, updater._authorize_retained_operator
 BOTS = ("engineer", "lead", "reviewer")
@@ -101,7 +102,7 @@ def told(monkeypatch):
 
 @pytest.mark.parametrize("target,wanted,restarts", [
     (ENGINEER, {"mission": TEXT}, {"engineer"}),
-    (ENGINEER, {"voice": "deadpan-wit"}, {"engineer"}),
+    (ENGINEER, {"voice": "deadpan-wit"}, {"engineer"}), (ENGINEER, {"name": "Zo\u00eb"}, set()),
     (ENGINEER, {"model": "haiku"}, {"engineer", "lead"}),  # the lead's own instructions name every bot's model
     ("team", {"mission": TEXT}, set(BOTS))])
 def test_only_the_bots_that_a_change_reaches_restart(up, told, target, wanted, restarts):
@@ -121,8 +122,31 @@ def test_only_the_bots_that_a_change_reaches_restart(up, told, target, wanted, r
         assert (_files(up, bot) == was[bot]) is (bot not in restarts)
     # Nobody works on with something old, and the computer's own record of its files holds.
     assert _behind(up) == set() and nothing_to_do.something_to_do(up.root) is None
-    who, back = {1: ("Engineer", "is"), 2: ("You and engineer", "are"), 3: ("Your team", "is")}[len(restarts)]
-    assert told == [("web-app", "team", f"{who} restarted for a change of a team and {back} back. Carry on with your work.")]
+    who, back = {0: ("", ""), 1: ("Engineer", "is"), 2: ("You and engineer", "are"), 3: ("Your team", "is")}[len(restarts)]
+    words = f"{who} restarted for a change of a team and {back} back. Carry on with your work."
+    assert told == ([("web-app", "team", words)] if restarts else [])
+
+
+def test_a_team_s_mission_leaves_the_other_teams_running(up, told, monkeypatch):
+    case = up.computer.case
+    _start(case, _second(case))
+    assert case.run_job()["phase"] == "done"
+    for bot in BOTS:
+        (up.root / "local/docs-site/runtime/bots" / bot / ".tmux-env").write_text("made up\n")
+    case.native.calls.clear()
+    told.clear()
+    # One that keeps running wrote to somebody who was away. Whether that arrived is all that its lead has to know.
+    monkeypatch.setattr(planned_restart, "deliver_held", lambda *_: {"docs-site": {"delivered": [], "undelivered": ["lead"]}})
+    up(TEXT)
+    assert {(row["fleet"], row["bot"]) for row in up.channel.scopes[0]["bots"]} == {("web-app", bot) for bot in BOTS}
+    assert set(updater.left_running(read_update(up.installation))) == {f"docs-site/{bot}" for bot in BOTS}
+    assert case.run_job()["phase"] == "done" and up.done(STOPS) == up.done(STARTS) == set(BOTS)
+    assert not [args for function, args in case.native.calls
+                if function in STOPS | STARTS and any(f"com.claudlobby.docs-site.{bot}.service" in args for bot in BOTS)]
+    assert told == [
+        ("docs-site", "team", "1 message sent during the restart could not be confirmed; ask the teammate before sending "
+                              "again. Carry on with your work."),
+        ("web-app", "team", "Your team restarted for a change of a team and is back. Carry on with your work.")]
 
 
 def test_another_kind_of_change_restarts_everybody(up):
@@ -159,17 +183,28 @@ def test_when_nothing_can_be_told_everybody_restarts(up, monkeypatch):
     assert _named(up) == set(BOTS) and "stays" not in read_update(up.installation)
 
 
-def test_a_stopped_bot_is_not_on_the_card_and_stays_stopped(up, monkeypatch):
+@pytest.fixture
+def engineer_stopped(up, monkeypatch):
     from claudlobby.plane import team_running
-    looked, native = team_running._looked_at, up.computer.case.native
-    native.states[_unit("engineer")] = "enabled loaded inactive"
+    looked = team_running._looked_at
     monkeypatch.setattr(team_running, "_looked_at", lambda *args: [
         replace(bot, state="stopped") if bot.name == "engineer" else bot for bot in looked(*args)])
+
+
+def test_a_stopped_bot_is_not_on_the_card_and_stays_stopped(up, engineer_stopped):
+    native = up.computer.case.native
+    native.states[_unit("engineer")] = "enabled loaded inactive"
     up(TEXT, ENGINEER)
-    assert _named(up) == set() and read_update(up.installation)["mission_edit"]["restarts"] == ["web-app/engineer"]
+    assert _named(up) == set() and read_update(up.installation)["mission_edit"]["restarts"] == []
     assert up.computer.case.run_job()["phase"] == "done"
     assert up.done(STOPS | STARTS) <= {"engineer"} and native.states[_unit("engineer")].endswith(" inactive")
     assert TEXT in (up.home("engineer") / "CLAUDE.md").read_text()
+
+
+def test_a_stopped_bot_that_somebody_starts_meanwhile_does_not_restart(up, engineer_stopped):
+    """The card didn't name it. For the service manager it runs."""
+    up.refuses("preview_lapsed", TEXT, ENGINEER, cards=1)
+    assert _named(up) == set() == up.done(STOPS) and TEXT not in up.file.read_text()
 
 
 def test_one_changed_file_is_enough(staging_case):  # noqa: F811
@@ -231,7 +266,6 @@ def test_a_publication_never_reaches_a_bot_that_keeps_running(up, monkeypatch):
 
 @pytest.mark.parametrize("when", ["on the card", "after the yes"])
 def test_a_bot_that_the_card_did_not_name_never_restarts(up, monkeypatch, when):
-    before = read_update(up.installation)
     newer = lambda *_: up.key.write_text("SHOP=2\n")  # noqa: E731
     if when == "on the card":
         up.refuses("preview_lapsed", TEXT, ENGINEER, cards=1, during=newer)
@@ -244,8 +278,7 @@ def test_a_bot_that_the_card_did_not_name_never_restarts(up, monkeypatch, when):
         monkeypatch.setattr(operation, "_left_running", meanwhile)
         up.refuses("preview_lapsed", TEXT, ENGINEER, cards=1)
     assert up.done(STOPS) == set() and TEXT not in up.file.read_text()
-    assert (read_update(up.installation) == before) or read_update(up.installation)["phase"] != "quiesce"
-    monkeypatch.undo()
+    assert up.told()["settings_change"]["state"] == "refused" and read_update(up.installation)["finalized"] is False
 
 
 @pytest.mark.parametrize("killed", KILLS)
@@ -299,6 +332,20 @@ def test_a_long_command_ends_the_change_before_anybody_stops(up, monkeypatch):
     assert up.computer.case.run_job()["phase"] == "done" and up.done(STOPS) == {"engineer"}
 
 
+@pytest.mark.parametrize("command", [False, True])
+def test_after_a_wait_for_a_command_the_files_are_looked_at_again(up, monkeypatch, command):
+    up(TEXT, ENGINEER)
+    looks = []
+    monkeypatch.setattr(operation, "_wait_for_all", lambda *_: False)
+    monkeypatch.setattr(operation, "_refuse_a_change", lambda *_: looks.append(time.monotonic()))
+    if command:
+        fd = stable._runtime_lock(up.installation)
+        threading.Timer(0.2, lambda: os.close(fd)).start()
+    with UpdateStore(up.installation) as store:
+        operation._settle(store, None)
+    assert len(looks) == 1 + command and looks[-1] - looks[0] >= 0.1 * command
+
+
 def test_an_update_that_leaves_nobody_running_does_not_look_for_that_moment(up, monkeypatch):
     monkeypatch.setattr(operation, "_wait_for_commands", lambda *_: pytest.fail("looked"))
     up(TEXT)
@@ -307,15 +354,16 @@ def test_an_update_that_leaves_nobody_running_does_not_look_for_that_moment(up, 
 
 @pytest.fixture
 def swap(up):
-    """An update at the point where it puts its files in place: ``swap(runs)`` holds the commands back until ``end()``."""
+    """A change at the point where it puts its files in place: ``begin()`` holds the commands back until ``end()``."""
     held = []
 
-    def begin(runs=True, maintenance=False):
+    def begin(runs=True, maintenance=False, target=ENGINEER):
+        up(TEXT, target)
         if maintenance:
-            record = read_update(up.installation)
-            with UpdateStore(up.installation) as store:
-                store.save({**store.load(), "maintenance": True})
-            held.append(lambda: _write(up, {**record}))
+            path = up.root / "state/update.json"
+            before = path.read_bytes()
+            path.write_text(json.dumps({**json.loads(before), "maintenance": True}))
+            held.append(lambda: path.write_bytes(before))
         else:
             fd = stable._runtime_lock(up.installation, exclusive=True)
             held.append(lambda: os.close(fd))
@@ -330,41 +378,21 @@ def swap(up):
     end()
 
 
-def _write(up, record):
-    (up.root / "state/update.json").write_text(json.dumps(record))
-
-
 @pytest.mark.parametrize("maintenance", [False, True])
-def test_a_command_waits_while_an_update_puts_its_files_in_place(swap, monkeypatch, maintenance):
-    up_to = time.monotonic()
-    if maintenance:
-        checks, real = [], stable._check_maintenance
-
-        def check(installation, **how):
-            checks.append(1)
-            if len(checks) < 4:
-                raise RuntimeInUse("maintenance is active; use host update status or recovery")
-            return real(installation, **how)
-        monkeypatch.setattr(stable, "_check_maintenance", check)
-        store = UpdateStore(swap.installation).__enter__()
-        try:
-            os.close(stable._command_lock(swap.installation))
-        finally:
-            store.__exit__(None, None, None)
-        assert len(checks) == 4
-        return
-    swap.begin()
-    threading.Timer(0.2, swap.end).start()
+def test_a_command_waits_while_a_change_puts_its_files_in_place(swap, maintenance):
+    swap.begin(maintenance=maintenance)
+    began = time.monotonic()
+    threading.Timer(0.3, swap.end).start()
     os.close(stable._command_lock(swap.installation))
-    assert 0.1 < time.monotonic() - up_to < stable._SWAP_WAIT_S
+    assert 0.2 < time.monotonic() - began < 20
 
 
-@pytest.mark.parametrize("why", ["it lasts", "the updater is gone", "it has the lock of its caller"])
+@pytest.mark.parametrize("why", ["it lasts", "the updater is gone", "every bot stops", "it has the lock of its caller"])
 def test_a_command_that_can_not_wait_is_refused_with_the_words_of_before(swap, monkeypatch, why):
     monkeypatch.setattr(stable, "_SWAP_WAIT_S", 0.2 if why == "it lasts" else 60)
     inherited = stable._runtime_lock(swap.installation) if why == "it has the lock of its caller" else None
     if inherited is None:
-        swap.begin(runs=why == "it lasts")
+        swap.begin(runs=why != "the updater is gone", target="team" if why == "every bot stops" else ENGINEER)
     else:
         monkeypatch.setattr(stable, "_check_maintenance", lambda _installation: (_ for _ in ()).throw(
             RuntimeInUse("maintenance is active; use host update status or recovery")))
@@ -377,13 +405,14 @@ def test_a_command_that_can_not_wait_is_refused_with_the_words_of_before(swap, m
 
 
 def test_somebody_who_looks_whether_an_update_runs_keeps_none_from_beginning(up):
+    up(TEXT, ENGINEER)
     lock = up.root / "state/update.lock"
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    assert stable._updater_runs(up.installation) is False
+    assert stable._swap_under_way(up.installation) is False
     fcntl.flock(fd, fcntl.LOCK_SH)
     threading.Timer(0.03, lambda: fcntl.flock(fd, fcntl.LOCK_UN)).start()
     with UpdateStore(up.installation):
-        assert stable._updater_runs(up.installation) is True
+        assert stable._swap_under_way(up.installation) is True
         with pytest.raises(UpdateError, match="lock"), UpdateStore(up.installation):
             pass
     os.close(fd)
@@ -452,7 +481,9 @@ def test_what_a_lead_reads_when_only_some_of_its_team_restart():
     assert planned_restart.lead_notice(0, 0, reason="team change") == f"Your team {why} and is back. {on}"
     assert after(["ivo"]) == f"Ivo {why} and is back. {on}" and after(["kay"]) == f"You {why} and are back. {on}"
     assert after(["ivo", "kay"]) == f"You and ivo {why} and are back. {on}"
-    assert after(["ivo"], down="ivo did not come back.").startswith(f"Ivo {why}. ivo did not come back. The rest of the team is back.")
+    down = {"down": "ivo did not come back."}
+    assert after(["ivo"], **down).startswith(f"Ivo {why}. ivo did not come back. The rest of the team is running.")
+    assert after(None, **down).startswith(f"Your team {why}. ivo did not come back. The rest of the team is back.")
 
 
 def test_no_bot_that_keeps_running_can_carry_an_update_on(up, monkeypatch):

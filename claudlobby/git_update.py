@@ -1126,7 +1126,7 @@ class UpdateStore:
         return self
 
     def _take(self):
-        """Somebody who only looks whether an update runs holds the lock for an instant (``installation._updater_runs``),
+        """Somebody who only looks whether an update runs holds the lock for an instant (``installation._swap_under_way``),
         so one try more tells that from another update."""
         for left in reversed(range(1 if self.wait else 5)):
             try:
@@ -3573,7 +3573,7 @@ def _held_up(record):
     """What kept the update from its first stop."""
     out = record["waited_out"]
     if out.get("command"):
-        return f"This change needs a moment without any claudlobby command, and none came in {out['limit_s']} seconds."
+        return f"This change needs a moment without any claudlobby command, and none came in {_minutes(out['limit_s'])}."
     if out.get("unread"):
         why = _redacted(_short_paths(record, out["why"]))[:200].rstrip(".")
         return f"{out['unread']} could not be looked at: {why}."

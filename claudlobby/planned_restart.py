@@ -281,16 +281,19 @@ def lead_warning(*, reason: str, off: bool = False, bots=None, lead: str = "") -
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "", bots=None, lead: str = "") -> str:
     """The one plain line the lead reads after the restart. `down` names the team's bots that are not back, and `bots`
-    those that restarted, when the others kept running; None for the whole team."""
-    who = "Your team" if bots is None else _some(bots, lead)
-    text = f"{who[0].upper()}{who[1:]} restarted for {_SAID.get(reason, ('', 'an update'))[1]}"
-    one = bots is None or len(bots) == 1 and lead not in bots
-    text += (f". {down} The rest of the team is back. The operator puts that right, then runs: "
-             "claudlobby host update continue." if down else f" and {'is' if one else 'are'} back.")
+    those that restarted, when the others kept running: none for a team that only sent somebody a message meanwhile, and
+    None for the whole team."""
+    who = "Your team" if bots is None else _some(bots, lead) if bots else ""
+    text = f"{who[0].upper()}{who[1:]} restarted for {_SAID.get(reason, ('', 'an update'))[1]}" if who else ""
+    if down:
+        text += (f"{'. ' if who else ''}{down} The rest of the team is {'back' if bots is None else 'running'}. "
+                 "The operator puts that right, then runs: claudlobby host update continue.")
+    elif who:
+        text += f" and {'is' if bots is None or len(bots) == 1 and lead not in bots else 'are'} back."
     if delivered:
         text += f" {delivered} message{'s' if delivered != 1 else ''} sent during the restart "
         text += "reached their teammates." if delivered != 1 else "reached its teammate."
     if undelivered:
         text += (f" {undelivered} message{'s' if undelivered != 1 else ''} sent during the restart "
                  "could not be confirmed; ask the teammate before sending again.")
-    return text + " Carry on with your work."
+    return f"{text} Carry on with your work.".lstrip()

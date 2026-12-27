@@ -550,10 +550,10 @@ could not start.
 - **`bots` on the card are those that restart,** this team's first, each with its `fleet` and its `step`: `running`,
   `none` or `cant_tell`. A bot restarts when the change writes any of its files anew: for a bot's mission or voice that is
   the bot itself, for its model also the lead, whose instructions name every bot's model, and for a team's mission every
-  bot of the computer. So does one that runs with a key, a setting or a Claude Code older than what is there now, and one
+  bot of that team. So does one that runs with a key, a setting or a Claude Code older than what is there now, and one
   that the computer can't tell this of. All others keep running. A bot somebody stopped isn't in the list and stays
   stopped, also when the change is about it: then the change holds from its next start. One that is down though nobody
-  stopped it is in the list. The list can be empty while bots run.
+  stopped it is in the list if the change reaches it. The list can be empty while bots run.
 - **What a bot may do stays.** Its rights, its tools and its hooks are compared, and so is how it starts, apart from the
   model. A change that would touch them is refused.
 - **The answer is `settings_changing`** with a `request_id`, as soon as the computer has taken the change on. It then waits

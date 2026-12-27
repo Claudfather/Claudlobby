@@ -72,6 +72,7 @@ class SettingsChange(CardChange):
     def __init__(self, access, package, owner, card, values, review, restarts):
         super().__init__(access, package, owner, card)
         self._values, self._review, self.only = values, review, restarts
+        self._named = sorted(f"{bot['fleet']}/{bot['bot']}" for bot in card["bots"])
 
     @contextmanager
     def _locked(self):
@@ -84,4 +85,4 @@ class SettingsChange(CardChange):
         from .. import settings_edit
         return self._hand_over(lambda: settings_edit.apply_settings(
             self.package, self.fleet, self.card["target"], self._values, self.request_id, self._review(self.label),
-            restarts=self.only, authorize=self.authority, guard=self._locked, by=BY))
+            restarts=self._named, authorize=self.authority, guard=self._locked, by=BY))
