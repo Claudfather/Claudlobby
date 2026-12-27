@@ -29,7 +29,7 @@ import time
 from typing import NamedTuple
 from uuid import uuid4
 
-from . import first_use, handoff_file, planned_restart, stop_request
+from . import first_use, handoff_file, leave_alone, planned_restart, stop_request
 from .supervision_inventory import _target
 from .supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
 from .config_plan import path_state
@@ -80,6 +80,14 @@ class BotLifecycleError(RuntimeError):
         # Whether the record landed of a stop or a restart that was tried and not proved.
         self.recording = recording
         super().__init__(reason)
+
+
+class LeftAlone(BotLifecycleError):
+    """A note stands that nothing restarts or stops this bot (leave_alone.py)."""
+
+    def __init__(self, bot: str, note: leave_alone.Note, *, by: str, done: str):
+        self.note, self.hint = note, note.way_on(bot, by)
+        super().__init__(note.refusal(bot, done), skip_reason="left_alone")
 
 
 class SessionStillExiting(BotLifecycleError):
@@ -263,6 +271,8 @@ class BotLifecycleResult:
     stop_withdrawn: bool | None = None
     # ... or that took the lead's part of a team stop back: this lead keeps running too.
     lead_kept: str | None = None
+    # A sweep that left the bot out for a note (leave_alone.py): until when, by whom and why.
+    left_alone: dict | None = None
     # A fresh session: what its start does with the saved handoff, as `_fresh_handoff` found it
     # before the stop (read, too_old, no_command, none, unknown), and the handoff's age (#1638).
     saved_handoff: str | None = None
@@ -1386,6 +1396,8 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                 raise BotLifecycleError("private bot session is not ready", unavailable=True)
             if control == "compact":  # an interrupt ends the step the stop waits for
                 _refuse_while_stopping(root, spec.bot_dir, bot)
+                heed_note(spec.bot_dir, bot, done="compacted",
+                          by=f"bot:{origin.fleet.name}/{origin.bot_id}" if origin is not None else "operator")
             try:
                 outcome = adapter.call("svc_bot_control_exact", spec.bot_dir, spec.label,
                                        spec.environment["TMUX_TMPDIR"], control, timeout=45)
@@ -1533,6 +1545,13 @@ def _give_way(root: Path, label: str, bot: str, *, effect_attempted: bool = Fals
     if waiting:
         raise BotLifecycleError(f"{bot} is stopping, so nothing brings it back; use bot start {bot} to keep it",
                                 skip_reason="stopping", effect_attempted=effect_attempted)
+
+
+def heed_note(bot_dir: Path, bot: str, *, by: str, done: str) -> None:
+    """Whoever would restart, start, stop or compact a bot asks here first; ``done`` says which."""
+    note = leave_alone.standing(bot_dir)
+    if note is not None:
+        raise LeftAlone(bot, note, by=by, done=done)
 
 
 def _start_past_stop(root: Path, label: str, bot: str, *, by: str, asked_ns: int) -> bool:
@@ -1782,6 +1801,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
         if origin is not None and origin.bot_id == bot:
             if origin.fleet.name != destination.fleet.name or bot not in destination.fleet.bots:
                 raise BotLifecycleError("self restart target differs from generated origin")
+            heed_note(destination.paths.bot_runtime(bot), bot, by=f"bot:{origin.fleet.name}/{bot}", done="restarted")
             return _schedule_self_restart(root=root, fleet=destination.fleet.name,
                                           bot=bot, ceiling=ceiling, fresh=fresh,
                                           bot_dir=destination.paths.bot_runtime(bot))
@@ -1803,6 +1823,12 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             if _self_child and (not restart or origin is None or origin.bot_id != bot):
                 raise BotLifecycleError("self restart lost its exact generated origin")
             label = stop_label(destination, bot)
+
+            def heed():
+                heed_note(destination.paths.bot_runtime(bot), bot, by=by,
+                          done="restarted" if restart else "started" if running else "stopped")
+            if _request_id is None:  # a stop on record was asked for before the note, or past it
+                heed()
             if restart:
                 _give_way(root, label, bot)
             elif running:
@@ -1958,6 +1984,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
 
             def give_way():
                 _give_way(root, label, bot)
+                heed()
             handoff = "fresh_session" if fresh else "not_applicable"
             restart_checkpoint = None
             if restart:
@@ -2094,8 +2121,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 saved, saved_age = _fresh_handoff(adapter, spec.bot_dir)
                 if restart and before_stop is not None:
                     before_stop(destination.fleet.name, saved, saved_age)
-            # A stop asked for since this began wins: the last look before the effect.
+            # A stop asked for since this began wins, and so does a note, while there is a session to
+            # leave alone: the last look before the effect.
             _give_way(root, label, bot, effect_attempted=stop_first)
+            if not stop_first:
+                heed()
             if fresh:
                 # Last before the effect, so a refusal above keeps the retained
                 # session. The launch starts the new identity as a fresh session.

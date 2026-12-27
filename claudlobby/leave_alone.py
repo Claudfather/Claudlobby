@@ -64,10 +64,11 @@ class Note:
 
     def refusal(self, bot: str, done: str) -> str:
         """Why a command did not do it; ``done`` is ``restarted``, ``started``, ``stopped`` or ``compacted``."""
-        if self.by is None:
-            return (f"a note to leave {bot} alone is on record but can't be read; it counts until {self.end}, "
-                    f"so it was not {done}")
-        return f"{bot} is left alone until {self.end} (set by {self.by}: {self.reason}), so it was not {done}"
+        return refusal(bot, done, **self.data())
+
+    def data(self) -> dict:
+        """What an answer in JSON says of it."""
+        return {"until": self.end, "by": self.by, "reason": self.reason}
 
     def way_on(self, bot: str, by: str) -> str:
         """What whoever asked can do about it."""
@@ -76,6 +77,13 @@ class Note:
         if _is_bot(by) and by.endswith(f"/{bot}"):
             return "your team's manager or a person can take this note away"
         return f"to do it anyway, take the note away first: bot leave-alone {bot} --end"
+
+
+def refusal(bot: str, done: str, *, until: str, by: str | None, reason: str | None) -> str:
+    if by is None:
+        return (f"a note to leave {bot} alone is on record but can't be read; it counts until {until}, "
+                f"so it was not {done}")
+    return f"{bot} is left alone until {until} (set by {by}: {reason}), so it was not {done}"
 
 
 def seconds(text: str) -> int:

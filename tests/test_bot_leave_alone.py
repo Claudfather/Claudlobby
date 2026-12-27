@@ -15,6 +15,7 @@ from claudlobby import bot_operations, leave_alone, planned_restart, stop_record
 from claudlobby.__main__ import main
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_stop import worker  # noqa: F401
+from tests.test_fleet_stop import team  # noqa: F401
 
 HOUR = 3600
 WHEN = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
@@ -224,3 +225,227 @@ def test_a_worker_leaves_nobody_alone_and_a_manager_not_itself(worker, lead, mon
             refused = worker.call("bot", "leave-alone", bot, "--reason", "x", expected=4, use_root=False)
             assert refused["error"]["message"] == "only the selected fleet manager may operate another bot"
     assert _note(worker) is None
+
+
+# What refuses while the note stands
+
+
+def _set(bot_dir, **how):
+    return leave_alone.leave(bot_dir, **{"by": "operator", "reason": "a look", "seconds": 4 * HOUR, **how})
+
+
+def _in_json(note):
+    return {"until": note.end, "by": note.by, "reason": note.reason}
+
+
+@pytest.mark.parametrize("argv, done", [
+    (["restart"], "restarted"), (["restart", "--fresh"], "restarted"), (["start"], "started"), (["stop"], "stopped"),
+    (["stop", "--now"], "stopped"), (["compact"], "compacted")], ids=" ".join)
+def test_a_command_refuses_while_the_note_stands_and_works_once_it_is_gone(worker, argv, done):  # noqa: F811
+    note = _set(worker.dir)
+    refused = worker.call("bot", argv[0], "worker", *argv[1:], expected=4)
+    assert refused["error"]["message"] == (
+        f"worker is left alone until {note.end} (set by operator: a look), so it was not {done}")
+    assert refused["error"]["hint"] == WAY_ON and refused["error"]["retryable"] is False
+    assert refused["data"]["left_alone"] == _in_json(note)
+    assert worker.native.actions == [] and "svc_bot_control_exact" not in worker.native.calls
+    assert worker.request() is None and not (worker.dir / "data/.stopped").exists() and worker.rows == []
+    worker.call("bot", "leave-alone", "worker", "--end")
+    worker.call("bot", argv[0], "worker", *argv[1:])
+
+
+def test_a_note_that_cannot_be_read_refuses_in_its_own_words(worker):  # noqa: F811
+    _unreadable(worker)
+    refused = worker.call("bot", "restart", "worker", expected=4)
+    until = _note(worker).end
+    assert refused["error"]["message"] == ("a note to leave worker alone is on record but can't be read; "
+                                           f"it counts until {until}, so it was not restarted")
+    assert refused["error"]["hint"] == WAY_ON
+    assert refused["data"]["left_alone"] == {"until": until, "by": None, "reason": None}
+
+
+def test_a_bot_is_told_who_can_take_the_note_away(worker, lead, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(bot_operations, "_schedule_self_restart", lambda **_how: pytest.fail("restarted itself"))
+    person, manager = "operator", f"bot:example/{lead}"
+    for by, asks, hint in ((person, lead, "only a person can take this note away"),
+                           (person, "worker", "only a person can take this note away"),
+                           (manager, "worker", "your team's manager or a person can take this note away"),
+                           (manager, lead, WAY_ON)):
+        leave_alone.end(worker.dir, by=person)
+        _set(worker.dir, by=by)
+        with monkeypatch.context() as as_bot:
+            _act_as(as_bot, worker, asks)
+            refused = worker.call("bot", "restart", "worker", expected=4, use_root=False)["error"]
+        assert refused["message"].endswith("so it was not restarted") and refused["hint"] == hint
+
+
+def test_what_neither_restarts_nor_stops_goes_on(worker, monkeypatch):  # noqa: F811
+    _set(worker.dir)
+    worker.call("bot", "interrupt", "worker")
+    worker.call("bot", "handoff", "worker")
+    with monkeypatch.context() as as_bot:  # its own request waits on record, as keepalive reads it
+        _act_as(as_bot, worker, "worker")
+        worker.call("bot", "compact", "worker", "--request-id", "6b0b2f0a-3f0e-4a57-9d3c-0c3f0a4f6a10", use_root=False)
+    assert _note(worker) is not None
+
+
+@pytest.mark.parametrize("running", [True, False], ids=["restart", "start"])
+def test_a_note_set_while_the_bot_is_brought_back_is_heeded_before_the_effect(  # noqa: F811
+        worker, monkeypatch, running):
+    if not running:
+        worker.call("bot", "stop", "worker", "--now")
+    worker.native.actions.clear()
+    call = worker.native.call
+
+    def noted(function, *args, **kwargs):
+        if function == "svc_activation_bot_fence":
+            _set(worker.dir)
+        return call(function, *args, **kwargs)
+    monkeypatch.setattr(worker.native, "call", noted)
+    refused = worker.call("bot", "restart" if running else "start", "worker", expected=4)
+    assert "worker is left alone until" in refused["error"]["message"] and worker.native.actions == []
+
+
+def test_a_fresh_start_that_has_stopped_the_job_brings_the_bot_back_all_the_same(worker, monkeypatch):  # noqa: F811
+    worker.native.session = "absent"
+    call = worker.native.call
+
+    def noted(function, *args, **kwargs):
+        if function == "svc_bot_disenroll_exact":
+            _set(worker.dir)
+        return call(function, *args, **kwargs)
+    monkeypatch.setattr(worker.native, "call", noted)
+    worker.call("bot", "start", "worker", "--fresh")
+    assert worker.native.actions == ["stop", "start"]
+
+
+def test_a_stop_on_record_is_carried_out_past_a_note(worker):  # noqa: F811
+    """Neither can be asked for while the other stands, so this is a stop that came first by a moment."""
+    worker.ask()
+    _set(worker.dir)
+    assert worker.call("bot", "stop", "worker", "--carry-out")["data"]["state"] == "stopped"
+
+
+# A whole team
+
+whole_team = pytest.mark.parametrize("cold", [{"worker-b": "testing"}], indirect=True, ids=["team"])
+AT_ONCE = pytest.mark.parametrize("now", [False, True], ids=["after its step", "now"])
+
+
+def _rows(answer):
+    return {row["bot"]: row for row in answer["data"]["completed"]}
+
+
+def _left_out(bot, note, done):
+    return f"example/{bot}: left alone until {note.end} (set by operator: a look), so it was not {done}"
+
+
+@whole_team
+@AT_ONCE
+def test_a_fleet_stop_leaves_the_bot_out_and_the_lead_runs_on_with_it(team, capsys, now):  # noqa: F811
+    note, how = _set(team.dir("worker")), ("--now",) * now
+    rows = _rows(team.call("fleet", "stop", *how))
+    assert {bot: row["state"] for bot, row in rows.items()} == {
+        "worker": "skipped", "worker-b": "stopped", "manager": "running"}
+    assert (rows["worker"]["reason"], rows["worker"]["left_alone"]) == ("left_alone", _in_json(note))
+    assert rows["worker-b"]["left_alone"] is None
+    assert team.down() == ["worker-b"] and team.waits() == {}
+    assert main(["--root", str(team.root), "fleet", "stop", *how]) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert said[0] == _left_out("worker", note, "stopped") and said[-1] == (
+        "To do it anyway, take the note away first: bot leave-alone BOT --end")
+    assert "example/worker: manager was to stop after its team; it keeps running too, because worker does." in said
+
+
+@whole_team
+@AT_ONCE
+def test_a_lead_that_is_left_alone_runs_on_by_itself(team, capsys, now):  # noqa: F811
+    note = _set(team.dir("manager"))
+    assert main(["--root", str(team.root), "fleet", "stop", *("--now",) * now]) == 0
+    said = capsys.readouterr().out
+    assert _left_out("manager", note, "stopped") in said and "keeps running too" not in said
+    assert team.down() == ["worker", "worker-b"] and team.waits() == {}
+
+
+@whole_team
+def test_the_leads_stop_of_its_workers_says_nothing_of_the_lead(team, capsys):  # noqa: F811
+    _set(team.dir("worker"))
+    assert main(["--root", str(team.root), "fleet", "stop", "--workers"]) == 0
+    assert "keeps running too" not in capsys.readouterr().out and team.down() == ["worker-b"]
+
+
+@whole_team
+@pytest.mark.parametrize("action, done", [("restart", "restarted"), ("start", "started")])
+def test_a_sweep_leaves_the_bot_out_and_goes_on(team, monkeypatch, capsys, action, done):  # noqa: F811
+    from claudlobby import fleet_operations
+
+    note, real, went = _set(team.dir("worker")), team.real, []
+
+    def each(*, bot, **how):
+        if bot == "worker":
+            return real(bot=bot, **how)
+        went.append(bot)
+        return bot_operations.BotLifecycleResult("example", bot, None, "", "running", True, "bridge_ready")
+    monkeypatch.setattr(fleet_operations, "set_bot_running", each)
+    row = _rows(team.call("fleet", action))["worker"]
+    assert (row["state"], row["reason"], row["left_alone"]) == ("skipped", "left_alone", _in_json(note))
+    assert went == ["worker-b", "manager"]
+    assert main(["--root", str(team.root), "fleet", action]) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert said[0] == _left_out("worker", note, done)
+    assert said.count("To do it anyway, take the note away first: bot leave-alone BOT --end") == 1
+
+
+# The website
+
+
+def _website_stops(team, now):  # noqa: F811
+    from claudlobby.plane.team_running import STOP, TeamRun
+
+    run = TeamRun(SimpleNamespace(root=team.root), None, "example", STOP, None, None)
+    return {row["bot"]: row["state"] for row in run.stop(now)["bots"]}
+
+
+@whole_team
+@AT_ONCE
+@pytest.mark.parametrize("made", ["a note", "one that can't be read", "one that can't be removed"])
+def test_the_websites_stop_goes_past_the_note_and_takes_it_away(team, monkeypatch, now, made):  # noqa: F811
+    rows = []
+    monkeypatch.setattr("claudlobby.plane.emit_api.emit_batch", lambda _root, events, **_how: rows.extend(events) or [
+        SimpleNamespace(status="committed")])
+    path = team.dir("worker") / "data/.leave-alone"
+    if made == "a note":
+        _set(team.dir("worker"), by="bot:example/manager")
+    elif made == "one that can't be read":
+        path.write_text("{}\n")
+    else:
+        (path / "kept").mkdir(parents=True)
+    assert _website_stops(team, now) == {"worker": "stopped", "worker-b": "stopped", "manager": "stopped"}
+    assert team.down() == ["worker", "worker-b", "manager"]
+    if made == "one that can't be removed":
+        assert rows == []
+        return
+    assert leave_alone.standing(team.dir("worker")) is None and not path.exists()
+    (event,) = [row["payload"] for row in rows]
+    by = "bot:example/manager" if made == "a note" else None
+    assert (event["event"], event["subject"]) == ("bot_leave_alone_ended", "bot:example/worker")
+    assert {name: event["data"][name] for name in ("by", "set_by", "reason")} == {
+        "by": "operator", "set_by": by, "reason": "a look" if by else None}  # the owner, as every record names them
+
+
+@whole_team
+def test_a_website_stop_that_cannot_be_recorded_leaves_the_note(team, monkeypatch):  # noqa: F811
+    from claudlobby import stop_request
+    from claudlobby.plane.owner_access import AccessDenied
+
+    _set(team.dir("worker"))
+    ask = stop_request.ask
+
+    def full(root, label, **how):
+        if how["bot"] == "worker-b":
+            raise OSError(28, "No space left on device")
+        return ask(root, label, **how)
+    monkeypatch.setattr(stop_request, "ask", full)
+    with pytest.raises(AccessDenied):
+        _website_stops(team, False)
+    assert leave_alone.standing(team.dir("worker")) is not None and team.down() == []
