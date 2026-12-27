@@ -511,7 +511,8 @@ against. It records the session that sent the message, not proof that a person
 typed it. A message sent on the computer records none;
 the same request ID with and without it is the same request. The one other shape,
 `{"carrier": "setup_finish"}`, is written when a setup finish sends the goal. `request show`
-returns the field (and a `provenance` line when present); older receipts have none.
+returns the field (and a `provenance` line when present), to a bot without `account`; older
+receipts have none.
 
 
 ## First-team setup
