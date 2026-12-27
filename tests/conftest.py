@@ -875,6 +875,13 @@ def make_paths(fleet_dir: Path):
     return Paths(root=fleet_dir, fleet_dir=fleet_dir, package=source_package())
 
 
+def shipped_servers() -> dict:
+    """The servers of the repo's own library, by name."""
+    from claudlobby import connectors
+
+    return {server.name: server for server in connectors.servers(make_paths(_TEST_TREE)) if server.shipped}
+
+
 def install_real_template(root: Path) -> None:
     """Overwrite a test root's stub claude.md.j2 with the repo's real template.
 

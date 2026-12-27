@@ -1,0 +1,397 @@
+{
+  "door": "The computer guide with `add_bot`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. It adds one bot to a team that runs already. Every bot on the computer restarts, and the new one starts with its team.",
+  "command_line": "`claudlobby bot add --config FILE`, then the same with `--start REVIEW`. There the bot is written as in the team's file.",
+  "guesses": {
+    "cards[].scope.bots[].step": "Read from the bot's own marks and one look at its screen when the card is made, so it can be over a moment later. `cant_tell` isn't `none`."
+  },
+  "cases": {
+    "said-no": {
+      "about": "The card: who the bot is, what it may do and asks first, what another bot may do because of it, and every bot that would restart. Nothing changed.",
+      "world": "more_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "online-store",
+          "bot": {
+            "from": "cast.sol",
+            "name": "Sol",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "lead": "dee",
+            "bot": {
+              "name": "sol",
+              "shown": "Sol",
+              "from": "cast.sol",
+              "job": "Checks how pages look and read, and suggests changes.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Write to the others and hand work on."
+            ],
+            "asks_first": [
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "dee",
+                "can": [
+                  "Start, stop and look after the new bot."
+                ]
+              }
+            ],
+            "bots": [
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "a-bot-joins": {
+      "about": "Under way. Follow `bot_change` in reads/overview.",
+      "world": "more_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "online-store",
+          "bot": {
+            "from": "cast.sol",
+            "name": "Sol",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "lead": "dee",
+            "bot": {
+              "name": "sol",
+              "shown": "Sol",
+              "from": "cast.sol",
+              "job": "Checks how pages look and read, and suggests changes.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Write to the others and hand work on."
+            ],
+            "asks_first": [
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "dee",
+                "can": [
+                  "Start, stop and look after the new bot."
+                ]
+              }
+            ],
+            "bots": [
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "bot_joining",
+        "request_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    "one-joins-already": {
+      "about": "Refused with no card until every bot is back; try again then.",
+      "world": "more_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "online-store",
+          "bot": {
+            "from": "cast.sol",
+            "name": "Max",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "busy",
+        "data": {}
+      }
+    },
+    "a-name-another-has": {
+      "about": "Another bot of the team is called so, or goes by it in commands.",
+      "world": "more_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "online-store",
+          "bot": {
+            "from": "cast.sol",
+            "name": "Sol",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "same_name",
+        "data": {}
+      }
+    },
+    "a-name-that-reads-like-the-person": {
+      "about": "A bot isn't called what stands for the person.",
+      "world": "more_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "online-store",
+          "bot": {
+            "from": "cast.sol",
+            "name": "You",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "name_reads_as_person",
+        "data": {}
+      }
+    },
+    "could-not-start": {
+      "about": "The one bot whose job the person writes. Taken on like any other, and what came of it is `refused` below. The bot that joined before is among those that restart.",
+      "world": "more_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "online-store",
+          "bot": {
+            "from": "cast.nova",
+            "name": "Pat",
+            "voice": "deadpan-wit",
+            "model": "opus",
+            "job": "Water the plants."
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "lead": "dee",
+            "bot": {
+              "name": "pat",
+              "shown": "Pat",
+              "from": "cast.nova",
+              "job": "Water the plants.",
+              "own_job": true,
+              "model": "opus",
+              "voice": "deadpan-wit",
+              "does": "looks"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Write to the others and hand work on."
+            ],
+            "asks_first": [
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "dee",
+                "can": [
+                  "Start, stop and look after the new bot."
+                ]
+              }
+            ],
+            "bots": [
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "sol",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/sol": "Sol",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "bot_joining",
+        "request_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "what-the-overview-says": {
+      "about": "The team's fields in reads/overview while the first bot joins, after it, and after the last one, for whom the others never all paused. That one stopped and changed nothing, and the same can be asked for again.",
+      "world": "more_bot",
+      "changing": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "bot": "sol",
+          "name": "Sol",
+          "state": "changing",
+          "busy": []
+        }
+      },
+      "done": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "bot": "sol",
+          "name": "Sol",
+          "state": "done",
+          "busy": []
+        }
+      },
+      "refused": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "bot": "pat",
+          "name": "Pat",
+          "state": "refused",
+          "busy": [
+            "online-store/zoe"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,37 @@
+title: Printify
+
+keys:
+  PRINTIFY_API_KEY:
+    description: Printify Personal Access Token
+    level: fleet
+    secret: true
+    docs: [https://developers.printify.com/]
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET https://api.printify.com/v1/shops/${PRINTIFY_SHOP_ID}/products.json?limit=1
+      send: {Authorization: "Bearer ${PRINTIFY_API_KEY}"}
+      wrong_value: {404: PRINTIFY_SHOP_ID}
+      needs: read the shop's products
+  PRINTIFY_SHOP_ID:
+    description: Printify shop ID
+    level: fleet
+    secret: false
+
+server:
+  deprecated: >-
+    Use skills: [printify] with integrations: [printify], which call the Printify REST API directly
+    (library/connectors/printify/guide.md).
+  command: npx
+  args: [-y, '@tsavo/printify-mcp@0.1.1']
+  env:
+    PRINTIFY_API_KEY: ${PRINTIFY_API_KEY}
+    PRINTIFY_SHOP_ID: ${PRINTIFY_SHOP_ID}
+  as_of: 2026-09-26
+  tools:
+    read_only:
+      [get_blueprint, get_blueprints, get_defaults, get_print_providers, get_printify_status, get_product,
+       get_variants, how_to_use, list_products, list_shops]
+    ask:
+      [create_product, delete_product, generate_and_upload_image, generate_image, publish_product, set_default,
+       switch_shop, update_product, upload_image]

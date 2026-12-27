@@ -51,6 +51,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from .. import connectors
 from ..claude_version import measure as measure_claude_version
 from ..claudron_compat import COMPAT_FLOOR
 from ..paths import INSTRUCTION_FILE_NAMES, _iter_fleet_dirs
@@ -70,7 +71,7 @@ def _library_kinds(paths) -> list[str]:
             kinds.update(
                 d.name for d in base.iterdir()
                 if d.is_dir() and not d.name.startswith(".")
-                and d.name != "__pycache__")
+                and d.name not in ("__pycache__", "connectors"))  # see library_items
     return sorted(kinds)
 
 _SCHEMA = "1"
@@ -458,13 +459,35 @@ def library_items(paths, fleet_name: str, vault_rev: str | None):
     items: list[tuple[str, dict]] = []
     skipped = 0
     shared_root = paths.base_library
+
+    def add(kind: str, name: str, tier: str, chash: str) -> None:
+        prefix = "shared" if tier == "shared" else fleet_name
+        items.append((f"{prefix}/{kind}/{name}", {
+            "category": kind,
+            "name": name,
+            "source_tier": tier,
+            "content_hash": chash,
+            "title": None,
+            "description": None,
+            "declared_hash": chash,
+            "vault_rev": vault_rev if tier == "fleet-overlay" else None,
+            "schema_version": _SCHEMA,
+        }))
+
+    # The install has one folder for a service. It is recorded as the server and the guide in it, the two
+    # names a bot's equipment uses, so a service in use never reads as unused (#3402).
+    for kind, found in (("mcp", connectors.servers(paths)), ("integrations", connectors.all_guides(paths))):
+        for service in found:
+            if service.shipped:
+                try:
+                    add(kind, service.name, "shared", _tree_hash(service.path.parent))
+                except OSError:
+                    skipped += 1
     for kind in _library_kinds(paths):
         for base in paths.library_search_dirs(kind):
             if not base.is_dir():
                 continue
-            is_shared = base.is_relative_to(shared_root)
-            tier = "shared" if is_shared else "fleet-overlay"
-            prefix = "shared" if is_shared else fleet_name
+            tier = "shared" if base.is_relative_to(shared_root) else "fleet-overlay"
             for entry in sorted(base.iterdir()):
                 # A folder's CLAUDE.md/AGENTS.md describes the folder and is
                 # never an item in it (library/voices/ carries one, #2150).
@@ -483,18 +506,7 @@ def library_items(paths, fleet_name: str, vault_rev: str | None):
                 except OSError:
                     skipped += 1
                     continue
-                alias = f"{prefix}/{kind}/{name}"
-                items.append((alias, {
-                    "category": kind,
-                    "name": name,
-                    "source_tier": tier,
-                    "content_hash": chash,
-                    "title": None,
-                    "description": None,
-                    "declared_hash": chash,
-                    "vault_rev": vault_rev if tier == "fleet-overlay" else None,
-                    "schema_version": _SCHEMA,
-                }))
+                add(kind, name, tier, chash)
     return items, skipped
 
 

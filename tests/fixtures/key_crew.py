@@ -79,6 +79,7 @@ class Crew:
         self.restarts: list[str] = []
         self.slow_restart = folder / "slow-restart"
         self.refuses: dict[str, Exception] = {}
+        self.unrecorded: set[str] = set()                  # the bots whose restart the plane does not take
         self.told: list[tuple[str, str]] = []
         self.gh = None                                     # this computer's gh, which signs in to GitHub
 
@@ -169,6 +170,7 @@ class Crew:
         if bot in self.refuses:
             raise self.refuses[bot]
         self.started(bot)
+        return SimpleNamespace(recording="degraded" if bot in self.unrecorded else "committed")
 
 
 @contextmanager

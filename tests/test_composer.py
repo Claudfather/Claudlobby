@@ -4198,7 +4198,7 @@ class TestResolveEffectiveIntegrations:
         root = tmp_path / "claudlobby"
         root.mkdir()
         library = tmp_path / "package" / "library"
-        int_dir = library / "integrations"
+        int_dir = root / "library" / "integrations"
         int_dir.mkdir(parents=True)
         for name in names:
             (int_dir / f"{name}.md").write_text(f"# {name}\n")
@@ -4394,7 +4394,7 @@ class TestResolveEffectiveIntegrationsUnion:
         (root / "runtime" / "bots").mkdir(parents=True)
         package_root = tmp_path / "package"
         for n in integration_names:
-            _write_integration(package_root, n)
+            _write_integration(root, n)
         return Paths(
             root=root,
             fleet_dir=root,
@@ -4608,13 +4608,13 @@ class TestGrantUnionInSettingsLocal:
         root = tmp_path / "claudlobby"
         (root / "runtime" / "bots").mkdir(parents=True)
         package_root = tmp_path / "package"
-        mcp_dir = package_root / "library" / "mcp"
+        mcp_dir = root / "library" / "mcp"
         mcp_dir.mkdir(parents=True)
         for name, content in fragments.items():
             (mcp_dir / f"{name}.json").write_text(json.dumps(content))
         for name, spec in integrations.items():
             _write_integration(
-                package_root,
+                root,
                 name,
                 tool_grants=spec.get("tool_grants"),
                 type_=spec.get("type_"),
@@ -5474,8 +5474,9 @@ class TestFleetEnvStubDoesNotShadowUpstream:
         root = tmp_path / "claudlobby"
         (root / "library" / "expertise").mkdir(parents=True)
         (root / "library" / "expertise" / "eng.md").write_text("# Eng\n\nBuild.\n")
-        (root / "library" / "mcp").mkdir(parents=True)
-        (root / "library" / "mcp" / "github.json").write_text(
+        fleet_dir = root / "local" / "test-fleet"
+        (fleet_dir / "library" / "mcp").mkdir(parents=True)
+        (fleet_dir / "library" / "mcp" / "github.json").write_text(
             json.dumps(
                 {
                     "github": {"command": "gh", "args": ["mcp"]},
@@ -5496,8 +5497,6 @@ class TestFleetEnvStubDoesNotShadowUpstream:
                 }
             )
         )
-        fleet_dir = root / "local" / "test-fleet"
-        fleet_dir.mkdir(parents=True)
         (fleet_dir / "fleet.yaml").write_text(
             dedent("""\
             fleet:

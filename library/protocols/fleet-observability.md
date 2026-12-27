@@ -145,10 +145,12 @@ a large window.
 
 They are listed under Critical types in `.claude/skills/fleet-pulse/fleet-observability-reference.md`, with what raises each and where each is recorded.
 
-**Where an alert is recorded decides who can read it (#2109).** Fleet-pulse's escalation and a bot's
-`brief` read bot rows only, so neither shows a fleet- or host-recorded alert; this fleet's `event
-list` shows the fleet's but never the host's. Each FLEET ALERT still reaches a manager's pane and
-Telegram when it is raised: treat a `[FLEET-ALERT]` line like a linked report.
+**Where an alert is recorded decides who can read it (#2109).** Fleet-pulse's escalation and a worker's
+`brief` read bot rows only, so neither shows a fleet- or host-recorded alert. The fleet manager's
+`brief` shows both, but of a host-recorded one never the text: only its type, how often and
+when. This fleet's `event list` shows the fleet's but never the host's: the operator reads those with
+`claudlobby event list --host`, which refuses a bot. Each FLEET ALERT still reaches a manager's pane
+and Telegram when it is raised: treat a `[FLEET-ALERT]` line like a linked report.
 
 **`--critical` does not cover every actionable type in the decision table above.** `pane_stuck`,
 `turn_failed`, `wip_uncommitted`, `sweep_repo_unreachable`, `audit_failed`, `bot_subreaper_missing` and `browser_outside_render` are

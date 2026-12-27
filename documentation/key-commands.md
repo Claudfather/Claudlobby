@@ -77,9 +77,11 @@ claudlobby bot capabilities <name>  # one bot's effective skills, plugins and ot
 claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it
 claudlobby host env tiers [--bot <name>]  # which .env files are read, without their values
 claudlobby host job show <job>  # one host job's effective settings
+claudlobby host job status  # which timed jobs ran when planned, and which were missed
 claudlobby host channels check  # computer-wide channel-plugin approvals; "approve" writes them
 claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
+claudlobby host boots  # each start of this computer on record, and whether an orderly shutdown had begun before it
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
 claudlobby host usage-reading show  # the readings that stand now, with their age
@@ -95,6 +97,7 @@ claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # expli
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
+claudlobby event list --host  # the events recorded for this computer, with their text; from your own shell, a bot is refused
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
@@ -102,7 +105,7 @@ claudlobby --fleet F fleet move --system NAME  # only before the first update: m
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
-claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot
+claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
 claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
 

@@ -684,6 +684,23 @@ svc_bot_first_use() (
     bot_first_use "$1" || return 0
 )
 
+# svc_bot_fresh_handoff <bot_dir> <handoff file>
+# What a start of this bot would do with that handoff in a fresh session:
+# fresh_handoff_verdict's word and the handoff's age in seconds, tab between.
+# By the bot's own settings, read as start-bot.sh reads them: bot.conf, then the
+# .env files. bot.conf keeps a value that is there already, so the caller's are
+# put aside: a manager's session carries its own.
+svc_bot_fresh_handoff() (
+    case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
+    unset RESUME_MAX_AGE_S SESSION_RESUME_COMMAND CLAUDE_CONFIG_DIR
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    BOT_DIR="$1"
+    load_bot_conf "$1" >/dev/null || return 3
+    source_env_tiered 2>/dev/null || true
+    fresh_handoff_verdict "$2" "$1"
+    printf '%s\t%s\n' "$_FRESH_HANDOFF" "$_FRESH_HANDOFF_AGE"
+)
+
 # svc_refused <bot_dir>
 # Has Claude refused this bot's sign-in, with no tool call since? A tool call
 # means Claude answered (claudlobby/claude_signin.py reads the record the same way).

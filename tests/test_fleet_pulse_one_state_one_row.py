@@ -75,8 +75,8 @@ def _static(f, name, text, *, tool_call, conf=""):
     now = int(time.time())
     f.state.mkdir(parents=True, exist_ok=True)
     last_five = "\n".join(screen.split("\n")[-5:])
-    (f.state / f"{name}.pane_hash").write_text(hashlib.md5(last_five.encode()).hexdigest())
-    (f.state / f"{name}.pane_ts").write_text(str(now - 2 * HOUR))
+    (f.state / f"{F}.{name}.pane_hash").write_text(hashlib.md5(last_five.encode()).hexdigest())
+    (f.state / f"{F}.{name}.pane_ts").write_text(str(now - 2 * HOUR))
     _age(f.data(name, ".last-tool-call"), now, tool_call)
     f.data(name, ".observed").touch()
     return now
@@ -144,13 +144,13 @@ def test_a_suggestion_in_an_empty_box_is_rest_and_a_message_still_owed_is_not(sc
     scene.sweep(scratch_plane_env)
     before = str(int(time.time()) - 2 * HOUR)
     for name in "qsz":
-        (scene.state / f"{name}.pane_ts").write_text(before)
+        (scene.state / f"{F}.{name}.pane_ts").write_text(before)
     scene.sweep(scratch_plane_env)
     # z is the last bot, and each sweep names it: with its second row in, every row before it is.
     assert _await(scene.root, "SELECT COUNT(*) FROM events WHERE event = 'pane_stuck' "
                   f"AND subject_alias = 'bot:{F}/z'", 2) == 2
     # Each screen read as it did in the first sweep, so each of the three was judged.
-    assert {(scene.state / f"{name}.pane_ts").read_text() for name in "qsz"} == {before}
+    assert {(scene.state / f"{F}.{name}.pane_ts").read_text() for name in "qsz"} == {before}
     assert set(_named(scene, "pane_stuck")) == {"q", "z"}
 
 

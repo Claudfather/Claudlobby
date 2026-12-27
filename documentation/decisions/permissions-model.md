@@ -220,20 +220,22 @@ Output: mcp__gws-personal__search_gmail_messages, mcp__gws-personal__get_events,
 
 ### Read-Only MCP Contracts
 
-Data-plane servers whose writes are real-world mutations (Shopify catalog, Printify orders) must not inherit the dev-tool wildcard posture. For these, the fragment declares a split:
+Data-plane servers whose writes are real-world mutations (Shopify catalog, Printify orders) must not inherit the dev-tool wildcard posture. For these, the service splits its tools. A shipped service does it in one list, in `library/connectors/<name>/connector.yaml`, and its guide's grants come from `read_only`:
 
-```json
-"_permissions_contract": {
-  "tools": ["listProducts", "getOrder", "createProduct", "updateProduct"],
-  "read_only_tools": ["listProducts", "getOrder"]
-}
+```yaml
+server:
+  tools:
+    read_only: [listProducts, getOrder]
+    ask: [createProduct, updateProduct]
 ```
 
+A fleet's own service still says it in two files that must mirror each other: `_permissions_contract` in `library/mcp/<name>.json` (`tools` for all of them, `read_only_tools` for the reads) and `tool_grants` in `library/integrations/<name>.md`.
+
 - **Reads compose automatically.** Every bot that attaches the server gets exact `mcp__<server>__<tool>` allows for the read set (per instance), so headless workers never wedge on a safe-read permission prompt.
-- **Writes always prompt.** No library-derived path may cover them, enforced twice: the paired `library/integrations/<name>.md` `tool_grants` must mirror the read-only set exactly (a wildcard, write-tool, or missing-read entry fails composition with a directional error), and a union-layer assert re-checks the accumulated allow list — so a skill/expertise/guardrail grant covering a write of a split server also fails composition. A `read_only_tools` entry absent from `tools` fails too (typo/rename protection).
+- **Writes always prompt.** No library-derived path may cover them, enforced twice: the guide's `tool_grants` must mirror the read-only set exactly (a wildcard, write-tool, or missing-read entry fails composition with a directional error), and a union-layer assert re-checks the accumulated allow list — so a skill/expertise/guardrail grant covering a write of a split server also fails composition. A `read_only_tools` entry absent from `tools` fails too (typo/rename protection).
 - **Operator escape hatch.** A bot that genuinely needs an unattended write gets it explicitly in fleet.yaml: `tool_permissions: {allow: ["mcp__shopify__createProduct"]}` (per-bot, or fleet-wide via `defaults.tool_permissions.allow`). Operator-declared and auditable — never a library default; this layer is appended after the union-layer assert, deliberately exempt.
 
-Declaration paths, summarized: the read/write **facts** live in the fragment `_permissions_contract`; the composed **auto-grants** live in the integration file's `tool_grants` (kept mirror-equal by the compose-time gates); **exceptions** live in fleet.yaml `tool_permissions.allow`.
+Declaration paths, summarized: a shipped service's read/write **facts** and its composed **auto-grants** are one list, `server.tools`; a fleet's own service has the facts in `_permissions_contract` and the auto-grants in `tool_grants` (kept mirror-equal by the compose-time gates); **exceptions** live in fleet.yaml `tool_permissions.allow`.
 
 ---
 
@@ -550,7 +552,7 @@ Same 22 tools, namespaced under `mcp__gws-work__`.
 
 2. **Shipped.** The `f"{tool}(**)"` bug this doc flagged is fixed on **both** the allow and deny sides — plain tool names now emit as-is on each (`claudlobby/composer.py`'s `deny_patterns.append(tool)` for bot-level `tool_permissions.deny`, mirroring the allow-side fix). Landed alongside the rest of this doc's original correction, commit `5b51a0a` (#481, 2026-07-06); `composer.py` carries no `(**)` string anywhere as of this writing.
 
-3. **Shipped.** MCP tool contracts are the primary mechanism: every MCP fragment in `library/mcp/` declares a `_permissions_contract`, and the compositor resolves instance-qualified patterns from it.
+3. **Shipped.** MCP tool contracts are the primary mechanism: every shipped server lists its tools under `server.tools` in its `connector.yaml` (a fleet's own under `_permissions_contract`), and the compositor resolves instance-qualified patterns from it.
 
 4. **Shipped.** Skill patterns emit both `Skill(name)` and `Skill(name:*)` forms.
 

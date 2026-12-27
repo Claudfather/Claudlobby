@@ -455,6 +455,7 @@ def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     """No stop, no timer, no mark on a bot, and no record that holds the timed jobs or the next update back."""
     case, before = computer, read_update(computer.installation)
     later, states = case.add_target(), dict(case.native.states)
+    source = case.installation.preflight()  # the library's files, which the bots' composed texts name
     updater.apply_or_continue(case.installation, target=later)
     record, files, asked = read_update(case.installation), _files(case), len(_changes(case))
     stood, bots = record["request_id"], operation._restarting(record)
@@ -463,6 +464,7 @@ def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     said = _run(case)
     assert said == f"{RAN_OUT}. {HELP} {AGAIN}"
     assert case.native.states == states and len(_changes(case)) == asked and _files(case) == files
+    assert case.installation.preflight() == source != later
     assert len(bots) == 3 and not any(marker_path(bot).exists() for bot in bots)
     # The update before this one stands again, so timers fire, bots start, and nothing waits to be continued.
     record = read_update(case.installation)
@@ -713,6 +715,51 @@ def _goes_through(case):
     done = case.stands(asked)
     assert (done["phase"], done["config_committed"], done["health_errors"]) == ("done", True, 0)
     return case.wanted in case.team_file.read_text()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "publication", "switch"])
+def test_a_refused_reviewed_change_keeps_enrollment(change, monkeypatch, failure):
+    from tests.test_update_operation import _reads_the_levels
+    from tests.test_update_promotion import _review
+
+    # The projects fixture publishes with only host and root levels. Keep the real
+    # comparison on those same inputs by dropping its unused sample switch.
+    if change.wanted == "second-project":
+        sample = change.team_file.with_name(".env")
+        assert sample.read_text() == "export PLANE_EMIT_DISABLED=1\n"
+        sample.unlink()
+    _reads_the_levels(monkeypatch)
+    directory = change.root / "state/canary-promotion"
+    directory.mkdir(mode=0o700)
+    with pytest.raises(UpdateError, match="canary approval"):
+        change.ask()
+    held = read_update(change.installation)
+    _review(directory, held)
+    if failure == "switch":
+        level = change.team_file.with_name(".env")
+        assert not level.exists()
+        level.write_text("export SESSION_EXPORT_ENABLED=1\n")
+        with pytest.raises(updater.MissionConflict):
+            updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+        level.unlink()
+        assert held["request_id"] not in change.dispatches
+    elif failure == "publication":
+        def full(*args, **kwargs):
+            raise UpdateError("the disk is full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(operation, "prepare_publication", full)
+            with pytest.raises(UpdateError, match="disk is full"):
+                updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+        assert held["request_id"] not in change.dispatches
+    else:
+        updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+    directory.rename(directory.with_name("aside"))
+    if failure == "timeout":
+        _run(change)
+    assert _is_refused(change, held["request_id"])
+    with pytest.raises(UpdateError, match="canary approval"):
+        change.ask()
 
 
 def test_a_change_whose_wait_ran_out_is_refused_and_the_next_one_may_follow(change):

@@ -9,9 +9,9 @@ Four surfaces:
   - The **execute bit**, in the git index. Skills are symlinked rather than
     rendered, so ``printify_api.sh`` runs at whatever mode git recorded. A
     helper checked in 100644 is a skill that cannot run on a fresh clone.
-  - The **env contract**. library/integrations/printify.md declares it for the
-    skill, and the deprecated MCP fragment declares the same vars — pin both
-    against what the script reads, or they drift apart silently.
+  - The **env contract**. library/connectors/printify/connector.yaml declares
+    it once, for the skill and for the deprecated MCP server — pin it against
+    what the script reads, or they drift apart silently.
   - The **grants**. The skill's reads run without a prompt and its writes ask,
     so its ``tool_grants`` must allow every read call it documents and no write.
 
@@ -35,14 +35,14 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby import connectors
 from claudlobby.loader import frontmatter_error, parse_frontmatter
+from tests.conftest import make_paths, shipped_servers
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 SKILL_DIR = REPO_DIR / "library" / "skills" / "printify"
 SCRIPT = SKILL_DIR / "printify_api.sh"
 SUITE = SKILL_DIR / "test.sh"
-MCP_FRAGMENT = REPO_DIR / "library" / "mcp" / "printify.json"
-INTEGRATION = REPO_DIR / "library" / "integrations" / "printify.md"
 
 # The suite's write-door assertions build and inspect JSON with jq.
 needs_jq = pytest.mark.skipif(
@@ -142,13 +142,12 @@ def test_helper_executable_on_disk(script):
 
 def test_env_contract_is_what_the_script_reads():
     """The integration declares the skill's env contract, and the deprecated MCP
-    fragment declares the same vars, so a bot moving off the MCP keeps its .env.
+    server needs the same vars, so a bot moving off the MCP keeps its .env.
 
     Every declared var must be one the script actually reads.
     """
-    meta, _ = parse_frontmatter(INTEGRATION.read_text())
-    declared = set(meta["env_contract"])
-    assert declared == set(json.loads(MCP_FRAGMENT.read_text())["_env_contract"])
+    declared = set(connectors.find_guide(make_paths(REPO_DIR), "printify").keys)
+    assert declared == set(shipped_servers()["printify"].keys)
     body = SCRIPT.read_text()
     # Braced and bare forms both count — the script uses ${PRINTIFY_API_KEY:-}
     # and bare $PRINTIFY_FIXTURE_VARIANTS.

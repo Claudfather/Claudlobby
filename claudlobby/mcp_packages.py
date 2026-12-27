@@ -48,9 +48,9 @@ from __future__ import annotations
 import os
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import connectors
 from .mcp_direct import installer_env
 
 if TYPE_CHECKING:  # pragma: no cover — typing only
@@ -93,14 +93,14 @@ class Finding:
     """One thing worth saying about one declaration."""
 
     kind: str
-    fragment: str  #: basename, which is what an operator would open
+    fragment: str  #: the file, as `connectors` names it, which is what an operator would open
     server: str
     runtime: str
     spec: str
     detail: str = ""
 
     def message(self) -> str:
-        where = f"mcp/{self.fragment} ({self.server})"
+        where = f"mcp fragment '{self.fragment}' ({self.server})"
         if self.kind == UNPINNED:
             return (
                 f"{where} declares '{self.runtime} {self.spec}' with NO VERSION — "
@@ -117,8 +117,8 @@ class Finding:
         return f"{where}: could NOT check whether '{self.spec}' resolves — {self.detail}"
 
 
-def declared_fragments(fleet: "FleetConfig", paths: "Paths") -> list[str]:
-    """The fragment files THIS FLEET declares — resolved WITHOUT the grammar.
+def declared_servers(fleet: "FleetConfig", paths: "Paths") -> list[connectors.Server]:
+    """The servers THIS FLEET declares, one per file — resolved WITHOUT the grammar.
 
     Separate from `fleet_declarations` so a caller can ask "is there anything
     here to check?" before reaching for anything that can fail. A fleet that
@@ -131,18 +131,20 @@ def declared_fragments(fleet: "FleetConfig", paths: "Paths") -> list[str]:
     fleet is not served by warnings about a fragment it never names. The library
     as a whole is the operator's question, which `claudlobby host doctor` answers.
     """
-    wanted: list[str] = []
-    for bot in fleet.bots.values():
-        for entry in bot.mcp:
-            frag = paths.find_library_file("mcp", entry.name, ".json")
-            if frag is not None and str(frag) not in wanted:
-                wanted.append(str(frag))
-    return sorted(wanted)
+    names = {entry.name for bot in fleet.bots.values() for entry in bot.mcp}
+    found = [connectors.find_server(paths, name) for name in sorted(names)]
+    return [server for server in found if server is not None]
 
 
 def fleet_declarations(fleet: "FleetConfig", paths: "Paths", grammar) -> list[tuple]:
-    """The grammar's rows for the fragments this fleet declares."""
-    return grammar.declared_packages(declared_fragments(fleet, paths))
+    """The grammar's rows for the fragments this fleet declares that can be read."""
+    read = []
+    for server in declared_servers(fleet, paths):
+        try:
+            read.append((server.file, server.entries))
+        except ValueError:
+            continue
+    return grammar.declared_packages(read)
 
 
 def pinning_findings(rows: list[tuple]) -> list[Finding]:
@@ -150,7 +152,7 @@ def pinning_findings(rows: list[tuple]) -> list[Finding]:
     out = []
     for frag, server, runtime, spec, _bare, pinned, _argv in rows:
         if not pinned:
-            out.append(Finding(UNPINNED, Path(frag).name, server, runtime, spec))
+            out.append(Finding(UNPINNED, frag, server, runtime, spec))
     return out
 
 
@@ -206,5 +208,5 @@ def resolution_findings(rows: list[tuple]) -> list[Finding]:
     for frag, server, runtime, spec, _bare, _pinned, argv in rows:
         kind, detail = _probe(argv)
         if kind:
-            out.append(Finding(kind, Path(frag).name, server, runtime, spec, detail))
+            out.append(Finding(kind, frag, server, runtime, spec, detail))
     return out

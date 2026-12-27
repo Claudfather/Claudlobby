@@ -357,6 +357,25 @@ def test_git_status_shows_a_mac_service_whose_launcher_has_ended_as_its_session_
     assert f"  Service:    {shown}\n" in status.format_bot_detail(rows[0])
 
 
+def test_a_mac_service_whose_launcher_has_ended_is_unknown_when_its_session_did_not_answer(active, monkeypatch):
+    """Whether such a service runs is its session's to say, and nobody got an answer from that."""
+    import platform
+    from claudlobby import active_config, brief, status
+    from tests.test_task_read_cli import _use_git_current
+    root, package, _ = _use_git_current(active, monkeypatch)
+    context = active_config.load_active_context(root, "example", package=package)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": (False, "inactive", True)})
+    monkeypatch.setattr(status, "_check_tmux_sessions",
+                        lambda fleet, paths, bots, unanswered: unanswered.add("worker") or set())
+    monkeypatch.setattr(status, "_live_context", lambda *args: None)
+    monkeypatch.setattr(brief, "plane_session", lambda *args: (None, "not observed in this test"))
+    rows = status.collect_fleet_status(context.fleet, context.paths, only="worker")
+    assert (rows[0].service_active, rows[0].service_undetermined) == (False, True)
+    assert "0/1 up, 1 undetermined" in status.format_table(rows, "example")
+    assert "down" not in status.format_bot_detail(rows[0])
+
+
 def test_git_status_refuses_current_config_change_during_native_read(active, monkeypatch):
     from copy import deepcopy
     from claudlobby import active_config, status

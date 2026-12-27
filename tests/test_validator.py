@@ -2237,7 +2237,7 @@ class TestEnvContractShapeGate:
             fleet_dir, {"GITHUB_PAT": {"default_tier": "fleet", "secret": "true"}}
         )
         errors = self._errors(fleet_dir, monkeypatch)
-        assert any("must be a JSON boolean" in e for e in errors), errors
+        assert any("'secret' must be true or false, got str" in e for e in errors), errors
 
     def test_secret_false_is_accepted_and_is_not_read_as_missing(
         self, fleet_dir, monkeypatch

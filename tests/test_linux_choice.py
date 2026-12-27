@@ -125,7 +125,7 @@ def test_the_tests_of_one_document_run_when_it_changes():
 
 
 @pytest.mark.parametrize("path", [
-    "library/skills/bootstrap/SKILL.md", "library/mcp/README.md", "templates/claude.md.j2", "CLAUDE.md", "claudlobby/cli.py"])
+    "library/skills/bootstrap/SKILL.md", "library/connectors/README.md", "templates/claude.md.j2", "CLAUDE.md", "claudlobby/cli.py"])
 def test_a_text_the_product_reads_is_no_document(path):
     choice = linux_choice.choose(["README.md", path])
     assert choice["suite"] and choice["harness"] == [] and choice["tests"] == []
@@ -137,7 +137,7 @@ def test_a_text_the_product_reads_is_no_document(path):
     ('f"{root}/README.md"', {"README.md"}),
     ('ROOT / "README.md"', {"README.md"}),
     ('SAID = "see documentation/a.md."', {"documentation/a.md"}),
-    ('"library/mcp/README.md", "shared-documentation", "documentation-x"', set()),
+    ('"library/connectors/README.md", "shared-documentation", "documentation-x"', set()),
     ('"""documentation/a.md"""\n# documentation/b.md', set()),
 ])
 def test_what_code_names_as_a_document(code, named):

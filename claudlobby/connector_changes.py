@@ -1689,18 +1689,23 @@ class KeyChanges:
         return any(one.late(bot) for one in self.keys)
 
     def restart(self, bot: str) -> None:
-        """Restart ``bot``, and keep in ``restarted`` what came of it."""
+        """Restart ``bot``, and keep in ``restarted`` what came of it. One that was not recorded is told with a key that it
+        was for."""
         from .bot_operations import BotLifecycleError, set_bot_running
 
         self.restarted[bot] = "it was interrupted from this terminal, and may still be under way"
+        done = None
         try:
-            set_bot_running(root=self.context.paths.root, fleet=self.fleet, bot=bot, running=True, restart=True)
+            done = set_bot_running(root=self.context.paths.root, fleet=self.fleet, bot=bot, running=True, restart=True)
         except BotLifecycleError as exc:
-            self.restarted[bot] = str(exc)
+            done, self.restarted[bot] = exc, str(exc)
         except Exception as exc:  # noqa: BLE001 - one bot's restart never stops the next, or hides the save
             self.restarted[bot] = f"the restart failed ({type(exc).__name__})"
         else:
             self.restarted[bot] = None
+        if done is not None and done.recording == "degraded":
+            about = next((one for one in self.keys if one.late(bot)), self.keys[0])
+            about.gaps.append(f"The restart of {bot} was not recorded, so the events don't show who asked for it.")
 
 
 class Choice(NamedTuple):

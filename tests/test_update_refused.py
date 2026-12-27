@@ -120,6 +120,26 @@ def test_the_repair_goes_in_as_a_later_version(tmp_path, monkeypatch):
     assert read_update(case.installation)["target"] == repaired and _running(case) and "closed" not in _view(case)
 
 
+def test_enrolled_update_can_be_replaced_before_its_first_review(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    directory = case.root / "state/canary-promotion"
+    directory.mkdir(mode=0o700)
+    runs = list(case.dispatches)
+    broken = case.add_target()
+    _fails(monkeypatch, "render")
+    assert WHY in _refused(case, broken)
+    failed = read_update(case.installation)
+    assert failed["target"] == broken and "awaiting_review" not in failed
+    directory.rmdir()
+    repair = case.add_target("The repair")
+    assert "canary approval" in _refused(case, repair)
+    held = read_update(case.installation)
+    assert held["target"] == repair and held["request_id"] != failed["request_id"]
+    assert held["awaiting_review"] == held["candidate_render"] and held["promotion"] is None
+    assert "was closed" in _refused(case, expected_request_id=failed["request_id"])
+    assert case.dispatches == runs and _running(case)
+
+
 def test_a_refusal_when_an_update_goes_on_closes_it_too(monkeypatch):
     case, before, later = _cut_off(monkeypatch)
     _fails(monkeypatch, "render")

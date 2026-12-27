@@ -12,8 +12,8 @@ THIS MODULE ANSWERS TWO OF THE THREE SHAPES, AND SAYS SO IN ITS OUTPUT.
     shape 1  declared, no value          -> OK / FAIL   (soundly decidable here)
     shape 2  value, no equipped consumer -> OK / FAIL   (soundly decidable here)
     shape 3  declaration and consumer
-             name DIFFERENT keys         -> UNKNOWN, unless a consumer contract
-                                            is published
+             name DIFFERENT keys         -> UNKNOWN: no consumer publishes
+                                            what it reads
 
 Shape 3 is deliberately NOT attempted, and the reason is a rule this repo
 already holds: *consume siblings by contract, never by assertion*. Discovering
@@ -23,8 +23,8 @@ its source. That is right today and silently wrong the next time the plugin
 changes its read path, with no signal at the moment it turns wrong. It would
 reproduce this issue's own defect one level up.
 
-So shape 3 resolves only where the CONSUMER declares what it reads. Until that
-contract exists, every integration reports:
+So shape 3 could resolve only where the CONSUMER declares what it reads. Nothing
+does, so every integration reports:
 
     UNKNOWN - no consumer contract published for <integration>
 
@@ -63,12 +63,6 @@ from pathlib import Path
 
 from .dotenv import read as read_env_file
 
-# Frontmatter key a consumer would use to declare what it actually READS —
-# the seam shape 3 closes through. Nothing publishes it yet, which is precisely
-# what UNKNOWN reports. Named here so the reconciler consumes a contract rather
-# than inventing one, and so the other half of #1104 has a target to fill.
-CONSUMER_CONTRACT_KEY = "consumer_contract"
-
 
 @dataclass
 class Declaration:
@@ -95,47 +89,6 @@ class Finding:
 # ----------------------------------------------------------------------
 # Declaration side
 # ----------------------------------------------------------------------
-
-
-def parse_frontmatter_block(text: str, key: str) -> dict:
-    """Pull one nested mapping out of a library file's YAML frontmatter.
-
-    Hand-rolled rather than pulling yaml in, matching `dotenv.py`'s reasoning:
-    the shape is fixed and shallow (`key:` then indented `VAR:` then indented
-    attributes). A malformed block yields {} rather than raising — one bad
-    integration file must not take out the whole inventory, and the file is
-    reported as contributing nothing rather than silently as contributing
-    correctly.
-    """
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}
-    front = text[3:end]
-
-    out: dict[str, dict] = {}
-    in_block = False
-    current: str | None = None
-    for raw in front.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip())
-        stripped = raw.strip()
-
-        if indent == 0:
-            in_block = stripped.rstrip(":") == key and stripped.endswith(":")
-            current = None
-            continue
-        if not in_block:
-            continue
-        if indent == 2 and stripped.endswith(":"):
-            current = stripped[:-1].strip()
-            out[current] = {}
-        elif indent >= 4 and current and ":" in stripped:
-            attr, _, value = stripped.partition(":")
-            out[current][attr.strip()] = value.strip()
-    return out
 
 
 class DeclarationsUnreadable(RuntimeError):
@@ -439,11 +392,8 @@ def _own_way(var: str, bot_name: str, bot, needs, values) -> str | None:
     return None
 
 
-def reconcile(
-    paths, fleet, library_dir: Path | None = None
-) -> tuple[list[Finding], dict]:
+def reconcile(paths, fleet) -> tuple[list[Finding], dict]:
     """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN."""
-    library_dir = Path(library_dir or paths.base_library)
     declarations, integrations = declared_for_fleet(fleet, paths)
 
     label, visible, resolutions = resolved_view(paths)
@@ -552,30 +502,8 @@ def reconcile(
             )
         )
 
-    # ---- shape 3: UNKNOWN unless a consumer contract exists -----------
-    for name in sorted(integrations):
-        path = library_dir / "integrations" / f"{name}.md"
-        contract = {}
-        if path.is_file():
-            contract = parse_frontmatter_block(
-                path.read_text(encoding="utf-8", errors="replace"),
-                CONSUMER_CONTRACT_KEY,
-            )
-        if contract:
-            findings.append(
-                Finding(
-                    3,
-                    "OK",
-                    name,
-                    f"consumer contract published: {', '.join(sorted(contract))}",
-                )
-            )
-        else:
-            findings.append(
-                Finding(
-                    3, "UNKNOWN", name, f"no consumer contract published for {name}"
-                )
-            )
+    # ---- shape 3: UNKNOWN: nothing says what a consumer reads ----------
+    findings += [Finding(3, "UNKNOWN", name, f"no consumer contract published for {name}") for name in sorted(integrations)]
 
     scope = {
         "fleet_visible_tier": label,

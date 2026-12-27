@@ -212,7 +212,7 @@ fleet:
 #       - path: /var/lib/vendor-tool/**
 #         purpose: vendored CLI tree the bot shells out to
 #
-#     # integrations — usage docs from library/integrations/ (auto-paired with mcp by default)
+#     # integrations — usage docs, each a guide.md in library/connectors/ (auto-paired with mcp by default)
 #     # An explicit list adds to auto-pairing; it never replaces it. Omit it to let mcp drive it.
 #     integrations: [neon, railway, vercel]
 #

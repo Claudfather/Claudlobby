@@ -760,9 +760,9 @@ def _checked_fragment_leaves(fragments: dict[str, object]):
     the fragment-walk SSOT shared by the same two callers. Fragment leaves carry no
     posture (all CHECK, never word-split); a ``url`` leaf is a URL by grammar rule 1
     (``file://`` still denies its path part)."""
-    for name, fragment in fragments.items():
+    for file, fragment in fragments.items():
         for _segments, display, value in _walk_source_leaves(fragment):
-            yield f"library/mcp/{name}.json {display}", value
+            yield f"{file} {display}", value
 
 
 def _mcp_fragment_findings(

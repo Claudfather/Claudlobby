@@ -8,7 +8,7 @@ import logging
 import os
 from pathlib import Path
 
-from .. import mcp_direct
+from .. import connectors, mcp_direct
 from ..mcp_grammar import GrammarUnavailable, grammar
 from ..composer import compose_bot, compose_fleet
 from ..source_state import (
@@ -174,15 +174,17 @@ def connector_packages(paths, fleet, g, launch):
     unreadable: set[str] = set()
     for bot in fleet.bots.values():
         for entry in bot.mcp:
-            frag_path = paths.find_library_file("mcp", entry.name, ".json")
-            if frag_path is None:
+            server = connectors.find_server(paths, entry.name)
+            if server is None:
                 continue
             try:
-                frag = _json.loads(frag_path.read_text())
-            except _json.JSONDecodeError:
+                entries = server.entries
+            except ValueError as exc:
+                if not isinstance(exc.__cause__, _json.JSONDecodeError):
+                    raise
                 continue
-            as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
-            for k, v in g.servers_in(frag):
+            as_of = mcp_direct.fragment_as_of(server, paths)
+            for k, v in entries.items():
                 runtime = v.get("command")
                 if runtime not in g.WARM_RUNTIMES or "args" not in v:
                     continue

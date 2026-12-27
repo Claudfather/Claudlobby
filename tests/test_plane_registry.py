@@ -784,6 +784,25 @@ def test_library_walk_discovers_integrations(tmp_path, *, scratch_plane_env):
     assert "shared/integrations/github-app" in aliases
 
 
+def test_a_shipped_service_is_recorded_as_the_server_and_the_guide_in_its_folder(tmp_path):
+    """The two names a bot's equipment uses (#3402): under any other a service in use would read as unused.
+    A folder without a server has no server's row, and a fleet's own files keep theirs."""
+    from claudlobby.plane.registry_emit import library_items
+
+    fleet_dir = tmp_path / "local/own"
+    for name in ("mcp/github.json", "integrations/mine.md"):
+        (fleet_dir / "library" / name).parent.mkdir(parents=True)
+        (fleet_dir / "library" / name).write_text("{}")
+    items, skipped = library_items(Paths(root=tmp_path, fleet_dir=fleet_dir, package=source_package()), "own", None)
+    held = dict(items)
+    assert skipped == 0 and len(held) == len(items)
+    assert {"shared/mcp/github", "shared/integrations/github", "shared/integrations/vercel",
+            "own/mcp/github", "own/integrations/mine"} <= set(held)
+    assert "shared/mcp/vercel" not in held and not [alias for alias in held if "/connectors/" in alias]
+    assert (held["shared/mcp/github"]["category"], held["shared/mcp/github"]["source_tier"]) == ("mcp", "shared")
+    assert held["own/mcp/github"]["source_tier"] == "fleet-overlay"
+
+
 def test_library_walk_records_voices_and_skips_folder_instructions(tmp_path):
     """#2150: voices are a library folder now, so the discovered walk records
     each packaged voice. The folder's CLAUDE.md/AGENTS.md describe it and are

@@ -195,7 +195,8 @@ class TestCheckNpxCacheRefusesRatherThanGuessing:
         or half-updated install."""
         root = tmp_path / "clroot"
         write_bot_mcp(root, {"demo": launched("demo", "npx", "-y", PKG)})
-        shutil.copytree(REPO_ROOT / "claudlobby/_runtime_scripts", root / "lib")
+        shutil.copytree(REPO_ROOT / "claudlobby/_runtime_scripts", root / "lib",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         (root / "lib" / absent).unlink()
         r = subprocess.run(
             ["bash", str(root / "lib" / "check-npx-cache.sh")],

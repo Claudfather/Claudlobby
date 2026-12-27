@@ -176,6 +176,9 @@ def register_subparsers(sub, argv=()) -> None:
     waiting_tick.add_argument("tick_fleet", metavar="FLEET")
     waiting_tick.set_defaults(func=_command("waiting_messages", "tick"))
 
+    boot_tick = sub.add_parser("_host-boot-tick")
+    boot_tick.set_defaults(func=_command("host_boots", "tick"))
+
     creds_tick = sub.add_parser("_creds-check-tick")
     creds_tick.add_argument("tick_fleet", metavar="FLEET")
     creds_tick.set_defaults(func=_command("host_credentials", "tick"))

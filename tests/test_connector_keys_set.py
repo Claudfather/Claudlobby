@@ -114,6 +114,13 @@ def test_a_bot_that_restarts_for_one_key_is_not_said_to_have_had_another(pair, s
     assert "  tester was restarted and runs with the new key.\n" in linear
 
 
+def test_a_restart_that_was_not_recorded_is_told_once_with_a_key_that_it_was_for(pair, set_key):
+    pair.started("tester", TOKEN="")
+    pair.unrecorded.add("tester")
+    out = set_key(NEW_TOKEN, "2", NEW_KEY, "yes", "yes", words=(*PAIR, KEY))[1]
+    assert "The restart of tester was not recorded, " in out.split("\n\n")[3] and out.count("not recorded") == 1
+
+
 def test_an_old_key_that_another_name_takes_over_stays(pair, set_key):
     """Each one's old key is looked for among the new values of the others too."""
     out = set_key(OLD_KEY, "2", TOKEN, "yes", "yes", words=(*PAIR, KEY))[1]

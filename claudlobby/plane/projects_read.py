@@ -4,7 +4,7 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
 
     {"version": 1,
      "teams": [{"fleet": str,
-                "editable": null | "bot_projects" | "not_a_project_team" | "team_file_edited",
+                "editable": null | "bot_projects" | "not_a_project_team" | "team_file_edited" | "team_file_elsewhere",
                 "projects": [{"name": str,
                               "origin": {"local": str} | {"github": "OWNER/NAME"},
                               "merge": str, "tier": str,
@@ -18,15 +18,15 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
      "more": bool,
      "unread": [fleet]}
 
-* ``teams`` lists every committed team whose declaration is under ``<root>/local/``. A project is any a
-  bot of the team keeps (the union over its bots), at most 20 per team, by name; the team's own ``more``
+* ``teams`` lists every committed team. A project is any a bot of the team keeps (the union over its bots), at most 20 per team, by name; the team's own ``more``
   is true when it has others. ``unread`` names the ones that could not be read, which are not in
   ``teams``: a repository's ``teams`` cannot count them either. A team whose record does not say where its
   declaration is counts as one of these.
 * ``editable`` says why the team's projects cannot be changed from the workspace, else null:
-  ``bot_projects`` (a bot has a ``projects`` list of its own), ``not_a_project_team`` (no
-  ``defaults.projects``) and ``team_file_edited`` (the declaration or projects.yaml on disk is not what
-  was published).
+  ``team_file_elsewhere`` (the declaration is not under ``<root>/local/``), ``bot_projects`` (a bot has a
+  ``projects`` list of its own), ``not_a_project_team`` (no ``defaults.projects``) and ``team_file_edited``
+  (the declaration or projects.yaml on disk is not what was published, or its list is written in a way that
+  the change cannot take: on one line, or with an anchor or alias).
 * ``removable`` is false, and ``why`` says so, for a GitHub project (``github_project``: the workspace
   shows it and does not change it) and for a project a declared projects.yaml lists under its name
   (``project_has_bar``: it carries its own done bar there).
@@ -36,19 +36,18 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
   ``unknown`` for every team, since it may be any team's. ``failed`` carries core's own
   unfinished-update line. Of a ``refused`` one nothing was stopped or changed, and ``busy`` names the bots
   that were at work for its whole wait.
-* ``local`` lists the bare repositories ``~/claudfather-projects/*.git`` that have a valid name, belong
-  to this account, are not links and have ``main``: at most 50, and ``more`` is true past that or when
-  the time budget ran out.
+* ``local`` lists the repositories ``~/claudfather-projects/*.git`` that have a valid name and that a team
+  can be given (``git_projects.usable_local_project``, which the change itself asks): at most 50, and
+  ``more`` is true past that or when the time budget ran out.
 
 Time: git runs on bot-writable copies, so each call has one second inside a two second budget for the
 whole read. Copies not read in time are ``unknown``; repositories not listed in time set ``more``.
 """
 import os
 from pathlib import Path
-import stat
 import time
 
-from ..git_projects import COPY_READ_SECONDS, PROJECTS_FOLDER, ProjectGitError, branch_tip, copy_state, git_timeout
+from ..git_projects import COPY_READ_SECONDS, PROJECTS_FOLDER, ProjectGitError, copy_state, git_timeout, usable_local_project
 from .owner_access import AccessUnavailable
 
 #: Projects one team lists, and repositories ``local`` lists.
@@ -92,9 +91,13 @@ def change_record(installation, root):
         raise RecordUnread() from exc
 
 
-def _editable(item):
+def _editable(root, item):
     """Why this team's projects cannot be changed from the workspace, else None."""
     import yaml
+    from ..mission_edit import MissionError
+    from ..projects_edit import ProjectsRefused, _sequence
+    if not Path(item["manifest"]).is_relative_to(Path(root) / "local"):
+        return "team_file_elsewhere"
     try:
         authored = Path(item["manifest"]).read_bytes()
         listed = Path(item["manifest"]).with_name("projects.yaml")
@@ -102,16 +105,11 @@ def _editable(item):
         frozen = item["projects"].encode() if item["projects"] is not None else None
         if authored != item["fleet"].encode() or present != frozen:
             return "team_file_edited"
-        document = yaml.safe_load(authored)
-    except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError):
+        _sequence(authored.decode())
+    except ProjectsRefused as exc:
+        return exc.code
+    except (MissionError, OSError, ValueError, AttributeError, TypeError, RecursionError, yaml.YAMLError):
         return "team_file_edited"
-    fleet = document.get("fleet") if isinstance(document, dict) else None
-    bots = fleet.get("bots") if isinstance(fleet, dict) else None
-    if isinstance(bots, dict) and any(isinstance(bot, dict) and "projects" in bot for bot in bots.values()):
-        return "bot_projects"
-    defaults = fleet.get("defaults") if isinstance(fleet, dict) else None
-    if not isinstance(defaults, dict) or not defaults.get("projects"):
-        return "not_a_project_team"
     return None
 
 
@@ -139,14 +137,14 @@ def _team(root, package, fleet, item, change, unknown, deadline, home):
     shown = {"state": "unknown" if unknown else "none", "request_id": None, "line": None, "busy": []}
     if change is not None and change[0] == fleet:
         shown = dict(zip(("state", "request_id", "line", "busy"), change[1:]))
-    return {"fleet": fleet, "editable": _editable(item), "projects": rows, "change": shown,
+    return {"fleet": fleet, "editable": _editable(root, item), "projects": rows, "change": shown,
             "more": len(kept) > TEAM_LIMIT}, kept
 
 
-def _local(teams_projects, home, deadline):
-    """The bare repositories under ``~/claudfather-projects``, as ``(rows, more)``. The deadline is
-    checked for every entry; a repository whose git read fails or runs out of time is skipped, and
-    the list then says there is more."""
+def _local(teams_projects, home, root, deadline):
+    """The repositories under ``~/claudfather-projects`` that a team can be given, as ``(rows, more)``. The
+    deadline is checked for every entry; a repository whose git read fails or runs out of time is skipped,
+    and the list then says there is more."""
     folder = home / PROJECTS_FOLDER
     try:
         with os.scandir(folder) as entries:
@@ -169,18 +167,12 @@ def _local(teams_projects, home, deadline):
             continue
         path = folder / entry
         try:
-            status = os.lstat(path)
-        except OSError:
-            continue
-        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
-            continue
-        try:
             with git_timeout(min(COPY_READ_SECONDS, remaining)):
-                has_main = branch_tip(path, "main") is not None
+                usable = usable_local_project(path, root)
         except ProjectGitError:
             more = True  # git ran out of time or could not run for this one: skip it
             continue
-        if not has_main:
+        if not usable:
             continue
         if len(rows) == LOCAL_LIMIT:
             return rows, True
@@ -209,14 +201,11 @@ def read_projects(root, package):
     for fleet in sorted(snapshot["fleets"]):
         item = snapshot["fleets"][fleet]
         try:
-            manifest = Path(item["manifest"])
-            if manifest == Path(root) / "fleet.yaml" or not manifest.is_relative_to(Path(root) / "local"):
-                continue
             row, kept = _team(root, package, fleet, item, change, unknown, deadline, home)
         except Exception:
             unread.append(fleet)
             continue
         teams.append(row)
         held[fleet] = kept
-    local, more = _local(held, home, deadline)
+    local, more = _local(held, home, root, deadline)
     return {"version": 1, "teams": teams, "local": local, "more": more, "unread": unread}

@@ -7,7 +7,7 @@ skills: [printify]          # this skill: reads + draft-first writes
 integrations: [printify]    # the guide, and the PRINTIFY_* env contract that doctor checks
 ```
 
-**The Printify MCP server is deprecated.** `library/mcp/printify.json` stays in the library so that a bot that still lists `mcp: [printify]` keeps composing and running. Its read tools are allowed by the fragment's own `_permissions_contract`, its writes ask, and `config validate` warns `mcp-deprecated`, naming the bots that list it. The `printify` integration grants no `mcp__printify__` tool. List the skill and the integration instead, and nothing new should list the MCP.
+**The Printify MCP server is deprecated.** `server:` in `library/connectors/printify/connector.yaml` stays in the library so that a bot that still lists `mcp: [printify]` keeps composing and running. Its read tools are allowed by the fragment's own `server.tools`, its writes ask, and `config validate` warns `mcp-deprecated`, naming the bots that list it. The `printify` integration grants no `mcp__printify__` tool. List the skill and the integration instead, and nothing new should list the MCP.
 
 ## What the skill covers
 
@@ -19,9 +19,9 @@ When a read must be complete or trustworthy, this skill is authoritative: it ret
 
 ## Env contract
 
-`PRINTIFY_API_KEY` (secret) and `PRINTIFY_SHOP_ID`, declared by `library/integrations/printify.md` and read from the fleet-tier `.env`. The deprecated MCP fragment declares the same two vars, so a bot moving off it keeps its `.env` as it is.
+`PRINTIFY_API_KEY` (secret) and `PRINTIFY_SHOP_ID`, declared by `library/connectors/printify/connector.yaml` and read from the fleet-tier `.env`. The deprecated MCP fragment declares the same two vars, so a bot moving off it keeps its `.env` as it is.
 
 ## Related
 - `library/skills/printify/SKILL.md` — this skill: usage, permissions, and the draft-first rules.
-- `library/integrations/printify.md` — the integration: env contract, permissions and the API reference.
-- `library/mcp/printify.json` — the deprecated MCP fragment.
+- `library/connectors/printify/` — the integration: env contract, permissions and the API reference.
+- `server:` in `library/connectors/printify/connector.yaml` — the deprecated MCP fragment.

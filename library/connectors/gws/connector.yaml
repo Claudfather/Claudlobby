@@ -1,0 +1,65 @@
+title: Google Workspace (Gmail + Calendar)
+
+server:
+  command: uvx
+  args: [--from, workspace-mcp==2.10.2, workspace-mcp, --tools, gmail, calendar]
+  env:
+    GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID}
+    GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET}
+    WORKSPACE_MCP_CREDENTIALS_DIR: ${CREDENTIALS_DIR}
+    USER_GOOGLE_EMAIL: ${EMAIL}
+    WORKSPACE_MCP_PORT: ${PORT}
+  as_of: 2026-12-19
+  keys:
+    GOOGLE_OAUTH_CLIENT_ID:
+      description: Google OAuth client ID
+      level: fleet
+      secret: true
+    GOOGLE_OAUTH_CLIENT_SECRET:
+      description: Google OAuth client secret
+      level: fleet
+      secret: true
+      docs:
+        - https://developers.google.com/identity/openid-connect/reference
+        - https://developers.google.com/identity/protocols/oauth2/web-server
+      read: 2026-12-19
+      check:
+        kind: http
+        # The client signs people in; it reaches no mailbox by itself. So this
+        # asks Google to renew a sign-in that does not exist: a client Google
+        # accepts is told the sign-in is wrong, and a client it refuses is told
+        # that instead. Each person's own sign-in is not read.
+        request: POST https://oauth2.googleapis.com/token
+        form:
+          client_id: ${GOOGLE_OAUTH_CLIENT_ID}
+          client_secret: ${GOOGLE_OAUTH_CLIENT_SECRET}
+          grant_type: refresh_token
+          refresh_token: no-such-sign-in
+        error: error
+        codes:
+          works: [invalid_grant]
+          rejected: [invalid_client, unauthorized_client, deleted_client, disabled_client]
+        means: Google accepts the OAuth client. Whether each person is still signed in is not tested
+        needs: renew the sign-ins of the people whose mail and calendar the bot reads
+    CREDENTIALS_DIR:
+      description: OAuth credentials directory
+      level: fleet
+      secret: false
+      scope: instance
+    EMAIL:
+      description: Google email address
+      level: fleet
+      secret: false
+      scope: instance
+    PORT:
+      description: MCP server port
+      level: fleet
+      secret: false
+      scope: instance
+  tools:
+    all:
+      [search_gmail_messages, get_gmail_message_content, get_gmail_messages_content_batch, get_gmail_thread_content,
+       get_gmail_threads_content_batch, get_gmail_attachment_content, draft_gmail_message, send_gmail_message,
+       list_gmail_labels, list_gmail_filters, manage_gmail_label, manage_gmail_filter, modify_gmail_message_labels,
+       batch_modify_gmail_message_labels, get_events, manage_event, list_calendars, query_freebusy, manage_focus_time,
+       manage_out_of_office, start_google_auth]

@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .connectors import Server
 from .paths import Paths, load_lib_module
 
 log = logging.getLogger(__name__)
@@ -51,12 +52,10 @@ _INSTALLER_VARS = frozenset(
 )
 _INSTALLER_VAR_PREFIXES = ("LC_", "XDG_", "npm_config_", "NPM_CONFIG_", "UV_")
 
-#: The fragment key that dates its pin (1e): the day the pin was last checked.
-AS_OF_KEY = "_resolve_as_of"
 
-
-def fragment_as_of(frag: dict, paths: Paths, where: object = "") -> str:
-    """A fragment's ``_resolve_as_of`` date, or "" when it has none.
+def fragment_as_of(server: Server, paths: Paths) -> str:
+    """A fragment's ``_resolve_as_of``, the day its pin was last checked (1e),
+    or "" when it has none.
 
     A value that is not a real YYYY-MM-DD date is left out with a warning, so
     the server composes and starts as an undated one rather than not at all:
@@ -64,27 +63,21 @@ def fragment_as_of(frag: dict, paths: Paths, where: object = "") -> str:
     `is_date` decides, so the two cannot disagree; the composer and
     `host cache warm` both read the date here.
     """
-    value = frag.get(AS_OF_KEY) if isinstance(frag, dict) else None
-    if value is None:
+    if server.as_of is None:
         return ""
-    if launcher(paths).is_date(value):
-        return value
+    if launcher(paths).is_date(server.as_of):
+        return server.as_of
     log.warning(
-        "%s%s %r is not a YYYY-MM-DD date; its server starts with no date",
-        f"{where}: " if where else "",
-        AS_OF_KEY,
-        value,
+        "%s: _resolve_as_of %r is not a YYYY-MM-DD date; its server starts with no date",
+        server.path,
+        server.as_of,
     )
     return ""
 
 
-#: The fragment key naming a script among the install's runtime scripts that
-#: the launcher starts in place of the server, handing it the server's command.
-WRAPPER_KEY = "_wrapper"
-
-
-def fragment_wrapper(frag: dict, paths: Paths, where: object = "") -> str:
-    """The install path of a fragment's ``_wrapper`` script, or "" when it has none.
+def fragment_wrapper(server: Server, paths: Paths) -> str:
+    """The install path of a fragment's ``_wrapper``, or "" when it has none: a
+    script among the install's runtime scripts that starts in place of the server.
 
     The launcher resolves the server's command as for any other server (its
     dated copy, else npx or uvx as of the date) and then runs this script with
@@ -97,7 +90,7 @@ def fragment_wrapper(frag: dict, paths: Paths, where: object = "") -> str:
     composition reads (``paths.lib``), which are the ones that land at the
     path written.
     """
-    value = frag.get(WRAPPER_KEY) if isinstance(frag, dict) else None
+    value = server.wrapper
     if value is None:
         return ""
     if (
@@ -106,12 +99,12 @@ def fragment_wrapper(frag: dict, paths: Paths, where: object = "") -> str:
         or value in ("", ".", "..")
     ):
         raise ValueError(
-            f"{where}: {WRAPPER_KEY} {value!r} is not the file name of one of the "
+            f"{server.path}: _wrapper {value!r} is not the file name of one of the "
             "install's runtime scripts"
         )
     if not (paths.lib / value).is_file():
         raise ValueError(
-            f"{where}: {WRAPPER_KEY} {value!r} names no file among the install's "
+            f"{server.path}: _wrapper {value!r} names no file among the install's "
             f"runtime scripts ({paths.lib / value} is missing)"
         )
     return str(paths.package.runtime_native / value)

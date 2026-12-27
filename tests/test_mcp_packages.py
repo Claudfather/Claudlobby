@@ -263,22 +263,31 @@ class TestFindingMessages:
 class TestAgainstTheShippedLibrary:
     """Structural, plus the one guard the module docstring names."""
 
+    @staticmethod
+    def _rows():
+        from claudlobby import connectors
+        from claudlobby.paths import Paths
+        from tests.package_fixtures import source_package
+
+        found = connectors.servers(Paths(root=REPO_ROOT, package=source_package()))
+        return g.declared_packages([(server.file, server.entries) for server in found])
+
     def test_no_shipped_fragment_launches_an_unpinned_npx_package(self):
         # #1890: an unversioned `npx -y <pkg>` runs whatever the registry serves
         # at boot on every bot equipping the fragment, and an unscoped name
         # nobody owns can be claimed by anyone (printify-mcp was one). #1058's
         # own predicate, over the whole shipped library.
-        rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])
+        rows = self._rows()
         unpinned = {f.fragment for f in mp.pinning_findings(rows) if f.runtime == "npx"}
         # No allowance: the one exception, spotify.json, named a package npm
         # does not have and was removed under fork F15 (#3495).
         assert unpinned == set(), sorted(unpinned)
 
     def test_every_shipped_fragment_is_readable_by_the_grammar(self):
-        rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])
+        rows = self._rows()
         assert rows, "positive control: the shared library declares packages"
         for frag, server, runtime, spec, bare, pinned, argv in rows:
-            assert Path(frag).is_file()
+            assert frag == f"{server}/connector.yaml"
             assert runtime in g.WARM_RUNTIMES
             assert spec and bare
             assert isinstance(pinned, bool)

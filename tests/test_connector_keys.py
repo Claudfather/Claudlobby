@@ -1146,6 +1146,17 @@ def test_a_restart_that_fails_stops_neither_the_next_one_nor_the_word_that_it_is
     assert "was restarted" not in _line(out, "tester") and "was restarted" in _line(out, "writer")
 
 
+def test_a_restart_that_was_not_recorded_is_told_whether_the_bot_is_back_or_not(crew, set_key):
+    from claudlobby.bot_operations import BotLifecycleError
+
+    crew.unrecorded.add("writer")
+    crew.refuses["tester"] = BotLifecycleError("it was not seen to come up", recording="degraded")
+    status, out, _shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["lead", "tester", "writer"]
+    told = "The restart of {} was not recorded, so the events don't show who asked for it.\n"
+    assert [out.count(told.format(bot)) for bot in crew.restarts] == [0, 1, 1]
+
+
 def test_a_save_that_fails_says_that_nothing_was_saved(crew, set_key, monkeypatch):
     def full(*_args, **kwargs):
         if not kwargs.get("check_only"):

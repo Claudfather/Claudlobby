@@ -190,9 +190,12 @@ def load_library_item(path: Path) -> LibraryItem | None:
     """
     if not path.is_file():
         return None
-    text = path.read_text()
-    fm, body = parse_frontmatter(text)
-    title = fm.get("title") or _derive_title(path.stem)
+    return library_item(path, *parse_frontmatter(path.read_text()))
+
+
+def library_item(path: Path, fm: dict, body: str) -> LibraryItem:
+    """:func:`load_library_item`, for a file that is already read."""
+    title = str(fm.get("title") or _derive_title(path.stem))
     description = fm.get("description")
     body = body.rstrip()
     body = _strip_leading_title_heading(body, title)
@@ -324,12 +327,12 @@ _RULE_RE = re.compile(r"mcp__[^*]*\*?|[A-Z][A-Za-z0-9]*(?:\(.+\))?")
 
 
 def _read_tool_grants(
-    md_path: Path, key: str = "tool_grants", source: str = ""
+    fm: dict, key: str = "tool_grants", source: str = ""
 ) -> list[str]:
     """Read the additive ``tool_grants`` list from a markdown file's frontmatter.
 
     Shared by skills (``<skill>/SKILL.md``) and integrations (``<name>.md``). Returns
-    ``[]`` when the file, its frontmatter, or the ``tool_grants`` list is absent.
+    ``[]`` when the ``tool_grants`` list is absent.
     ``key`` reads a sibling rule list the same way (#2476): ``ask_grants``, rules
     that always prompt, or ``deny_grants``, rules that always refuse.
 
@@ -340,12 +343,6 @@ def _read_tool_grants(
     ``tool_grants`` stays lenient, read as ``[]`` when it is not a list: a grant
     dropped there withholds a tool, and ``validate`` reports its shape.
     """
-    if not md_path.is_file():
-        return []
-    try:
-        fm, _ = parse_frontmatter(md_path.read_text())
-    except OSError:
-        return []
     grants = fm.get(key)
     if key in _RULE_LISTS and key in fm:
         return _rule_list(grants, f"{source} {key}".lstrip())
@@ -401,6 +398,11 @@ def library_requires(md_path: Path) -> dict[str, list[str]]:
         fm, _ = parse_frontmatter(md_path.read_text())
     except OSError:
         return {}
+    return requires_in(fm)
+
+
+def requires_in(fm: dict) -> dict[str, list[str]]:
+    """:func:`library_requires`, for a frontmatter that is already read."""
     requires = fm.get("requires")
     if not isinstance(requires, dict):
         return {}
@@ -415,7 +417,11 @@ def _read_skill_grants(
     skill_dir: Path, key: str = "tool_grants", source: str = ""
 ) -> list[str]:
     """Read a skill's ``tool_grants`` (or ``key``) from its ``SKILL.md`` marker (never sibling files)."""
-    return _read_tool_grants(skill_dir / "SKILL.md", key, source)
+    try:
+        fm, _ = parse_frontmatter((skill_dir / "SKILL.md").read_text())
+    except OSError:
+        return []
+    return _read_tool_grants(fm, key, source)
 
 
 def skill_copy_lacks(paths, skill_dir: Path) -> dict[str, list[str]]:
@@ -440,15 +446,6 @@ def skill_copy_lacks(paths, skill_dir: Path) -> dict[str, list[str]]:
         if lost:
             lacks[key] = lost
     return lacks
-
-
-def integration_tool_grants(paths, name: str) -> list[str]:
-    """Read a single integration's additive ``tool_grants`` list (F2) from ``<name>.md``.
-
-    Returns ``[]`` when the integration file, or the field, is absent.
-    """
-    int_path = paths.find_library_file("integrations", name, ".md")
-    return _read_tool_grants(int_path) if int_path is not None else []
 
 
 def parse_guardrail_permissions(path: Path) -> ExpertisePermissions | None:
@@ -566,36 +563,6 @@ def iter_guardrail_permissions(
             gpath = paths.find_library_file("guardrails", entry, ".md")
             perms = parse_guardrail_permissions(gpath) if gpath is not None else None
             out.append((entry, perms))
-    return out
-
-
-def iter_integration_grants(
-    paths, equipped: list[str], key: str = "tool_grants"
-) -> list[tuple[str, list[str]]]:
-    """Resolve equipped integration entries to ``(display_name, tool_grants)`` pairs.
-
-    Handles ``name`` / ``dir/name`` (a single integration) and ``dir/`` (folder-expansion
-    — every ``.md`` beneath it), so grant contracts in expanded folders are validated too.
-    ``key`` reads ``ask_grants`` or ``deny_grants`` instead (#2476); a list of those
-    that would not compose as written raises ``ValueError`` naming the integration.
-    """
-    out: list[tuple[str, list[str]]] = []
-    for entry in equipped:
-        if entry.endswith("/"):
-            base = entry.rstrip("/")
-            for rel_key, ipath in paths.expand_library_folder(
-                "integrations", base
-            ).items():
-                name = f"{base}/{rel_key}" if base else rel_key
-                out.append((name, _read_tool_grants(ipath, key, f"integration '{name}'")))
-        else:
-            ipath = paths.find_library_file("integrations", entry, ".md")
-            grants = (
-                _read_tool_grants(ipath, key, f"integration '{entry}'")
-                if ipath is not None
-                else []
-            )
-            out.append((entry, grants))
     return out
 
 
