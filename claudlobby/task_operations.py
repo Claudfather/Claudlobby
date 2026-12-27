@@ -254,10 +254,13 @@ def workstream_closed(conn, *, fleet_uid, workstream_id, moves=None, held=None):
     workstream holds a task, or a move took one out of it, and every task it
     holds has ended (the task reducer's first terminal fact). Its tasks are
     the ones after moves (``task_state.workstream_task_ids``); *moves* is the
-    fleet's ``read_moves`` when the caller already holds them, and *held* what
-    ``workstream_task_ids`` answers for this workstream. Admit's join, a
+    fleet's ``read_moves`` when the caller already holds them. Admit's join, a
     move and the workstream backfill (``workstream_operations.backfill_plan``)
-    read this one predicate.
+    read this one predicate. *held* is what ``workstream_task_ids`` answered
+    for this workstream, only for a read of many workstreams
+    (``plane.goals_read``) that got it, the moves and the tasks in one read
+    transaction; a command that writes leaves it out and looks for itself, so
+    that no decision rests on an older look.
     """
     ended = {row[0] for row in conn.execute(
         "SELECT DISTINCT event FROM events WHERE kind='workstream' AND workstream_id=?"

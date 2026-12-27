@@ -12,19 +12,26 @@ TITLE, OPEN = 300, 200
 
 #: The ID of a task's own workstream (``workstream_operations.TASK_WORKSTREAM_ID``), as SQLite matches it.
 OWN = "ws_" + "[0-9a-f]" * 32
-_NAMED = f" WHERE w.fleet_uid = ? AND w.workstream_id NOT GLOB '{OWN}'"
+_NAMED = f"workstream_id NOT GLOB '{OWN}'"
 
 
 def open_goals(conn, fleet_uid: str) -> dict:
-    """``goals``, newest first, and ``more_goals`` when there may be others; ``goals`` is None when they can't be read."""
+    """``goals``, newest first, and ``more_goals`` when there may be others; ``goals`` is None when they can't be read.
+
+    *conn* is inside a read transaction. A team without a goal costs no look through its tasks."""
     from ..task_operations import workstream_closed
 
+    # Nearly every workstream is a task's own, so the few others are picked out in the index of the IDs alone. The
+    # "+" keeps SQLite from going through all of them in the order of that number instead.
     rows = conn.execute("SELECT w.workstream_id, w.title, i.alias FROM workstreams w LEFT JOIN identity_registry i"
-                        " ON i.uid = w.opened_by_uid" + _NAMED + " ORDER BY w.ingest_seq DESC LIMIT ?",
-                        (fleet_uid, LOOKED + 1)).fetchall()
+                        " ON i.uid = w.opened_by_uid WHERE w.fleet_uid = ? AND w.workstream_id IN"
+                        f" (SELECT workstream_id FROM workstreams WHERE {_NAMED})"
+                        " ORDER BY +w.ingest_seq DESC LIMIT ?", (fleet_uid, LOOKED + 1)).fetchall()
     goals, more = [], len(rows) > LOOKED
+    if not rows:
+        return {"goals": goals, "more_goals": more}
     try:
-        moves = read_moves(conn, fleet_uid=fleet_uid) if rows else ()
+        moves = read_moves(conn, fleet_uid=fleet_uid)
         held = tasks_by_workstream(conn, fleet_uid=fleet_uid, workstream_ids=[row[0] for row in rows], moves=moves)
         for goal, title, by in rows[:LOOKED]:
             if workstream_closed(conn, fleet_uid=fleet_uid, workstream_id=goal, moves=moves,
@@ -45,6 +52,6 @@ def open_goals(conn, fleet_uid: str) -> dict:
 
 def goal_of(conn, fleet_uid: str, workstream_id: str | None) -> dict | None:
     """The goal a task with this ``workstream_id`` is part of, also once it is closed; None for a task that has none."""
-    row = conn.execute("SELECT w.workstream_id, w.title FROM workstreams w" + _NAMED + " AND w.workstream_id = ?",
-                       (fleet_uid, workstream_id)).fetchone()
+    row = conn.execute("SELECT workstream_id, title FROM workstreams WHERE workstream_id = ? AND fleet_uid = ? AND "
+                       + _NAMED, (workstream_id, fleet_uid)).fetchone()
     return row and {"id": row[0], "title": shortened(row[1], TITLE)}

@@ -7,9 +7,10 @@ import pytest
 from claudlobby import task_operations as tasks, workstream_operations as ws
 from claudlobby.plane import goals_read, view
 from claudlobby.report_payload import ReportPayload
-from claudlobby.task_state import TaskStateError
+from claudlobby.task_state import TaskStateError, read_moves, tasks_by_workstream, workstream_task_ids
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_workstream_backfill import _open
+from tests.test_workstream_id_across_teams import _team
 
 
 @pytest.fixture
@@ -119,6 +120,45 @@ def test_a_long_title_is_cut_and_a_long_list_says_that_there_are_more(team, monk
              request_id=str(uuid4()))
     shown = team.goals()[0]["title"]
     assert len(shown) <= goals_read.TITLE and shown.endswith("…") and long.startswith(shown[:-1])
+
+
+def test_a_team_without_a_goal_costs_no_look_through_its_tasks(team, monkeypatch):
+    team.task("Fix the footer")
+
+    def looked(*_args, **_words):
+        raise AssertionError("it looked through the tasks for goals")
+    for name in ("read_moves", "read_tasks", "tasks_by_workstream"):
+        monkeypatch.setattr(goals_read, name, looked)
+    answer = team.list()
+    assert (answer["goals"], answer["more_goals"], len(answer["tasks"])) == ([], False, 1)
+
+
+def test_one_look_for_many_workstreams_answers_as_a_look_for_each(team):
+    ctx, conn = team.ctx, team.conn
+    other = _team(conn, ctx.root, ctx.host_uid, "beta")
+    here, there, empty, emptied, ended = (_open(ctx, title) for title in ("Here", "There", "Empty", "Emptied", "Ended"))
+    theirs = _open(other, "Theirs")
+    tasks.admit(other, str(uuid4()), title="Not ours", workstream_id=theirs)
+    stays, late, first, second, left, done = (team.task(title, goal) for title, goal in (
+        ("Stays", here), ("Late", here), ("First", there), ("Second", there), ("Left", emptied), ("Done", ended)))
+    team.finish(done)
+    for task, goal in ((left, there), (late, there), (second, here), (late, here), (late, there)):
+        tasks.move(ctx, str(uuid4()), task, workstream_id=goal, reason="It belongs there.")
+    asked = (here, there, empty, emptied, ended, "ws-unknown", theirs, ws.task_workstream_id(first))
+    together = tasks_by_workstream(conn, fleet_uid=ctx.fleet_uid, workstream_ids=asked)
+    # Those admitted into it come first, in that order, then those that moves brought, the newest move last.
+    assert together == {here: ((stays, second), True), there: ((first, left, late), True), empty: ((), False),
+                        emptied: ((), True), ended: ((done,), False), "ws-unknown": ((), False), theirs: ((), False),
+                        ws.task_workstream_id(first): ((), False)}
+    moves = read_moves(conn, fleet_uid=ctx.fleet_uid)
+    assert together == tasks_by_workstream(conn, fleet_uid=ctx.fleet_uid, workstream_ids=asked, moves=moves)
+    for goal in asked:
+        assert together[goal] == workstream_task_ids(conn, fleet_uid=ctx.fleet_uid, workstream_id=goal)
+        closed = [tasks.workstream_closed(conn, fleet_uid=ctx.fleet_uid, workstream_id=goal, **more)
+                  for more in ({}, {"moves": moves, "held": together[goal]})]
+        assert closed == [{emptied: "closed: a move took its last task out of it",
+                           ended: "closed: every task in it has ended"}.get(goal)] * 2, goal
+    assert tasks_by_workstream(conn, fleet_uid=ctx.fleet_uid, workstream_ids=()) == {}
 
 
 def test_goals_that_cannot_be_read_are_told_as_such_and_the_tasks_still_come(team, monkeypatch):
