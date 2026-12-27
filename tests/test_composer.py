@@ -1286,6 +1286,12 @@ class TestComposeBotConfSecretFiles:
         with pytest.raises(ValueError, match="shell identifier"):
             compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
 
+    def test_refused_variable_is_shown_by_its_plain_start(self, tmp_path):
+        bot = self._bot(secret_files={"MADE-UP name": "files/x.json"})
+        with pytest.raises(ValueError) as refused:
+            compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
+        assert str(refused.value) == "bot.secret_files key 'MADE-UP…' is not a valid shell identifier"
+
     def test_subpath_command_subst_rejected(self, tmp_path):
         """The secret-file path is anchored on FLEET_ROOT and emitted
         double-quoted, so a command substitution in the subpath would execute
@@ -1298,6 +1304,19 @@ class TestComposeBotConfSecretFiles:
         bot = self._bot(secret_files={"K": ".secrets/`id`.json"})
         with pytest.raises(ValueError, match="fleet-relative"):
             compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
+
+    @pytest.mark.parametrize("subpath, wrong", [
+        ("../made-up/x.json", "it has a '..' part"),
+        ("/made-up/x.json", "it begins with '/'"),
+        ("~/made-up/x.json", "it begins with '~'"),
+        ("files/$(made-up)", "it has an empty part or a sign that no plain path has"),
+    ])
+    def test_refused_subpath_is_named_by_its_variable_and_its_mistake(self, tmp_path, subpath, wrong):
+        bot = self._bot(secret_files={"K": subpath})
+        with pytest.raises(ValueError) as refused:
+            compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
+        said = f"bot.secret_files['K'] must be a fleet-relative path of plain path segments, but {wrong} — "
+        assert str(refused.value).startswith(said) and "made-up" not in str(refused.value)
 
     def test_subpath_double_quote_rejected(self, tmp_path):
         bot = self._bot(secret_files={"K": '.secrets/a".json'})
@@ -3873,6 +3892,11 @@ class TestComposeBotConfShellEscaping:
 
         with pytest.raises(ValueError, match="not a valid shell identifier"):
             self._compose(tmp_path, env={"FOO BAR": "x"})
+
+    def test_refused_env_variable_is_shown_by_its_plain_start(self, tmp_path):
+        with pytest.raises(ValueError) as refused:
+            self._compose(tmp_path, env={"MADE-UP name": "x"})
+        assert str(refused.value) == "bot.env key 'MADE-UP…' is not a valid shell identifier"
 
     def test_unsafe_bot_id_raises(self, tmp_path):
 
