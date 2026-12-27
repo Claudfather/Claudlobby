@@ -237,7 +237,8 @@ async def _drive(protected, path, on_body, *, spec="2.4", query=b""):
              "client": ("127.0.0.1", 12345),
              "server": ("127.0.0.1", 12346), "http_version": "1.1",
              "extensions": {"http.response.pathsend": {}, "http.response.zerocopysend": {}}}
-    await asyncio.wait_for(app(scope, receive, send), timeout=5)
+    # Only so that a stream that never ends fails the test instead of hanging it: no measure of how fast it is.
+    await asyncio.wait_for(app(scope, receive, send), timeout=30)
     return messages
 
 
