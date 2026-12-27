@@ -1,5 +1,5 @@
 """Whether one line of a person's words can be shown exactly as it is: no line break, nothing hidden.
-And how a key of a file is named in a line that is printed."""
+And how a key, a value and a mistake of a file are named in a line that is printed."""
 
 import re
 import unicodedata
@@ -27,6 +27,34 @@ def shown_key(key: object) -> str:
     if not start:
         return NOT_A_NAME
     return start if start == str(key) else start + "…"
+
+
+def shown_shape(value: object) -> str:
+    """What ``value`` is, not what it holds: a mapping by its keys, all else by its kind."""
+    if isinstance(value, dict):
+        keys = ", ".join(sorted(map(shown_key, value)))
+        return f"a mapping with the key{'s' if len(value) > 1 else ''} {keys}" if value else "an empty mapping"
+    if isinstance(value, list):
+        return f"a list of {len(value)}" if value else "an empty list"
+    if isinstance(value, str):
+        return "a text" if value else "an empty text"
+    if value is None or isinstance(value, bool):
+        return {None: "nothing", True: "true", False: "false"}[value]
+    return "a number" if isinstance(value, (int, float)) else f"a {type(value).__name__}"
+
+
+#: What PyYAML says of a mistake, as long as it quotes no more of the file than one character. An alias and a tag
+#: are quoted whole; a word in <> is the parser's own.
+_PARSER_WORDS = re.compile(r"""(?:[^'"]|'(?:<[a-z ]+>|\\?[^'])'|"'")*""")
+
+
+def shown_error(error: Exception) -> str:
+    """An error as a printed line says it. A YAML error quotes the line it stands on: here what is wrong and where."""
+    if not hasattr(error, "problem"):
+        return str(error)
+    problem, mark = error.problem, error.problem_mark
+    said = [problem] if problem and _PARSER_WORDS.fullmatch(problem) else []
+    return ", ".join([*said, f"line {mark.line + 1}, column {mark.column + 1}"] if mark else said) or "not readable as YAML"
 
 
 def _unseen(char: str) -> bool:

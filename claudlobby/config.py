@@ -33,7 +33,7 @@ from .known_values import (
 )
 from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
-from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_key, something_to_see
+from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_key, shown_shape, something_to_see
 
 log = logging.getLogger(__name__)
 
@@ -1514,7 +1514,7 @@ def _parse_tools_list(raw_list, *, where: str) -> list[ToolEntry]:
         )
     entries: list[ToolEntry] = []
     seen: set[str] = set()
-    for item in raw_list:
+    for n, item in enumerate(raw_list, 1):
         if isinstance(item, str):
             name, params = item, {}
         elif isinstance(item, dict) and len(item) == 1:
@@ -1524,7 +1524,8 @@ def _parse_tools_list(raw_list, *, where: str) -> list[ToolEntry]:
                 raise ValueError(f"{where}: tool '{name}' config must be a mapping")
             params = dict(cfg.get("params") or {})
         else:
-            raise ValueError(f"{where}: unrecognized tools entry {item!r}")
+            raise ValueError(f"{where}: tools entry {n} has no usable form, got {shown_shape(item)}; "
+                             "write a name, or one name with its settings")
         if name in seen:
             continue
         seen.add(name)
@@ -1624,7 +1625,7 @@ def _check_org_name(org: str, *, where: str, field: str) -> None:
     guard shared by git_credentials and github_app.orgs)."""
     if not _GITHUB_ORG_RE.match(org):
         raise ValueError(
-            f"{where}: {field} value {org!r} is not a valid GitHub org name "
+            f"{where}: {field} is not a valid GitHub org name "
             "(letters, digits, single hyphens) — it is interpolated into the "
             "composed .gitconfig and must not carry config-control characters"
         )
@@ -1648,11 +1649,11 @@ def _parse_credential_sources(raw: object, *, where: str) -> dict[str, str]:
         f"{where}: credential_sources", raw, dict, "{GITHUB_PAT: cli:gh-token}"
     )
     out: dict[str, str] = {}
-    for key, source in mapping.items():
+    for n, (key, source) in enumerate(mapping.items(), 1):
         var = str(key)
         if not SHELL_IDENT_RE.fullmatch(var):
             raise ValueError(
-                f"{where}: credential_sources key '{var}' must be an env var NAME "
+                f"{where}: credential_sources key {n} ({shown_key(var)}) must be an env var NAME "
                 f"(letters, digits, underscore; not starting with a digit)"
             )
         if not isinstance(source, str) or not source:
@@ -1682,19 +1683,20 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
         f"{where}: git_credentials", raw, dict, "{MyOrg: MYORG_GITHUB_PAT}"
     )
     out: dict[str, str] = {}
-    for key, env_name in mapping.items():
+    for n, (key, env_name) in enumerate(mapping.items(), 1):
         org = str(key)
+        field = f"git_credentials key {n} ({shown_key(org)})"
         if "/" in org:
             raise ValueError(
-                f"{where}: git_credentials key '{org}' must be an org name, not "
+                f"{where}: {field} must be an org name, not "
                 f"'org/repo' — credential routing is org-scoped and a repo-scoped "
                 f"key would silently never match"
             )
-        _check_org_name(org, where=where, field="git_credentials key")
+        _check_org_name(org, where=where, field=field)
         if not isinstance(env_name, str) or not SHELL_IDENT_RE.match(env_name):
             raise ValueError(
                 f"{where}: git_credentials['{org}'] must be an env var NAME "
-                f"(e.g. MYORG_GITHUB_PAT), not a token value — got {env_name!r}"
+                f"(e.g. MYORG_GITHUB_PAT), not the token itself"
             )
         # SHELL_IDENT_RE alone cannot catch this: a real token like
         # "ghp_xxx" / "github_pat_xxx" IS a valid shell identifier, so it would
@@ -1761,30 +1763,32 @@ def _parse_github_app(raw: object, *, where: str) -> dict:
         if not isinstance(slug, str) or not _GITHUB_APP_SLUG_RE.match(slug):
             raise ValueError(
                 f"{where}: github_app.slug must be the App URL slug "
-                f"(lowercase letters, digits, hyphens), got {slug!r}"
+                f"(lowercase letters, digits, hyphens)"
             )
         out["slug"] = slug
     if "bot_user_id" in raw and raw["bot_user_id"] is not None:
         if not is_pos_int(raw["bot_user_id"]):
             raise ValueError(
                 f"{where}: github_app.bot_user_id must be a positive integer "
-                f"(the App BOT USER id, not the App id), got {raw['bot_user_id']!r}"
+                f"(the App BOT USER id, not the App id), got {shown_shape(raw['bot_user_id'])}"
             )
         out["bot_user_id"] = raw["bot_user_id"]
     if "orgs" in raw and raw["orgs"] is not None:
         orgs = raw["orgs"]
-        if not isinstance(orgs, list) or not all(isinstance(o, str) for o in orgs):
+        if not isinstance(orgs, list):
             raise ValueError(
-                f"{where}: github_app.orgs must be a list of org names, got {orgs!r}"
+                f"{where}: github_app.orgs must be a list of org names, got {shown_shape(orgs)}"
             )
-        for org in orgs:
-            if "/" in org or not org:
+        for n, org in enumerate(orgs, 1):
+            if not isinstance(org, str) or not org:
+                raise ValueError(f"{where}: github_app.orgs entry {n} must be an org name, got {shown_shape(org)}")
+            if "/" in org:
                 raise ValueError(
-                    f"{where}: github_app.orgs entry {org!r} must be an org name, "
+                    f"{where}: github_app.orgs entry {n} must be an org name, "
                     "not 'org/repo' — credential routing is org-scoped and a "
                     "repo-scoped key would silently never match"
                 )
-            _check_org_name(org, where=where, field="github_app.orgs")
+            _check_org_name(org, where=where, field=f"github_app.orgs entry {n}")
         # De-dup while preserving order: a repeated org would compose duplicate
         # credential/insteadOf sections.
         out["orgs"] = list(dict.fromkeys(orgs))
@@ -2656,15 +2660,13 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             **(defaults.get("secret_files") or {}),
             **(raw.get("secret_files") or {}),
         },
-        # Union defaults ∪ bot, then validate the merged set once. A list of
-        # {path, purpose} mappings — not a dict — so it concatenates rather than
-        # dict-spreads; parse_external_decls dedupes and hardens.
-        external_paths=parse_external_decls(
-            [
-                *(defaults.get("external_paths") or []),
-                *(raw.get("external_paths") or []),
-            ]
-        ),
+        # Union defaults ∪ bot, each list validated on its own, so that a refusal
+        # numbers an entry as it stands in the file. A list of {path, purpose}
+        # mappings — not a dict — so it concatenates rather than dict-spreads.
+        external_paths=list(dict.fromkeys([
+            *parse_external_decls(defaults.get("external_paths") or [], where="defaults: "),
+            *parse_external_decls(raw.get("external_paths") or [], where=f"bot '{name}': "),
+        ])),
         telegram=TelegramConfig(
             handle=tg_raw.get("handle"),
             token_env=tg_raw.get("token_env") or None,  # empty is absent (#2972)
@@ -2741,7 +2743,7 @@ def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsCon
     where = f"bot '{bot_name}': system_defaults"
     if not isinstance(raw, dict):
         raise ValueError(
-            f"{where} must be a mapping such as {{skills: false}}, got {raw!r}; "
+            f"{where} must be a mapping such as {{skills: false}}, got {shown_shape(raw)}; "
             "the fleet-wide switches live under fleet.system_defaults"
         )
     unknown = sorted(shown_key(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
