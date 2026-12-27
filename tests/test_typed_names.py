@@ -5,7 +5,7 @@ Composed in memory; nothing is started. The names are set in the team's own file
 import pytest
 import yaml
 
-from claudlobby import composer
+from claudlobby import bot_edit, composer
 from claudlobby.config import load_fleet_snapshot
 from claudlobby.paths import Paths
 from tests.package_fixtures import git_package
@@ -55,6 +55,20 @@ def test_a_team_without_typed_names_has_the_same_instructions_as_before(composed
     for bot, one in named.items():
         start, rest = one.split("\n" + SAID, 1)
         assert start + "\n\n" + rest.split("\n\n", 1)[1] == told[bot], "nothing else in the file changes"
+
+
+@pytest.mark.parametrize("team, pat, sol", [("Shop", "Max", "Sol"), (None, None, "Sol"), (None, "Max", "Sol"), ("Shop", "Max", None),
+                                            (None, None, "~~~"), (None, None, "`kay`")])
+def test_with_one_more_bot_the_others_gain_its_line_and_nothing_else(composed, team, pat, sol):
+    """``bot_edit`` lets that through for a bot that isn't the lead, with the sentence above it where it is the first."""
+    was, now = composed(team, pat=pat, kay=None), composed(team, pat=pat, kay=None, sol=sol)
+    line, told = composer.name_line("`sol`", sol), [was["kay"].encode(), now["kay"].encode()]
+    assert bot_edit._only_named(*told, line) and bot_edit._only_named(told[0], told[0], line)
+    if line:
+        assert not bot_edit._only_named(*told, None) and not bot_edit._only_named(*told, composer.name_line("`sol`", "Pat"))
+    for more in (told[1] + b"\nMore.", b"More.\n" + told[1], told[1].replace(b"\n\n", b"\n  - `ivo`: Ivo\n\n", 1),
+                 (line or "x").encode() + b"\n" + told[0], told[1].replace(b"goes by", b"answers to") if line else b""):
+        assert not bot_edit._only_named(told[0], more, line)
 
 
 @pytest.mark.parametrize("typed, stands", [

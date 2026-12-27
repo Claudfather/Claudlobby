@@ -597,7 +597,8 @@ has the card, the endings, and what `overview` says while the bot joins, after i
   it. `others` has each bot that may do more from then on, with what, in `can`: the team's `lead`, who may start, stop and look
   after the new one. `bots` are those that restart, as on [a change of a team's card](#changing-a-team-or-a-bot).
 - **What the others may do** is compared before and after, and so are their hooks and how they start. A change refuses when
-  the card would have no words for a difference. Each of them also gets the new bot's own folder closed to it.
+  the card would have no words for a difference. Each of them also gets the new bot's own folder closed to it,
+  and its instructions say what people call the new one. Nothing else in them may differ.
 - **A team's file can give its bots more** than a team made in the workspace has: a connection, a hook, a plugin or another
   rule that allows something. The card has no words for that either, so such a team refuses with `permissions`, though
   `takes_bot` is `yes`. `claudlobby bot add` on the computer takes the bot.

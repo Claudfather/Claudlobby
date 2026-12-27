@@ -2113,17 +2113,25 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
 
     # The names that a person typed. They come last and by their own rules: a name is any text on one line,
     # also in a file that nobody checked, and here it is a name and nothing else.
-    said = [(whose, name) for whose, name in (
-        (f"You (`{bot.bot_id}`)", _plain_name(bot.display_name)),
-        (f"This team (`{fleet.name}`)", _plain_name(fleet.display_name)),
-        *((f"`{bot_id}`", _plain_name(other.display_name)) for bot_id, other in fleet.bots.items() if bot_id != bot.bot_id),
-    ) if name]
+    said = [line for line in (
+        name_line(f"You (`{bot.bot_id}`)", bot.display_name), name_line(f"This team (`{fleet.name}`)", fleet.display_name),
+        *(name_line(f"`{bot_id}`", other.display_name) for bot_id, other in fleet.bots.items() if bot_id != bot.bot_id),
+    ) if line]
     if said:
-        lines.append("- **What people call you all:** People see the names below. Use them when you write to a person, "
-                     "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
-                     "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
-        lines.extend(f"  - {whose}: {name}" for whose, name in said)
+        lines.extend((NAMES_SAID, *said))
     return "\n".join(lines)
+
+
+#: What stands above the names that a person typed.
+NAMES_SAID = ("- **What people call you all:** People see the names below. Use them when you write to a person, "
+              "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
+              "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
+
+
+def name_line(whose: str, name: str | None) -> str | None:
+    """The line there for one typed name; None where nobody typed one, or nothing of it is left to say."""
+    plain = _plain_name(name)
+    return f"  - {whose}: {plain}" if plain else None
 
 
 #: What means something in Markdown, in HTML or to Claude Code inside a line.

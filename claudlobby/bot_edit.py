@@ -144,9 +144,25 @@ def _reader(builder):
     return lambda file: builder.contents[builder.changes[str(file)].after["sha256"]]
 
 
-def _gained(before, after, home, name, folder, lead):
+def _only_named(before, after, line):
+    """Whether a bot is told the same ``after`` as ``before``, but for the ``line`` that says what people call the new one.
+    The first typed name of a team brings the sentence above the names with it."""
+    from .composer import NAMES_SAID
+
+    was, now = before.decode().split("\n"), after.decode().split("\n")
+    if now != was and line and NAMES_SAID in now:
+        first = at = now.index(NAMES_SAID)
+        while now[at] != line and at + 1 < len(now) and now[at + 1].startswith("  - "):
+            at += 1
+        if now[at] == line:
+            now = now[:first if NAMES_SAID not in was else at] + now[at + 1:]
+    return now == was
+
+
+def _gained(before, after, home, name, folder, lead, line=None):
     """What the bot in ``home`` may do more once ``name``, with its own ``folder``, is there: its new allow rules, from its
-    files as they are rendered ``before`` and ``after``. Raises for a change that nobody is told of."""
+    files as they are rendered ``before`` and ``after``. ``line`` is what anybody else is told of the new bot: how people
+    call it. Raises for a change that nobody is told of."""
     def settings(read):
         value = json.loads(read(home / SETTINGS))
         return value, *(value.get("permissions", {}).pop(key, []) for key in ("allow", "deny"))
@@ -160,7 +176,7 @@ def _gained(before, after, home, name, folder, lead):
     closed = [f"{tool}(/{folder}/**)" for tool in ("Read", "Edit")]
     if (rest != new_rest or conf(before) != conf(after) or [rule for rule in new_allow if rule in allow] != allow
             or [rule for rule in new_deny if rule not in closed] != deny or not set(closed) <= set(new_deny)
-            or not lead and (more or before(home / "CLAUDE.md") != after(home / "CLAUDE.md"))
+            or not lead and (more or not _only_named(before(home / "CLAUDE.md"), after(home / "CLAUDE.md"), line))
             or not all(_looks_after(rule, name) for rule in more)):
         raise TeamAddRefused("permissions", f"With {name}, another bot's rules change in a way this can't say.", [name])
     return more
@@ -170,11 +186,14 @@ def _rights(prior, spliced, team, name, paths):
     """``(digest, {bot: its new allow rules})``: what the new bot may do, and what each of the others gains, from the
     team's files as they are rendered without the bot (``prior``) and with it. One render gives one digest. What the new
     bot is told is in it too."""
+    from .composer import name_line
+
     before, after = _reader(prior), _reader(spliced)
+    line = name_line(f"`{name}`", team.bots[name].display_name)
     homes = {bot: Path(spliced.effects["bot_paths"][f"{team.name}/{bot}"][0]) for bot in team.bots}
     folder = homes.pop(name)
     _permissions(folder, after, team.bots[name], paths)
-    gains = {bot: _gained(before, after, home, name, folder, bot == team.manager) for bot, home in homes.items()}
+    gains = {bot: _gained(before, after, home, name, folder, bot == team.manager, line) for bot, home in homes.items()}
     bound = [{file: _digest(after(folder / file)) for file in TEAM_FILES}, gains]
     return _digest(json.dumps(bound, sort_keys=True).encode()), {bot: rules for bot, rules in gains.items() if rules}
 
