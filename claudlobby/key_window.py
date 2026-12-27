@@ -12,8 +12,9 @@ that asks and shows instead of a terminal.
 Each step gives back one state for the page, whose ``number`` says which check the next press is for. A press for another one
 changes nothing. A state has the end of a key, never a key.
 
-What a person typed is all that lasts from step to step: every one works the change out anew from the files. The window never
-joins a new address to a saved key, not even for a test. That is for the command, which says it before the yes.
+What a person typed is all that lasts from step to step: every one works the change out anew from the files. No key goes to an
+address that the page did not show, and the window never joins a new address to a saved key, not even for a test. That is for
+the command, which says it before the yes.
 """
 
 from __future__ import annotations

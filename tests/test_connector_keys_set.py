@@ -50,9 +50,12 @@ def pair(crew, fake):  # noqa: F811
     return crew
 
 
-@pytest.mark.parametrize("name, shown", [("SNOWFLAKE_ROLE", "made-up-value-5678"), ("SNOWFLAKE_PASSWORD", "ending in 5678")])
-def test_the_summary_shows_a_value_that_is_no_secret_in_full(crew, set_key, name, shown):  # noqa: F811
-    crew.needs["writer"].append(decl(name, "integration/snowflake", secret=name == "SNOWFLAKE_PASSWORD"))
+@pytest.mark.parametrize("name, service, secret, shown", [
+    ("SNOWFLAKE_ROLE", "snowflake", False, "made-up-value-5678"), ("SNOWFLAKE_PASSWORD", "snowflake", True, "ending in 5678"),
+    ("SNOWFLAKE_USER", "snowflake", True, "ending in 5678"), ("MODAL_TOKEN_ID", "modal", True, "ending in 5678")])
+def test_the_summary_shows_a_value_that_is_no_secret_in_full(crew, set_key, name, service, secret, shown):  # noqa: F811
+    """Whatever it is called: one half of a pair can be a number, and a key all the same."""
+    crew.needs["writer"].append(decl(name, f"integration/{service}", secret=secret))
     _status, _out, said = set_key("made-up-value-5678", "no", words=(name,))
     assert f"  Key        {name}, {shown}\n" in said
 

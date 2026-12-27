@@ -199,8 +199,8 @@ ACME = {"_env_contract": {"SNOWFLAKE_ACCOUNT": {}}, "acme": {"command": "acme", 
 
 
 @pytest.mark.parametrize("name, origins, secret, is_whole", [
-    ("SNOWFLAKE_ACCOUNT", ["integration/snowflake"], False, True), ("SNOWFLAKE_USER", ["integration/snowflake"], True, True),
-    ("SNOWFLAKE_PASSWORD", ["integration/snowflake"], True, False),
+    ("SNOWFLAKE_ACCOUNT", ["integration/snowflake"], False, True), ("SNOWFLAKE_USER", ["integration/snowflake"], True, False),
+    ("SNOWFLAKE_PASSWORD", ["integration/snowflake"], True, False), ("MODAL_TOKEN_ID", ["integration/modal"], True, False),
     ("SNOWFLAKE_ACCOUNT", ["mcp/acme"], False, False), ("ACME_ID", ["mcp/acme"], False, False),
     ("SNOWFLAKE_ACCOUNT", ["integration/snowflake", "mcp/acme"], False, False), ("SNOWFLAKE_ACCOUNT", ["tool/acme"], False, False)])
 def test_a_value_is_shown_whole_only_when_a_connector_of_claudlobbys_says_it_is_no_secret(
