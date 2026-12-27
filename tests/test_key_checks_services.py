@@ -415,9 +415,15 @@ def test_live_names_every_address_the_run_contacts(service, estate, fake, monkey
     assert bool(contacted) == asks
     assert set(contacted) == set(named)
     assert "" not in named
-    # The key goes to all of them but the page that says whether the service is up.
-    page = kc.load_table(LIBRARY)[case.service][case.short or case.key].check.get("status_page")
-    assert {host for target in plan.targets for host in target.sent_to} == {*named} - ({kc._host(page["url"])} if page else set())
+
+
+def test_the_page_that_says_whether_a_service_is_up_gets_no_key(estate, fake):  # noqa: F811
+    estate.add("manager", decl("RAILWAY_PERSONAL_TOKEN", "mcp/railway"),
+               levels={"RAILWAY_PERSONAL_TOKEN": (TOKEN, "fleet")})
+    fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
+    [target] = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=kc.load_table(LIBRARY),
+                             resolve=estate.resolve, gh=None).targets
+    assert (target.hosts, target.sent_to) == (("backboard.railway.app", "status.railway.com"), ("backboard.railway.app",))
 
 
 def test_an_address_that_is_empty_is_not_named():

@@ -232,8 +232,10 @@ def test_a_new_address_goes_with_the_key_that_is_typed_with_it(home, page, fake)
 
 def test_nor_does_that_of_a_bot_with_a_key_of_its_own(home, page, fake):  # noqa: F811
     _own(home, **{HA: OWN})
-    state = page(key=HA).enter({HA: NEW, URL: f"{fake.base}/new"}, shown=[_host(fake)])
+    window = page(key=HA)
+    state = window.enter({HA: NEW, URL: f"{fake.base}/new"}, shown=[_host(fake)])
     assert (state["state"], state["left"][0]["bots"]) == ("refused", ["writer"]) and fake.seen == []
+    assert window.window._values == {}  # and the key that was typed with it is forgotten
 
 
 # --- what changes meanwhile --------------------------------------------------------------
@@ -460,6 +462,20 @@ def test_an_address_whose_key_is_refused_goes_with_it(home, page, fake):  # noqa
     state = window.check(window.paste(f"{URL}: {fake.base}/new\n{HA}: ha-made-up-wrong-0000\n")["number"])
     assert (state["state"], [name for name, _why in _left(state)]) == ("refused", [HA, URL])
     assert [where for where, _key in _asked(fake)] == ["/new"] and read(home.level) == {HA: TEAMS, URL: f"{fake.base}/old"}
+
+
+def test_a_pasted_value_that_is_no_key_is_left_out_by_its_line(crew, page):  # noqa: F811
+    state = page().paste(f"\n{KEY}: ' {NEW_KEY}'")
+    [left] = state["left"]
+    assert (state["state"], left["name"], left["lines"]) == ("refused", KEY, [2])
+
+
+def test_a_pasted_list_is_shown_first_even_when_nothing_tests_it(crew, page, fake):  # noqa: F811
+    crew.needs["writer"].append(decl("MADE_UP_NOTE", "mcp/linear", secret=False))
+    window = page()
+    found = window.paste("MADE_UP_NOTE: hello")
+    assert (found["state"], _named(found)["MADE_UP_NOTE"]["goes_to"]) == ("found", [])
+    assert window.check(found["number"])["state"] == "checked" and fake.seen == []
 
 
 def test_a_cut_value_is_said(pair, page):  # noqa: F811
