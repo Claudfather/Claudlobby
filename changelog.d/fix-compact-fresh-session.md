@@ -1,0 +1,3 @@
+### Fixed — keepalive types no /compact while a start still has its own first input to type (#3846)
+
+A bot that asked for its own compaction and was started fresh before keepalive had typed `/compact` could get it into the new session ahead of that session's own first prompt: keepalive drops a request once a newer session has begun, but tells that by the transcript, and a session without a prompt has none yet. `/compact` now waits while the start still has its own first input to type, as the line after a compaction already does. The request stays, and the log and one `compaction_skipped` event (`request: kept`) say why. Once the first prompt is in, the request ends as `new_session_since_request`.
