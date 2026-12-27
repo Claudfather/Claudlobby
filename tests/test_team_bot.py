@@ -295,15 +295,18 @@ def test_the_candidate_brings_this_bot_and_nothing_else(join, monkeypatch):
 
 def test_only_the_approved_bot_is_registered(monkeypatch):
     monkeypatch.setattr(operation, "context_from_plan", lambda rendered, name, package: SimpleNamespace(fleet=rendered.fleets[name]))
-    team = SimpleNamespace(bots={"dee": None, "sol": None})
+    team = SimpleNamespace(manager="dee", bots={"dee": None, "sol": None})
     record = {"mission_edit": {"kind": "bot", "fleet": TEAM, "name": "sol"}}
-    current = {"fleets": {TEAM: {}, "shop": {}}, "identities": {"fleets": {TEAM: {"bots": {"dee": 1}}, "shop": {"bots": {"kay": 1}}}}}
+    current = {"fleets": {TEAM: {}, "shop": {}}, "identities": {"fleets": {
+        TEAM: {"manager": "dee", "manager_uid": 1, "bots": {"dee": 1}}, "shop": {"bots": {"kay": 1}}}}}
 
     def added(fleets, record=record):
         return operation._added_fleets(record, SimpleNamespace(fleets=fleets), current, None)
     shop = SimpleNamespace(bots={"kay": None})
     assert added({TEAM: team, "shop": shop}) == [TEAM]
-    for fleets in ({TEAM: SimpleNamespace(bots={**team.bots, "max": None}), "shop": shop}, {TEAM: SimpleNamespace(bots={"dee": None}), "shop": shop},
+    for fleets in ({TEAM: SimpleNamespace(manager="dee", bots={**team.bots, "max": None}), "shop": shop},
+                   {TEAM: SimpleNamespace(manager="dee", bots={"dee": None}), "shop": shop},
+                   {TEAM: SimpleNamespace(manager="sol", bots=team.bots), "shop": shop},
                    {TEAM: team}, {TEAM: team, "shop": shop, "third": shop}):
         with pytest.raises(UpdateError):
             added(fleets)

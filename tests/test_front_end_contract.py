@@ -71,6 +71,7 @@ from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, i
                                       taken, write)
 from tests.package_fixtures import source_package
 from tests.plane_setup import initialize_plane
+from tests.test_first_colleague import ivo  # noqa: F401
 from tests.test_plane_delivery import _nbytes, _sha
 from tests.test_bot_operations import _worker_cli
 from tests.test_host_install import local_install_source  # noqa: F401
@@ -1479,6 +1480,25 @@ def first_bot(owner_clock, chief, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def first_lead(owner_clock, ivo, monkeypatch):  # noqa: F811
+    samples, told = Samples(), {"alone": ivo.told()}
+    _first_other(samples, ivo, "a-bot-that-is-made-to-lead", "Dee", "cast.dee", decline=True)
+    _first_other(samples, ivo, "one-that-is-not-made-to-lead", "Sol", "cast.sol")
+
+    def waits(*_):
+        raise team_lead.RequestWaits("Add the shop page")
+    with monkeypatch.context() as asked:
+        asked.setattr(team_lead, "_work", waits)
+        _first_other(samples, ivo, "a-request-waits", "Dee", "cast.dee")
+        asked.setattr(team_lead, "_work", lambda *_: (None, {"perm_1": "Add the shop page"}, {}))
+        _first_other(samples, ivo, "something-was-approved", "Dee", "cast.dee")
+    told["changing"] = ivo.told()
+    ivo.work()
+    samples.add("runs/add-bot", "a-first-lead-in-the-overview", **told, done=ivo.told())
+    return samples
+
+
+@pytest.fixture
 def another_lead(owner_clock, leads, monkeypatch):  # noqa: F811
     samples = Samples()
 
@@ -1756,7 +1776,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "settings", "more_bot", "first_bot", "website_bot", "another_lead", "answers", "question_answers", "run_team", "updates", "start_again")
+          "settings", "more_bot", "first_bot", "first_lead", "website_bot", "another_lead", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)
