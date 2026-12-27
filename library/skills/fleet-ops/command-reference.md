@@ -118,6 +118,11 @@ says what it gets of the last one: `read`, it is told to read the saved handoff;
 `too_old`, `no_command` or `none`, nothing; `unknown`, not checked.
 `data.saved_handoff_age_s` is the handoff's age.
 
+A refusal with `data.left_alone` (`until`, `by`, `reason`) means a note keeps the
+bot from being started, stopped, restarted or compacted until then; nothing was
+done. `by` and `reason` are null for a note that can't be read. `fleet status`
+shows the note (`left_alone`).
+
 `--now` stops the bot at once, even in the middle of a step, also while a plain
 stop is waiting. Use it when the bot must be down before your next command, and
 go on only when `data.state` is `stopped`: while another command or an update
