@@ -353,14 +353,26 @@ def workstream_task_ids(conn: sqlite3.Connection, *, fleet_uid: str, workstream_
     Its tasks are the ones admitted into it that no move has taken elsewhere,
     and the ones whose newest move joined it. The second answer lets a reader
     tell a workstream a move emptied from one that never held a task."""
+    return tasks_by_workstream(conn, fleet_uid=fleet_uid, workstream_ids=(workstream_id,), moves=moves)[workstream_id]
+
+
+def tasks_by_workstream(conn: sqlite3.Connection, *, fleet_uid: str, workstream_ids: Iterable[str],
+                        moves: Iterable[TaskMove] | None = None) -> dict[str, tuple[tuple[str, ...], bool]]:
+    """``workstream_task_ids`` for each of these workstreams, from one look over the fleet's tasks."""
+    wanted = tuple(workstream_ids)
     moves = read_moves(conn, fleet_uid=fleet_uid) if moves is None else tuple(moves)
     newest = newest_moves(moves)
-    ids = [row[0] for row in conn.execute(
-        "SELECT work_item_id FROM work_items WHERE workstream_id=? AND fleet_uid=?"
-        " ORDER BY ingest_seq", (workstream_id, fleet_uid))
-        if row[0] not in newest or newest[row[0]].joined == workstream_id]
-    ids += [tid for tid, move in newest.items() if move.joined == workstream_id and tid not in ids]
-    return tuple(ids), any(move.left == workstream_id for move in moves)
+    ids: dict[str, list[str]] = {wid: [] for wid in wanted}
+    for tid, wid in conn.execute(
+            "SELECT work_item_id, workstream_id FROM work_items WHERE workstream_id IN ("
+            + ",".join("?" * len(wanted)) + ") AND fleet_uid=? ORDER BY ingest_seq", (*wanted, fleet_uid)):
+        if tid not in newest or newest[tid].joined == wid:
+            ids[wid].append(tid)
+    for tid, move in newest.items():
+        if move.joined in ids and tid not in ids[move.joined]:
+            ids[move.joined].append(tid)
+    left = {move.left for move in moves}
+    return {wid: (tuple(held), wid in left) for wid, held in ids.items()}
 
 
 def _as_of(moment, tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, moves):

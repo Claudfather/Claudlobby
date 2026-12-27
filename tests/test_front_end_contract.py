@@ -27,7 +27,7 @@ import pytest
 
 from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
 from claudlobby import git_update as updater, stop_request, task_operations as tasks, task_questions
-from claudlobby import task_permissions as permissions
+from claudlobby import task_permissions as permissions, workstream_operations
 from claudlobby.bot_operations import BotLifecycleError
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
@@ -559,6 +559,44 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         ask(read, "a-team-it-cannot-read-in-full", "waiting")
         db_file(busy).rename(busy / "moved.db")
         refuse("the-records-cannot-be-read", "tasks" + here)
+    team.conn.close()
+
+    goals = computer("goals")
+    team = Team(goals, moment)
+
+    def goal(title):
+        return workstream_operations.apply(team.bot["lead"], "open", {"title": title, "id": None, "project": "first-project",
+                                           "owner": None, "next": None}, request_id=str(uuid4())).workstream_ids[0]
+
+    def finish(name, words):
+        moment.at += 3600
+        team.act(tasks.accept, "engineer", team.ids[name + "_given"])
+        moment.at += 3600
+        team.act(tasks.complete, "engineer", team.ids[name + "_given"], ReportPayload("completed", summary=words))
+
+    def give(name, title, toward):
+        moment.at += 60
+        task = team.act(tasks.admit, "lead", title=title, project_key="first-project", workstream_id=toward).task_id
+        given = team.act(tasks.assign, "lead", task, bot_id="engineer")
+        team.ids.update({name: task, name + "_given": given.assignment_id})
+    moment.ago(days=2)
+    photos = goal("Photos that load at once")
+    give("small", "Shrink the photos", photos)
+    finish("small", "Every photo is under 200 KB.")
+    moment.ago(hours=9)
+    booking = goal("Customers book online")
+    give("form", "Write the booking form", booking)
+    give("text", "Confirm a booking by email", booking)
+    give("days", "List the days we are closed", booking)
+    finish("form", "The form takes a day, a time and a name.")
+    team.act(tasks.escalate, "lead", team.ids["days"], question="Are you closed on public holidays?")
+    moment.ago(hours=1)
+    goal("A page for each season")
+    moment.at = NOW
+    with connected(goals, profile, PANES) as read:
+        ask(read, "a-team-with-goals", "tasks" + here)
+        ask(read, "a-task-of-a-goal", f"tasks/{team.ids['form']}{here}")
+        ask(read, "a-task-of-a-closed-goal", f"tasks/{team.ids['small']}{here}")
     team.conn.close()
     return samples
 
