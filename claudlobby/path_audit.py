@@ -29,6 +29,8 @@ from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from .shown_text import shown_key, shown_shape
+
 if TYPE_CHECKING:
     from .config import BotConfig, FleetConfig
     from .paths import Paths
@@ -457,7 +459,7 @@ class ExternalDecl:
     purpose: str
 
 
-def parse_external_decls(raw: object) -> list[ExternalDecl]:
+def parse_external_decls(raw: object, *, where: str = "") -> list[ExternalDecl]:
     """Validate and build the ``external_paths`` declarations, rejecting the
     shapes that would turn a declaration into a silent over-grant.
 
@@ -465,49 +467,53 @@ def parse_external_decls(raw: object) -> list[ExternalDecl]:
     ``purpose``. A trailing ``/**`` blesses a whole subtree, but only on a
     segment boundary and only below a breadth floor of two leading path segments
     — never ``/**``, ``/opt/**``, or another root-adjacent width. ``~``, relative
-    paths, ``..``, and a non-tail ``*`` are all rejected.
+    paths, ``..``, and a non-tail ``*`` are all rejected. A refusal names the
+    entry by its number, or by its path once that is an absolute one; ``where``
+    goes before it.
     """
     if not isinstance(raw, list):
         raise ValueError(
-            "external_paths must be a list of {path, purpose} mappings, got "
+            f"{where}external_paths must be a list of {{path, purpose}} mappings, got "
             f"{type(raw).__name__}"
         )
     decls: list[ExternalDecl] = []
-    for entry in raw:
+    for n, entry in enumerate(raw, 1):
+        named = f"{where}external_paths entry {n}"
         if not isinstance(entry, dict):
             raise ValueError(
-                "external_paths entry must be a mapping with 'path' and 'purpose', "
-                f"got {entry!r}"
+                f"{named} must be a mapping with 'path' and 'purpose', got {shown_shape(entry)}"
             )
         path = entry.get("path")
         purpose = entry.get("purpose")
         if not isinstance(path, str) or not path:
             raise ValueError(
-                f"external_paths entry needs a non-empty 'path': {entry!r}"
+                f"{named} needs a non-empty 'path', got {shown_shape(entry)}"
             )
+        if path.startswith("/"):
+            named = f"{where}external_paths[{path!r}]"
         if not isinstance(purpose, str) or not purpose.strip():
             raise ValueError(
-                f"external_paths[{path!r}] needs a non-empty 'purpose' — the "
+                f"{named} needs a non-empty 'purpose' — the "
                 "justification is a verifiable schema field, not a YAML comment"
             )
         if not path.startswith("/"):
             raise ValueError(
-                f"external_paths[{path!r}] must be an absolute path — declare the "
+                f"{named} must be an absolute path — declare the "
                 "expanded form (a '~' or relative path is not accepted)"
             )
         is_glob = path.endswith("/**")
         core = path[:-3] if is_glob else path
         if "*" in core:
             raise ValueError(
-                f"external_paths[{path!r}]: '**' is only allowed as a single "
+                f"{named}: '**' is only allowed as a single "
                 "trailing '/**' segment"
             )
         segments = [s for s in core.split("/") if s]
         if ".." in segments:
-            raise ValueError(f"external_paths[{path!r}] must not contain '..'")
+            raise ValueError(f"{named} must not contain '..'")
         if is_glob and len(segments) < 2:
             raise ValueError(
-                f"external_paths[{path!r}] is too broad — a '/**' subtree needs at "
+                f"{named} is too broad — a '/**' subtree needs at "
                 "least two leading path segments (never '/**' or '/<top>/**')"
             )
         decl = ExternalDecl(path=path, purpose=purpose)
@@ -880,7 +886,8 @@ def source_findings_error(bot_id: str, findings: list[SourceFinding]) -> ValueEr
     fragment / grant / tool / timer sites), so the remediation reads the same
     wherever a denied path is found."""
     detail = "\n".join(
-        f"  fleet.yaml {f.source} = {f.value!r}\n      {f.reason}: {f.path}"
+        # A grant is its own name: its start is enough, its path stands in the next line.
+        f"  fleet.yaml {f.source.replace(f' grant {f.value}', f' grant {shown_key(f.value)}')}\n      {f.reason}: {f.path}"
         for f in findings
     )
     tips = [
