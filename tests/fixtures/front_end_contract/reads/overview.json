@@ -15,7 +15,7 @@
   },
   "cases": {
     "no-team-yet": {
-      "about": "A new computer: nothing has been set up or recorded yet. `host.samples` is null until the computer first records its load, memory and disk, and `host.claude` is null where it can't tell how Claude is signed in.",
+      "about": "A new computer: nothing has been set up or recorded yet. `host.samples` is null until the computer first records its load, memory and disk.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/overview",
       "status": 200,
@@ -46,7 +46,10 @@
             "samples": null,
             "wal_state": null,
             "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "claude": null
+            "claude": {
+              "state": "not_linked",
+              "can_replace": false
+            }
           },
           "capture_config": "ok",
           "totals": {

@@ -325,6 +325,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     (library / "expertise").mkdir(parents=True)
     (library / "expertise/project-team.md").write_text("# Project team\n")
 
+    claude = {"state": "not_linked", "can_replace": False}  # this world has no installation to ask
+    monkeypatch.setattr("claudlobby.plane.provider_signin.signin_told", lambda access, installation: dict(claude))
     new = computer("new")
     initialize_plane(new)
     ensure_host_uid(new / "state")
@@ -341,8 +343,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
         FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes",
                 "settings_change": None, "projects_change": None, "bot_change": None}})
-    claude = {"state": "linked", "can_replace": True}  # nor one that Claude was signed in on
-    monkeypatch.setattr("claudlobby.plane.provider_signin.signin_told", lambda access, installation: dict(claude))
+    claude.update(state="linked", can_replace=True)
     moment.ago(minutes=5)
     team.scan(library)
     moment.at = NOW

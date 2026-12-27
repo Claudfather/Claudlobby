@@ -807,7 +807,7 @@ def signin_told(access, installation):
         return None
     try:
         found = signin_state(access, installation, here=start_state(access.root, installation) in STARTED)
-    except (AccessDenied, AccessUnavailable, OSError, ValueError, KeyError, TypeError):
+    except Exception:  # whatever is wrong with it, the rest of the overview still answers
         return None
     return {"state": found["state"], "can_replace": "can_replace" in found}
 
