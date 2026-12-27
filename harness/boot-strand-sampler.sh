@@ -1014,6 +1014,7 @@ fleet:
       claudron_vault_path: $VAULT
       expertise:
         - software-engineering
+      # The older name, which every version reads: CLAUDLOBBY_SRC may be an earlier checkout.
       mcp:
         - github
 $channels_yaml

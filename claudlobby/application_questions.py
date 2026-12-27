@@ -29,14 +29,16 @@ def _message_request(answer_request_id):
     return str(uuid5(UUID(answer_request_id), "claudlobby.question.answer.v1"))
 
 
-def recipient(manager, bot_uids, asker_uid):
-    """The bot an answer goes to: the one that asked, or the lead when that one is no longer in the team."""
-    return next((bot for bot, uid in bot_uids.items() if uid == asker_uid), manager)
+def recipient(manager, bot_uids, asker_uid, addressed_uid=None):
+    """The bot an answer goes to: the one that its message is addressed to already, else the one that asked, or the lead
+    when that one is no longer in the team. So an answer on its way to a lead stays with that bot when another one leads."""
+    return next((bot for wanted in (addressed_uid, asker_uid) if wanted
+                 for bot, uid in bot_uids.items() if uid == wanted), manager)
 
 
-def bot_for(ctx, question):
+def bot_for(ctx, question, addressed_uid=None):
     return recipient(ctx.context.fleet.manager, {bot: actor.uid for bot, actor in ctx.bots.items()},
-                     question.asker and question.asker.uid)
+                     question.asker and question.asker.uid, addressed_uid)
 
 
 def _bot_name(conn, uid):
@@ -129,7 +131,7 @@ def _changed_for_good(ctx, end, route, keep_words):
         sent = read_request(ctx.root, ctx.fleet_uid, _message_request(end.request_id))
     except RequestQueryError:
         return False
-    return keep_words == end.withheld or not same_native_route(sent.route, route.receipt_binding())
+    return keep_words == end.withheld or not same_native_route(sent.route, route.receipt_binding(), sent.operation)
 
 
 def standing_answer_grants(root):
@@ -168,8 +170,10 @@ def _send(ctx, package, question, text, *, keep_words, ready):
 
     def reached():
         """As ``answer_reached``, with the name of the bot and whether a message to it is on record."""
+        nonlocal bot
         with _reader(ctx) as conn:
             told, uid = answer_reached(conn, ctx.root, ctx.fleet_uid, end)
+            bot = bot_for(ctx, question, uid)
             if told == "unknown" and uid is None:
                 told = "unread"
             return told, bot if uid in (None, ctx.bots[bot].uid) else _bot_name(conn, uid), uid is not None
@@ -302,7 +306,7 @@ class Outlook:
         ``later``: whether it still goes out by itself, which takes a note}."""
         end, note = question.end, self.notes.get(question.question_id)
         told, uid = answer_reached(self.conn, self.context.paths.root, self.fleet_uid, end, held=self._held)
-        bot = recipient(self.context.fleet.manager, self.bot_uids, question.asker and question.asker.uid)
+        bot = recipient(self.context.fleet.manager, self.bot_uids, question.asker and question.asker.uid, uid)
         left = uid not in (None, self.bot_uids.get(bot))
         if told is False:
             if not question.task_open:

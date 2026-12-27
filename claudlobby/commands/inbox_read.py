@@ -26,7 +26,7 @@ def dispatch(args) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..activation_state import ActivationError
     from ..application_questions import answers_on_their_way
-    from ..brief import ALERT_WINDOW_H, _alerts_section, plane_session
+    from ..brief import ALERT_WINDOW_H, Degradation, _alerts_section, plane_session, problems_text
     from ..active_config import runtime_read_stamp
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
@@ -38,8 +38,9 @@ def dispatch(args) -> CommandOutput:
     from ..plane.question_reads import answerable_now
     from ..plane.schema_state import PendingMigrationError, require_current_schema
     from ..releases import ReleaseError
-    from ..task_queries import TaskQueryError
+    from ..task_queries import TaskQueryError, read_instructions
     from ..task_state import TaskStateError
+    from ..waiting_messages import message_ids
     from .report_read import _item as report_item
     from .task_read import _task_page
 
@@ -100,6 +101,16 @@ def dispatch(args) -> CommandOutput:
             page = project_inbox(session.conn, session.pr, root=destination.paths.root, fleet=destination.fleet.name,
                                  fleet_uid=bindings["fleet_uid"], viewer_uids=entry["uids"],
                                  scope=scope, limit=args.limit, cursor=args.cursor)
+            degraded = []
+            try:
+                instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
+                    session.conn, [task.current_assignment for task in page.work if task.current_assignment is not None],
+                    message_ids(destination.paths.root)).items()}
+            except sqlite3.Error as exc:  # the work itself was read: only this field is unknown
+                instructions = {}
+                degraded.append(Degradation(
+                    field="work.instructions_states", mode="labeled", issue="#3578",
+                    reason=f"how far the instructions of open assignments got could not be read: {exc}"))
             questions = answerable_now(session.conn, destination.paths.root, destination.fleet.name,
                                        bindings["fleet_uid"], page.recorded_escalations)
             from ..workstreams import blocked_waits
@@ -108,7 +119,6 @@ def dispatch(args) -> CommandOutput:
                 lease_days=destination.fleet.workstreams.lease_days,
                 tasks=page.snapshot.tasks)["workstreams"],
                 int(datetime.now(timezone.utc).timestamp()))
-            degraded = []
             on_their_way = answers_on_their_way(
                 session.conn, destination, bot_uids=bindings["bots"], host_uid=bindings["host_uid"],
                 fleet_uid=bindings["fleet_uid"])
@@ -122,9 +132,16 @@ def dispatch(args) -> CommandOutput:
         selected.check(destination.paths.root, package=destination.paths.package, message='active inbox selection changed during read')
         reports = [report_item(row) for row in page.reports]
         viewer = f"bot:{destination.fleet.name}/{viewer_bot}"
+        if alert_omitted:
+            alerts_said = "unavailable"
+        elif alerts["problems"]:
+            alerts_said = problems_text(alerts, "event")
+        else:  # "none" only when the whole window was read; #2109 is the section's own bound, always there
+            read = all(item.issue == "#2109" for item in degraded if item.field == "alerts")
+            alerts_said = "none" if read else "none in what could be read"
         data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                 "viewer": viewer, "viewer_uid": viewer_uid, "viewer_selection": selected_by,
-                "work": {**_task_page(page.work),
+                "work": {**_task_page(page.work), "instructions_states": instructions,
                          "issues": [asdict(issue) for issue in page.issues]},
                 "reports": {"items": reports, "ack_cursor": None,
                             "read_position": {"acked_through_seq": page.prior_seq,
@@ -144,9 +161,12 @@ def dispatch(args) -> CommandOutput:
         lines = (f"Fleet {destination.fleet.name}; report/alert view for {viewer} ({selected_by})",
                  f"Open work on this page: {len(page.work)}; unseen reports on this page: {len(reports)}; "
                  f"currently open task escalations (including queued work): {len(questions)}; "
-                 f"critical alerts in last {ALERT_WINDOW_H}h: "
-                 f"{'unavailable' if alert_omitted else len(alerts)}")
+                 f"critical alerts in last {ALERT_WINDOW_H}h: {alerts_said}")
+        # Until a bot accepts its assignment, the row also says how far its instructions got.
+        fresh = {task.task_id: instructions.get(task.current_assignment.assignment_id) for task in page.work
+                 if task.state == "assigned" and task.current_assignment is not None}
         lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}"
+                       + (f"\tinstructions {fresh[task.task_id]}" if fresh.get(task.task_id) else "")
                        for task in page.work)
         if page.issues:
             blocking = sum(issue.blocking for issue in page.issues)

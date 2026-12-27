@@ -279,7 +279,11 @@ def _await_start(destination: TransportDestination, began: float) -> bool:
 # own look before the send (message_operations._idle_only) and the native
 # helper's look under the send lock (send's idle_only) give the same reasons.
 NOT_IDLE = {"busy": "recipient pane was busy; nothing was sent",
-            "unknown": "recipient pane could not be read; nothing was sent"}
+            "unknown": "recipient pane could not be read; nothing was sent",
+            "taken": "another sender was typing into the recipient's pane; nothing was sent"}
+# How long an idle-only send waits for that other sender. The helper's own wait is longer than
+# send's timeout, and a send that is cut off counts as unknown although it typed nothing.
+_IDLE_LOCK_WAIT_S = 5
 
 # The native helper's refusals before it types: its stderr line at rc 4, and the
 # failed attempt's reason. The helper computes the wire proof before admission,
@@ -374,7 +378,7 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
            "TMPDIR": str(destination.tmux_tmpdir), "PLANE_MSG_ID": message_id or "",
            "PLANE_EMIT_DISABLED": "1", "PANE_SEND_VERIFY_TICKS": "0"}
     if idle_only:
-        env["PANE_SEND_IDLE_ONLY"] = "1"
+        env.update(PANE_SEND_IDLE_ONLY="1", PANE_SEND_LOCK_WAIT_S=str(_IDLE_LOCK_WAIT_S))
     if message_id is not None:
         # One held while an update restarted the bot was accepted before any stop now
         # waiting (message_operations._held_for_restart), and gets this single try (planned_restart.deliver_held).
@@ -410,6 +414,8 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
         for line, reason in _REFUSALS.items():
             if line in stderr:
                 return TransportOutcome("failed", reason=reason)
+    if idle_only and rc == result.returncode == 75 and b"pane_send: payload NOT sent to " in stderr:
+        return TransportOutcome("failed", reason=NOT_IDLE["taken"])
     if rc == result.returncode == 3:
         for line, reason in _UNSUBMITTED.items():
             if line in stderr:
@@ -620,6 +626,32 @@ def place_for_a_message(package: PackageResources, destination: TransportDestina
     when it could not be read. Reads only."""
     answer = _look(package, destination, _PLACE_SCRIPT, timeout=timeout, runner=runner)
     return answer if answer in ("empty", "held", "menu", "none") else "unknown"
+
+
+_REST_SCRIPT = r'''
+set -uo pipefail
+. "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
+pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
+rest=no
+if pane_at_rest "$pane"; then
+    rest=yes
+elif [ "$(pane_compact_ready "$pane")" = no_prompt ]; then
+    # After a failed turn the empty box asks for a message, and a message is what goes in here.
+    box=$(pane_input_region "$pane")
+    case "${box%%$'\n'*}" in
+        *'Resend your message to try again'*|*'Send a message to try again'*) rest=yes ;;
+    esac
+fi
+printf 'box-v1\t%s\n' "$rest"
+_lc_cleanup >/dev/null 2>&1
+exit 0
+'''
+
+
+def at_rest(package: PackageResources, destination: TransportDestination, *, timeout: float = 5, runner=None) -> bool:
+    """Does the recipient wait at an empty input box, with no turn running and no menu? The box that asks
+    for a message after a failed turn is empty too. A pane that cannot be read does not. Reads only."""
+    return _look(package, destination, _REST_SCRIPT, timeout=timeout, runner=runner) == "yes"
 
 
 def _look(package, destination, script, *arguments, timeout, runner):

@@ -5,15 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 from textwrap import dedent
 
+import pytest
 
+from claudlobby import loader
+from claudlobby.composer import render_bot_files
+from claudlobby.config import load_fleet_snapshot
 from claudlobby.loader import (
     _demote_headings,
     _derive_title,
     _parse_expertise_permissions,
     _strip_leading_title_heading,
-    integration_tool_grants,
     iter_expertise_permissions,
-    iter_integration_grants,
     load_library_item,
     load_library_items_overlay,
     load_voice,
@@ -22,8 +24,8 @@ from claudlobby.loader import (
     parse_frontmatter,
     parse_guardrail_permissions,
 )
-from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
+from tests.package_fixtures import git_package
 
 
 # ── parse_frontmatter ────────────────────────────────────────────────
@@ -114,6 +116,68 @@ class TestFrontmatterError:
     def test_missing_closing_fence_reported(self):
         err = frontmatter_error("---\ntitle: Oops\nno close")
         assert err is not None and "closing" in err
+
+
+class TestEachHeadIsReadOnce:
+    """``_parsed`` keeps what a text held, so nobody may notice that it does."""
+
+    @pytest.fixture(autouse=True)
+    def read(self, monkeypatch):
+        """The texts that were really read, from an empty start."""
+        texts, real, kept = [], loader.yaml.load, loader._parsed
+        monkeypatch.setattr(loader.yaml, "load", lambda text, *how, **more: texts.append(text) or real(text, *how, **more))
+        kept.cache_clear()
+        yield texts
+        kept.cache_clear()
+
+    def test_by_its_text(self, read):
+        for body in ("One.", "Two."):
+            assert parse_frontmatter(f"---\ntitle: X\n---\n\n{body}") == ({"title": "X"}, body)
+        assert parse_frontmatter("---\ntitle: Y\n---\n\nOne.") == ({"title": "Y"}, "One.")
+        assert read == ["title: X\n", "title: Y\n"]
+        assert loader._parsed.cache_info().maxsize == 1024
+
+    def test_everybody_gets_their_own(self, read):
+        text = "---\nallow: &same\n  - Read\nmore:\n  deny: [Edit]\n  allow: *same\n---\n\nBody."
+        first, _ = parse_frontmatter(text)
+        first["allow"].append("Write")
+        first["more"]["deny"].clear()
+        first["title"] = "Mine"
+        assert parse_frontmatter(text)[0] == {"allow": ["Read"], "more": {"deny": ["Edit"], "allow": ["Read"]}}
+        assert len(read) == 1
+
+    @pytest.mark.parametrize("head,why", [
+        ("description: `x` bad\n", "malformed YAML frontmatter: "), (": [invalid yaml\n", "malformed YAML frontmatter: "),
+        ("- a\n- b\n", "frontmatter is not a mapping (got list)"), ("plain\n", "frontmatter is not a mapping (got str)"),
+        ("when: 2026-13-45\n", "malformed YAML frontmatter: a date or a time that does not exist, line 2, column 7")])
+    def test_a_malformed_one_says_the_same_each_time(self, read, caplog, head, why):
+        text = f"---\n{head}---\n\nBody."
+        said = [frontmatter_error(text) for _ in range(3)]
+        assert said[0].startswith(why) and said == said[:1] * 3
+        assert [parse_frontmatter(text) for _ in range(3)] == [({}, "Body.")] * 3
+        assert [row.getMessage() for row in caplog.records] == [f"malformed frontmatter ({said[0]}); dropping the block"] * 3
+        assert read == [head]
+
+    def test_what_raises_is_not_kept(self, read):
+        text = f"---\nwhen: {'[' * 2000}{']' * 2000}\n---\n\nBody."
+        for _ in range(2):
+            with pytest.raises(RecursionError):
+                parse_frontmatter(text)
+        assert len(read) == 2
+
+    def test_a_team_of_eight_is_rendered_the_same(self, tmp_path, monkeypatch):
+        package = git_package(tmp_path / "data")
+        paths = Paths(root=tmp_path / "data", fleet_dir=tmp_path / "data", package=package)
+        team = package.seeds / "examples/teams/online-store/fleet.yaml"
+        fleet, _ = load_fleet_snapshot(tmp_path / "fleet.yaml", team.read_bytes(), None)
+
+        def rendered():
+            return {name: render_bot_files(bot, fleet, paths, boot_delay_s=0, cascade={}) for name, bot in fleet.bots.items()}
+        kept, first = rendered(), loader._parsed.cache_info()
+        assert len(kept) == 8 and first.hits > 5 * first.misses > 0
+        assert rendered() == kept and loader._parsed.cache_info().misses == first.misses
+        monkeypatch.setattr(loader, "_parsed", loader._parsed.__wrapped__)
+        assert rendered() == kept
 
 
 # ── _derive_title ────────────────────────────────────────────────────
@@ -543,70 +607,6 @@ class TestLoadVoice:
         item = load_voice(p)
         # Frontmatter wins
         assert item.title == "Frontmatter Name"
-
-
-# ── integration tool_grants (F2: additive list, folder-aware) ────────
-
-
-class TestIntegrationToolGrants:
-    def _paths(self, root):
-        return Paths(root=root, fleet_dir=None, package=source_package())
-
-    def _write_integration(self, root, rel, body_fm=""):
-        p = root / "library" / "integrations" / f"{rel}.md"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"---\ntitle: {rel}\n{body_fm}---\n\n# {rel}\n")
-        return p
-
-    def test_reads_tool_grants_from_integration_md(self, tmp_path):
-        self._write_integration(
-            tmp_path, "github", 'tool_grants:\n  - "mcp__github__*"\n'
-        )
-        grants = integration_tool_grants(self._paths(tmp_path), "github")
-        assert grants == ["mcp__github__*"]
-
-    def test_missing_tool_grants_returns_empty(self, tmp_path):
-        self._write_integration(tmp_path, "plain")
-        assert integration_tool_grants(self._paths(tmp_path), "plain") == []
-
-    def test_unknown_integration_returns_empty(self, tmp_path):
-        assert integration_tool_grants(self._paths(tmp_path), "ghost") == []
-
-    def test_non_list_tool_grants_returns_empty(self, tmp_path):
-        self._write_integration(tmp_path, "bad", 'tool_grants: "not-a-list"\n')
-        assert integration_tool_grants(self._paths(tmp_path), "bad") == []
-
-    def test_iter_resolves_single_and_dir_name(self, tmp_path):
-        self._write_integration(
-            tmp_path, "slack", 'tool_grants:\n  - "mcp__slack__*"\n'
-        )
-        self._write_integration(
-            tmp_path, "conn/gmail", 'tool_grants:\n  - "mcp__claude_ai_Gmail__*"\n'
-        )
-        pairs = iter_integration_grants(self._paths(tmp_path), ["slack", "conn/gmail"])
-        assert pairs == [
-            ("slack", ["mcp__slack__*"]),
-            ("conn/gmail", ["mcp__claude_ai_Gmail__*"]),
-        ]
-
-    def test_iter_expands_dir_folder(self, tmp_path):
-        # A dir/ folder-expansion entry resolves every member's grants — the
-        # bypass rajan flagged: a malformed grant nested in an expanded folder
-        # must not be silently skipped.
-        self._write_integration(
-            tmp_path, "conn/native", 'tool_grants:\n  - "mcp__claude_ai_Gmail__*"\n'
-        )
-        self._write_integration(tmp_path, "conn/bad", 'tool_grants:\n  - "rm -rf /"\n')
-        pairs = dict(iter_integration_grants(self._paths(tmp_path), ["conn/"]))
-        assert pairs == {
-            "conn/native": ["mcp__claude_ai_Gmail__*"],
-            "conn/bad": ["rm -rf /"],
-        }
-
-    def test_iter_unknown_entry_yields_empty_grants(self, tmp_path):
-        assert iter_integration_grants(self._paths(tmp_path), ["ghost"]) == [
-            ("ghost", [])
-        ]
 
 
 # ── guardrail permissions (F2: deny-capable block, shared schema) ────

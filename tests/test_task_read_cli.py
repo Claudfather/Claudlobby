@@ -125,6 +125,9 @@ def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, c
     assert shown["display_ids"] == ["old-17"]
     assignment = _call(capsys, root, "assignment", "show", "asg_first")["data"]
     assert assignment["assignment"]["task_id"] == shown["task_id"]
+    assert assignment["delivery"] is None and assignment["instructions_state"] == "none"
+    assert main(["--root", str(root), "assignment", "show", "asg_first"]) == 0
+    assert "instructions_state\tnone" in capsys.readouterr().out.splitlines()
     wrong = _call(capsys, root, "task", "show", "asg_first", expected=4)["error"]
     assert wrong["code"] == "wrong_reference"
     assert wrong["hint"]["next_command"] == ["task", "show", "wi_first"]

@@ -458,8 +458,6 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
         assert payload["claudlobby/_resources/seeds/" + name][0] == (source / name).read_bytes()
         source_inputs.add(source / name)
     assert payload["claudlobby/system.yaml"][0] == (source / "claudlobby/system.yaml").read_bytes()
-    # The key check's table rides in every wheel, an sdist-built one included.
-    assert payload["claudlobby/key_checks.yaml"][0] == (source / "claudlobby/key_checks.yaml").read_bytes()
     probe = source / "claudlobby/preinstall/host-readiness-probe.sh"
     assert payload["claudlobby/preinstall/host-readiness-probe.sh"] == (probe.read_bytes(), 0o111)
     installer = source / "claudlobby/preinstall/host-install-v1.sh"
@@ -579,7 +577,7 @@ local = _template_config('local-project', 'local-team', None, 'Review local code
 local_fleet, _ = load_fleet_snapshot(Path('/unused/fleet.yaml'), local, None)
 assert set(local_fleet.bots) == {'lead', 'engineer', 'reviewer'}
 assert not local_fleet.plugins.required
-assert all(not bot.mcp and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
+assert all(not bot.connectors and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
 """], tmp_path)
     template_help = _run([cli, "fleet", "setup", "--help"], tmp_path)
     assert "--template {" + ",".join(TEMPLATES) + "}" in " ".join(template_help.split()) and "--repository OWNER/REPO" in template_help

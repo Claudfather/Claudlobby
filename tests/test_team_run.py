@@ -42,7 +42,8 @@ class Channel:
         self.answer, self.decline, self.during = answer, decline, during
         self.cards, self.scopes, self.expiries = [], [], []
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
+        self.long = long
         self.cards.append(action)
         self.scopes.append(scope)
         self.expiries.append(expires_at)
@@ -851,6 +852,16 @@ def test_a_start_that_left_a_changed_file_is_started_again(started, monkeypatch,
     assert [state for _request, state in computer.rows()] == ["cleared", "dispatched"]
     computer.case.run_job()
     assert computer.fleets() == {"web-app"} and list((computer.root / "local/web-app").glob("fleet.yaml.set-aside-*"))
+
+
+@pytest.mark.parametrize("goal", [GOAL, None], ids=["a goal to send", "no goal"])
+def test_again_with_nothing_to_pass_over_still_finishes_a_start(started, goal):
+    computer = started
+    _run(computer, {} if goal is None else {"goal": goal}, Channel())
+    computer.case.run_job()
+    assert computer.team()["state"] == ("unfinished" if goal is None else "goal_unsent")
+    channel = Channel()
+    assert _run(computer, {"again": True}, channel)["state"] == "team_running" and channel.cards == ["finish_team"]
 
 
 def test_a_no_to_starting_again_leaves_no_failed_start_behind(started, monkeypatch):

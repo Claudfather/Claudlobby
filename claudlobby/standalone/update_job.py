@@ -1,9 +1,11 @@
-"""Fixed installation-owned native job for the independent updater.
+"""Fixed installation-owned native jobs of the independent updater: its own, and the notice of a restart.
 
 Outer callers validate operator authority and prepare the current UpdateStore
 operation first. Dispatch must run after releasing its process/runtime locks.
-This job executes only the installed independent updater's private ``_run``
-route; it neither imports mutable source nor joins the fleet consumer roster.
+Each job executes only the installed independent updater, with its one private
+word; it neither imports mutable source nor joins the fleet consumer roster.
+``RUN`` goes on with an update and starts only on request. ``RESTART_NOTICE``
+starts with the computer, tells people that an update was cut off, and ends.
 """
 from __future__ import annotations
 
@@ -23,13 +25,21 @@ from .supervision_inventory import (
 )
 
 
+RUN, RESTART_NOTICE = "_run", "_restart-notice"
+#: The name of each job, up to the digest of its installation. supervisor.sh knows the same two.
+_LABELS = {RUN: "com.claudlobby.update.", RESTART_NOTICE: "com.claudlobby.update.restart."}
+#: The name of the second one among the computer's jobs, where a person switches it off.
+RESTART_NOTICE_JOB = "update-restart-notice"
+
+
 @dataclass(frozen=True)
 class UpdateJob:
     manager: str
     target: str
-    source: Path
+    source: Path | None  # the copy beside the updater's program: the updater's own job has one, the notice has none
     installed: Path
     content: bytes
+    word: str = RUN
 
 
 def _plain(path):
@@ -39,13 +49,16 @@ def _plain(path):
     return path
 
 
-def update_job_label(installation):
+def update_job_label(installation, word=RUN):
     """One deterministic name codec; a label alone never proves ownership."""
-    return "com.claudlobby.update." + hashlib.sha256(str(installation.directory).encode()).hexdigest()[:16]
+    return _LABELS[word] + hashlib.sha256(str(installation.directory).encode()).hexdigest()[:16]
 
 
-def update_job_definition(installation, *, manager, domain, install_directory, native_target=None):
-    """Deterministic definition, independent of active_config and Git revision."""
+def update_job_definition(installation, *, manager, domain, install_directory, native_target=None, word=RUN):
+    """Deterministic definition, independent of active_config and Git revision.
+
+    The content of either job never changes between versions: an installed one must match it exactly, and
+    the check that refuses another content runs in every update."""
     current = read_installation(installation.directory)
     if (current.directory, current.data_root) != (installation.directory, installation.data_root):
         raise UpdateError("updater job installation record differs")
@@ -58,7 +71,7 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
     executable = _plain(installation.bin / "claudlobby-update")
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise UpdateError("independent installed updater is unavailable")
-    label = update_job_label(installation)
+    label, at_start = update_job_label(installation, word), word == RESTART_NOTICE
     if native_target is not None:
         allowed = ({label + ".service"} if manager == "Linux" else
                    {f"gui/{os.getuid()}/{label}", f"user/{os.getuid()}/{label}"} if manager == "Darwin" else set())
@@ -68,7 +81,7 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
             domain = native_target.rsplit("/", 1)[0]
     # The private route derives data_root from installation.json. No mutable
     # runtime arguments, environment, source paths or per-operation unit name.
-    argv = [str(executable), "_run"]
+    argv = [str(executable), word]
     if manager == "Linux":
         name, target = label + ".service", label + ".service"
         directory = str(installation.directory)
@@ -80,27 +93,31 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
         working_directory = directory.replace("%", "%%")
         if directory[-1].isspace() or directory.endswith("\\"):
             working_directory += "/"
-        content = ("[Unit]\nDescription=Claudlobby independent update\n[Service]\nType=exec\n"
+        said = "notice of a restart during an update" if at_start else "independent update"
+        content = (f"[Unit]\nDescription=Claudlobby {said}\n[Service]\nType=exec\n"
                    + "WorkingDirectory=" + working_directory + "\n"
                    + "ExecStart=" + unit_systemd_command(argv) + "\n"
-                   + "Restart=no\nKillMode=control-group\nTimeoutStopSec=30\n").encode()
+                   + "Restart=no\nKillMode=control-group\nTimeoutStopSec=30\n"
+                   + ("[Install]\nWantedBy=default.target\n" if at_start else "")).encode()
     elif manager == "Darwin":
         if domain not in {f"gui/{os.getuid()}", f"user/{os.getuid()}"}:
             raise UpdateError("updater job launchd domain differs from current user")
         name, target = label + ".plist", domain + "/" + label
         content = plistlib.dumps({"Label": label, "ProgramArguments": argv,
-            "WorkingDirectory": str(installation.directory), "RunAtLoad": False, "KeepAlive": False}, sort_keys=True)
+            "WorkingDirectory": str(installation.directory), "RunAtLoad": at_start, "KeepAlive": False}, sort_keys=True)
     else:
         raise UpdateError("unsupported updater native manager")
-    return UpdateJob(manager, target, installation.bin / name, installed_directory / name, content)
+    # Published installers know one job file beside the two programs, and refuse an installation with a second one.
+    source = None if at_start else installation.bin / name
+    return UpdateJob(manager, target, source, installed_directory / name, content, word)
 
 
-def _definition(installation, adapter, install_directory, *, native_target=None, parse_catalog=_catalog):
+def _definition(installation, adapter, install_directory, *, native_target=None, parse_catalog=_catalog, word=RUN):
     manager, domain, directories, names, loaded = parse_catalog(adapter.catalog())
     if Path(install_directory) not in directories:
         raise UpdateError("updater native directory is absent from the observed search path")
     job = update_job_definition(installation, manager=manager, domain=domain, install_directory=install_directory,
-                                native_target=native_target)
+                                native_target=native_target, word=word)
     if not job.installed.exists() and job.installed.name in loaded:
         raise UpdateError("loaded updater name has no owned installed definition")
     if manager == "Darwin":
@@ -143,7 +160,8 @@ def _publish_missing(path, content):
 
 
 def _observe(job, installation, adapter, *, observed_properties=None, after_launch=False):
-    _check_file(job.source, job.content)
+    if job.source is not None:
+        _check_file(job.source, job.content)
     _check_file(job.installed, job.content)
     props = _properties(adapter.properties(job.target).require()) if job.manager == "Linux" else None
     if props is not None and props["LoadState"] == "not-found":
@@ -178,7 +196,7 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
             command = adapter.update_job_exec(job.installed, job.target)
         except SupervisorRefused as exc:
             raise UpdateError("updater effective executable or argv differs or is unverified") from exc
-        if command != ExecStart(executable, (executable, "_run"), False):
+        if command != ExecStart(executable, (executable, job.word), False):
             raise UpdateError("updater effective executable or argv differs or is unverified")
         if moved:
             # Recheck the same binding once. Require agreement and no regression.
@@ -207,9 +225,9 @@ def observe_update_job(installation, adapter, install_directory, *, native_targe
     return {"target": job.target, "state": _observe(job, installation, adapter)}
 
 
-def _native(operation, job):
+def _native(operation, job, **options):
     try:
-        result = operation(job.installed, job.target)
+        result = operation(job.installed, job.target, **options)
     except SupervisorRefused as exc:
         raise UpdateError("updater native request refused or outcome unknown; reobserve the same job") from exc
     if result.outcome is None:
@@ -231,6 +249,31 @@ def prepare_update_job(installation, adapter, install_directory):
     if outcome not in {"enrolled", "already-enrolled", "already-running"}:
         raise UpdateError("updater enrollment was not acknowledged")
     return {"target": job.target, "state": _observe(job, installation, adapter)}
+
+
+def restart_notice_on(jobs):
+    """Whether the settings of this computer's jobs have the notice of a restart on."""
+    job = jobs.get(RESTART_NOTICE_JOB)
+    return job is not None and job.get("enroll", True) is not False
+
+
+def set_restart_notice(installation, adapter, install_directory, *, on):
+    """Put the notice of a restart in, or take it away, and say which. A second call changes nothing.
+
+    It starts with the computer, so nothing starts it here. Only the exact file of this job is ever
+    removed: anything else under its name is refused, as every update refuses it."""
+    job = _definition(installation, adapter, install_directory, word=RESTART_NOTICE)
+    if on:
+        _publish_missing(job.installed, job.content)
+        if _native(adapter.set_restart_notice, job, on=True) != "enabled":
+            raise UpdateError("the notice of a restart was not acknowledged")
+        _observe(job, installation, adapter)
+        return "in place"
+    if job.installed.exists() or job.installed.is_symlink():
+        _check_file(job.installed, job.content)
+        if _native(adapter.set_restart_notice, job, on=False) != "removed":
+            raise UpdateError("the notice of a restart was not taken away")
+    return "off"
 
 
 def run_update_job(installation, adapter, install_directory, *, record, native_target=None):

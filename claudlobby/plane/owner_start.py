@@ -109,21 +109,23 @@ def start_scope(paths, *, directory, manager, owner_plan=None) -> dict:
     """Everything an approved start installs, read without rendering or writing a record.
 
     Services and jobs use the composer's own rule for which host jobs compose a
-    unit. The updater's job unit and the installation's programs use the names
-    the installers use.
+    unit. The updater's job unit, the notice of a restart (when this computer has
+    it on; it comes last, once all the rest is up) and the installation's programs
+    use the names the installers use.
     """
     from ..composer import _host_job_armed
-    from ..config import host_override_path, host_unit_name
-    from ..standalone.update_job import update_job_label
+    from ..config import composed_host_jobs, host_override_path, host_unit_name
+    from ..standalone.update_job import RESTART_NOTICE, restart_notice_on, update_job_label
     from .db import db_file
 
     installation = paths.package.installation
     jobs, prefix = _planned_jobs(owner_plan)
-    armed = {name: item for name, item in jobs.items() if _host_job_armed(name, item)}
+    armed = {name: item for name, item in composed_host_jobs(jobs).items() if _host_job_armed(name, item)}
     suffix = {"Linux": ".service", "Darwin": ".plist"}.get(manager)
     if suffix is None:
         raise CommandFailure("conflict", "a start requires a Linux or macOS user service manager")
     job = update_job_label(installation) + suffix
+    notice = update_job_label(installation, RESTART_NOTICE) + suffix if restart_notice_on(jobs) else None
     return {
         "database": str(db_file(paths.root)),
         "native_directory": str(directory),
@@ -133,6 +135,7 @@ def start_scope(paths, *, directory, manager, owner_plan=None) -> dict:
         "jobs": sorted(host_unit_name(name, prefix=prefix)
                        for name, item in armed.items() if item.get("unit") != "service"),
         "updater_job": str(Path(directory) / job),
+        "restart_notice_job": notice and str(Path(directory) / notice),
         "installation_files": [str(installation.cli), str(installation.bin / "claudlobby-update"),
                                str(installation.bin / job)],
         "settings": ({"path": owner_plan["binding"]["override"], "sha256": owner_plan["binding"]["sha256"]}

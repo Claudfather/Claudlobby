@@ -480,7 +480,7 @@ def test_standalone_update_status_needs_neither_source_nor_runtime(update):
 
 
 #: The collections a compact status leaves out (#2783, #2915), named here apart from the code's own list.
-BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "scope")
+BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "render_warnings", "scope")
 #: Small fields, the diagnostics among them.
 STATUS_RECORD = {
     "schema": 1, "phase": "restore", "target": "a" * 40, "before": "b" * 40, "maintenance": False,
@@ -514,7 +514,9 @@ def _with_units(record, units):
                                  "owned_outputs": [{"target": name} for name in names],
                                  "fleets": {"example": {"fleet": "z" * 1000}}, "revision": record["target"]},
             "publication": {"rows": [{"target": name, "status": "applied"} for name in names], "blobs": [],
-                            "status": "applied"}}
+                            "status": "applied"},
+            "render_warnings": [{"category": "env-unset", "meaning": "m" * 80, "team": "example", "bots": [name],
+                                 "key": None} for name in names]}
 
 
 def _bytes(value):
@@ -552,6 +554,7 @@ def test_status_view_leads_with_phase_and_target_and_leaves_out_what_grows_with_
         "health_errors": {"bytes": _bytes(large["health_errors"]), "units": 1000},
         "publication": {"bytes": _bytes(large["publication"]), "blobs": 0, "rows": 1000, "status": "applied"},
         "quiet": {"bytes": _bytes(large["quiet"]), "units": 1000},
+        "render_warnings": {"bytes": _bytes(large["render_warnings"])},
         "scope": {"bytes": _bytes(large["scope"]), "units": 1000},
     }
     assert json.loads(json.dumps(status_view(large, action="recovery")))["full_record"] == (
@@ -1064,12 +1067,12 @@ store.__exit__()
         assert outcome.returncode != 0 and "parent" in outcome.stderr
 
 
-def _runner_source(installation, commit, *, entry=None):
+def _runner_source(installation, commit, *, entry=None, dormant=True):
     root = Path(__file__).resolve().parents[1]
     package = installation.source / "claudlobby"
     shutil.copy2(root / "claudlobby/git_update.py", package / "git_update.py")
     (package / "_runtime_scripts/supervisor.sh").write_text("svc_activation_quiet() { return 99; }\n")
-    if entry is None:
+    if dormant:
         # The default lock fixture has one dormant Linux service, even on a Mac.
         # Interruptions use the actual manager reader with a held command below.
         with (package / "standalone/supervisor.py").open("a") as fixture:
@@ -1241,6 +1244,59 @@ def observe_update_job(*args, native_target):
     saved = read_update(installation)
     assert saved["request_id"] == next_record["request_id"] != record["request_id"]
     assert "supervision_runtime.py" in saved["quiet_support"] and "update_job.py" in saved["job_support"]
+
+
+def test_a_library_file_that_moves_is_there_whenever_a_bot_that_names_it_runs(update):
+    """A bot's composed text names a library file by its path (vercel's guide does, #3402). The file moves only once
+    the bot is stopped, and the bot starts again only on the text that names the new place."""
+    from claudlobby.git_update import run_prepared_update
+    installation, _, _, commit = update
+    old, new = installation.source / "library/integrations/gate.sh", installation.source / "library/connectors/v/gate.sh"
+    text, up = installation.data_root / "composed.txt", installation.data_root / "bot-is-up"
+    old.parent.mkdir(parents=True), old.write_text("exit 0\n"), text.write_text(str(old)), up.touch()
+    entry = f'''import json,pathlib,sys
+from .git_update import UpdateStore,_verify_inherited_lock
+from .standalone.installation import read_installation
+VERSION = "OLD"
+TEXT,UP,NEW=pathlib.Path({str(text)!r}),pathlib.Path({str(up)!r}),{str(new)!r}
+def main(args):
+    directory,stage,fd,parent,request,*runtime=args
+    installation=read_installation(pathlib.Path(directory))
+    store=UpdateStore.from_parent(installation,fd=int(fd),parent_pid=int(parent),request_id=request)
+    record=store.load()
+    if stage=="quiesce":
+        UP.unlink()
+        record["consumers"]["example.service"]["stop"]="done"
+    elif stage=="quiet":
+        record["quiet"]={{key:{{"identity":value,"evidence_sha256":"c"*64}} for key,value in record["scope"].items()}}
+    record.setdefault("trace",[]).append([stage,VERSION,UP.exists(),pathlib.Path(TEXT.read_text()).is_file()])
+    if stage=="publish":
+        TEXT.write_text(NEW)
+        record.update(phase="restore",maintenance=False,config_committed=True)
+    elif stage=="restore":
+        UP.touch()
+        record.update(phase="done")
+    store.save(record)
+    store.__exit__()
+    return 0
+'''
+    before, _ = _runner_source(installation, commit, entry=entry)
+    new.parent.mkdir(parents=True), old.rename(new)
+    (installation.source / "claudlobby/update_entry.py").write_text(entry.replace('VERSION = "OLD"', 'VERSION = "TARGET"'))
+    target = commit("The file moves")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
+    assert old.is_file() and not new.exists()
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers={"example.service": {"intent": {
+            "installed": [{"path": str(installation.data_root / "example.service")}], "bot_binding": None}}})
+        record["phase"] = "quiesce"
+        store.save(record)
+        (store.state / "runtime-use.lock").touch()
+        result = run_prepared_update(store)
+    # Stage, whose code, whether the bot is up, and whether the file that its text names is there.
+    assert result["trace"] == [["quiesce", "OLD", False, True], ["quiet", "OLD", False, True],
+                               ["publish", "TARGET", False, False], ["restore", "TARGET", False, True]]
+    assert up.exists() and text.read_text() == str(new) and new.is_file() and not old.exists()
 
 
 def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(update):
@@ -2709,16 +2765,22 @@ def test_a_stages_reason_outlives_a_failed_save_of_it(update, monkeypatch, capsy
     ([("running", "done", None), ("running", "done", "files")], "The team is stopped"),
     ([("running", "done", None), ("running", "done", "done")], "1 of 2 bots are stopped"),
     ([("running", "done", None), ("stopped", "done", None)], "The team is stopped"),  # the second never ran
+    ([("running", "done", "pending"), ("running", "done", "pending")],
+     "2 of 2 bots were told to start, and nobody has looked yet whether they run"),
+    ([("running", "done", None), ("running", "done", "pending"), ("running", "done", "done")],
+     "1 of 3 bots are stopped. 1 of 3 bots were told to start, and nobody has looked yet whether they run"),
+    ([("running", "done", "failed"), ("running", "done", "done")], "1 of 2 bots are stopped"),  # asked for, and not ready
     ([("running", "done", "done"), ("running", "done", "done")], ""),
     ([("running", None, None)], ""),
-], ids=["all", "some", "one-was-paused", "back", "before-the-stop"])
+], ids=["all", "some", "one-was-paused", "all-asked", "some-of-each", "asked-and-failed", "back", "before-the-stop"])
 def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, said):
     """#3529: in status after a refusal and after a killed run, and in the notice."""
     from claudlobby import git_update as updater
     record = _progress_record()
     record["consumers"] = {f"bot-{index}": {
         "intent": {"bot_binding": ["/data/bot", "bot", "/data"], "disposition": disposition},
-        **{key: value for key, value in (("stop", stop), ("restore", restore)) if value}}
+        **{key: value for key, value in (("stop", stop), ("restore", restore)) if value},
+        **({"restore": "pending", "restore_error": "it did not report ready"} if restore == "failed" else {})}
         for index, (disposition, stop, restore) in enumerate(rows)}
     record["consumers"]["example.timer"] = {"intent": {"bot_binding": None, "disposition": "resident"}, "stop": "done"}
     end = f"{said}: claudlobby host update continue finishes the update and starts what it stopped."
@@ -2731,6 +2793,9 @@ def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, sa
         assert f": refused. {said}. Whatever it stopped and has not restored stays down: " in notice
     else:
         assert "stopped:" not in killed + refused and ": refused. Whatever it stopped" in notice
+    long = updater._long_command_text("/data", {**record, "updater_job": {"manager": "Linux", "target": "a.service"}},
+                                      "git", 900, True)
+    assert "run until then" not in long and all(words in long for words in said.split(". ") if words)
 
 
 def _refusing_git(monkeypatch, line):
@@ -3160,7 +3225,7 @@ def _held_update(update, monkeypatch, tmp_path, at):
     (hold / "at").write_text(at)
     (hold / "bot").touch()
     (installation.source / "claudlobby/_runtime_scripts").mkdir(parents=True, exist_ok=True)
-    _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)))
+    _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)), dormant=False)
     _held_systemd(installation, hold, monkeypatch, pause=at == "svc_activation_quiet")
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"bot.service": {"intent": {
@@ -3773,9 +3838,16 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ("github_pat_" + "x" * 30, "[redacted]"),
     ("xoxb-0000000000-xxxxxxxxxxxx", "[redacted]"),
     ("sk-" + "x" * 30, "[redacted]"),
+    ("key sk-" + "x" * 30, "key [redacted]"),
+    ('key "sk-' + "x" * 30 + '"', 'key "[redacted]"'),
+    ("key=sk-" + "x" * 30, "key=[redacted]"),
+    ("key:sk-" + "x" * 30, "key:[redacted]"),
+    ("GET /v1/keys/sk-" + "x" * 30, "GET /v1/keys/[redacted]"),
     ("AKIA" + "X" * 16, "[redacted]"),
     ("key Q2xhdWRsb2JieUV4YW1wbGVLZXkx ok", "key [redacted] ok"),
     # what a notice needs, which no credential shape takes
+    ("?? notes/fix-disk-alert-on-a-full-disk.md", None),
+    ("?? task-list-for-the-next-week.md", None),
     ("commit b486af4a7f9eb656c772083457f3a407d2b992e0", None),
     ("request 00000000-0000-4000-8000-000000000001", None),
     ("sha256 " + "4e5a6562" * 8, None),
@@ -4716,7 +4788,7 @@ def _stop_after_public_target(monkeypatch):
         return {"directory": str(store.root / "native"), "interpreter": str(Path(sys.executable).resolve())}
     monkeypatch.setattr(updater, "_application_stage", application)
     def render(store, **kwargs):
-        raise UpdateError("target frozen before candidate effects")
+        raise UpdateError("target frozen before candidate effects") from InterruptedError("the test ends it here")
     monkeypatch.setattr(updater, "prepare_candidate_render", render)
     return calls
 
@@ -4858,7 +4930,7 @@ def test_a_version_not_known_to_have_passed_is_never_taken_and_settings_still_ar
     said = capsys.readouterr().err
     why = {None: NO_BRANCH, "{inner}\n": f"The version named as tested, {commits['inner']}, is not on the main line of",
            "f" * 40: "is not on the main line of refs/heads/updates, which this installation was prepared with."}
-    assert why.get(named, NONE_NAMED) in said and "This update keeps your version" in said, said
+    assert why.get(named, NONE_NAMED) in said and "Your version stays " in said, said
 
 
 @pytest.mark.parametrize("installed,passed,why", [
@@ -5479,7 +5551,7 @@ def test_an_authorize_refusal_over_a_finished_update_leaves_it_a_plain_done_reco
         return subprocess.CompletedProcess(command, 0, "", "")
 
     def candidate(store, **_kwargs):
-        raise UpdateError("the test stops at the candidate render")
+        raise UpdateError("the test stops at the candidate render") from InterruptedError("the test ends it here")
     monkeypatch.setattr(updater, "_run_stage", run_stage)
     monkeypatch.setattr(updater, "prepare_candidate_render", candidate)
     with UpdateStore(installation) as store:

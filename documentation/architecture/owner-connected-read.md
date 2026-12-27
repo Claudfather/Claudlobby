@@ -94,8 +94,8 @@ send where the person allowed it, and it is over 12 hours after its sign-in.
   lower case, and a port only when it isn't 443. The challenge and the statement have to name
   the same kind: a session is always of the kind that was asked for. The website can't widen
   what the session may do: the lists are the host's.
-- **Reads:** overview, fleets, waiting, finished, presence, tasks, tasks/wi_ID, channel,
-  inventory, org and equipment.
+- **Reads:** overview, fleets, waiting, keys, jobs, finished, presence, tasks, tasks/wi_ID,
+  channel, inventory, org and equipment.
 - **Actions:** context, send and receipt, for a message and for an answer to a bot's question,
   each under the person's own permission for that team.
 - **Everything else answers 403,** setup and Claude's sign-in included. A door added later is
@@ -108,7 +108,7 @@ send where the person allowed it, and it is over 12 hours after its sign-in.
 ## Canonical reads and loss
 
 The read prefix maps once onto the SAME canonical view instance and sampler:
-summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,finished,identities,inventory,org,
+summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,keys,jobs,finished,identities,inventory,org,
 utilization,equipment,search,grid,presence,trust,stream. No action, root, asset or
 arbitrary added route is exposed. Canonical query/window/ownership/source
 snapshot contracts remain authoritative, including detail beyond the board cap.
@@ -210,7 +210,7 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"choices":1,"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
@@ -511,7 +511,8 @@ against. It records the session that sent the message, not proof that a person
 typed it. A message sent on the computer records none;
 the same request ID with and without it is the same request. The one other shape,
 `{"carrier": "setup_finish"}`, is written when a setup finish sends the goal. `request show`
-returns the field (and a `provenance` line when present); older receipts have none.
+returns the field (and a `provenance` line when present), to a bot without `account`; older
+receipts have none.
 
 
 ## First-team setup

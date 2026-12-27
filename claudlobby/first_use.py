@@ -3,7 +3,8 @@
 Two of them show until a person has opened Claude once on the account: `claude auth login` signs in without them, so a
 bot's window can be the first to show them. The third asks whether to trust the bot's folder. A start enters it as
 trusted before it launches Claude, so it only asks when that entry could not be made or went missing, or when the folder
-lies in a git repository: then it asks about the repository. lib-common.sh's `pane_first_use` knows the three, and a
+lies in a git repository: then it asks about the repository. The fourth asks whether the bot's instructions may bring in
+files from outside its folder, and only a person answers that. lib-common.sh's `pane_first_use` knows the four, and a
 start answers with the line of its `bot_first_use`. This module reads that line, and has the words for a person.
 """
 from __future__ import annotations
@@ -14,8 +15,10 @@ import shlex
 import subprocess
 
 SCREENS = {"text-style": "the text style", "security-notes": "the security notes",
-           "trust-folder": "the question whether to trust the folder"}
+           "trust-folder": "the question whether to trust the folder",
+           "outside-files": "the question about files outside the bot's folder"}
 DO = "keep the text style and press Enter past the security notes"
+ANSWER = "and answer the question: No keeps those files out, Yes lets the bot read them"
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,8 @@ class FirstUse:
         if self.screen == "trust-folder":  # often the start is enough, but not in a git repository
             return (f"{start}; if it asks again, open {self.command} once in {shlex.quote(str(bot_dir))}, answer Yes, and "
                     "run it again")
+        if self.screen == "outside-files":
+            return f"open {self.command} once in {shlex.quote(str(bot_dir))} {ANSWER}; then {start}"
         return f"open {self.command} once in a terminal on this computer, {DO}; then {start}"
 
 

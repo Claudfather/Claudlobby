@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ import yaml
 
 log = logging.getLogger(__name__)
 
-from . import claudron_compat, dotenv, tool_resolve
+from . import claudron_compat, connectors, dotenv, tool_resolve
 from .claudron_compat import CLAUDRON_INTEGRATION_URL, MigrationReader
 from .config import (
     _RETIRED_BOT_KEYS,
@@ -61,6 +62,7 @@ from .known_values import (
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
 from .reference_hints import APPLY_SETTINGS
+from .shown_text import plain_start, shown_key
 
 _CADENCE_RE = re.compile(r"^\d+[mhd]$")
 _ORG_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -169,8 +171,10 @@ WARNING_CATEGORIES: dict[str, str] = {
     "voice-missing": "a declared voice is not in any library/voices/",
     "voice-legacy-path": "a voice resolves from the overlay's old voices/; move it to library/voices/ before #2202 stops reading there",
     "skill-missing": "a declared skill or skill folder is not in any library/skills/",
-    "integration-missing": "a declared integration is not in any library/integrations/",
-    "mcp-missing": "a declared MCP fragment is not in any library/mcp/",
+    "connector-missing": "a declared connector is in neither library/connectors/ nor the fleet's own library/mcp/ or "
+                         "library/integrations/",
+    "connector-overruled": "a line about a connector asks for accounts, or for no server, and another line counts",
+    "connectors-unread": "a fleet's own library/connectors/ is not read yet; use its library/mcp/ and library/integrations/",
     "mcp-deprecated": "a declared MCP fragment is marked deprecated; the warning names what replaces it",
     "guardrail-missing": "a declared guardrail is not in any library/guardrails/",
     "protocol-missing": "a declared protocol is not in any library/protocols/",
@@ -247,6 +251,10 @@ WARNING_CATEGORIES: dict[str, str] = {
 #: the warnings; nothing in this module emits one.
 UNCATEGORIZED = "uncategorized"
 
+#: What a variable's name looks like. A person writes it into a file and can paste the token itself there, so
+#: anything else is kept out of what a warning says without its text.
+_VARIABLE = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]*")
+
 _REF_MISSING = {
     "guardrails": "guardrail-missing",
     "protocols": "protocol-missing",
@@ -260,14 +268,26 @@ _REF_MISSING = {
 class ValidationReport:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: What is so and is no fault: ``config validate`` says it. No exit status, count or other reader
+    #: takes a note for a warning.
+    notes: list[str] = field(default_factory=list)
+    #: The check ended at an error before it looked for warnings: that ``warnings`` is empty says nothing.
+    ended_early: bool = False
     # Each warning's category, keyed by its index in ``warnings``. Keyed, not a
     # parallel list, so a warning appended directly cannot shift every later
     # category onto the wrong message: it has no entry and reads UNCATEGORIZED.
     _kinds: dict[int, str] = field(default_factory=dict, repr=False)
+    # The bots each warning is about and the variable it names, by the same index.
+    _about: dict[int, tuple[list[str], str | None]] = field(default_factory=dict, repr=False)
+    #: The bot whose own checks run now: a warning that names no other is about it.
+    bot: str | None = None
 
-    def warn(self, kind: str, message: str) -> None:
-        """Record a warning under its category slug (``WARNING_CATEGORIES``)."""
+    def warn(self, kind: str, message: str, *, bots: Iterable[str] = (), key: str | None = None) -> None:
+        """Record a warning under its category slug (``WARNING_CATEGORIES``). ``key`` is the name of the
+        variable that a check of a credential or a flag is about."""
+        named = key if isinstance(key, str) and _VARIABLE.fullmatch(key) else None
         self._kinds[len(self.warnings)] = kind
+        self._about[len(self.warnings)] = (list(bots) or [self.bot] * (self.bot is not None), named)
         self.warnings.append(message)
 
     def categorized(self) -> list[tuple[str, str]]:
@@ -275,6 +295,16 @@ class ValidationReport:
         return [
             (self._kinds.get(i, UNCATEGORIZED), w) for i, w in enumerate(self.warnings)
         ]
+
+    def without_text(self, team: str) -> list[dict]:
+        """Every warning of ``team`` as its category, that category's fixed line, its bots and the variable
+        it names, for a place where the text must not go: it can quote what a person wrote."""
+        rows = []
+        for at, (kind, _) in enumerate(self.categorized()):
+            bots, key = self._about.get(at, ([], None))
+            rows.append({"category": kind, "meaning": WARNING_CATEGORIES.get(kind, "a warning of no known kind"),
+                         "team": team, "bots": bots, "key": key})
+        return rows
 
     @property
     def warning_categories(self) -> dict[str, int]:
@@ -331,22 +361,22 @@ class _Fold:
     """
 
     def __init__(self) -> None:
-        self._bots: dict[tuple[str, str], list[str]] = {}
+        self._bots: dict[tuple[str, str, str | None], list[str]] = {}
 
-    def add(self, kind: str, message: str, bot: str) -> None:
-        self._bots.setdefault((kind, message), []).append(bot)
+    def add(self, kind: str, message: str, bot: str, *, key: str | None = None) -> None:
+        self._bots.setdefault((kind, message, key), []).append(bot)
 
     def emit(self, report: ValidationReport) -> None:
-        for (kind, message), bots in self._bots.items():
-            report.warn(kind, f"{message} — affects {_name_bots(bots)}")
+        for (kind, message, key), bots in self._bots.items():
+            report.warn(kind, f"{message} — affects {_name_bots(bots)}", bots=bots, key=key)
 
 
-def _available_names(paths: Paths, kind: str, ext: str = ".md") -> set[str]:
+def _available_names(paths: Paths, kind: str) -> set[str]:
     """Scan library search dirs for available file stems of a given kind."""
     names: set[str] = set()
     for d in paths.library_search_dirs(kind):
         if d.is_dir():
-            names |= {p.stem for p in d.glob(f"*{ext}")}
+            names |= {p.stem for p in d.glob("*.md")}
     return names
 
 
@@ -455,21 +485,13 @@ def _warn_grant_shapes(
 GITHUB_APP_WRAPPER = "github-app-mcp-wrapper.py"
 
 
-def _starts_the_app_wrapper_itself(frag_path: Path) -> bool:
+def _starts_the_app_wrapper_itself(fragment: connectors.Server) -> bool:
     """Whether a fragment's server names the GitHub App token wrapper in its
     ``command`` or ``args``: github-app.json's shape before 1e
     (``/bin/sh -c 'exec .../github-app-mcp-wrapper.py'``). The wrapper now
     takes the server's command from the launcher, so started that way it gets
-    none and exits at every start. False on missing or malformed JSON."""
-    try:
-        frag = json.loads(frag_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return False
-    if not isinstance(frag, dict):
-        return False
-    for key, server in frag.items():
-        if key.startswith("_") or not isinstance(server, dict):
-            continue
+    none and exits at every start."""
+    for server in fragment.entries.values():
         args = server.get("args")
         words = [server.get("command"), *(args if isinstance(args, list) else [])]
         if any(isinstance(w, str) and GITHUB_APP_WRAPPER in w for w in words):
@@ -477,18 +499,12 @@ def _starts_the_app_wrapper_itself(frag_path: Path) -> bool:
     return False
 
 
-def _mcp_contract(frag_path: Path) -> dict:
-    """An MCP fragment's ``_permissions_contract`` (``{}`` on missing/malformed).
-
-    Remove with the P8 ``_permissions_contract`` cut of the wildcard path — it
-    only exists to power the migration-gap warning below, which is dead once
-    the legacy contract's grant role is gone.
-    """
-    try:
-        frag = json.loads(frag_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return frag.get("_permissions_contract") or {}
+def _each_file_once(found: list) -> list:
+    """What the reader found, without the second name of any file."""
+    by_file: dict[Path, object] = {}
+    for service in found:
+        by_file.setdefault(service.path.resolve(), service)
+    return list(by_file.values())
 
 
 def _env_contract_errors(contract: object, where: str) -> list[str]:
@@ -539,7 +555,7 @@ def _env_contract_errors(contract: object, where: str) -> list[str]:
             )
         elif not isinstance(meta["secret"], bool):
             errors.append(
-                f"{at}: 'secret' must be a JSON boolean, got "
+                f"{at}: 'secret' must be true or false, got "
                 f"{type(meta['secret']).__name__}."
             )
         if "tier" in meta:
@@ -554,7 +570,7 @@ def _env_contract_errors(contract: object, where: str) -> list[str]:
         declared_tier = meta.get("default_tier")
         if declared_tier is not None and declared_tier not in ENV_TIERS:
             errors.append(
-                f"{at}: unknown default_tier {declared_tier!r} — one of: "
+                f"{at}: unknown level {declared_tier!r} (`default_tier` in a fleet's own file) — one of: "
                 f"{', '.join(ENV_TIERS)}. This is a PLACEMENT DEFAULT, not the "
                 f"resolution location: the runtime cascades all four tiers and "
                 f"the most specific one that sets the var wins"
@@ -565,7 +581,7 @@ def _env_contract_errors(contract: object, where: str) -> list[str]:
             # able to report a value found there. Discouraging a NEW declaration
             # is a different act from refusing to describe the estate as it is.
             errors.append(
-                f"{at}: default_tier '{declared_tier}' is the host-shared "
+                f"{at}: level '{declared_tier}' (`default_tier` in a fleet's own file) is the host-shared "
                 f"repo-root .env, which is being wound down — declare 'fleet' "
                 f"(or 'host' for a genuinely machine-wide identity) instead"
             )
@@ -619,53 +635,28 @@ def _validate_env_contracts(paths: Paths, report: ValidationReport) -> None:
     a library file is held to the same rule — which is what makes the registry
     closed "at any tier" rather than only in this repo.
     """
-    from .loader import parse_frontmatter
-
-    seen: set[Path] = set()
     labels: dict[str, list[tuple[str, bool]]] = {}
 
-    def _record(contract: dict, where: str) -> None:
+    # A guide in a folder is not checked here. The install's files come first.
+    top = [guide for guide in connectors.all_guides(paths) if "/" not in guide.name]
+    found = [*_each_file_once(connectors.servers(paths)), *_each_file_once(top)]
+    for service in sorted(found, key=lambda s: not s.shipped):
+        is_server = isinstance(service, connectors.Server)
+        try:
+            contract = service.keys
+        except ValueError as exc:
+            # compose refuses a broken fragment, or a guide whose contract is no
+            # table, but validate exists to say so first. A guide that can't be
+            # parsed (it has a cause) is _validate_library_frontmatter's to report;
+            # saying it twice would read as two unrelated defects.
+            if is_server or exc.__cause__ is None:
+                report.errors.append(str(exc))
+            continue
+        where = f"{'mcp fragment' if is_server else 'integration'} '{service.file}'"
+        report.errors.extend(_env_contract_errors(contract, where))
         for var, meta in contract.items():
             if isinstance(meta, dict) and isinstance(meta.get("secret"), bool):
                 labels.setdefault(var, []).append((where, meta["secret"]))
-
-    for root in (paths.base_library, paths.overlay_library):
-        if root is None:
-            continue
-
-        for frag_path in sorted((root / "mcp").glob("*.json")):
-            resolved = frag_path.resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            try:
-                frag = json.loads(frag_path.read_text())
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-                # Malformed JSON is reported here rather than deferred: compose
-                # raises on it, but validate exists to say so first.
-                report.errors.append(f"invalid JSON in MCP fragment {frag_path}: {exc}")
-                continue
-            rel = f"mcp fragment '{frag_path.name}'"
-            report.errors.extend(_env_contract_errors(frag.get("_env_contract"), rel))
-            _record(frag.get("_env_contract") or {}, rel)
-
-        for doc in sorted((root / "integrations").glob("*.md")):
-            resolved = doc.resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            try:
-                fm, _ = parse_frontmatter(doc.read_text())
-            except (OSError, ValueError, KeyError):
-                # Malformed frontmatter is _validate_library_frontmatter's to
-                # report; saying it twice would read as two unrelated defects.
-                continue
-            if not isinstance(fm, dict):
-                continue
-            rel = f"integration '{doc.name}'"
-            report.errors.extend(_env_contract_errors(fm.get("env_contract"), rel))
-            contract = fm.get("env_contract")
-            _record(contract if isinstance(contract, dict) else {}, rel)
 
     for var, decls in sorted(labels.items()):
         values = {secret for _, secret in decls}
@@ -700,7 +691,7 @@ def _validate_bots(
         migration_reader = claudron_compat.vault_migration_reader()
     # Pre-compute available names for suggestion hints (avoids per-bot re-scan)
     avail_expertise = _available_names(paths, "expertise")
-    avail_mcp = _available_names(paths, "mcp", ext=".json")
+    avail_connectors = {found.name for found in (*connectors.servers(paths), *connectors.all_guides(paths))}
     avail_tools = set(paths.library_dir_names("tools", "tool.yaml"))
 
     # The claudron CLI door is host state, not per-bot state — probe once.
@@ -733,10 +724,8 @@ def _validate_bots(
 
     # Grant-contract readers (folder-aware; shared with the P2 composer resolvers).
     from .loader import (
-        integration_tool_grants,
         iter_expertise_permissions,
         iter_guardrail_permissions,
-        iter_integration_grants,
         iter_skill_grants,
         skill_copy_lacks,
     )
@@ -751,7 +740,6 @@ def _validate_bots(
     from .composer import (
         GITHUB_SIGNATURE_FILENAME,
         _load_bot_fragments,
-        _mcp_deprecation,
         compose_settings_local,
     )
     from .path_audit import audit_bot_sources
@@ -765,14 +753,16 @@ def _validate_bots(
         defaults_obs = {}
 
     for bot_name, bot in fleet.bots.items():
+        report.bot = bot_name
         bot_env = _env_settings(paths.bot_runtime(bot_name) / ".env", report)
         effective_env: dict[str, str] = {**os.environ, **fleet_env, **bot_env}
 
         for sf in audit_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths)):
             report.errors.append(
-                f"bot '{bot_name}': {sf.source} = {sf.value!r} — {sf.reason}: "
-                f"{sf.path} (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare "
-                "in external_paths, or drop any shell metacharacter)"
+                f"bot '{bot_name}': {sf.source} — {sf.reason}: "
+                f"{sf.shown}" + (" (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare "
+                "in external_paths, or write a plain path)" if sf.of_a_path else
+                " (write a plain path from the team's folder)" if sf.plain_only else "")
             )
 
         # Grant-path parity: the allow-list L1 deny (a foreign absolute in
@@ -884,36 +874,43 @@ def _validate_bots(
                     "the automatic injection is withheld."
                 )
 
-        # MCP fragment existence (warn). bot.mcp is list[McpEntry]; the file
-        # on disk is named after .name regardless of how many instances the
-        # entry composes into .mcp.json.
-        for mcp in bot.mcp:
-            frag_path = paths.find_library_file("mcp", mcp.name, ".json")
-            if frag_path is None:
-                report.warn(
-                    "mcp-missing",
-                    f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured"
-                    f"{hint(mcp.name, avail_mcp)}"
-                )
+        # Connector existence (warn). An entry is a service, a fleet's own
+        # `dir/name`, or `dir/` for every guide of its own below that folder.
+        for entry in bot.connectors:
+            server = connectors.find_server(paths, entry.name) if entry.server else None
+            if server is None:
+                if not connectors.guides(paths, [entry.name]):
+                    has_server = not entry.server and connectors.find_server(paths, entry.name) is not None
+                    report.warn(
+                        "connector-missing",
+                        f"bot '{bot_name}': connector '{entry.name}' " + (
+                            "has no guide, and `server: false` leaves out its server" if has_server else
+                            "is in neither library/connectors/ nor the fleet's library/mcp/ or library/integrations/, "
+                            f"so the bot goes without it{hint(entry.name, avail_connectors)}")
+                    )
+                elif entry.server and entry.instances != ["default"]:
+                    report.warn(
+                        "connector-missing",
+                        f"bot '{bot_name}': connector '{entry.name}' has a guide and no server, so its `instances:` do nothing"
+                    )
             else:
-                if _starts_the_app_wrapper_itself(frag_path):
+                if _starts_the_app_wrapper_itself(server):
                     # A fleet's own copy of github-app.json from before 1e.
                     shared.add(
                         "github-app",
-                        f"mcp fragment '{frag_path}' starts {GITHUB_APP_WRAPPER} itself, "
+                        f"mcp fragment '{server.path}' starts {GITHUB_APP_WRAPPER} itself, "
                         "but the wrapper now takes the server's command from the connector "
                         "launcher, so started this way it exits at every start. Give the "
                         "fragment the shipped shape: the npx server plus "
-                        f'"_wrapper": "{GITHUB_APP_WRAPPER}" (library/mcp/README.md)',
+                        f'"_wrapper": "{GITHUB_APP_WRAPPER}" (library/connectors/README.md)',
                         bot_name,
                     )
-                note = _mcp_deprecation(paths, mcp.name)
-                if note is not None:
+                if server.deprecated is not None:
                     # One fragment, one line: every bot that lists it folds in. Its
                     # grants are not meant to migrate, so the gap check is skipped.
                     shared.add(
                         "mcp-deprecated",
-                        f"mcp fragment '{mcp.name}.json' is deprecated: {note}",
+                        f"mcp fragment '{server.file}' is deprecated: {server.deprecated}",
                         bot_name,
                     )
                     continue
@@ -922,19 +919,17 @@ def _validate_bots(
                 # been given covering tool_grants would be dropped by the eventual
                 # cut. A read-only-split fragment must NOT be covered by a wildcard —
                 # the hint mirrors what compose will actually accept.
-                contract = _mcp_contract(frag_path)
-                if contract.get("tools") and not integration_tool_grants(
-                    paths, mcp.name
-                ):
+                guide = connectors.find_guide(paths, entry.name)
+                if server.tools and not (guide and guide.tool_grants):
                     remedy = (
-                        f"mirror its read_only_tools as exact mcp__{mcp.name}__<tool> entries"
-                        if contract.get("read_only_tools") is not None
-                        else f'add tool_grants: ["mcp__{mcp.name}__*"]'
+                        f"mirror its read_only_tools as exact mcp__{entry.name}__<tool> entries"
+                        if server.read_only is not None
+                        else f'add tool_grants: ["mcp__{entry.name}__*"]'
                     )
                     report.warn(
                         "grant-migration",
-                        f"bot '{bot_name}': mcp '{mcp.name}' grants tools via _permissions_contract "
-                        f"but the paired integration '{mcp.name}.md' has no tool_grants — the grant "
+                        f"bot '{bot_name}': mcp '{entry.name}' grants tools via _permissions_contract "
+                        f"but the paired integration '{entry.name}.md' has no tool_grants — the grant "
                         f"won't migrate ({remedy})"
                     )
 
@@ -1014,11 +1009,11 @@ def _validate_bots(
             )
             if req.name in bot_env:
                 # The bot's OWN .env assigns it: that line is this bot's cause.
-                report.warn(env_kind, f"bot '{bot_name}': {finding}")
+                report.warn(env_kind, f"bot '{bot_name}': {finding}", key=req.name)
             else:
                 # Assigned above the bot tier, or nowhere: one cause, and one
                 # line fixes it for every bot that equips the server.
-                shared.add(env_kind, finding, bot_name)
+                shared.add(env_kind, finding, bot_name, key=req.name)
 
         # Per-scope credential source overrides (#1214 F6c). Held to the SAME
         # closed registry as a contract's own `source`, and that is the point:
@@ -1047,32 +1042,18 @@ def _validate_bots(
                     f"bot '{bot_name}': credential_sources['{var_name}'] = "
                     f"'mint:github-app' is RESERVED — no boot-time resolver "
                     f"reads it (deliberate; App-auth mints at use time via "
-                    f"claudlobby/_runtime_scripts/git-credential-github-app, see mcp: [github-app] "
+                    f"claudlobby/_runtime_scripts/git-credential-github-app, see connectors: [github-app] "
                     f"and claudlobby/_runtime_scripts/mint-github-token.sh). Supply {var_name} in a "
                     f".env tier or adopt App mode; the resolver arm belongs "
-                    f"to #252's per-bot sidecar"
-                )
-
-        # Integrations (warn). Accepts `name`, `dir/name`, or `dir/`.
-        for integ in bot.integrations:
-            if integ.endswith("/"):
-                dir_name = integ.rstrip("/")
-                if not paths.expand_library_folder("integrations", dir_name):
-                    report.warn(
-                        "integration-missing",
-                        f"bot '{bot_name}': integration folder '{integ}' empty or missing in any library/integrations/ — skipped"
-                    )
-            elif paths.find_library_file("integrations", integ, ".md") is None:
-                report.warn(
-                    "integration-missing",
-                    f"bot '{bot_name}': integration '{integ}' not in any library/integrations/ — skipped"
+                    f"to #252's per-bot sidecar",
+                    key=var_name,
                 )
 
         # Grant contracts on equipped sources — expertise (deny-capable
         # permissions:), integrations (additive tool_grants), skills (additive
         # tool_grants), guardrails (deny-capable permissions:) — all validated
         # against the single F3(a) grammar via _warn_grant_shapes.
-        # iter_integration_grants folder-expands dir/ equips so a contract nested in
+        # connectors.guides folder-expands dir/ equips so a contract nested in
         # an expanded folder is not silently skipped (same guarantee as skills).
         #
         # Expertise is checked here because it was the ONE grant-declaring source
@@ -1107,9 +1088,8 @@ def _validate_bots(
                     "Bash(<cmd> *) grant composed beside it"
                 )
 
-        for name, grants in iter_integration_grants(
-            paths, resolve_effective_integrations(bot, paths)
-        ):
+        guides = connectors.guides(paths, resolve_effective_integrations(bot, paths))
+        for name, grants in [(guide.name, guide.tool_grants) for guide in guides]:
             _warn_grant_shapes(
                 report, bot_name, "integration", name, grants, allow_side=True
             )
@@ -1154,12 +1134,12 @@ def _validate_bots(
         # is held to the path rule tool_grants are; a bare 'Bash' is legitimate in
         # either (ask about, or refuse, every shell command) and is not flagged.
         for key in ("ask_grants", "deny_grants"):
-            for kind, iterate, equipped in (
-                ("integration", iter_integration_grants, resolve_effective_integrations(bot, paths)),
-                ("skill", iter_skill_grants, effective_skills),
+            for kind, declare in (
+                ("integration", lambda: [(guide.name, getattr(guide, key)) for guide in guides]),
+                ("skill", lambda: iter_skill_grants(paths, effective_skills, key=key)),
             ):
                 try:
-                    declared = iterate(paths, equipped, key=key)
+                    declared = declare()
                 except ValueError as exc:
                     refusal = f"bot '{bot_name}': {exc}"
                     if refusal not in report.errors:
@@ -1182,14 +1162,14 @@ def _validate_bots(
             )
 
         # Briefing source coverage (warn). A briefing-equipped bot with no
-        # integrations and no mcp servers has nothing to summarize — the skill
+        # connectors has nothing to summarize — the skill
         # would render only self-derivable sections. Parse-time already
         # hard-rejects malformed slot names / cron (config._coerce_briefing).
-        if bot.briefing and not bot.integrations and not bot.mcp:
+        if bot.briefing and not bot.connectors:
             report.warn(
                 "briefing-no-source",
-                f"bot '{bot_name}': briefing equipped but no integrations/mcp "
-                "source coverage — sections that read external data will be empty"
+                f"bot '{bot_name}': briefing equipped but no connectors "
+                "to read from — sections that read external data will be empty"
             )
 
         # Guardrails / protocols / resources / lessons / post_actions (warn).
@@ -1268,7 +1248,8 @@ def _validate_bots(
                     report.warn(
                         "env-unset",
                         f"bot '{bot_name}': tool '{tool_entry.name}' requires {var} but it's not set — "
-                        f"add to a .env tier (script will fail at runtime)"
+                        f"add to a .env tier (script will fail at runtime)",
+                        key=var,
                     )
 
         # Telegram token env (warn). Value-based, not mere presence: warn when the
@@ -1289,7 +1270,8 @@ def _validate_bots(
         ):
             report.warn(
                 "env-unset",
-                f"bot '{bot_name}': telegram.token_env '{bot.telegram.token_env}' not set in any tier of .env — bot won't connect to Telegram"
+                f"bot '{bot_name}': telegram.token_env '{bot.telegram.token_env}' not set in any tier of .env — bot won't connect to Telegram",
+                key=bot.telegram.token_env,
             )
 
         # Git credential env (warn, never fail). Same value-based shape as
@@ -1306,7 +1288,8 @@ def _validate_bots(
                     f"not set in any tier of .env — the org helper answers with an "
                     f"EMPTY password, which git presents and GitHub 401s; later "
                     f"helpers (App or host default) are NOT consulted (D2: a "
-                    f"declared org wins by declaration, not by having a value)"
+                    f"declared org wins by declaration, not by having a value)",
+                    key=env_name,
                 )
 
         # The other half of the same declaration: routing composes an [include] of
@@ -1334,7 +1317,8 @@ def _validate_bots(
                         f"not set in any tier of .env — the composed helper will "
                         f"fail loudly (quit=1) at the first git auth; set it, or "
                         f"run claudlobby host github-app setup (its config-file fallback "
-                        f"covers operator shells only, never bot sessions)"
+                        f"covers operator shells only, never bot sessions)",
+                        key=var_name,
                     )
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (
@@ -1365,7 +1349,8 @@ def _validate_bots(
                         f"mints only when neither GH_TOKEN nor GITHUB_TOKEN is "
                         f"set, so an ambient value silently makes `gh` run as "
                         f"THAT identity, not the App (the silent operator-"
-                        f"identity substitution the wrapper exists to stop)"
+                        f"identity substitution the wrapper exists to stop)",
+                        key=shadow,
                     )
             if reverse_insteadof_problem:
                 shared.add(
@@ -1721,6 +1706,7 @@ def _validate_bots(
                         f"/claudna: skill — hooks should be clauDNA skill names"
                     )
 
+    report.bot = None
     shared.emit(report)
 
 
@@ -1731,14 +1717,16 @@ def _validate_teams(fleet: FleetConfig, report: ValidationReport) -> None:
         if bot.reports_to and bot.reports_to not in fleet.bots:
             report.warn(
                 "topology",
-                f"bot '{bot_name}': reports_to '{bot.reports_to}' not found in fleet.bots"
+                f"bot '{bot_name}': reports_to '{bot.reports_to}' not found in fleet.bots",
+                bots=[bot_name],
             )
         if bot.manages:
             for managed_id in bot.manages:
                 if managed_id not in fleet.bots:
                     report.warn(
                         "topology",
-                        f"bot '{bot_name}': manages '{managed_id}' not found in fleet.bots"
+                        f"bot '{bot_name}': manages '{managed_id}' not found in fleet.bots",
+                        bots=[bot_name],
                     )
 
     # Team integrity (warn)
@@ -1831,13 +1819,17 @@ def _validate_workstreams(fleet: FleetConfig, report: ValidationReport) -> None:
     for unknown in sorted(k for k in raw if k not in _WORKSTREAMS_KEYS):
         report.warn(
             "unknown-key",
-            f"fleet.workstreams: unknown key '{unknown}'"
-            f"{hint(unknown, _WORKSTREAMS_KEYS)}"
+            f"fleet.workstreams: unknown key '{shown_key(unknown)}'"
+            f"{hint(plain_start(unknown), _WORKSTREAMS_KEYS)}"
         )
 
 
 def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
     """Fleet-level dependency checks."""
+    for line in fleet.unknown_keys:
+        report.warn("unknown-key", line)
+    for line in fleet.overruled_connectors:
+        report.warn("connector-overruled", line)
     # Warn about disabling defaults — unusual, worth flagging
     if not fleet.plugins.include_defaults:
         report.warn(
@@ -1933,27 +1925,27 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
             for key in keys:
                 if key.startswith("PUBLIC_WRITE_GUARD_"):
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. The list of "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' can't be set in a team's file. The list of "
                         "words to keep out of public places belongs to this computer. Remove the key"
                     )
                 elif key.startswith("GH_MENTION_"):
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. To let bots "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' can't be set in a team's file. To let bots "
                         "mention somebody on GitHub, use github.mention_allowlist. Remove the key"
                     )
                 elif bot.public_write_guard and key in _PUBLIC_WRITE_GUARD_NEEDS:
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' can't be set for a bot that has "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' can't be set for a bot that has "
                         "public_write_guard on, because the guard needs this computer's own value. Remove the key"
                     )
                 elif key in COMPOSED_INVARIANT_ENV:
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' is reserved. Claudlobby sets "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' is reserved. Claudlobby sets "
                         "it itself for every bot. Remove the key"
                     )
                 elif project_prefixes and key.startswith(project_prefixes):
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' is in the reserved projects "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' is in the reserved projects "
                         "namespace — it would clobber the tier map composed from projects.yaml"
                     )
 
@@ -2049,14 +2041,14 @@ def _validate_projects(
             else:
                 report.warn(
                     "unknown-key",
-                    f"{label}: unknown key '{unknown}'{hint(unknown, PROJECT_KEYS)}"
+                    f"{label}: unknown key '{shown_key(unknown)}'{hint(plain_start(unknown), PROJECT_KEYS)}"
                 )
 
         for unknown in sorted(project.validation.raw):
             report.warn(
                 "unknown-key",
                 f"{label}: unknown validation key "
-                f"'{unknown}'{hint(unknown, _PROJECT_VALIDATION_KEYS)}"
+                f"'{shown_key(unknown)}'{hint(plain_start(unknown), _PROJECT_VALIDATION_KEYS)}"
             )
 
 
@@ -2384,7 +2376,8 @@ def _validate_cross_fleet_collisions(
                 report.warn(
                     "name-collision",
                     f"bot '{bot_dir.name}' also exists in fleet '{fleet_dir.name}' "
-                    f"— tmux session names will collide on this host"
+                    f"— tmux session names will collide on this host",
+                    bots=[bot_dir.name],
                 )
 
 
@@ -2405,7 +2398,7 @@ def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
     jobs = fleet.defaults.get("jobs", {})
     for sf in timer_script_findings(jobs):
         report.errors.append(
-            f"{sf.source} = {sf.value!r} — {sf.reason}: {sf.path} "
+            f"{sf.source} — {sf.reason}: {sf.shown} "
             "(anchor the script on $CLAUDLOBBY_ROOT)"
         )
     for name, job in jobs.items():
@@ -2706,62 +2699,55 @@ def _validate_library_requires(paths: Paths, report: ValidationReport) -> None:
     fleet where several bots equip it gets one message, not several.
 
     Also reports a non-string entry (``requires: {skills: [3]}``) — one error
-    per file, same rule. ``loader.library_requires`` drops a non-string entry
+    per file, same rule. ``loader.requires_in`` drops a non-string entry
     rather than raising (the ``_read_tool_grants`` posture), which means the
     filtered dict this function otherwise reads has already lost the fact that
     something was dropped; catching it here means reading the RAW frontmatter
-    block again rather than the filtered one, or the drop stays silent.
+    block beside the filtered one, or the drop stays silent.
     """
-    from .loader import library_requires, parse_frontmatter
+    from .loader import parse_frontmatter, requires_in
 
-    roots = [paths.base_library, paths.overlay_library]
+    heads: list[tuple[str, object, dict]] = []  # library kind, file, frontmatter
     seen: set[Path] = set()
-    for kind, read_keys in _REQUIRES_READ.items():
-        for root in roots:
-            if root is None or not root.is_dir():
+    for root in (paths.base_library, paths.overlay_library):
+        for md in sorted((root / "protocols").rglob("*.md")):
+            if md.name.startswith("README") or md.resolve() in seen:
                 continue
-            kind_dir = root / kind
-            if not kind_dir.is_dir():
+            seen.add(md.resolve())
+            try:
+                fm, _ = parse_frontmatter(md.read_text(encoding="utf-8"))
+            except OSError:
                 continue
-            for md in sorted(kind_dir.rglob("*.md")):
-                if md.name.startswith("README"):
-                    continue
-                resolved = md.resolve()
-                if resolved in seen:
-                    continue
-                seen.add(resolved)
-                try:
-                    rel = md.relative_to(root)
-                except ValueError:
-                    rel = md
+            heads.append(("protocols", md.relative_to(root), fm))
+    for guide in _each_file_once(connectors.all_guides(paths)):
+        try:
+            file = f"connectors/{guide.file}" if guide.shipped else f"integrations/{guide.name}.md"
+            heads.append(("integrations", file, guide.head))
+        except ValueError:
+            continue
 
-                try:
-                    raw_fm, _ = parse_frontmatter(md.read_text(encoding="utf-8"))
-                except OSError:
-                    raw_fm = {}
-                raw_requires = (
-                    raw_fm.get("requires") if isinstance(raw_fm, dict) else None
-                )
-                if isinstance(raw_requires, dict) and any(
-                    isinstance(v, list) and any(not isinstance(x, str) for x in v)
-                    for v in raw_requires.values()
-                ):
+    for kind, rel, fm in heads:
+        raw_requires = fm.get("requires")
+        if isinstance(raw_requires, dict) and any(
+            isinstance(v, list) and any(not isinstance(x, str) for x in v)
+            for v in raw_requires.values()
+        ):
+            report.errors.append(
+                f"{kind[:-1]} '{rel}' requires: block holds a non-string "
+                "entry — every name in a requires.<kind> list must be a "
+                "string; the non-string entry was dropped"
+            )
+
+        requires = requires_in(fm)
+        for read_key in _REQUIRES_READ[kind]:
+            for name in requires.get(read_key, []):
+                if not _requirement_resolvable(paths, read_key, name):
                     report.errors.append(
-                        f"{kind[:-1]} '{rel}' requires: block holds a non-string "
-                        "entry — every name in a requires.<kind> list must be a "
-                        "string; the non-string entry was dropped"
+                        f"{kind[:-1]} '{rel}' requires {read_key[:-1]} "
+                        f"'{name}', which is not in any "
+                        f"library/{read_key}/ — the requirement cannot "
+                        "be satisfied"
                     )
-
-                requires = library_requires(md)
-                for read_key in read_keys:
-                    for name in requires.get(read_key, []):
-                        if not _requirement_resolvable(paths, read_key, name):
-                            report.errors.append(
-                                f"{kind[:-1]} '{rel}' requires {read_key[:-1]} "
-                                f"'{name}', which is not in any "
-                                f"library/{read_key}/ — the requirement cannot "
-                                "be satisfied"
-                            )
 
 
 # Literal placeholder tokens shipped in fleet.yaml.seed (three of them). Reaching
@@ -2852,7 +2838,8 @@ def _warn_dead_flags(fleet_env: dict, paths: Paths, report: ValidationReport) ->
             report.warn(
                 "dead-flag",
                 f"{paths.env_file}: {key} is a DEAD flag — {_sw.RETIRED[key]};"
-                " remove the line"
+                " remove the line",
+                key=key,
             )
             continue
         prefix_hit = next(
@@ -2862,7 +2849,8 @@ def _warn_dead_flags(fleet_env: dict, paths: Paths, report: ValidationReport) ->
         if prefix_hit:
             report.warn(
                 "dead-flag",
-                f"{paths.env_file}: {key} is {prefix_hit} — remove the line"
+                f"{paths.env_file}: {key} is {prefix_hit} — remove the line",
+                key=key,
             )
             continue
         if key.endswith("_ENABLED") and key.split("_", 1)[0] in namespaces:
@@ -2871,7 +2859,8 @@ def _warn_dead_flags(fleet_env: dict, paths: Paths, report: ValidationReport) ->
                 f"{paths.env_file}: {key} is a DEAD flag — no shipped door"
                 " reads it (every switch claudlobby ships is listed by"
                 " `claudlobby host doctor --switches`); remove the line, or fix the"
-                " spelling if you meant one of those"
+                " spelling if you meant one of those",
+                key=key,
             )
 
 
@@ -2897,7 +2886,7 @@ def _validate_mcp_packages(
     # Is there anything to check at all? Asked BEFORE reaching for the grammar:
     # a fleet that declares no MCP server has nothing to check, and announcing
     # that a check of nothing did not run is noise, not disclosure.
-    if not _mp.declared_fragments(fleet, paths):
+    if not _mp.declared_servers(fleet, paths):
         return
 
     try:
@@ -2950,6 +2939,23 @@ def _validate_mcp_packages(
         report.warn(mcp_kind.get(finding.kind, UNCATEGORIZED), finding.message())
 
 
+def _note_sandbox_off(fleet: FleetConfig, report: ValidationReport) -> None:
+    """One note for the team, naming the bots that declare a sandbox list while their sandbox is off (#1667).
+    No warning: the lists are composed as declared, and a team may keep them while the sandbox is off."""
+    bots = [name for name, bot in fleet.bots.items()
+            if not bot.sandbox.enabled
+            and (bot.sandbox.network_allowed_domains or bot.sandbox.filesystem_allow_write)]
+    if not bots:
+        return
+    if len(bots) > 4:
+        named = f"{', '.join(bots[:4])} and {len(bots) - 4} more"
+    else:
+        named = " and ".join(filter(None, (", ".join(bots[:-1]), bots[-1])))
+    whose, need = ("its", "this bot needs") if len(bots) == 1 else ("their", "these bots need")
+    report.notes.append(f"sandbox.enabled is off for {named}, so {whose} sandbox lists are not applied. "
+                        f"Turn it on once the lists name everything {need}, or remove the lists.")
+
+
 def validate(
     fleet: FleetConfig, paths: Paths, *, migration_reader: MigrationReader | None = None,
 ) -> ValidationReport:
@@ -2958,6 +2964,13 @@ def validate(
 
     if not fleet.bots:
         report.errors.append("fleet.bots is empty — nothing to compose")
+
+    from .path_audit import settings_without_text
+
+    if no_text := [one for bot in fleet.bots.values() for one in settings_without_text(bot)]:
+        report.errors.extend(f"bot '{one.bot_id}': {one.source} — {one.reason}: {one.shown}" for one in no_text)
+        report.ended_early = True
+        return report  # every look below reads these as texts
 
     _validate_placeholders(fleet, report)
 
@@ -2995,8 +3008,12 @@ def validate(
     _validate_library_frontmatter(paths, report)
     _validate_library_requires(paths, report)
     _validate_env_contracts(paths, report)
+    if (unread := connectors.unread_folder(paths)) is not None:
+        report.warn("connectors-unread", f"{unread} is not read: a fleet's own files for a service belong in "
+                    "library/mcp/<name>.json and library/integrations/<name>.md")
     _validate_mcp_packages(fleet, paths, report)
     _validate_isolation(fleet, paths, report)
+    _note_sandbox_off(fleet, report)
 
     return report
 

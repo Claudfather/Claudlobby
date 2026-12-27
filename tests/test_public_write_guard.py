@@ -1340,7 +1340,7 @@ def test_an_off_switch_beside_the_release_is_never_read(env, tmp_path, root):
     """A copy of the release's scripts with a switch in the directory above them: with no
     absolute data root there is no switch to read, so the guard still guards."""
     native = tmp_path / "release" / "native"
-    shutil.copytree(SCRIPTS, native)
+    shutil.copytree(SCRIPTS, native, ignore=shutil.ignore_patterns("__pycache__"))
     beside = native.parent / "state" / "public-write-guard"
     beside.mkdir(parents=True)
     (beside / "disabled").write_text("")

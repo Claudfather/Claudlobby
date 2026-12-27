@@ -85,14 +85,16 @@ def _refused(exc: StopRequestError) -> BotLifecycleError:
 
 
 def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
-             reason: str | None = None) -> BotLifecycleResult:
+             reason: str | None = None, past_note: bool = False) -> BotLifecycleResult:
     """Ask for a stop and try it at once. The result is ``stopped``, or ``stopping`` with
-    what it waits for."""
+    what it waits for. ``past_note`` is for the website's stop of a whole team, which a note does not hold back."""
     try:
         reason = check_reason(reason)
     except StopRecordError as exc:
         raise BotLifecycleError(str(exc)) from exc
     scope = _scope(root, fleet, bot)
+    if not past_note:
+        bot_operations.heed_note(scope.bot_dir, bot, by=scope.by, done="stopped")
     mine = str(uuid4())
     try:
         request = stop_request.ask(scope.root, scope.label, request_id=mine, fleet=scope.fleet, bot=bot,
@@ -203,7 +205,7 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
 
     if planned_restart.held_by_update(scope.bot_dir, scope.root):
         # The update stops this bot and brings it back itself: a stop of ours would break it.
-        # Its restore finds this one on record and leaves the bot down.
+        # Its restore finds this one on record and leaves the bot down, unless it has asked for the bot's start already.
         raise updating()
     try:
         result = bot_operations.set_bot_running(root=scope.root, fleet=scope.fleet, bot=scope.bot, running=False,

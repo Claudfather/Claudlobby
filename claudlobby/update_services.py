@@ -61,8 +61,8 @@ def _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone):
     one = len(bots) == 1
     told = " ".join(f"{', '.join(names)} {'was' if len(names) == 1 else 'were'} taken out of {path}."
                     for path, names in files.items())
-    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back, then run host update "
-            f"continue. To leave {'it' if one else 'one'} down, use bot stop.")
+    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back. "
+            f"To leave {'it' if one else 'one'} down, use bot stop.")
 
 
 def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None):
@@ -199,8 +199,7 @@ def _enabling_links(installed):
 def _assert_no_earlier_link(installed):
     if links := _enabling_links(installed):
         raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
-                          f"install is still there. Remove {links[0]}, run systemctl --user daemon-reload, "
-                          "then run claudlobby host update continue")
+                          f"install is still there. Remove {links[0]}, then run systemctl --user daemon-reload")
 
 
 def _follow_switches(rows, current, candidate, adapter, directory, staged, paired, manager):
@@ -502,10 +501,10 @@ def _native(adapter, row, function, *args, timeout=30):
     return _call(adapter, function, row["target"], *args, timeout=timeout)
 
 
-def _activate(adapter, row, file, *, saved=None, starts=False, timeout=30):
+def _activate(adapter, row, file, *, saved=None, starts=False, ask=False, timeout=30):
     """The caller journals pending before requesting a start and owns readiness."""
     target = row["target"]
-    note = _start_cause(row, starts)
+    note = _start_cause(row, starts, ask)
     if saved is None:
         _activation_effect("svc_activation_start", target, adapter.activation_start, file, target, *note, timeout=timeout)
     else:
@@ -550,12 +549,12 @@ def _prepare_bot_readiness(store, record, progress, row, adapter, root):
         store.save(record)
 
 
-def _start_cause(row, starts):
+def _start_cause(row, starts, ask=False):
     """The bot directory and the start's cause, update, for a native verb whose
     call *starts* a bot's unit. The verb notes the cause for the unit's
     start-bot.sh just before that call and drops it if the call fails. Nothing
-    for a call that starts no bot."""
-    return (row["bot_binding"][0], "update") if row["bot_binding"] and starts else ()
+    for a call that starts no bot. With `ask`, the verb doesn't wait for the start."""
+    return (row["bot_binding"][0], "update", *((True,) if ask else ())) if row["bot_binding"] and starts else ()
 
 
 class NoTelegramToken(UpdateError):
@@ -590,6 +589,14 @@ def service_is_back(adapter, progress):
         return None
 
 
+def added_is_down(adapter, row):
+    """Whether the service manager has a unit that a first start added as anything but running; False when it can't tell."""
+    try:
+        return observe_unit_state(adapter, row["destination"], row["target"]).active != "active"
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _start_past_first_use(store, record, progress, row, adapter, root, source, installed):
     """Start a bot again that the last try found at one of Claude's first-use screens, if it still waits there. Its
     process never learns that a person has been past them since, and no work of its own is lost with it. The start gets
@@ -606,15 +613,49 @@ def _start_past_first_use(store, record, progress, row, adapter, root, source, i
             raise WaitsAtFirstUse(seen, exc) from exc
 
 
+def boot_delay(unit, content):
+    """How many seconds this bot's unit waits before it starts, so that not all start at the same moment."""
+    return unit_start_budget(Path(unit), content) - 30
+
+
+def asks_first(progress):
+    """Is this a bot that the restore still has to start, on a computer where a start can be asked for without waiting?"""
+    row = progress["intent"]
+    return (row["manager"] == "Linux" and bool(row["bot_binding"]) and row["disposition"] == "running"
+            and not row.get("preserved_mask") and not progress.get("stop_asked")
+            and progress.get("restore") in (None, "files"))
+
+
+def ask_again(store, key, adapter):
+    """An earlier run asked for this bot's start and was cut off before it looked at it. When the bot neither runs nor
+    starts by now, that start is lost, as after a restart of the computer when nothing else starts its unit. The bot
+    then gets a start of its own again, with a fence from right before it."""
+    progress = store.load()["consumers"][key]
+    if (progress.get("restore") != "pending" or "restore_error" in progress
+            or not asks_first({**progress, "restore": "files"})):
+        return
+    try:
+        record, progress, row = _row(store, key)
+        file = row["destination"] if row.get("kind") == "added" else _file(row)
+        observed = observe_unit_state(adapter, file, row["target"])
+    except (OSError, ValueError, RuntimeError):
+        return  # its turn says what is wrong with it
+    if observed.load == "loaded" and observed.active == "inactive":
+        progress.update(restore="files", readiness=None)
+        store.save(record)
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
-    """Observe the original fenced start using the shared lifecycle's full budget."""
+    """Observe the original fenced start using the shared lifecycle's full budget. What the unit waits before its start
+    comes on top: a start that was only asked for may still have all of it ahead."""
     fence = progress.get("readiness")
     if (not isinstance(fence, dict) or set(fence) != {"ceiling", "token"}
             or type(fence["ceiling"]) is not int or fence["ceiling"] <= 0
             or not isinstance(fence["token"], str) or not fence["token"]):
         raise UpdateError("original bot readiness fence is unavailable; start remains pending")
+    limit = fence["ceiling"] + boot_delay(installed, Path(installed).read_bytes())
     readiness = _native(adapter, row, "svc_activation_bot_ready", root, row["bot_binding"][0],
-                        str(fence["ceiling"]), fence["token"], row["bot_binding"][2], timeout=fence["ceiling"] + 30)
+                        str(limit), fence["token"], row["bot_binding"][2], timeout=limit + 30)
     if readiness == "no-token":
         raise NoTelegramToken("bot has no Telegram bot token; its original start remains pending")
     if seen := first_use.answered(readiness):
@@ -642,7 +683,9 @@ def _darwin(adapter, row):
 
 
 def _park_path(store, row):
-    return store.work / "native" / _hash(row)
+    # ``session_gone`` says how a stop went, not what the bot is. Left in, it would name another place, where the
+    # restore does not look, and the bot would not come back.
+    return store.work / "native" / _hash({name: value for name, value in row.items() if name != "session_gone"})
 
 
 def retire_native_parking(store, record):
@@ -843,15 +886,21 @@ def native_state_matches(row, observed, *, stopping=False):
     non-bot service that has gone down to inactive is also as the stop needs it, and so is a failed timer, which
     the pause resets; the restore brings each back as frozen. So is one of the computer's own services that keeps
     stopping: it reads activating between two starts, ends failed once it is masked, and the pause resets it. No
-    other failed or activating service is: the pause does not reset it."""
+    other failed or activating service is: the pause does not reset it.
+
+    A bot whose session is proven gone (``session_gone``) passes whatever its unit is doing. After a restart of the
+    computer the fence turns its launcher away again and again, so the unit alternates between states; the stop that
+    follows takes the unit away and so ends these tries."""
     before, after = row["saved_native"].split(), observed.split()
     if row["scheduled"]:
         return before[:2] == after[:2] and len(after) == 3 and after[2] in {"active", "activating", "inactive", "failed"}
     if observed == row["saved_native"]:
         return True
+    if row["bot_binding"]:
+        return bool(stopping and row.get("session_gone") and before[:2] == after[:2] and len(after) == 3)
     down = ({"inactive", "failed", "activating"} if _host_service(row) else
             {"inactive", "failed"} if row["target"].endswith(".timer") else {"inactive"})
-    return (stopping and not row["bot_binding"] and before[:2] == after[:2] and len(after) == 3
+    return (stopping and before[:2] == after[:2] and len(after) == 3
             and before[2] == "active" and after[2] in down)
 
 
@@ -861,8 +910,9 @@ _NO_BOT_START = "A bot cannot start while the update's fence is up, so no comman
 def _drift_remedy(row, key, observed):
     """What clears a drift. A command is named only where it is known to run no launcher, so it works under the fence."""
     saved, now = row["saved_native"].split(), observed.split()
-    step = f'Put {key} back to "{row["saved_native"]}"'
-    if row["bot_binding"] and saved[2] == "active" and (len(now) != 3 or now[2] != "active"):
+    gone = row.get("session_gone")  # such a bot need not run again for its stop to pass (``native_state_matches``)
+    step = f'Put {key} back to "{" ".join(saved[:2]) if gone else row["saved_native"]}"'
+    if row["bot_binding"] and not gone and saved[2] == "active" and (len(now) != 3 or now[2] != "active"):
         return _NO_BOT_START
     if len(now) == 3 and row["manager"] == "Linux":
         if now[1] == "masked" and saved[1] != "masked":
@@ -910,17 +960,15 @@ def bots_that_went_down(record, adapter):
 
 
 def past_finishing(record, adapter):
-    """Whether this update can't finish any more: the unit of a bot that it froze running, and that nobody stopped, is
-    not as it was, as after a restart of the computer. Its stop refuses that bot (``quiesce_consumer``), and no bot
-    starts while the update stands."""
+    """Whether this update no longer finishes by itself: the unit of a bot that it froze running, and that nobody
+    stopped, is not as it was, as after a restart of the computer. A person could still end it with `continue`, but
+    until then no bot starts. Closed, it lets them start at once, and nobody has to be there. Every such bot is asked
+    for, so that one that can't be read is never passed over."""
     from .stop_record import read_stop
-    for key, item in record["consumers"].items():
-        row = item["intent"]
-        if (row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
-                and read_stop(Path(row["bot_binding"][0])) is None
-                and not native_state_matches(row, _activation_snapshot(adapter, _file(row), key))):
-            return True
-    return False
+    return not all([native_state_matches(row, _activation_snapshot(adapter, _file(row), key))
+                    for key, row in ((key, item["intent"]) for key, item in record["consumers"].items())
+                    if row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                    and read_stop(Path(row["bot_binding"][0])) is None])
 
 
 def mark_session_gone(store, key, adapter):
@@ -944,6 +992,17 @@ def _stop_carried_out(adapter, row, key):
     return (read_stop(Path(row["bot_binding"][0])) is not None and not os.path.lexists(installed)
             and observe_unit_state(adapter, installed, key)
             in {("not-found", "not-found", "inactive"), ("unchanged", "unloaded", "inactive")})
+
+
+def _end_note(bot_dir):
+    """End a note to leave this bot alone (`bot leave-alone`). The session that it protected is gone, and the restore
+    starts the bot. When that start fails before the bot has a new session, keepalive brings it back, which it would
+    not do while the note stands."""
+    from . import leave_alone
+    try:
+        leave_alone.end(bot_dir, by="update")
+    except leave_alone.LeaveAloneError:
+        pass  # it can't be removed, and then it ends with the bot's new session
 
 
 def quiesce_consumer(store, key, adapter):
@@ -972,6 +1031,8 @@ def quiesce_consumer(store, key, adapter):
         progress.update(stop="done", stop_asked=True, session_gone=True)
         store.save(record)
         return progress
+    if progress.get("session_gone"):
+        row = {**row, "session_gone": True}
     _check(row["generated"])
     _darwin(adapter, row)
     if not is_unit_template(key) and progress.get("stop") is None and (progress.get("park") is None or row.get("legacy_parked")):
@@ -1033,10 +1094,26 @@ def quiesce_consumer(store, key, adapter):
     observe_quiet(store, key, adapter)
     # observe_quiet reloads the same record; preserve its fresh receipt.
     record, progress, row = _row(store, key)
+    if row["bot_binding"] and row["disposition"] == "running":
+        _end_note(Path(row["bot_binding"][0]))
     progress["stop"] = "done"
     record_coverage(record, "quiet", key)
     store.save(record)
     return progress
+
+
+def unload_again(store, key, adapter):
+    """On a Mac, stop once more what launchd has loaded again since its stop. macOS keeps the file of a stopped job in
+    its place, so the next start of the computer loads it, and the restore would then keep the old definition. A bot
+    whose session answers is left to the quiet check, which refuses it."""
+    _record, progress, row = _row(store, key)
+    if (not progress.get("stop") or row.get("kind") == "added" or not row["installed"]
+            or observe_unit_state(adapter, _file(row), key).load != "loaded"
+            or row["bot_binding"] and not session_gone(row, key, adapter)):
+        return
+    _activation_effect("svc_activation_pause", key, adapter.activation_pause, _file(row), key,
+                       row["restore_native"], str(os.getpid()),
+                       *(("bot-owned", *row["bot_binding"]) if row["bot_binding"] else ()), timeout=120)
 
 
 #: The outcome of a bot that was asked to stop, and that somebody started before the restore ended.
@@ -1120,7 +1197,9 @@ def _turn_off(store, record, progress, row, adapter):
     return progress
 
 
-def restore_consumer(store, key, adapter, current_snapshot):
+def restore_consumer(store, key, adapter, current_snapshot, *, ask=False):
+    """Put one unit back as it was. With `ask`, a bot's start (`asks_first`) is only asked for, and it stays "pending":
+    the next call for it then watches that start, as it does for one that an earlier run was cut off at."""
     record, progress, row = _row(store, key)
     if row.get("switch") == "off":
         return progress if progress.get("restore") == "done" else _turn_off(store, record, progress, row, adapter)
@@ -1147,7 +1226,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if asked:  # restored as a bot that was stopped before (update_operation.py)
         row = {**row, "disposition": "stopped"}
     if row.get("kind") == "added":
-        return _restore_added(store, record, progress, row, adapter, current_snapshot)
+        return _restore_added(store, record, progress, row, adapter, current_snapshot, ask)
     if row.get("preserved_mask"):
         if progress.get("restore") != "done":
             _preserved_mask_quiet(row, adapter)
@@ -1275,7 +1354,9 @@ def restore_consumer(store, key, adapter, current_snapshot):
         running = bool(row["bot_binding"]) and row["disposition"] == "running"
         _activate(adapter, row, source, saved=desired,
                   starts=running and (row["manager"] == "Linux" or launches_at_load),
-                  timeout=unit_start_budget(source, source.read_bytes()))
+                  ask=ask, timeout=unit_start_budget(source, source.read_bytes()))
+        if ask:
+            return progress
         if held:
             _await_held_elapse(adapter, row, held)
         observed = _activation_snapshot(adapter, source, key)
@@ -1482,11 +1563,13 @@ def observe_added_absence(row, adapter):
         raise UpdateError("added native placement differs from observed manager/search path")
     if manager == "Darwin" and row["target"].rsplit("/", 1)[0] != domain:
         raise UpdateError("added native domain differs from observed domain")
+    taken = (f"the service {row['target'].rsplit('/', 1)[-1]} is already there on this account: another installation has it, "
+             "or left it behind")
     if any((directory / source.name).exists() or (directory / source.name).is_symlink() for directory in directories):
-        raise UpdateError("added native definition already exists")
+        raise UpdateError(taken)
     if source.name in names or source.name in loaded or (is_unit_template(source.name) and any(
             name.startswith(source.name.split("@", 1)[0] + "@") for name in loaded)):
-        raise UpdateError("added native target is already observed")
+        raise UpdateError(taken)
     if [str(item) for item in directories] != row["search_directories"]:
         raise UpdateError("added native search path changed")
     binding = row["bot_binding"]
@@ -1548,7 +1631,7 @@ def _forget_last_run(timer):
     (data / "systemd/timers" / f"stamp-{timer}").unlink(missing_ok=True)
 
 
-def _restore_added(store, record, progress, row, adapter, snapshot):
+def _restore_added(store, record, progress, row, adapter, snapshot, ask=False):
     source, installed = Path(row["declaration"]["source"]), Path(row["destination"])
     candidates = current_git_declarations(snapshot, row["manager"])
     declaration = next((item for item in candidates if item.source == source), None)
@@ -1624,7 +1707,9 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
             _activate(adapter, row, installed, saved="unchanged loaded inactive",
                       starts=should_start and row["run_at_load"], timeout=unit_start_budget(source, content))
         elif should_start:
-            _activate(adapter, row, installed, starts=True, timeout=unit_start_budget(source, content))
+            _activate(adapter, row, installed, starts=True, ask=ask, timeout=unit_start_budget(source, content))
+            if ask:
+                return progress
         observed = str(observe_unit_state(adapter, installed, row["target"]))
     if row["manager"] == "Darwin" and should_start and not row["scheduled"] and not row["run_at_load"] and observed == "unchanged loaded inactive":
         if progress.get("start") is None:

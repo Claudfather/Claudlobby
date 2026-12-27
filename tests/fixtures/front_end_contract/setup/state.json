@@ -34,6 +34,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -65,6 +66,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -97,6 +99,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -128,6 +131,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": null,
           "projects_change": {
             "state": "changing",
@@ -163,6 +167,7 @@
             "state": "launching",
             "request_id": "00000000-0000-4000-8000-000000000003"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -196,6 +201,7 @@
             "state": "goal_unsent",
             "request_id": "00000000-0000-4000-8000-000000000003"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -234,6 +240,7 @@
             "live": "up",
             "down": []
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -276,6 +283,7 @@
               "reviewer"
             ]
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -310,6 +318,7 @@
             "line": "This team's start stopped and gave no reason. It can go on from where it was.",
             "bots": []
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -347,6 +356,7 @@
             "live": "up",
             "down": []
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": {
             "state": "changing",
@@ -388,6 +398,7 @@
             "live": "up",
             "down": []
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": {
             "state": "done",
@@ -423,6 +434,7 @@
           "start": {
             "state": "planning"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -455,6 +467,7 @@
           "start": {
             "state": "planned"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -488,6 +501,7 @@
             "state": "unfinished",
             "request_id": "00000000-0000-4000-8000-000000000007"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -526,6 +540,7 @@
             "live": "up",
             "down": []
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -567,6 +582,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": null,
           "projects_change": null
         },
@@ -598,6 +614,7 @@
           "start": {
             "state": "unknown"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": {
             "state": "unknown",
@@ -641,6 +658,7 @@
               "reviewer"
             ]
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -673,6 +691,7 @@
             "state": "none",
             "line": "The last start stopped before anything began. Nothing of it is running. Start the team again."
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -709,6 +728,7 @@
             "line": "The team file was changed after its start stopped; it was kept at ~/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000010.",
             "bots": []
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -753,6 +773,7 @@
               }
             ]
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },

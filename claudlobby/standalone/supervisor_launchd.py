@@ -200,14 +200,25 @@ class Launchd(Lifecycle):
             return ActivationResult(True, 3)
         return ActivationResult(attempted, 0)
 
-    def _updater_state(self, unit: UnitRef) -> UnitState:
+    def _updater_state(self, unit: UnitRef, *, notice: bool = False) -> UnitState:
         domain, _, label = unit.target.rpartition("/")
         if (not os.path.isabs(unit.file) or os.path.basename(unit.file) != label + ".plist"
-                or not re.fullmatch(r"com\.claudlobby\.update\.[0-9a-f]{16}", label)
+                or not re.fullmatch(r"com\.claudlobby\.update\." + (r"restart\." if notice else "") + r"[0-9a-f]{16}", label)
                 or os.path.islink(unit.file) or not os.path.isfile(unit.file)
                 or domain != self._domain()):
             raise SupervisorRefused("invalid updater job, installed path or domain")
         return self.state(unit)
+
+    def set_restart_notice(self, unit: UnitRef, *, on: bool) -> JobEffect:
+        loaded = self._updater_state(unit, notice=True).load == "loaded"
+        if on and not loaded:
+            if self.read.run(["launchctl", "bootstrap", unit.target.rpartition("/")[0], unit.file]).returncode:
+                return JobEffect(True, None)
+        elif not on:
+            if loaded and self.read.run(["launchctl", "bootout", unit.target]).returncode:
+                return JobEffect(True, None)
+            Path(unit.file).unlink(missing_ok=True)
+        return JobEffect(not (on and loaded), "enabled" if on else "removed")
 
     def run_host_job(self, unit: UnitRef) -> JobEffect:
         return self._kickstart(unit, self.state(unit))
@@ -268,6 +279,9 @@ class Launchd(Lifecycle):
         manager, uid = self._domain().split("/")
         if manager != "gui" or domain != f"user/{uid}":
             raise SupervisorRefused("launchd domain differs from target")
+
+    def job_run_properties(self, names: tuple[str, ...]) -> PropertyRead:
+        raise SupervisorRefused("launchd does not record the last run of a timed job")
 
     def properties(self, names: tuple[str, ...]) -> PropertyRead:
         if len(names) != 1:

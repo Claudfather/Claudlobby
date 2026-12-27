@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "library"
 GUARDRAIL = LIB / "guardrails" / "claudlobby-dev-in-projects.md"
 CANARY = LIB / "protocols" / "canary-rollout.md"
-INTEGRATIONS = tuple(LIB / "integrations" / f"{name}.md" for name in (
+INTEGRATIONS = tuple(LIB / "connectors" / name / "guide.md" for name in (
     "google-analytics", "google-search-console", "meta-ads", "posthog"))
 ADD_BOT = LIB / "skills" / "add-bot" / "SKILL.md"
 FILES = (GUARDRAIL, CANARY, *INTEGRATIONS, ADD_BOT)
@@ -68,7 +68,7 @@ GUARDS = {
     ADD_BOT: (
         "Ask one or two questions at a time, not all at once.",
         "give the operator this exact command to run from an operator shell outside the generated bot session",
-        "claudlobby --root <data-root> host update apply FULL_COMMIT",
+        "An update takes in neither: before the first start it refuses, and later it refuses a team that nobody added.",
         "The update owns composition and native enrollment; `bot create` only writes source.",
         "check the bot's native enrollment and session readiness before reporting it as running",
     ),

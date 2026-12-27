@@ -482,7 +482,8 @@ host:
 The origin, socket and workspace pair are optional; without the workspace fields
 the service answers only `/owner`. Retain the foreground server's exact socket path when Serve
 already points at it. The socket directory must exist with mode 0700. Configuration
-uses literal arguments, not shell expansion; `script` is fixed to the sealed CLI.
+uses literal arguments, not shell expansion; `script` is fixed to `$CLAUDLOBBY_CLI`,
+the installed `claudlobby` command.
 Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
@@ -717,6 +718,9 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
 - **`brief`** (`claudlobby/brief.py`) — the fleet's one read door; its
   `degraded[]` envelope says which sections were LABELED or OMITTED and why
   (an unreachable source is never an empty answer — `source_state.py`).
+  A manager's full brief also says how each bot of the team stands (BOTS,
+  `brief_bots.py`): the facts of `fleet status`, a note to leave a bot alone
+  among them, read after the brief has closed its look at the plane.
 - **`plane view`** (`view.py`, the `[plane-ui]` extra) — this computer's local
   reads, as JSON on localhost and with no page: read-only by construction
   (`mode=ro` + `query_only`, no non-GET route), the channel threaded by work item,
@@ -1317,7 +1321,8 @@ Presentation keeps the latest 500 task events, 100 assignments and 100 events pe
 assignment, plus up to 100 issues/display IDs. Each of these bounded collections
 discloses its total, shown count and truncation. The latest 8 linked reports
 (`report_threads`) disclose only their limit and whether they were truncated
-(`reports_window`), and are left out when they would not fit the size limit. Lifecycle is reduced from the complete
+(`reports_window`), and are left out when they would not fit the size limit. Each assignment's `brief` is the text of
+the message that brought it to its bot, null when none is on record or it would not fit. Lifecycle is reduced from the complete
 selected canonical history before presentation limits; a window is never used
 to certify task state. Bodies are not silently shortened: a detail payload above
 2 MiB is unavailable with the canonical `task show` remedy. These are response

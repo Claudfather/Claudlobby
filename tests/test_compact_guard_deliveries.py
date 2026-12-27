@@ -88,6 +88,17 @@ def test_it_finds_what_the_read_of_every_message_found(tmp_path, monkeypatch, ol
         assert found == [dict(row) for row in conn.execute(EVERY_MESSAGE, (_at(0),))]
 
 
+def test_instructions_that_still_wait_are_no_delivery_and_take_nobodys_place(tmp_path, monkeypatch):
+    """They are on record from the hand-over on, and nothing was typed yet (#3578): the compaction goes first."""
+    root = _scene(tmp_path, 0)
+    lane = root / "state/waiting-messages/f/w1"
+    lane.mkdir(parents=True)
+    for n in (7, 2, 10, 11):
+        (lane / f"0-msg_{n:032x}.json").write_text("{}")
+    found, _steps = _read(root, monkeypatch)
+    assert [int(row["msg_id"][4:], 16) for row in found] == [12, 13]
+
+
 def test_it_costs_the_same_however_many_messages_are_on_record(tmp_path, monkeypatch):
     short, long = (_read(_scene(tmp_path / str(old), old), monkeypatch) for old in (1, 200))
     assert short == long

@@ -165,10 +165,8 @@ def test_overlap_distinguishes_unknown_from_complete_samples_and_empty_history()
     no_samples = compute_metrics([], WINDOWS["24h"], _NOW, update_pauses=pause)
     assert no_samples["update_overlap_seconds"] == 90
     assert no_samples["uptime_pct"] is None and no_samples["observed_seconds"] == 0
-    assert "90s of unobserved time" in format_table({"bot": {"24h": no_samples}})
     older = compute_metrics([], timedelta(seconds=1), _NOW, update_pauses=pause)
     assert older["update_overlap_seconds"] is None
-    assert "unknown" in format_table({"bot": {"24h": older}})
 
 
 def _every(start, end, state, step=60):

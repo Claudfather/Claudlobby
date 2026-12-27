@@ -160,8 +160,8 @@ def test_apply_closes_the_stopped_update_and_starts_again_from_the_changed_file(
     assert done["target"] == (target or found) and _running(case)
     said = capsys.readouterr().err
     assert (f"The stopped update to {case.later} is closed." in said) is (done["target"] != case.later)
-    assert (f"could not be read from the source. This update keeps your version, {installed}, and takes in edited "
-            "settings." in said) is (version == "no-tested-branch")
+    assert (f"could not be read from the source. Your version stays {installed}." in said) is (
+        version == "no-tested-branch")
     assert _config(case)["fleets"]["web-app"]["fleet"].endswith("# a note\n")
     # The closed one still answers for itself.
     with pytest.raises(updater.UpdateError, match=f"^Update {stood} was closed at .*: {CHANGED}this update started. "
@@ -480,3 +480,25 @@ def test_a_bot_stopped_by_a_person_meanwhile_does_not_count_as_touched(tmp_path,
     case.native.states[unit] = case.native.states[unit].replace(" active", " inactive")
     assert updater.apply_or_continue(case.installation)["dispatch"] == "closed"
     assert read_update(case.installation)["request_id"] == before["request_id"] and read_stop(folder) is not None
+
+
+def test_closing_the_first_reviewed_update_keeps_enrollment(tmp_path, monkeypatch):
+    from tests.test_update_promotion import _enrolled_team, _review
+
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    target = case.add_target()
+    with pytest.raises(updater.UpdateError, match="canary approval"):
+        updater.apply_or_continue(case.installation, target=target)
+    first = read_update(case.installation)
+    _review(directory, first)
+    assert updater.apply_or_continue(case.installation)["job"] == {"dispatch": "started"}
+    _change(case)
+    assert str(_job(case)) == UPDATE
+    directory.rename(directory.with_name("aside"))
+    runs = list(case.dispatches)
+    with pytest.raises(updater.UpdateError, match="canary approval"):
+        updater.apply_or_continue(case.installation, target=target)
+    replacement = read_update(case.installation)
+    assert replacement["request_id"] != first["request_id"] and replacement["promotion"] is None
+    assert replacement["awaiting_review"] != first["awaiting_review"]
+    assert case.dispatches == runs and _running(case)

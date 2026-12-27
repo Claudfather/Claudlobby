@@ -6,12 +6,9 @@ those docs for the other two tiers). Unlike the other two, it is
 **package-owned, not fleet-owned**: the live file is `claudlobby/system.yaml`,
 shipped inside the compositor install. There is no per-fleet overlay copy —
 every fleet on a host reads the same file, from the same install.
-`system.yaml.example` at the repo root is a read-only reference copy (kept
-byte-identical to the package file by a unit test, per its own header
-comment) so the three-tier story is readable without installing anything;
-**do not copy it into a fleet** the way you would `fleet.yaml.example` or
-`projects.yaml.example` — editing it means editing `claudlobby/system.yaml`
-in the shared install itself, which affects every fleet that install serves.
+Read it there, but **do not copy it into a fleet** the way you would
+`fleet.yaml.example` or `projects.yaml.example`: editing it changes the shared
+install itself, which affects every fleet that install serves.
 
 Composed by the managed Git update — unconditionally, on every run, for any
 fleet (see [Composition & enrollment](#composition--enrollment)). After an edit of the host's override,
@@ -84,10 +81,10 @@ built by one emitter (`_write_timer_units` in `composer.py`) for both:
 | `interval_from` | string, `"observability.<field>"` | `defaults.jobs` only | — | Reads `<field>` from the **merged** `observability` config at compose time, so a fleet's own `observability.pulse_interval` override propagates to the timer. **Inert on `host.jobs`**: `compose_host_timers` resolves schedules against an empty config (`_resolve_timer_schedule(cfg, {}, host_slot)`), so `interval_from` on a host job silently falls back to `interval`/300 rather than erroring. Today only `fleet-pulse` uses it. |
 | `type` | string | both | `"oneshot"` | Passed through verbatim as the systemd `[Service] Type=`. Not validated against a known set — every shipped job uses `oneshot`. |
 | `persistent` | bool | both | `false` | systemd `Persistent=true` — catches up a missed calendar run after downtime. An anchored interval job never emits it: at an activation it would run every missed job at once (#2059). No launchd equivalent; plists silently ignore it. |
-| `randomized_delay` | int (seconds) | both | `0` | systemd `RandomizedDelaySec=` — start jitter, used to desync calendar jobs across multi-fleet hosts hitting one shared resource (e.g. a daily job against one provider's API). Not for interval jobs: on an anchored one it delays each run and can move it into another unit's second; on one that keeps `OnUnitActiveSec=` each tick counts from the last start, so it lengthens the cadence, and with `FixedRandomDelay=` each unit gets a period of its own. The slots (see `startup_delay`) are what spread interval jobs. No launchd equivalent. |
+| `randomized_delay` | int (seconds) | both | `0` | systemd `RandomizedDelaySec=` — start jitter, used to desync calendar jobs across multi-fleet hosts hitting one shared resource (e.g. a daily job against one provider's API). Not for interval jobs: on an anchored one it delays each run and can move it into another unit's second; on one that keeps `OnUnitActiveSec=` each tick counts from the last start, so it lengthens the cadence, and with `FixedRandomDelay=` each unit gets a period of its own. The slots (see `startup_delay`) are what spread interval jobs on one host. They can't tell two hosts apart, so `vault-sync`, whose hosts share a remote, keeps a delay. No launchd equivalent. |
 | `slot` | bool | both | `false` | Calendar jobs: runs this copy in its owner's slot, in the order `startup_delay` describes. The first slot keeps the declared time, each later one runs a minute after the one before it, and the host's jobs take the slot after the last fleet's, so each copy is due in its own minute and, at the default `AccuracySec=60`, starts within it. launchd's copies move too. Only one plain time of day (`HH:MM` or `HH:MM:SS`) moves, and only within its day: any other expression, or a copy that would pass midnight, keeps its declared form. Inert on an interval job. Today `reload-fleet` and `connector-copies` declare it. |
 | `enroll` | bool | both | shape-dependent | Dormancy control. **The enforcement mechanism, and even the default polarity, differ by scope and shape** — see [Dormancy](#dormancy-enroll-semantics-differ-by-scope). Do not assume it behaves the same everywhere in this file. |
-| `unit` | string | `host.jobs` only | — | The only recognized value is `"service"` — see below. Declaring it under `defaults.jobs` has no effect; `compose_fleet_timers` never reads it. |
+| `unit` | string | `host.jobs` only | — | `"service"`, or `"updater"` for `update-restart-notice` alone — see below for both. Declaring it under `defaults.jobs` has no effect; `compose_fleet_timers` never reads it. |
 
 ### Scheduling caveat: launchd only sees the first `HH:MM`
 
@@ -101,21 +98,13 @@ knowing before you write a `schedule:`:
 - A weekday **range or list** (`Mon..Fri`) has no launchd equivalent and falls
   back to firing daily — only a single leading weekday (`Sun *-*-* …`) is
   mapped.
-- A **wildcard-hour** expression degrades silently. `host-health-check`'s
-  schedule is `"*-*-* *:00:00"` (hourly, deliberately — the job exists to
-  catch a storage stall that "can wedge the host within the hour," per its
-  own comment in `system.yaml`). The regex has no concept of the hour field
-  being a wildcard; it matches the first `HH:MM`-shaped substring it finds,
-  which in this string is the **minute:second** pair `00:00`. The resulting
-  plist fires once a day at midnight, not hourly. This is the general
-  pattern `orphan-browser-reaper.sh`'s own schedule comment in `system.yaml`
-  warns about ("a multi-hour OnCalendar would silently run once a day on
-  macOS while running four times on Linux") — `host-health-check` is one
-  shipped job this actually bites on macOS hosts, as implemented; the opt-in
-  `vault-sync` (`"*:0/15"`) is the other: it has no `HH:MM` match, so its plist
-  falls back to once a day at 06:00. Prefer `interval:` (which
-  maps cleanly to `StartInterval` on both platforms) for anything that needs
-  to fire more often than daily.
+- A **wildcard-hour** expression degrades silently. The regex has no concept
+  of the hour field being a wildcard. From the hourly `"*-*-* *:00:00"` it
+  takes the **minute:second** pair `00:00`, so the plist fires once a day at
+  midnight. `"*:0/15"` has no `HH:MM` match, so its plist falls back to once a
+  day at 06:00. Use `interval:` (which becomes `StartInterval`) for anything
+  that needs to fire more often than daily. Every packaged job does: a test
+  refuses a packaged `schedule` that names more than one time of day.
 
 ## Defaults: the rule
 
@@ -176,6 +165,7 @@ leftover flag without anyone maintaining a list.
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
 | `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start) |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
+| `update-restart-notice` | **on** | host job | system.yaml enroll | host.jobs.update-restart-notice.enroll: false in this host's override, ~/.config/claudlobby/system.yaml, then claudlobby host update apply; its end removes the unit |
 
 <!-- END GENERATED: switches -->
 
@@ -223,10 +213,11 @@ the rendered table all read it that way.
 | `disk-monitor` | `*-*-* 05:00:00` | true | 600s | *(absent — enrolled)* |
 | `fleet-memory-check` | `*-*-* 05:30:00` | true | 600s | *(absent — enrolled)* |
 | `orphan-browser-reaper` | `*-*-* 05:45:00` | true | 600s | *(absent — enrolled)* |
-| `host-health-check` | `*-*-* *:00:00` (hourly) | true | 300s | *(absent — enrolled)* |
-| `vault-sync` | `*:0/15` | true | 120s | `false` |
+| `host-health-check` | every 3600s | — | — | *(absent — enrolled)* |
+| `vault-sync` | every 900s | — | 120s | `false` |
 | `plane-owner` | — (`unit: service`) | — | — | `false` |
 | `boot-capture` | every 30s | — | — | `false` |
+| `update-restart-notice` | at each start of the computer (`unit: updater`) | — | — | `true` |
 
 What each script does is documented in the root `CLAUDE.md`'s "Key lifecycle
 scripts" table — this doc covers the config shape, not the script bodies.
@@ -254,6 +245,20 @@ no `.timer` sibling. On macOS the same update enrolls the service plist.
 Arming (`enroll: true`, then `claudlobby host update apply`) uses the
 managed Git updater. Removing an already-declared native consumer is currently
 refused; changing `enroll` to `false` is not a supported teardown recipe.
+
+### `unit: updater` — the notice of a restart
+
+`update-restart-notice` tells the alert chat that the computer restarted in the
+middle of a host update. An update stops every unit that the composer makes and
+moves it away, so the composer makes none of this one (`composed_host_jobs`,
+`claudlobby/config.py`). The end of an update puts the unit in beside the
+updater's own job, or takes it away (`set_restart_notice`,
+`claudlobby/update_job.py`), but only once everything is back: after an update
+that left something down, the unit stays as it was until `claudlobby host update
+continue` or the next update has brought it back. `enroll` is its only setting: `false`, then
+`claudlobby host update apply`, removes the unit, and no later update brings it
+back. No other job can have this unit. `claudlobby host job run` refuses it,
+because it runs by itself when the computer starts.
 
 ### `host.boot` — boot admission and readiness policy
 

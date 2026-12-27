@@ -217,22 +217,6 @@ def test_sprint_and_runner_skills_carry_goal_chain_preamble():
         assert "FLEET_MISSION_FILE" in src
 
 
-@pytest.mark.pin("system.yaml.example's copy of claudlobby/system.yaml", steps="the command in the failure message")
-def test_system_yaml_example_matches_package_file():
-    example = REPO_DIR / "system.yaml.example"
-    assert example.is_file(), "system.yaml.example must ship at repo root"
-    package = (REPO_DIR / "claudlobby" / "system.yaml").read_text()
-    text = example.read_text()
-    marker = "# --- verbatim copy of the package tier below ---\n"
-    assert marker in text, "example must carry the sync marker"
-    assert text.split(marker, 1)[1] == package, (
-        "system.yaml.example drifted from claudlobby/system.yaml — regenerate:\n"
-        "  python3 -c \"m='# --- verbatim copy of the package tier below ---"
-        "\\n'; f='system.yaml.example'; h=open(f).read().split(m,1)[0]; "
-        "open(f,'w').write(h+m+open('claudlobby/system.yaml').read())\""
-    )
-
-
 def test_fleet_yaml_example_documents_mission_pair():
     text = (REPO_DIR / "fleet.yaml.example").read_text()
     # the distinctive fleet-level pair (bot-level `mission:` keys pre-exist)

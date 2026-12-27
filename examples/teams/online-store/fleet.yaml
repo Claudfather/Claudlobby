@@ -50,7 +50,7 @@ fleet:
   # last job file too, and give the old lead a role.
   bots:
     lead:
-      expertise: [project-team, specialist-team, job-store-lead]
+      expertise: [project-team, specialist-team, job-customer-care, job-store-lead]
       startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit delivered human request or canonical assignment. Do not admit work from a mission or seek work."
       model: opus
       manages: [seo, content, site-copy, ads, engineer, reviewer, designer]

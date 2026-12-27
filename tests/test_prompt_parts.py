@@ -2,9 +2,11 @@
 
 import json
 
+import pytest
 import yaml
 
-from claudlobby import composer, context, prompt_parts
+from claudlobby import composer, config_staging, context, prompt_parts
+from claudlobby.commands import releases
 from tests.test_config_staging import staging_case, _tree, _write  # noqa: F401  (fixture)
 
 
@@ -121,3 +123,112 @@ def test_measuring_writes_nothing_and_leaves_the_composed_text_as_it_was(staging
 
     assert composer.compose_claude_md(bot, fleet, staging_case.paths) == before
     assert _tree(staging_case.root) == staged
+
+
+def _doc(*parts):
+    return "".join(f"{heading}\n{text}\n" for heading, text in parts)
+
+
+def test_growth_names_the_parts_that_grew_by_their_headings():
+    before = "Generated.\n" + _doc(("# ada", "Engineer."), ("## Protocols", ""), ("### Dispatch", "One."),
+                                   ("### Reports", "A long text that goes."), ("## Lessons", "Same."))
+    after = "Generated.\n" + _doc(("# ada", "Engineer."), ("## Protocols", ""), ("### Dispatch", "One and two."),
+                                  ("### Reports", "Short."), ("## Guardrails", ""),
+                                  ("### Never push to main", "Use a branch, always."), ("## Lessons", "Same."))
+    push, dispatch, parent = (len("### Never push to main\nUse a branch, always.\n"), len("### Dispatch\n"),
+                              len("## Guardrails\n\n"))
+    assert prompt_parts.growth(before, after) == [
+        {"part": "Guardrails: Never push to main", "before": None, "after": push},
+        {"part": "Guardrails", "before": None, "after": parent},
+        {"part": "Protocols: Dispatch", "before": dispatch + 5, "after": dispatch + 13}]
+    assert prompt_parts.growth(after, after) == []
+
+
+def test_growth_counts_what_stands_above_the_first_heading():
+    assert prompt_parts.growth("One.\n# ada\n", "One, two.\n# ada\n") == [
+        {"part": "above the first heading", "before": 5, "after": 10}]
+
+
+def test_a_part_that_only_moved_has_not_grown():
+    one, two = ("### Dispatch", "One."), ("### Reports", "Two.")
+    assert prompt_parts.growth(_doc(("## Protocols", ""), one, two), _doc(("## Protocols", ""), two, one)) == []
+
+
+@pytest.mark.parametrize("opens, closes", [
+    ("```bash", "```"), ("~~~", "~~~"), ("   ```bash", "   ```"), ("````md\n```\n## Not this\n```", "````"),
+    ("```\n~~~", "```"), ("```\n```bash", "`````")])
+def test_a_heading_inside_a_code_block_is_part_of_the_text(opens, closes):
+    def doc(text):
+        return _doc(("## Setup", f"{opens}\n# a comment\n## another{text}\n{closes}"), ("## Next", "End."))
+    assert [row["part"] for row in prompt_parts.growth(doc(""), doc(" one"))] == ["Setup"]
+    after = doc("") + "More.\n"
+    assert [row["part"] for row in prompt_parts.growth(doc(""), after)] == ["Next"]
+
+
+def test_backticks_in_a_line_open_no_code_block():
+    before, after = (_doc(("## Setup", "```one``` is a word."), ("## Next", text)) for text in ("End.", "The end."))
+    assert [row["part"] for row in prompt_parts.growth(before, after)] == ["Next"]
+
+
+def test_a_heading_that_stands_twice_does_not_mix_its_parts():
+    def doc(first, second):
+        return _doc(("## Principles", first), ("## Mission", "Build."), ("## Principles", second))
+
+    def sizes(*texts):
+        return [len(f"## Principles\n{text}\n") for text in texts]
+
+    # The first loses as many characters as the second gains: their sum would hide both.
+    before, after = sizes("Two.", "Two, three.")
+    assert prompt_parts.growth(doc("One, two.", "Two."), doc("Go", "Two, three.")) == [
+        {"part": "Principles (2 of 2)", "before": before, "after": after}]
+    # The one that stayed as it was is found by its text, so the added one is the new one, wherever it stands.
+    added, = sizes("A new first one.")
+    assert prompt_parts.growth(_doc(("## Principles", "Two.")), doc("A new first one.", "Two."))[0] == {
+        "part": "Principles (1 of 2)", "before": None, "after": added}
+    # Which one belongs to which cannot be told: they are counted together, and the name says so.
+    before, *after = sizes("One.", "One, two.", "Three.")
+    assert prompt_parts.growth(_doc(("## Principles", "One.")), doc("One, two.", "Three."))[0] == {
+        "part": "Principles (all parts with this heading: 1 before, 2 after)", "before": before, "after": sum(after)}
+
+
+@pytest.mark.parametrize("hidden", ["\x1b", "\b", "\N{RIGHT-TO-LEFT OVERRIDE}", "\N{ZERO WIDTH SPACE}"])
+def test_a_part_is_named_without_hidden_characters(hidden):
+    after = _doc((f"## Pro{hidden}tocols", ""), (f"### {hidden}Dispatch{hidden}", "One."))
+    assert [row["part"] for row in prompt_parts.growth("", after)] == ["Protocols: Dispatch", "Protocols"]
+
+
+def test_two_headings_that_look_the_same_are_one_heading():
+    before, after = _doc(("## Rules", "One.")), _doc(("## Ru\N{ZERO WIDTH SPACE}les", "One, two."))
+    assert prompt_parts.growth(before, after) == [{"part": "Rules", "before": len(before), "after": len(after)}]
+
+
+@pytest.mark.parametrize("heading, name", [
+    ("Two\twords", "Two words"), ("Two \N{ZERO WIDTH SPACE} words", "Two words"),
+    ("\N{ZERO WIDTH SPACE}", "a heading with nothing to see"),
+    # A non-joiner is spelling between two letters only, and a filler is no letter to the eye.
+    ("a\N{ZERO WIDTH NON-JOINER}\N{HANGUL FILLER}", "a"),
+    *[(shown, shown) for shown in ("\N{ARABIC LETTER HEH}\N{ZERO WIDTH NON-JOINER}\N{ARABIC LETTER ALEF}",
+                                   "\N{WOMAN}\N{ZERO WIDTH JOINER}\N{PERSONAL COMPUTER}")]])
+def test_a_name_keeps_what_belongs_to_its_words(heading, name):
+    assert [row["part"] for row in prompt_parts.growth("", _doc((f"## {heading}", "One.")))] == [name]
+
+
+def test_growth_accounts_for_every_character_of_a_real_render(staging_case):
+    bot, fleet = _equipped(staging_case)
+    rendered = composer.compose_claude_md(bot, fleet, staging_case.paths)
+    parts = prompt_parts.growth("", rendered)
+    assert sum(part["after"] for part in parts) == len(rendered)
+    assert {"Protocols: Context Management", "Guardrails: Never push to main/master"} <= {
+        part["part"] for part in parts}
+
+
+def test_every_bots_claude_md_is_found_in_a_real_render(staging_case):
+    case = staging_case
+    installed = _write(case.paths.bot_runtime("primary-worker") / "CLAUDE.md", "# An older file\n")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    manager, worker = releases._render_data(plan)["claude_md"]
+    assert (manager["bot"], manager["before"], manager["reason"]) == ("primary/primary-manager", None, None)
+    assert (worker["bot"], worker["before"], worker["reason"]) == (
+        "primary/primary-worker", len(installed.read_text()), None)
+    assert manager["after"] > 0 and manager["grew"] == []
+    assert sum(row["after"] for row in worker["grew"]) == worker["after"]  # none of its parts was in the older file

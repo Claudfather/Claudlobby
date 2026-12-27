@@ -152,8 +152,17 @@ def fleet(test_cli, request):
         assert all(item["id"] != identifier for item in result(test_cli, outer, "canary", "list")["items"])
 
 
-def roster(fleet):
-    return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
+def roster(fleet, tries=5):
+    """Every bot's row. launchd can change a job's activity during one read, so that read alone is done again.
+    A caller with a deadline of its own takes one try at a time."""
+    while True:
+        tries -= 1
+        try:
+            return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
+        except ChangingInventory:
+            if tries <= 0:
+                raise
+            time.sleep(1)
 
 
 def bot_log(fleet, bot, filename):
@@ -645,8 +654,8 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     check_stop()
     stopped = fleet.exercise("servers")["servers"]
     assert stopped["worker"] is None
-    # Pulse the owner first in this fresh fixture. Both rosters share
-    # alert history by bot name, so no earlier alert may mask a push.
+    # Pulse the owner first in this fresh fixture. Both rosters send to one
+    # manager's pane, so its log must hold no alert of the other one yet.
     before = manager_receipts_after_control(fleet)
     # Keep the simulated sweeps within a few minutes of one another.
     # A multi-day gap between sweeps would also page for a silent watchdog.
@@ -734,7 +743,7 @@ def wait_for_session(fleet, state, deadline):
     worker = None
     while time.monotonic() < deadline:
         try:
-            worker = roster(fleet)["worker"]
+            worker = roster(fleet, tries=1)["worker"]
         except ChangingInventory:
             # Retry only this read, never the crash or sweep.
             if time.monotonic() >= deadline:

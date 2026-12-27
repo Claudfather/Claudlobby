@@ -388,7 +388,7 @@ class TestLifecycleScriptExitGuards:
         calls = None
         if script == "keepalive.sh":
             native = tmp_path / "native"
-            shutil.copytree(LIB_DIR, native)
+            shutil.copytree(LIB_DIR, native, ignore=shutil.ignore_patterns("__pycache__"))
             calls = admit_watchdog_fixture(native)
         mode = " --explicit" if script == "pre-stop-handoff.sh" else ""  # its one mode
         _, err, rc = _run_bash(

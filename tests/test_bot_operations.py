@@ -681,6 +681,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.native_pid = 4242
             self.native_idle = True
             self.look = "none"  # what a stop's look finds running (bot_stop.py)
+            self.saved_handoff = "read\t40"  # what a start would do with the saved handoff (#1638)
             self.cgroup_members = 0  # processes left in the unit's cgroup after a stop (#2981)
 
         def call(self, function, *args, timeout=30):
@@ -695,6 +696,8 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 return subprocess.CompletedProcess([function],0,value,"")
             if function == "svc_bot_session_observe":
                 value = self.session
+            elif function == "svc_bot_fresh_handoff":
+                value = self.saved_handoff
             elif function == "svc_bot_native_session":
                 value = f"{self.native_pid}\t1700000000\t{'idle' if self.native_idle else 'unready'}"
             elif function == "svc_activation_quiet":
@@ -1776,6 +1779,43 @@ def test_stopped_native_checkpoint_retains_prefix_and_exact_identity(cold, monke
     native_session._write(bot_dir, changed, expected=native_session.read(bot_dir))
     with pytest.raises(native_session.NativeSessionError, match="differs"):
         bot_operations.retire_planned_checkpoint(bot_dir, proof)
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_a_bot_whose_session_is_unknown_is_stopped_and_then_started(cold, monkeypatch, capsys, manager):  # noqa: F811
+    """`bot start` refuses an enrolled bot whose session answers "unknown". `bot stop --now` does not ask for
+    the session, and the start after it starts the bot without asking: the two commands `host doctor` names."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native = worker.native
+    if manager == "Darwin":  # an enrolled job whose launcher has ended
+        root, installation, _plan, host = cold
+        from claudlobby.operation_context import resolve_operation_scope
+        destination, _ = resolve_operation_scope(root=root, fleet="example")
+        current = bot_operations.GitCurrentRuntime(installation, host.snapshot["revision"],
+                                                   host.snapshot["fingerprint"], host.snapshot)
+        binding = bot_operations._current_bot_binding(root, current, destination, "worker", native)
+        native.manager, native.target = "Darwin", f"gui/{os.getuid()}/com.example.worker"
+        host.states[native.target] = "unchanged loaded inactive"
+        monkeypatch.setattr(bot_operations, "_current_bot_binding", lambda *_a, **_k: replace(
+            binding, manager="Darwin", entry={**binding.entry, "target": native.target}))
+    native.session = "unknown"
+    assert worker.call("bot", "start", "worker", expected=6)["error"]["code"] == "unavailable"
+    assert native.actions == []
+
+    answer = native.call
+
+    def call(function, *args, **kwargs):
+        if function == "svc_bot_enroll_exact":
+            native.session = "ready"  # the new session; a Mac's start confirms it once the bot runs
+        return answer(function, *args, **kwargs)
+
+    native.call = call
+    native.calls.clear()
+    assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
+    started = worker.call("bot", "start", "worker")["data"]
+    assert started["changed"] is True and started["readiness"] == "bridge_ready"
+    assert "svc_bot_session_observe" not in native.calls[:native.calls.index("svc_bot_enroll_exact")]
+    assert native.actions == ["stop", "start"]
 
 
 @pytest.mark.parametrize("session, expected", [("absent", 0), ("unknown", 6)])

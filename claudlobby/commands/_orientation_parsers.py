@@ -70,6 +70,12 @@ def _fleet_pause_dispatch(args):
                    json_output=args.json)
 
 
+def _leave_alone_dispatch(args):
+    return execute(args.public_command,
+                   lambda: import_module(".leave_alone", __package__).dispatch(args),
+                   json_output=args.json)
+
+
 def _bot_create_dispatch(args):
     return execute(args.public_command,
                    lambda: import_module(".scaffolding", __package__).cmd_new_bot(args),
@@ -278,6 +284,16 @@ def register_orientation_subparsers(sub, *, list_only=None):
             move.add_argument("--force", action="store_true", help="Reserved; active sessions cannot be moved")
             move.add_argument("--json", action="store_true")
             move.set_defaults(func=_move_dispatch, public_command="bot.move")
+            alone = children.add_parser("leave-alone", help="Ask that nothing restarts or stops a bot for some hours, "
+                                                            "so that somebody can look at it")
+            alone.add_argument("bot_id", metavar="BOT", help="Exact local bot ID")
+            alone.add_argument("--reason", metavar="TEXT",
+                               help="Why, in one line; whoever tries to restart the bot reads it")
+            alone.add_argument("--for", dest="time", metavar="DURATION",
+                               help="How long: 30m, 4h or 3d; 4h when not given, 72h at most")
+            alone.add_argument("--end", action="store_true", help="Take the note away now")
+            alone.add_argument("--json", action="store_true", help="One schema-1 result object")
+            alone.set_defaults(func=_leave_alone_dispatch, public_command="bot.leave-alone")
             automation = children.add_parser("automation", help="Read or control one bot's runner state")
             actions = automation.add_subparsers(dest="automation_action", required=True)
             for action in ("status", "pause", "resume", "record"):

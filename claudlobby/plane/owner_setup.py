@@ -812,15 +812,15 @@ class SetupEngine:
         0 alone, which an absent configuration also gives, never says so); otherwise ``none``.
         So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
         is ``team_state``'s answer, with liveness from this process's live poll, or ``unknown`` when that
-        cannot be read. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
+        cannot be read. ``team.choices`` is the highest form of a person's own team this version can start
+        (``team_choices.py``); an older one leaves it out. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import config_absent, read_current_config
         from ..config_plan import PlanError
+        from ..team_choices import FORM
         from .owner_source import STARTED, start_state
-        from .provider_signin import _TEAM_TABLES, _names, replacement_ready, saved_signin, team_retained
+        from .provider_signin import _TEAM_TABLES, _names, signin_state
         from .team_start import team_state
-        from .sampler import discover_bot_dirs
-        from ..claude_signin import computer_signed_out
         self.store.session(reader)
         package=managed_setup(self.root)
         installation=package.installation
@@ -829,18 +829,9 @@ class SetupEngine:
             fleets=None; teams=0 if config_absent(self.root) else None
         here=start_state(self.root,installation) in STARTED
         started=here or bool(teams)
-        link="not_here"
-        if here and _linux():
-            try:
-                with self.store.access._connection() as conn:
-                    if not team_retained(self.store.access,conn): link="available"
-            except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read is not this road
-        provider=saved_signin(self.root)
-        linked=provider=="linked"
+        provider=signin_state(self.store.access,installation,here=here)
+        linked=provider["state"] in ("linked","signed_out")  # one is saved
         signin=self._link_signin_part(replacing=linked)  # linked wins, except over an approval to replace it
-        try: refused=computer_signed_out(self.root,[path for _,_,path in discover_bot_dirs(self.root)]) if linked else None
-        except OSError: refused=None  # a bot's folder that cannot be listed says nothing of the sign-in
-        can_replace=link=="available" and replacement_ready(self.root,installation)
         unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
         approved=False
         if not unfinished and fleets is not None:
@@ -855,8 +846,8 @@ class SetupEngine:
         try: start=team_state(self.store.access,installation,live=self.live)
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"unknown"}
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
-            "provider":{**({"state":provider} if refused is None else {"state":"signed_out","signed_out_since":refused["since"]}),"link":link,**({"can_replace":True} if can_replace else {}),**({"signin":signin} if signin is not None else {})},
-            "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
+            "provider":{**provider,**({"signin":signin} if signin is not None else {})},
+            "team":{"state":team,"start":start,"choices":FORM,"requests_waiting":self._requests_waiting(package),
                     "projects_change":self._projects_change(package)},
             "teams":teams,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
 

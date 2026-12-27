@@ -74,7 +74,7 @@ class Adapter:
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_bot_session_observe", "svc_bot_first_use",
-        "svc_bot_control_exact", "svc_stop_look",
+        "svc_bot_control_exact", "svc_stop_look", "svc_bot_fresh_handoff", "svc_bot_start_loop",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
@@ -170,11 +170,13 @@ class Adapter:
         found = re.fullmatch(r"0:([1-9][0-9]*)\n?", result.stdout)
         return int(found[1]) if found and not result.returncode else 0
 
-    def _invoke(self, argv, timeout, *, tmux_tmpdir=None, text=True):
+    def _invoke(self, argv, timeout, *, tmux_tmpdir=None, text=True, utc=False):
         # Inherited shell functions must not replace uname or the manager.
         env = {key: value for key, value in os.environ.items()
                if key not in ("BASH_ENV", "ENV") and not key.startswith("BASH_FUNC_")}
         env["LC_ALL"] = "C"
+        if utc:
+            env["TZ"] = "UTC"
         # The installed CLI's sys.executable is its release-owned interpreter.
         # Native stdlib readers must not select an unrelated python3 from PATH.
         # Preserve the exact venv spelling; an invalid binding must fail closed.
@@ -193,7 +195,7 @@ class Adapter:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
 
-    def _reader(self, operation, *, raw=False, timeout=None):
+    def _reader(self, operation, *, raw=False, timeout=None, utc=False):
         """Share one read deadline, selected GUI, environment and process-group cleanup."""
         from .supervisor import Read, SupervisorRefused
         budget = self.read_timeout if timeout is None else timeout
@@ -206,7 +208,7 @@ class Adapter:
             try:
                 if remaining is not None and remaining <= 0:
                     raise subprocess.TimeoutExpired(argv, budget)
-                return self._invoke(argv, remaining, text=not raw, tmux_tmpdir=tmux_tmpdir)
+                return self._invoke(argv, remaining, text=not raw, tmux_tmpdir=tmux_tmpdir, utc=utc)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 if raw or timeout is not None:
                     raise
@@ -257,6 +259,10 @@ class Adapter:
         units = tuple(UnitRef(str(file), target) for file, target in pairs)
         return self._supervisor("caller ancestry", timeout=timeout).callers(caller, units)
 
+    def job_run_properties(self, *names: str):
+        """Query the whole schedule once, with timestamps in UTC regardless of local time."""
+        return self._supervisor("job run history", utc=True).job_run_properties(names)
+
     def properties(self, *names: str, timeout=30):
         return self._supervisor("properties", timeout=timeout).properties(names)
 
@@ -301,14 +307,18 @@ class Adapter:
         from .supervisor import UnitRef
         return self._supervisor("updater enrollment", timeout=30).enroll_update_job(UnitRef(str(file), target))
 
+    def set_restart_notice(self, file: str | Path, target: str, *, on: bool):
+        from .supervisor import UnitRef
+        return self._supervisor("restart notice", timeout=30).set_restart_notice(UnitRef(str(file), target), on=on)
+
     def update_job_exec(self, file: str | Path, target: str):
         from .supervisor import UnitRef
         return self._supervisor("updater ExecStart").update_job_exec(UnitRef(str(file), target))
 
-    def bot_enroll(self, source, file, target, bot_dir="", cause="", *, timeout=30):
+    def bot_enroll(self, source, file, target, bot_dir="", cause="", ask: bool = False, *, timeout=30):
         from .supervisor import StartCause, UnitRef
         return self._supervisor("bot enrollment", timeout=timeout).bot_enroll(
-            Path(source), UnitRef(str(file), target), StartCause(str(bot_dir), cause))
+            Path(source), UnitRef(str(file), target), StartCause(str(bot_dir), cause, ask))
 
     def bot_disenroll(self, source, file, target, bot_dir, label, tmpdir, *, timeout=30):
         from .supervisor import UnitRef
@@ -348,19 +358,19 @@ class Adapter:
             raise SupervisorRefused("job still has a definition")
         return self._supervisor("job retirement", timeout=timeout).activation_retire(UnitRef(str(file), target))
 
-    def activation_start(self, file: str | Path, target: str, bot_dir="", cause="", *, timeout=30):
+    def activation_start(self, file: str | Path, target: str, bot_dir="", cause="", ask: bool = False, *, timeout=30):
         from .supervisor import StartCause, SupervisorRefused, UnitRef
         if not Path(file).is_file():
             raise SupervisorRefused("missing candidate unit")
         return self._supervisor("activation start", timeout=timeout).activation_start(
-            UnitRef(str(file), target), StartCause(bot_dir, cause))
+            UnitRef(str(file), target), StartCause(bot_dir, cause, ask))
 
-    def activation_resume(self, file: str | Path, target: str, saved: str, bot_dir="", cause="", *, timeout=30):
+    def activation_resume(self, file: str | Path, target: str, saved: str, bot_dir="", cause="", ask: bool = False, *, timeout=30):
         from .supervisor import StartCause, SupervisorRefused, UnitRef
         if not Path(file).is_file():
             raise SupervisorRefused("missing installed unit")
         return self._supervisor("activation resume", timeout=timeout).activation_resume(
-            UnitRef(str(file), target), self._saved(saved), StartCause(bot_dir, cause))
+            UnitRef(str(file), target), self._saved(saved), StartCause(bot_dir, cause, ask))
 
     def activation_snapshot(self, file: str | Path, target: str):
         """Only an installed definition with a restorable file state can be journaled."""

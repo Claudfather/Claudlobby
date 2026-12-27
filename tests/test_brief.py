@@ -32,7 +32,9 @@ from tests.plane_setup import initialize_plane
 
 import json
 import os
+import re
 import shutil
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -401,6 +403,44 @@ def test_worker_work_uses_canonical_ids_and_watchdog_attention(paths: Paths):
         True, False]
 
 
+def test_open_work_says_how_far_its_instructions_got(paths: Paths, monkeypatch):
+    """#3578: "assigned, never delivered" and "delivered, not accepted" read apart, for the worker and the manager."""
+    from claudlobby import task_queries
+    task_id, asg = _land(paths, _dispatch("alex", NOW - 500, NOW + 5000, task_id="t-instructions"))
+    told = {"none": "no delivery of this assignment is on record",
+            "waits": "they go in by themselves once the bot is free",
+            "not_in": "did not arrive, or not as they were written"}
+    copy = paths.root / "state/waiting-messages/acme/alex" / f"0-msg_{'a' * 32}.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("{}")
+    for state in ("none", "waits", "typed", "received", "not_in"):
+        monkeypatch.setattr(task_queries, "read_instructions", lambda conn, assignments, waiting: {
+            one.assignment_id: task_queries.Instructions(state, None, None) for one in assignments
+            if waiting == {copy.stem[2:]}})  # what waits on this computer is looked up for it
+        for viewer in ("alex", "ari"):
+            brief = build_brief(_fleet(), paths, viewer, NOW)
+            for item in brief["work"]["items"]:
+                assert (item["assignment"]["assignment_id"], item["assignment"]["instructions_state"]) == (asg, state)
+        text = format_brief(build_brief(_fleet(), paths, "alex", NOW))
+        row = next(line for line in text.splitlines() if f"assignment {asg}" in line)
+        assert row.endswith(f"  attention not_due  instructions {state}")
+        assert [word for word in told.values() if word in text] == ([told[state]] if state in told else [])
+
+    # Once it is accepted, the text leaves it out; the JSON keeps it.
+    _land_report(paths, _report("alex", _iso(NOW - 100), status="progress", task_id="t-instructions"))
+    accepted = build_brief(_fleet(), paths, "alex", NOW)
+    assert accepted["work"]["items"][0]["assignment"]["instructions_state"] == "not_in"
+    assert "instructions not_in" not in format_brief(accepted)
+
+    def broken(conn, assignments, waiting):
+        raise sqlite3.OperationalError("no such column")
+
+    monkeypatch.setattr(task_queries, "read_instructions", broken)
+    lost = build_brief(_fleet(), paths, "alex", NOW)
+    assert lost["work"]["items"][0]["assignment"]["instructions_state"] is None
+    assert [one["field"] for one in lost["degraded"]].count("work.instructions_state") == 1
+
+
 def test_progress_grace_does_not_close_canonical_work(paths: Paths):
     task_id, asg = _land(
         paths, _dispatch("alex", NOW - 9000, NOW - 3000, task_id="old-progress"))
@@ -526,13 +566,13 @@ def test_missing_matcher_omits_every_plane_section_rather_than_reporting_zero(pa
     _land(paths, _dispatch("alex", NOW - 9000, NOW - 3000, task_id="old-work"))
     brief = build_brief(_fleet(), paths, "alex", NOW)
     assert brief["work"] == {} and brief["reports"] == {} and brief["workstreams"] == {}
-    assert brief["alerts"] == []
+    assert brief["alerts"] == {}
     omitted = {x["field"] for x in brief["degraded"]
                if x["mode"] == "omitted" and x["issue"] == "#1467"}
     assert {"work", "reports", "alerts", "workstreams"} <= omitted
     assert "matcher" in _find(brief, "work", "#1467")[0]["reason"]
     text = format_brief(brief)
-    assert "unavailable" in text and "ALERTS — critical events, last 24h (0)" not in text
+    assert "unavailable" in text and "ALERTS: none" not in text
 
 
 # --- unacked reports + the ack cursor -----------------------------------------
@@ -961,7 +1001,8 @@ def test_format_marks_degraded_sections_inline_and_lists_them(paths: Paths):
     _seed_plane(paths)
     text = format_brief(build_brief(_fleet(), paths, "alex", NOW))
 
-    assert "ALERTS" in text and "[degraded: #2109]" in text
+    # This record was begun long after NOW, which the alerts say too.
+    assert "ALERTS" in text and "[degraded: #1600, #2109]" in text
     assert "DEGRADED — fields this door will not serve as plain truth" in text
     assert "degraded field(s)" in text  # the top-of-output banner
     for section in ("MISSION", "WORK", "WORKSTREAMS", "REPORTS"):
@@ -1438,6 +1479,16 @@ class TestBootRender:
         assert "more" in out and "door" in out  # overflow disclosure survived
         assert "full state: claudlobby brief" in out  # door line survived
 
+    def test_the_line_about_bots_left_alone_stays_when_the_budget_is_spent(self, paths: Paths):
+        rows = [_dispatch("alex", NOW - 9000 + i, NOW + 9000, task_id=f"t-left-{i}") for i in range(3)]
+        brief = self._brief(paths, dispatches=rows, reports=[])
+        line = "left alone: " + "x" * 600
+        without, out = (format_boot_brief(brief, boot_provenance(paths, NOW), left_alone=said)
+                        for said in (None, line))
+        assert "more capped" not in without
+        assert len(out) <= BOOT_CHAR_BUDGET and line in out.splitlines()
+        assert re.search(r"^  \(\+[1-3] more capped — door\)$", out, re.M), "an open task it pushes out is counted"
+
     def test_omitted_work_renders_unavailable_not_zero(self, paths: Paths):
         # No plane under the root -> the door omits the dispatch section (#1467).
         assert not (paths.root / "state" / "plane" / "plane.db").exists()
@@ -1463,6 +1514,27 @@ class TestBootRender:
 
 
 class TestBootCLI:
+    def test_a_start_names_a_bot_that_is_to_be_left_alone_to_the_manager_only(self, active, capsys, monkeypatch):
+        from claudlobby import brief, env_tiers, leave_alone
+        from claudlobby.__main__ import main
+        from claudlobby.paths import load_lib_module
+
+        root, _ = active
+        monkeypatch.setattr(brief, "load_dispatch_doors",
+                            lambda paths: load_lib_module(source_package().native, "dispatch-overdue.py"))
+        monkeypatch.setattr(env_tiers, "resolve", lambda paths, bot_name=None, fleet_name=None: {})
+
+        def start(*who):
+            assert main(["--root", str(root), "brief", "--boot", *who]) == 0
+            return capsys.readouterr().out
+
+        assert "left alone" not in start()
+        (root / "runtime/bots/worker/data").mkdir(parents=True, exist_ok=True)
+        leave_alone.leave(root / "runtime/bots/worker", by="operator", reason="a look", seconds=600)
+        said = start()
+        assert re.search(r"^left alone: worker until (\d{4}-\d\d-\d\d )?\d\d:\d\d UTC$", said, re.M)
+        assert "a look" not in said and "left alone" not in start("--bot", "worker")
+
     def test_selected_viewer_envelope_and_boot_are_read_only(self, active, capsys, monkeypatch):
         import sqlite3
         from datetime import datetime, timezone
@@ -1490,7 +1562,7 @@ class TestBootCLI:
         assert envelope["schema_version"] == 1 and envelope["command"] == "brief"
         assert envelope["request_id"] is None and envelope["release_id"] == None
         assert envelope["data"]["viewer_selection"] == "manager_default"
-        assert envelope["data"]["brief"]["schema"] == 2
+        assert envelope["data"]["brief"]["schema"] == 3
         assert envelope["data"]["brief"]["bot"] == "manager"
         assert envelope["data"]["brief"]["work"]["items"] == []
         assert "usage" not in envelope["data"]["brief"]
@@ -1630,7 +1702,7 @@ class TestAlertsReadThePlane:
         assert not (paths.root / "state" / "plane" / "plane.db").exists()
         degraded: list = []
         out = _alerts_section(paths, "alex", 1787000000, degraded)
-        assert out == []
+        assert out == {}
         omitted = [d for d in degraded if d.field == "alerts" and d.mode == "omitted"]
         assert omitted and omitted[0].issue == "#1467" and "cannot answer" in omitted[0].reason
 
@@ -1642,7 +1714,7 @@ class TestAlertsReadThePlane:
         _seed_plane(paths)
         degraded: list = []
         out = _alerts_section(paths, "alex", 1787000000, degraded)
-        assert out == []
+        assert (out["events"], out["problems"], out["shown"]) == (0, 0, [])
         assert not [d for d in degraded if d.field == "alerts" and d.mode == "omitted"], (
             f"a plane that holds the fleet was wrongly omitted: {[d.reason for d in degraded]}"
         )

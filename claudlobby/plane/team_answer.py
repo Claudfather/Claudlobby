@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from ..git_projects import (ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
+from .mission_read import with_names
 from .owner_access import AccessDenied
 
 #: The reason the decision records, for every answer given here.
@@ -294,7 +295,9 @@ def _card(situation, expires_at):
                     review=_review(situation.ctx, task, situation.commit), copy=project_copy(situation.project))
     else:
         card["target"] = permission.scope.target
-    return card
+    shown = {card["asked_by"], (card.get("review") or {}).get("by")} - {None}
+    return with_names(card, situation.ctx.root, situation.ctx.context.paths.package.installation,
+                      [(situation.fleet, bot) for bot in shown])
 
 
 def _owner(access):

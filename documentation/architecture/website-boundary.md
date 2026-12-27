@@ -94,9 +94,10 @@ asks again, with the names as they are then. A computer on an older version leav
 ### The computer run's link intent
 
 The computer run (`owner-guide-computer-v1`, prelude word `computer`) can be
-asked one of four things more on a started computer, one per run: a team start
-([below](#a-team-start)), an answer to a waiting permission request, a project
-change ([front-end contract](front-end-contract.md)), or a link approval for
+asked one of six things more on a started computer, one per run: a team start
+([below](#a-team-start)), an answer to a waiting permission request, a stop or a
+start of a team, a change of a team or a bot, a project change
+([front-end contract](front-end-contract.md)), or a link approval for
 Claude sign-ins
 ([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)).
 The client asks only by sending `link_claude: true`, on the prelude's first line
@@ -236,8 +237,10 @@ never sent it. Either may carry `"again": true`, which passes over a failed
 start that left only a changed team file (`kept_file` in `team.start`). It never
 comes with `link_claude`. The goal is 1 to 2000 code
 points, well formed and with no NUL, so this one start may be up to 32,768
-bytes, and the relay's input limit must admit it; every other input frame stays
-at 16,384. The prelude's `start_team: true` is advisory: core acts on the
+bytes, and the relay's input limit must admit it. So may a start with `settings`,
+whose card may be up to 131,072 bytes; every other input frame stays
+at 16,384. A start with a person's own team (`choices` and `team_id`, and `again` as above), and the card
+that answers it, may each be up to 131,072 bytes. The prelude's `start_team: true` is advisory: core acts on the
 start's intent alone, so a rule that a connection may not start teams belongs to
 the relay. A team run sends only the hello,
 one card (`start_team` with a goal, `finish_team` without), the result
@@ -295,13 +298,53 @@ The `project` intent makes one change to one team's projects: the start carries
 computer's operator gate, then by the change's plan, before any card
 (`plan_change` in `plane/team_projects.py` lists those refusals in order). The one card, named after the intent, shows the team,
 the project and its origin, the team's projects after the change and every bot
-that restarts. On its yes the computer checks that the change still stands,
+that restarts. The yes covers the bots on the card. On it the computer checks that the change still stands,
 makes or guards the repository for a new or added project, and dispatches the
 reviewed update, answering `projects_changing` with its request ID without
 waiting for the restart. Once a repository was made or guarded, a later refusal
 is prefixed `ready_` (`change_unconfirmed` is not).
 
-Either intent may be the first guide a page sends to a started computer
+### A team's stop and its start
+
+The `run_team` intent stops one whole team, takes its stop back or starts it again: the start carries
+`{"fleet", "do"}`, `do` being `stop`, `stop_now`, `keep` or `start`. It is refused `not_here`
+or `not_started` as above, then by the computer's operator gate, then by
+`plan_running` in `plane/team_running.py`, which lists those refusals in order. A stop
+shows one `stop_team` card that names every bot. Its `decide` carries `now`, whether to
+cut the bots off, and the yes covers that team, once: if the owner, the workspace link
+or the computer's configuration changed meanwhile, it is `preview_lapsed` and nothing
+is stopped or started. The run then calls what `fleet stop` calls, so the stop is on record for
+every bot before one is touched. A stop with nothing left to approve, and `keep`, show
+no card. The result names what became of each bot. A start shows one `start_again` card
+and runs `fleet start` in a process of its own, made to outlive the page's line. While it
+is under way, that team's next start shows no card and another team's start is refused. A
+stop of that team says on its card that the team is starting. Its yes writes the whole
+stop down, ends that process and then stops every bot. A bot stopped after a start's card
+was made lapses that card too.
+
+### A team or a bot changed from the workspace
+
+The `settings` intent changes what one team or one of its bots is called, its mission, and a bot's voice and
+model: the start carries `{"fleet", "target", "set"}`, `target` being `team` or `bot:NAME` and `set` one or more of
+those four. It is refused `not_here` or `not_started` as above, then by the computer's operator gate, then by
+`plan_settings` in `plane/team_settings.py`, which lists those refusals in order. Its one card, `change_settings`,
+shows every field before and after and every bot that restarts, with what it is at. On its yes the computer dispatches
+one reviewed update for all of them (`settings_edit.py`) and answers `settings_changing` with its request ID
+without waiting for the bots. That update changes those lines of the team file and what follows from them in the
+bots' own instructions and starts; a difference in what a bot may do ends it. The `overview` read tells each team's
+mission and where a change stands.
+
+### One more bot from the workspace
+
+The `add_bot` intent adds one bot to a team that runs already: the start carries `{"fleet", "bot"}`, the bot chosen as for a
+new team. It is refused as the `settings` intent is, then by `plan_bot` in `plane/team_bot.py`, which lists those refusals in
+order. Its one card, `add_bot`, says who the bot is, what it may do and asks first, what another bot may do because of
+it, and every bot that restarts. On its yes the computer dispatches one reviewed update (`bot_edit.py`) and answers
+`bot_joining` with its request ID. The team file gains what `bot add` writes for that bot
+(`bot_add.splice_bot`). What every bot may do is worked out for the card and again before anything stops: a difference that
+the card had no words for ends it. The `overview` read tells whether a team takes a bot, and where one that joins stands.
+
+Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).
 
 ## Setup, availability and current limits

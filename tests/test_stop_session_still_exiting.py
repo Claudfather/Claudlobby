@@ -25,7 +25,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import active_config, bot_operations
+from claudlobby import active_config, bot_operations, fleet_operations
 from claudlobby.__main__ import main
 from claudlobby.config_units import current_git_declarations
 from claudlobby.stop_record import StopRecordError, read_stop, record_path, write_stop
@@ -233,6 +233,12 @@ COMMANDS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _as_on_linux(monkeypatch):
+    """These tests stand in for systemd, where a start asks for every bot first."""
+    monkeypatch.setattr(fleet_operations, "_TOGETHER", True)
+
+
 def _refusal(command):
     """Each door's line before the cause, as tests/test_lifecycle_refusal_cause.py reads it."""
     if command.startswith("bot "):
@@ -241,6 +247,8 @@ def _refusal(command):
         return "fleet native state cannot be established"
     if command == "fleet stop":
         return "not every bot is down: worker"
+    if command == "fleet start":
+        return "worker did not come up"
     return "fleet lifecycle stopped at unavailable bot evidence"
 
 

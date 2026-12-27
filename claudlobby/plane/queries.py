@@ -239,12 +239,6 @@ _TX_ACTIVATED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
 _TX_FAILED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
               f" AND e.msg_id = {_DELIVERY_MSG} AND e.event='failed')")
 
-# The resolved delivery message per assignment, for the board's delivery field.
-# Format with ph = the assignment_id placeholders.
-ASSIGNMENT_DELIVERY_MSG_SQL = (
-    f"SELECT a.assignment_id, {_DELIVERY_MSG} AS msg_id FROM assignments a"
-    " WHERE a.assignment_id IN ({ph})")
-
 # One assignment's delivery messages for `assignment show` (#2379), oldest
 # first: each communication _DELIVERY_MATCH accepts. With the row's legacy
 # dispatch_msg_id they name _DELIVERY_MSG's message: the legacy one where the
@@ -265,6 +259,17 @@ DELIVERY_ATTEMPTS_SQL = (
     "SELECT e.attempt_no, e.event, e.occurred_at FROM events e"
     " WHERE e.kind = 'transmission' AND e.msg_id = ? AND e.event <> 'received'"
     " AND e.host_uid = ? AND e.fleet_uid IS ? ORDER BY e.ingest_seq")
+# The same facts for many assignments at once (task_queries.read_instructions): the delivery messages of each and
+# the attempts at each message, oldest first. Both indexes are named: without planner statistics SQLite answers the
+# first from the fleet's index and the second from every transmission. Format each with ph = its placeholders.
+DELIVERIES_OF_ASSIGNMENTS_SQL = (
+    "SELECT a.assignment_id, c.msg_id FROM assignments a"
+    " JOIN communications c INDEXED BY idx_intents_work_item ON" + _DELIVERY_MATCH
+    + " WHERE a.assignment_id IN ({ph}) ORDER BY c.ingest_seq")
+ATTEMPTS_AT_DELIVERIES_SQL = (
+    "SELECT e.msg_id, e.host_uid, e.fleet_uid, e.attempt_no, e.event FROM events e INDEXED BY idx_events_msg"
+    " WHERE e.kind = 'transmission' AND e.msg_id IN ({ph}) AND e.event <> 'received' ORDER BY e.ingest_seq")
+PEOPLE_SQL = "SELECT uid FROM identity_registry WHERE uid IN ({ph}) AND kind = 'actor' AND alias LIKE 'human:%'"
 # When one ingested event happened, by its sequence (a receipt's instant).
 EVENT_OCCURRED_AT_SQL = "SELECT occurred_at FROM events WHERE ingest_seq = ?"
 
@@ -972,12 +977,23 @@ REG_CURRENT_KEYS_SQL = (
     "SELECT entity_type, entity_uid FROM (WITH " + _REG_EFFECTIVE_ROWS
     + " WHERE rs.host_uid = ?)" + _REG_CURRENT_FROM_EFFECTIVE + ")"
 )
+
+
+def reg_current_types_sql(n: int) -> str:
+    """Bind n types before computing instant keys. Enumerating all hosts
+    uses idx_registry_partition without hiding aliases shared by hosts."""
+    ph = ",".join("?" * n)
+    return (
+        "WITH " + _REG_EFFECTIVE_ROWS
+        + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots)"
+        + f" AND rs.entity_type IN ({ph}))" + _REG_CURRENT_FROM_EFFECTIVE
+    )
+
+
 # One type alone, for a read every open screen repeats: no row of the library is keyed, sorted or parsed.
 # Its cost follows that type's whole history: about 13 ms for 20 bots with 100 versions each.
 REG_CURRENT_OF_TYPE_SQL = (
-    "SELECT entity_alias, payload FROM (WITH " + _REG_EFFECTIVE_ROWS
-    + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots) AND rs.entity_type = ?)"
-    + _REG_CURRENT_FROM_EFFECTIVE + ")"
+    "SELECT entity_alias, payload FROM (" + reg_current_types_sql(1) + ")"
 )
 
 # SCD2 windows: each F11-valid row opens at its occurred_at and closes at

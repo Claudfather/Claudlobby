@@ -95,7 +95,7 @@ def test_every_registered_unknown_and_future_route_is_guarded(protected):
 @pytest.mark.parametrize("path", [
     "/api/summary", "/api/channel", "/api/tasks", "/api/waiting", "/api/identities", "/api/fleets",
     "/api/finished?since=2026-12-12T00:00:00Z", "/api/grid", "/api/presence", "/api/overview", "/api/inventory",
-    "/api/equipment?alias=bot:engineering/one", "/api/org", "/api/utilization",
+    "/api/keys", "/api/jobs", "/api/equipment?alias=bot:engineering/one", "/api/org", "/api/utilization",
     "/api/search?q=work", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])
 def test_owner_can_read_canonical_routes_with_no_store(protected, path):
     _, client, *_ = protected
@@ -237,7 +237,8 @@ async def _drive(protected, path, on_body, *, spec="2.4", query=b""):
              "client": ("127.0.0.1", 12345),
              "server": ("127.0.0.1", 12346), "http_version": "1.1",
              "extensions": {"http.response.pathsend": {}, "http.response.zerocopysend": {}}}
-    await asyncio.wait_for(app(scope, receive, send), timeout=5)
+    # Only so that a stream that never ends fails the test instead of hanging it: no measure of how fast it is.
+    await asyncio.wait_for(app(scope, receive, send), timeout=30)
     return messages
 
 
@@ -443,9 +444,12 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
     listener.close()
     held = None
     try:
-        for _ in range(80):
+        # One end for the whole start-up, and each try may wait for all that is left of it, so no try gives up
+        # while the server still starts.
+        end = time.monotonic() + 30
+        while (left := end - time.monotonic()) > 0:
             try:
-                with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=0.2)) as client:
+                with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=left)) as client:
                     client.request("GET", reads + "tasks", headers=unsigned)
                     result = client.getresponse()
                     assert result.status == 403
@@ -512,7 +516,7 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
 
 @pytest.mark.parametrize("path", ["/api/tasks", "/api/waiting", "/api/channel", "/api/identities",
     "/api/finished?since=2026-12-12T00:00:00Z", "/api/fleets", "/api/summary", "/api/grid", "/api/presence", "/api/overview",
-    "/api/inventory", "/api/equipment?alias=foreign", "/api/org", "/api/utilization",
+    "/api/keys", "/api/jobs", "/api/inventory", "/api/equipment?alias=foreign", "/api/org", "/api/utilization",
     "/api/search?q=foreign", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])
 def test_foreign_source_is_generic_before_any_private_response(protected, tmp_path, path):
     _, client, *_ = protected

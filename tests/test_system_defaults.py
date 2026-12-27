@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shlex
 from pathlib import Path
 from textwrap import dedent
@@ -1749,6 +1750,16 @@ fleet:
         interval_jobs = {n: j for n, j in jobs.items() if "interval" in j or "interval_from" in j}
         assert interval_jobs
         assert {n for n, j in interval_jobs.items() if "startup_delay" not in j} == set()
+
+    def test_a_packaged_schedule_names_one_time_of_day(self):
+        """A job that repeats within a day takes `interval`: from a `schedule` launchd
+        gets one HH:MM and at most one weekday, so there it would run once a day."""
+        data = _load_system_defaults()
+        schedules = {n: j["schedule"] for jobs in (data["host"]["jobs"], data["defaults"]["jobs"])
+                     for n, j in jobs.items() if "schedule" in j}
+        assert schedules
+        one = r"((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\*-\*-\* \d\d:\d\d:00"
+        assert {n: s for n, s in schedules.items() if not re.fullmatch(one, s)} == {}
 
     def test_the_frequent_fleet_producers_sit_in_separate_slots_of_the_minute(self):
         # Where a job keeps the interval form (a fleet sets an interval that does not

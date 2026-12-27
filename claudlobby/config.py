@@ -12,6 +12,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
 
@@ -33,7 +34,7 @@ from .known_values import (
 )
 from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
-from .shown_text import has_hidden, something_to_see
+from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_error, shown_key, shown_shape, something_to_see
 
 log = logging.getLogger(__name__)
 
@@ -107,9 +108,9 @@ class SystemDefaultsConfig:
     disabling all injection.  Per-category bools allow surgical opt-out.
 
     KNOWN BOUND: the keys below are a fixed set, not "one per entity type".
-    Eight of the twelve library entity types still have no opt-out, and an
-    unrecognised key is silently dropped — so a fleet cannot yet tell a working
-    opt-out from a typo (#1168 Phase 3 finding 2). Adding a key here is what
+    Seven of the eleven library entity types still have no opt-out, and an
+    unrecognised key is ignored; ``config validate`` names it (#1807), so a
+    fleet can tell a working opt-out from a typo. Adding a key here is what
     gives a type an opt-out; the check is in the code that consumes the default.
     """
 
@@ -792,17 +793,17 @@ class SandboxConfig:
 
 
 @dataclass
-class McpEntry:
-    """Parsed MCP entry from fleet.yaml.
+class ConnectorEntry:
+    """One connector of a bot, from ``connectors:`` in fleet.yaml.
 
-    Supports three forms:
-      - `"github"` → name="github", instances=["default"]
-      - `"notion:"` with `instances: [default, work]` → name="notion", instances=["default", "work"]
-      - `"gws:"` with `instances: [personal, work]` → name="gws", instances=["personal", "work"]
+      - ``posthog``: its server and its guide, whichever of the two it has
+      - ``gws: {instances: [personal, work]}``: a server for each instance, and the guide
+      - ``notion: {server: false}``: the guide alone
     """
 
     name: str
     instances: list[str] = field(default_factory=lambda: ["default"])
+    server: bool = True
 
     def instance_prefix(self, instance: str) -> str:
         """Env var prefix for an instance. E.g., gws/personal → GWS_PERSONAL_."""
@@ -903,7 +904,7 @@ class GithubAppConfig:
 # name -> operator-facing description, the ONE mapping every Python surface
 # spells the App env trio from (composer registry, validator warns, freshbox
 # key audit) — the same emitter-cannot-disagree-with-guard rule
-# FLEET_PULSE_ENV_KEYS states. The fragment (library/mcp/github-app.json)
+# FLEET_PULSE_ENV_KEYS states. library/connectors/github-app/connector.yaml
 # stays the contract-declaration surface; this is the code-side mirror.
 GITHUB_APP_ENV_VARS: dict[str, str] = {
     "GITHUB_APP_ID": "GitHub App ID (numeric; git-auth routing)",
@@ -972,8 +973,8 @@ class BotConfig:
     # records intent and shows up in the register; it does not fetch anything.
     credential_sources: dict[str, str] = field(default_factory=dict)
     # Equipment names (MCP + integration) this bot declares ITSELF, as opposed
-    # to inheriting from `fleet.defaults`. The merge that builds `mcp` and
-    # `integrations` is flat and first-seen-wins, so it destroys this — and it
+    # to inheriting from `fleet.defaults`. The merge that builds `connectors`
+    # is flat, so it destroys this — and it
     # is exactly what decides which `.env` a var's stub belongs in (#1214 F3a:
     # "tier follows the equipment"). A GitHub App given to ONE bot is that
     # bot's equipment; its var stub belongs in that bot's .env, not the fleet's.
@@ -1035,10 +1036,7 @@ class BotConfig:
     auto_compact_window: str | int = DEFAULT_AUTO_COMPACT_WINDOW
     extra_flags: list[str] = field(default_factory=list)  # any other claude CLI args
     skills: list[str] = field(default_factory=list)
-    mcp: list[McpEntry] = field(default_factory=list)
-    integrations: list[str] = field(
-        default_factory=list
-    )  # explicit; auto-paired with mcp by default
+    connectors: list[ConnectorEntry] = field(default_factory=list)  # one entry a name, in the order of the names
     guardrails: list[str] = field(default_factory=list)
     protocols: list[str] = field(default_factory=list)
     principles: list[str] = field(default_factory=list)
@@ -1214,6 +1212,10 @@ class FleetConfig:
     workstreams: WorkstreamsConfig = field(default_factory=WorkstreamsConfig)
     # Names alone travel in the manifest. Routes belong to the initiating account.
     external_hosts: list[str] = field(default_factory=list)
+    #: One line for each key of the file that nothing reads; ``config validate`` warns each.
+    unknown_keys: tuple[str, ...] = ()
+    #: One line for each entry of a connector that another entry overrules; ``config validate`` warns each.
+    overruled_connectors: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.external_hosts, list):
@@ -1446,51 +1448,98 @@ def _as_list(v) -> list[str]:
     return list(v)
 
 
-def _parse_mcp_list(raw_list: list | None) -> list[McpEntry]:
-    """Parse mcp list from fleet.yaml into McpEntry objects.
+def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
+    """The connectors that a bot's stanza, or ``defaults:``, names itself.
 
-    Accepts:
-      - "github"                          → McpEntry(name="github", instances=["default"])
-      - {"notion": {"instances": [...]}}  → McpEntry(name="notion", instances=[...])
-    """
-    if not raw_list:
-        return []
-    entries: list[McpEntry] = []
-    seen: set[str] = set()
-    for item in raw_list:
-        if isinstance(item, str):
-            if item not in seen:
-                seen.add(item)
-                entries.append(McpEntry(name=item))
-        elif isinstance(item, dict):
-            for name, config in item.items():
-                if name not in seen:
-                    seen.add(name)
-                    instances = (
-                        config.get("instances", ["default"]) if config else ["default"]
-                    )
-                    # Accept both list of strings and list of dicts (future: per-instance config)
-                    parsed_instances = []
-                    for inst in instances:
-                        if isinstance(inst, str):
-                            parsed_instances.append(inst)
-                        elif isinstance(inst, dict):
-                            # Future: per-instance config like {personal: {port: 8001}}
-                            parsed_instances.extend(inst.keys())
-                    entries.append(McpEntry(name=name, instances=parsed_instances))
+    A file from before the one list has two: ``mcp:`` for a server with its guide, and ``integrations:`` for a guide
+    alone. They are read as they always were. A holder with both forms is refused, since nothing says which one counts.
+    An old list with nothing in it, as in the ready-made teams, takes nothing from the new one."""
+    old = [key for key in ("mcp", "integrations") if holder.get(key)]
+    if "connectors" not in holder:
+        return [*_parse_mcp_list(holder.get("mcp")),
+                *(ConnectorEntry(str(name), server=False) for name in holder.get("integrations") or [])]
+    if old:
+        raise ValueError(f"{where}: `connectors:` takes the place of `mcp:` and `integrations:`. "
+                         f"Move what `{old[0]}:` lists to it, and remove `{old[0]}:`")
+    raw, entries = holder["connectors"], []
+    if not isinstance(raw, (list, type(None))):
+        raise ValueError(f"{where}: `connectors:` must be a list, such as `connectors: [posthog]`")
+    for number, item in enumerate(raw or [], 1):
+        name, more = next(iter(item.items())) if isinstance(item, dict) and len(item) == 1 else (item, None)
+        more = {} if more is None else more
+        if not (isinstance(name, str) and name.strip() and isinstance(more, dict) and set(more) <= {"instances", "server"}
+                and type(more.get("server", True)) is bool and _instance_names(more.get("instances", []))
+                and not ("instances" in more and more.get("server") is False)):
+            raise ValueError(f"{where}: entry {number} of `connectors:` can't be read. Write `posthog`, or "
+                             "`gws: {instances: [work]}` for its accounts, or `notion: {server: false}` for the guide alone")
+        entries.append(ConnectorEntry(name, list(more.get("instances", ["default"])), more.get("server", True)))
     return entries
 
 
-def _merge_mcp_lists(*lists) -> list[McpEntry]:
-    """Merge MCP entry lists, deduplicating by name. First-seen wins."""
-    seen: set[str] = set()
-    out: list[McpEntry] = []
-    for lst in lists:
-        for entry in lst or []:
-            if entry.name not in seen:
-                seen.add(entry.name)
-                out.append(entry)
-    return out
+def _instance_names(raw: Any) -> bool:
+    return isinstance(raw, list) and all(isinstance(name, str) and name.strip() for name in raw)
+
+
+def _merge_connectors(*lists: list[ConnectorEntry]) -> list[ConnectorEntry]:
+    """One entry a connector, in the order of the names, so the order of a list means nothing. It has its server when
+    one of its entries has, with the instances of the first that does."""
+    merged: dict[str, ConnectorEntry] = {}
+    for entry in chain.from_iterable(lists):
+        if entry.name not in merged or entry.server and not merged[entry.name].server:
+            merged[entry.name] = entry
+    return sorted(merged.values(), key=lambda entry: entry.name)
+
+
+def overruled_connectors(fleet: dict) -> list[str]:
+    """What a line about a connector asks for and the bot doesn't get, since another line counts: one text each.
+
+    A bot that adds the server to its team's guide overrules nothing, so the team's lines count among themselves."""
+    lines, defaults = [], fleet.get("defaults") or {}
+    for name, bot in (fleet.get("bots") or {}).items():
+        team, own = _connectors_of(defaults, where=""), _connectors_of(bot or {}, where="")
+        for holder, listed, beside in ((defaults, team, [team]), (bot or {}, own, [team, own])):
+            counts = {entry.name: entry for entry in _merge_connectors(*beside)}
+            for entry in listed:
+                has = counts[entry.name].instances
+                missing = [instance for instance in entry.instances if instance not in has]
+                if entry.server and missing and entry.instances != ["default"]:
+                    lines.append(f"bot '{name}': connector '{entry.name}' has the accounts {', '.join(has) or 'none'}, not "
+                                 f"{', '.join(missing)}. The first line that gives its server counts, the team's before the "
+                                 "bot's. Name all its accounts there")
+                elif "connectors" in holder and not entry.server and counts[entry.name].server:
+                    lines.append(f"bot '{name}': connector '{entry.name}' has its server in spite of `server: false`, since "
+                                 "another line lists it with the server, in `defaults:` or on the bot. Change that line")
+    return lines
+
+
+def _parse_mcp_list(raw_list: list | None) -> list[ConnectorEntry]:
+    """The ``mcp:`` list of a file from before ``connectors:``.
+
+    Accepts:
+      - "github"                          → ConnectorEntry(name="github", instances=["default"])
+      - {"notion": {"instances": [...]}}  → ConnectorEntry(name="notion", instances=[...])
+    """
+    if not raw_list:
+        return []
+    entries: list[ConnectorEntry] = []
+    for item in raw_list:
+        if isinstance(item, str):
+            entries.append(ConnectorEntry(name=item))
+        elif isinstance(item, dict):
+            for name, config in item.items():
+                instances = (
+                    config.get("instances", ["default"]) if config else ["default"]
+                )
+                # Accept both list of strings and list of dicts (future: per-instance config)
+                parsed_instances = []
+                for inst in instances:
+                    if isinstance(inst, str):
+                        parsed_instances.append(inst)
+                    elif isinstance(inst, dict):
+                        # Future: per-instance config like {personal: {port: 8001}}
+                        parsed_instances.extend(inst.keys())
+                entries.append(ConnectorEntry(name=str(name), instances=parsed_instances))
+    return entries
 
 
 def _parse_tools_list(raw_list, *, where: str) -> list[ToolEntry]:
@@ -1512,17 +1561,19 @@ def _parse_tools_list(raw_list, *, where: str) -> list[ToolEntry]:
         )
     entries: list[ToolEntry] = []
     seen: set[str] = set()
-    for item in raw_list:
+    for n, item in enumerate(raw_list, 1):
         if isinstance(item, str):
             name, params = item, {}
         elif isinstance(item, dict) and len(item) == 1:
             name, cfg = next(iter(item.items()))
             cfg = cfg or {}
             if not isinstance(cfg, dict):
-                raise ValueError(f"{where}: tool '{name}' config must be a mapping")
+                raise ValueError(f"{where}: tools entry {n} ({shown_key(name)}): "
+                                 f"the settings must be a mapping, got {shown_shape(cfg)}")
             params = dict(cfg.get("params") or {})
         else:
-            raise ValueError(f"{where}: unrecognized tools entry {item!r}")
+            raise ValueError(f"{where}: tools entry {n} has no usable form, got {shown_shape(item)}; "
+                             "write a name, or one name with its settings")
         if name in seen:
             continue
         seen.add(name)
@@ -1545,6 +1596,11 @@ def _merge_tool_lists(
         else:
             merged[entry.name] = ToolEntry(name=entry.name, params=dict(entry.params))
     return list(merged.values())
+
+
+_PLUGINS_KEYS = frozenset({
+    "additional", "include_defaults", "marketplaces", "required", "startup_policy",
+})
 
 
 def _coerce_plugins(raw: dict | None) -> PluginsConfig:
@@ -1617,7 +1673,7 @@ def _check_org_name(org: str, *, where: str, field: str) -> None:
     guard shared by git_credentials and github_app.orgs)."""
     if not _GITHUB_ORG_RE.match(org):
         raise ValueError(
-            f"{where}: {field} value {org!r} is not a valid GitHub org name "
+            f"{where}: {field} is not a valid GitHub org name "
             "(letters, digits, single hyphens) — it is interpolated into the "
             "composed .gitconfig and must not carry config-control characters"
         )
@@ -1641,11 +1697,11 @@ def _parse_credential_sources(raw: object, *, where: str) -> dict[str, str]:
         f"{where}: credential_sources", raw, dict, "{GITHUB_PAT: cli:gh-token}"
     )
     out: dict[str, str] = {}
-    for key, source in mapping.items():
+    for n, (key, source) in enumerate(mapping.items(), 1):
         var = str(key)
         if not SHELL_IDENT_RE.fullmatch(var):
             raise ValueError(
-                f"{where}: credential_sources key '{var}' must be an env var NAME "
+                f"{where}: credential_sources key {n} ({shown_key(var)}) must be an env var NAME "
                 f"(letters, digits, underscore; not starting with a digit)"
             )
         if not isinstance(source, str) or not source:
@@ -1675,19 +1731,20 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
         f"{where}: git_credentials", raw, dict, "{MyOrg: MYORG_GITHUB_PAT}"
     )
     out: dict[str, str] = {}
-    for key, env_name in mapping.items():
+    for n, (key, env_name) in enumerate(mapping.items(), 1):
         org = str(key)
+        named = f"git_credentials key {n} ({shown_key(org)})"
         if "/" in org:
             raise ValueError(
-                f"{where}: git_credentials key '{org}' must be an org name, not "
+                f"{where}: {named} must be an org name, not "
                 f"'org/repo' — credential routing is org-scoped and a repo-scoped "
                 f"key would silently never match"
             )
-        _check_org_name(org, where=where, field="git_credentials key")
+        _check_org_name(org, where=where, field=named)
         if not isinstance(env_name, str) or not SHELL_IDENT_RE.match(env_name):
             raise ValueError(
-                f"{where}: git_credentials['{org}'] must be an env var NAME "
-                f"(e.g. MYORG_GITHUB_PAT), not a token value — got {env_name!r}"
+                f"{where}: git_credentials['{shown_key(org)}'] must be an env var NAME "
+                f"(e.g. MYORG_GITHUB_PAT), not the token itself"
             )
         # SHELL_IDENT_RE alone cannot catch this: a real token like
         # "ghp_xxx" / "github_pat_xxx" IS a valid shell identifier, so it would
@@ -1696,7 +1753,7 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
         # the one place a leak could be introduced by a plausible typo.
         if env_name.lower().startswith(_GITHUB_TOKEN_PREFIXES):
             raise ValueError(
-                f"{where}: git_credentials['{org}'] looks like a TOKEN VALUE, not "
+                f"{where}: git_credentials['{shown_key(org)}'] looks like a TOKEN VALUE, not "
                 f"an env var name. Put the value in .env and name the var here"
             )
         out[org] = env_name
@@ -1754,37 +1811,39 @@ def _parse_github_app(raw: object, *, where: str) -> dict:
         if not isinstance(slug, str) or not _GITHUB_APP_SLUG_RE.match(slug):
             raise ValueError(
                 f"{where}: github_app.slug must be the App URL slug "
-                f"(lowercase letters, digits, hyphens), got {slug!r}"
+                f"(lowercase letters, digits, hyphens)"
             )
         out["slug"] = slug
     if "bot_user_id" in raw and raw["bot_user_id"] is not None:
         if not is_pos_int(raw["bot_user_id"]):
             raise ValueError(
                 f"{where}: github_app.bot_user_id must be a positive integer "
-                f"(the App BOT USER id, not the App id), got {raw['bot_user_id']!r}"
+                f"(the App BOT USER id, not the App id), got {shown_shape(raw['bot_user_id'])}"
             )
         out["bot_user_id"] = raw["bot_user_id"]
     if "orgs" in raw and raw["orgs"] is not None:
         orgs = raw["orgs"]
-        if not isinstance(orgs, list) or not all(isinstance(o, str) for o in orgs):
+        if not isinstance(orgs, list):
             raise ValueError(
-                f"{where}: github_app.orgs must be a list of org names, got {orgs!r}"
+                f"{where}: github_app.orgs must be a list of org names, got {shown_shape(orgs)}"
             )
-        for org in orgs:
-            if "/" in org or not org:
+        for n, org in enumerate(orgs, 1):
+            if not isinstance(org, str) or not org:
+                raise ValueError(f"{where}: github_app.orgs entry {n} must be an org name, got {shown_shape(org)}")
+            if "/" in org:
                 raise ValueError(
-                    f"{where}: github_app.orgs entry {org!r} must be an org name, "
+                    f"{where}: github_app.orgs entry {n} must be an org name, "
                     "not 'org/repo' — credential routing is org-scoped and a "
                     "repo-scoped key would silently never match"
                 )
-            _check_org_name(org, where=where, field="github_app.orgs")
+            _check_org_name(org, where=where, field=f"github_app.orgs entry {n}")
         # De-dup while preserving order: a repeated org would compose duplicate
         # credential/insteadOf sections.
         out["orgs"] = list(dict.fromkeys(orgs))
     unknown = set(raw) - {"enabled", "slug", "bot_user_id", "orgs"}
     if unknown:
         raise ValueError(
-            f"{where}: github_app has unknown key(s) {sorted(unknown)!r} — "
+            f"{where}: github_app has unknown key(s) {sorted(shown_key(k) for k in unknown)!r} — "
             "known: enabled, slug, bot_user_id, orgs"
         )
     return out
@@ -1829,6 +1888,12 @@ def _coerce_workstreams(raw: dict | None) -> WorkstreamsConfig:
     )
 
 
+# explore, plan and general are read by the composer, from ``raw``.
+_MODEL_STRATEGY_KEYS = frozenset({
+    "base", "compact_when", "escalate_to", "escalate_when", "explore", "general", "plan",
+})
+
+
 def _coerce_model_strategy(raw: dict | None) -> ModelStrategyConfig | None:
     if not raw:
         return None
@@ -1843,6 +1908,11 @@ def _coerce_model_strategy(raw: dict | None) -> ModelStrategyConfig | None:
             if k not in {"base", "escalate_to", "escalate_when", "compact_when"}
         },
     )
+
+
+_SANDBOX_KEYS = frozenset({
+    "auto_allow_bash", "enabled", "filesystem_allow_write", "network_allowed_domains",
+})
 
 
 def _coerce_sandbox(raw: dict | None) -> SandboxConfig:
@@ -1872,6 +1942,11 @@ def _merge_sandbox(default: SandboxConfig, override: SandboxConfig) -> SandboxCo
         if override.auto_allow_bash is not None
         else default.auto_allow_bash,
     )
+
+
+_TOOL_PERMISSIONS_KEYS = frozenset({
+    "allow", "deny",
+})
 
 
 def _coerce_tool_permissions(raw: dict | None) -> ToolPermissionsConfig:
@@ -1914,6 +1989,10 @@ _RETIRED_BOT_NOTES: dict[str, str] = {
     ),
 }
 
+# Nothing reads `bench:` since #1858, which said a file that still sets it needs
+# no edit: it is known here, and nothing warns about it.
+_SILENT_BOT_KEYS = ("bench",)
+
 # Keys that once meant something and now have no reader. `observability.reap_days`
 # aged the per-bot event files (fleet-pulse's reap_events, keepalive's own
 # reaper); the F18 closure (#1467) removed the files and the reapers with them,
@@ -1924,6 +2003,12 @@ _RETIRED_OBSERVABILITY_KEYS: dict[str, str] = {
     "reap_days": "no reader since the F18 closure (#1467) — the event files it aged are gone;"
                  " the plane's `plane prune` retention replaced them",
 }
+
+
+_OBSERVABILITY_KEYS = frozenset({
+    "activity_stuck_threshold", "bridge_heal", "bridge_heal_max_attempts", "dispatch_deadline",
+    "pulse_interval", "unassigned_check", "unassigned_max_age", "unassigned_threshold",
+})
 
 
 def _coerce_observability(raw: dict | None) -> ObservabilityConfig:
@@ -1950,6 +2035,11 @@ def _coerce_observability(raw: dict | None) -> ObservabilityConfig:
     )
 
 
+_SWEEP_KEYS = frozenset({
+    "audit_types", "enabled", "label", "owner_bot", "repos", "schedule",
+})
+
+
 def _coerce_sweep(raw: dict | None) -> SweepConfig | None:
     """Coerce the fleet.yaml `sweep:` block. None when absent (opt-out)."""
     if not raw:
@@ -1964,6 +2054,12 @@ def _coerce_sweep(raw: dict | None) -> SweepConfig | None:
         schedule=str(raw.get("schedule", "*-*-* 03:00:00")),
         audit_types=audit_types,
     )
+
+
+_FLEET_PULSE_KEYS = frozenset({
+    "escalation_chat_id", "escalation_state_dir", "escalation_threshold", "escalation_window",
+    "rearm_window_s", "renotify_after_s", "stopped_remind_days", "timeout_s",
+})
 
 
 def _coerce_fleet_pulse(raw: dict | None) -> FleetPulseConfig | None:
@@ -1992,6 +2088,11 @@ def _coerce_fleet_pulse(raw: dict | None) -> FleetPulseConfig | None:
         stopped_remind_days=_int("stopped_remind_days"),
         timeout_s=_int("timeout_s"),
     )
+
+
+_BRIEFING_KEYS = frozenset({
+    "sections", "slots", "sources",
+})
 
 
 def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
@@ -2132,6 +2233,18 @@ def _merge_hooks_dedup(
     return merged
 
 
+_RUNNER_KEYS = frozenset({
+    "args", "bypass", "cadence", "on_outcome", "picker", "post_hooks", "pre_hooks", "skill",
+    "target_repo",
+})
+_PICKER_KEYS = frozenset({
+    "label", "score_by", "state", "type",
+})
+_BYPASS_KEYS = frozenset({
+    "block_on", "on_bypass", "risk_classifier",
+})
+
+
 def _coerce_autonomous_runner(
     raw: dict | None, bot_name: str
 ) -> AutonomousRunnerConfig | None:
@@ -2193,6 +2306,9 @@ def _strict_bool(label: str, value: object) -> bool:
     return value
 
 
+_BRIEF_KEYS = frozenset({"on_start"})
+
+
 def _parse_brief(raw: Any) -> bool:
     """Parse the bot-level ``brief:`` stanza (#904 M1) to its arming bool.
 
@@ -2228,7 +2344,7 @@ def _parse_isolation(defaults_raw: Any, bot_raw: Any, name: str) -> IsolationCon
         if raw is None:
             continue
         raw = _shaped(f"'{where}'", raw, dict, "{shared_config: true}")
-        unknown = sorted(str(k) for k in raw if k not in _ISOLATION_KEYS)
+        unknown = sorted(shown_key(k) for k in raw if k not in _ISOLATION_KEYS)
         if unknown:
             raise ValueError(
                 f"'{where}': unknown key(s) {', '.join(unknown)} — accepted:"
@@ -2281,7 +2397,7 @@ def _parse_strict_mapping(raw: Any, where: str, fields: dict[str, Callable[[str,
     if raw is None:
         return {}
     raw = _shaped(f"'{where}'", raw, dict, "{" + next(iter(fields)) + ": …}")
-    unknown = sorted(str(k) for k in raw if k not in fields)
+    unknown = sorted(shown_key(k) for k in raw if k not in fields)
     if unknown:
         raise ValueError(f"'{where}': unknown key(s) {', '.join(unknown)} — accepted: {', '.join(fields)}")
     return {k: parse(f"{where}.{k}", raw[k]) for k, parse in fields.items() if raw.get(k) is not None}
@@ -2382,6 +2498,33 @@ def _bot_role(raw: Any, *, bot: str) -> str | None:
     return role or None
 
 
+_TELEGRAM_KEYS = frozenset({
+    "chat_id", "handle", "require_mention", "token_env",
+})
+# The stanza keys that `defaults:` passes on to every bot, and those read on a bot only.
+_PASSED_ON_KEYS = frozenset({
+    "account", "account_connectors", "agent_cli", "auto_compact_window", "brief", "channels",
+    "claudna", "claudna_version", "claudosseum_tenant_id", "claudron_session_loop",
+    "claudron_vault_path", "connectors", "credential_sources", "dangerously_skip_permissions",
+    "disable_nonessential_traffic", "effort", "expertise", "external_paths", "extra_flags",
+    "git_credentials", "github_app", "guardrails", "heavy_slot", "hooks", "integrations",
+    "isolation", "lessons", "mcp", "mission", "model", "model_strategy", "mounts", "observability",
+    "permission_mode", "permissions", "post_actions", "preferred_notif_channel",
+    "prefers_reduced_motion", "principles", "projects", "prompt_suggestions", "protocols",
+    "public_write_guard", "remote_control", "resources", "sandbox", "scope", "secret_files",
+    "skill_overrides", "skills", "skip_auto_permission_prompt",
+    "skip_dangerous_mode_permission_prompt", "spinner_tips_enabled", "telegram", "tool_permissions",
+    "tools",
+})
+_BOT_ONLY_KEYS = frozenset({
+    "autonomous_runner", "briefing", "display_name", "env", "made_from", "manages", "name",
+    "persona", "reports_to", "role", "startup_prompt", "system_defaults", "voice",
+})
+_BOT_KEYS = _PASSED_ON_KEYS | _BOT_ONLY_KEYS
+# `jobs` is read by the composer, from the merged defaults.
+_DEFAULTS_KEYS = _PASSED_ON_KEYS | {"jobs"}
+
+
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
     tg_defaults = defaults.get("telegram", {}) or {}
@@ -2429,6 +2572,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             return _strict_bool(f"bot '{name}' '{key}'", raw[key])
         return inherited
 
+    own_connectors = _connectors_of(raw, where=f"bot '{name}'")
     return BotConfig(
         bot_id=name,
         name=raw.get("name", name),
@@ -2514,19 +2658,11 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         ),
         extra_flags=_merge_lists(defaults.get("extra_flags"), raw.get("extra_flags")),
         skills=_merge_lists(defaults.get("skills"), raw.get("skills")),
-        mcp=_merge_mcp_lists(
-            _parse_mcp_list(defaults.get("mcp")), _parse_mcp_list(raw.get("mcp"))
-        ),
-        integrations=_merge_lists(
-            defaults.get("integrations"), raw.get("integrations")
-        ),
-        # Read from `raw` ONLY — `defaults` is the fleet-attached half by
+        connectors=_merge_connectors(_connectors_of(defaults, where="fleet defaults"), own_connectors),
+        # The bot's own ONLY — `defaults` is the fleet-attached half by
         # definition, and including it would make every bot claim every piece
         # of fleet equipment as its own.
-        bot_attached_equipment=frozenset(
-            [e.name for e in _parse_mcp_list(raw.get("mcp"))]
-            + [str(i).split("/")[-1] for i in _as_list(raw.get("integrations"))]
-        ),
+        bot_attached_equipment=frozenset(entry.name.split("/")[-1] for entry in own_connectors),
         guardrails=_merge_lists(defaults.get("guardrails"), raw.get("guardrails")),
         protocols=_merge_lists(defaults.get("protocols"), raw.get("protocols")),
         principles=_merge_lists(defaults.get("principles"), raw.get("principles")),
@@ -2565,15 +2701,13 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             **(defaults.get("secret_files") or {}),
             **(raw.get("secret_files") or {}),
         },
-        # Union defaults ∪ bot, then validate the merged set once. A list of
-        # {path, purpose} mappings — not a dict — so it concatenates rather than
-        # dict-spreads; parse_external_decls dedupes and hardens.
-        external_paths=parse_external_decls(
-            [
-                *(defaults.get("external_paths") or []),
-                *(raw.get("external_paths") or []),
-            ]
-        ),
+        # Union defaults ∪ bot, each list validated on its own, so that a refusal
+        # numbers an entry as it stands in the file. A list of {path, purpose}
+        # mappings — not a dict — so it concatenates rather than dict-spreads.
+        external_paths=list(dict.fromkeys([
+            *parse_external_decls(defaults.get("external_paths") or [], where="defaults: "),
+            *parse_external_decls(raw.get("external_paths") or [], where=f"bot '{name}': "),
+        ])),
         telegram=TelegramConfig(
             handle=tg_raw.get("handle"),
             token_env=tg_raw.get("token_env") or None,  # empty is absent (#2972)
@@ -2605,6 +2739,11 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             defaults.get("isolation"), raw.get("isolation"), name
         ),
     )
+
+
+_SYSTEM_DEFAULTS_KEYS = frozenset({
+    "enabled", "guardrails", "hooks", "observability", "protocols", "resources", "skills", "timers",
+})
 
 
 def _coerce_system_defaults(raw: Any) -> SystemDefaultsConfig:
@@ -2645,10 +2784,10 @@ def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsCon
     where = f"bot '{bot_name}': system_defaults"
     if not isinstance(raw, dict):
         raise ValueError(
-            f"{where} must be a mapping such as {{skills: false}}, got {raw!r}; "
+            f"{where} must be a mapping such as {{skills: false}}, got {shown_shape(raw)}; "
             "the fleet-wide switches live under fleet.system_defaults"
         )
-    unknown = sorted(str(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
+    unknown = sorted(shown_key(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
     if unknown:
         raise ValueError(
             f"{where}: only {', '.join(_BOT_SYSTEM_DEFAULT_KEYS)} can be switched "
@@ -2771,7 +2910,22 @@ def host_override_path() -> Path:
     return Path(named) if named else Path.home() / ".config" / "claudlobby" / "system.yaml"
 
 
+#: ``unit: updater`` in ``host.jobs``: the end of an update puts this one in (``update_job``), not the composer.
+_UPDATER_UNIT = "updater"
+
+
 def load_host_jobs() -> dict:
+    """Return the jobs of ``host.jobs`` the composer makes a unit of, with THIS host's override applied."""
+    return composed_host_jobs(load_all_host_jobs())
+
+
+def composed_host_jobs(jobs: dict) -> dict:
+    """The jobs the composer makes a unit of. An update stops each of those and moves its unit away, so the
+    one that tells people of an update that was cut off can't be among them."""
+    return {name: cfg for name, cfg in jobs.items() if cfg.get("unit") != _UPDATER_UNIT}
+
+
+def load_all_host_jobs() -> dict:
     """Return ``host.jobs`` from system.yaml, with THIS host's override applied.
 
     Host jobs are host-global singletons (one instance per host, default
@@ -2809,7 +2963,7 @@ def _read_host_override(path: Path) -> tuple[dict, str]:
         with path.open() as f:
             override = yaml.safe_load(f) or {}
     except yaml.YAMLError as exc:
-        raise RuntimeError(f"{where} does not parse: {exc}") from exc
+        raise RuntimeError(f"{where} does not parse: {shown_error(exc)}") from exc
     host = override.get("host") or {} if isinstance(override, dict) else None
     if not (isinstance(host, dict) and set(override) <= {"host"}
             and set(host) <= {"jobs", "unit_prefix"}):
@@ -2853,15 +3007,18 @@ def _apply_host_override(packaged: dict, path: Path) -> dict:
         if name not in packaged:
             near = difflib.get_close_matches(str(name), packaged, n=1)
             log.warning("%s: host.jobs.%s is not a job this install ships -- ignored%s",
-                        where, name, f" (did you mean {near[0]}?)" if near else "")
+                        where, shown_key(name), f" (did you mean {near[0]}?)" if near else "")
             continue
         if not isinstance(fields, dict):
             raise RuntimeError(f"{where}: host.jobs.{name} must map fields to values")
-        unknown = sorted(set(fields) - fields_known)
+        unknown = sorted(map(shown_key, set(fields) - fields_known))
         if unknown:
-            raise RuntimeError(f"{where}: host.jobs.{name}: no host job has a field {', '.join(unknown)}")
+            raise RuntimeError(f"{where}: host.jobs.{name}: no host job has such a field: {', '.join(unknown)}")
         if "enroll" in fields and not isinstance(fields["enroll"], bool):
-            raise RuntimeError(f"{where}: host.jobs.{name}.enroll must be true or false, not {fields['enroll']!r}")
+            raise RuntimeError(f"{where}: host.jobs.{name}.enroll must be true or false, got {shown_shape(fields['enroll'])}")
+        if _UPDATER_UNIT in (packaged[name].get("unit"), fields.get("unit")) and set(fields) - {"enroll"}:
+            raise RuntimeError(f"{where}: host.jobs.{name}: the updater's own unit has one setting, enroll, and no "
+                               "other job can become one")
         merged[name].update(fields)
     return merged
 
@@ -3032,6 +3189,86 @@ def decode_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes, projects_conte
     return model, document
 
 
+_FLEET_KEYS = frozenset({
+    "accounts", "bots", "defaults", "display_name", "external_hosts", "fleet_pulse", "github",
+    "human_telegram_id", "manager", "mission", "mission_file", "name", "plugins", "service_prefix",
+    "sweep", "system_defaults", "teams", "telegram_group_chat_id", "workstreams",
+})
+_TEAM_KEYS = frozenset({
+    "manager", "workers",
+})
+# ``fleet.github`` is read by the composer (the public-write guard's allowlist).
+_GITHUB_KEYS = frozenset({
+    "mention_allowlist",
+})
+
+# A name is suggested only when it is this close: a looser guess misleads.
+_NEAR_KEY = 0.8
+
+
+def _unread(where: str, raw: Any, known: frozenset[str], left_alone: tuple[str, ...] = ()) -> list[str]:
+    """One line for each key of a mapping that nothing reads. Never a value."""
+    if not isinstance(raw, dict):
+        return []
+    lines = []
+    for key in (k for k in raw if k not in known and k not in left_alone):
+        shown = shown_key(key)
+        near = closest_match(plain_start(key), known, cutoff=_NEAR_KEY)
+        said = shown if shown == NOT_A_NAME else f"unknown key '{shown}'"
+        lines.append(f"{where}: {said} is ignored" + (f" — did you mean '{near}'?" if near else ""))
+    return lines
+
+
+def _stanza_lines(where: str, stanza: Any, known: frozenset[str]) -> list[str]:
+    """The unread keys of a bot's stanza, or of ``defaults:``, and of the blocks in it."""
+    if not isinstance(stanza, dict):
+        return []
+    misplaced = [k for k in stanza if k in _BOT_KEYS and k not in known]
+    lines = [f"{where}: '{k}' is read on a bot only, so it is ignored here" for k in misplaced]
+    left_alone = (*misplaced, *_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES, *_SILENT_BOT_KEYS)
+    lines += _unread(where, stanza, known, left_alone)
+    blocks = {
+        "telegram": _TELEGRAM_KEYS, "sandbox": _SANDBOX_KEYS, "tool_permissions": _TOOL_PERMISSIONS_KEYS,
+        "model_strategy": _MODEL_STRATEGY_KEYS, "observability": _OBSERVABILITY_KEYS,
+        "briefing": _BRIEFING_KEYS, "brief": _BRIEF_KEYS, "autonomous_runner": _RUNNER_KEYS,
+    }
+    for key, keys in blocks.items():
+        if key in known:
+            retired = tuple(_RETIRED_OBSERVABILITY_KEYS) if key == "observability" else ()
+            lines += _unread(f"{where}.{key}", stanza.get(key), keys, retired)
+    runner = stanza.get("autonomous_runner") if "autonomous_runner" in known else None
+    if isinstance(runner, dict):
+        lines += _unread(f"{where}.autonomous_runner.picker", runner.get("picker"), _PICKER_KEYS)
+        lines += _unread(f"{where}.autonomous_runner.bypass", runner.get("bypass"), _BYPASS_KEYS)
+    return lines
+
+
+def unknown_fleet_keys(doc: Any) -> list[str]:
+    """The keys of a fleet.yaml document that nothing reads, one line each (#1807).
+
+    A wrong shape is left to the parser, which refuses it. A map whose keys are
+    names (``env``, ``mounts``, ``accounts``, ...) is not looked into, and nor is
+    ``scope``, whose other keys are shown in the bot's instructions.
+    """
+    fleet = doc.get("fleet") if isinstance(doc, dict) else None
+    if not isinstance(fleet, dict):
+        return []
+    # Any other top-level key may hold a YAML anchor, so only a fleet's own is named.
+    lines = [f"'{k}:' is outside 'fleet:', so it is ignored" for k in doc if k in _FLEET_KEYS]
+    lines += _unread("fleet", fleet, _FLEET_KEYS)
+    for key, known in (("plugins", _PLUGINS_KEYS), ("system_defaults", _SYSTEM_DEFAULTS_KEYS),
+                       ("sweep", _SWEEP_KEYS), ("fleet_pulse", _FLEET_PULSE_KEYS),
+                       ("github", _GITHUB_KEYS)):
+        lines += _unread(f"fleet.{key}", fleet.get(key), known)
+    teams, bots = fleet.get("teams"), fleet.get("bots")
+    for name, team in teams.items() if isinstance(teams, dict) else ():
+        lines += _unread(f"fleet.teams.{shown_key(name)}", team, _TEAM_KEYS)
+    lines += _stanza_lines("fleet.defaults", fleet.get("defaults"), _DEFAULTS_KEYS)
+    for name, bot in bots.items() if isinstance(bots, dict) else ():
+        lines += _stanza_lines(f"fleet.bots.{shown_key(name)}", bot, _BOT_KEYS)
+    return lines
+
+
 def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig, dict]:
 
     if not isinstance(doc, dict) or "fleet" not in doc:
@@ -3144,5 +3381,7 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         workstreams=_coerce_workstreams(fleet.get("workstreams")),
         external_hosts=fleet.get("external_hosts", []),
         display_name=_display_name("fleet", fleet.get("display_name"), TEAM_SHOWN_MAX),
+        unknown_keys=tuple(unknown_fleet_keys(doc)),
+        overruled_connectors=tuple(overruled_connectors(fleet)),
     )
     return fleet_cfg, merged_defaults

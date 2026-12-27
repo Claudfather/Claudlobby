@@ -208,7 +208,7 @@ def test_only_the_keys_own_rows_change(tmp_path, shell):
 
 def test_every_line_the_guides_tell_people_to_write_is_accepted(tmp_path):
     examples = [REPO / ".env.example", REPO / ".env.seed.example"]
-    shown = {line for guide in (*(REPO / "library" / "integrations").glob("*.md"), *examples)
+    shown = {line for guide in (*(REPO / "library" / "connectors").glob("*/guide.md"), *examples)
              for line in re.findall(r"^[ \t]*(?:# ?)?((?:export )?[A-Z_][A-Z0-9_]*=.*)$", guide.read_text(), re.M)
              if "$(" not in line}  # a command, not a line for a .env file
     assert "META_ACCESS_TOKEN=<your-long-lived-ads_read-token>" in shown and len(shown) > 30  # the search works
@@ -221,7 +221,9 @@ def test_every_line_the_guides_tell_people_to_write_is_accepted(tmp_path):
             env = _env(tmp_path, f"A=1\n{line}\nB=2\n")
             set_key(env, name, NEW)
             assert env.read_text() == f"A=1\nexport {name}='{NEW}'\nB=2\n", line
-    for example in examples:  # and the whole file, as somebody copies it
+    for example in examples:  # each line as `connector keys set` writes it, and the whole file, as somebody copies it
+        rows = re.findall(r"^(?:#[ \t]*)?[ \t]*((?:export[ \t]+)?([A-Z][A-Z0-9_]*)=[' ]*(.*?)[' ]*)$", example.read_text(), re.M)
+        assert rows and [line for line, *_ in rows] == [dotenv.key_line(name, value) for _, name, value in rows]
         env = _env(tmp_path, example.read_bytes())
         names = set(read(env)) | {"KEY"}
         for name in names:
@@ -476,9 +478,9 @@ def test_every_program_and_place_the_launch_reads_is_reserved():
 
 
 def test_the_librarys_own_key_names_are_not_reserved():
-    names = {name for source in (REPO / "library" / "mcp").glob("*.json")
+    names = {name for source in (REPO / "library" / "connectors").glob("*/connector.yaml")
              for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*)", source.read_text())}
-    names |= set(re.findall(r"^#? ?([A-Z][A-Z0-9_]*)=", (REPO / ".env.example").read_text(), re.M))
+    names |= set(re.findall(r"^#? ?export ([A-Z][A-Z0-9_]*)=", (REPO / ".env.example").read_text(), re.M))
     names -= {"FLEET_ROOT", "CLAUDLOBBY_ROOT", "BOT_DIR", "HOME", "TELEGRAM_GROUP_CHAT_ID"}  # places and settings, not keys
     assert "GITHUB_PAT" in names
     assert not {name for name in names | {"CLAUDE_CODE_OAUTH_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_TOKEN_WORKER"}

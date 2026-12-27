@@ -29,6 +29,19 @@ On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
 workstream), and the text view groups the open tasks by workstream.
 
+How far an assignment's instructions got is its `instructions_state`: in `assignment show`,
+in the brief's `work.items[].assignment`, in `fleet status`'s `work_assignments`, and by
+assignment ID in the inbox's `work.instructions_states`. The newest delivery counts.
+- `none`: no delivery is on record.
+- `waits`: nothing was typed yet, and they go in by themselves once the bot is free
+  (`assignment deliver --when-idle`). `assignment show` has the end of the wait under
+  `delivery.waiting`.
+- `typed`: they were typed, or may have been, and nothing shows yet that they arrived.
+- `received`: they arrived. That is not the bot's acceptance.
+- `not_in`: every attempt failed, or they arrived cut or altered.
+- null: the record can't tell (an older assignment that names no message, or a delivery
+  without an attempt on record), or a person holds the assignment.
+
 On the brief's `reports`:
 Unacknowledged report rows (`reports.unacked`) are in the fleet manager's view only, the
 oldest 50; any other view carries their number (`reports.count`) and the command that
@@ -46,6 +59,13 @@ null whenever `tokens` is. `claudlobby --json bot session BOT` reads
 the selected private session and native enrollment; it does not inspect another
 process by name. Use `claudlobby --json bot logs BOT` or the manager's
 `claudlobby --json fleet logs` for bounded file tails.
+
+Each bot there also has `process`, null with no session listed: `age_secs`, how long
+the session's process has run; `resident_kib` and `swapped_kib`, the memory of it and
+the processes below it (`swapped_kib` is null on a Mac); `reason`, why there is no age
+or size. `idle_cpu_pct` is the percent of one core that process alone took between two
+idle looks of keepalive with no turn between, read at `idle_cpu_at`; null until there
+is such a reading.
 
 `claudlobby --json fleet utilization` says who got the fleet's work: for each bot,
 over the last 24 hours and the last 7 days, the tasks it got, how they ended, the
@@ -92,6 +112,16 @@ re-enrollment. A bot with nothing running stops in the same call. Read
 that ending. There is no time limit. Do not repeat the command: `bot status
 WORKER` shows the wait. Until it is down, new messages to it are refused and
 nothing restarts it.
+
+With `--fresh`, `start` and `restart` begin a new session, and `data.saved_handoff`
+says what it gets of the last one: `read`, it is told to read the saved handoff;
+`too_old`, `no_command` or `none`, nothing; `unknown`, not checked.
+`data.saved_handoff_age_s` is the handoff's age.
+
+A refusal with `data.left_alone` (`until`, `by`, `reason`) means a note keeps the
+bot from being started, stopped, restarted or compacted until then; nothing was
+done. `by` and `reason` are null for a note that can't be read. `fleet status`
+shows the note (`left_alone`).
 
 `--now` stops the bot at once, even in the middle of a step, also while a plain
 stop is waiting. Use it when the bot must be down before your next command, and
@@ -270,6 +300,11 @@ claudlobby --json assignment deliver ASSIGNMENT_ID --text 'Instructions for this
 
 Use `--file FILE` in place of `--text` to send instructions already in a UTF-8 file.
 
+`data.checkout` is there when nothing was fetched for 3 days or more into the worker's
+checkouts of the task's repository under its `projects/`: the newest (`folder`,
+`branch`, `detached`), `checkouts`, `not_fetched_since`, `days` and `note`. Without
+it, that is not so or could not be told.
+
 ```bash
 claudlobby --json assignment accept ASSIGNMENT_ID --request-id ACCEPT_UUID
 claudlobby --json assignment progress ASSIGNMENT_ID --summary "Started the review" --request-id PROGRESS_UUID
@@ -296,7 +331,7 @@ On the guide's deadline watch (`work.items[].attention` in the brief):
 | --- | --- | --- |
 | `not_due` | Before its deadline, or open-ended. | The deadline passes. |
 | `overdue` | Past its deadline, no progress since its dispatch in the last 45 minutes, and your session has run since the dispatch. | You record progress, or the assignment ends. |
-| `orphaned` (`respawned_after_dispatch`) | The same, but your session started after the dispatch, so the session that received it has ended. The assignment is still open and still yours. | You record progress, or the assignment ends. |
+| `orphaned` (`respawned_after_dispatch`) | The same, but your session started after the dispatch, and after its instructions last went in, so the session that received them has ended. The assignment is still open and still yours. | You record progress, or the assignment ends. |
 | `past_due` (`progress_grace`) | Past its deadline, held back by a progress report made since its dispatch and under 45 minutes old. | 45 minutes after that report it reads `overdue` or `orphaned` again; a newer report holds it back again. |
 | `past_due` (`max_age_cap`) | More than 24 hours after the dispatch or, once the manager has moved the deadline, after the move or the new deadline, whichever is later: aged out, no longer flagged, and not resolved. | The assignment ends. |
 | `unknown` | The watch could not read some of its evidence (the brief's `DEGRADED` section says which). It says nothing about the assignment. | The evidence becomes readable. |
@@ -321,6 +356,15 @@ claudlobby --json message receipt MESSAGE_ID
 claudlobby --json message reply MESSAGE_ID --text "The requested answer" --request-id REPLY_UUID
 claudlobby --json request show REPLY_UUID
 ```
+
+`message send` and `message reply` take `--when-idle [MINUTES]` too (120 without a
+number, at most 1440). For a recipient that is not free the answer reads
+`delivery=held` with `held_for`, `held_until` and `waiting_before`; the message goes
+in once when it is free, and `message receipt` and `request show` have it under
+`waiting`. If it does not go in, the framework tries for a day to tell the sender why.
+
+`message show` tells the bot that sent a message, and an operator, the request ID it
+was sent with: `data.message.request_id`, null where none is recorded.
 
 ## Orientation reads
 

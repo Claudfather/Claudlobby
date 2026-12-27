@@ -205,7 +205,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # tells the manager while the bot sits idle after it (_check_failed_turn).
     "turn_failed": "notice",
     # A turn a restart cut off, or one Claude refused for its sign-in (start-bot.sh
-    # found data/.turn-open or data/.signed-out at a resumed start): keepalive's one recovery prompt once the bot is idle, submitted
+    # found data/.turn-open or data/.signed-out at a resumed start), or background work a restart
+    # ended (data/.turn-tasks): keepalive's one recovery prompt once the bot is idle, submitted
     # (work_resume_prompt, the record the fleet digest times the next report
     # from), or not sent (work_resume_failed, raised through emit_failure_alert,
     # anchored on the fleet like every FLEET ALERT, and never retried).
@@ -218,10 +219,16 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
     "bot_started": "notice",
+    # #1583: the restart door's row: who asked, why, for which session, and whether it came up.
+    "bot_restarted": "notice",
     # #2065: who paused or resumed a fleet, and why. The check-in beat holds on the
     # local pause record; `fleet_resumed` counts as a change for its quiet gate.
     "fleet_paused": "notice",
     "fleet_resumed": "notice",
+    # #4075: who asked that nothing restarts or stops a bot for some hours, and who took that
+    # note away. A note that runs out, or ends with a new session, records nothing.
+    "bot_left_alone": "notice",
+    "bot_leave_alone_ended": "notice",
     # #1924: historical launchd reenrollment deferral, retained for old facts.
     "job_reenroll_deferred": "notice",
     "alert_delivery_failed": "notice",
@@ -229,6 +236,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # fleet-pulse pushes it to the manager, but as routing, not a fault.
     "worker_unassigned": "notice",
     "pane_stuck": "notice",
+    # #3229: a turn that waits on a command the bot started, past the threshold of
+    # activity_stuck and under its hour; one row for each wait, no push.
+    "activity_waiting": "notice",
     "wip_uncommitted": "notice",
     # #2332: a browser outside a render scope, pushed to the manager once; a report,
     # never a fault the pulse can fix, and the pulse never stops it.
@@ -489,6 +499,12 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # value or anything about it. Kept for good, as the record of when each
     # key changed.
     "key_changed": "notice",
+    # A person wrote down how much of the week's limit is used (usage_reading, #2461). An event of no team,
+    # because all teams on the computer can use the same login. Kept for good.
+    "usage_reading": "notice",
+    # Each start of the computer, with how the boot before it ended (host_boot_record, #1644, #995). An event of
+    # no team. Kept for good: one row a boot.
+    "host_rebooted": "notice",
 }
 
 # ---------------------------------------------------------------------------

@@ -22,8 +22,10 @@ from tests.prepared_computer import (check_copies, checkouts, freshly_prepared, 
                                      named_folders, numbered_truly, records, saved_copies_unchanged)
 from tests.test_add_team_or_bot import _in_use
 from tests.test_update_changed_file import KINDS, _sessions, _stopped  # noqa: F401
+from tests.test_update_refused import _cut_off
 
 STATES = {"in use": lambda monkeypatch: _in_use(None, monkeypatch),
+          "cut off": lambda monkeypatch: _cut_off(monkeypatch)[0],
           **{f"stopped {kind}": lambda monkeypatch, kind=kind: _stopped(None, monkeypatch, kind)[0] for kind in KINDS}}
 
 #: What differs between any two computers: a time, and an id, a digest or a random name.

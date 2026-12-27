@@ -694,6 +694,21 @@ def test_status_after_a_launch_reads_the_updater_job_definition_as_in_use(tmp_pa
     assert snapshot(home) == before
 
 
+def test_status_after_an_update_that_put_in_the_notice_of_a_restart_is_still_in_use(tmp_path, local_install_source):
+    """Published copies of this script know one job beside the two programs, so the update keeps its other job's file
+    in the service manager's folder alone."""
+    from tests.test_restart_notice_setting import Computer
+    home, family = _prepared(tmp_path, local_install_source)
+    add_setup_state(family)
+    add_update_job(family)
+    computer = Computer(tmp_path, _installation(home))
+    assert computer.set(True) == "in place" and computer.job.installed.is_file()
+    before = snapshot(home)
+    status = invoke_fixture(tmp_path, home, local_install_source, "status")
+    assert status.returncode == 0, (status.stdout, status.stderr)
+    assert json.loads(status.stdout)["state"] == "recorded_in_use" and snapshot(home) == before
+
+
 def test_the_updater_job_definition_alone_is_not_in_use(tmp_path, local_install_source):
     # Only an update writes it, and an update needs setup. Beside an untouched
     # preparation it is unknown to both actions.
@@ -1264,11 +1279,11 @@ class LocalRunner(original):
   key=" ".join(args[9:]) if launcher and " ".join(args[9:]) in updater else args[9] if launcher else None
   if key in updater:
    # The stand-in for host update apply|continue, or for one exact status read: an
-   # exit, its output and optionally the record the updater left.
+   # exit, its output and optionally the files the updater left, such as its record.
    code,out,*left=updater[key]
    if key.startswith("status ") and left:
     return m.subprocess.CompletedProcess(args,code,out.encode(),left[0].encode())
-   if left: Path(left[0][0]).write_text(left[0][1])
+   for path,text in left: Path(path).write_text(text)
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
   if launcher and args[9:11]==["status","--browser-status-v2"]:
    return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
@@ -2182,9 +2197,9 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
 
 CONTRACT = {"update-status": {"existing_installation"},
             "update": {"existing_installation", "not_prepared", "installed_changed", "already_current",
-                       "update_in_progress", "not_forward", "needs_reset"},
+                       "update_in_progress", "not_forward", "needs_reset", "closed"},
             "update-continue": {"existing_installation", "not_prepared", "no_such_request", "nothing_to_continue",
-                                "not_continuable"}}
+                                "not_continuable", "closed"}}
 
 
 def _every_refusal_code():

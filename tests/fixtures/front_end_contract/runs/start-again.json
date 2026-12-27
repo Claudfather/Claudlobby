@@ -1,6 +1,6 @@
 {
   "door": "The website's `start-again` run: the installer script's `start-again-status` and `start-again`",
-  "about": "Clear a computer that was prepared and never started, so that setup can prepare it anew. `start-again-status` only looks. `exit` is 0 for an answer, 4 for a refusal, 6 when the computer can't say and 2 for a request that isn't well formed. The website always sends `source_revision`, its own version. The computers here are staged by the test.",
+  "about": "Clear a computer that was prepared and never started, or whose own first start didn't finish well, so that setup can prepare it anew. `start-again-status` only looks. `exit` is 0 for an answer, 4 for a refusal, 6 when the computer can't say and 2 for a request that isn't well formed. The website always sends `source_revision`, its own version. The computers here are staged by the test.",
   "command_line": "No command: the page runs the installer script itself",
   "guesses": {},
   "cases": {
@@ -156,8 +156,8 @@
         }
       }
     },
-    "a-start-was-handed-over": {
-      "about": "The computer's own start got further, so parts of it may be running. Setup's `update-continue` goes on with it; setting up again isn't possible from the page yet.",
+    "a-start-that-finished": {
+      "about": "The computer's own first start finished well, so nothing is cleared.",
       "world": "start_again",
       "exit": 4,
       "answer": {

@@ -348,10 +348,10 @@ today: the receipt's shape, the binding, the system Python and the installed
 source exactly at the requested revision. `setup`, `status` and `api` keep
 their request keys and their own admission; one more key refuses them.
 
-**Intent-first.** A team, answer or project run may be the first guide a page
+**Intent-first.** A team, answer, project, `run_team`, `settings` or `add_bot` run may be the first guide a page
 sends to a started computer, with no status read and no plain computer run before it.
 Its admission line and `start` frame carry `binding_sha256: null` and
-`update_record: null`, together with `start_team`, `answer` or `project`; a null binding
+`update_record: null`, together with `start_team`, `answer`, `project`, `run_team`, `settings` or `add_bot`; a null binding
 with the link intent, with no intent, with a named record or in any other mode
 is `invalid_request`. `expected_uid` and `source_revision` stay required: the
 page takes the account id from its read-only check and the revision from its
@@ -364,8 +364,8 @@ update record on disk, read as strictly as a named one (`installation_changed`
 otherwise). A retained setup approval or an unrecognised state refuses
 `use_full_guide` first. Then, in this order: `not_here` (not Linux, or over SSH),
 `not_started`, `use_full_guide` when the update record is anything but a clean
-finish (an update or a team launch under way, or one that stopped; a mission or
-project change refused over a clean finish changed nothing and still counts as
+finish (an update or a team launch under way, or one that stopped; a settings,
+project or new-bot change refused over a clean finish changed nothing and still counts as
 one, here and at the admission), and
 `start_failed` when the lasting service does not answer within 3 seconds as
 `computer_ready` requires. Only then does the run take its intent, with its own refusals and
@@ -382,9 +382,9 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
-| `update` | `host-update-v1` | `expected_installed_revision`, `target_revision` | `state` `updating`, `request_id`, `target` |
-| `update-continue` | `host-update-continue-v1` | `request_id` | `state` `updating`, `request_id`, `target` |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional), `closed_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `closed` when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update` | `host-update-v1` | `expected_installed_revision`, `target_revision`, `closed_version` (optional) | `state` `updating`, `request_id`, `target` |
+| `update-continue` | `host-update-continue-v1` | `request_id`, `closed_version` (optional) | `state` `updating`, `request_id`, `target` |
 
 `ingress` tells a client whether it can leave out the root ingress card
 (`linux-system-v1.sh`, kind `ingress`) because that card would change nothing.
@@ -488,7 +488,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 | `waiting` | boolean | `runtime_wait` is present: the updater is waiting now for the runtime lock |
 | `runtime_busy` | boolean | the latest `runtime_waits` row ended `refused` |
 | `unhealthy_units` | count | the number of `health_errors` |
-| `refused_edit` | boolean | `mission_refused`: a reviewed configuration edit (a mission or projects change) that the updater refused before it changed anything, so the computer stays on its last good install. The browser projection does not carry it, so a status read reads a `done`, failed record with no dispatch and no health errors again with `--full`, for at most 4 s and only when 8 s of its budget remain; a read again that is skipped, fails or names another request leaves it false |
+| `refused_edit` | boolean | `mission_refused`: a reviewed configuration edit (a team's settings, mission or projects) that the updater refused before it changed anything, so the computer stays on its last good install. The browser projection does not carry it, so a status read reads a `done`, failed record with no dispatch and no health errors again with `--full`, for at most 4 s and only when 8 s of its budget remain; a read again that is skipped, fails or names another request leaves it false |
 
 Nothing here looks at the native job: a slow look never reads as stopped.
 `failed` is true for a stage error, for `done` with health errors, for a
@@ -544,6 +544,9 @@ an ordinary update and any dispatched record are continued, a `done` record
 with health errors included. Its refusals are `no_such_request`,
 `nothing_to_continue`, `not_continuable` and `not_prepared`. Without the flag
 `host update continue` is unchanged.
+
+Asked with `closed_version`, `update` and `update-continue` have one more refusal, `closed`:
+see [Asking about an update that closed itself](#asking-about-an-update-that-closed-itself).
 
 All three actions return `existing_installation` (exit 4) if the account finds
 a different `claudlobby` executable on its PATH. The operator can inspect which
@@ -659,6 +662,35 @@ that fails or runs out of time, a foreign `claudlobby` on the PATH and the shell
 answer as they do without the key. `detail_version` grants nothing, and the
 actions check everything again themselves.
 
+### Asking about an update that closed itself
+
+The updater [closes an update](../fleet-update-lifecycle.md#a-refused-update) that was refused while
+it was being prepared, or whose wait for the bots ran out. Nothing was stopped for it, and the update
+before it is on record again. So without more, `update-status` shows that older one, finished,
+`update` answers `unavailable` and `update-continue` answers `no_such_request`.
+
+A client that sends `"closed_version":1` with any of the three is told (never beside
+`browser_status_version`). Without the key every answer is unchanged.
+
+- `update-status` gains `closed`: null, or an object with these fields.
+  - `request_id` and `target`: the update that was closed.
+  - `kind`: `update`, or `addition` for an added team or bot.
+  - `why`: `refused` while it was being prepared, or `timed_out` when its wait for the bots ran out.
+  - `at`: when it was closed, in epoch seconds.
+- `update` answers `closed` (exit 4) when an update to that commit closed itself during this call and
+  no new one is on record. `update-status` then says which one it was.
+- `update-continue` answers `closed` (exit 4) for a `request_id` that was closed, by itself or by a
+  person.
+
+`closed` is there until another update is asked for, as in `host update status`. It's null for an
+update that a person closed and while an update is unfinished. A note of the updater's that can't be
+read is left out, and the next older one for the same update on record counts, if there is one. The
+reason in words can be long and is about files of this computer, so it isn't in the answer:
+`claudlobby host update status` says it there.
+
+A read pinned with `expected_update` answers `unavailable` once its update has closed. The client then
+asks `update-status` with `closed_version` and compares `request_id`. The key grants nothing.
+
 ### Tailscale releases
 
 Every reader of the system `tailscaled` admits the same releases, from one
@@ -723,9 +755,9 @@ maximum in `native_versions.py`.
 ## Starting again on a computer that never started
 
 `host-install-v1.sh` has two more actions for a computer that was prepared (and
-may have had setup cards approved) but never started. A start of the computer that was
-written down and cut off before the updater got it counts as never started too. They take
-the same request line as `prepare` and `status`: `schema_version` 1,
+may have had setup cards approved) but never started. A start of the computer that didn't
+finish well counts too: one that was cut off before the updater got it, and, on Linux, one that the
+updater got and that failed or stopped. They take the same request line as `prepare` and `status`: `schema_version` 1,
 `source_revision` (the pin the client wants) and `expected_uid`. They delete
 files on the person's computer, so they refuse by default. Each answer is one
 canonical line of at most 8192 bytes.
@@ -757,7 +789,9 @@ else shows the computer was prepared (a family folder with neither is `absent`; 
 holding other content but no `install/` is `unknown_content`). Then, in order,
 `install/preparation.lock` (the preparation), `data/state/runtime-use.lock`,
 `update.lock` (when it exists), `owner/owner.sock.lock`, `setup-preview.lock`,
-`provider-signin.lock`, `owner/owner.sock.guide` and `data/.env.lock`. These locks are opened without the preparation lock's empty-file
+`provider-signin.lock`, `owner/owner.sock.guide` and `data/.env.lock` (services of a
+start that the updater got may hold the first and the third while they work: `start-again` takes those two
+after it stopped them). These locks are opened without the preparation lock's empty-file
 rule, because some hold bytes. Then: the receipt (every binding field except the
 revision, the Linux interpreter digest exempt, `installation.json` exact, the checkout's
 `HEAD` equal to the receipt's revision; a preparation that stopped before it finished
@@ -775,15 +809,42 @@ yet handed over: its `initialization_scope` names no team file, it has no `addit
 `conversion_scope` or `mission_edit`, its phase is `prepare` or `quiesce` with nothing stopped and
 nothing committed, `job_dispatch` and `updater_job` are null, and it names this installation. Nor is
 `update-work` alone: a start makes it before it writes its record. Nothing of such a start was
-installed or began to run, and both go with the rest. A record of any other kind, or one that can't
-be read, is `started`.
+installed or began to run, and both go with the rest. On Linux the updater's job file is put in place just
+before the record names it: with exactly the content the updater writes, in `install/bin` or the units folder,
+it is such a start's own too, and is removed as below.
+
+On Linux a start that the updater got is no such sign either, when its record says the same about teams and names
+its units: the updater's job (`updater_job`) and each of its `consumers`, with the digest of each file. Then
+`data/runtime`, `config.json`, `plane.db*` and those unit files are its own. It is still `started` when
+
+- the record says `done` with no `health_errors`: that start finished well, and only then does the updater put in
+  the unit of `update-restart-notice`, which the record doesn't name;
+- a unit file is there that the record doesn't name, or one of them holds something else than the record says;
+- systemd has one of the named units from another file, or with a drop-in;
+- `data/runtime/bots` is there, or any other sign from the list above.
+
+A record of any other kind, or one that can't be read, is `started`. So is every start that the updater got on a Mac.
+
+While the updater works on such a start the answer is `in_use`, for the look too: its lock is held, its job runs
+(anything but `inactive` or `failed`), or the job was asked for and has not looked at the record yet
+(`job_dispatch` `pending` with no error or outcome of a run; else only a restart of the computer ends that, as in
+the team read's `launching`). The job's
+unit has no time limit of its own. After a restart it doesn't come back by itself.
+
+For such a start `start-again` first runs every check, then stops the named units and takes the two locks their
+services may hold. If something else holds one, the answer is `in_use`. Then it disables the units, deletes their
+files, has systemd read its folder again, and goes on with the removal below. When systemd doesn't answer, or a unit
+doesn't stop, the answer is `unavailable`. On a refusal before the first file is deleted it starts again those that
+ran, as far as systemd does it. After an `unavailable`, or when the answer was lost, only another `start-again` goes
+on, never `update-continue`: services may be stopped that it wouldn't start. `start-again-status` only asks systemd
+what it has.
 
 The
 content list names, for each folder, every file this product writes there, including the
 leftovers a crash can leave (`.update-*`, `.installation-*`, `.launcher-*`, `.host-uid.*.tmp`,
 `.owner-access-*`, `.env.tmp-claudlobby-*`, `owner.sock.guide-stop`, `.owner-policy-*`, `.claude-stage-*`, a sign-in attempt's folder);
 `src`, `env`, `staging`, `provider-profile` and `update-work` are owned trees, checked only for kinds,
-owner and device. Two of the files a person may write in are read as well, and somebody's own
+owner and device. So are `data/state` and `data/runtime` of a start that the updater got, where its services write. Two of the files a person may write in are read as well, and somebody's own
 text in them answers `unknown_content`: `data/.env` may hold nothing but the Claude sign-in that
 setup saves, and the checkout of a finished install may have no edits and no added files. Removal then moves `data`, `staging`, `provider-profile`,
 `provider-bin`, `host-policy` and last `install` into `family/start-again`, syncs, and deletes
@@ -791,15 +852,15 @@ with a walk that never follows a link and refuses to cross a device. Every lock 
 through the last rename. A second press finishes an interrupted removal, or runs every check
 again if `install/` is still in place.
 
-**What a page says.** For a first start that didn't finish, `update-status` answers `recorded`, and
-`update-continue` comes first ("Try again"). When it fails and the page has another version, it asks
-`start-again-status`: `left_off` alone doesn't say what that answers. On `eligible` it offers to set the computer up
-again, and says that the approvals and the saved Claude sign-in go with it. On `started` there is no way to do
-that from the page yet. Say after `recorded`: "This computer's first start began and didn't finish. Parts of it may
-be running, so it can't be set up again from here yet. Try again goes on with that start." In every other case, and
-on a Mac: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
+**What a page says.** For a first start that didn't finish, `update-status` answers `recorded`. If that start is of
+the page's own version, `update-continue` comes first ("Try again"). If it is of another version, the page asks
+`start-again-status` straight away and never sends `update-continue`: a removal that stopped halfway can't be told
+from a failed start on another page or device. `left_off` alone doesn't say what that answers. On `eligible` it
+offers to set the computer up again, and says that the approvals and the saved Claude sign-in go with it. If that
+ends without an answer or with `unavailable`, it offers only the same press again. On `started` there is no way to
+do that from the page yet. Say: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
 
-What is kept: the first-team folder, units, the Mac `runtime/` (Mac only), and on Linux the
+What is kept: the first-team folder, every unit but those of such a start, the Mac `runtime/` (Mac only), and on Linux the
 team account, linger, System tools, the Serve route and root receipts.
 
 `start-again-status` writes nothing and takes no lock exclusively. It holds the preparation
@@ -809,7 +870,7 @@ launcher: only `start-again`, which takes that lock exclusively, does. What a pr
 for that instant, is a process that takes a lock exclusively without retrying: an owner server
 ("already has a running server") and Launch ("another update is running"). Preview and the
 sign-in lease retry 50 times at 10 ms. `start-again` creates no file: a missing `update.lock`
-is skipped, and a refusal leaves the computer byte-identical. The updater command makes that file
+is skipped, and a refusal leaves every file as it was (`in_use` can come after services were stopped and started again). The updater command makes that file
 without the runtime lock; one that is run by hand in the middle of a removal leaves an empty
 `data/state/update.lock`, which later answers `unknown_content`.
 

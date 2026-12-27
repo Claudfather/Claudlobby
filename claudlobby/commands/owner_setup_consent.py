@@ -384,8 +384,8 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
     def __init__(self, channel):
         self.channel = channel
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
-        return self.channel.approve(action, scope, original=original, expires_at=expires_at)
+    def approve(self, action, scope, *, original=True, expires_at=None, **reading):
+        return self.channel.approve(action, scope, original=original, expires_at=expires_at, **reading)
 
     def approved_proposal(self):
         """The digest and expiry of the card the last yes approved, as the channel computed and showed

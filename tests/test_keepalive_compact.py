@@ -325,6 +325,11 @@ def _waits(rig: Rig, why: str) -> bool:
     return any(f"waits: {why}" in line for line in rig.compact_log())
 
 
+def _no_error(rig: Rig) -> bool:
+    """A "no" that keepalive expects is no error on record, in a Mac's bash 3.2 either (#1707)."""
+    return rig.rows("script_error") == []
+
+
 # --- the one send, and its record -------------------------------------------------
 
 def test_an_idle_empty_prompt_gets_one_compact_and_its_row(rig):
@@ -394,7 +399,7 @@ def test_2_a_held_box_or_a_menu_gets_no_keys(rig, name, why):
     rig.show(name)
     rig.tick()
     assert rig.keys() == [] and rig.pending()
-    assert _waits(rig, f"screen {why}")
+    assert _waits(rig, f"screen {why}") and _no_error(rig)
 
 
 # --- 3: a turn open (a prompt or a tool call since the turn's end) ---------------
@@ -414,6 +419,7 @@ def test_3_markers_that_do_not_say_idle_get_no_keys(rig, markers, why):
     rig.tick()
     assert rig.keys() == [] and rig.pending()
     assert _waits(rig, why), rig.compact_log()
+    assert _no_error(rig)
 
 
 def test_3_marker_times_alone_do_not_say_a_turn_is_open(rig):
@@ -430,7 +436,7 @@ def test_3_no_turn_end_marker_gets_no_keys(rig):
     rig.request()
     (rig.data / ".turn-ended").unlink()
     rig.tick()
-    assert rig.keys() == [] and rig.pending() and _waits(rig, "no_turn_end")
+    assert rig.keys() == [] and rig.pending() and _waits(rig, "no_turn_end") and _no_error(rig)
 
 
 # --- 4: a frame that changes between the two reads ------------------------------
@@ -450,6 +456,7 @@ def test_4_a_frame_that_changes_under_the_lock_gets_no_keys(rig, first, second):
     [row] = rig.rows("compaction_skipped")
     assert row["data"]["reason"] == "frame_changed" and row["data"]["request"] == "kept"
     assert rig.slot()["state"] == "free"   # the slot it took is given back
+    assert _no_error(rig)
 
 
 # --- 5: a delivery since the request --------------------------------------------
@@ -495,6 +502,17 @@ def test_5_a_delivery_recorded_on_the_plane_drops_the_request(rig):
     assert row["data"]["reason"] == "delivered_since_request"
 
 
+def test_5_instructions_that_still_wait_until_the_bot_is_free_do_not_drop_it(rig):
+    """`assignment deliver --when-idle` (#3578): on record since the hand-over, and typed only once the compaction is done."""
+    rig.request(ago=60)
+    rig.message(message_class="task_request", command_type="task")
+    copy = rig.tmp / "state/waiting-messages/kfleet/b1" / f"0-msg_{'1' * 32}.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("{}")
+    rig.tick()
+    assert _sent(rig.keys()) == 1 and rig.rows("compaction_skipped") == []
+
+
 def test_5_a_plane_it_cannot_read_keeps_the_request_and_sends_nothing(rig):
     del rig.env["COMPACT_GUARD_DELIVERIES"]   # and no plane under the root
     rig.request()
@@ -513,6 +531,7 @@ def test_6_load1_at_40_gets_no_keys_and_keeps_the_request(rig):
     assert rig.keys() == [] and rig.pending()
     [row] = rig.rows("compaction_skipped")
     assert row["data"]["reason"] == "slot_load" and row["data"]["slot"]["load1"] == 40.0
+    assert _no_error(rig)
 
 
 def test_6_load1_under_40_sends(rig):
@@ -737,6 +756,34 @@ def test_a_fresh_session_gets_its_own_first_prompt_before_any_line(rig, then, ro
     assert _carry_rows(rig) == [row] and _lines(rig) == (row[0] == "sent")
 
 
+@pytest.mark.parametrize("then", ["its-first-prompt-is-in", "the-start-died"])
+def test_compact_waits_for_a_fresh_sessions_own_first_prompt(rig, then):
+    """The same mark holds /compact back: the request stays, the slot is given back and one row says why."""
+    mark = rig.tmp / "state/pane-send/com.k.b1--b1.starting"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(f"{os.getpid()}\n")
+    rig.request()
+    rig.tick()
+    rig.tick()
+    assert _sent(rig.keys()) == 0 and rig.pending() and rig.slot()["state"] == "free"
+    [row] = rig.rows("compaction_skipped")
+    assert (row["data"]["reason"], row["data"]["request"]) == ("a fresh session waits for its own first prompt", "kept")
+    if then == "the-start-died":
+        died = subprocess.Popen(["true"])
+        died.wait()
+        mark.write_text(f"{died.pid}\n")
+    else:
+        mark.unlink()
+        (rig.transcripts / "s2.jsonl").write_text(json.dumps(
+            {"type": "user", "entrypoint": "cli", "timestamp": _iso(time.time()), "message": {}}) + "\n")
+    rig.tick()
+    if then == "the-start-died":
+        assert _sent(rig.keys()) == 1
+    else:   # today's rule for a newer session ends the request
+        assert _sent(rig.keys()) == 0 and not rig.pending()
+        assert rig.rows("compaction_skipped")[-1]["data"]["reason"] == "new_session_since_request"
+
+
 @pytest.mark.parametrize("held_by", ["held-box", "question-menu", "a-stop-that-waits", "a-screen-that-moves",
                                      "a-turn-that-starts"])
 def test_a_line_that_cannot_go_yet_goes_at_a_later_tick(rig, held_by):
@@ -754,7 +801,7 @@ def test_a_line_that_cannot_go_yet_goes_at_a_later_tick(rig, held_by):
     stop.unlink(missing_ok=True)
     rig.show("compacted-idle", on_submit="running-turn")
     rig.tick()
-    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)]
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)] and _no_error(rig)
 
 
 @pytest.mark.parametrize("pane,row", [("question-menu", ("failed", "not_ready")),
@@ -948,12 +995,14 @@ def test_the_guards_package_modules_load_under_the_hosts_system_python():
     transcript_usage.py lacking this read every tick as a failed guard)."""
     import ast
     for rel in ("claudlobby/transcript_usage.py", "claudlobby/compact_request.py", "claudlobby/turn_marks.py",
+                "claudlobby/waiting_messages.py", "claudlobby/plane/ids.py", "claudlobby/stop_record.py",
                 "claudlobby/_runtime_scripts/compact-guard.py"):
         tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
         futures = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "__future__"]
         assert any(a.name == "annotations" for n in futures for a in n.names), rel
     src = (LIB / "compact-guard.py").read_text(encoding="utf-8")
-    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {"compact_request", "transcript_usage", "turn_marks"}
+    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {
+        "compact_request", "transcript_usage", "turn_marks", "waiting_messages"}
 
 
 # --- the whole-screen test on every captured frame --------------------------------

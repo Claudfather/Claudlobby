@@ -131,7 +131,13 @@ assert_eq "…and the nested caller still runs on" "SURVIVED" "$(out_of "$r")"
 # is never done first. The writer holds descriptor 9 as well, so run_case counts
 # the rows only once it has ended. The pulse reads one line past its bound, so
 # the long text comes after that line.
-early='exec 9>&1; trap "" PIPE; long=$(printf "%01000d\n" {1..2000}); '
+# On Bash 3.2 a failed printf leaves its text behind, and it runs into what the
+# shipped handler reads from its own commands, so that no row is written there.
+# The question here is only whether the trap fires, so a handler that needs no
+# such command writes the row.
+early='exec 9>&1; trap "" PIPE; long=$(printf "%01000d\n" {1..2000}); mkdir -p "$CLAUDLOBBY_ROOT/state/plane/staged"
+emit_script_error() { /bin/echo "{\"events\":[{\"payload\":{\"event\":\"script_error\"}}]}" > "$CLAUDLOBBY_ROOT/state/plane/staged/early-$$.batch"; }
+'
 r=$(run_case "-euo pipefail" "$early"'read -r -n 1 one < <(printf "%s\n" "$long"); echo "$one"')
 assert_eq "a writer whose reader stops early does fail (control)" "0|1" "$r"
 

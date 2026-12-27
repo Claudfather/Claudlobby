@@ -827,10 +827,8 @@ val_start_fixture_daemon "$RB_ROOT"
 RB_PLANE_SOCKET="$VAL_LAST_PLANE_SOCKET"
 RB_DIR="$RB_ROOT/local/$FLEET/runtime/bots/valrb"
 mkdir -p "$RB_DIR/.claude" "$RB_DIR/logs" "$RB_ROOT/bin" "$RB_ROOT/tmp"
-# Controlled HOME with consent pre-accepted. start-bot.sh's consent block runs
-# with_lock on $HOME/.claude/settings.json.lock, which fails on a fresh HOME (no
-# .claude dir yet) under set -e — a CI runner's empty HOME would abort start-bot.sh
-# before the resume injection ever fires. Pinning HOME keeps the scenario hermetic.
+# Controlled HOME with consent pre-accepted, so the start enters nothing in the
+# Claude files of whoever runs this.
 RB_HOME="$RB_ROOT/home"
 mkdir -p "$RB_HOME/.claude"
 printf '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}\n' > "$RB_HOME/.claude/settings.json"

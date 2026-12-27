@@ -1283,8 +1283,14 @@ def test_selected_adapter_queries_only_same_uid_launchd_domains(tmp_path, monkey
         "manageruid", "managername", "manageruid", "managername", "manageruid", "managername"]
 
 
-def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, job_domain=None):
-    """Existing native capture grammar plus the fixed job owner's definition."""
+#: The private word of each fixed job of the installation: the updater, and the notice of a restart.
+RUN, NOTICE = "_run", "_restart-notice"
+
+
+def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, job_domain=None, words=(RUN,)):
+    """Existing native capture grammar plus the fixed job owner's definition of each of ``words``.
+
+    Returns the first job and the argv its service manager reports."""
     import os
     from claudlobby.standalone.installation import Installation, write_installation
     from claudlobby.standalone.update_job import update_job_definition
@@ -1304,38 +1310,47 @@ def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, j
     obs.add("example.worker.service" if manager == "Linux" else "example.worker.plist", scope="bot")
     obs.declarations = [replace(value, release_id="") for value in obs.declarations]
     domain = f"gui/{os.getuid()}" if manager == "Darwin" else ""
-    job = update_job_definition(installation, manager=manager, domain=job_domain or domain, install_directory=obs.installed)
-    for path in (job.source, job.installed):
-        path.write_bytes(job.content)
-        path.chmod(0o644)
     executable = str(updater)
-    if manager == "Linux":
-        obs.properties[job.installed.name] = {"Id": job.target, "LoadState": "loaded", "ActiveState": "inactive",
-            "UnitFileState": "static", "FragmentPath": str(job.installed), "WorkingDirectory": str(installation.directory),
-            "Environment": "", "ExecStart": f"{{ path={executable} ; argv[]={executable} _run ; }}",
-            "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": ""}
-    else:
-        obs.launchd[job.installed.name] = observed_print(job.target,
-            {**plistlib.loads(job.content), "EnvironmentVariables": {}}, job.installed, active=False)
-        obs.launchd_active[job.installed.name] = False
     from claudlobby.standalone.supervisor_systemd import Systemd
     from claudlobby.standalone.supervisor_launchd import Launchd
     monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd if manager == "Linux" else Launchd)
-    native_argv = [executable, [executable, "_run"], False, 0, 0, 0, 0, 0, 0, 0]
+    jobs, argv = {}, {}
+    for word in words:
+        # The updater's own keeps the call that copied recovery support makes.
+        job = update_job_definition(installation, manager=manager, domain=job_domain or domain,
+                                    install_directory=obs.installed, **({} if word == RUN else {"word": word}))
+        for path in filter(None, (job.source, job.installed)):
+            path.write_bytes(job.content)
+            path.chmod(0o644)
+        if manager == "Linux":
+            obs.properties[job.installed.name] = {"Id": job.target, "LoadState": "loaded", "ActiveState": "inactive",
+                "UnitFileState": "static", "FragmentPath": str(job.installed),
+                "WorkingDirectory": str(installation.directory),
+                "Environment": "", "ExecStart": f"{{ path={executable} ; argv[]={executable} {word} ; }}",
+                "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": ""}
+        else:
+            obs.launchd[job.installed.name] = observed_print(job.target,
+                {**plistlib.loads(job.content), "EnvironmentVariables": {}}, job.installed, active=False)
+            obs.launchd_active[job.installed.name] = False
+        jobs[job.target] = job
+        argv[job.target] = [executable, [executable, word], False, 0, 0, 0, 0, 0, 0, 0]
+    names = {job.installed.name for job in jobs.values()}
     def runner(command, **kwargs):
         if command[0] == "busctl":
-            assert manager == "Linux" and command[-3].endswith("/" + job.target.replace(".", "_2e"))
+            assert manager == "Linux"
+            target = command[-3].rsplit("/", 1)[-1].replace("_2e", ".")
             return subprocess.CompletedProcess(command, 0,
-                json.dumps({"type": "a(sasbttttuii)", "data": [native_argv]}), "")
+                json.dumps({"type": "a(sasbttttuii)", "data": [argv[target]]}), "")
         if command[0] == "systemctl":
-            assert manager == "Linux" and command[-1] == job.target
+            assert manager == "Linux"
+            job = jobs[command[-1]]
             return subprocess.CompletedProcess(command, 0,
                 f"Id={job.target}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n"
                 f"UnitFileState=static\nFragmentPath={job.installed}\nControlGroup=\nMainPID=0\nControlPID=0\n", "")
         if command[0] == "launchctl":
             assert manager == "Darwin"
             return subprocess.CompletedProcess(command, 0, {"manageruid": domain.split("/")[1],
-                "managername": "Aqua", "list": f"PID\tStatus\tLabel\n-\t0\t{job.target.split('/')[-1]}\n"}[command[1]], "")
+                "managername": "Aqua", "list": "PID\tStatus\tLabel\n" + "".join(f"-\t0\t{target.split('/')[-1]}\n" for target in jobs)}[command[1]], "")
         function, args = command[5], command[6:]
         if function == "svc_inventory_catalog":
             return subprocess.CompletedProcess(command, 0, obs.catalog().replace("gui/501", domain), "")
@@ -1344,13 +1359,14 @@ def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, j
         if function == "svc_inventory_properties" and manager == "Darwin":
             name = args[0].split("/")[-1] + ".plist"
             observed_domain = domain
-            if name == job.installed.name:
-                if args[0] != job.target:
+            if name in names:
+                if args[0] not in jobs:
                     return subprocess.CompletedProcess(command, 113, "", "Could not find service")
-                observed_domain = job.target.rsplit("/", 1)[0]
+                observed_domain = args[0].rsplit("/", 1)[0]
             return subprocess.CompletedProcess(command, 0, obs.launchd[name].replace("gui/501", observed_domain), "")
         return obs.runner(command, **kwargs)
-    return obs, job, native_argv, runner
+    first = next(iter(jobs))
+    return obs, jobs[first], argv[first], runner
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -1360,6 +1376,89 @@ def test_exact_independent_updater_is_foreign_never_a_fleet_consumer(tmp_path, m
     assert str(job.installed) in result.foreign
     assert job.target not in {unit.target for unit in result.units}
     assert len(result.units) == 1
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_the_notice_of_a_restart_is_the_one_other_exact_job(tmp_path, monkeypatch, manager):
+    """The installation has two fixed jobs, and the inventory knows each by its own name, files and command."""
+    obs, notice, _, runner = _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, words=(NOTICE, RUN))
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
+    ours = sorted(path for path in result.foreign if "com.claudlobby.update." in path)
+    assert len(ours) == 2 and str(notice.installed) in ours
+    assert len(result.units) == 1 and notice.target not in {unit.target for unit in result.units}
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+@pytest.mark.parametrize("word", [RUN, NOTICE])
+@pytest.mark.parametrize("defect", ["another command", "another command on file", "one more argument", "another place",
+                                    "another file of its name", "another working directory"])
+def test_a_fixed_jobs_name_with_anything_else_is_refused(tmp_path, monkeypatch, manager, word, defect):
+    obs, job, native_argv, runner = _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, words=(word,))
+    name, other = job.installed.name, NOTICE if word == RUN else RUN
+    if defect == "another command":  # the other fixed job's: each name goes with its own word alone
+        native_argv[1][1] = other
+        if manager == "Darwin":
+            obs.launchd[name] = obs.launchd[name].replace(word, other)
+    elif defect == "another command on file":
+        for path in filter(None, (job.source, job.installed)):
+            path.write_bytes(job.content.replace(word.encode(), other.encode()))
+    elif defect == "one more argument":
+        native_argv[1].append("--force")
+        if manager == "Darwin":
+            obs.launchd[name] = obs.launchd[name].replace(word, f"{word}\n\t\t--force")
+    elif defect == "another place":
+        elsewhere = str(tmp_path / "elsewhere" / name)
+        if manager == "Linux":
+            obs.properties[name]["FragmentPath"] = elsewhere
+        else:
+            obs.launchd[name] = obs.launchd[name].replace(str(job.installed), elsewhere)
+    elif defect == "another file of its name":
+        job.installed.rename(tmp_path / name)
+        job.installed.symlink_to(tmp_path / name)
+    elif manager == "Linux":
+        obs.properties[name]["WorkingDirectory"] = str(tmp_path)
+    else:
+        obs.launchd[name] = obs.launchd[name].replace(f"working directory = {obs.package.installation.directory}",
+                                                      f"working directory = {tmp_path}")
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner))
+    assert [issue for issue in result.issues if name in str(issue)], result.issues
+    with pytest.raises(InventoryError):
+        result.require_complete()
+    assert job.target not in {unit.target for unit in result.units}
+
+
+@pytest.mark.parametrize("target, answer", [
+    ("com.claudlobby.update.0123456789abcdef.service", 0),
+    ("com.claudlobby.update.restart.0123456789abcdef.service", 0),
+    ("com.claudlobby.update.restart.0123456789abcde.service", 3),
+    ("com.claudlobby.update.restarts.0123456789abcdef.service", 3),
+    ("com.claudlobby.update.restart.0123456789abcdef.timer", 3),
+])
+def test_only_the_two_fixed_names_have_a_command_to_read(tmp_path, monkeypatch, target, answer):
+    from claudlobby.standalone.supervisor import SupervisorRefused
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    job = tmp_path / target
+    job.write_text("fixture")
+    calls = []
+
+    def recording(command, **kwargs):
+        calls.append(command)
+        data = [["/bin/example", ["/bin/example", "_run"], False, 0, 0, 0, 0, 0, 0, 0]]
+        return subprocess.CompletedProcess(command, 0, json.dumps({"type": "a(sasbttttuii)", "data": data}), "")
+
+    adapter = Adapter(source_package(), runner=recording)
+    if answer == 0:
+        adapter.update_job_exec(job, target)
+        assert calls[0][0] == "busctl" and calls[0][-3].endswith("/unit/" + target.replace(".", "_2e"))
+    else:
+        with pytest.raises(SupervisorRefused):
+            adapter.update_job_exec(job, target)
+        assert not calls
+    if "restart" in target:
+        for operation in (adapter.run_update_job, adapter.enroll_update_job):
+            with pytest.raises(SupervisorRefused):
+                operation(job, target)
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])

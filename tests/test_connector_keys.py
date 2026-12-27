@@ -29,7 +29,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import connector_changes, key_problems
+from claudlobby import connector_changes, key_problems, leave_alone
 from claudlobby.commands import connector_keys
 from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.config import FleetPulseConfig
@@ -1146,6 +1146,17 @@ def test_a_restart_that_fails_stops_neither_the_next_one_nor_the_word_that_it_is
     assert "was restarted" not in _line(out, "tester") and "was restarted" in _line(out, "writer")
 
 
+def test_a_restart_that_was_not_recorded_is_told_whether_the_bot_is_back_or_not(crew, set_key):
+    from claudlobby.bot_operations import BotLifecycleError
+
+    crew.unrecorded.add("writer")
+    crew.refuses["tester"] = BotLifecycleError("it was not seen to come up", recording="degraded")
+    status, out, _shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["lead", "tester", "writer"]
+    told = "The restart of {} was not recorded, so the events don't show who asked for it.\n"
+    assert [out.count(told.format(bot)) for bot in crew.restarts] == [0, 1, 1]
+
+
 def test_a_save_that_fails_says_that_nothing_was_saved(crew, set_key, monkeypatch):
     def full(*_args, **kwargs):
         if not kwargs.get("check_only"):
@@ -1313,6 +1324,26 @@ def test_a_stopping_bot_that_had_no_key_is_not_said_to_have_an_old_one(crew, set
     crew.stop("tester")
     out = set_key(NEW_KEY, "yes", "")[1]
     assert f"runs without {KEY}, and is stopping" in _line(out, "tester") and "old key" not in out
+
+
+def test_a_bot_that_is_left_alone_keeps_the_old_key_for_now_and_is_not_offered_a_restart(crew, set_key):
+    note = leave_alone.leave(crew.paths.bot_runtime("tester"), by="operator", reason="a look", seconds=3600)
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and "Restart lead and writer now?" in shown and crew.restarts == ["lead", "writer"]
+    assert "  Left alone tester is left alone for now and reads a changed key at its next restart after that" in shown
+    assert _line(out, "tester").strip() == (
+        f"tester runs with the old key, and is left alone until {note.end}. It reads the new key at its next restart after "
+        f"that: claudlobby --fleet {FLEET} bot restart tester")
+    assert out.splitlines()[-1] == f"Keep the old {KEY} valid at its provider: tester runs with it."
+
+
+def test_a_bot_left_alone_after_the_offer_is_not_restarted_on_that_yes(crew, set_key):
+    def noted():
+        leave_alone.leave(crew.paths.bot_runtime("tester"), by="operator", reason="a look", seconds=3600)
+        return "yes"
+    _status, out, shown = set_key(NEW_KEY, "yes", noted)
+    assert "Restart lead, tester and writer now?" in shown and crew.restarts == ["lead", "writer"]
+    assert "is left alone until" in _line(out, "tester")
 
 
 def test_a_stop_taken_back_before_the_offer_leaves_a_bot_that_is_offered_a_restart(crew, set_key):
@@ -1562,7 +1593,7 @@ def test_a_window_closed_while_a_bot_restarts_stops_no_restart(tmp_path, crew, f
     crew.slow_restart.write_text("")
     (tmp_path / "began-with").write_text(f"{KEY}=lin-made-up-earlier-key\n")
     status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [
-        ("not shown as you type: ", OLD_KEY), ("leave them running: ", "yes"), ("Restarting tester...", signal.SIGHUP)])
+        ("not shown as you type: ", OLD_KEY), ("leave them running: ", "yes"), ("Restarting lead...", signal.SIGHUP)])
     assert status == 0, shown
     assert json.loads((tmp_path / "crew.json").read_text())["restarts"] == ["lead", "tester", "writer"]
 

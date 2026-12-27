@@ -804,14 +804,16 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 kinds.setdefault(anchor, named[key])
             if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"):
                 release_anchors.add(anchor)
-    # This deterministic name only routes validation. Exemption requires the
-    # independent job owner's exact files, placement and effective native argv.
-    independent_name = None
-    # Linux only inspects the updater among foreign names. An exact
-    # selection can contain declared names only, so it needs no updater.
+    # These two deterministic names only route validation. Exemption requires the
+    # independent job owner's exact files, placement and effective native argv,
+    # each name with its own word.
+    independent_words = {}
+    # Linux only inspects these jobs among foreign names. An exact
+    # selection can contain declared names only, so it needs neither.
     if installation is not None and (manager != "Linux" or only_names is None):
-        from .standalone.update_job import update_job_label
-        independent_name = update_job_label(installation) + (".service" if manager == "Linux" else ".plist")
+        from .standalone.update_job import RESTART_NOTICE, RUN, update_job_label
+        suffix = ".service" if manager == "Linux" else ".plist"
+        independent_words = {update_job_label(installation, word) + suffix: word for word in (RUN, RESTART_NOTICE)}
     independent_targets = {}
 
     def check_linux_catalog(updated):
@@ -842,7 +844,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         return observed
 
     def independent_updater(name, *, native_target=None, observed_properties=None):
-        if name != independent_name:
+        if name not in independent_words:
             return False
         # Import at use time: update_job consumes the inventory parsers, while
         # its own fixed independent job must never become a fleet consumer.
@@ -852,7 +854,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             raise InventoryError("independent updater has no unique installed definition")
         native_target = native_target if native_target is not None else independent_targets.get(name)
         job = _definition(installation, adapter, Path(snapshots[0].path).parent, native_target=native_target,
-                          parse_catalog=forecast_catalog if forecast else _catalog)
+                          parse_catalog=forecast_catalog if forecast else _catalog, word=independent_words[name])
         if (job.manager != manager or str(job.installed) != snapshots[0].path
                 or native_target is not None and job.target != native_target):
             raise InventoryError("independent updater native placement differs")
@@ -900,7 +902,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 return None
             if observed.returncode:
                 raise InventoryError(f"svc_inventory_properties failed ({observed.returncode}): {observed.stderr.strip()}")
-            if name == independent_name:
+            if name in independent_words:
                 props = _darwin_print(observed.stdout, target)
                 independent_updater(name, native_target=target, observed_properties=props)
                 return props
@@ -937,7 +939,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 or cwd is not None and (cwd in owners or cwd.is_relative_to(data_root)))
 
     for name in sorted(names - set(expected)):
-        if name == independent_name:
+        if name in independent_words:
             try:
                 independent_updater(name)
             except CatalogChanged as exc:

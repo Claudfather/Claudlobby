@@ -31,6 +31,7 @@ from .plane.schema_state import PendingMigrationError, require_current_schema
 from .reference_hints import (PREFIX_HINT_LIMIT, PREFIX_MIN_HEX, PREFIX_SCAN_LIMIT, PrefixCandidate,
                               PrefixHint, id_shape)
 from .source_state import SOURCE_ABSENT, SOURCE_OK, SOURCE_UNREADABLE
+from .task_queries import _request_id
 
 if TYPE_CHECKING:
     from .task_operations import TaskOperationContext
@@ -46,6 +47,9 @@ DIRECT_REPLY_SQL = (
 # followed by 'g' closes the range.
 MESSAGE_PREFIX_SQL = ("SELECT msg_id FROM communications WHERE msg_id >= ? AND msg_id < ?"
                       " ORDER BY msg_id LIMIT ?")
+# A report's notice names the report on its own row: only its send attempts name the request.
+REPORT_ATTEMPT_SQL = ("SELECT source_ref FROM events WHERE kind='transmission' AND msg_id=? AND host_uid=?"
+                      " AND source_ref LIKE 'request:%' LIMIT 1")
 _LIST_WINDOW = timedelta(days=7)
 _LIST_RECEIPT_BUDGET_S = 0.5
 
@@ -378,6 +382,11 @@ def _visible_parties(conn, ctx, row, message_id):
 
 
 def _show(conn, ctx, message_id):
+    return _shown(conn, ctx, message_id)[0]
+
+
+def _shown(conn, ctx, message_id):
+    """The message this caller may read, with the row it was read from."""
     row = conn.execute("SELECT * FROM communications WHERE msg_id=?", (message_id,)).fetchone()
     sender, destination = _visible_parties(conn, ctx, row, message_id)
     body = row["body"] if row["privacy"] != "metadata" else None
@@ -386,7 +395,16 @@ def _show(conn, ctx, message_id):
     return Message(message_id, row["ingest_seq"], row["occurred_at"], sender, destination,
                    row["message_class"], row["reply_to_msg_id"], row["work_item_id"],
                    row["assignment_id"], body, row["body_bytes"], row["body_sha256"],
-                   row["privacy"], bool(row["truncated"]), content)
+                   row["privacy"], bool(row["truncated"]), content), row
+
+
+def _send_request(conn, row) -> str | None:
+    """The request UUID the message was sent with, or None where none is recorded."""
+    source_ref = row["source_ref"]
+    if source_ref and source_ref.startswith("report:"):
+        attempt = conn.execute(REPORT_ATTEMPT_SQL, (row["msg_id"], row["host_uid"])).fetchone()
+        source_ref = attempt[0] if attempt else None
+    return _request_id(source_ref)
 
 
 def _resolve(conn, ctx, reference):
@@ -442,6 +460,20 @@ def show_message(ctx: TaskOperationContext, message_id: str) -> Message:
     _message_id(message_id)
     with _snapshot(ctx) as conn:
         return _show(conn, ctx, message_id)
+
+
+def show_message_and_request(ctx: TaskOperationContext, message_id: str) -> tuple[Message, dict[str, str | None]]:
+    """`message show`'s read: the message, and the request it was sent with where this caller is told.
+
+    The sender and the operator get {"request_id": UUID or None}; a bot that
+    only received the message gets {}.
+    """
+    _message_id(message_id)
+    with _snapshot(ctx) as conn:
+        message, row = _shown(conn, ctx, message_id)
+        if ctx.caller.alias.startswith("bot:") and ctx.caller.uid != message.sender.uid:
+            return message, {}
+        return message, {"request_id": _send_request(conn, row)}
 
 
 def _utc_key(value: str) -> str | None:

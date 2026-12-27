@@ -43,6 +43,8 @@ from tests.test_update_claude_code_verify import (
     _path_without,
     broken_stub,
     healthy,
+    outcome,
+    read_record,
 )
 
 EXE_REL = Path("lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe")
@@ -184,6 +186,10 @@ class StagedHost:
                 timeout=300,
             )
 
+    def outcome(self) -> tuple:
+        """What the job's own record says of its last run (#1639)."""
+        return outcome(read_record(self.root))
+
     def log(self) -> str:
         p = self.root / "state" / "claude-update.log"
         return p.read_text() if p.exists() else ""
@@ -237,6 +243,7 @@ def test_normal_arm_stages_verifies_and_links_without_sudo(tmp_path, *, scratch_
     # Staged into its own prefix, by the user: no sudo anywhere.
     assert f"--prefix {h.versions}/.staging-2.1.281-" in h.npm_calls(), h.npm_calls()
     assert "@anthropic-ai/claude-code@2.1.281" in h.npm_calls()
+    assert h.outcome() == ("updated", "2.1.278", "2.1.281")
     assert not h.sudo_calls.exists(), h.sudo_calls.read_text()
     assert h.staging_left() == []
     assert "linked" in h.log(), h.log()
@@ -271,6 +278,7 @@ def test_stub_arm_leaves_the_link_unmoved_and_alerts(tmp_path, *, scratch_plane_
     # The failure path must not ALSO trip install_error_trap: a script_error
     # row would be a second, misleading alert for a condition already raised.
     assert "script_error" not in h.events(), h.events()
+    assert h.outcome() == ("failed", "2.1.280", None)
 
 
 def test_stub_arm_on_the_first_armed_run_creates_no_link(tmp_path, *, scratch_plane_env):
@@ -344,6 +352,7 @@ def test_a_rerun_on_the_linked_version_is_a_no_op_that_keeps_the_rollback(tmp_pa
     # Re-linking the same version must not overwrite the rollback with itself.
     assert (h.versions / ".previous").read_text().strip() == str(h.exe("2.1.280"))
     assert h.exe("2.1.280").exists()
+    assert h.outcome() == ("unchanged", "2.1.281", "2.1.281")
 
 
 def test_a_relink_of_the_linked_version_never_records_itself_as_the_rollback(tmp_path, *, scratch_plane_env):
@@ -637,6 +646,7 @@ def test_switch_off_with_a_staged_link_left_behind_installs_nothing_and_says_so(
     assert f"current: 2.1.280, target: {h.link}" in h.log(), h.log()
     assert "binary_update_skipped" in h.events()
     assert "UPDATE skipped" in h.log()
+    assert h.outcome() == ("blocked", "2.1.280", None)
 
 
 def test_a_pinned_claude_bin_is_not_overridden_by_the_staged_update(tmp_path, *, scratch_plane_env):
@@ -649,6 +659,7 @@ def test_a_pinned_claude_bin_is_not_overridden_by_the_staged_update(tmp_path, *,
     assert "install" not in h.npm_calls()
     assert not os.path.lexists(h.link)
     assert "CLAUDE_BIN" in h.log()
+    assert h.outcome() == ("skipped", "2.1.278", None)
 
 
 # --- choosing the version ---------------------------------------------------------

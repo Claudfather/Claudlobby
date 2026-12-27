@@ -50,12 +50,20 @@ COMMANDS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _as_on_linux(monkeypatch):
+    """These tests stand in for systemd, where a start asks for every bot first."""
+    monkeypatch.setattr(fleet_operations, "_TOGETHER", True)
+
+
 def _refusal(command, failure):
     """What the command printed before the cause was added to it."""
     if command.startswith("bot "):
         return "bot native state cannot be established"
     if command == "fleet stop":
         return "not every bot is down: worker"
+    if command == "fleet start":
+        return "worker did not come up"
     if command != "fleet reconcile":
         return "fleet lifecycle stopped at unavailable bot evidence"
     # Reconciliation reads each bot's binding, the catalogue first, before it reads
@@ -255,6 +263,8 @@ def _drift_refusal(command):
         return 6, "unavailable", "fleet reconciliation has unavailable committed bot evidence"
     if command == "fleet stop":
         return 6, "unavailable", "not every bot is down: worker"
+    if command == "fleet start":
+        return 6, "unavailable", "worker did not come up"
     if command.startswith("fleet "):
         return 6, "unavailable", "fleet lifecycle stopped at unavailable bot evidence"
     return 4, "conflict", "selected bot configuration or activation is incomplete"

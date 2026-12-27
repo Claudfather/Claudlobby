@@ -22,7 +22,7 @@ Smart home control and reporting via Home Assistant.
 | `mcp__homeassistant__get_history` | Get entity history |
 | `mcp__homeassistant__system_overview` | HA system overview |
 
-`entity_action` and `call_service_tool` change devices, so they prompt unless the bot's fleet.yaml grants them in `tool_permissions.allow`; `library/integrations/homeassistant.md` shows how. The other tools here only read and come with the integration.
+`entity_action` and `call_service_tool` change devices, so they prompt unless the bot's fleet.yaml grants them in `tool_permissions.allow`; `library/connectors/homeassistant/guide.md` shows how. The other tools here only read and come with the integration.
 
 ## Rooms & Devices
 

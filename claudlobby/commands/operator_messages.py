@@ -11,6 +11,13 @@ from ..request_ids import canonical_request_id
 from ..operator_protocol import recipient_alias
 
 
+def bots_only(args):
+    """A message that waits (#3578) ends with a message to its sender, which a person has no session for."""
+    if getattr(args, "when_idle", None) is not None:
+        raise CommandFailure("invalid_argument", "--when-idle is for a bot's message: nothing could tell a person that "
+                                                 "the message did not go in")
+
+
 def check_id(args):
     if args.retry_uncertain:
         raise CommandFailure("invalid_argument", "inspect request show instead of retrying an operator send")
@@ -111,6 +118,7 @@ def remote(args):
         return CommandOutput({"host": host, "fleet": fleet, "message": message}, lines=lines,
                              after_flush=cleanup)
 
+    bots_only(args)
     check_id(args)
     bot = args.to.removeprefix(fleet + "/")
     recipient = recipient_alias(fleet, bot)

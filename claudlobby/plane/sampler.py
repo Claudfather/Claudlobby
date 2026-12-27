@@ -303,3 +303,21 @@ class PaneSampler:
                     _one(p) for p in self._panes
                     if (p["fleet"], p["bot"]) != focused])
             await asyncio.sleep(FOCUS_INTERVAL)
+
+
+def look_once(root: Path, panes: list[dict]) -> list[dict]:
+    """One look at each of these panes, now, as `snapshot()` answers it: for a
+    command, which has no poll running. Empty without tmux."""
+    sampler = PaneSampler(root, _panes=panes)
+    if not sampler.available:
+        return []
+
+    async def _look():
+        sem = asyncio.Semaphore(THUMB_CONCURRENCY)
+
+        async def _one(pane):
+            async with sem:
+                await sampler._capture(pane, THUMB_LINES)
+        await asyncio.gather(*[_one(pane) for pane in panes])
+    asyncio.run(_look())
+    return sampler.snapshot()["panes"]

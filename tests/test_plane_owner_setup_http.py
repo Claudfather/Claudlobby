@@ -360,7 +360,7 @@ def test_state_says_when_a_dispatched_launch_has_not_finished(setup_http,monkeyp
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
     unread=record=='unreadable'  # said as such, never as "nothing started" and "no change"
-    assert answer.json()['team']=={"state":team,"start":{"state":"unknown" if unread else "none"},"requests_waiting":0,
+    assert answer.json()['team']=={"state":team,"start":{"state":"unknown" if unread else "none"},"choices":1,"requests_waiting":0,
         "projects_change":{"state":"unknown","request_id":None} if unread else None} and answer.json()['computer']=='started'
     assert 'home' not in answer.text and 'shop' not in answer.text
 
@@ -491,7 +491,7 @@ def _today(answer):
     assert body['team']['projects_change'] is None
     content=answer.content
     for marker in (b',"link":'+_wire(link),b'"revision":'+_wire(body['revision'])+b',',b',"start":'+_wire(body['team']['start']),
-                   b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null'):
+                   b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null',b',"choices":1'):
         assert content.count(marker)==1
         content=content.replace(marker,b'')
     return content.replace(b',"can_replace":true',b'')  # there only while a saved sign-in can be replaced
@@ -562,7 +562,7 @@ def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(
     assert answer.status_code==200,answer.text
     listed=len(next((value for key,value in fleets.items() if key in case),{}))
     assert answer.json()['team']=={"state":team,"start":{"state":"none"},  # no team start here
-        "requests_waiting":None if listed else 0,"projects_change":None}  # a listed team has no records here: not read
+        "choices":1,"requests_waiting":None if listed else 0,"projects_change":None}  # a listed team has no records here: not read
     assert answer.json()['provider']['link']==('available' if case=='no approval' else 'not_here')
     assert answer.json()['teams']==listed
 
@@ -580,11 +580,11 @@ def test_link_marker_does_not_depend_on_an_approval(link_signin,profile,monkeypa
     assert signin['phase']=='approved' and shown==without.json() and shown['provider']['link']=='available'
 
 
-def _link_app(link,profile):
+def _link_app(link,profile,package=None):
     """The lasting service's door on link_signin's computer, and the tuple session() reads."""
     async def verify(scope):return OWNER
     app=create_owner_browser_app(link.access.root,verify_principal=verify,expected_origin=HOST,
-        sampler=_Sampler({}),workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN))
+        sampler=_Sampler({}),workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN),package=package)
     app.access._clock=link.access._clock
     async def keys(_):return json.dumps({'keys':[profile[1]]}).encode()
     app.workspace_bootstrap.keys.get=keys
@@ -929,8 +929,15 @@ def test_team_reads_travel_the_ssh_route():
             operation_request(operation, value, token, None)
 
 
+def _no_closing(monkeypatch):
+    """The setup fixture's installation has no data root to look for the note of a change that is being closed."""
+    from claudlobby.plane import mission_read
+    monkeypatch.setattr(mission_read,'ends_by_itself',lambda *_:False)
+
+
 def _computer(tmp_path,monkeypatch,access):
     from tests.test_projects_read import Computer
+    _no_closing(monkeypatch)
     (tmp_path/'home').mkdir(exist_ok=True)
     monkeypatch.setenv("HOME",str(tmp_path/'home'))
     return Computer(access.root,tmp_path,monkeypatch,(tmp_path/'home').resolve())
@@ -987,6 +994,7 @@ def test_projects_read_caps_and_budget_reach_the_wire(setup_http,full_package,mo
 
 def test_state_carries_the_projects_change_beside_the_requests_waiting(setup_http,full_package,monkeypatch):
     from claudlobby import git_update
+    _no_closing(monkeypatch)
     app,*_=setup_http
     request=str(uuid4())
     with TestClient(app,base_url=HOST) as client:

@@ -211,9 +211,6 @@ def test_stop_hook_is_composed_fleet_wide():
     hooks = yaml.safe_load((REPO / "claudlobby" / "system.yaml").read_text())[
         "defaults"]["hooks"]
     assert any("plane-rc-relay-out.sh" in h["command"] for h in hooks["Stop"])
-    assert (REPO / "system.yaml.example").read_text().split(
-        "# --- verbatim copy of the package tier below ---\n", 1)[1] == (
-        REPO / "claudlobby" / "system.yaml").read_text()
 
 
 def test_big_transcript_is_read_bounded_and_fast(tmp_path, *, scratch_plane_env):

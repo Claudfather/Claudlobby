@@ -16,7 +16,7 @@ import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         added_bot, closing_update, unconsented_candidate, unfinalized_addition)
+                         added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .standalone.installation import read_installation
 
 
@@ -32,8 +32,9 @@ def _retire_completed_render(store):
 def _retire_unconsented_render(store):
     """Retire a candidate render nothing consented to, so continuing renders it afresh.
 
-    Only for `unconsented_candidate`, never once finalized, bound or dispatched, and for an
-    addition whose preparation did not finish (`unfinalized_addition`), which is cleared whole.
+    Only for `unconsented_candidate`, never once finalized, bound or dispatched, and for a
+    preparation that did not finish and is taken away whole: an addition (`unfinalized_addition`),
+    or an ordinary update that is being closed (`unfinalized_update`).
     The frozen intent stays; only `candidate_render` and its owned files go, with
     the same recorded cleanup intent a completed render's retirement keeps, so an
     interruption resumes it. A render the record never named (the render stage
@@ -43,7 +44,8 @@ def _retire_unconsented_render(store):
     from .config_plan import _digest, _json
     store._assert_locked()
     record = store.load()
-    if not unconsented_candidate(record) and not unfinalized_addition(record):
+    closed = unfinalized_update(record) and closing_update(store, record) is not None
+    if not unconsented_candidate(record) and not unfinalized_addition(record) and not closed:
         raise UpdateError("candidate render has consent or effects; retained")
     intent = record.get("render_retirement")
     fingerprint = intent.get("fingerprint") if isinstance(intent, dict) else record.get("candidate_render")
@@ -58,8 +60,11 @@ def _retire_unconsented_render(store):
     if record.get("candidate_render") not in (None, fingerprint):
         raise UpdateError("candidate render cleanup intent changed")
     _retire_render(store, record, fingerprint, "candidate")
+    if closed and record.get("promotion") is not None:
+        return  # Keep the frozen fingerprint and cleanup intent until the refusal receipt replaces them.
     record = store.load()
     record.pop("candidate_render", None)
+    record.pop("awaiting_review", None)
     record.pop("render_retirement", None)
     store.save(record)
 
@@ -297,10 +302,15 @@ def _render_candidate(store, record, package):
     """
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
-    options = {}
+    options, warnings = {}, []
     if record.get("mission_edit"):
-        if record["mission_edit"].get("kind") == "projects":
+        kind = record["mission_edit"].get("kind")
+        if kind == "projects":
             from .projects_edit import reviewed_declaration
+        elif kind == "settings":
+            from .settings_edit import reviewed_declaration
+        elif kind == "bot":
+            from .bot_edit import reviewed_declaration
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
@@ -309,12 +319,18 @@ def _render_candidate(store, record, package):
         options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
     try:
-        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)
+        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
+                                            validation_warning=warnings.append, **options)
     except ConfigInputChanged as exc:
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
+    from .config import load_all_host_jobs
+    from .standalone.update_job import restart_notice_on
+    record["restart_notice"] = {"on": restart_notice_on(load_all_host_jobs())}  # for the end of this update
+    if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
+        record["render_warnings"] = warnings
     store.save(record)
 
 
@@ -373,7 +389,19 @@ def _switches(argv):
     return 0
 
 
+def _something_to_do(argv):
+    """Read-only entry, like `_switches`: what an update to this installed version would take in, in words, or null
+    (nothing_to_do.something_to_do). The updater holds the update lock meanwhile."""
+    from .nothing_to_do import something_to_do
+
+    directory, _ = argv
+    print(json.dumps(something_to_do(read_installation(Path(directory)).data_root)))
+    return 0
+
+
 def main(argv=None):
+    if argv is not None and argv[1:2] == ["something-to-do"]:
+        return _something_to_do(argv)
     if argv is not None and argv[1:2] == ["inspect"]:
         return _inspect(argv)
     if argv is not None and argv[1:2] == ["switches"]:

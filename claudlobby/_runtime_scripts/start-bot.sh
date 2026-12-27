@@ -148,58 +148,16 @@ fi
 
 cd "$BOT_DIR"
 
-# --- Headless consent pre-acceptance -----------------------------------------
-# Claude Code prompts for TOS/permission-mode consent on first run. In headless
-# (tmux-supervised) mode this blocks indefinitely — no human to click "accept".
-# Pre-set the skip flags in ~/.claude/settings.json so the prompt never fires.
-CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
-if command -v jq >/dev/null 2>&1; then
-    _consent_ok=0
-    [ -f "$CLAUDE_SETTINGS" ] && \
-        jq -e '.skipAutoPermissionPrompt == true and .skipDangerousModePermissionPrompt == true' \
-            "$CLAUDE_SETTINGS" >/dev/null 2>&1 && _consent_ok=1
-
-    if [ "$_consent_ok" -eq 0 ]; then
-        # Serialize with other bots — mass restart can race on this file.
-        _do_consent_update() {
-            _tmp=$(safe_mktemp)
-            if [ -f "$CLAUDE_SETTINGS" ] && jq -e '.' "$CLAUDE_SETTINGS" >/dev/null 2>&1; then
-                jq '.skipAutoPermissionPrompt = true | .skipDangerousModePermissionPrompt = true' \
-                    "$CLAUDE_SETTINGS" > "$_tmp" && mv "$_tmp" "$CLAUDE_SETTINGS"
-            else
-                printf '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}\n' > "$CLAUDE_SETTINGS"
-            fi
-            echo "$(ts_iso) CONSENT pre-accepted permission prompts in $CLAUDE_SETTINGS" >> "$BOT_DIR/logs/startup.log" 2>/dev/null || true
-        }
-        # with_lock opens the lock file before calling the updater.
-        mkdir -p "$(dirname "$CLAUDE_SETTINGS")"
-        with_lock "${CLAUDE_SETTINGS}.lock" _do_consent_update
-    fi
-fi
-# --- end headless consent ----------------------------------------------------
-
-# --- Workspace trust for the bot's own dir (#970) ----------------------------
-# Without projects["<bot dir>"].hasTrustDialogAccepted, Claude Code ignores the
-# composed .claude/settings.local.json. Measured on this host: 21 of 21
-# production bot dirs had no project entry at all, while the throwaway bots the
-# validation harnesses create DID — because those harnesses seed trust and the
-# production boot path never did. The test environment differed from production
-# in exactly the variable under test, which is why this survived.
-#
-# Merges one key into the existing config; never rewrites it. Non-fatal.
-seed_workspace_trust "$BOT_DIR" || true
-# --- end workspace trust -----------------------------------------------------
-
-# --- First-run onboarding in a profile kept for the bots ----------------------
-# On a browser installation, website setup signs the bots profile in
-# (CLAUDE_CONFIG_DIR from bot.conf) and nothing else ever opens it, so claude
-# starts on its first-run screens: a colour theme, then a notice. Headless,
-# they wait for a key nobody presses and the start times out. Neither is a
-# consent, so mark onboarding done for the version this bot launches. Every
-# terminal installation, and any default ~/.claude, is left alone.
-# Merges two keys, never rewrites the file. Non-fatal.
-seed_account_onboarding || true
-# --- end first-run onboarding --------------------------------------------------
+# --- What this bot's Claude would otherwise ask -------------------------------
+# Nobody sits at a supervised window, so a question there stops the start.
+# seed_claude_profile (lib-common.sh) answers them in Claude's own files: the
+# permission prompts, the bot's folder (#970: until it is trusted, Claude also
+# ignores the composed .claude/settings.local.json) and, on a browser
+# installation, the first-run screens. Here for the plugin commands below, and
+# once more right before the launch: every other Claude of this account saves the
+# same files in between. Without the log when that cannot be opened.
+setup_log_dir "$BOT_DIR/logs/startup.log" 2>/dev/null || true
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
 # --- Copies of the declared git projects ---------------------------------------
 # Clone each declared project this bot has no copy of into projects/<name>,
@@ -270,7 +228,7 @@ CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-promp
 
 # A fresh session's first input is this start's own: the resume command, then the startup
 # prompt, once Telegram is up. Until both are in, this file has the message door and
-# keepalive's line after a compaction wait, for as long as the process it names is running
+# keepalive's /compact and its line after a compaction wait, for as long as the process it names is running
 # (turn_marks.py, still_starting).
 _starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
 [ "$_native_mode" = resume ] ||
@@ -288,10 +246,13 @@ bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 # is owed the same prompt, but only when it was the session that just ended
 # (data/.spawn is still its start): an older refusal was answered by the start
 # after it. The marker then says "signed-out", and keepalive drops it if Claude
-# takes the sign-in first. A prompt already owed stays as it is. A fresh
+# takes the sign-in first. A last turn that had ended, with work still running
+# that the bot had put in the background, left data/.turn-tasks: the restart ended
+# that work, so the note becomes the marker, unless input or a tool call came
+# after it. A prompt already owed stays as it is. A fresh
 # conversation gets its startup prompt instead, so a fresh start drops any
-# prompt still owed. Every start then removes the flag: the old turn is over
-# either way, and a stale flag must not hold compaction.
+# prompt still owed. Every start then removes the note and the flag: the old turn
+# is over either way, and a stale flag must not hold compaction.
 if [ "$_native_mode" != resume ]; then
     rm -f "$BOT_DIR/data/.interrupted" 2>/dev/null || true
 elif [ -e "$BOT_DIR/data/.turn-open" ]; then
@@ -299,7 +260,12 @@ elif [ -e "$BOT_DIR/data/.turn-open" ]; then
 elif [ ! -e "$BOT_DIR/data/.interrupted" ] && svc_refused "$BOT_DIR" \
     && [ ! "$BOT_DIR/data/.spawn" -nt "$BOT_DIR/data/.signed-out" ]; then
     { printf 'signed-out\n' >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
+elif [ ! -e "$BOT_DIR/data/.interrupted" ] && [ -f "$BOT_DIR/data/.turn-tasks" ] && [ -s "$BOT_DIR/data/.turn-tasks" ] \
+    && [ ! "$BOT_DIR/data/.turn-input" -nt "$BOT_DIR/data/.turn-tasks" ] \
+    && [ ! "$BOT_DIR/data/.last-tool-call" -nt "$BOT_DIR/data/.turn-tasks" ]; then
+    mv -f "$BOT_DIR/data/.turn-tasks" "$BOT_DIR/data/.interrupted" 2>/dev/null || true
 fi
+rm -f "$BOT_DIR/data/.turn-tasks" 2>/dev/null || true
 rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
 
 SESSION_NAME="$BOT_LABEL-$(date '+%Y%m%d-%H%M')"
@@ -492,6 +458,9 @@ if [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 
         [ -z "$_plugin_failure" ] || _plugin_failures="${_plugin_failures:+$_plugin_failures; }$_plugin_failure"
     done
 fi
+
+# The last look at Claude's own files, minutes after the first at times.
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 

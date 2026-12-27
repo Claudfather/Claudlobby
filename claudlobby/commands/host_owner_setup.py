@@ -1763,38 +1763,69 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     will do: on ``goal_unsent`` or ``unfinished`` the finish of a team that runs (``_finish_team``); otherwise the same
     refusals and the same ``start_team`` card for a team with no goal (its ``goal`` null), whose team
     file has no mission and whose lead asks the person what to work on. That start sends
-    nothing on the person's behalf."""
+    nothing on the person's behalf.
+
+    With ``choices`` and the website's ``team_id`` (``again`` means the same here) it starts the team a person put
+    together (``team_start.plan_choices``), and never finishes an earlier start: another that waits for its finish refuses
+    ``earlier_start_unfinished``. A start of this very ``team_id`` that still stands refuses ``already_started``
+    with the ``team`` it is here and where its ``start`` is: ``launching``, ``unfinished`` or ``running``. A refusal of the choices is
+    ``team_choices.py``'s code, with its ``field``, ``bot`` and ``team`` where it names them. The answer
+    also carries the ``team_id`` and the ``team``."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED
+    from ..team_choices import ChoicesRefused
     if ssh is not None or not _linux():
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
+    asked = {key: team[key] for key in ("choices", "team_id")} if "choices" in team else None
     try:
         current = team_start.team_state(store, package.installation)
         if current["state"] == "failed" and not ("kept_file" in current and team.get("again")):
             raise StdioRefused("team_start_failed")
-        if "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
+        if not asked and "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent)
+        if asked and current["state"] != "failed":  # one that failed and is passed over doesn't stand any more
+            _not_yet_started(store, current, asked["team_id"])
         if current["state"] == "launching":
             raise StdioRefused("busy")
         if state == "team_added" or current["state"] in ("goal_unsent", "unfinished", "running"):
             raise StdioRefused("team_exists")
         goal = team.get("goal")
-        plan = team_start.plan_team(store, goal)
+        plan = team_start.plan_choices(store, asked) if asked else team_start.plan_team(store, goal)
         try:
             alias = consent.approve("start_team", {**plan["card"], "plan_id": plan["plan_id"],
-                                                   "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"])
+                                                   "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"],
+                                    **({"long": True} if asked else {}))
             consent.check_cancel()
-            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias, plan["project"])
+            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias, plan["project"],
+                                        **({"asked": asked} if asked else {}))
         except BaseException:  # no yes, or a start that refused: nothing started, so no plan is kept
             team_start.discard_plan(store, plan["plan_id"])
             raise
+    except ChoicesRefused as exc:
+        raise StdioRefused(exc.code, data={key: value for key in ("field", "bot", "team")
+                                           if (value := getattr(exc, key)) is not None}) from None
     except AccessDenied as exc:
         raise StdioRefused(exc.code) from None
-    return CommandOutput({"state": "team_starting", "request_id": ids["request_id"]})
+    return CommandOutput({"state": "team_starting", "request_id": ids["request_id"],
+                          **({"team_id": asked["team_id"], "team": plan["team"]} if asked else {})})
+
+
+def _not_yet_started(store, current, team_id):
+    """Refuses a team made from choices when the computer's start (``current``, ``team_state``'s) is this very team's,
+    or still waits for its finish."""
+    from .owner_stdio import StdioRefused
+    from ..plane import team_start
+    card = team_start.recorded_start(store, current["request_id"]) if "request_id" in current else None
+    if card is None:
+        return
+    if card.start.get("team_id") == team_id:
+        raise StdioRefused("already_started", data={"team": card.fleet, "start": current["state"]})
+    if current["state"] in ("goal_unsent", "unfinished"):
+        raise StdioRefused("earlier_start_unfinished", data={"team": card.fleet})
 
 
 def _can_finish(store, package, card, record):
@@ -1906,8 +1937,8 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     Reached only after the run's own admission, as the answer intent is. Refused first ``not_here``
     (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
     ``plan_change``'s refusals in its order, before any card. The card shows the team, the project,
-    its origin, the team's projects after the change and every bot that restarts, this team's first;
-    it names no one. The yes binds the card itself: its digest is recomputed from the card. On its yes:
+    its origin, the team's projects after the change and every bot that restarts with what it is at, this
+    team's first; it names no person. The yes binds the card itself: its digest is recomputed from the card. On its yes:
     the change still stands (``preview_lapsed``, ``copy_differs``, or ``unreadable``);
     a New makes its guarded repository and an Add guards its own (``project_unavailable``), before the
     update lock; then the reviewed updater dispatches the change and answers ``projects_changing`` with
@@ -1929,7 +1960,7 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     ready = False
     try:
         change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
-        consent.approve(project["intent"], change.card, expires_at=change.expires_at)
+        consent.approve(project["intent"], change.card, expires_at=change.expires_at, long=True)
         approved = getattr(consent, "approved_proposal", None)
         change.approved(*(approved() if callable(approved) else (None, None)))
         consent.check_cancel()
@@ -1946,6 +1977,93 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
         if not ready:
             raise
         raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
+
+
+def _settings_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the settings intent (``settings``: ``{"fleet", "target", "set"}``): the name or the mission
+    of one team, or of one of its bots, or that bot's voice or model, changed on one ``change_settings`` card, through
+    ``plane/team_settings.py``.
+
+    Reached only after the run's own admission, as the answer intent is. Refused first ``not_here`` (not Linux, or
+    over SSH) and ``not_started``; then the started computer's operator gate; then ``plan_settings``'s refusals in its
+    order. The card shows each changed field before and after, and every bot that restarts with what it is at. The yes binds
+    the card itself. The owner and the workspace link must still be the card's (``preview_lapsed``); then the reviewed
+    updater dispatches the change and answers ``settings_changing`` with its request id, without waiting for the bots."""
+    from ..plane import team_settings
+    return _change_run(paths, state, lambda: team_settings.plan_settings(
+        store, package, asked["fleet"], asked["target"], asked["set"]), consent=consent, ssh=ssh)
+
+
+def _bot_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the new-bot intent (``add_bot``: ``{"fleet", "bot"}``, the bot as ``{"from", "name", "voice",
+    "model", "job"}``): one more bot for one team, on one ``add_bot`` card, through ``plane/team_bot.py``.
+
+    Refused, asked, bound and dispatched as the settings intent is, with ``plan_bot``'s refusals in its order. The card
+    says who the bot is, what it may do and asks first, what another bot may do because of it, and which bots restart
+    with what each is at. The answer is ``bot_joining`` with the change's request id."""
+    from ..plane import team_bot
+    return _change_run(paths, state, lambda: team_bot.plan_bot(store, package, asked["fleet"], asked["bot"]),
+                       consent=consent, ssh=ssh)
+
+
+def _change_run(paths, state, plan, *, consent, ssh):
+    """One change of a team on one card of its own: the ``team_projects.CardChange`` that ``plan()`` works out."""
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    try:
+        change = plan()
+        consent.approve(change.action, change.card, expires_at=change.expires_at, long=True)
+        approved = getattr(consent, "approved_proposal", None)
+        change.approved(*(approved() if callable(approved) else (None, None)))
+        consent.check_cancel()
+        change.stands()
+        return CommandOutput(change.apply())
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
+
+
+def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the running-team intent (``run_team``: ``{"fleet", "do"}``): one whole team
+    stopped, its stop taken back, or started again, through ``plane/team_running.py``.
+
+    Reached only after the run's own admission, as the answer intent is. Refused first ``not_here`` (not
+    Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
+    ``plan_running``'s refusals in its order. A stop shows one ``stop_team`` card; its yes says whether to
+    cut the bots off. The owner, the workspace link and the configuration must still be the card's
+    (``preview_lapsed``); then the stop is written down for every bot (``not_recorded``) and tried, and
+    the answer names what became of each. A start shows one ``start_again`` card, and after the same check
+    a process of its own runs the command (``not_handed_over``). No card where nothing is left to approve,
+    and none for taking a stop back."""
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_running
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    try:
+        plan = team_running.plan_running(store, package, asked["fleet"], asked["do"])
+        if plan.said is not None:
+            return CommandOutput(plan.said)
+        if plan.card is None:
+            return CommandOutput(plan.keep())
+        starts = plan.do == team_running.START
+        now = consent.approve("start_again" if starts else "stop_team", plan.card, expires_at=plan.expires_at)
+        consent.check_cancel()
+        plan.stands()
+        return CommandOutput(plan.start() if starts else plan.stop(now))
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
 
 
 def _installed_ending(exc, prefix="installed_"):
@@ -1987,9 +2105,11 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     which goes to ``_link_claude`` instead, and no team card without the team
     intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
-    without the project intent (``args.project``, a dict), which goes to ``_project_run``. A start
+    without the project intent (``args.project``, a dict), which goes to ``_project_run``. The
+    running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``, the settings intent
+    (``args.settings``, a dict) to ``_settings_run`` and the new-bot intent (``args.add_bot``, a dict) to ``_bot_run``. A start
     carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
-    start with no binding: only with the team, answer or project intent, after ``_intent_first``'s
+    start with no binding: only with one of these intents but the link's, after ``_intent_first``'s
     checks.
     """
     from . import host_owner as console
@@ -2023,10 +2143,17 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     answer = answer if type(answer) is dict else None
     project = getattr(args, "project", None)
     project = project if type(project) is dict else None
-    if sum(intent is not None for intent in (team, answer, project)) + (getattr(args, "link_claude", False) is True) > 1:
+    running = getattr(args, "run_team", None)
+    running = running if type(running) is dict else None
+    settings = getattr(args, "settings", None)
+    settings = settings if type(settings) is dict else None
+    more = getattr(args, "add_bot", None)
+    more = more if type(more) is dict else None
+    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more))
+    if intents + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
-        if team is None and answer is None and project is None:
+        if not intents:
             raise StdioRefused("invalid_request")
         _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
     if getattr(args, "link_claude", False) is True:
@@ -2039,6 +2166,12 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
     if project is not None:
         return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
+    if running is not None:
+        return _team_running_run(paths, store, package, state, running, consent=consent, ssh=ssh)
+    if settings is not None:
+        return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh)
+    if more is not None:
+        return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

@@ -56,8 +56,8 @@ class RecordingAlertClear:
     telegram: bool
 
 
-# The only stdout is a deliberately small protocol line.  Native output is
-# contained because tg-post can echo carrier errors (and sometimes secrets).
+# The only stdout is a deliberately small protocol line, so what the two
+# senders below print is thrown away.
 # A failed persistence probe never blocks the alert: the selected carrier is
 # attempted once without a debounce marker, and the result reports that no
 # durable suppression window was available. Python holds the episode lock.
@@ -115,8 +115,10 @@ available=0
 if [ "${ALERT_DEBOUNCE_DISABLED:-0}" != 1 ] && mkdir -p "$state" 2>/dev/null &&
    probe=$(mktemp "$state/.probe.XXXXXXXX" 2>/dev/null); then
     rm -f "$probe"; available=1
+    # Only this episode ends (_CLEAR), so only its repeats say how often and since when.
+    if [ "$episode" = recording_degraded ]; then set -- ""; else set --; fi
     debounce_notify "$state" "$fleet" "${episode}_${channel}" _notify \
-        "$message" "$recipient" "$renotify" >/dev/null 2>&1 || :
+        "$message" "$recipient" "$renotify" "$@" >/dev/null 2>&1 || :
     marker="$state/${fleet}.${episode}_${channel}"
     if [ "${_DEBOUNCE_FIRED:-0}" = 1 ] && [ "$send_rc" -eq 0 ] && [ ! -f "$marker" ]; then
         available=0

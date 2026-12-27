@@ -92,8 +92,10 @@ SKIP_CEILINGS = {
     # 209 from #3728: twelve cases in tests/test_bridge_state.py read a live
     # bridge's owner from /proc; its token half has a test that runs on macOS too.
     # 211 from #3829: two cases in tests/test_fleet_pulse_stopped.py, a file that
-    # drives the systemd branch and so runs on Linux only.
-    "supported (macos-latest, py3.11)": 211,
+    # drives the systemd branch and so runs on Linux only. 212 from #1639: a case in
+    # tests/test_claude_doctor.py reads a process's start from /proc. 214 from #4075: two cases in
+    # tests/test_leave_alone_scripts.py drive the systemd branch of fleet-pulse.sh.
+    "supported (macos-latest, py3.11)": 214,
     # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
     # runner image does not allow.
     "harness": 1,

@@ -134,7 +134,7 @@ class Systemd(Lifecycle):
         return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
     def _start(self, unit: UnitRef, note: StartCause) -> ActivationResult:
-        status = self.read.noted_start(["systemctl", "--user", "start", unit.target], note, self._boot_id)
+        status = self.read.noted_start(["systemctl", "--user", "start", *(["--no-block"] if note.ask else []), unit.target], note, self._boot_id)
         return ActivationResult(True, status)
 
     def activation_start(self, unit: UnitRef, note: StartCause) -> ActivationResult:
@@ -192,7 +192,7 @@ class Systemd(Lifecycle):
                 if start.returncode:
                     return start
             final = self.state(unit)
-            if final.load != saved.load or final.active != saved.active:
+            if final.load != saved.load or (not note.ask and final.active != saved.active):
                 raise SupervisorRefused("restored systemd service state differs")
         except SupervisorRefused:
             if masked:
@@ -248,7 +248,7 @@ class Systemd(Lifecycle):
             if state.active == "failed" and (rc := self._manage("reset-failed", target)):
                 return ActivationResult(True, rc)
             action = ["enable", "--now"]
-        command = ["systemctl", "--user", *action, target]
+        command = ["systemctl", "--user", *action, *(["--no-block"] if note.ask else []), target]
         return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
 
     def job_witness(self, unit: UnitRef) -> JobWitness:
@@ -451,11 +451,18 @@ class Systemd(Lifecycle):
     def service_enrolled(self, label: str) -> bool:
         return self.read.run(["systemctl", "--user", "is-enabled", label]).returncode == 0
 
+    def job_run_properties(self, names: tuple[str, ...]) -> PropertyRead:
+        fields = "Id,ActiveState,Result,ExecMainStartTimestamp,InactiveEnterTimestamp,ActiveEnterTimestamp"
+        return self._properties(names, fields)
+
     def properties(self, names: tuple[str, ...]) -> PropertyRead:
-        if not names or any(name.startswith("-") or not _SYSTEMD_NAME.fullmatch(name) for name in names):
-            raise SupervisorRefused("invalid systemd property target")
         fields = ("Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,"
                   "ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy")
+        return self._properties(names, fields)
+
+    def _properties(self, names: tuple[str, ...], fields: str) -> PropertyRead:
+        if not names or any(name.startswith("-") or not _SYSTEMD_NAME.fullmatch(name) for name in names):
+            raise SupervisorRefused("invalid systemd property target")
         argv = ["systemctl", "--user", "show", "--property=" + fields, *names]
         return PropertyRead.from_process(self.read.run(argv))
 
@@ -482,10 +489,10 @@ class Systemd(Lifecycle):
         return Catalog("Linux", directories, listing("list-unit-files"), listing("list-units", "--all"))
 
     @staticmethod
-    def _require_updater(unit: UnitRef) -> None:
+    def _require_updater(unit: UnitRef, *, notice: bool = False) -> None:
         file, target = unit
         if (not os.path.isabs(file) or os.path.basename(file) != target
-                or not re.fullmatch(r"com\.claudlobby\.update\.[0-9a-f]{16}\.service", target)):
+                or not re.fullmatch(r"com\.claudlobby\.update\." + (r"restart\." if notice else "") + r"[0-9a-f]{16}\.service", target)):
             raise SupervisorRefused("invalid updater service or installed path")
         try:
             mode = os.lstat(file).st_mode
@@ -494,8 +501,19 @@ class Systemd(Lifecycle):
         if not stat.S_ISREG(mode):
             raise SupervisorRefused("expected a regular updater service file")
 
+    def set_restart_notice(self, unit: UnitRef, *, on: bool) -> JobEffect:
+        self._require_updater(unit, notice=True)
+        if on:
+            if not self.reload_manager().confirmed or self._manage("enable", unit.target):
+                return JobEffect(True, None)
+            return JobEffect(True, "enabled")
+        if self._manage("disable", "--now", unit.target):
+            return JobEffect(True, None)
+        Path(unit.file).unlink(missing_ok=True)
+        return JobEffect(True, "removed" if self.reload_manager().confirmed else None)
+
     def update_job_exec(self, unit: UnitRef) -> ExecStart:
-        self._require_updater(unit)
+        self._require_updater(unit, notice=unit.target.startswith("com.claudlobby.update.restart."))
         path = "/org/freedesktop/systemd1/unit/" + unit.target.replace(".", "_2e")
         return parse_update_exec(self.read([
             "busctl", "--user", "--json=short", "--auto-start=no",

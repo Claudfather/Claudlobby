@@ -17,6 +17,7 @@ from contextlib import contextmanager, redirect_stderr, suppress
 from copy import copy, deepcopy
 from dataclasses import replace
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -71,12 +72,12 @@ def nobody_reads():
 
 
 def default_on_jobs() -> set[str]:
-    """Every host job the shipped system.yaml switches on."""
+    """Every host job the shipped system.yaml switches on, but the updater's own unit, which has no script."""
     jobs = yaml.safe_load((REPO / "claudlobby/system.yaml").read_text())["host"]["jobs"]
     return {
         name
         for name, item in jobs.items()
-        if (item or {}).get("enroll", True) is not False
+        if (item or {}).get("enroll", True) is not False and (item or {}).get("unit") != "updater"
     }
 
 
@@ -112,10 +113,35 @@ class Native(RecordedQuiet):
 
     def properties(self, *names, timeout=30):
         from claudlobby.standalone.supervisor import PropertyRead
+        if len(names) == 1 and names[0].startswith("com.claudlobby.update.restart."):
+            return PropertyRead(0, self._notice_properties(names[0]), "")
         return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
 
     def catalog(self):
         return f"manager\tLinux\ndirectory\t{self.directory}\n"
+
+    def update_job_exec(self, file, target):
+        from claudlobby.standalone.supervisor import ExecStart
+        assert target.startswith("com.claudlobby.update.restart.")
+        updater = str(self.package.installation.bin / "claudlobby-update")
+        return ExecStart(updater, (updater, "_restart-notice"), False)
+
+    def set_restart_notice(self, file, target, *, on):
+        from claudlobby.standalone.supervisor import JobEffect
+        assert target.startswith("com.claudlobby.update.restart.")
+        if not on:
+            Path(file).unlink()
+        return JobEffect(True, "enabled" if on else "removed")
+
+    def _notice_properties(self, target):
+        installation = self.package.installation
+        updater = str(installation.bin / "claudlobby-update")
+        argv = [updater, "_restart-notice"]
+        return "\n".join(f"{key}={value}" for key, value in {
+            "Id": target, "LoadState": "loaded", "ActiveState": "inactive", "UnitFileState": "enabled",
+            "FragmentPath": self.directory / target, "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "",
+            "TriggeredBy": "", "WorkingDirectory": installation.directory, "Environment": "",
+            "ExecStart": f"{{ path={updater} ; argv[]={' '.join(argv)} ; }}"}.items())
 
     def unit_state(self, installed, target):
         return UnitState(*self.state(installed, target).split())
@@ -203,6 +229,9 @@ def _family_installation(family, tmp_path):
 
 class Case:
     """One paired, fresh computer: a managed checkout at `before`, with `target` ahead of it."""
+
+    #: What the end of a first start hears from the recorder and the owner service.
+    recorder_answers = owner_answers = True
 
     def __init__(
         self, tmp_path, monkeypatch, *, owner=None, real_job=False, stub_extras=True, home=None
@@ -485,7 +514,13 @@ class Case:
         elif stage == "publish":
             update_operation.publish_operation(store)
         elif stage == "restore":
-            update_operation.restore_operation(store, self.native)
+            from claudlobby.plane.daemon import socket_path
+
+            # Nothing runs behind these native answers, so the services answer here.
+            with (patch("claudlobby.plane.daemon.probe_daemon",
+                        lambda path: path == socket_path(self.root) and self.recorder_answers),
+                  patch.object(update_operation, "_owner_answers", lambda _service: self.owner_answers)):
+                update_operation.restore_operation(store, self.native)
         else:
             raise AssertionError(stage)
         return store.load()

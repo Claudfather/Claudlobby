@@ -6,7 +6,7 @@ configuration and identities, never Plane, bot.conf or mutable authoring. It aut
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 
@@ -115,14 +115,12 @@ def matches_retained_operator_route(destination, stamp, view):
     source = ids["fleets"][name]
     target = ids["fleets"][peer_name]
     manager = selected.fleet.manager
-    matches = (source["fleet_uid"] == view.fleet_uid
-               and source["manager_uid"] == route.manager_uid
-               and route.manager_alias == f"bot:{name}/{manager}"
-               and route.peer_fleet_uid == target["fleet_uid"]
-               and route.recipient_alias == f"bot:{peer_name}/{bot}"
-               and target["bots"][bot] == view.recipient_uid
-               and route.peer_destination == _native_destination(_transport(peer, bot))
-               and route.manager_destination == _native_destination(_transport(selected, manager)))
+    now = replace(route, manager_uid=source["manager_uid"], manager_alias=f"bot:{name}/{manager}",
+                  manager_destination=_native_destination(_transport(selected, manager)),
+                  peer_fleet_uid=target["fleet_uid"], recipient_alias=f"bot:{peer_name}/{bot}",
+                  peer_destination=_native_destination(_transport(peer, bot)))
+    matches = (source["fleet_uid"] == view.fleet_uid and target["bots"][bot] == view.recipient_uid
+               and same_native_route(route, now, view.operation))
     published.check()
     return matches
 
@@ -154,12 +152,13 @@ def resolve_message_route(target: str, *, root: Path | None = None, fleet: str |
 
 def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: PackageResources,
                        selected_fleet: str, sender_fleet: str | None, sender_bot: str | None,
-                       human_alias: str | None) -> MessageRoute:
+                       human_alias: str | None, operation: str | None = None) -> MessageRoute:
     """Resolve again the route of a message held while its recipient restarted for an update.
 
     The sender is the one the held request recorded, not this process's environment, so
     the result must name every party and native target the request froze; anything else
-    refuses. It authorizes nothing the original send had not.
+    refuses, but for another lead where the request's ``operation`` allows it
+    (same_native_route). It authorizes nothing the original send had not.
     """
     selected = resolve_active_context(root=root, fleet=selected_fleet, package=package)
     if sender_bot is not None:
@@ -169,7 +168,7 @@ def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: Pack
         origin, caller_context = None, bind_task_context(selected, operator_alias=human_alias)
     target = frozen.recipient_alias.removeprefix("bot:")
     route = _route(target, selected, origin, caller_context)
-    if not same_native_route(frozen, route.receipt_binding()):
+    if not same_native_route(frozen, route.receipt_binding(), operation):
         raise MessageContextError("held message route differs from its frozen request")
     return route
 

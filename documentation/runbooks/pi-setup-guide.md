@@ -129,7 +129,13 @@ npm install -g @anthropic-ai/claude-code
 # Authenticate
 claude auth login
 # Complete OAuth flow in browser (use SSH tunnel if headless)
+
+# Then open Claude once: keep the text style, and press Enter past the security notes.
+# If it asks whether to trust the folder, you can choose "No, exit".
+claude
 ```
+
+Don't skip opening `claude` once. A bot can't answer those first screens, so no bot gets ready until a person has.
 
 ### GitHub CLI
 
@@ -225,7 +231,7 @@ Most MCP servers install on-demand via `npx` or `uvx`. Some need pre-installatio
 
 ### Home Assistant MCP
 
-`library/mcp/homeassistant.json` runs the community server hass-mcp, pinned to one release, over
+`library/connectors/homeassistant/connector.yaml` runs the community server hass-mcp, pinned to one release, over
 stdio through `uvx`; HA's built-in MCP server is not used. The host needs `uv`, which fetches a
 Python 3.13 on first run if the system has none, and `claudlobby host cache warm` pre-fetches the
 package so the first session start does not download it.

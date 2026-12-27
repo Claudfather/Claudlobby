@@ -131,11 +131,11 @@ def test_the_card_lists_everything_the_start_installs(tmp_path, monkeypatch, own
     assert start_state(case.root, case.installation) == "started"
     listed = ({name + ".service" for name in scope["services"]}
               | {name + suffix for name in scope["jobs"] for suffix in (".service", ".timer")}
-              | {Path(scope["updater_job"]).name})
+              | {Path(scope["updater_job"]).name, Path(scope["restart_notice_job"]).name})
     assert {path.name for path in case.directory.iterdir() if path.is_file() and not path.is_symlink()} == listed
     wanted = [path for path in case.directory.glob("*.wants/*")]
     assert wanted and all(path.is_symlink() and path.resolve().name in listed for path in wanted)
-    assert Path(scope["updater_job"]).parent == case.directory
+    assert Path(scope["updater_job"]).parent == Path(scope["restart_notice_job"]).parent == case.directory
     assert all(Path(path).is_file() for path in scope["installation_files"])
     assert (owner == "on") is ("claudlobby-plane-owner" in scope["services"])
     assert scope["native_directory"] == str(case.directory)
@@ -146,6 +146,7 @@ def test_the_card_lists_everything_the_start_installs(tmp_path, monkeypatch, own
     record = read_update(case.installation)
     assert ids == {"request_id": record["request_id"], "config_fingerprint": record["config_fingerprint"],
                    "target": case.target}
+    assert record["restart_notice"] == {"on": True, "job": "in place"}
     assert record["initialization_scope"] == {"directory": str(case.directory), "manifests": []}
 
 
@@ -339,7 +340,7 @@ def test_a_stopped_start_returns_failed_with_its_request(tmp_path, monkeypatch):
     again = Consent()
     state, failure = _start(case, paths, again)
     assert state == "failed" and failure["request_id"] == ids["request_id"]
-    assert "The recorder (plane-daemon) of this computer could not start" in failure["line"]
+    assert "The recorder (plane-daemon) of this computer was started, but it does not answer" in failure["line"]
     assert f"host update continue --expected-request {ids['request_id']}" in failure["line"]
     assert again.calls == [] and len(case.dispatches) == 1
 

@@ -29,6 +29,14 @@ PLANE_EMIT_CLASS=background   # nothing reads its plane record's result: its soc
 . "$LIB_DIR/lib-common.sh"
 
 BOT_DIR="${1:?Usage: keepalive.sh /path/to/bot/dir}"
+# The tick opens plain files only. At any other one it ends here, before it opens or changes anything, and says
+# which on stderr and in the sweep's log; keepalive-all.sh goes on with the next bot.
+if ! bot_files_are_plain "$BOT_DIR"; then
+    _said="$(ts_iso) STOPPED — $(basename "$BOT_DIR"): $NOT_PLAIN is not a plain file, so this tick did nothing; take it away and the next one runs"
+    printf '%s\n' "$_said" >&2
+    [ ! -d "${CLAUDLOBBY_ROOT:-}/state/logs" ] || printf '%s\n' "$_said" >>"$CLAUDLOBBY_ROOT/state/logs/keepalive-all.log"
+    exit 1
+fi
 load_bot_conf "$BOT_DIR"
 # Refuse the whole tick before receipts, markers, reloads or restart work.
 # shellcheck source=runtime-admission.sh
@@ -86,6 +94,7 @@ emit_keepalive_event() {
 # records (unpinned, disclosed).
 plane_presence_samples() {
     local verdict="$1"   # BUSY|IDLE|HELD|UNKNOWN, or DOWN (the dead-session fact)
+    local idle_cpu="${2:-}"   # what idle_cpu_tick printed
     # THE arming predicate (lib-common) — a hand-rolled copy here re-forked
     # what #1384 consolidated, with silent identity skips the ruling calls
     # drift (r2 gauntlet). plane_armed is if-safe under set -e.
@@ -138,7 +147,7 @@ plane_presence_samples() {
             if [ "$age" -lt 0 ]; then age=0; fi
             agefrag=',"marker_age_s":'"$age"
         fi
-        payload='{"subject_kind":"bot_instance","subject":"'"$subj"'","metric":"bot.heartbeat","value":{"state":"'"$verdict"'"'"$agefrag"'}}'
+        payload='{"subject_kind":"bot_instance","subject":"'"$subj"'","metric":"bot.heartbeat","value":{"state":"'"$verdict"'"'"$agefrag$idle_cpu"'}}'
     fi
     # The background emit is WALL-CLOCK BOUNDED (retro round): under a
     # permanently wedged rung (the estate's documented D-state SD stall)
@@ -184,6 +193,73 @@ plane_presence_samples() {
     printf '%d' $! > "$pidf" 2>/dev/null || true
 }
 
+# ---- idle CPU (#3262) -------------------------------------------------------
+# The share of one core that the bot's Claude process takes while no turn runs: the processor
+# time it had between two IDLE ticks with no turn in between, over the time that passed, so no
+# tick waits for it. data/.idle-cpu-look keeps the last IDLE look ("pid start cpu at"),
+# data/.idle-cpu the newest share ("pid tenths-of-a-percent at"). It is the process tmux names
+# for the session, without what runs below it. Another process, a turn since the look, or looks
+# too close or too far apart give no new share, and what cannot be read gives none. The heartbeat
+# carries the newest share with its age and its process, so a reader sees whose it is.
+
+# _process_cpu <pid>: "<its start> <hundredths of a second of processor time it has had>", or rc 1.
+_process_cpu() {
+    local line=""
+    if { read -r line < "/proc/$1/stat"; } 2>/dev/null; then
+        # After the name, which can hold spaces. The kernel counts in hundredths of a second.
+        # shellcheck disable=SC2086
+        set -- ${line##*) }
+        [ "$#" -ge 20 ] || return 1
+        printf '%s %s' "${20}" "$((${12} + ${13}))"
+        return 0
+    fi
+    LC_ALL=C TZ=UTC ps -p "$1" -o lstart=,time= 2>/dev/null | awk '
+        NF == 6 && split($6, t, ":") == 2 {
+            printf "%s_%s_%s_%s %d", $2, $3, $4, $5, (t[1] * 60 + t[2]) * 100 + 0.5; found = 1 }
+        END { exit !found }'
+}
+
+# _all_numbers <word>...: is every one a whole number as this script writes them, without a zero in
+# front and of eleven digits at most? Any other could spoil the heartbeat's JSON.
+_all_numbers() {
+    local word
+    for word in "$@"; do case "$word" in ''|*[!0-9]*|0?*|????????????*) return 1 ;; esac; done
+}
+
+# idle_cpu_tick <verdict>: takes the look, and prints the heartbeat's part. Called in a subshell
+# of its own, so that nothing that goes wrong here can end the tick or change what it does.
+idle_cpu_tick() {
+    trap - ERR
+    local look="$BOT_DIR/data/.idle-cpu-look" share="$BOT_DIR/data/.idle-cpu"
+    local now pid="" seen="" o_pid="" o_start="" o_cpu="" o_at="" took tenths="" at=""
+    now=$(date +%s)
+    if [ "$1" = IDLE ]; then
+        # one live pane, or nobody says which process is the bot's
+        pid=$(bot_tmux "$TMUX_SOCKET" list-panes -s -t "=${TMUX_SESSION}:" -F '#{pane_dead}:#{pane_pid}')
+        pid=${pid#0:}
+        if _all_numbers "$pid"; then seen=$(_process_cpu "$pid"); fi
+    fi
+    if [ -z "$seen" ]; then
+        rm -f "$look"
+    else
+        if [ -f "$look" ]; then read -r o_pid o_start o_cpu o_at < "$look"; fi
+        printf '%s %s %s\n' "$pid" "$seen" "$now" > "$look"
+        if [ "$o_pid $o_start" = "$pid ${seen% *}" ] && _all_numbers "$o_cpu" "$o_at"; then
+            took=$((now - o_at))
+            if [ "$took" -ge 30 ] && [ "$took" -le 300 ] && ! _compact_turn_since "$o_at"; then
+                printf '%s %s %s\n' "$pid" "$((((${seen#* } - o_cpu) * 10 + took / 2) / took))" "$now" > "$share"
+            fi
+        fi
+    fi
+    [ -f "$share" ] || return 0
+    read -r o_pid tenths at < "$share"
+    if [ -n "$seen" ] && [ "$o_pid" != "$pid" ]; then rm -f "$share"; return 0; fi
+    _all_numbers "$o_pid" "$tenths" "$at" || return 0
+    at=$((now - at))
+    [ "$at" -ge 0 ] || at=0
+    printf ',"idle_cpu":{"pid":%s,"pct":%s.%s,"age_s":%s}' "$o_pid" "$((tenths / 10))" "$((tenths % 10))" "$at"
+}
+
 # send_reload_command <slash-command>
 # Verbatim send via pane_send_verified — NOT bot_tmux_send, which sanitizes (see
 # that helper for why a slash command must reach the pane untouched). Caller
@@ -212,6 +288,15 @@ _keepalive_before_restart() {
     emit_keepalive_event "RESTART" "$_keepalive_restart_reason, $desc" >&3 2>&4
 }
 
+# _left_alone <reason>
+# Did somebody ask that nothing restarts this bot (`bot leave-alone`, #4075)? Then 0, and the log says so.
+_left_alone() {
+    local end
+    end=$(bot_left_alone "$BOT_DIR" || true)
+    [ -n "$end" ] || return 1
+    echo "$(ts_iso) SKIP — bot is left alone until $end, not restarting ($1)" >> "$LOG"
+}
+
 restart_bot_service() {
     local _keepalive_restart_reason="$1" rc=0 output_rc=0
     # A stop is on its way (claudlobby/bot_stop.py): keepalive-all.sh carries it out.
@@ -219,6 +304,7 @@ restart_bot_service() {
         echo "$(ts_iso) SKIP — bot is stopping, not restarting ($1)" >> "$LOG"
         return 0
     fi
+    if _left_alone "$1"; then return 0; fi
     # A concurrent explicit bot stop removes supervision. Even if this tick
     # began while its unit still existed, it may never convert that absence
     # into a direct session start on a supervised host.
@@ -318,6 +404,9 @@ _bridge_heal_bounce() {
         fi
         return 0
     fi
+
+    # A bounce that is held back is no attempt.
+    if _left_alone "bridge poller dark"; then return 0; fi
 
     # Record BEFORE the bounce so a crash mid-restart still advances the cap — never
     # an unbounded bounce loop.
@@ -434,9 +523,11 @@ fi
 #   - the host's compaction slot (compaction-slot.py): free, and taken.
 # Then, holding the pane's send lock, it reads the request, the markers and the
 # screen again: a screen that changed since the tick's read, or any other fact
-# that moved, vetoes and frees the slot. It types through pane_send_verified's
-# locked send with its repairs off, as `bot compact` does, takes the request
-# away and writes compaction_sent. Nothing from the request is ever typed.
+# that moved, vetoes and frees the slot. So does a start that still has its own
+# first input to type (compact-guard.py starting): the request stays. It types
+# through pane_send_verified's locked send with its repairs off, as `bot
+# compact` does, takes the request away and writes compaction_sent. Nothing from
+# the request is ever typed.
 #
 # Each later tick looks for the proof, the compaction's compact_boundary row
 # newer than the send (compact-guard.py proof): compaction_proven with its
@@ -444,9 +535,11 @@ fi
 # compaction_not_proven (critical), and nothing resends. While a send waits for
 # its proof (data/.compact-sent), no request is acted on. A guard that says
 # "not now" writes compaction_skipped once per reason per request
-# (data/.compact-skipped); one that ends a request writes it once. A typed
-# /compact runs no UserPromptSubmit hook and no Stop (measured on 2.1.319), so
-# the executor's own send moves neither turn marker.
+# (data/.compact-skipped); one that ends a request writes it once. A note to
+# leave the bot alone (`bot leave-alone`, #4075) ends it too: at once, or, for a
+# request made with --carry-on, once the bot's turn is over. A typed /compact runs
+# no UserPromptSubmit hook and no Stop (measured on 2.1.319), so the executor's own
+# send moves neither turn marker.
 #
 # A request made with --carry-on (#3779) is owed one line more: after the proof,
 # _compact_carry_on tells the bot to go on with its open work. The proof leaves
@@ -458,7 +551,8 @@ fi
 # start-bot.sh still has that to type, the line waits. A pane that is not ready
 # is looked at again each tick; one still not ready after 10 minutes ends it. A
 # send that did not work or was cut off is never repeated. Both are
-# compaction_carry_on_failed (critical).
+# compaction_carry_on_failed (critical). Where a note to leave the bot alone ended
+# the request, the line says that the compaction was not done, and until when.
 _COMPACT_SENT="$BOT_DIR/data/.compact-sent"
 _COMPACT_SKIPPED="$BOT_DIR/data/.compact-skipped"
 _COMPACT_CARRY="$BOT_DIR/data/.compact-carry-on"
@@ -531,22 +625,33 @@ _compact_num() {
 
 # _compact_look: the markers and the whole screen, before the lock. Ready: rc 0,
 # and `frame` is the screen it read. Not ready: rc 1, and `why` says why not.
+# `trap - ERR` here and at each answer below that may be "no": bash 3.2 fires the
+# inherited trap inside the substitution, though the "no" is handled (#1707).
 _compact_look() {
-    why=$(_compact_markers_idle) || return 1
+    why=$(trap - ERR; _compact_markers_idle) || return 1
     frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
         why="the pane could not be read"; return 1; }
-    why=$(pane_compact_ready "$frame") || { why="screen $why"; return 1; }
+    why=$(trap - ERR; pane_compact_ready "$frame") || { why="screen $why"; return 1; }
 }
 
 # _compact_look_locked <frame>: the same look under the pane's send lock. Prints
-# "veto <why>" and returns 5 when a fact moved since the tick's read.
+# "veto <why>" and returns 5 when a fact moved since the tick's read, or a start still
+# has its own first input to type.
 _compact_look_locked() {
-    local before="$1" now_frame why
+    local before="$1" now_frame why starting
     why=$(_compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
     now_frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
     [ "$now_frame" = "$before" ] || { printf 'veto frame_changed'; return 5; }
     why=$(pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
+    # Asked after the look: a start leaves its mark before the session it makes can be on the screen.
+    starting=$(_compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
+        --session "$TMUX_SESSION") || starting=""
+    case "$starting" in
+        no) ;;
+        yes) printf 'veto a fresh session waits for its own first prompt'; return 5 ;;
+        *) printf 'veto the mark of a start could not be read'; return 5 ;;
+    esac
 }
 
 # _compact_send_locked <request_id> <frame>: run under the pane's send lock.
@@ -571,23 +676,15 @@ _compact_turn_since() {
     return 1
 }
 
-# _compact_carry_locked <frame>: run under the pane's send lock. The run that
+# _compact_carry_locked <frame> <line>: run under the pane's send lock. The run that
 # renames the note types the line. A note still renamed once the lock is free
 # belongs to a send that was cut off (6). A 4 typed nothing: the line stays owed.
 _compact_carry_locked() {
-    local rc=0 starting
+    local rc=0
     [ ! -e "$_COMPACT_CARRY.typing" ] || return 6
     _compact_look_locked "$1" || return 5
-    # Asked after the look: a start leaves its mark before the session it makes can be on the screen.
-    starting=$(_compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
-        --session "$TMUX_SESSION") || starting=""
-    case "$starting" in
-        no) ;;
-        yes) printf 'veto a fresh session waits for its own first prompt'; return 5 ;;
-        *) printf 'veto the mark of a start could not be read'; return 5 ;;
-    esac
     mv "$_COMPACT_CARRY" "$_COMPACT_CARRY.typing" 2>/dev/null || { printf 'veto note_gone'; return 5; }
-    PANE_SEND_IDLE_ONLY=1 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" "$_COMPACT_CARRY_LINE" || rc=$?
+    PANE_SEND_IDLE_ONLY=1 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" "$2" || rc=$?
     [ "$rc" -ne 4 ] || mv "$_COMPACT_CARRY.typing" "$_COMPACT_CARRY"
     return "$rc"
 }
@@ -604,14 +701,18 @@ _compact_carry_end() {
     echo "$(ts_iso) COMPACT — the carry-on line of request $rid: ${1##*_}${2:+, $2}${3:+ ($3)}" >> "$LOG"
 }
 
-# _compact_carry_on: the line owed after a proof: send it, wait, or end it.
+# _compact_carry_on: the line owed after a proof, or after a note ended the
+# request (its sixth field: until when): send it, wait, or end it.
 _compact_carry_on() {
-    local note="$_COMPACT_CARRY" owed="" t0="" rid="" by="" req_at="" why="" frame="" out rc=0
+    local note="$_COMPACT_CARRY" owed="" t0="" rid="" by="" req_at="" end="" why="" frame="" out rc=0
+    local line="$_COMPACT_CARRY_LINE"
     [ -e "$note" ] || note="$note.typing"
-    IFS=$'\t' read -r owed t0 rid by req_at < "$note" 2>/dev/null || true
+    IFS=$'\t' read -r owed t0 rid by req_at end < "$note" 2>/dev/null || true
+    case "$end" in *[!0-9TZ:-]*) t0="" ;; esac   # nothing but a time is typed from it
     case "$owed:$t0" in
         :*|*:|*[!0-9:]*) _compact_carry_end compaction_carry_on_failed note_unreadable; return 0 ;;
     esac
+    [ -z "$end" ] || line="Your compaction was not done: you are left alone until $end. Carry on with your open work."
     if [ "$note" = "$_COMPACT_CARRY" ]; then
         if _compact_turn_since "$t0"; then
             _compact_carry_end compaction_carry_on_skipped turn_since_compaction; return 0
@@ -619,8 +720,8 @@ _compact_carry_on() {
         if stop_is_waiting "$TMUX_SOCKET"; then why="a stop is waiting"; else _compact_look || true; fi
     fi
     if [ -z "$why" ]; then
-        out=$(_pane_with_send_lock carry-on "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
-            _compact_carry_locked "$frame") || rc=$?
+        out=$(trap - ERR; _pane_with_send_lock carry-on "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+            _compact_carry_locked "$frame" "$line") || rc=$?
         case "$rc" in
             0) _compact_carry_end compaction_carry_on_sent; return 0 ;;
             3) _compact_carry_end compaction_carry_on_failed not_submitted; return 0 ;;
@@ -676,9 +777,32 @@ _compact_proof() {
     fi
 }
 
+# _compact_left_alone: a note to leave the bot alone ends compact_tick's request,
+# with one row. With --carry-on it waits until the bot's turn is over, since the line
+# is owed then; a note that is over by that time leaves the request to go its way.
+_compact_left_alone() {
+    local now
+    if [ "$carry" = 1 ] && ! why=$(trap - ERR; _compact_markers_idle); then
+        echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0
+    fi
+    case "$(_compact_guard take --bot-dir "$BOT_DIR")" in taken*) ;; *) return 0 ;; esac
+    _compact_request_over
+    emit_fleet_event compaction_skipped keepalive "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","reason":"left_alone","request":"dropped","until":"%s","guard":%s}' \
+        "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" "$(json_escape "$end")" "$data")" \
+        "$BOT_DIR" "$BOT_NAME" || true
+    echo "$(ts_iso) COMPACT — request $rid dropped unsent: bot is left alone until $end" >> "$LOG"
+    [ "$carry" = 1 ] || return 0
+    now=$(date +%s)
+    if printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$now" "$rid" "$by" "$req_at" "$end" 2>/dev/null > "$_COMPACT_CARRY"; then
+        _compact_carry_on
+    else
+        _compact_carry_end compaction_carry_on_failed note_not_written
+    fi
+}
+
 compact_tick() {
     local transcripts out verdict reason hook rid by req_at req_epoch carry="" data why frame
-    local slot srsn lease ends rc t0 sent
+    local slot srsn lease ends end rc t0 sent
     transcripts=$(_compact_transcripts)
     if [ -f "$_COMPACT_SENT" ]; then
         _compact_proof "$transcripts"
@@ -702,6 +826,10 @@ compact_tick() {
     data="${out#*$'\n'}"
     case "$data" in '{'*'}') ;; *) data='{}' ;; esac
     case "$verdict" in
+        go | skip)
+            if end=$(trap - ERR; bot_left_alone "$BOT_DIR"); then _compact_left_alone; return 0; fi ;;
+    esac
+    case "$verdict" in
         none) return 0 ;;
         drop)
             emit_fleet_event compaction_skipped keepalive "$data" "$BOT_DIR" "$BOT_NAME" || true
@@ -719,7 +847,7 @@ compact_tick() {
     esac
     _compact_look || { echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0; }
     rc=0
-    slot=$(python3 -S -E "$LIB_DIR/compaction-slot.py" take --fleet "${FLEET_NAME:-}" \
+    slot=$(trap - ERR; python3 -S -E "$LIB_DIR/compaction-slot.py" take --fleet "${FLEET_NAME:-}" \
         --bot "$BOT_NAME" --json 2>>"$LOG") || rc=$?
     case "$slot" in '{'*'}') ;; *) slot='{}' ;; esac
     if [ "$rc" -ne 0 ]; then
@@ -734,7 +862,7 @@ compact_tick() {
     ends=$(printf '%s' "$slot" | sed -n 's/.*"ends_at": "\([^"]*\)".*/\1/p')
     t0=$(date +%s)
     rc=0
-    sent=$(_pane_with_send_lock compact "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+    sent=$(trap - ERR; _pane_with_send_lock compact "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
         _compact_send_locked "$rid" "$frame") || rc=$?
     if [ "$rc" -ne 0 ]; then
         _compact_release "$lease"
@@ -851,7 +979,7 @@ held_press_tick() {
             || attached=""
         [ "$attached" != 0 ] || before=empty
     fi
-    out=$(held_later_match "$pane_content" "$before") || { rm -f "$_HELD_PRESS"; return 0; }
+    out=$(trap - ERR; held_later_match "$pane_content" "$before") || { rm -f "$_HELD_PRESS"; return 0; }
     read -r verdict id sha <<< "$out" || true
     if [ -f "$_HELD_PRESSED" ] && grep -qxF "$id" "$_HELD_PRESSED" 2>/dev/null; then
         rm -f "$_HELD_PRESS"; return 0
@@ -871,7 +999,7 @@ held_press_tick() {
     jid=$(json_escape "$id")
     printf -v row '{"msg_id":"%s","phase":"later","match":"%s","enters":1,"first_seen":"%s","waited_s":%s}' \
         "$jid" "$(json_escape "$verdict")" "$(epoch_to_iso_utc "$rec_at")" "$(( now - rec_at ))"
-    why=$(_pane_with_send_lock enter "${HELD_PRESS_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+    why=$(trap - ERR; _pane_with_send_lock enter "${HELD_PRESS_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" \
         _held_press_locked "$id" "$sha" "$row" "\"msg_id\":\"$jid\",\"phase\":\"later\"" "$verdict" "$before") || rc=$?
     case "$rc" in
         0)
@@ -895,8 +1023,12 @@ held_press_tick() {
 # last turn was still open (data/.turn-open; see turn-marker.sh), or was refused
 # for its sign-in: the marker then holds "signed-out", and the prompt is dropped
 # when the refusal is over, because Claude has taken the sign-in since. Claude Code
-# closes such a turn itself when it resumes, and does not carry on. On the
-# first IDLE tick that tried nothing else (no reload, no later press),
+# closes such a turn itself when it resumes, and does not carry on. A marker that
+# begins with "background" is turn-marker.sh's note of the work that still ran when
+# the last turn had ended: its line only names what the restart ended, and a note
+# this cannot read is dropped. So is one older than the end of a turn
+# (data/.turn-ended): the bot has worked since the restart, and the same job may
+# run again. On the first IDLE tick that tried nothing else (no reload, no later press),
 # work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
 # prompt, with no time in it, through pane_send_verified, idle only; for a
@@ -911,7 +1043,9 @@ held_press_tick() {
 _WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
 
 work_resume_tick() {
-    local rc=0 why owed cut="a restart cut off" prompt="$_WORK_RESUME_PROMPT"
+    local rc=0 why owed re what="a restart cut off its last turn"
+    local prompt="$_WORK_RESUME_PROMPT" data='{"outcome":"submitted"}' worked=""
+    [ ! "$BOT_DIR/data/.turn-ended" -nt "$BOT_DIR/data/.interrupted" ] || worked=1
     owed=$(cat "$BOT_DIR/data/.interrupted" 2>/dev/null || true)
     if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
@@ -922,17 +1056,31 @@ work_resume_tick() {
         return 0
     fi
     if [ "$owed" = signed-out ]; then
-        prompt="${prompt/$cut your last turn/Claude refused your sign-in during your last turn}"
-        cut="Claude refused its sign-in during"
+        prompt="${prompt/a restart cut off your last turn/Claude refused your sign-in during your last turn}"
+        what="Claude refused its sign-in during its last turn"
+    fi
+    if [[ $owed = background* ]] && [ -n "$worked" ]; then
+        echo "$(ts_iso) RESUME-PROMPT — not needed: a turn has ended since the restart that ended the background work" >> "$LOG"
+        return 0
+    fi
+    if [[ $owed = background* ]]; then
+        re=$'^background\n([1-9][0-9]*)\n([^\n]+)$'
+        if ! [[ $owed =~ $re ]]; then
+            echo "$(ts_iso) RESUME-PROMPT — not sent: the note of the background work a restart ended cannot be read" >> "$LOG"
+            return 0
+        fi
+        prompt="Recovery check: a restart ended your session while work you had put in the background was still running: ${BASH_REMATCH[2]}. It may not have finished, and no notice of its end will come."
+        what="a restart ended its session while work it had put in the background was still running"
+        data='{"outcome":"submitted","owed":"background","jobs":'"${BASH_REMATCH[1]}}"
     fi
     _work_resume_tried=1
     PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$prompt" || rc=$?
     if [ "$rc" -eq 0 ]; then
-        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt: $cut its last turn" >> "$LOG"
-        emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
+        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt: $what" >> "$LOG"
+        emit_fleet_event work_resume_prompt keepalive "$data" "$BOT_DIR" "$BOT_NAME" || true
         return 0
     fi
-    if [ "$rc" -eq 4 ] && { printf '%s' "$owed" >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
+    if [ "$rc" -eq 4 ] && { (umask 177; printf '%s' "$owed" >"$BOT_DIR/data/.interrupted"); } 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — not sent, nothing typed: the pane went busy, held text, showed a menu or could not be read (rc 4); data/.interrupted put back for a later idle tick" >> "$LOG"
         return 0
     fi
@@ -944,7 +1092,7 @@ work_resume_tick() {
     esac
     echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
     emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
-        "$BOT_NAME: $cut its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
+        "$BOT_NAME: $what, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
 }
 
 # ---------------------------------------------------------------------------
@@ -1003,7 +1151,7 @@ _signin_due() {
 }
 
 # _signin_restart_locked <the screen this tick started from>: run under the pane's send lock. Returns 5 when it tried nothing, 6 when the
-# restart failed.
+# restart failed, 7 for a bot that is to be left alone, which the log then says.
 _signin_restart_locked() {
     local saved frame rc=0
     saved=$(_signin_due) || return 5  # an overlapping tick got here first
@@ -1013,6 +1161,7 @@ _signin_restart_locked() {
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
     ! stop_is_waiting "$TMUX_SOCKET" || return 5
     if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
+    if _left_alone "new Claude sign-in"; then return 7; fi
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
     restart_bot_service "new Claude sign-in" 9>&- || rc=$?
@@ -1034,6 +1183,7 @@ signin_tick() {
             emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
                 "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." || true
             return 0 ;;
+        7) return 1 ;;
     esac
     echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is compacting, is being stopped, or is not known to be idle" >> "$LOG"
     return 1
@@ -1350,6 +1500,8 @@ else
     touch "$BOT_DIR/data/.observed-since" "$BOT_DIR/data/.observed"
 fi
 
+_idle_cpu=$(idle_cpu_tick "$state" 2>/dev/null) || _idle_cpu=""
+
 UNKNOWN_COUNTER="$BOT_DIR/.keepalive-unknown-count"
 UNKNOWN_THRESHOLD="${KEEPALIVE_UNKNOWN_THRESHOLD:-3}"
 
@@ -1394,7 +1546,7 @@ if [ "$_pane_read" = 1 ]; then
             # later press"): an earlier tick, recent enough, saw the whole screen
             # idle with nothing in the box.
             _box_was_empty=0
-            _box_empty_at=$(cat "$_BOX_EMPTY" 2>/dev/null) || _box_empty_at=""
+            _box_empty_at=$(cat "$_BOX_EMPTY" 2>/dev/null || true)
             case "$_box_empty_at" in
                 ''|*[!0-9]*) ;;
                 *) [ "$(( $(date +%s) - _box_empty_at ))" -gt "${HELD_EMPTY_STAMP_MAX_S:-150}" ] || _box_was_empty=1 ;;
@@ -1424,7 +1576,7 @@ else
 fi
 
 if signin_tick; then
-    plane_presence_samples "$state"
+    plane_presence_samples "$state" "$_idle_cpu"
     exit 0
 fi
 
@@ -1466,7 +1618,8 @@ case "$state" in
         # keystroke failed) leaves the marker for the next IDLE tick. A command
         # that later lands in the box makes the pane read HELD (#2070) or
         # UNKNOWN, never IDLE, so it is never typed twice.
-        if [ -f "$BOT_DIR/data/.reload-pending" ]; then
+        # A bot that is to be left alone gets it once that is over.
+        if [ -f "$BOT_DIR/data/.reload-pending" ] && ! bot_left_alone "$BOT_DIR" >/dev/null; then
             # #1053: a tick that tries the reload types no /compact, whatever the
             # send returns: a command that did not submit can sit in the box, or
             # arrive there, under the /compact.
@@ -1526,4 +1679,4 @@ if [ "$state" != LIMIT ] && [ -z "${_reload_tried:-}" ] && [ -z "${_held_press_t
     compact_tick
 fi
 _channel_check
-plane_presence_samples "$state"
+plane_presence_samples "$state" "$_idle_cpu"

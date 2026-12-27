@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby.standalone.supervisor import UnitState
+from claudlobby import leave_alone
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
 
@@ -369,6 +370,157 @@ def test_a_bot_that_has_gone_down_still_refuses_and_names_no_command(tmp_path, n
     assert not any(call[0] == "svc_activation_pause" for call in native.calls)
 
 
+class Launchd(Native):
+    """Holds a job loaded until it is unloaded, and never looks at the file."""
+
+    def call(self, function, *args, timeout=30):
+        answer = super().call(function, *args, timeout=timeout)
+        if function == "svc_activation_pause":
+            self.state = "unchanged unloaded inactive"
+        return answer
+
+
+def _after_a_restart(tmp_path, monkeypatch, saved, now, **progress):
+    """A bot that ran when the update was prepared, whose session went with the computer."""
+    mac = saved.startswith("unchanged")
+    row = _drifted_row(tmp_path, saved, bot_binding=[str(tmp_path), "example", str(tmp_path)], disposition="running",
+                       **({"manager": "Darwin", "target": "gui/501/example"} if mac else {}))
+    monkeypatch.setattr(services, "_darwin", lambda *_: None)
+    store, native = Store(tmp_path, row), Launchd() if mac else Native()
+    native.state = now
+    store.record["consumers"][row["target"]].update(progress)
+    return store, native, row
+
+
+def _pauses(native):
+    return [args for name, args in native.calls if name == "svc_activation_pause"]
+
+
+@pytest.mark.parametrize("saved, now", [
+    ("enabled loaded active", "enabled loaded activating"), ("enabled loaded active", "enabled loaded failed"),
+    ("enabled loaded active", "enabled loaded inactive"), ("enabled loaded active", "enabled loaded active"),
+    # launchd's job ends once it has launched the session, and is active for a moment whenever it tries again.
+    ("unchanged loaded inactive", "unchanged loaded active"), ("unchanged loaded active", "unchanged loaded inactive")])
+def test_a_bot_that_went_down_with_the_computer_is_stopped_as_any_bot(tmp_path, monkeypatch, saved, now):
+    """Its service still tries to start it, so the stop must take the service away and not only pass it (#3988)."""
+    store, native, row = _after_a_restart(tmp_path, monkeypatch, saved, now)
+    key, installed = row["target"], Path(services._file(row))
+    assert services.mark_session_gone(store, key, native)
+    services.quiesce_consumer(store, key, native)
+    assert store.record["consumers"][key]["stop"] == "done"
+    assert [args[4:] for args in _pauses(native)] == [("bot-owned", *row["bot_binding"])]
+    if row["manager"] == "Linux":
+        assert services._park_path(store, row).exists() and not installed.exists()
+    else:
+        assert native.state == "unchanged unloaded inactive" and installed.exists()
+
+
+@pytest.mark.parametrize("parked_by", ["this stop", "a stop that was cut off", "an older version"])
+def test_a_bot_that_went_down_with_the_computer_is_put_back_and_runs(tmp_path, monkeypatch, parked_by):
+    """Its unit file has one place while it is away, whatever is known about its session: the stop, a second stop and
+    the restore all look there, and so does the cleaning at the end."""
+    request_id = "00000000-0000-4000-8000-000000000001"
+    row = _drifted_row(tmp_path, "enabled loaded active", bot_binding=[str(tmp_path), "example", str(tmp_path)],
+                       disposition="running", parking_request=request_id)
+    declarations(monkeypatch, row)
+    store, native, key = Store(tmp_path, row), Native(), row["target"]
+    installed, parked = Path(services._file(row)), tmp_path / "update-work" / "native" / services._hash(row)
+    store.record["request_id"], unit = request_id, installed.read_bytes()
+    native.state = "enabled loaded activating"
+    assert services.mark_session_gone(store, key, native)
+    if parked_by == "a stop that was cut off":
+        native.fail_pause = True
+        with pytest.raises(RuntimeError):
+            services.quiesce_consumer(store, key, native)
+        native.state = "masked-runtime masked inactive"
+    elif parked_by == "an older version":  # It did not hand the mark on.
+        parked.parent.mkdir(parents=True)
+        installed.rename(parked)
+        store.record["consumers"][key].update(park="done", stop="pending")
+        native.state = "masked-runtime masked inactive"
+    services.quiesce_consumer(store, key, native)
+    assert store.record["consumers"][key]["stop"] == "done" and not installed.exists() and parked.read_bytes() == unit
+
+    monkeypatch.setattr(services, "_prepare_bot_readiness", lambda *_: None)
+    monkeypatch.setattr(services, "_wait_bot_readiness", lambda *_: True)
+    assert services.restore_consumer(store, key, native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert installed.read_bytes() == unit and native.state == "enabled loaded active"
+    store.record.update(phase="done", health_errors={}, maintenance=False, config_committed=True)
+    services.retire_native_parking(store, store.record)
+    assert list(parked.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("disposition", ["running", "stopped"])
+@pytest.mark.parametrize("cut_off", [False, True])
+def test_a_note_to_leave_a_bot_alone_ends_when_the_update_has_stopped_it(tmp_path, disposition, cut_off):
+    """If its start then fails before it has a session, keepalive has to bring it back, and does so only without a note.
+    A bot that the update found without a session keeps its note: the update does not start it either."""
+    row = _drifted_row(tmp_path, "enabled loaded active", bot_binding=[str(tmp_path), "example", str(tmp_path)],
+                       disposition=disposition)
+    store, native, key = Store(tmp_path, row), Native(), row["target"]
+    native.state, native.session = "enabled loaded active", "ready" if disposition == "running" else "dead"
+    (tmp_path / "data").mkdir()
+    leave_alone.leave(tmp_path, by="human:alex", reason="looking at it", seconds=3600)
+    if cut_off:
+        native.fail_pause = True
+        with pytest.raises(RuntimeError):
+            services.quiesce_consumer(store, key, native)
+        assert leave_alone.standing(tmp_path) is not None  # nothing says yet that its session is gone
+        native.state = "masked-runtime masked inactive"
+    services.quiesce_consumer(store, key, native)
+    assert store.record["consumers"][key]["stop"] == "done"
+    assert (leave_alone.standing(tmp_path) is None) == (disposition == "running")
+
+
+def test_a_note_that_can_not_be_removed_holds_no_update_up(tmp_path):
+    row = _drifted_row(tmp_path, "enabled loaded active", bot_binding=[str(tmp_path), "example", str(tmp_path)],
+                       disposition="running")
+    store, native = Store(tmp_path, row), Native()
+    native.state, native.session = "enabled loaded active", "ready"
+    (tmp_path / "data" / leave_alone.RECORD_NAME / "in-it").mkdir(parents=True)
+    services.quiesce_consumer(store, row["target"], native)
+    assert store.record["consumers"][row["target"]]["stop"] == "done"
+
+
+@pytest.mark.parametrize("now, step", [
+    ("disabled loaded activating", "Run systemctl --user enable {key}"),
+    ("masked-runtime masked inactive", "Run systemctl --user unmask --runtime {key}"),
+    ("masked masked failed", "Run systemctl --user unmask {key}"),
+    ("not-found not-found inactive", 'Put {key} back to "enabled loaded"')])
+def test_a_bot_that_went_down_still_refuses_when_its_unit_was_changed(tmp_path, monkeypatch, now, step):
+    """Then a command does clear it: the bot does not have to run again for its stop to pass."""
+    store, native, row = _after_a_restart(tmp_path, monkeypatch, "enabled loaded active", now)
+    services.mark_session_gone(store, row["target"], native)
+    with pytest.raises(UpdateError, match="native state drifted before stop") as caught:
+        services.quiesce_consumer(store, row["target"], native)
+    assert str(caught.value).endswith(step.format(key=row["target"]) + ", then run claudlobby host update continue")
+    assert not _pauses(native) and not services._park_path(store, row).exists()
+
+
+@pytest.mark.parametrize("stop", ["done", "pending"])
+@pytest.mark.parametrize("now", ["active", "inactive"])
+def test_a_job_that_launchd_loaded_again_is_unloaded_once_more(tmp_path, monkeypatch, now, stop):
+    """macOS leaves the file of a stopped job in its place, so the next start of the computer loads it again."""
+    store, native, row = _after_a_restart(tmp_path, monkeypatch, "unchanged loaded inactive",
+                                          f"unchanged loaded {now}", stop=stop)
+    services.unload_again(store, row["target"], native)
+    assert [args[4:] for args in _pauses(native)] == [("bot-owned", *row["bot_binding"])]
+    assert native.state == "unchanged unloaded inactive"
+    services.unload_again(store, row["target"], native)
+    assert len(_pauses(native)) == 1
+
+
+@pytest.mark.parametrize("why", ["not stopped yet", "its session answers", "never loaded again"])
+def test_what_is_not_unloaded_once_more(tmp_path, monkeypatch, why):
+    store, native, row = _after_a_restart(
+        tmp_path, monkeypatch, "unchanged loaded inactive",
+        f"unchanged {'unloaded' if why == 'never loaded again' else 'loaded'} inactive",
+        **{} if why == "not stopped yet" else {"stop": "done"})
+    native.session = "ready" if why == "its session answers" else "absent"
+    services.unload_again(store, row["target"], native)
+    assert _pauses(native) == []
+
+
 def test_a_bot_still_active_with_another_unit_file_state_gets_the_table(tmp_path):
     text, store, native, row = _refusal(tmp_path, "enabled loaded active", "disabled loaded active", session="ready",
                                         bot_binding=[str(tmp_path), "example", str(tmp_path)], disposition="running")
@@ -424,6 +576,15 @@ def test_native_state_matches_lets_only_scheduled_work_finish_between_observatio
     assert not services.native_state_matches({**row, "bot_binding": ["a", "b", "c"]}, "enabled loaded inactive",
                                              stopping=True)
     timer = {**row, "target": "example.timer"}
+    # A bot's unit may read anything once its session is proven gone, but only at the stop, and enrolled and loaded
+    # as before.
+    bot = {**row, "bot_binding": ["a", "b", "c"]}
+    for state in ("activating", "failed", "inactive", "deactivating"):
+        assert services.native_state_matches({**bot, "session_gone": True}, f"enabled loaded {state}", stopping=True)
+        assert not services.native_state_matches(bot, f"enabled loaded {state}", stopping=True)
+        assert not services.native_state_matches({**bot, "session_gone": True}, f"enabled loaded {state}")
+        for other in ("disabled loaded", "masked-runtime masked", "not-found not-found"):
+            assert not services.native_state_matches({**bot, "session_gone": True}, f"{other} {state}", stopping=True)
     assert not services.native_state_matches(row, "enabled loaded activating", stopping=True)
     assert not services.native_state_matches(timer, "enabled loaded activating", stopping=True)
     assert not services.native_state_matches(row, "enabled loaded failed", stopping=True)
@@ -880,7 +1041,7 @@ def test_added_collision_refuses_without_replacing_foreign_file(tmp_path, monkey
     row, native = added_intent(tmp_path, monkeypatch)
     installed = Path(row["destination"])
     installed.write_bytes(b"foreign")
-    with pytest.raises(UpdateError, match="already exists"):
+    with pytest.raises(UpdateError, match="service example.service is already there"):
         services.quiesce_consumer(Store(tmp_path, row), row["target"], native)
     assert installed.read_bytes() == b"foreign"
     assert native.calls == []
@@ -917,7 +1078,7 @@ def test_a_bot_taken_out_of_its_teams_file_is_named_with_the_way_back():
         return str(caught.value)
     assert refusal(lead, writer, job) == (
         "scout was taken out of /root/local/web-app/fleet.yaml. Taking a bot out isn't supported yet. "
-        "Put it back, then run host update continue. To leave it down, use bot stop.")
+        "Put it back. To leave it down, use bot stop.")
     assert refusal(lead, job).startswith("writer was taken out of /root/local/docs-site/fleet.yaml. "
                                          "scout was taken out of /root/local/web-app/fleet.yaml. ")
     # A briefing slot and the code audit sweep can leave a team that stays. Anything else keeps the units' names:
@@ -1297,6 +1458,24 @@ def test_freeze_new_consumer_binds_absence_and_persistent_enablement(tmp_path, l
     assert "saved_native" not in row and row["installed"] == []
     assert row["enablement"]["path"] == str(directory / "default.target.wants" / source.name)
     assert not Path(row["destination"]).exists()
+
+
+@pytest.mark.parametrize("found", ["definition", "loaded"])
+@pytest.mark.parametrize("manager, domain, target, name", [
+    ("Linux", "", "example-pulse.timer", "example-pulse.timer"),
+    ("Darwin", "gui/501", "gui/501/example-pulse", "example-pulse.plist"),
+])
+def test_a_new_service_whose_name_is_taken_is_named_in_the_refusal(tmp_path, monkeypatch, manager, domain, target, name, found):
+    if found == "definition":
+        (tmp_path / name).write_text("of another installation\n")
+    monkeypatch.setattr(services, "_catalog", lambda _: (
+        manager, domain, [tmp_path], set(), {name: "active"} if found == "loaded" else {}))
+    row = {"declaration": {"source": f"/generated/{name}"}, "destination": str(tmp_path / name), "manager": manager,
+           "domain": domain, "target": target, "search_directories": [str(tmp_path)], "bot_binding": None}
+    with pytest.raises(UpdateError) as refused:
+        services.observe_added_absence(row, SimpleNamespace(catalog=lambda: "catalog"))
+    assert str(refused.value) == (f"the service {target.rsplit('/', 1)[-1]} is already there on this account: another "
+                                  "installation has it, or left it behind")
 
 
 @pytest.mark.parametrize("drift", ["domain", "directory", "template"])

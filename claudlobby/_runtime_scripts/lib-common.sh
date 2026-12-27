@@ -29,6 +29,7 @@
 #   json_escape        — JSON-string escaping incl. control chars (#530)
 #   debounce_notify    — fire-once notification with file-based marker
 #   debounce_clear     — clear a debounce marker for re-firing
+#   episode_open       — since when a notice's problem lasts and how many went out
 #   resolve_bots_dir   — fleet-aware runtime/bots path resolution
 #   switch_is_on       — THE opt-out gate (polarity in one place; loud no-op)
 #
@@ -261,6 +262,24 @@ fleet_claude_bin() {
     printf 'claude'
 }
 
+# fleet_claude_source
+# Which of fleet_claude_bin's answers applies, as one word: env (CLAUDE_BIN),
+# setup (website setup's pin), staged (the fleet link) or path (the bare name,
+# looked up on the launch PATH). `host doctor` says from it who moves the
+# program (#1639).
+fleet_claude_source() {
+    if [ -n "${CLAUDE_BIN:-}" ]; then
+        printf 'env'
+    elif fleet_provider_claude >/dev/null; then
+        printf 'setup'
+    else
+        case "$(fleet_claude_bin)" in
+            */*) printf 'staged' ;;
+            *) printf 'path' ;;
+        esac
+    fi
+}
+
 # atomic_link_swap <link> <target>
 # Point <link> at <target> in ONE rename(2), so a reader at any instant finds
 # the old link or the new one, never neither (#1768: the fleet link every bot
@@ -328,7 +347,9 @@ fleet_claude_path() {
 # THE one reader of a Claude Code version (#1767, #1772). It RAN (exit 0) and
 # the first line of its stdout carries a parseable X.Y.Z: sets CLAUDE_VERSION and
 # returns 0. Otherwise it leaves CLAUDE_VERSION empty, sets CLAUDE_VERSION_WHY
-# and returns 1. There is deliberately NO sentinel value: a could-not-measure
+# and returns 1. CLAUDE_VERSION_UNREAD is then 1 when the measurement itself did
+# not happen (no way to bound the run, or it did not finish), which says nothing
+# against the binary. There is deliberately NO sentinel value: a could-not-measure
 # rendered as a string gets logged, compared, pinned and seeded like a version —
 # "unknown" once compared equal to itself and reported a broken binary as a
 # no-op. Callers branch on the return code, never on the text.
@@ -347,6 +368,7 @@ claude_version_bounder_available() {
 measure_claude_version() {
     CLAUDE_VERSION=""
     CLAUDE_VERSION_WHY=""
+    CLAUDE_VERSION_UNREAD=""
     local p out first said rc=0 re='[0-9]+\.[0-9]+\.[0-9]+' secs="${CLAUDE_VERSION_TIMEOUT_S:-10}"
     if [ "$#" -gt 0 ]; then p="$1"; else p="$(fleet_claude_path)"; fi
     if [ -z "$p" ]; then
@@ -355,6 +377,7 @@ measure_claude_version() {
     fi
     if ! claude_version_bounder_available; then
         CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; no admitted Python to bound --version"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     local python="" probe=""
@@ -465,6 +488,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     fi
     if [ "$rc" -eq 124 ]; then
         CLAUDE_VERSION_WHY="$p --version did not finish within ${secs}s"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     # Could not measure: say why in the binary's own words. stderr is where a
@@ -657,6 +681,24 @@ load_bot_conf() {
     fi
     # shellcheck source=/dev/null
     . "$bot_dir/bot.conf"
+}
+
+# --- Plain files only --------------------------------------------------------
+
+# bot_files_are_plain BOT_DIR
+# Looks, without opening one, at the files of the bot's own folder that a keepalive tick opens: its log, the
+# unknown count, the composed settings, and every name in data/ that begins with a dot. False when one of them is
+# there and is neither a plain file nor a folder; NOT_PLAIN then names the first, quoted and cut to one short line.
+# A link counts as what it leads to, and one that leads nowhere as no file.
+bot_files_are_plain() {
+    local file
+    for file in "$1/keepalive.log" "$1/.keepalive-unknown-count" "$1/.claude/settings.local.json" "$1"/data/.*; do
+        if [ -e "$file" ] && [ ! -f "$file" ] && [ ! -d "$file" ]; then
+            NOT_PLAIN=$(LC_ALL=C; printf '%q' "${file#"$1"/}")
+            [ "${#NOT_PLAIN}" -le 80 ] || NOT_PLAIN="${NOT_PLAIN:0:77}..."
+            return 1
+        fi
+    done
 }
 
 # --- Restricted .env parser -------------------------------------------------
@@ -4175,6 +4217,33 @@ bot_is_stopping() {
     [ -n "$socket" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$socket.json" ]
 }
 
+# bot_left_alone <bot_dir>
+# Is this bot to be left alone (claudlobby/leave_alone.py, #4075)? Prints until when and returns 0 while its
+# note stands, never longer than 72 hours from the time of its file. Anything but the one line that leave_alone.py
+# writes, whose pattern there (_LINE) is the same, counts for those 72 hours.
+_LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": "([] !#-[^-~]|\\["\\bfnrt]|\\u[0-9a-f]{4})+", "set_at": "([0-9TZ:-]{20})", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}'$'\n''$'
+bot_left_alone() {
+    local file="$1/data/.leave-alone" line="" LC_ALL=C begin end now from until
+    [ -e "$file" ] || [ -L "$file" ] || return 1
+    from=$(stat_mtime "$file" 2>/dev/null) || return 1
+    [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -le "$from" ] || return 1
+    now=$(date +%s)
+    until=$((from + 259200))
+    # read succeeds at a NUL or past 16 KB, and neither is in a note. Its times as text are the same times, and it may
+    # end a second later: the time of a file can lag a moment behind the clock.
+    if [ -f "$file" ] && [ ! -L "$file" ] && ! IFS= read -r -d '' -n 16385 line 2>/dev/null <"$file" \
+        && [[ $line =~ $_LEAVE_ALONE_LINE ]]; then
+        begin=${BASH_REMATCH[3]} end=${BASH_REMATCH[5]}
+        if [ "$end" -gt "$begin" ] && [ "$end" -le $((begin + 259200)) ] && [ "$end" -le $((until + 1)) ] \
+            && [ "$(epoch_to_iso_utc "$begin")" = "${BASH_REMATCH[2]}" ] \
+            && [ "$(epoch_to_iso_utc "$end")" = "${BASH_REMATCH[4]}" ]; then
+            until=$end
+        fi
+    fi
+    [ "$now" -lt "$until" ] || return 1
+    epoch_to_iso_utc "$until"
+}
+
 # _pane_send_verified_locked <socket> <session> <text>
 # The send itself, run by pane_send_verified with the recipient's send lock
 # held. Never call it directly: without the lock it is the #2036 interleave.
@@ -4611,17 +4680,19 @@ _pane_region_is_menu() {
 }
 
 # pane_first_use <pane_text>
-# Prints text-style, security-notes or trust-folder, and returns 0, when the
-# window shows one of the screens that Claude Code can open with, waiting for a key
+# Prints text-style, security-notes, trust-folder or outside-files, and returns 0, when
+# the window shows one of the screens that Claude Code can open with, waiting for a key
 # that nobody presses there. The first two show until a person has opened Claude
 # once on the account: `claude auth login` signs in without either. The third asks
 # whether to trust the bot's folder. A start enters it as trusted beforehand, so
 # it shows when that entry could not be made or went missing before Claude read it,
 # or when the folder lies in a git repository: then it asks about the repository.
+# The fourth asks whether the bot's instructions may bring in files from outside its
+# folder. That is a person's to answer, so no start answers it.
 #
 # A conversation can hold the same words, and /theme has the same heading, so
 # they count only as Claude draws them: the heading alone on its line, that of
-# the text style with its own next line, the other two with their own last line,
+# the text style with its own next line, the others with their own last line,
 # and no rule below, as the input box (a run of U+2500) and Claude's panels (a run
 # of U+2594) have one. Asked of windows that almost never show either, so a
 # builtin answers first. Byte-safe: the locale changes nothing.
@@ -4630,6 +4701,7 @@ pane_first_use() {
         *'Choose the text style that looks best with your terminal'*) ;;
         *'Security notes'*'Press Enter to continue'*) ;;
         *'Trust this '*'enter to confirm'*) ;;
+        *'Allow external CLAUDE.md file imports?'*'enter to confirm'*) ;;
         *) return 1 ;;
     esac
     printf '%s\n' "$1" | LC_ALL=C awk '
@@ -4638,12 +4710,13 @@ pane_first_use() {
         { heading = (line == "Choose the text style that looks best with your terminal") }
         line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
         line ~ /^Trust this (folder|repository)[^?]*[?]$/ { screen = "trust-folder" }
+        line == "Allow external CLAUDE.md file imports?" { screen = "outside-files" }
         index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
         index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
         line != "" { last = line }
         END {
             if (screen == "security-notes" && index(last, "Press Enter to continue") != 1) screen = ""
-            if (screen == "trust-folder" && index(last, "enter to confirm") != 1) screen = ""
+            if ((screen == "trust-folder" || screen == "outside-files") && index(last, "enter to confirm") != 1) screen = ""
             if (screen == "") exit 1
             print screen
         }'
@@ -4675,19 +4748,26 @@ bot_first_use() {
 # what to run then. Runs in the bot's own environment, so CLAUDE_CONFIG_DIR is the
 # account folder it gave Claude. claudlobby/first_use.py has the words for a command.
 first_use_note() {
-    local name open=claude start="run claudlobby ${FLEET_NAME:+--fleet $FLEET_NAME }bot start ${BOT_ID:-$2}"
-    case "$(window_first_use "$1" "$2")" in
+    local screen name open=claude start="run claudlobby ${FLEET_NAME:+--fleet $FLEET_NAME }bot start ${BOT_ID:-$2}"
+    screen=$(window_first_use "$1" "$2" || true)
+    case "$screen" in
         text-style) name='the text style' ;;
         security-notes) name='the security notes' ;;
         trust-folder) name='the question whether to trust the folder' ;;
+        outside-files) name="the question about files outside the bot's folder" ;;
         *) return 1 ;;
     esac
     printf "FIRST_USE — its window waits at Claude's first-use screen (%s), and does not get past it by itself: " "$name"
     [ -z "${CLAUDE_CONFIG_DIR:-}" ] || open=$(printf 'CLAUDE_CONFIG_DIR=%q claude' "$CLAUDE_CONFIG_DIR")
-    if [ "${name#the question}" != "$name" ]; then
-        printf '%s; if it asks again, open %s once in %q, answer Yes, and run it again\n' "$start" "$open" "$BOT_DIR"
-        return 0
-    fi
+    case "$screen" in
+        trust-folder)
+            printf '%s; if it asks again, open %s once in %q, answer Yes, and run it again\n' "$start" "$open" "$BOT_DIR"
+            return 0 ;;
+        outside-files)
+            printf 'open %s once in %q and answer the question: No keeps those files out, ' "$open" "$BOT_DIR"
+            printf 'Yes lets the bot read them, then %s\n' "$start"
+            return 0 ;;
+    esac
     printf 'open %s once in a terminal on this computer, keep the text style and press Enter past the security notes, ' "$open"
     printf 'then %s\n' "$start"
 }
@@ -5070,10 +5150,85 @@ bot_is_usage_limited() {
     [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
 }
 
+# --- How often a notice came, and since when ----------------------------------
+
+# A notice that comes again reads like the first one, so its reader cannot tell a
+# new problem from one that has lasted for hours (#1089). Beside an episode's
+# marker, <marker>.since keeps "<start>|<notices>": the epoch at which the problem
+# began or was first seen, and how many notices of it went out. From the second
+# notice on, the text says both.
+#
+# Only a text rests on it, never whether a notice goes out. What it does not know it
+# does not say: an episode that was open before there was such a file, a record
+# nobody can read and a start in the future leave the text as it is.
+_EPISODE_SINCE=""
+_EPISODE_COUNT=""
+# Set to 1 by a notify_fn that reports success although nobody got the notice (no
+# session to type into, no channel took it): that notice is marked, not counted.
+_NOTICE_LOST=0
+
+# episode_open <marker> [start]
+# Reads an episode's record into _EPISODE_SINCE and _EPISODE_COUNT, both empty when
+# it is not known, and writes one at the first sight of the problem. <start> is the
+# problem's own start, where the caller knows it.
+episode_open() {
+    local start="${2:-}" raw="" since="" count=0 shape='^[0-9]{1,10}[|][0-9]{1,9}$'
+    _EPISODE_SINCE="" _EPISODE_COUNT=""
+    case "$start" in *[!0-9]*|???????????*) start="" ;; esac
+    [ -z "$start" ] || start=$((10#$start))
+    if [ -e "$1.since" ]; then
+        { IFS= read -r raw < "$1.since"; } 2>/dev/null || true
+        [[ "$raw" =~ $shape ]] || return 0
+        since=$((10#${raw%%|*})) count=$((10#${raw#*|}))
+        if [ "${start:-0}" -gt "$since" ] || { [ "$count" -gt 0 ] && [ ! -e "$1" ]; }; then
+            # Another problem: the recorded one ended between two sweeps, or an
+            # older pulse ended it and left the record.
+            since="" count=0
+        fi
+    elif [ -e "$1" ]; then
+        return 0
+    fi
+    _EPISODE_SINCE="${start:-${since:-$(date +%s)}}"
+    _EPISODE_COUNT="$count"
+    [ "$_EPISODE_SINCE|$_EPISODE_COUNT" = "$raw" ] || _episode_write "$1"
+}
+
+# episode_words
+# "still true after 6 h 5 min, 2nd notice", for the notice about to go out. Nothing
+# for a first one, for an unknown record, and inside the first minute.
+episode_words() {
+    local n=$((${_EPISODE_COUNT:-0} + 1)) nth=th s long rest=0 unit=""
+    [ "$n" -gt 1 ] || return 0
+    s=$(( $(date +%s) - _EPISODE_SINCE ))
+    [ "$s" -ge 60 ] || return 0
+    case "$n" in *1[123]) ;; *1) nth=st ;; *2) nth=nd ;; *3) nth=rd ;; esac
+    if [ "$s" -ge 86400 ]; then
+        long="$((s / 86400)) d" rest=$((s % 86400 / 3600)) unit=h
+    elif [ "$s" -ge 3600 ]; then
+        long="$((s / 3600)) h" rest=$((s % 3600 / 60)) unit=min
+    else
+        long="$((s / 60)) min"
+    fi
+    [ "$rest" -eq 0 ] || long="$long $rest $unit"
+    printf 'still true after %s, %s%s notice\n' "$long" "$n" "$nth"
+}
+
+# episode_said <marker>
+# Counts the notice that just went out.
+episode_said() {
+    [ -n "$_EPISODE_SINCE" ] || return 0
+    _EPISODE_COUNT=$((_EPISODE_COUNT + 1))
+    _episode_write "$1"
+}
+
+_episode_write() {
+    { printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT" > "$1.since"; } 2>/dev/null || true
+}
+
 # --- Debounced notification ---------------------------------------------------
 
 # debounce_notify <state_dir> <bot_id> <marker_suffix> <notify_fn> <message>
-#                 [recipient] [renotify_after_s]
+#                 [recipient] [renotify_after_s] [since]
 # Fires the notification on first occurrence, then debounces. Caller clears the
 # marker via debounce_clear when the condition resolves.
 #
@@ -5099,6 +5254,13 @@ bot_is_usage_limited() {
 # Both are optional. With neither, this is the original fire-once-per-episode
 # behavior, which is what an *action* debounce with no recipient wants
 # (reload-fleet.sh's npx warm attempt).
+#
+# <since>, given, asks for the words of episode_words at the end of a notice that
+# comes again: " Still true after 6 h 5 min, 2nd notice." (#1089). It is the start of
+# the problem, or "" where the caller does not know it: the time then runs from the
+# first call that saw the problem. A first notice, and a call without <since>, get
+# <message> as it is.
+#
 # Rate limit on RE-ARMING after a recipient change (#1088). Not a limit on
 # alerting: the first alert of an episode and the FIRST recipient change both
 # fire unconditionally. Only the second and later changes inside the window are
@@ -5146,7 +5308,7 @@ debounce_notify() {
     local recipient="${6:-}" renotify_after="${7:-0}"
     local marker="$state_dir/${bot_id}.${suffix}"
     local window="${FLEET_PULSE_REARM_WINDOW_S:-$_REARM_WINDOW_S_DEFAULT}"
-    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now
+    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now words=""
     # Out-variable for callers that must distinguish "suppressed by the
     # debounce" from "sent" — those are different facts and a caller that
     # cannot tell them apart reports notices that were never raised. Reset
@@ -5156,6 +5318,7 @@ debounce_notify() {
     # here run `set -euo pipefail` and call this unguarded, so a non-zero
     # would abort the watchdog that detected the condition.
     _DEBOUNCE_FIRED=0
+    [ "$#" -lt 8 ] || episode_open "$marker" "$8"
     if [ ! -f "$marker" ]; then
         # First sighting of the condition always fires, and records NO re-arm —
         # so the first recipient change afterwards is still free.
@@ -5187,6 +5350,12 @@ debounce_notify() {
     fi
     if [ "$fire" -eq 1 ]; then
         _DEBOUNCE_FIRED=1
+        [ "$#" -lt 8 ] || words=$(episode_words)
+        if [ -n "$words" ]; then
+            case "$message" in *.) ;; *) message="$message." ;; esac
+            message="$message Still ${words#still }."
+        fi
+        _NOTICE_LOST=0
         # Written only on fire, deliberately: the marker's MTIME is what
         # marker_age_within reads for the renotify window above, so touching it
         # on a suppressed tick would silently disable that second leg entirely.
@@ -5197,17 +5366,18 @@ debounce_notify() {
         # ERR trap.
         if "$notify_fn" "$message"; then
             printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi
 }
 
 # debounce_clear <state_dir> <bot_id> <marker_suffix>
-# Remove the debounce marker so the next occurrence fires again. With no marker
-# it forks nothing: fleet-pulse clears every closed episode of every bot on
-# every sweep.
+# Remove the debounce marker, and the record beside it (episode_open), so the next
+# occurrence fires again as a first notice. With neither it forks nothing:
+# fleet-pulse clears every closed episode of every bot on every sweep.
 debounce_clear() {
-    [ -e "$1/${2}.${3}" ] || return 0
-    rm -f "$1/${2}.${3}"
+    [ -e "$1/${2}.${3}" ] || [ -e "$1/${2}.${3}.since" ] || return 0
+    rm -f "$1/${2}.${3}" "$1/${2}.${3}.since"
 }
 
 # --- Help display ------------------------------------------------------------
@@ -5466,6 +5636,32 @@ session_command_status() {
     return "$rc"
 }
 
+# fresh_handoff_verdict <handoff file> <bot_dir>
+# Whether a fresh session is told to read this saved handoff, in _FRESH_HANDOFF:
+# read, too_old, no_command, or none (no file, or no time to judge it by).
+# _FRESH_HANDOFF_AGE is its age in seconds, empty for none; at
+# _FRESH_HANDOFF_LIMIT seconds it is too old. The one place for this rule:
+# fresh_session_resume below follows it at the start, and `bot restart --fresh`
+# asks it before the stop (svc_bot_fresh_handoff, #1638).
+fresh_handoff_verdict() {
+    local handoff="$1" epoch=""
+    _FRESH_HANDOFF=none
+    _FRESH_HANDOFF_AGE=""
+    _FRESH_HANDOFF_LIMIT="${RESUME_MAX_AGE_S:-86400}"
+    case "$_FRESH_HANDOFF_LIMIT" in ''|*[!0-9]*) _FRESH_HANDOFF_LIMIT=86400 ;; esac
+    [ -f "$handoff" ] || return 0
+    epoch="$(session_md_handoff_epoch "$handoff" || true)"
+    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
+    _FRESH_HANDOFF_AGE="$(( $(date +%s) - epoch ))"
+    if [ "$_FRESH_HANDOFF_AGE" -ge "$_FRESH_HANDOFF_LIMIT" ]; then
+        _FRESH_HANDOFF=too_old
+    elif _session_command_resolve "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" "$2"; then
+        _FRESH_HANDOFF=read
+    else
+        _FRESH_HANDOFF=no_command
+    fi
+}
+
 # fresh_session_resume <mode> <bot_dir> <socket> <session> <log> <ticks> [<session_id>]
 # A fresh native session (`bot restart --fresh`, or any launch that mints a new
 # UUID) first restores the bot's saved handoff, so a fresh session means an
@@ -5479,23 +5675,21 @@ session_command_status() {
 # is submission evidence only, never a completed resume.
 fresh_session_resume() {
     local mode="$1" bot_dir="$2" socket="$3" session="$4" log="$5" ticks="$6" sid="${7:-}"
-    local handoff="$2/.claude/session.md" max_age="${RESUME_MAX_AGE_S:-86400}" epoch=""
+    local handoff="$2/.claude/session.md"
     local command="${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}"
     [ "$mode" = fresh ] || return 0
     if [ -n "$sid" ]; then
         handoff="$(handoff_files resume "$bot_dir" "$sid" || true)"
         handoff="${handoff%%$'\n'*}"
     fi
-    [ -f "$handoff" ] || return 0
-    case "$max_age" in ''|*[!0-9]*) max_age=86400 ;; esac
-    epoch="$(session_md_handoff_epoch "$handoff" || true)"
-    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
-    if [ "$(( $(date +%s) - epoch ))" -ge "$max_age" ]; then
+    fresh_handoff_verdict "$handoff" "$bot_dir"
+    if [ "$_FRESH_HANDOFF" = none ]; then return 0; fi
+    if [ "$_FRESH_HANDOFF" = too_old ]; then
         printf '%s RESUME SKIP — fresh session; handoff older than %ss, starting clean\n' \
-            "$(ts_iso)" "$max_age" >> "$log"
+            "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
         return 0
     fi
-    if ! _session_command_resolve "$command" "$bot_dir"; then
+    if [ "$_FRESH_HANDOFF" = no_command ]; then
         printf '%s RESUME SKIP — fresh session and handoff, but no resume command [%s]; it stays at %s\n' \
             "$(ts_iso)" "$_SESSION_COMMAND_STATUS" "$handoff" >> "$log"
         emit_fleet_event resume_skipped startup \
@@ -5727,6 +5921,29 @@ host_bots_dirs() {
         [ -d "$d" ] && printf '%s\n' "$d"
     done
     return 0
+}
+
+# read_changing_folder <folder> <command> [args...]
+# Run a command that reads all of <folder>, such as du or find, and print what it prints. A bot that works deletes
+# files all the time. The command then says that a file it had just listed is gone, and ends with 1, although nothing
+# is wrong: that counts as read. Any other complaint keeps the command's own end, and so does a folder that is itself
+# gone. So does any other end: a command that was killed did not read the whole folder, whatever it had said before,
+# and its last line can be cut off. And so do the words with which du and find give up a folder half-way, although
+# these can end in the same way. Nothing is written to a file, as the disk may be full. Call it inside
+# $(trap - ERR; ...) or a pipe.
+read_changing_folder() {
+    local folder="$1" said="" line rc=0
+    shift
+    { said=$(LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
+    [ "$rc" -ne 0 ] || return 0
+    [ "$rc" -eq 1 ] && [ -n "$said" ] && [ -d "$folder" ] || return "$rc"
+    printf '%s\n' "$said" 2>/dev/null | while IFS= read -r line; do
+        case "$line" in
+            *fts_read*|*"failed to read file names"*) exit 1 ;;
+            *": No such file or directory") ;;
+            *) exit 1 ;;
+        esac
+    done || return "$rc"
 }
 
 discover_fleet_manifests() {
@@ -7418,6 +7635,7 @@ _emit_fleet_signal() {
     # condition -- on every fleet that has no token, which is most of them. That
     # trades a silent alert for a dead detector, which is worse. Callers that
     # need to branch read _ALERT_DELIVERED and _ALERT_TG_EXIT instead.
+    [ "$_ALERT_DELIVERED" -eq 1 ] || [ "$_ALERT_TMUX_REACHED" -eq 1 ] || _NOTICE_LOST=1
     return 0
 }
 
@@ -8015,6 +8233,9 @@ seed_claude_auth() {
 # (positive control on a known-untrusted dir produced nothing), so it cannot be
 # used to measure trust state either.
 #
+# Only that key: Claude 2.1.358 drops hasCompletedProjectOnboarding at its next
+# save, so entering it too would write the file at every start.
+#
 # Idempotent, locked, and never fatal: a bot that cannot be marked trusted still
 # boots.
 # Print the path only if a regular file has any raw write bit, as Claude tests.
@@ -8070,82 +8291,264 @@ claude_config_json() {
     printf '%s\n' "$json"
 }
 
-# Open a single regular sidecar without following or truncating it. Pass that
-# descriptor to the existing kernel mutex; shell redirects cannot set O_NOFOLLOW.
-_with_claude_config_lock() {
+# claude_json_merge <what> <file> <patch> [replace-unreadable]
+# Merge <patch>, a JSON object, into one of Claude's own JSON files, holding the
+# lock that Claude holds while it saves that file. Every other key stays as it
+# is. <what> names the entry in the start log. Fails when it could not be
+# entered, and says why on stderr.
+#
+# Claude's lock on FILE is a FOLDER named FILE.lock (measured on 2.1.358 for
+# .claude.json and settings.json): made to take it, removed to give it back, and
+# taken over once it is older than 10 s. It locks the file's own name and writes
+# through a link; so does this.
+#
+# This script used to lock a plain file of that name and leave it there. Claude
+# can then neither make its folder nor remove what is in the way, so it saves
+# without a lock, and two Claudes can overwrite each other's saves: with that file
+# there, a bot's trusted folder went missing. So the leftover goes at every start,
+# also when there is nothing to merge. Only a plain, empty file of this user at
+# that exact path, and only while nobody holds it: an older start script still may.
+#
+# There is no second lock of our own: Claude's makes our own starts take turns
+# too, and leaves nothing behind.
+claude_json_merge() {
     local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
-    WITH_LOCK_WAIT_S="${WITH_LOCK_WAIT_S:-30}" CLAUDLOBBY_NATIVE_PYTHON="$python" \
-        "$python" -I -S - "${BASH_SOURCE[0]}" "$_FLOCK_BIN" "$@" <<'PYLOCK'
+    if ! command -v "$python" >/dev/null 2>&1; then
+        echo "$(ts_iso) PROFILE $1: not entered in $2: no Python to do it with" >&2
+        return 1
+    fi
+    "$python" -I -S - "$(ts_iso)" "${WITH_LOCK_WAIT_S:-30}" "$@" <<'PYMERGE'
+import fcntl
+import json
 import os
 import stat
 import sys
+import tempfile
+import time
 
-library, flock, lock, callback, *args = sys.argv[1:]
+stamp, wait_s, what, path, patch = sys.argv[1:6]
+replace_unreadable = sys.argv[6:] == ["replace-unreadable"]
+patch = json.loads(os.fsencode(patch))
+lock = path + ".lock"
+target = os.path.realpath(path)
+LEFT_BEHIND_S = 10
+replaced = None  # what the file held, when it is replaced as a whole
+
+
+class NotEntered(Exception):
+    pass
+
+
+def say(words):
+    print(f"{stamp} PROFILE {what}: {words}", file=sys.stderr)
+
+
+def merged(old, new):
+    out = dict(old)
+    for key, value in new.items():
+        if isinstance(value, dict):
+            inner = out.get(key)
+            if inner is None:
+                inner = {}
+            if not isinstance(inner, dict):
+                raise NotEntered(f"its {key} is not an object")
+            value = merged(inner, value)
+        out[key] = value
+    return out
+
+
+def wanted():
+    """The file with the patch in it, or None when it has all of it already."""
+    global replaced
+    replaced = None
+    try:
+        with open(target, "rb") as file:
+            raw = file.read()
+        # A byte that is not UTF-8 is no reason to refuse the file: Claude reads it so too.
+        old = json.loads(raw.decode("utf-8-sig", "replace")) if raw else {}
+        if not isinstance(old, dict):
+            raise ValueError
+    except FileNotFoundError:
+        old = {}
+    except (ValueError, RecursionError):
+        if not replace_unreadable:
+            raise NotEntered("it does not hold a JSON object, so it is left alone") from None
+        replaced = raw
+        return dict(patch)
+    new = merged(old, patch)
+    return None if new == old else new
+
+
+def same(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def ours():
+    try:
+        return same(os.lstat(lock)) == same(mine)
+    except FileNotFoundError:
+        return False
+
+
+def give_up(why):
+    if wanted() is not None:
+        raise NotEntered(why)
+    say(why)
+    sys.exit(0)
+
+
+def remove_leftover(info):
+    """Remove the plain file of an earlier version, the one that was seen. False: somebody holds it, or was faster."""
+    # No link: somebody was just removing it at the look. What is there by now is another one, if anything.
+    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink < 2
+            and info.st_uid == os.geteuid()):
+        give_up(f"{lock} is in the way of Claude's lock, and it is not the empty file of an earlier version")
+    fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not same(info) == same(os.fstat(fd)) == same(os.lstat(lock)):
+            return False
+        os.unlink(lock)
+        say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def keep_replaced():
+    fd, kept = tempfile.mkstemp(prefix=os.path.basename(target) + ".unreadable-", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(replaced)
+    except BaseException:
+        os.unlink(kept)
+        raise
+    say(f"{path} did not hold a JSON object and is replaced; what it held is in {kept}")
+
+
+def write(new):
+    """False: somebody else has taken the lock over since."""
+    try:
+        text = json.dumps(new, indent=2, ensure_ascii=False, allow_nan=False).encode()
+    except UnicodeEncodeError:  # half of an emoji, as a cut-off prompt leaves it
+        text = json.dumps(new, indent=2, allow_nan=False).encode()
+    fd, draft = tempfile.mkstemp(prefix=os.path.basename(target) + ".", suffix=".tmp",
+                                 dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(text + b"\n")
+        try:
+            os.chmod(draft, stat.S_IMODE(os.stat(target).st_mode))
+        except FileNotFoundError:
+            pass  # a new file stays private, as mkstemp makes it
+        if not ours():
+            os.unlink(draft)
+            return False
+        if replaced is not None:
+            keep_replaced()
+        os.replace(draft, target)
+        return True
+    except BaseException:
+        os.unlink(draft)
+        raise
+
+
+def take():
+    """Take Claude's lock. Ends the script when there is nothing to enter, or no lock to be had in time."""
+    cleared = False
+    while True:
+        removed = False
+        try:
+            info = os.lstat(lock)
+        except FileNotFoundError:
+            info = None
+        if info is None or stat.S_ISDIR(info.st_mode):
+            if wanted() is None:
+                sys.exit(0)
+        try:
+            if info is None:
+                os.mkdir(lock)
+                return os.lstat(lock)
+            if not stat.S_ISDIR(info.st_mode):
+                removed = remove_leftover(info)
+                if not removed and wanted() is None:
+                    sys.exit(0)
+            elif time.time() - info.st_mtime > LEFT_BEHIND_S:
+                # Somebody else can have taken it over while the file was read, and holds it now.
+                if same(os.lstat(lock)) == same(info):
+                    os.rmdir(lock)
+                    removed = True
+        except (FileExistsError, FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            pass  # somebody was faster, and a file can be a folder by now: look again
+        if removed and not cleared:  # the place is free: once, that is worth a look after the deadline too
+            cleared = True
+            continue
+        if time.monotonic() >= deadline:
+            give_up(f"{lock} was held for {wait_s} s")
+        time.sleep(0.05)
+
+
 try:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
-    fd = os.open(lock, flags, 0o600)
-except OSError:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    deadline = time.monotonic() + float(wait_s)
+    if not deadline < float("inf"):
+        raise ValueError(f"WITH_LOCK_WAIT_S is {wait_s}, which is no time to wait")
+    written = False
+    while not written:
+        mine = take()
+        try:
+            new = wanted()  # again, now that nobody else writes
+            written = new is None or write(new)
+        finally:
+            if ours():
+                os.rmdir(lock)
+        if not written and time.monotonic() >= deadline:
+            give_up(f"somebody else took {lock} over each time")
+    if new is not None:
+        say(f"entered in {path}")
+except NotEntered as why:
+    say(f"not entered in {path}: {why}")
     sys.exit(1)
-info = os.fstat(fd)
-if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+except (OSError, ValueError) as error:
+    say(f"not entered in {path}: {error}")
     sys.exit(1)
-os.dup2(fd, 200)
-os.set_inheritable(200, True)
-dispatch = '. "$1" || exit 1; _FLOCK_BIN=$2; shift 2; _with_lock_fd "$@"'
-os.execv("/bin/bash", ["bash", "-c", dispatch, "profile-lock",
-                      library, flock, lock, callback, *args])
-PYLOCK
+PYMERGE
+}
+
+# seed_permission_consent
+# Claude asks for the permission mode's consent on its first start, and nobody
+# sits at a supervised window. Answer it in the user settings beforehand. A
+# settings file that holds no JSON object is replaced, and a copy of it stays
+# beside it.
+seed_permission_consent() {
+    claude_json_merge "the permission prompts as accepted" \
+        "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
+        '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}' \
+        replace-unreadable || return 0
 }
 
 seed_workspace_trust() {
     local cwd="${1:?seed_workspace_trust: <project_cwd> required}"
+    # Claude looks for the folder under the name on disk, with every link in its
+    # path resolved. The pwd in bash keeps upper and lower case as typed.
+    cwd="$(cd "$cwd" 2>/dev/null && env pwd -P || printf '%s' "$cwd")"
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
-    # production call in start-bot.sh passes ONE argument and must resolve the
-    # real file through claude_config_json.
+    # production call in seed_claude_profile passes ONE argument and must resolve
+    # the real file through claude_config_json.
     local json="${2:-}"
     if [ -z "$json" ]; then
-        json="$(claude_config_json)" || {
+        # bash 3.2 runs an inherited ERR trap in here, and this refusal is no script error.
+        json="$(trap - ERR; claude_config_json)" || {
             # A linked or ambiguous profile layout is refused rather than guessed:
             # say so once in the start log, since Claude may then show the trust prompt.
             echo "seed_workspace_trust: not seeded for $cwd: the Claude profile is a link or its config file is ambiguous" >&2
             return 0
         }
     fi
-    local cfg; cfg="$(dirname "$json")"
-    command -v jq >/dev/null 2>&1 || return 0
-    # BEFORE the lock, not inside it: creating "$json.lock" needs
-    # "$cfg" to exist. On a fresh install it does not, so the lock failed, the
-    # helper returned its non-fatal 0, and the seed silently did nothing — the
-    # exact never-trusted state this exists to fix, on the one path where nobody
-    # would have an existing config to notice it against. Caught by the
-    # no-config-yet test, not by review.
-    mkdir -p "$cfg" 2>/dev/null || return 0
-    # Already trusted -> nothing to do, and no lock taken.
-    if [ -s "$json" ] && jq -e --arg c "$cwd" \
-        '.projects[$c].hasTrustDialogAccepted == true' "$json" >/dev/null 2>&1; then
-        return 0
-    fi
-    _with_claude_config_lock "${json}.lock" _do_trust_seed "$json" "$cwd" || return 0
-}
-
-_do_trust_seed() {
-    local json="$1" cwd="$2"
-    local tmp
-    tmp=$(safe_mktemp) || return 1
-    if [ -s "$json" ]; then
-        # Preserve any nonempty config we cannot parse.
-        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
-        jq --arg c "$cwd" '.projects //= {}
-            | .projects[$c] //= {}
-            | .projects[$c].hasTrustDialogAccepted = true
-            | .projects[$c].hasCompletedProjectOnboarding = true' \
-            "$json" > "$tmp" && mv "$tmp" "$json"
-    else
-        # A missing or zero-byte config has no project entries to preserve.
-        jq -n --arg c "$cwd" '{projects: {($c): {
-            hasTrustDialogAccepted: true,
-            hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
-    fi
+    claude_json_merge "$cwd as trusted" "$json" \
+        "{\"projects\":{\"$(json_escape "$cwd")\":{\"hasTrustDialogAccepted\":true}}}" || return 0
 }
 
 # seed_account_onboarding [config_json]
@@ -8163,18 +8566,18 @@ _do_trust_seed() {
 # bot starts. A terminal installation is left alone even with an explicit
 # CLAUDE_CONFIG_DIR (bot.conf sets one for every named or non-default
 # account): a named account nobody has signed in to yet needs the wizard and
-# its login step. start-bot.sh calls this with no argument; the argument is
+# its login step. seed_claude_profile calls this with no argument; the argument is
 # the config JSON file, for a test. A zero-byte file counts as no file. lastOnboardingVersion is the version of the
 # claude the fleet launches (measure_claude_version, #1772); one that cannot
 # report a version seeds nothing. A profile already onboarded is not read
 # further and its claude is not run. An unreadable file is not ours to repair.
-# Locked with seed_workspace_trust (same lock file), never fatal.
+# Never fatal.
 seed_account_onboarding() {
     local json="${1:-}"
     fleet_provider_claude >/dev/null || return 0
     if [ -z "$json" ]; then
         [ -n "${CLAUDE_CONFIG_DIR:-}" ] || return 0
-        json="$(claude_config_json)" || return 0
+        json="$(trap - ERR; claude_config_json)" || return 0
     fi
     command -v jq >/dev/null 2>&1 || return 0
     [ -d "$(dirname "$json")" ] || return 0
@@ -8183,21 +8586,18 @@ seed_account_onboarding() {
         jq -e '.hasCompletedOnboarding == true' "$json" >/dev/null 2>&1 && return 0
     fi
     measure_claude_version || return 0
-    _with_claude_config_lock "${json}.lock" _do_onboarding_seed "$json" "$CLAUDE_VERSION" || return 0
+    claude_json_merge "the first-run screens as seen" "$json" \
+        "{\"hasCompletedOnboarding\":true,\"lastOnboardingVersion\":\"$(json_escape "$CLAUDE_VERSION")\"}" || return 0
 }
 
-_do_onboarding_seed() {
-    local json="$1" version="$2"
-    local tmp
-    tmp=$(safe_mktemp) || return 1
-    if [ -s "$json" ]; then
-        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
-        jq --arg v "$version" '.hasCompletedOnboarding = true
-            | .lastOnboardingVersion = $v' "$json" > "$tmp" && mv "$tmp" "$json"
-    else
-        jq -n --arg v "$version" '{hasCompletedOnboarding: true,
-            lastOnboardingVersion: $v}' > "$tmp" && mv "$tmp" "$json"
-    fi
+# seed_claude_profile <bot_dir>
+# Everything a bot's Claude would otherwise ask before its first prompt, entered
+# in Claude's own files. Never fatal: a start that could enter nothing says so on
+# stderr and goes on.
+seed_claude_profile() {
+    seed_permission_consent
+    seed_workspace_trust "$1"
+    seed_account_onboarding
 }
 
 # seed_claude_auth_and_trust <config_dir> <project_cwd> <claude_bin> <host_creds>

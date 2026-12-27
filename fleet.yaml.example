@@ -16,7 +16,7 @@
 #   - repo-c
 #
 # x-engineer-base: &engineer-base               # shared engineer config
-#   integrations: [neon, railway, vercel]
+#   connectors: [neon, railway, vercel]
 #   principles: [visibility-and-speed]
 #   protocols: [implementer-workflow]
 #   scope:
@@ -66,7 +66,7 @@ fleet:
     preferred_notif_channel: notifications_disabled  # settings.local preferredNotifChannel — no desktop on a headless bot
     prefers_reduced_motion: true             # settings.local prefersReducedMotion — safe now that keepalive liveness is marker-based
     # auto_compact_window: auto              # settings.local autocompact window — auto keeps Claude Code's own and stops its end-of-turn offer; or 100000 to 1000000 tokens
-    mcp: [github]                             # MCP servers all bots use (bot stanza merges, not replaces)
+    connectors: [github]                      # services all bots use: library/connectors/<name>/ (bot stanza merges, not replaces)
     guardrails: [no-push-main, no-destructive-git, pii-protection, no-fabrication, no-merge-own-pr]
     # worker-lifecycle is the ack/report doctrine's canonical owner — several
     # default protocols cite its Step 2, and it self-scopes (fires only on
@@ -87,6 +87,7 @@ fleet:
       token_env: TELEGRAM_BOT_TOKEN            # shared token (most fleets use one bot token)
       require_mention: true                    # workers respond to @-mentions only
     sandbox:
+      # While enabled is false, network_allowed_domains and filesystem_allow_write are not applied.
       enabled: false                         # disable sandbox per-bot (overrides global settings.json)
       auto_allow_bash: true                  # don't prompt for bash in sandbox mode
       network_allowed_domains:               # domains all bots may access without prompts
@@ -131,7 +132,7 @@ fleet:
       manages: [eng-1, reviewer-1]            # bot_ids this bot manages (generates Org Structure section)
       # voice: voices/erlich-bachman.md                 # uncomment to add a personality overlay
       skills: [dispatch, fleet-pulse, fleet-status, lifecycle, prs, status, selfcheck, sweep, restart]
-      mcp: [github, notion, slack]              # merges with defaults — github from defaults, notion+slack added
+      connectors: [notion, slack]               # merges with defaults — github from defaults, notion+slack added
       protocols: [dispatch, consensus-loop, fleet-observability, fleet-dispatch-capability, canary-rollout]
       guardrails: [merge-policy-human]
       telegram:
@@ -212,9 +213,11 @@ fleet:
 #       - path: /var/lib/vendor-tool/**
 #         purpose: vendored CLI tree the bot shells out to
 #
-#     # integrations — usage docs from library/integrations/ (auto-paired with mcp by default)
-#     # An explicit list adds to auto-pairing; it never replaces it. Omit it to let mcp drive it.
-#     integrations: [neon, railway, vercel]
+#     # connectors — the services the bot works with. Each brings its server and its guide, whichever it has.
+#     connectors:
+#       - neon                                  # a guide alone, for a CLI
+#       - gws: {instances: [personal, work]}    # one server for each account
+#       - notion: {server: false}               # the guide without the server
 #
 #     # brief — the SessionStart boot brief (#904 M1, epic #1102 R3). DEFAULT
 #     # OFF. When armed, the composer adds a SessionStart hook (sources:

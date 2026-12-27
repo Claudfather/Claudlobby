@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from ..command_result import CommandFailure, CommandOutput
 from ..reference_hints import note_prefix, uuid_shape
@@ -33,6 +33,17 @@ def _lines(view) -> tuple[str, ...]:
                                                  for key in ("carrier", "account", "binding_revision")
                                                  if key in view.provenance))
     return tuple(lines)
+
+
+def _record(view) -> dict:
+    """The record as its reader gets it: a bot's names the recipient, not the way to its window."""
+    from ..operation_context import is_generated_caller
+
+    record = asdict(view)
+    if is_generated_caller():
+        for part, name in (("route", "peer_destination"), ("route", "manager_destination"), ("provenance", "account")):
+            (record[part] or {}).pop(name, None)
+    return record
 
 
 def _operator_message(destination, view, identity, recipient, stamp):
@@ -70,7 +81,7 @@ def _operator_message(destination, view, identity, recipient, stamp):
         route = resolve_message_route(peer.removeprefix("bot:"), root=ctx.root,
                                       fleet=destination.fleet.name, package=destination.paths.package,
                                       caller_context=ctx)
-        if not same_native_route(view.route, route.receipt_binding()):
+        if not same_native_route(view.route, route.receipt_binding(), view.operation):
             raise MessageScopeMismatch
         return observe_message(ctx, view, route.peer, route.peer_fleet_uid).summary(destination.fleet.name)
     except (MessageScopeMismatch, MessageContextError, MessageQueryError, OperationContextError) as exc:
@@ -111,6 +122,7 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
     from ..paths import InvalidPathSelector
     from ..releases import ReleaseError
     from ..request_queries import RequestQueryError, read_request
+    from ..waiting_messages import standing
 
     release_id = None
     try:
@@ -151,8 +163,15 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
                        message="active request selection changed during read")
         if identity is not None:
             return message
-        data = {"fleet": destination.fleet.name, "request": asdict(view), **selected.provenance}
-        lines = note_prefix(data, _lines(view), request_id, view.request_id)
+        record = _record(view)
+        data = {"fleet": destination.fleet.name, "request": record, **selected.provenance}
+        lines = note_prefix(data, _lines(replace(view, provenance=record["provenance"])), request_id,
+                            view.request_id)
+        waits = standing(destination.paths.root, view.message_id) if view.message_id else None
+        if waits is not None:
+            data["waiting"] = waits
+            lines += (f"waits until its recipient is free, at the latest until {waits['held_until']}, "
+                      f"with {waits['waiting_before']} before it",)
         if message is not None:
             data["message"] = message
             # Native paths from the frozen route stay private.

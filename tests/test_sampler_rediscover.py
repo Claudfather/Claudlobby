@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from claudlobby.plane import sampler as sampler_module
-from claudlobby.plane.sampler import PaneSampler, team_live
+from claudlobby.plane.sampler import PaneSampler, look_once, team_live
 from tests.test_plane_grid import _bot, _fake_tmux
 
 
@@ -85,3 +85,14 @@ def test_a_team_started_after_discovery_is_up_within_seconds(tmp_path, monkeypat
             await poll.stop()
 
     assert asyncio.run(run()) == "up"
+
+
+def test_one_look_reads_the_named_panes_once_and_says_which_are_down(tmp_path, monkeypatch):
+    tmux = _fake_tmux(tmp_path, 'echo x >> "$0.looks"; [ "$2" = com.test.lead ] && echo "a screen" || exit 1')
+    panes = [{"fleet": "web-app", "bot": bot, "socket": f"com.test.{bot}"} for bot in ("lead", "ivo")]
+    monkeypatch.setattr(sampler_module.shutil, "which", lambda name: str(tmux))
+    seen = {row["bot"]: row for row in look_once(tmp_path, panes)}
+    assert {bot: row["status"] for bot, row in seen.items()} == {"lead": "up", "ivo": "down"}
+    assert len((tmp_path / "fake-tmux.looks").read_text().split()) == 2
+    monkeypatch.setattr(PaneSampler, "available", False)
+    assert look_once(tmp_path, panes) == []

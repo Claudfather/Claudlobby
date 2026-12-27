@@ -218,14 +218,13 @@ def test_the_hook_is_matched_to_the_github_servers_tools_only():
 
     import yaml
 
-    for source in ("claudlobby/system.yaml", "system.yaml.example"):
-        hooks = yaml.safe_load((GUARD.parents[2] / source).read_text())["defaults"]["hooks"]["PreToolUse"]
-        matcher, = [h["matcher"] for h in hooks if "gh-mention-guard.sh" in json.dumps(h)]
-        for tool in ("mcp__github__add_issue_comment", "mcp__github-app__create_pull_request",
-                     "mcp__plugin_github_github__update_issue"):
-            assert re.fullmatch(matcher, tool), (source, tool)
-        for tool in ("Bash", "mcp__plugin_telegram_telegram__reply", "Write"):
-            assert not re.fullmatch(matcher, tool), (source, tool)
+    system = yaml.safe_load((GUARD.parents[2] / "claudlobby/system.yaml").read_text())
+    matcher, = [h["matcher"] for h in system["defaults"]["hooks"]["PreToolUse"] if "gh-mention-guard.sh" in json.dumps(h)]
+    for tool in ("mcp__github__add_issue_comment", "mcp__github-app__create_pull_request",
+                 "mcp__plugin_github_github__update_issue"):
+        assert re.fullmatch(matcher, tool), tool
+    for tool in ("Bash", "mcp__plugin_telegram_telegram__reply", "Write"):
+        assert not re.fullmatch(matcher, tool), tool
 
 
 def test_a_server_that_is_not_github_is_left_alone(tmp_path):

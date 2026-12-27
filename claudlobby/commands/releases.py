@@ -221,10 +221,86 @@ def _summary(plan, changes: list[dict]) -> dict:
     return summary
 
 
+def _installed_text(change) -> tuple[str | None, str | None]:
+    """The file that a render was compared with, as (text, None), or (None, None) when there was none.
+    If it cannot be read as it was then: (None, reason)."""
+    path, before = Path(change.target), change.before["node"]
+    if before["kind"] not in ("file", "absent"):
+        return None, "the installed CLAUDE.md is not a plain file"
+    try:
+        content = path.read_bytes() if stat.S_ISREG(path.lstat().st_mode) else None
+    except FileNotFoundError:
+        return None, None if before["kind"] == "absent" else "the installed file is gone"
+    except OSError as exc:
+        return None, f"the installed file cannot be read: {exc.strerror}"
+    found = None if content is None else hashlib.sha256(content).hexdigest()
+    if found is None or found != before.get("sha256"):
+        return None, ("the new file is already installed" if found == change.after["sha256"]
+                      else "the installed file changed after this render was made")
+    try:
+        return content.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "the installed file is not UTF-8 text"
+
+
+def _claude_md(rendered) -> list[dict] | None:
+    """Each bot's CLAUDE.md in characters, as installed and as this render has it, and the parts that grow.
+    Shown before an operator approves; nothing is refused for its size. None as in `_summary`."""
+    from ..prompt_parts import growth
+    owned = rendered.effects.get("bot_paths")
+    if not isinstance(owned, dict):
+        return None
+    changes, rows = {change.target: change for change in rendered.changes}, []
+    for bot, paths in sorted(owned.items()):
+        row = {"bot": bot, "before": None, "after": None, "grew": [], "reason": None}
+        change = changes.get(os.path.join(paths[0], "CLAUDE.md"))
+        if change is None or change.after["kind"] != "file":
+            row["reason"] = "this render has no CLAUDE.md for it"
+        else:
+            new = rendered.content(change).decode("utf-8")
+            old, row["reason"] = _installed_text(change)
+            row["after"] = len(new)
+            if old is not None:
+                row.update(before=len(old), grew=growth(old, new))
+        rows.append(row)
+    return rows
+
+
+def _growth_lines(rows) -> list[str]:
+    """The bots whose CLAUDE.md grows, each with the parts that grew most; --json has every bot and part."""
+    from ..prompt_parts import LARGEST
+    if rows is None:
+        return ["How much each bot's CLAUDE.md grows is not known, since this plan records no bot paths."]
+    grows, unknown, lines = 0, 0, []
+    for row in rows:
+        before, after = row["before"], row["after"]
+        if row["reason"] is not None:
+            unknown += 1
+            lines.append(f"  {row['bot']}: how much it grows is not known ({row['reason']})")
+        elif after > (before or 0):
+            grows += 1
+            if before is None:
+                lines.append(f"  {row['bot']}: new, {after:,} characters")
+                continue
+            lines.append(f"  {row['bot']}: {before:,} -> {after:,} characters (+{after - before:,})")
+            others = after - before
+            for part in row["grew"][:LARGEST]:
+                more = part["after"] - (part["before"] or 0)
+                others -= more
+                lines.append(f"    +{more:,} {part['part']}" + (" (new)" if part["before"] is None else ""))
+            if others or len(row["grew"]) > LARGEST:
+                lines.append(f"    {'+' if others > 0 else ''}{others:,} in other parts")
+    if not lines:
+        return ["No bot's CLAUDE.md grows."]
+    not_known = f", not known for {unknown}" if unknown else ""
+    return [f"CLAUDE.md grows for {grows} of {len(rows)} bots{not_known}:", *lines]
+
+
 def _render_data(rendered) -> dict:
     changes = _changes(rendered)
     return {"config_fingerprint": rendered.fingerprint, "source_revision": rendered.revision,
             "fleets": list(rendered.fleets), "changes": changes, "summary": _summary(rendered, changes),
+            "claude_md": _claude_md(rendered),
             "effects": {"restart_bots": rendered.effects.get("restart_bots", []),
                         "restart_reason": rendered.effects.get("restart_reason")}}
 
@@ -248,6 +324,7 @@ def _review_lines(data) -> tuple[str, ...]:
         lines.append(f"Content changes reach {len(summary['content_bots'])} of {len(bots)} bots: "
                      f"{', '.join(summary['content_bots']) or 'none'}; paths outside bot directories: "
                      f"{summary['content_outside_bots']}.")
+    lines.extend(_growth_lines(data["claude_md"]))
     reason = data["effects"]["restart_reason"]
     lines.append(f"Declared restart scope: {len(bots)} bots" + (f": {reason}." if reason else "."))
     return tuple(lines)

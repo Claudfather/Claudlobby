@@ -23,7 +23,8 @@ The published snapshot excludes pending edits and unrelated vault manifests.
 Operators see all published fleets even with a default fleet in the environment.
 Use an explicit `--fleet` to narrow the list. Generated callers stay in their own
 fleet. A ready session does not prove message delivery. Activity uses the latest
-heartbeat. An absent session shows `down` even without a heartbeat.
+heartbeat. An absent session shows `down` even without a heartbeat, or
+`restarting` while an update has the bot down and will bring it back.
 When a session cannot be observed, exit 6 preserves available
 rows and reports the unknown count, even when `--running` hides those rows.
 Coverage always counts the whole selected roster.
@@ -67,20 +68,26 @@ claudlobby canary down <ID>  # only the ID printed by up or list; up prints this
 # Operations
 claudlobby bot start <bot>  # start a declared bot through the lifecycle owner; one that waits at Claude's first-use screens is started again
 claudlobby bot start <bot> --adopt  # checkpoint and resume a ready orphan under supervision
-claudlobby fleet start  # enroll and start the selected fleet's bots
+claudlobby fleet start  # enroll and start the selected fleet's bots; on Linux they come up together, also when this command is ended before they are up
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
 claudlobby --fleet F fleet pause --reason "…"  # hold the check-in beat until resume (a person or the fleet's manager); no bot is stopped, and other timers keep running (the health check, scheduled briefings, the audit sweep)
 claudlobby --fleet F fleet resume  # end the pause; a manager cannot end one that a person set
+claudlobby bot leave-alone <bot> --reason "…" [--for 4h]  # nothing restarts or stops this bot before then (72h at most), so that somebody can look at it
+claudlobby bot leave-alone <bot> --end  # take that note away
 claudlobby bot status <name>  # one bot in detail
 claudlobby bot capabilities <name>  # one bot's effective skills, plugins and other equipment
 claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it
 claudlobby host env tiers [--bot <name>]  # which .env files are read, without their values
 claudlobby host job show <job>  # one host job's effective settings
+claudlobby host job status  # which timed jobs ran when planned, and which were missed
 claudlobby host channels check  # computer-wide channel-plugin approvals; "approve" writes them
 claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
+claudlobby host boots  # each start of this computer on record, and whether an orderly shutdown had begun before it
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
+claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
+claudlobby host usage-reading show  # the readings that stand now, with their age
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
@@ -93,13 +100,16 @@ claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # expli
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
+claudlobby event list --host  # the events recorded for this computer, with their text; from your own shell, a bot is refused
+claudlobby event list --all-fleets  # every fleet's events, newest first, each with its fleet, also a fleet with no folder here now; from your own shell, a bot is refused
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
+claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
-claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot
+claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
 claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
 
@@ -121,6 +131,23 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <status|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## Leave a bot alone for now
+
+Somebody who looks into why a bot misbehaves needs its session as it is. `bot leave-alone BOT --reason TEXT` asks for that, for 4 hours or for as long as `--for` says, 72 hours at most. Until then `bot restart`, `bot start`, `bot stop` and `bot compact` refuse for this bot, also when it asks itself, and name who asked for the note, why and until when. `fleet restart`, `fleet start`, `fleet stop`, the weekly and the rolling restart and a key change leave it out and say so. Keepalive does not restart it, also when its session is gone, and holds back the reload that it would type. A compaction that the bot asked for before the note and that still waits is not done. If the bot asked for it with `--carry-on`, a line tells it so once its turn is over, and until when it is left alone; if the note is over by then, the compaction is done after all.
+
+The note is for one session. It is over at its end, when somebody takes it away with `--end`, or as soon as the bot has a new session.
+
+It does not hold everything back:
+
+- **A host update restarts the bot**, as every other one, and the note is over then.
+- **A stop of the whole team on the website stops it too,** and takes the note away.
+- **Alerts go on.** When its session is gone or its service is down, the alert says that the bot is left alone and until when.
+- **Messages still reach the bot,** and Claude Code still compacts a full conversation by itself.
+
+`fleet status` shows the note, and so does the manager's full brief. The short brief, which a manager with `brief: on_start` in `fleet.yaml` gets at a fresh start and after a compaction, names the bots with a note in one line, and until when. A note can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note counts until its own end, and never longer than 72 hours from the time of its file.
+
+Only the line that `bot leave-alone` writes is read as a note. Anything else in its place counts as a note that can't be read, for 72 hours from the time of its file, and a person can take it away with `--end`. A note whose reason breaks the rules of `bot leave-alone` also counts as one that can't be read, but only until its own end; with an empty reason, for the 72 hours.
 
 ## A team's keys
 
@@ -155,6 +182,15 @@ to restart the bots that still have the old one, and restart only those you name
   get them. It takes none that a line of a `.env` may set already in a form that it cannot read, and none that a bot with
   another key would get too, and says why. In the second case it names the command that takes the key, and what goes with it,
   for one bot alone.
+- **Addresses.** Some values say where a key is sent, such as `HA_URL` for Home Assistant. When one changes, the keys that
+  the bots have already go to the new address too. The summary shows that address in full, and names each such key and the
+  bots that will send it there. Such a key is sent nowhere new before your `yes`: `set` tests it there right after the
+  save, before it offers the restarts. A key that you give in the same command is tested before the question, as always. A
+  bot with a key of its own keeps that one, so the summary names that key too. `remove` says the same when a removal
+  uncovers another level's address or the provider's usual one. A password in an address, and
+  what follows a `?`, are not shown. When nothing says whether a value is an address, the summary says what follows if it is one.
+- **Values with a form.** `set` asks again for a value that its provider's test would not take, such as a Snowflake account
+  name with a space, and says what the value is. One from `--stdin` or a file is refused for the same reason.
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
   them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
 - **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
@@ -256,6 +292,37 @@ When a key that a bot needs is not set, or a key's last test failed, the last li
 steps](runbooks/replace-a-key.md).
 
 A bot that asks sees no part of a value, and for what only a person may do it reads that a person does it.
+
+`message send --when-idle [MINUTES]` and `message reply --when-idle [MINUTES]` are for bots. When the other bot is free, the
+message goes in at once. Otherwise the command returns with `delivery=held`, `held_for=idle`, `held_until` and
+`waiting_before`, and the framework types the message once the bot is between turns with an empty input box. It goes in once,
+behind older messages that wait for the same bot. While a menu, typed text, a usage limit or a restart has the bot, it goes on
+waiting. A message without the option goes in before it. The same command with the same request UUID says how the message
+stands and sends nothing; `message receipt` and `request show` say it under `waiting`. When the time is over, or the bot is
+stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, or whose
+session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
+`state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
+other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
+nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.
+
+`assignment deliver ASSIGNMENT_ID --when-idle [MINUTES]` lets the instructions of an assignment wait in the same way, in one
+line with the messages for that bot. They go in only while the assignment is still that bot's. So the wait also ends when the
+assignment ends or goes to another bot, and when its deadline passes; a deadline that is moved in time moves that end with it.
+Newer instructions for the same assignment, with the option or without it, take the place of those that wait, and the answer
+names them under `replaces`. This is also so when the newer ones then don't go in: the bot has neither, and the failed answer
+says that you deliver the newer ones again. While they wait, `instructions_state` reads `waits`. When the deadline has passed
+already, the option is refused.
+
+When another bot leads the team by the time the wait is over, a message still goes to the bot it names, and instructions still
+go in while their assignment is that bot's. The bot that led before can't give new ones, nor repeat the command of those that
+wait; `request show` tells how they stand.
+
+After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
+`projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch
+it stands on and the days, and `--json` has the same under `checkout`: the work may begin on old code. The bot is told nothing
+new, nothing is fetched, and the delivery stays as it is. The look reads small files of git and no network, so it doesn't know
+how much is missing. A fetch that failed, or that brought one branch only, counts as a fetch too. When the task names no
+repository, when the age of a checkout can't be told, or when there are very many folders, there is no line.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

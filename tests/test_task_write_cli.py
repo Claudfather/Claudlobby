@@ -845,6 +845,15 @@ def test_a_close_at_the_floor_asks_for_the_callers_compaction_and_one_under_it_d
     assert data["readings"]["floor"] == 250_000
 
 
+def test_a_close_asks_for_nothing_while_the_bot_is_left_alone(closing):
+    from claudlobby import leave_alone
+
+    leave_alone.leave(closing.root / "runtime/bots/worker", by="operator", reason="a look", seconds=3600)
+    closing.context(600_000)
+    assert closing.report("complete", closing.assigned())["compaction_request"] == "left_alone"
+    assert closing.request() is None and closing.rows() == 0
+
+
 def test_progress_and_block_ask_for_nothing(closing):
     assignment = closing.assigned()
     closing.context(600_000)

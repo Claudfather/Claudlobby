@@ -32,16 +32,22 @@ CACHES = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".DS_Store", 
 #: Folders that hold keys, whatever is in them.
 _KEY_FOLDERS = (".ssh", ".gnupg", ".kube", ".env")
 #: How a file that surely holds keys is named, and one that may. Compared in lower case, without spaces around.
+#: `.credentials.json` is Claude's own sign-in file; copies of it, and `.device-keys.json`, can lie beside it.
 _KEYS = re.compile(r"(?!.*\.(pub|go|py|js|ts|rb|rs|java|c|h|cpp|cs|php|swift|kt|sh|md|html)$)"
                    r"id_(rsa|dsa|ecdsa|ed25519)([^a-z].*)?"
-                   r"|credentials(\.json)?|\.netrc|_netrc|\.pgpass|\.pypirc|\.git-credentials|\.htpasswd|\.dev\.vars"
+                   r"|\.?credentials(\.json)?|\.credentials\.json[^a-z].*|\.device-keys\.json"
+                   r"|\.netrc|_netrc|\.pgpass|\.pypirc|\.git-credentials|\.htpasswd|\.dev\.vars"
                    r"|service[-_]?account(?!s).*\.json|.*firebase-adminsdk.*\.json|client_secret.*\.json|authkey_.*\.p8"
                    r"|.+\.(p12|pfx|jks|keystore|ppk)", re.DOTALL)
 _MAYBE = re.compile(r"service[-_]?account.*\.json|.+\.(pem|key|p8|tfvars|tfstate|tfstate\.backup)|\.npmrc"
-                    r"|secrets?\.(json|ya?ml|toml|ini|env)", re.DOTALL)
+                    r"|secrets?\.(json|ya?ml|toml|ini|env|txt)|\.secrets(\.toml)?", re.DOTALL)
 _ENV = re.compile(r"\.env([^a-z].*)?|.+\.env", re.DOTALL)
 #: A file in a folder called `credentials` that could be one, not source code.
 _DATA = re.compile(r".+\.(json|ya?ml|txt|ini|toml)", re.DOTALL)
+#: Every file in a folder called `.secrets` may hold a key, and so may one named `...credentials.json`. Not so the
+#: files that only keep such a folder, or a name that says the file only shows what one looks like.
+_KEEPS = re.compile(r"\.git(ignore|keep|attributes)|readme(\..*)?", re.DOTALL)
+_EXAMPLES = ("example", "sample", "template", "schema")
 #: Last words in an `.env` file's name that say it only shows what belongs in one.
 _SHOWS = {"example", "sample", "template", "dist", "defaults", "test", "schema"}
 _BUSY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply")
@@ -106,6 +112,13 @@ def place(path: str, home: str, private) -> str | None:
     return None
 
 
+def only_shows(path: str) -> bool:
+    """Whether the name says the file only shows what belongs in an `.env` file, as `.env.example` does."""
+    last = path.lower().rstrip("/").split("/")[-1].strip()
+    words = [word for word in re.split(r"[^a-z]+", last) if word not in ("", "env", "copy")]
+    return bool(_ENV.fullmatch(last) and words and words[-1] in _SHOWS)
+
+
 def key_kind(path: str) -> str | None:
     """Whether the names on *path* say that it holds keys: "key", "maybe" or None."""
     parts = [part.strip() for part in path.lower().rstrip("/").split("/")]
@@ -113,8 +126,7 @@ def key_kind(path: str) -> str | None:
     if any(part in _KEY_FOLDERS for part in parts):
         return "key"
     if _ENV.fullmatch(last):
-        words = [word for word in re.split(r"[^a-z]+", last) if word not in ("", "env", "copy")]
-        return "maybe" if words and words[-1] in _SHOWS else "key"
+        return "maybe" if only_shows(last) else "key"
     if _KEYS.fullmatch(last):
         return "key"
     if ".aws" in parts:
@@ -122,6 +134,10 @@ def key_kind(path: str) -> str | None:
         signs_in = not inside or inside[0] in ("sso", "cli", "config") or last.startswith("credentials")
         return "key" if signs_in else "maybe"
     if _MAYBE.fullmatch(last) or last.startswith(".env") or "credentials" in parts[:-1] and _DATA.fullmatch(last):
+        return "maybe"
+    if any(word in last for word in _EXAMPLES):
+        return None
+    if last.endswith("credentials.json") or ".secrets" in parts[:-1] and not _KEEPS.fullmatch(last):
         return "maybe"
     return None
 

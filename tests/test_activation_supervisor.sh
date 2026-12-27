@@ -43,12 +43,12 @@ systemctl() {
         mask) if [ "$SHADOW" = 0 ]; then load=masked; enabled=masked-runtime; fi ;;
         stop) if [ "$STOP_SETTLE" -gt 0 ]; then active=deactivating; else active="${STOP_RESULT:-inactive}"; fi ;;
         unmask) load=loaded; enabled="$old_enabled"; rm -f "${XDG_RUNTIME_DIR:-$T/no-runtime}/systemd/user/$target" ;;
-        start) active=active ;;
+        start) active=active; [ "$2" != --no-block ] || active=activating ;;
         disable)  # what a stop can leave: a failed unit, processes, an unreadable state
             active="${STOP_RESULT:-inactive}"; group="${STOP_GROUP-$group}"
             main_pid="${STOP_MAIN_PID-${main_pid:-0}}"; control_pid="${STOP_CONTROL_PID-${control_pid:-0}}"
             QUERY_FAIL="${STOP_QUERY_FAIL:-$QUERY_FAIL}" ;;
-        enable) active=active ;;
+        enable|restart) active=active ;;
         reset-failed) [ "$active" != failed ] || active=inactive ;;
         daemon-reload) ;;
         *) return 98 ;;
@@ -184,7 +184,12 @@ STOP_RESULT=""
     load=loaded; enabled=enabled; active=active; STOP_RESULT=inactive; : > "$TRACE"
     expect 0 svc_activation_pause "$file" "$target" 'enabled loaded active' "$$" bot-owned "$T/bot" worker "$T"
     [ "$(cat "$TRACE")" = "$(printf 'mask --runtime worker.service\nprivate-server retired\nstop worker.service')" ]
-    STOP_RESULT=failed
+    # Between two tries of a start that is turned away, the unit is masked and stopped too: that ends its tries.
+    load=loaded; enabled=enabled; active=activating; sub=auto-restart; group=""; STOP_RESULT=inactive; : > "$TRACE"
+    expect 0 svc_activation_pause "$file" "$target" 'enabled loaded active' "$$" bot-owned "$T/bot" worker "$T"
+    [ "$(cat "$TRACE")" = "$(printf 'mask --runtime worker.service\nprivate-server retired\nstop worker.service')" ]
+    [ "$load $active" = 'masked inactive' ]
+    sub=""; group=/user.slice/worker.service; STOP_RESULT=failed
     for refusal in main control children unknown mask reset foreign private; do
         load=loaded; enabled=enabled; active=active; main_pid=0; control_pid=0
         CHILDREN=""; CHILD_UNKNOWN=0; PRIVATE_UNKNOWN=0; FAIL_ACTION=""; SHADOW=0; : > "$TRACE"
@@ -248,6 +253,17 @@ loop_result=$(svc_bot_disenroll_exact "$loop_source" "$loop_installed" "$target"
 expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
 [ -f "$loop_installed" ]
 [ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nreset-failed worker.service\nenable --now worker.service')" ]
+# A start that is only asked for does not wait, however the unit was found.
+for found in inactive failed active; do
+    load=loaded; active="$found"; sub="$found"; : > "$TRACE"
+    expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target" "$T/loop-bot" operator ask
+    case "$found" in
+        inactive) asked='enable --now --no-block worker.service' ;;
+        failed) asked=$(printf 'reset-failed worker.service\nenable --now --no-block worker.service') ;;
+        active) asked=$(printf 'enable worker.service\nrestart --no-block worker.service') ;;
+    esac
+    [ "$(grep -v daemon-reload "$TRACE")" = "$asked" ] || { echo "FAIL: ask, $found: $(cat "$TRACE")"; exit 1; }
+done
 
 # A stop that leaves the unit failed resets it before it removes the file. The
 # unit's processes are looked for in the cgroup it had before the stop, which
@@ -394,6 +410,14 @@ expect 3 svc_activation_start "$file" "$target" 2>/dev/null
 rm "$MASK_FRAGMENT"; : > "$TRACE"
 [ "$(svc_activation_start "$file" "$target")" = start-requested ]
 [ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nstart worker.service')" ]
+# Only asked for: systemd is told not to wait, and a unit that is still on its way up is no fault.
+active=inactive; : > "$TRACE"
+[ "$(svc_activation_start "$file" "$target" "" "" ask)" = start-requested ]
+[ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nstart --no-block worker.service')" ]
+load=masked; enabled=masked-runtime; active=inactive; ln -s /dev/null "$MASK_FRAGMENT"
+: > "$TRACE"; expect 0 svc_activation_resume "$file" "$target" 'enabled loaded active' "" "" ask
+[ "$(cat "$TRACE")" = "$(printf 'unmask --runtime worker.service\nstart --no-block worker.service')" ]
+[ "$active" = activating ]; active=active
 unset MASK_FRAGMENT XDG_RUNTIME_DIR
 # The abort reload helper only reloads the user manager; it is Linux-only.
 : > "$TRACE"; expect 0 svc_activation_reload; [ "$(cat "$TRACE")" = daemon-reload ]

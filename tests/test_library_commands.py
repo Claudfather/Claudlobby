@@ -47,7 +47,7 @@ def test_list_json_preserves_nested_overlay_precedence_and_other_categories(monk
     assert items["voices", "nested/voice.md"] == "overlay"
     assert items["voices", "old.md"] == "overlay"
     assert ("voices", "CLAUDE.md") not in items and ("voices", "AGENTS.md") not in items
-    assert any(kind == "mcp" and source == "base" for (kind, _name), source in items.items())
+    assert any(kind == "connectors" and source == "base" for (kind, _name), source in items.items())
     assert items["tools", "custom"] == "overlay"
 
 
@@ -90,7 +90,7 @@ def test_list_covers_every_library_directory_that_holds_items(monkeypatch, tmp_p
             and not path.stem.lower().startswith("readme")
             for path in directory.rglob("*"))}
     assert "principles" in holding_items
-    assert holding_items - listed == set()
+    assert holding_items <= listed
 
 
 def test_create_json_never_prompts_and_preview_stays_in_overlay(monkeypatch, tmp_path, capsys):

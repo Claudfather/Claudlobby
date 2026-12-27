@@ -113,6 +113,18 @@ def _failed_row(root):
     return rows, failed[0]
 
 
+def test_a_page_in_place_of_a_reply_is_named_by_its_size_in_the_record_and_the_log(tmp_path, *, scratch_plane_env):
+    root, env = _host(tmp_path, scratch_plane_env=scratch_plane_env)
+    page = "<p>No way to https://api.telegram.org/bot123:ABC/sendMessage</p>"
+    _write_exec(tmp_path / "stubs" / "curl", f"#!/bin/bash\nprintf '%s' '{page}'\n")
+    with _serving(root, scratch_plane_env) as socket:
+        r = _fire(root, {**env, "PLANE_SOCKET": str(socket)})
+    _, data = _failed_row(root)
+    words = f"error: the answer was not Telegram's JSON, {len(page)} characters)"
+    assert words in data["detail"] and words in r.stderr
+    assert "No way to" not in data["detail"] + r.stderr
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_an_unreadable_token_file_is_a_verdict_not_a_script_error(tmp_path, *, scratch_plane_env):
     # The shared parser returns non-zero when it cannot open the file; unguarded

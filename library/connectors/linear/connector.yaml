@@ -1,0 +1,37 @@
+title: Linear MCP
+
+server:
+  type: http
+  url: https://mcp.linear.app/mcp
+  headers:
+    Authorization: Bearer ${API_KEY}
+  keys:
+    API_KEY:
+      description: >-
+        Linear API key (Settings > Security & access > API keys). Passed as a Bearer token; selects the workspace, so
+        a second workspace is a second instance rather than a different URL.
+      level: fleet
+      secret: true
+      scope: instance
+      docs:
+        - https://linear.app/developers/graphql
+        - https://linear.app/developers/rate-limiting
+        # The error types, from Linear's own client.
+        - https://raw.githubusercontent.com/linear/linear/master/packages/sdk/src/error.ts
+      read: 2026-12-19
+      check:
+        kind: graphql
+        request: POST https://api.linear.app/graphql
+        send: {Authorization: "${API_KEY}"}
+        query: "query{issues(first:1){nodes{id}}}"
+        error: errors.0.extensions.type
+        codes:
+          rejected: [authentication error]
+          lacks_permission: [forbidden, feature not accessible]
+          no_answer: [ratelimited, internal error, network error, lock timeout]
+        needs: read the workspace's issues
+  tools:
+    all:
+      [list_issues, get_issue, create_issue, update_issue, list_my_issues, list_comments, create_comment,
+       list_projects, get_project, create_project, update_project, list_teams, get_team, list_users, get_user,
+       list_issue_statuses, get_issue_status, list_issue_labels, list_documents, get_document, search_documentation]

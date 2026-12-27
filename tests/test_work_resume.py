@@ -46,6 +46,15 @@ PROMPT = (
     "you have no manager."
 )
 
+#: What turn-marker.sh notes at the end of a turn that left work running in the background (tests/test_turn_marker.py),
+#: and the line that a restart then owes the bot.
+NOTE = 'background\n2\nshell "run the new tests"; monitor "watch the pull request\'s jobs"\n'
+CUT_PROMPT = (
+    "Recovery check: a restart ended your session while work you had put in the background was still running: "
+    'shell "run the new tests"; monitor "watch the pull request\'s jobs". '
+    "It may not have finished, and no notice of its end will come."
+)
+
 REFUSED_PROMPT = PROMPT.replace("a restart cut off your last turn", "Claude refused your sign-in during your last turn")
 
 
@@ -130,6 +139,70 @@ def test_a_fresh_start_owes_nothing_and_drops_the_flag(bot, owed):
         (bot / "data/.interrupted").touch()
     _start(bot, "fresh")
     assert _data(bot) == []
+
+
+# --- the last turn had ended, and work it had put in the background still ran (#3433)
+
+def _left_running(bot: Path, note: str = NOTE) -> Path:
+    path = bot / "data/.turn-tasks"
+    path.write_text(note)
+    path.chmod(0o600)
+    return path
+
+
+def test_a_resumed_start_that_ended_background_work_owes_a_line(bot):
+    _left_running(bot)
+    _start(bot, "resume")
+    assert _data(bot) == [".interrupted"] and _owed(bot) == NOTE
+    assert (bot / "data/.interrupted").stat().st_mode & 0o777 == 0o600
+    _start(bot, "resume")
+    assert _owed(bot) == NOTE, "still owed after one more restart"
+
+
+@pytest.mark.parametrize("before, owed", [(".turn-open", ""), (".interrupted", "")])
+def test_a_turn_cut_off_is_owed_as_that(bot, before, owed):
+    _left_running(bot)
+    (bot / "data" / before).touch()
+    _start(bot, "resume")
+    assert _data(bot) == [".interrupted"] and _owed(bot) == owed
+
+
+def test_a_refused_message_is_owed_as_that_whatever_ran_in_the_background(bot):
+    _refuse(bot)
+    _left_running(bot)
+    _start(bot, "resume")
+    assert _owed(bot) == "signed-out\n" and not (bot / "data/.turn-tasks").exists()
+
+
+@pytest.mark.parametrize("later", [".turn-input", ".last-tool-call"])
+def test_a_note_from_before_the_last_turn_owes_nothing(bot, later):
+    """That turn was cancelled, so it wrote no note of its own, and what ran before it may have ended since."""
+    os.utime(_left_running(bot), (1, 1))
+    (bot / "data" / later).touch()
+    _start(bot, "resume")
+    assert _data(bot) == [later]
+
+
+def test_a_fresh_start_owes_no_line_for_background_work(bot):
+    _left_running(bot)
+    _start(bot, "fresh")
+    assert _data(bot) == []
+
+
+@pytest.mark.parametrize("mode", ["resume", "fresh"])
+@pytest.mark.parametrize("how", ["folder", "empty", "read only"])
+def test_no_note_can_stop_a_start(bot, how, mode):
+    if how == "folder":
+        (bot / "data/.turn-tasks").mkdir()
+    else:
+        _left_running(bot, "" if how == "empty" else NOTE)
+    if how == "read only":
+        (bot / "data").chmod(0o500)
+    try:
+        _start(bot, mode)
+    finally:
+        (bot / "data").chmod(0o700)
+    assert not (bot / "data/.interrupted").exists()
 
 
 REFUSED = _payload("StopFailure", error="authentication_failed")
@@ -276,7 +349,7 @@ def _resume_log(rig: Rig) -> list[str]:
 
 def test_the_prompt_is_the_plans_text_with_no_time_in_it():
     assert f'_WORK_RESUME_PROMPT="{PROMPT}"' in (LIB / "keepalive.sh").read_text()
-    assert not re.search(r"\d", PROMPT)
+    assert not re.search(r"\d", PROMPT + CUT_PROMPT)
 
 
 def test_an_idle_bot_owed_a_prompt_gets_it_once(rig):
@@ -314,6 +387,86 @@ def test_a_prompt_put_back_keeps_what_it_is_owed_for(rig):
     rig.show("idle-before-turn", on_submit="running-turn")
     rig.tick()
     assert rig.keys() == [] and not (rig.data / ".interrupted").exists()
+
+
+def test_a_bot_whose_background_work_a_restart_ended_is_told_once(rig):
+    """The line holds facts alone: what to do about them is the bot's to decide. The names stay out of the record."""
+    (rig.data / ".interrupted").write_text(NOTE)
+    rig.tick()
+    assert rig.keys() == ["TEXT " + CUT_PROMPT, "KEY Enter"]
+    assert not (rig.data / ".interrupted").exists()
+    [row] = rig.rows("work_resume_prompt")
+    assert row["data"] == {"outcome": "submitted", "owed": "background", "jobs": 2}
+    assert rig.rows("work_resume_failed") == [] and "run the new tests" not in "".join(_resume_log(rig))
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    assert rig.keys().count("KEY Enter") == 1 and len(rig.rows("work_resume_prompt")) == 1
+
+
+def test_a_line_about_background_work_that_is_put_back_stays_whole_and_private(rig):
+    (rig.data / ".interrupted").write_text(NOTE)
+    rig.queue(_frame("idle-before-turn"), _frame("running-turn"))
+    rig.tick()
+    assert rig.keys() == []
+    assert (rig.data / ".interrupted").stat().st_mode & 0o777 == 0o600
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    assert rig.keys() == ["TEXT " + CUT_PROMPT, "KEY Enter"]
+
+
+def _turn_ended(rig: Rig, after_s: int) -> None:
+    """A turn's end, this long after the marker was left."""
+    ended = (rig.data / ".interrupted").stat().st_mtime_ns + after_s * 10**9
+    (rig.data / ".turn-ended").write_text("Stop\n")
+    os.utime(rig.data / ".turn-ended", ns=(ended, ended))
+
+
+@pytest.mark.parametrize("owed, after_s, sent", [
+    (NOTE, 5, []), (NOTE, -5, [CUT_PROMPT]), (NOTE, 0, [CUT_PROMPT]), ("", 5, [PROMPT])])
+def test_a_turn_since_the_restart_drops_only_a_line_about_background_work(rig, owed, after_s, sent):
+    """The bot has worked since the restart, and may have started the same job again."""
+    (rig.data / ".interrupted").write_text(owed)
+    _turn_ended(rig, after_s)
+    rig.tick()
+    assert [key for key in rig.keys() if key.startswith("TEXT ")] == ["TEXT " + text for text in sent]
+    assert not (rig.data / ".interrupted").exists() and rig.rows("work_resume_failed") == []
+    assert len(rig.rows("work_resume_prompt")) == len(sent)
+    [line] = _resume_log(rig)
+    assert ("not needed" in line) == (not sent) and "run the new tests" not in line
+
+
+def test_a_line_put_back_while_a_turn_runs_is_dropped_at_its_end(rig):
+    (rig.data / ".interrupted").write_text(NOTE)
+    rig.queue(_frame("idle-before-turn"), _frame("running-turn"))
+    rig.tick()
+    assert (rig.data / ".interrupted").read_text().split() == NOTE.split()
+    _turn_ended(rig, 5)
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    assert rig.keys() == [] and not (rig.data / ".interrupted").exists()
+
+
+def test_a_line_about_background_work_that_is_not_sent_is_one_fleet_alert(rig):
+    (rig.data / ".interrupted").write_text(NOTE)
+    (rig.stub_dir / "fault").write_text("fail " + CUT_PROMPT)
+    rig.tick()
+    assert not (rig.data / ".interrupted").exists() and rig.rows("work_resume_prompt") == []
+    [alert] = rig.rows("work_resume_failed")
+    reason = alert["data"]["reason"]
+    assert reason.startswith("b1: a restart ended its session while work it had put in the background was still running, "
+                             "and keepalive could not send")
+    assert "Nothing retries" in reason and "run the new tests" not in reason
+
+
+@pytest.mark.parametrize("note", ["background\n", "background\n2\n", "background\ntwo\nshell \"a\"\n",
+                                  "background\n1\nshell \"a\"\nshell \"b\"\n"])
+def test_a_damaged_note_types_nothing(rig, note):
+    (rig.data / ".interrupted").write_text(note)
+    rig.tick()
+    assert rig.keys() == [] and not (rig.data / ".interrupted").exists()
+    assert rig.rows("work_resume_prompt") == rig.rows("work_resume_failed") == []
+    [line] = _resume_log(rig)
+    assert "cannot be read" in line
 
 
 def test_a_bot_owed_nothing_gets_no_prompt(rig):

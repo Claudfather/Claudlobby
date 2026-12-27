@@ -120,10 +120,14 @@ OPENING_MAX = 500
 def _opening_body(text):
     """The opening's text: one paragraph of at most ``OPENING_MAX`` code points, under the team goal's
     character rules (no control, line or paragraph separator, format, private-use or unassigned
-    character, the zero-width joiner aside). ``invalid_argument`` (``opening_format``) otherwise."""
+    character, the zero-width joiner aside), or the rules of the names a person gives, which it may
+    repeat (``shown_text.py``). ``invalid_argument`` (``opening_format``) otherwise."""
     from ..message_payload import MessageBody, MessagePayloadError
     from ..plane.team_start import _one_paragraph
-    if not isinstance(text, str) or len(text) > OPENING_MAX or not _one_paragraph(text):
+    from ..shown_text import has_hidden
+    from .setup import one_paragraph_goal
+    if (not isinstance(text, str) or len(text) > OPENING_MAX
+            or not _one_paragraph(text) and (not one_paragraph_goal(text) or has_hidden(text))):
         why = (f"it is {len(text)} characters, more than {OPENING_MAX}" if isinstance(text, str)
                and len(text) > OPENING_MAX else "it is empty, starts or ends with a space, or holds a line break or "
                "a control or formatting character")
@@ -263,15 +267,34 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                      kind=kind, parent_message_id=parent_message_id,
                      retry_uncertain=retry_uncertain, caller_context=caller_context,
                      require_durable_request=require_durable_request, replay_only=replay_only)
+    return _answer(result)
+
+
+def _answer(result) -> CommandOutput:
     data = result.data
     if data.get("delivery") == "held":
-        # The recipient is restarting for an update; the update delivers this once when it is back.
+        # Its recipient is restarting for an update, or is not free (--when-idle). The framework delivers this once.
+        more = "" if data.get("held_for") == "idle" else " Do not resend it or escalate."
         return CommandOutput(data, release_id=result.release_id,
                              lines=(f"{data['message_id']}\trecording={data['recording']}\tdelivery=held",
-                                    f"{data['delivery_note']}. Do not resend it or escalate."))
+                                    f"{data['delivery_note']}.{more}"))
     return CommandOutput(data, release_id=result.release_id,
                          lines=(f"{data['message_id']}\trecording={data['recording']}\t"
                                 "delivery=received",))
+
+
+def _minutes(args) -> int | None:
+    """How long the message may wait for a free recipient, or None for a send that goes in now."""
+    from ..task_defaults import WHEN_IDLE_MOST_MINUTES
+    minutes = getattr(args, "when_idle", None)
+    if minutes is None:
+        return None
+    if not 1 <= minutes <= WHEN_IDLE_MOST_MINUTES:
+        raise CommandFailure("invalid_argument", f"--when-idle is a number of minutes from 1 to {WHEN_IDLE_MOST_MINUTES}")
+    if args.retry_uncertain:
+        raise CommandFailure("invalid_argument", "--when-idle and --retry-uncertain do not go together: the same command "
+                                                 "without --retry-uncertain says how the message stands")
+    return minutes
 
 
 def scope_failure(exc, release_id):
@@ -324,6 +347,9 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
         from . import operator_messages
         sending = args.public_command == "message.send"
         operator_send = sending and not is_generated_caller()
+        minutes = _minutes(args)
+        if not is_generated_caller():
+            operator_messages.bots_only(args)
         request_id = (operator_messages.check_id(args) if operator_send else
                       canonical_request_id(args.request_id))
         is_report = args.public_command == "fleet.reports.submit"
@@ -420,6 +446,12 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
             if expected_identity and (route.host_uid != expected_identity["host_uid"]
                                       or route.caller.alias != expected_identity["operator"]):
                 raise CommandFailure("conflict", "operator binding differs from the message route")
+
+            if minutes is not None:
+                from ..application_waiting import send_when_free
+                return _answer(send_when_free(route, body=body, request_id=request_id,
+                                              kind=args.kind if sending else "chat", minutes=minutes,
+                                              parent_message_id=parent_message_id))
 
             def deliver():
                 return deliver_bound_message(

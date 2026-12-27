@@ -127,10 +127,10 @@ def test_the_sweep_and_a_briefing_slot_that_the_teams_file_turns_off_are_gone(co
     _own(computer, on)  # and the bot's last briefing slot goes
     link = computer.case.directory / f"timers.target.wants/com.alpha.{SWEEP}.timer"
     link.symlink_to(computer.case.directory / f"com.alpha.{SWEEP}.timer")  # of an install removed by hand
-    with pytest.raises(updater.UpdateError, match=f"Remove {link}, run systemctl --user daemon-reload"):
+    with pytest.raises(updater.UpdateError, match=f"Remove {link}, then run systemctl --user daemon-reload"):
         computer.update("On again")
     link.unlink()
-    updater.apply_or_continue(computer.case.installation)
+    computer.update("On again, the link gone")
     assert computer.case.run_job()["health_errors"] == {} and _runs(computer, SWEEP)
     assert _units(computer, "briefing-lead-morning") == ([GONE, GONE], [])
     # What the update says goes by the same field as for the other jobs, a job that the computer keeps off included.
@@ -257,8 +257,7 @@ def test_a_switch_to_on_says_what_on_this_computer_holds_the_job_back(tmp_path):
     link.parent.mkdir()
     link.symlink_to(folder / "com.alpha.job.timer")
     row["installed"] = []
-    with pytest.raises(services.UpdateError, match=f"Remove {link}, run systemctl --user "
-                       "daemon-reload, then run claudlobby host update continue"):
+    with pytest.raises(services.UpdateError, match=f"Remove {link}, then run systemctl --user daemon-reload$"):
         services._follow_switches([row], before, now, None, folder, {}, set(), "Linux")
 
 

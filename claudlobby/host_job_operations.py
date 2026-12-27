@@ -47,6 +47,9 @@ def _bind_git_job(current: GitCurrentRuntime, name: str, adapter: Adapter | None
     packaged_jobs = (_load_system_defaults().get("defaults" if fleet is not None else "host") or {}).get("jobs") or {}
     if name not in packaged_jobs:
         raise HostJobError("host job is not packaged in the current installation")
+    if packaged_jobs[name].get("unit") == "updater":
+        raise HostJobError(f"{name} runs by itself when the computer starts, and there is nothing to run by hand. "
+                           "To see how an update stands: claudlobby host update status")
     adapter = adapter or Adapter()
     if (adapter.package.installation != installation or adapter.package.native != installation.native
             or adapter.package.source_revision != current.revision):

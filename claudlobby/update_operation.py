@@ -8,8 +8,10 @@ existing database migrations remain outside this operation.
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -29,8 +31,8 @@ from .config_install import prepare_publication, apply_publication, verify_autho
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
-                         changed_words, failed_words, record_progress_wait, assert_conversion_retired, record_coverage,
-                         replaced_record, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
+                         can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
+                         record_coverage, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
                          waited_words)
 from .standalone.installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
@@ -41,7 +43,8 @@ from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
-    NoTelegramToken, WaitsAtFirstUse, service_is_back, STARTED_SINCE,
+    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, ask_again, asks_first, boot_delay,
+    unload_again,
 )
 
 
@@ -222,7 +225,7 @@ def _prepare_initial_unit_directory(directory, manager, directories):
 
 
 def _added_fleets(record, rendered, current, package):
-    """The teams whose names this record's addition registers: the new ones, exactly its approved files and
+    """The teams whose names this record registers: an addition's new ones, exactly its approved files and
     none that is committed, or the committed team that gains exactly the approved bot."""
     bot = added_bot(record)
     if bot is not None:
@@ -231,7 +234,7 @@ def _added_fleets(record, rendered, current, package):
         before = (current["identities"] or {"fleets": {}})["fleets"].get(bot["fleet"], {"bots": {}})["bots"]
         if (team is None or set(rendered.fleets) != set(current["fleets"]) or bot["name"] in before
                 or set(team.bots) != {*before, bot["name"]}):
-            raise UpdateError("an addition brings only its own new bot to its team")
+            raise UpdateError("only the approved new bot may join its team")
         return [bot["fleet"]]
     manifests = record["addition_scope"]["manifests"]
     added = {name for name, path in rendered.effects["fleet_manifests"].items() if path in manifests}
@@ -260,18 +263,40 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     # Finalized before and stopped short of its next phase: what is asked of the `.env` levels was
     # asked then, and no later change of a switch refuses what was approved (#3401).
     approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
-    try:
-        rendered.check_inputs()
-    except ConfigInputChanged as exc:
-        if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
-            raise
-        raise MissionConflict(str(exc)) from exc
+
+    def check_inputs(*, final=False):
+        try:
+            rendered.check_inputs()
+            if existing and existing.get("awaiting_review"):
+                from .config import host_override_path
+                from .git_update import _held_switch_moved
+                from .paths import unnamed_team_files
+
+                # The file walk excludes switches. The switch check only knows the held fleets.
+                if final and _held_switch_moved(store, existing):
+                    del existing["awaiting_review"]
+                    store.save(existing)
+                    if existing.get("mission_edit") is not None:
+                        raise MissionConflict("a switch changed during review; preview the change again")
+                    raise UpdateError("a switch changed during review; continue to render again")
+                if os.path.abspath(host_override_path()) != rendered.effects.get("host_policy_path"):
+                    raise UpdateError("select the original host policy in effects.host_policy_path or decline the render")
+                if unnamed_team_files(store.root, rendered.effects["fleet_manifests"].values()):
+                    raise ConfigInputChanged("fleet declarations changed during review")
+        except ConfigInputChanged as exc:
+            if existing and existing.pop("awaiting_review", None):
+                store.save(existing)
+            if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
+                raise
+            raise MissionConflict(str(exc)) from exc
+
+    check_inputs()
     baseline = conversion_baseline(store, adapter.package) if existing is not None and existing.get('conversion_scope') else None
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
-    addition = existing is not None and existing.get("addition_scope") is not None
+    addition = existing is not None and (existing.get("addition_scope") is not None or added_bot(existing) is not None)
     if initialize or addition:
-        # A first install, or a new team: its identities do not exist yet. They are scanned at
+        # A first install, a new team or a new bot: its identities do not exist yet. They are scanned at
         # publication (_initialize_identities); an empty roster has none. Until then the candidate
         # binds none, and the committed teams' are proven unchanged here and again there.
         if initialize:
@@ -315,10 +340,22 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                                    identities=identities, supervision=placement)
     # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
     edit = existing.get("mission_edit") if existing and not approved else None
-    if edit and edit.get("kind") == "projects":
-        from .projects_edit import check_candidate
-        check_candidate(current, candidate, rendered, edit, package=adapter.package,
-                        candidate_source=existing.get("candidate_source"))
+    if edit and edit.get("kind") in {"projects", "settings", "bot"}:
+        if edit["kind"] == "projects":
+            from .projects_edit import check_candidate
+        elif edit["kind"] == "bot":
+            from .bot_edit import check_candidate
+        else:
+            from .settings_edit import check_candidate
+        try:
+            check_candidate(current, candidate, rendered, edit, package=adapter.package,
+                            candidate_source=existing.get("candidate_source"))
+        except MissionConflict:
+            # A re-render can see a changed switch before the final approval check.
+            # Invalidate a stale hold even when this proof refuses the edit first.
+            if existing.get("awaiting_review"):
+                check_inputs(final=True)
+            raise
     elif edit:
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, edit)
@@ -345,8 +382,13 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         scope = consumer_scope(rows)
-        record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
-                               scope=scope, request_id=request_id)
+        if existing and existing.get("awaiting_review"):
+            # The held request already owns its target. Check the inputs again after the inventory.
+            record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
+                                            check_review_inputs=check_inputs)
+        else:
+            record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
+                                   scope=scope, request_id=request_id)
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
                       sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows})
         store.save(record)
@@ -367,6 +409,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     if stops:
         record["coverage"]["stops"] = stops
     record["phase"] = "quiesce"
+    # The parent can be interrupted just after this write. Once quiescence
+    # begins it will never enter prepare again to clear a prior refusal.
+    if (record.get("stage_error") or {}).get("stage") == "prepare":
+        del record["stage_error"]
     store.save(record)
     return record
 
@@ -585,10 +631,12 @@ def note_changed_input(store, adapter):
         error = exc
     note = None
     if error is not None and error.path is not None:
-        # A bot that went down meanwhile is started again only by this update: a new one would take it as stopped.
-        down = bots_that_went_down(record, adapter)
-        note = {"path": str(error.path), "down": down,
-                "can_close": not down and replaced_record(store, record["request_id"]).is_file()}
+        if record.get("mission_edit") is not None:
+            note = _may_close(store, record, adapter)
+        else:  # a bot that went down meanwhile is started again only by this update: a new one would take it as stopped
+            down = bots_that_went_down(record, adapter)
+            note = {"down": down, "can_close": not down and can_end(store, record)}
+        note["path"] = str(error.path)
     if record.get("changed_input") != note:
         record["changed_input"] = note
         store.save(record)
@@ -599,10 +647,15 @@ def look_again(store, adapter):
     """What holds now for an update that touched nothing and whose job has ended. An answer that its job kept can be
     old: when the computer went down since, so did the bots."""
     record = store.load()
-    if out := record.get("waited_out"):
-        record["waited_out"] = {**out, **_may_close(store, record, adapter)}
+    out, edits = record.get("waited_out"), record.get("mission_edit") is not None
+    if out or edits:
+        now = _may_close(store, record, adapter)
+        if out:
+            record["waited_out"] = {**out, **now}
+        if edits:  # whatever ended its run
+            record["looked"] = now
         store.save(record)
-        if record["waited_out"]["can_close"]:
+        if now["can_close"]:
             return  # it is closed now, whatever the files say
     note_changed_input(store, adapter)
 
@@ -633,8 +686,8 @@ def _wait_for_all(store, adapter):
 
     Nothing has been stopped by then, and no timer touched: a scheduled job turns away by itself while the update is at
     this phase. So a wait that runs out leaves nothing to put back, and neither does a bot that can't be looked at. The
-    record keeps who it was, and the job closes an ordinary update for it (``git_update.waited_words``). A bot that
-    takes up work between the last look and its own stop is waited for there (``_checkpoint``)."""
+    record keeps who it was, and the job closes the update for it, unless it adds something (``git_update.waited_words``).
+    A bot that takes up work between the last look and its own stop is waited for there (``_checkpoint``)."""
     from .bot_operations import _HANDOFF_CAPTURE_POLL_S
     record, limit = store.load(), _ALL_IDLE_WAIT_S
     everybody = _restarting_units(record)
@@ -683,15 +736,19 @@ def _give_up(store, adapter, **why):
 def _may_close(store, record, adapter):
     """Whether an update that gave up before its first stop may close itself, and the bots that went down since. While
     only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
-    stays. Once it can't, only closing it lets them start. A person approved an addition and a projects change, so
-    neither goes away by itself."""
+    stays. Once their units are down too, closing it lets them start without a person (``past_finishing``). An addition
+    never closes itself: its name and its files are reserved. A mission or project change does: the person who approved
+    it is told that nothing was changed, and open it would hold back every approval, stop and other change. That
+    nobody was stopped is asked of the service manager too, for every bot: where it can't tell, the change stays."""
     try:
         down = bots_that_went_down(record, adapter)
-        stays = bool(down) and not past_finishing(record, adapter)
+        asks = bool(down) or record.get("mission_edit") is not None
+        finished = asks and past_finishing(record, adapter)
+        stays = bool(down) and not finished
     except _UNREAD:
         down, stays = [], True
     return {"down": down, "can_close": (not stays and untouched_update(record) and record.get("addition_scope") is None
-                                        and replaced_record(store, record["request_id"]).is_file())}
+                                        and can_end(store, record))}
 
 
 def _name(row):
@@ -963,6 +1020,10 @@ def _quiesce(store, adapter):
         lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
         return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
                 5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
+    # What an earlier run stopped stays stopped, except on a Mac that has started again since.
+    for key in sorted((key for key, item in store.load()["consumers"].items()
+                       if item.get("stop") and item["intent"].get("manager") == "Darwin"), key=order):
+        unload_again(store, key, adapter)
     left = sorted((key for key, item in store.load()["consumers"].items() if item.get("stop") != "done"), key=order)
     for (turn, _not_lead), keys in groupby(left, key=lambda key: order(key)[:2]):
         if turn == 2:  # the bots: all leads are down before the first of the others stops
@@ -1206,7 +1267,7 @@ def publish_operation(store):
         complete_first_fleet_source(store.root)
         _initialize_identities(store, rendered)
         record = store.load()
-    elif record.get("addition_scope") is not None:
+    elif record.get("addition_scope") is not None or added_bot(record) is not None:
         # This computer's database exists: only the new names are registered.
         record.setdefault("initialization", {})
         store.save(record)
@@ -1281,15 +1342,23 @@ def _save_tried(store, record, key):
     store.save(record)
 
 
-def _restore_one(store, key, adapter, current, progress):
-    starting, ready = _epoch(), None
+def _restore_one(store, key, adapter, current, progress, *, ask=False, asked=None):
+    """Put one unit back, and save what became of it.
+
+    With `ask`, a bot is only asked to start, and what the watch of that start has to know is returned: hand it in as
+    `asked` when the bot's turn comes. None is returned when it is settled already, because it failed or runs.
+    """
+    before, starting = asked or (progress, _epoch())
+    ready = None
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
-            restore_consumer(store, key, adapter, current)
-        ready = _epoch()
+            restore_consumer(store, key, adapter, current, **({"ask": True} if ask else {}))
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
+        if ask and now.get("restore") != "done":
+            return before, starting
+        ready = _epoch()
         # Of a bot left down this update resumed no session; one started since may have a new one.
         resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
             proof is not None and proof.get("kind") != "native-session-v1"))
@@ -1304,14 +1373,111 @@ def _restore_one(store, key, adapter, current, progress):
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
                                         first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
-        _note_start(latest["consumers"][key], progress, starting, ready)
+        _note_start(latest["consumers"][key], before, starting, ready)
         _save_tried(store, latest, key)
     else:
         latest = store.load()
         for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
-        _note_start(latest["consumers"][key], progress, starting, ready)
+        _note_start(latest["consumers"][key], before, starting, ready)
+        if latest.get("phase") == "done" and _is_asked(latest, progress["intent"]):  # It has not answered yet.
+            latest["consumers"][key]["restore_error"] = _SILENT
         _save_tried(store, latest, key)
+
+
+#: How long a service gets to answer after a first start. One that keeps stopping is down for 5 seconds each time.
+ANSWER_SECONDS = 15
+_SILENT = "it was started, but it does not answer"
+
+
+def _is_asked(record, row):
+    """Whether `_ask_first_services` asks this unit: the recorder or the owner service, added by a computer's own first
+    start on Linux. A start with a team and one on a Mac are left out: "Start again" doesn't remove those, and no update
+    goes past a health error."""
+    scope = record.get("initialization_scope")
+    return (scope is not None and not scope["manifests"] and row["manager"] == "Linux"
+            and row.get("kind") == "added" and row["enroll"] and row["enabled"] and (_recorder(row) or _owner(row)))
+
+
+def _not_asked_yet(store):
+    """Before a finished first start is tried again: what is asked counts as silent until all have answered, so that a
+    try that is cut off never reads as finished."""
+    record = store.load()
+    for item in record["consumers"].values():
+        if item.get("restore") == "done" and _is_asked(record, item["intent"]):
+            item["restore_error"] = _SILENT
+            item["tried"] = this_run(record)
+    record["health_errors"] = _restore_errors(record)
+    store.save(record)
+
+
+def _owner_answers(service):
+    from .commands.host_owner_setup import _ready
+    settings, path = service
+    if settings.get("origin"):
+        return _ready(path, settings["origin"])
+    try:  # It takes its address from Tailscale, and listens once it has one.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(0.2)
+            connection.connect(str(path))
+            return True
+    except OSError:
+        return False
+
+
+def _ask_first_services(store, adapter, current):
+    """The end of a computer's own first start: do the recorder and the owner service answer?
+
+    The service manager calls a service started before it can answer, also one that ends right after and is started
+    again and again. One without an answer is a health error, and only its answer takes that back. An owner service
+    without an address in its settings waits for this computer's name on Tailscale before it listens. That is no
+    error while it keeps running.
+    """
+    from .plane.daemon import probe_daemon, socket_path
+    from .plane.owner_service import enrolled
+    record = store.load()
+    asked = {key: item["intent"] for key, item in record["consumers"].items()
+             if item.get("restore") == "done" and _is_asked(record, item["intent"])}
+    if not asked:
+        return
+    silent, wrong, service = set(asked), {}, None
+    for key in filter(lambda key: _owner(asked[key]), asked):
+        try:
+            service = enrolled(current, "Linux")
+            if service is None:
+                raise UpdateError("the committed configuration has no owner service")
+        except (OSError, ValueError, RuntimeError) as exc:
+            silent.remove(key)
+            wrong[key] = f"it was started, but its settings can't be read: {exc}"
+    waits = service is not None and not service[0].get("origin")
+    ran = stopped = down = False
+    deadline = time.monotonic() + ANSWER_SECONDS
+    while True:
+        for key in sorted(silent):
+            if _recorder(asked[key]):
+                answers = probe_daemon(socket_path(store.root))
+            else:
+                answers = _owner_answers(service)
+                if waits and not answers:
+                    down = added_is_down(adapter, asked[key])
+                    ran, stopped = ran or not down, stopped or ran and down
+            if answers:
+                silent.remove(key)
+        if not silent or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    record = store.load()
+    for key, row in asked.items():
+        item = record["consumers"][key]
+        item["tried"] = this_run(record)
+        item.pop("restore_error", None)
+        if key in silent and (_recorder(row) or not waits or stopped or down):
+            item["restore_error"] = _SILENT
+        elif key in wrong:
+            item["restore_error"] = wrong[key]
+    if record["phase"] == "done":
+        record["health_errors"] = _restore_errors(record)
+    store.save(record)
 
 
 def _record_changed_teams(store, record, current):
@@ -1363,6 +1529,72 @@ def _record_changed_teams(store, record, current):
                     note(each, "recorded")
 
 
+#: The bots' turn in the order of a restore: after every service, and before the timed jobs.
+_BOTS = 3
+
+
+def _finish(store, record, adapter):
+    """Save that the update is done. Then put the notice of a restart in, or take it away, as this computer's settings
+    said when the update was prepared.
+
+    Only once everything is back: a first start that left something down can be started over, which refuses every
+    unit that the start's record doesn't name. `host update continue` or the next update does it then. And only after
+    "done" is saved, so that no cut leaves the job beside an unfinished start. A cut in between leaves a finished
+    update without its change to the job, and the record says so.
+
+    No bot needs this job. So a failure doesn't fail the update: the record says why, and the next update tries
+    again."""
+    record["phase"], wanted = "done", record.get("restart_notice")
+    if wanted is None or record["health_errors"]:  # None: prepared by a version without it
+        store.save(record)
+        return
+    record["restart_notice"] = {**wanted, "job": "failed: the update was cut off before that"}
+    store.save(record)
+    from .standalone.update_job import set_restart_notice
+    try:
+        said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
+                                  on=wanted["on"])
+    except Exception as exc:  # noqa: BLE001 - named in the record
+        said = "failed: " + _reason(record, exc)
+    record["restart_notice"] = {**wanted, "job": said}
+    store.save(record)
+
+
+def _place(key, row):
+    """How long a bot's unit waits before it starts: a team's leads come first. The one that starts first is also the
+    first to be watched, so the times on the record are close to those at which each was back, unless one before it
+    doesn't come up."""
+    unit = row.get("candidate") or row.get("generated")
+    if not row["bot_binding"] or not unit:
+        return 0
+    try:
+        return boot_delay(key, base64.b64decode(unit["content"]["base64"]))
+    except (KeyError, ValueError, RuntimeError):
+        return 0  # its own turn says what is wrong with it
+
+
+def _ask_bots(store, adapter, current, keys):
+    """On Linux, ask for the start of every bot that is to run before the first one is waited for (`asks_first`).
+
+    Each unit waits its own few seconds before it starts, so they come up one shortly after the other, as after a
+    restart of the computer. One start after the other would add up all of these waits, and each bot's own time.
+
+    What an update that is cut off here has asked for stays "pending", so `continue` watches it and asks for the rest,
+    and for one that is neither up nor on its way by then (`ask_again`).
+    """
+    asked = {}
+    for key in keys:
+        ask_again(store, key, adapter)
+        if not asks_first(store.load()["consumers"][key]):
+            continue
+        with undivided():
+            _asked_to_stop(store, key, getattr(adapter, "package", None))
+            progress = store.load()["consumers"][key]
+            if asks_first(progress):
+                asked[key] = _restore_one(store, key, adapter, current, progress, ask=True)
+    return asked
+
+
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
@@ -1371,19 +1603,30 @@ def restore_operation(store, adapter):
         raise UpdateError("restore requires the exact committed configuration")
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
-    def order(key):
+    if record["phase"] == "done":
+        _not_asked_yet(store)
+    def turn(key):
         row = record["consumers"][key]["intent"]
         if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
-            return 5 if key.endswith(".timer") else 6, key
-        return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
-                else 1 if _owner(row) else 2, key)
-    for key in sorted(record["consumers"], key=order):
-        progress = store.load()["consumers"][key]
-        if progress.get("restore") == "done" and not progress.get("restore_error"):
-            continue
-        with undivided():
-            _asked_to_stop(store, key, getattr(adapter, "package", None))
-            _restore_one(store, key, adapter, current, progress)
+            return 5 if key.endswith(".timer") else 6
+        return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
+                else 1 if _owner(row) else 2)
+    keys = sorted(record["consumers"], key=lambda key: (turn(key), _place(key, record["consumers"][key]["intent"]), key))
+    for which, keys in groupby(keys, key=turn):
+        keys = list(keys)
+        asked = _ask_bots(store, adapter, current, keys) if which == _BOTS else {}
+        for key in keys:
+            progress = store.load()["consumers"][key]
+            if progress.get("restore") == "done" and not progress.get("restore_error"):
+                continue
+            if progress.get("restore") == "done" and _is_asked(record, progress["intent"]):
+                continue  # below
+            if key in asked and asked[key] is None:
+                continue  # settled when it was asked for
+            with undivided():
+                _asked_to_stop(store, key, getattr(adapter, "package", None))
+                _restore_one(store, key, adapter, current, progress, asked=asked.get(key))
+    _ask_first_services(store, adapter, current)
     record = store.load()
     record["health_errors"] = _restore_errors(record)
     if not record.get("restarted_notified"):
@@ -1392,6 +1635,5 @@ def restore_operation(store, adapter):
         record["restarted_notified"] = True
         store.save(record)  # the step below can be cut off as well, and they are told once
     _record_changed_teams(store, record, current)
-    record["phase"] = "done"
-    store.save(record)
+    _finish(store, record, adapter)
     return record

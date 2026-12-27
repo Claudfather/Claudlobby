@@ -1,0 +1,397 @@
+"""The notice of a restart during a host update is one of this computer's jobs.
+
+It is on by default and switched off in this host's own settings, like the others. The end of an update puts its
+unit in or takes it away, so off means that the unit is gone and stays gone."""
+import json
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import (composer, config_staging, git_update as updater, host_job_operations, nothing_to_do, update_entry,
+                        update_operation)
+from claudlobby.standalone import update_job
+from claudlobby.standalone.supervisor import ExecStart, PropertyRead, SupervisorRefused, UnitState
+from claudlobby.__main__ import main
+from claudlobby.config import load_all_host_jobs, load_host_jobs
+from claudlobby.git_update import UpdateError
+from claudlobby.paths import Paths
+from claudlobby.supervision_inventory import Adapter
+from tests.package_fixtures import git_package, source_package
+from tests.test_package_resources import _source_installation
+from tests.test_plane_owner_start import Consent, _computer, _start
+
+JOB = "update-restart-notice"
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    """This host's own settings: write the fields of its jobs into them."""
+    path = tmp_path / "host-override.yaml"
+    monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(path))
+    return lambda **jobs: path.write_text(json.dumps({"host": {"jobs": {
+        name.replace("_", "-"): fields for name, fields in jobs.items()}}}))
+
+
+# --- the setting ------------------------------------------------------------------------
+
+
+def test_it_is_on_by_default_and_the_composer_makes_no_unit_of_it(tmp_path, settings):
+    assert update_job.restart_notice_on(load_all_host_jobs())
+    assert set(load_all_host_jobs()) - set(load_host_jobs()) == {JOB}
+    (tmp_path / "root").mkdir()
+    composed = composer.compose_host_timers(Paths(root=tmp_path / "root", package=git_package(tmp_path / "root")))
+    names = [path.name for path in composed.iterdir()]
+    assert names and not [name for name in names if "restart-notice" in name]
+
+
+def test_one_field_switches_it_off_like_any_other_job(settings, capsys, tmp_path):
+    def asked(*words):
+        assert main(["--root", str(tmp_path), "host", "job", *words]) == 0
+        return capsys.readouterr().out
+
+    assert f"{JOB}\tenroll=true\n" in asked("list")
+    settings(update_restart_notice={"enroll": False})
+    assert not update_job.restart_notice_on(load_all_host_jobs())
+    assert f"{JOB}\tenroll=false" in asked("list")
+    assert f"host.jobs.{JOB}.enroll" in asked("show", JOB)
+
+
+@pytest.mark.parametrize("jobs, said", [
+    ({JOB: {"enroll": True, "script": "other.sh"}}, "has one setting, enroll"),
+    ({JOB: {"unit": "service"}}, "has one setting, enroll"),
+    ({"plane-daemon": {"unit": "updater"}}, "no other job can become one"),
+    ({JOB: {"enroll": "false"}}, "must be true or false")])
+def test_its_unit_has_no_other_setting_and_no_other_job_becomes_one(settings, jobs, said):
+    settings(**jobs)
+    with pytest.raises(RuntimeError, match=said):
+        load_all_host_jobs()
+
+
+def test_nobody_starts_it_by_hand(tmp_path):
+    current = SimpleNamespace(installation=SimpleNamespace(data_root=tmp_path))
+    with pytest.raises(host_job_operations.HostJobError, match="runs by itself when the computer starts"):
+        host_job_operations._bind_git_job(current, JOB)
+
+
+# --- its unit ---------------------------------------------------------------------------
+
+
+class Computer:
+    """A Linux user manager. The verbs are supervisor.sh's own, with a made-up `systemctl` under them, and a look
+    answers what follows from the files."""
+
+    def __init__(self, root, installation=None):
+        self.installation, self.units = installation or _source_installation(root), root / "units"
+        self.updater = self.installation.bin / "claudlobby-update"
+        if installation is None:
+            self.updater.write_text("#!/bin/sh\nexit 0\n")
+            self.updater.chmod(0o755)
+        self.units.mkdir()
+        self.log, self.broken = root / "told", root / "broken"
+        self.job = update_job.update_job_definition(
+            self.installation, manager="Linux", domain="", install_directory=self.units,
+            word=update_job.RESTART_NOTICE)
+        self.wanted = self.units / "default.target.wants" / self.job.target
+        self.adapter = Adapter(source_package(), runner=self._run)
+
+    def _run(self, command, **kwargs):
+        assert command[:2] == ["systemctl", "--user"]
+        with self.log.open("a") as log:
+            print(*command[1:], file=log)
+        if self.broken.exists():
+            return subprocess.CompletedProcess(command, 1, "", "")
+        if command[2] == "enable":
+            self.wanted.parent.mkdir(exist_ok=True)
+            self.wanted.unlink(missing_ok=True)
+            self.wanted.symlink_to(self.units / command[3])
+        elif command[2] == "disable":
+            (self.wanted.parent / command[4]).unlink(missing_ok=True)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def set_restart_notice(self, file, target, *, on):
+        return self.adapter.set_restart_notice(file, target, on=on)
+
+    def catalog(self):
+        return f"manager\tLinux\ndirectory\t{self.units}\n"
+
+    def update_job_exec(self, file, target):
+        return ExecStart(str(self.updater), (str(self.updater), self.job.word), False)
+
+    def unit_state(self, file, target):
+        return UnitState("enabled", "loaded", "inactive")
+
+    def properties(self, target):
+        assert target == self.job.target
+        there = self.job.installed.is_file()
+        argv = [str(self.updater), self.job.word]
+        props = "\n".join(f"{key}={value}" for key, value in {
+            "Id": self.job.target, "LoadState": "loaded" if there else "not-found", "ActiveState": "inactive",
+            "UnitFileState": "enabled" if there else "", "FragmentPath": self.job.installed if there else "",
+            "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": "",
+            "WorkingDirectory": self.installation.directory if there else "", "Environment": "",
+            "ExecStart": f"{{ path={argv[0]} ; argv[]={' '.join(argv)} ; }}" if there else ""}.items())
+
+        return PropertyRead(0, props, "")
+
+    def set(self, on):
+        return update_job.set_restart_notice(self.installation, self, self.units, on=on)
+
+    def told(self):
+        """What the service manager was told since the last look."""
+        said = self.log.read_text().splitlines() if self.log.exists() else []
+        self.log.unlink(missing_ok=True)
+        return said
+
+    def files(self):
+        """Every file of its name, in the service manager's folder and beside the installation's programs."""
+        return [path for folder in (self.units, self.installation.bin) for path in folder.glob(self.job.target)]
+
+
+@pytest.fixture
+def computer(tmp_path, monkeypatch):
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    return Computer(tmp_path)
+
+
+def test_on_puts_the_unit_in_for_the_next_start_of_the_computer(computer):
+    assert computer.set(True) == "in place"
+    assert computer.files() == [computer.job.installed], "installers know no such file beside the two programs"
+    assert computer.job.installed.read_bytes() == computer.job.content
+    assert computer.wanted.is_symlink()
+    assert computer.told() == ["--user daemon-reload", f"--user enable {computer.job.target}"], "it starts nothing"
+    before = [path.stat().st_ino for path in computer.files()]
+    assert computer.set(True) == "in place"
+    assert [path.stat().st_ino for path in computer.files()] == before, "a second update writes nothing anew"
+
+
+def test_off_takes_the_unit_away_and_a_later_update_leaves_it_away(computer):
+    computer.set(True)
+    computer.told()
+    assert computer.set(False) == "off"
+    assert not computer.files() and not computer.wanted.is_symlink()
+    assert computer.told() == [f"--user disable --now {computer.job.target}", "--user daemon-reload"]
+    assert computer.set(False) == "off"
+    assert not computer.files() and computer.told() == []
+    assert computer.set(True) == "in place", "and it can be switched on again"
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_another_file_under_its_name_is_refused_and_stays(computer, on):
+    path = computer.job.installed
+    path.write_bytes(computer.job.content.replace(b"_restart-notice", b"_run"))
+    path.chmod(0o644)
+    with pytest.raises(UpdateError, match="differs from the fixed installation job"):
+        computer.set(on)
+    assert b"_run" in path.read_bytes() and computer.told() == []
+
+
+def test_what_the_service_manager_refused_is_done_by_the_next_update(computer):
+    computer.broken.touch()
+    with pytest.raises(UpdateError, match="refused or outcome unknown"):
+        computer.set(True)
+    computer.broken.unlink()
+    assert computer.set(True) == "in place" and computer.wanted.is_symlink()
+    computer.broken.touch()
+    with pytest.raises(UpdateError, match="refused or outcome unknown"):
+        computer.set(False)
+    assert computer.files(), "a unit that may still be known keeps its file"
+    computer.broken.unlink()
+    assert computer.set(False) == "off" and not computer.files()
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_its_verbs_touch_no_other_unit(computer, tmp_path, on):
+    own = update_job.update_job_definition(computer.installation, manager="Linux", domain="",
+                                           install_directory=computer.units)
+    own.installed.write_bytes(own.content)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_bytes(computer.job.content)
+    computer.job.installed.symlink_to(elsewhere)
+    for job in (own, computer.job):
+        with pytest.raises(SupervisorRefused):
+            computer.set_restart_notice(job.installed, job.target, on=on)
+        assert job.installed.exists()
+    assert computer.told() == []
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_on_a_mac_the_agent_is_taken_in_once_and_taken_out(tmp_path, monkeypatch, loaded):
+    from claudlobby.standalone.supervisor_launchd import Launchd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Launchd)
+    label, domain = "com.claudlobby.update.restart.0123456789abcdef", f"gui/{os.getuid()}"
+    file, log = tmp_path / f"{label}.plist", []
+    file.write_text("fixture")
+
+    def run(command, **kwargs):
+        assert command[0] == "launchctl"
+        listing = "PID\tStatus\tLabel\n" + (f"-\t0\t{label}\n" if loaded else "")
+        text = {"manageruid": str(os.getuid()), "managername": "Aqua", "list": listing}.get(command[1])
+        if text is None:
+            log.append(" ".join(command[1:]))
+        return subprocess.CompletedProcess(command, 0, text or "", "")
+
+    adapter = Adapter(source_package(), runner=run)
+    assert adapter.set_restart_notice(file, f"{domain}/{label}", on=True).outcome == "enabled"
+    assert log == ([] if loaded else [f"bootstrap {domain} {file}"])
+    assert file.exists()
+    log.clear()
+    assert adapter.set_restart_notice(file, f"{domain}/{label}", on=False).outcome == "removed"
+    assert log == ([f"bootout {domain}/{label}"] if loaded else [])
+    assert not file.exists()
+
+
+# --- the update that carries it out -----------------------------------------------------
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_an_update_reads_the_setting_when_it_prepares_and_acts_on_it_at_its_end(computer, settings, monkeypatch, on):
+    monkeypatch.setattr(update_entry, "_render_paths", lambda *args: [])
+    monkeypatch.setattr(config_staging, "render_git_configuration",
+                        lambda *args, **options: SimpleNamespace(fingerprint="made-up"))
+    computer.set(not on)
+    settings(update_restart_notice={"enroll": on})
+    record, saved = {"target": "made-up", "native_install_directory": str(computer.units), "health_errors": {}}, []
+    store = SimpleNamespace(root=computer.installation.data_root, installation=computer.installation,
+                            save=lambda kept: saved.append(json.loads(json.dumps(kept))))
+    update_entry._render_candidate(store, record, source_package())
+    assert saved[-1]["restart_notice"] == {"on": on}
+    update_operation._finish(store, record, computer)
+    assert saved[-1]["restart_notice"] == {"on": on, "job": "in place" if on else "off"}
+    assert len(computer.files()) == on
+
+
+def test_a_failure_at_the_end_is_on_the_record_and_the_update_goes_on(computer):
+    computer.broken.touch()
+    record, saved = {"native_install_directory": str(computer.units), "health_errors": {},
+                     "restart_notice": {"on": True}}, []
+    store = SimpleNamespace(installation=computer.installation, save=lambda kept: saved.append(json.dumps(kept)))
+    update_operation._finish(store, record, computer)
+    assert record["phase"] == "done"
+    assert record["restart_notice"]["on"] is True
+    assert record["restart_notice"]["job"].startswith("failed: ") and saved
+
+
+def test_an_update_prepared_before_there_was_such_a_job_leaves_it_alone(computer):
+    record, saved = {"native_install_directory": str(computer.units), "health_errors": {}}, []
+    update_operation._finish(SimpleNamespace(installation=computer.installation, save=saved.append), record, computer)
+    assert saved == [record] and record["phase"] == "done" and "restart_notice" not in record
+    assert not computer.files() and computer.told() == []
+
+
+@pytest.fixture
+def down(monkeypatch):
+    """The units that do not come back at the end of an update, as long as they are in here."""
+    restore, names = update_operation.restore_consumer, set()
+
+    def some(store, key, *args, **options):
+        if key in names:
+            raise RuntimeError("synthetic")
+        return restore(store, key, *args, **options)
+    monkeypatch.setattr(update_operation, "restore_consumer", some)
+    return names
+
+
+MONITOR = "claudlobby-disk-monitor.timer"
+
+
+def _set_up(tmp_path, monkeypatch):
+    """A computer whose first start was approved, the unit of the notice that its card names, and that start's ID."""
+    case, paths = _computer(tmp_path, monkeypatch, owner="off", real_job=True)
+    consent = Consent()
+    _state, ids = _start(case, paths, consent)
+    return case, Path(consent.calls[0][1]["restart_notice_job"]), ids["request_id"]
+
+
+def _go_on(case, request):
+    updater.apply_or_continue(case.installation, expected_request_id=request)
+    return case.run_job()
+
+
+def test_a_first_start_that_left_something_down_gets_the_notice_only_once_it_is_up(tmp_path, monkeypatch, down):
+    """Such a start can be started over, which knows only the units that its record names."""
+    case, notice, request = _set_up(tmp_path, monkeypatch)
+    down.add(MONITOR)
+    record = case.run_job()
+    assert record["phase"] == "done" and list(record["health_errors"]) == [MONITOR]
+    assert not notice.exists() and record["restart_notice"] == {"on": True}
+    down.clear()
+    record = _go_on(case, request)
+    assert record["health_errors"] == {} and record["restart_notice"] == {"on": True, "job": "in place"}
+    assert notice.is_file()
+
+
+@pytest.mark.parametrize("first, then", [(True, False), (False, True)], ids=["switched off", "switched on"])
+def test_an_update_that_left_a_unit_down_leaves_the_notice_as_it_was(tmp_path, monkeypatch, down, first, then):
+    case, notice, _request = _set_up(tmp_path, monkeypatch)
+    switched = "host:\n  jobs:\n    plane-owner:\n      enroll: false\n    update-restart-notice:\n      enroll: {}\n".format
+
+    def update(**asked):
+        updater.apply_or_continue(case.installation, **asked)
+        return case.run_job()
+    case.run_job()
+    case.settings.write_text(switched(str(first).lower()))
+    update(target=case.add_target("One"))
+    assert notice.exists() is first
+    case.settings.write_text(switched(str(then).lower()))
+    down.add(MONITOR)
+    record = update(target=case.add_target("Two"))
+    assert record["phase"] == "done" and record["health_errors"] and record["restart_notice"] == {"on": then}
+    assert notice.exists() is first
+    down.clear()
+    record = _go_on(case, record["request_id"])
+    assert record["health_errors"] == {} and notice.exists() is then
+
+
+def test_a_run_that_is_cut_off_before_the_notice_leaves_a_finished_update(tmp_path, monkeypatch):
+    """What puts it in then is the next update, and `host update apply` begins one for it."""
+    case, notice, _request = _set_up(tmp_path, monkeypatch)
+
+    class Cut(BaseException):
+        pass
+
+    def cut(*_args, **_options):
+        raise Cut
+    with monkeypatch.context() as patch:
+        patch.setattr(update_job, "set_restart_notice", cut)
+        with pytest.raises(Cut):
+            case.run_job()
+    record = updater.read_update(case.installation)
+    assert updater.healthy_done(record) and not notice.exists()
+    assert updater._restart_notice_failed(record).endswith(
+        "could not be put in: the update was cut off before that. The next update tries again.")
+    assert _left_to_do(case.installation) == f"The last update could not put {JOB} in."
+    updater.apply_or_continue(case.installation, target=case.add_target())
+    assert case.run_job()["restart_notice"]["job"] == "in place" and notice.is_file()
+    assert _left_to_do(case.installation) is None
+
+
+def _left_to_do(installation):
+    return nothing_to_do._restart_notice(SimpleNamespace(package=SimpleNamespace(installation=installation)))
+
+
+CHANGED = f"The setting of {JOB} changed since the last update."
+
+
+@pytest.mark.parametrize("on, last, said", [
+    (True, {"on": True, "job": "in place"}, None), (False, {"on": False, "job": "off"}, None),
+    (True, {"on": False, "job": "off"}, CHANGED), (False, {"on": True, "job": "in place"}, CHANGED),
+    (True, {"on": True, "job": "failed: made up"}, f"The last update could not put {JOB} in."),
+    (False, {"on": False, "job": "failed: made up"}, f"The last update could not take {JOB} away."),
+    (True, {"on": True}, f"The last update could not put {JOB} in."), (True, None, None)])
+def test_only_a_job_that_is_as_it_should_be_is_nothing_to_do(settings, monkeypatch, on, last, said):
+    settings(update_restart_notice={"enroll": on})
+    record = {} if last is None else {"restart_notice": last}
+    monkeypatch.setattr(nothing_to_do, "read_update", lambda _installation: record)
+    assert _left_to_do(None) == said
+
+
+def test_a_refused_change_does_not_make_an_update_for_the_notice(settings, monkeypatch):
+    """It came to no end that could act on the job, and its record tells only what the setting was then."""
+    settings()
+    monkeypatch.setattr(nothing_to_do, "read_update",
+                        lambda _installation: {"mission_refused": True, "restart_notice": {"on": True}})
+    assert _left_to_do(None) is None
