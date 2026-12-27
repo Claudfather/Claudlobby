@@ -204,7 +204,7 @@ _launch_rc=0
 _native_launch=$(trap - ERR; "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR" 2>"$_launch_err") || _launch_rc=$?
 [ ! -s "$_launch_err" ] || cat "$_launch_err" >&2 || true
 if [ "$_launch_rc" -ne 0 ]; then
-    _launch_reason=$(sed -n '/[^[:space:]]/p' "$_launch_err" | tail -n 1 | cut -c1-300) || true
+    _launch_reason=$(trap - ERR; sed -n '/[^[:space:]]/p' "$_launch_err" | tail -n 1 | cut -c1-300) || true
     [ -n "$_launch_reason" ] || _launch_reason="the launch exited $_launch_rc and printed no reason"
     # Not $(cat ...): bash 3.2 runs the ERR trap (a critical script_error) inside a
     # command substitution whose command fails, and the marker is absent at first.
@@ -534,7 +534,7 @@ _pretoken="$(resolve_bot_telegram_token "$BOT_DIR" 2>/dev/null || true)"
 # that exposed this, not the defect -- a race that resolved in 1.2s would read
 # healthy again under any floor. The defect is asking about the SLOT when the
 # question is about our own SESSION, so the fix is to ask the right question.
-_session_pid="$(bot_tmux "$TMUX_SOCKET" list-panes -t "$TMUX_SESSION" -F '#{pane_pid}' 2>/dev/null | head -1 | tr -cd '0-9')" || true
+_session_pid="$(trap - ERR; bot_tmux "$TMUX_SOCKET" list-panes -t "$TMUX_SESSION" -F '#{pane_pid}' 2>/dev/null | head -1 | tr -cd '0-9')" || true
 if [ -z "$_session_pid" ]; then
     # Unresolvable session pid must not TIMEOUT every boot -- that would trade a
     # false all-clear for a false alarm plus a 90s stall. Fall back to the

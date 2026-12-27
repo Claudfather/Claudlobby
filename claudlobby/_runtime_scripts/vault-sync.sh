@@ -64,7 +64,7 @@ discover_vaults() {
         for bot_dir in "$bots_dir"/*/; do
             conf="$bot_dir/bot.conf"
             [ -f "$conf" ] || continue
-            path="$( . "$conf" >/dev/null 2>&1; printf '%s' "${CLAUDRON_VAULT_PATH:-}" )" || continue
+            path="$(trap - ERR; . "$conf" >/dev/null 2>&1; printf '%s' "${CLAUDRON_VAULT_PATH:-}" )" || continue
             [ -n "$path" ] || continue
             [ -d "$path" ] || continue
             # realpath so two fleets pointing at one vault by different spellings

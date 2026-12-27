@@ -133,7 +133,7 @@ self_and_ancestors() {
     local pid=$$ guard=0
     while [ -n "$pid" ] && [ "$pid" -gt 1 ] && [ "$guard" -lt 64 ]; do
         printf '%s\n' "$pid"
-        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || break
+        pid=$(trap - ERR; ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || break
         guard=$(( guard + 1 ))
     done
 }
@@ -245,12 +245,12 @@ browser_unit() { sed -n 's|^0::.*/||p' "$PROC/$1/cgroup" 2>/dev/null || true; }
 browser_flag() {
     local line
     # Chromium rewrites its line as one string, with blanks between its parts.
-    line=$(tr '\0' ' ' 2>/dev/null <"$PROC/$1/cmdline") || line=""
+    line=$(trap - ERR; tr '\0' ' ' 2>/dev/null <"$PROC/$1/cmdline") || line=""
     if [[ " $line " =~ $AUTOMATION_FLAG ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 browser_owner() {
     local dir
-    dir=$(tr '\0' '\n' 2>/dev/null <"$PROC/$1/environ" | sed -n 's/^BOT_DIR=//p') || dir=""
+    dir=$(trap - ERR; tr '\0' '\n' 2>/dev/null <"$PROC/$1/environ" | sed -n 's/^BOT_DIR=//p') || dir=""
     dir="${dir%/}"
     printf '%s' "${dir##*/}"
 }

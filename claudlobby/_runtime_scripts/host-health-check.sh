@@ -59,7 +59,7 @@ trap 'claudlobby_cli --root "$CLAUDLOBBY_ROOT" _host-boot-tick >>"$LOG" 2>&1 </d
 undervoltage_report() {
     command -v vcgencmd >/dev/null 2>&1 || return 0
     local raw hex n parts mask label c
-    raw=$(vcgencmd get_throttled 2>/dev/null) || return 0
+    raw=$(trap - ERR; vcgencmd get_throttled 2>/dev/null) || return 0
     hex=${raw#*=}
     if [ -z "$hex" ]; then return 0; fi
     # Only decode a well-formed hex value, ANCHORED end-to-end. An unanchored
@@ -92,7 +92,7 @@ storage_report() {
     local since_args hits cnt rep
     since_args=(-k --no-pager)
     if [ -n "$SINCE" ]; then since_args+=(--since "$SINCE"); else since_args+=(-b 0); fi
-    hits=$(journalctl "${since_args[@]}" 2>/dev/null \
+    hits=$(trap - ERR; journalctl "${since_args[@]}" 2>/dev/null \
         | grep -iE 'blocked for more than [0-9]+ seconds|__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state|EXT4-fs error|I/O error' \
         | tail -8) || true
     if [ -z "$hits" ]; then return 0; fi

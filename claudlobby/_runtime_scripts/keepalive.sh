@@ -583,7 +583,7 @@ _compact_guard() {
 # (turn-marker.sh, bot-vitals.sh).
 _compact_markers_idle() {
     local ended="$BOT_DIR/data/.turn-ended" e now
-    e=$(stat_mtime "$ended" 2>/dev/null) || { printf 'no_turn_end'; return 1; }
+    e=$(trap - ERR; stat_mtime "$ended" 2>/dev/null) || { printf 'no_turn_end'; return 1; }
     [ ! -e "$BOT_DIR/data/.turn-open" ] || { printf 'turn_open'; return 1; }
     now=$(date +%s)
     if [ "$(( now - e ))" -lt "${COMPACT_TURN_SETTLE_S:-10}" ]; then
@@ -629,7 +629,7 @@ _compact_num() {
 # inherited trap inside the substitution, though the "no" is handled (#1707).
 _compact_look() {
     why=$(trap - ERR; _compact_markers_idle) || return 1
-    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
+    frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
         why="the pane could not be read"; return 1; }
     why=$(trap - ERR; pane_compact_ready "$frame") || { why="screen $why"; return 1; }
 }
@@ -639,13 +639,13 @@ _compact_look() {
 # has its own first input to type.
 _compact_look_locked() {
     local before="$1" now_frame why starting
-    why=$(_compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
-    now_frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
+    why=$(trap - ERR; _compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
+    now_frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
     [ "$now_frame" = "$before" ] || { printf 'veto frame_changed'; return 5; }
-    why=$(pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
+    why=$(trap - ERR; pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
     # Asked after the look: a start leaves its mark before the session it makes can be on the screen.
-    starting=$(_compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
+    starting=$(trap - ERR; _compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
         --session "$TMUX_SESSION") || starting=""
     case "$starting" in
         no) ;;
@@ -747,7 +747,7 @@ _compact_proof() {
             echo "$(ts_iso) COMPACT — $_COMPACT_SENT unreadable; removed" >> "$LOG"
             rm -f "$_COMPACT_SENT"; return 0 ;;
     esac
-    out=$(_compact_guard proof --transcripts "$1" --since "$t0") || out="unknown	guard_failed"
+    out=$(trap - ERR; _compact_guard proof --transcripts "$1" --since "$t0") || out="unknown	guard_failed"
     IFS=$'\t' read -r state at trig pre post <<< "${out%%$'\n'*}" || true
     now=$(date +%s)
     if [ "$state" = proven ]; then
@@ -814,7 +814,7 @@ compact_tick() {
     fi
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
     ! stop_is_waiting "$TMUX_SOCKET" || return 0
-    out=$(_compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
+    out=$(trap - ERR; _compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
         --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
         --reflect "$(bot_conf_get "$BOT_DIR" CLAUDNA_PRECOMPACT_REFLECT "")") || {
@@ -934,19 +934,19 @@ _held_press_locked() {
     if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then
         printf 'veto compacting'; return 5
     fi
-    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
+    frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
-    out=$(held_later_match "$frame" "$before") || { printf 'veto box_%s' "$out"; return 5; }
+    out=$(trap - ERR; held_later_match "$frame" "$before") || { printf 'veto box_%s' "$out"; return 5; }
     [ "$out" = "$verdict $id $sha" ] || { printf 'veto box_changed'; return 5; }
     # A client attached may be a person at the box: no key under their hands.
-    attached=$(bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
+    attached=$(trap - ERR; bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
         || { printf 'veto unreadable'; return 5; }
     case "$attached" in
         0) ;;
         ''|*[!0-9]*) printf 'veto unreadable'; return 5 ;;
         *) printf 'veto client_attached'; return 5 ;;
     esac
-    why=$(_pane_leave_mode "$TMUX_SOCKET" "$TMUX_SESSION") || left=$?
+    why=$(trap - ERR; _pane_leave_mode "$TMUX_SOCKET" "$TMUX_SESSION") || left=$?
     case "$left" in
         0) ;;
         4) printf 'veto %s' "$why"; return 5 ;;
@@ -975,7 +975,7 @@ held_press_tick() {
     case "$state" in BUSY|LIMIT) rm -f "$_HELD_PRESS"; return 0 ;; esac
     # Seen empty right before data/.held began, and no client attached now.
     if [ -f "$_HELD_AFTER_EMPTY" ]; then
-        attached=$(bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
+        attached=$(trap - ERR; bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
             || attached=""
         [ "$attached" != 0 ] || before=empty
     fi
@@ -1126,11 +1126,11 @@ work_resume_tick() {
 # counts by the file it leads to.
 _signin_saved() {
     local path at started
-    started=$(stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || return 0  # cannot tell what is new
+    started=$(trap - ERR; stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || return 0  # cannot tell what is new
     case "$started" in ''|0|*[!0-9]*) return 0 ;; esac
     while IFS=$'\t' read -r _ path _; do
         [ -n "$path" ] && [ -f "$path" ] || continue
-        case "$_OS" in Darwin) at=$(stat -Lf %m "$path" 2>/dev/null) || continue ;; *) at=$(stat -Lc %Y "$path" 2>/dev/null) || continue ;; esac
+        case "$_OS" in Darwin) at=$(trap - ERR; stat -Lf %m "$path" 2>/dev/null) || continue ;; *) at=$(trap - ERR; stat -Lc %Y "$path" 2>/dev/null) || continue ;; esac
         if [ "$at" -ge "$started" ]; then printf '%s\t%s\n' "$path" "$at"; fi
     done < <(env_tier_rows "$BOT_DIR" "${FLEET_NAME:-}")
 }
@@ -1154,8 +1154,8 @@ _signin_due() {
 # restart failed, 7 for a bot that is to be left alone, which the log then says.
 _signin_restart_locked() {
     local saved frame rc=0
-    saved=$(_signin_due) || return 5  # an overlapping tick got here first
-    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
+    saved=$(trap - ERR; _signin_due) || return 5  # an overlapping tick got here first
+    frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
     [ "$frame" = "$1" ] || return 5
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
@@ -1377,7 +1377,7 @@ _limit_resume_event() {
 #   anything else                                     no keys, logged
 _limit_resume() {
     local reset="$1" name="$2" text="$3" pane v ustate vreset pointer menu=none rc=0
-    pane=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
+    pane=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
     v=$(usage_limit_read "$pane" "${_ul_hit:-$reset}")
     IFS=$'\t' read -r ustate vreset pointer _ <<< "$v"
     # Busy and held are read where classify_pane reads them, the last 10 lines:
@@ -1399,7 +1399,7 @@ _limit_resume() {
             fi
             menu=confirmed
             sleep "${KEEPALIVE_LIMIT_MENU_SETTLE_S:-2}"
-            pane=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
+            pane=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
             v=$(usage_limit_read "$pane" "${_ul_hit:-$reset}")
             IFS=$'\t' read -r ustate _ <<< "$v"
             if [ "$ustate" != limit ]; then
@@ -1477,7 +1477,7 @@ usage_limit_tick() {
 # marker. The pane is captured on every tick all the same, a busy one included,
 # because the input box is read on every tick (#2854, "The input box" below).
 _pane_read=0
-if pane_content=$(pane_capture "$TMUX_SOCKET" "=${TMUX_SESSION}:" 2>/dev/null); then
+if pane_content=$(trap - ERR; pane_capture "$TMUX_SOCKET" "=${TMUX_SESSION}:" 2>/dev/null); then
     _pane_read=1
 else
     pane_content=""
@@ -1686,7 +1686,7 @@ case "$state" in
             date +%s > "$BOT_DIR/data/.unknown"
         fi
         prev=0
-        [ -f "$UNKNOWN_COUNTER" ] && prev=$(cat "$UNKNOWN_COUNTER" 2>/dev/null) || true
+        [ -f "$UNKNOWN_COUNTER" ] && prev=$(trap - ERR; cat "$UNKNOWN_COUNTER" 2>/dev/null) || true
         count=$((prev + 1))
         _tmp_counter="$(safe_mktemp)"
         printf '%d' "$count" > "$_tmp_counter" && mv "$_tmp_counter" "$UNKNOWN_COUNTER"

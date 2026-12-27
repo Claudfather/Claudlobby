@@ -100,7 +100,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `overview` | nothing | one row for each team; 2,000 characters of its mission, then `mission_more` | none; `fleet list` and `fleet status` come nearest, and `config mission read` for a mission |
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
-| `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
+| `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards; with one team's first page its open `goals`, 20 of its newest 100, each with its newest 200 open tasks, then `more_goals` | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `keys` | `fleet` | 100 that don't work, oldest first, then `more`; 100 others, by service, then `more_others`; no next page | `connector keys list`, one team at a time |
 | `jobs` | nothing | none | `host supervision failed`, which lists bots too |
@@ -763,10 +763,21 @@ these two back), `running` (it had no stop) or `refused` (a bot asked, and a per
 a stopping team is started, kept running or added, its lead keeps running too; the answer to that start or cancel names
 it in `lead_kept`.
 
+What a team works toward is `goals`, with the first page of `tasks` when one team is named: the goals that somebody
+opened by name and that are still open, newest first. Each has its `id`, its `title` (300 characters), `by_alias` (who
+set it), how many `tasks` it holds, how many of them are `done` (completed; a cancelled or failed one counts only among
+its `tasks`) and `open_task_ids`. A goal closes by itself once every task in it has ended, also while the lead still
+plans more. One that never got a task stays until somebody closes it: its lead, or a person with
+`claudlobby workstream close ID --status abandoned`. `more_goals` says that there may be others: the read looks at the
+100 newest goals, open or closed. `goals` is null when they can't be read, which isn't the same as none; the field is
+missing on a second page, without a team, and from an earlier version. `tasks/ID` has the one `goal` that its task is
+part of, with `id` and `title`: also once that goal is closed, and null for a task that is part of none. Only an
+earlier version leaves it out.
+
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
-`workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
-groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
+`workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so read `goals`
+and `goal` for what somebody set on purpose, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
 
 Who leads a team is `manager`, on each bot in `inventory` and once in `equipment` and `org`: the bot its own team's file names,
 which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
@@ -797,6 +808,13 @@ which account it is, or how far a sign-in that is under way has come.
 
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
+
+`merged_last`, on each project in `inventory`, is the last branch that this team merged into the project's `main` with
+`claudlobby project merge`: `at`, `branch`, `task_id`, and `task_title`, cut after 300 letters and null when it isn't on record.
+It is what was merged last, not what `main` holds now. Show it, and decide nothing by it. Null means that this computer has no
+such merge to tell: there was none, branches are merged on GitHub, without this computer, or the newest record can't be read. So
+don't say "nothing was merged yet"; where `repos` names a repository on GitHub (`owner/name`), say that what is merged there
+can't be told here. When several teams share a project, each team's row has its own last merge.
 
 `reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
 was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one

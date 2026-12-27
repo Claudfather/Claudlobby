@@ -29,8 +29,11 @@ the story surface.
 
 from __future__ import annotations
 
+import json
 from pathlib import PurePosixPath
 
+from ..finished_tasks import shortened
+from ..task_state import TASK_EMITTER
 from . import registry_read as _rr
 
 # equipment categories rendered on the card, in a stable operator-facing
@@ -40,6 +43,10 @@ EQUIPMENT_KEYS = (
     "resources", "lessons", "principles", "post_actions", "tools", "plugins",
     "voice",
 )
+
+
+#: Letters of the title of the task that a merge was for, as `waiting` cuts it.
+TITLE = 300
 
 
 def short_alias(alias: str | None) -> str | None:
@@ -148,6 +155,37 @@ def _bot_row(ent: dict, managers: dict[str, str]) -> dict:
     }
 
 
+def merged_last(conn, fleets) -> dict[tuple[str, str], dict]:
+    """(fleet, project) -> the last merge into `main` that the project's team made with `claudlobby project merge`.
+
+    A project without one is left out: nothing was merged that way, its merges happen on GitHub, or the newest
+    record can't be read, and then no older one may pass for the last. It is for show: no permission rests on it."""
+    fleets, found, stopped = sorted(set(fleets)), {}, set()
+    if not fleets:
+        return found
+    for fleet, at, detail, cut in conn.execute(
+            "SELECT team.alias, e.occurred_at, e.detail, e.detail_truncated FROM identity_registry team "
+            "JOIN events e ON e.fleet_uid=team.uid WHERE team.kind='fleet' AND team.alias IN ("
+            + ",".join("?" * len(fleets)) + ") AND e.kind='system' AND e.event='project_merged' AND e.emitter=? "
+            "ORDER BY e.ingest_seq DESC", (*fleets, TASK_EMITTER)):
+        try:
+            data = None if cut else json.loads(detail)
+        except (TypeError, ValueError):
+            data = None
+        project, branch, task_id = ((data.get(name) for name in ("project", "branch", "task_id"))
+                                    if isinstance(data, dict) else (None, None, None))
+        if not isinstance(project, str):
+            stopped.add(fleet)  # it may be about any of the team's projects
+        elif fleet not in stopped:
+            whole = isinstance(branch, str) and isinstance(task_id, str)
+            found.setdefault((fleet, project), {"at": at, "branch": branch, "task_id": task_id} if whole else None)
+    found = {where: merge for where, merge in found.items() if merge}
+    for merge in found.values():
+        task = conn.execute("SELECT title FROM work_items WHERE work_item_id=?", (merge["task_id"],)).fetchone()
+        merge["task_title"] = shortened(task[0], TITLE) if task else None
+    return found
+
+
 def fleet_inventory(conn, fleet: str | None = None) -> dict:
     """What is active on a fleet (or every fleet when ``fleet`` is None)."""
     entities = _rr.current_entities(conn, fleet=fleet)
@@ -206,12 +244,15 @@ def fleet_inventory(conn, fleet: str | None = None) -> dict:
     library.sort(key=lambda r: (str(r["category"]), str(r["name"])))
 
     proj_rows = []
+    team_of = {pr["entity_alias"]: pr["entity_alias"].rsplit("/", 1)[0] for pr in projects}
+    merges = merged_last(conn, team_of.values())
     for pr in projects:
         p = pr.get("payload") or {}
         proj_rows.append({
             "alias": pr["entity_alias"], "key": p.get("key"),
             "title": p.get("title"), "tier": p.get("tier"),
             "repos": p.get("repos") or [],
+            "merged_last": merges.get((team_of[pr["entity_alias"]], p.get("key"))),
         })
 
     return {
