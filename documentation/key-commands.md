@@ -166,8 +166,8 @@ to restart the bots that still have the old one, and restart only those you name
   bots that will send it there. Such a key is sent nowhere new before your `yes`: `set` tests it there right after the
   save, before it offers the restarts. A key that you give in the same command is tested before the question, as always. A
   bot with a key of its own keeps that one, so the summary names that key too. `remove` says the same when a removal
-  uncovers another level's address or the provider's usual one. Of a password in an address, and of what follows a `?`,
-  nothing is shown. When nothing says whether a value is an address, the summary says what follows if it is one.
+  uncovers another level's address or the provider's usual one. A password in an address, and
+  what follows a `?`, are not shown. When nothing says whether a value is an address, the summary says what follows if it is one.
 - **Values with a form.** `set` asks again for a value that its provider's test would not take, such as a Snowflake account
   name with a space, and says what the value is. One from `--stdin` or a file is refused for the same reason.
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of

@@ -126,6 +126,22 @@ def test_ctrl_c_during_that_test_keeps_the_save_and_records_no_answer(home, set_
     assert [data["key"] for _event, data in _events(home, "key_changed")] == [URL] and fake.seen == []
 
 
+def test_a_test_that_breaks_after_the_yes_loses_no_other_answer(home, set_key, fake, monkeypatch):  # noqa: F811
+    _own(home, **{HA: OWN})
+    samples, real = _samples(home), connector_changes.ask
+
+    def ask(targets):
+        if any(target.pending and target.bot == "writer" for target in targets):
+            raise OSError
+        return real(targets)
+
+    monkeypatch.setattr(connector_changes, "ask", ask)
+    status, _out, shown = set_key(NEW, f"{fake.base}/new", "yes", "", words=(HA, URL))
+    assert status == 0 and _asked(fake) == [("/new", NEW)] and _samples(home) == samples + 1
+    assert "  Test       not known: the test could not run (OSError)\n" in shown[shown.index("Asking at the new address"):]
+    assert [data["bots"] for _event, data in _events(home, "key_problem_opened")] == []
+
+
 def test_the_same_address_again_takes_no_key_anywhere(home, set_key, fake):  # noqa: F811
     home.started("lead", **{URL: "http://another"})
     _status, _out, shown = set_key(f"{fake.base}/old", "", words=(URL,))
@@ -137,6 +153,17 @@ def test_an_address_that_another_bot_sends_the_key_to_already_is_tested_before_t
     _status, _out, shown = set_key(f"{fake.base}/new", "", words=(URL,))
     assert _addresses(shown) == [_goes("tester", "new").replace(". It was not tested there", ", as another bot does already")]
     assert _asked(fake) == [("/new", TEAMS)]
+
+
+def test_an_address_for_one_bot_is_said_of_that_bot(home, set_key, fake):  # noqa: F811
+    status, _out, shown = set_key(f"{fake.base}/new", "yes", "", words=(URL, *BOT))
+    assert status == 0 and _addresses(shown) == [_goes("writer", "new")] and _asked(fake) == [("/new", TEAMS)]
+
+
+def test_a_key_that_a_server_and_a_guide_share_is_named_once(home, set_key, fake):  # noqa: F811
+    home.needs["writer"] += [decl(HA, "integration/homeassistant"), decl(URL, "integration/homeassistant", secret=False)]
+    _status, _out, shown = set_key(f"{fake.base}/new", "", words=(URL,))
+    assert [line.count("writer") for line in _addresses(shown)] == [1] and fake.seen == []
 
 
 # --- an address and a key together ------------------------------------------------
@@ -236,7 +263,17 @@ def test_a_value_of_a_teams_own_connector(crew, set_key, fake, told, says):  # n
     ("https://home.example.com#made-up", "https://home.example.com?..."),
     ("https://home.example.com/@ha", "https://home.example.com/@ha"),
     ("https://good.example.com:made-up@home.example.com?a@b", "https://...@home.example.com?..."),
-    ("https://" + "a" * 120, "https://" + "a" * 92 + "...")])
+    ("http://[fd00::1]:8123/ha", "http://[fd00::1]:8123/ha"),
+    ("home.example.com:8123", "home.example.com:8123"),
+    ("http:/home.example.com", "http:/home.example.com"),
+    # A password with one of the characters that end the computer's part: the address is broken, and its rest is not shown.
+    ("https://ann:made/up@home.example.com", "https://ann:..."),
+    ("https://ann:made?up@home.example.com/ha", "https://ann:..."),
+    ("https://ann:made#up@home.example.com/ha", "https://ann:..."),
+    ("ann:made/up@home.example.com", "ann:..."),
+    # The end of a computer's name is what counts, so it is never cut.
+    ("https://home.example.com" + ".a" * 60 + ".example.net/" + "b" * 80,
+     "https://home.example.com" + ".a" * 60 + ".example.net/" + "b" * 59 + "...")])
 def test_an_address_is_shown_whole_but_for_what_can_be_a_key(value, shown):
     assert shown_address(value) == shown
 
@@ -249,7 +286,7 @@ def test_the_bots_of_other_teams_are_told_of_too(home, set_key, fake):  # noqa: 
     home.another_team("dan")
     _status, _out, shown = set_key(f"{fake.base}/new", "", words=(URL,))
     assert ("every team of this installation reads this file, so this reaches them too, and their keys for it are used at the new "
-            "address") in shown
+            "address, untested") in shown
 
 
 # --- a value that its service's test would not take ---------------------------------------

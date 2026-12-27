@@ -1482,9 +1482,9 @@ class KeyChanges:
         self.left: dict[str, str] = {}
         #: The saved keys that go to another address with these changes, as of the last test.
         self.elsewhere: list[key_addresses.Elsewhere] = []
-        #: What that test asks for each key, and what of it waits for the person's yes (``test_there``).
-        self._asks: list[FleetPlan] = []
-        self._waiting: list = []
+        #: That test, and what of it waits for the person's yes, by bot and key (``test_there``).
+        self._whole: FleetPlan | None = None
+        self._waiting: set[tuple[str, str]] = set()
         self.restarted = first.restarted
         self._reading = reading
         for one in keys:
@@ -1551,19 +1551,20 @@ class KeyChanges:
         def typed(bot: str, name: str) -> bool:
             return any(one.name == name and one.tried and bot in one.bots for one in self.keys)
 
-        self._asks, self._waiting = [], []
         self.elsewhere = key_addresses.elsewhere(self.context.paths, self._reading.declared, self._then(), typed)
         new = {(one.bot, one.key) for one in self.elsewhere if one.new}
 
-        def plan_it() -> None:
-            whole = (plan or self._plan)()
-            self._waiting = [target for target in whole.targets if target.pending and any(
-                (target.bot, name) in new for name in (target.key, *target.reads))]
-            for target in self._waiting:
-                target.answer, target.checked = _WAITS, False
-            self._asks = [whole.only(one.name, one.bots) for one in self.keys]
+        def without_those() -> FleetPlan:
+            self._whole = (plan or self._plan)()
+            self._waiting = {(one.bot, one.key) for one in self._whole.targets if one.pending and any(
+                (one.bot, name) in new for name in (one.key, *one.reads))}
+            return replace(self._whole, targets=[replace(one, answer=_WAITS, checked=False) if (one.bot, one.key) in self._waiting
+                                                 else one for one in self._whole.targets])
 
-        self._ask(plan_it, asking)
+        self._waiting = set()
+        for one in self.keys:
+            one.check = None
+        self._ask(without_those, self.keys, asking)
         self.look()
 
     @property
@@ -1573,29 +1574,27 @@ class KeyChanges:
 
     def test_there(self) -> list[KeyChange]:
         """Ask what waited for the person's yes, now that they gave it. The changes that this says something of."""
-        def let_go() -> None:
-            for target in self._waiting:
-                target.answer, target.checked = None, True
-
-        about = [one for one, its in zip(self.keys, self._asks) if any(
-            target is other for target in its.targets for other in self._waiting)]
-        self._ask(let_go)
-        self._waiting = []
+        about = [one for one in self.keys if any(
+            (target.bot, target.key) in self._waiting for target in self._whole.only(one.name, one.bots).targets)]
+        self._ask(lambda: self._whole, about)
+        if not any(one.untested for one in about):
+            self._waiting = set()
         return about
 
-    def _ask(self, begin: Callable, asking: Callable = lambda: None) -> None:
+    def _ask(self, plan: Callable[[], FleetPlan], about: list[KeyChange], asking: Callable = lambda: None) -> None:
         try:
-            begin()
-            targets = [target for its in self._asks for target in its.targets]
+            whole = plan()
+            plans = [whole.only(one.name, one.bots) for one in self.keys]
+            targets = [target for its in plans for target in its.targets]
             if any(target.pending for target in targets):
                 asking()
             ask(targets)
-            for one, its in zip(self.keys, self._asks):
+            for one, its in zip(self.keys, plans):
                 one.check, one.untested = its.run(), None
                 one.read_back()
         except Exception as exc:  # noqa: BLE001 - a test that breaks never stops the change
-            for one in self.keys:
-                one.check, one.untested = None, f"the test could not run ({type(exc).__name__})"
+            for one in about:
+                one.untested = f"the test could not run ({type(exc).__name__})"
 
     def choices(self) -> list[Choice]:
         """What the last test found that a key reaches, where that settles a value that its bots have nowhere: what is so
@@ -1731,10 +1730,9 @@ class KeyChanges:
         those go together: to the change of the key that they are about, or else to the first that asked."""
         saved = [one for one in self.keys if not one.kept]
         answers, teller = {}, {}
-        unasked = {(target.bot, target.key) for target in self._waiting}
         for one in saved:
             for answer in one.check.results if one.check else ():
-                if (answer.bot, answer.part_of or answer.key) in unasked:
+                if (answer.bot, answer.part_of or answer.key) in self._waiting:
                     continue
                 answers[answer.bot, answer.key] = answer
                 teller.setdefault(answer.part_of or answer.key, one)

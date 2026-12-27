@@ -381,8 +381,10 @@ class TestWhichValuesAreAnAddress:
         assert self.of(paths, "GET https://acme.example.com/me") == {"ACME_HOST": (False, True), "ACME_PATH": (False, True)}
 
     @pytest.mark.parametrize("told, said", [("true", {"ACME_HOST": (True, True)}), ("false", {})])
-    def test_until_the_file_says_it(self, paths, told, said):
-        pack(paths, "acme", PACK.replace("level: fleet, secret: false", f"level: fleet, secret: false, address: {told}"))
+    @pytest.mark.parametrize("request_", ["GET https://acme.example.com/me", "GET https://acme.example.com/${ACME_HOST}"])
+    def test_until_the_file_says_it(self, paths, told, said, request_):
+        text = PACK.replace("GET https://acme.example.com/me", request_)
+        pack(paths, "acme", text.replace("level: fleet, secret: false", f"level: fleet, secret: false, address: {told}"))
         assert connectors.addresses(paths, "acme") == said
 
     def test_a_fleets_own_files_say_it_too(self, paths):

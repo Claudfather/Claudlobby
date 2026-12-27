@@ -222,8 +222,8 @@ def _tests(library: Path, name: str) -> dict[str, dict]:
 
 def addresses(paths: Paths, name: str) -> dict[str, Address]:
     """The values that say where the keys of the service ``name`` are sent, by the names in its files: what stands in the
-    computer's part of an address that its server or the test of a key asks. Any other value that is no key counts too,
-    though not surely, unless it stands behind that part or its file says ``address: false``."""
+    computer's part of an address that its server or the test of a key asks, and what its file calls one. Any other value
+    that is no key counts too, though not surely, unless it stands behind that part or its file says ``address: false``."""
     keys, texts, usual = {}, [], set()
     for found in (find_guide(paths, name), find_server(paths, name)):
         with suppress(ValueError):  # a file that can't be used is reported where its fields are needed
@@ -245,7 +245,7 @@ def addresses(paths: Paths, name: str) -> dict[str, Address]:
         behind |= {one for one, _ in _NAMED.findall(text[len(host):])}
     is_key = {key for key, held in keys.items() if isinstance(held, dict) and held.get("secret")}  # such as a webhook's address
     said = {key: held.get("address") for key, held in keys.items() if isinstance(held, dict) and key not in is_key}
-    return {**{key: Address(told is True, True) for key, told in said.items() if told is not False and key not in behind},
+    return {**{key: Address(told is True, True) for key, told in said.items() if told or told is None and key not in behind},
             **{key: Address(True, key in usual) for key in hosts - is_key}}
 
 

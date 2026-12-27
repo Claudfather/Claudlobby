@@ -202,7 +202,7 @@ def _whose(change) -> str:
 
 def _also(change, so: str | None = None) -> list[str]:
     """The bots of other teams that a change of this file reaches, and what that is to them."""
-    so = so or "this reaches them too" + ", and their keys for it are used at the new address" * change.is_address
+    so = so or "this reaches them too" + ", and their keys for it are used at the new address, untested" * change.is_address
     who = [f"{reader.who}, for {reader.why}" if reader.at else f"perhaps {reader.who} ({reader.why})" for reader in change.also]
     return [f"  Also       {'; '.join(who)}: every team of this installation reads this file, so {so}"] if who else []
 

@@ -247,10 +247,13 @@ def shown_ending(value: str) -> str:
 
 
 def shown_address(value: str) -> str:
-    """An address as a person's own terminal shows it: whole, so that they see where a key goes, but for a password in it
-    and what follows a ``?``, which can be keys."""
-    value = re.sub(r"[?#].*", "?...", re.sub(r"^((?:[^/?#]*://)?)[^/?#]*@", r"\1...@", value))
-    return value if len(value) <= 100 else f"{value[:100]}..."
+    """An address as a person's own terminal shows it, so that they see where a key goes: its computer in full, and no
+    password. What follows a ``?`` can be a key too, and what follows a ``:`` that is no port can be half a password."""
+    scheme, host, path, more = re.match(r"((?:[^/?#]*://)?)([^/?#]*)([^?#]*)(.?)", value, re.S).groups()
+    _login, at, host = host.rpartition("@")
+    if not re.fullmatch(r"(\[[^]]*\]|[^:]*)(:\d*)?", host):
+        host, path, more = f"{host.partition(':')[0]}:...", "", ""
+    return scheme + "...@" * bool(at) + host + (path if len(path) <= 60 else f"{path[:60]}...") + "?..." * bool(more)
 
 
 def unset(res) -> str | None:
