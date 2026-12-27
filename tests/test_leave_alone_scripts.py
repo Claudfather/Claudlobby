@@ -141,6 +141,7 @@ def test_a_note_that_is_over_before_the_turn_leaves_the_compaction_to_be_done(tm
     rig.show("idle-before-turn", on_submit="idle-before-turn")
     rig.tick()
     assert rig.keys() == ["TEXT /compact", "KEY Enter"] and rig.rows("compaction_skipped") == []
+    assert rig.rows("script_error") == []  # a "no" that it expects is no error, in a Mac's bash 3.2 either
 
 
 def test_the_line_to_a_bot_that_was_not_compacted_waits_for_a_ready_pane(tmp_path):

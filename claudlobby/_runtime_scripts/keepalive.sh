@@ -769,7 +769,7 @@ _compact_proof() {
 # is owed then; a note that is over by that time leaves the request to go its way.
 _compact_left_alone() {
     local now
-    if [ "$carry" = 1 ] && ! why=$(_compact_markers_idle); then
+    if [ "$carry" = 1 ] && ! why=$(trap - ERR; _compact_markers_idle); then
         echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0
     fi
     case "$(_compact_guard take --bot-dir "$BOT_DIR")" in taken*) ;; *) return 0 ;; esac
@@ -814,7 +814,7 @@ compact_tick() {
     case "$data" in '{'*'}') ;; *) data='{}' ;; esac
     case "$verdict" in
         go | skip)
-            if end=$(bot_left_alone "$BOT_DIR"); then _compact_left_alone; return 0; fi ;;
+            if end=$(trap - ERR; bot_left_alone "$BOT_DIR"); then _compact_left_alone; return 0; fi ;;
     esac
     case "$verdict" in
         none) return 0 ;;
