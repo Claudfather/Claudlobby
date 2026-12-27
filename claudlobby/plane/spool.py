@@ -228,19 +228,44 @@ def spool_entries(root: Path) -> list[dict]:
     return out
 
 
-def quarantine_entry(root: Path, f: Path, reason: str, as_name: str | None = None) -> None:
-    """THE quarantine door — drain and the operator CLI both use it.
-    Round-5 F6: a cross-directory rename dirties BOTH directories; fsync
-    source AND destination, or a crash can resurrect the entry in spool
-    (double-processing) or lose it from quarantine. `as_name` restores the
-    original basename when the source is a claimed (inflight-renamed) file."""
+@dataclass(frozen=True)
+class QuarantineMove:
+    source: Path
+    target: Path
+
+    def matches(self, digest: str) -> bool:
+        reason = self.target.with_name(self.target.name + ".reason")
+        return (all(not p.is_symlink() and p.is_file() for p in (self.target, reason))
+                and hashlib.sha256(self.target.read_bytes()).hexdigest() == digest)
+
+    def sync(self) -> None:
+        # A cross-directory rename dirties both directories. Persist the
+        # destination before the source so a crash cannot lose the entry.
+        _fsync_dir(self.target.parent)
+        _fsync_dir(self.source.parent)
+
+
+def move_to_quarantine(root: Path, f: Path, reason: str, as_name: str | None = None) -> QuarantineMove:
+    """Move once, then call sync() on the result. Staged replay can retry
+    the sync alone once the file is no longer discoverable in staging."""
     q = quarantine_dir(root)
+    if f.parent != q.parent:
+        # A failed first mkdir sync leaves a visible directory. Before
+        # removing a source outside spool/, persist both destination names
+        # even on retry, when mkdir alone would skip these syncs.
+        _fsync_dir(q.parent.parent)  # plane/ owns spool/
+        _fsync_dir(q.parent)         # spool/ owns quarantine/
     name = as_name or f.name
     _write_bytes_secure(q, name + ".reason", (reason + "\n").encode())
     os.chmod(f, 0o600)          # a malformed file arrived at ITS creator's mode
     os.replace(f, q / name)
-    _fsync_dir(q)
-    _fsync_dir(f.parent)
+    return QuarantineMove(f, q / name)
+
+
+def quarantine_entry(root: Path, f: Path, reason: str, as_name: str | None = None) -> None:
+    """Drain and the operator CLI finish the move synchronously. `as_name`
+    restores the original basename of a claimed (inflight-renamed) file."""
+    move_to_quarantine(root, f, reason, as_name).sync()
 
 
 @dataclass(frozen=True)

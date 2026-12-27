@@ -1318,7 +1318,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
             _l_resume=off
             [ "$(bot_conf_get "$bot_dir" KEEPALIVE_LIMIT_RESUME_ENABLED 0)" = 1 ] && _l_resume=armed
             _l_done=""
-            read -r _l_done _ _ 2>/dev/null < "$bot_dir/data/.limit-resumed" || true
+            [ ! -f "$bot_dir/data/.limit-resumed" ] \
+                || read -r _l_done _ _ 2>/dev/null < "$bot_dir/data/.limit-resumed" || true
             [ -n "$_l_done" ] && [ "$_l_done" = "$_l_reset" ] && _l_resume=tried
             emit_fleet_event "usage_limit_held" "pulse" \
                 '{"since_epoch":'"$_l_first"',"reset_epoch":'"$_l_reset"',"screen":"'"$(json_escape "$_l_screen")"'","limit":"'"$(json_escape "$_l_name")"'","reset":"'"$(json_escape "$_l_text")"'","resume":"'"$_l_resume"'"}' \
