@@ -20,6 +20,7 @@ from claudlobby import connector_changes, dotenv
 from claudlobby.activation_state import ActivationError
 from claudlobby.active_config import NothingCommitted
 from claudlobby.command_result import CommandFailure
+from claudlobby.connectors import find_server
 from claudlobby.credentials import DeclarationsUnreadable
 from claudlobby.dotenv import read
 from claudlobby.env_tiers import ResolverUnavailable
@@ -249,6 +250,12 @@ def test_a_new_address_alone_never_gets_a_saved_key(home, page, fake):  # noqa: 
     assert (state["state"], left["name"], left["keys"], left["bots"]) == ("refused", URL, [HA], ["tester", "writer"])
     assert left["command"] == f"claudlobby --fleet {FLEET} connector keys set {URL}"
     assert fake.seen == [] and read(home.level)[URL] == f"{fake.base}/old"
+
+
+def test_an_address_that_has_a_password_in_it_is_not_shown(home, page):  # noqa: F811
+    home.level.write_text(f"{HA}={TEAMS}\n{URL}=http://me:made-up-word-77@ha.example.com/x\n")
+    state = page(key=HA).open()
+    assert _named(state)[URL]["has_one"] and _named(state)[URL]["now"] == "" and "made-up-word" not in json.dumps(state)
 
 
 def test_a_new_address_goes_with_the_key_that_is_typed_with_it(home, page, fake):  # noqa: F811
@@ -525,8 +532,14 @@ def test_a_list_for_one_bot_goes_to_that_bot(crew, page, fake):  # noqa: F811
 # --- what a key was found to reach -------------------------------------------------------------------
 
 
-def test_what_a_key_settles_by_itself_is_shown_and_saved_with_it(crew, page, posthog):  # noqa: F811
+@pytest.mark.parametrize("whose", ["claudlobby's", "the team's"])
+def test_what_a_key_settles_by_itself_is_shown_and_saved_with_it(crew, page, posthog, whose):  # noqa: F811
     posthog((7, "Example"))
+    if whose == "the team's":  # what is shown is the provider's own answer, whatever the connector's file says of it
+        shipped = find_server(crew.paths, "posthog")
+        path = crew.paths.overlay_library / "mcp/posthog.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"_env_contract": {name: {} for name in shipped.keys}, "posthog": {"command": "posthog"}}))
     window = page()
     state = window.check(window.paste(f"{POSTHOG}: {PH_KEY}")["number"])
     assert state["state"] == "checked" and _named(state)[PROJECT]["shown"] == "7: Example (id 7, region EU)"
