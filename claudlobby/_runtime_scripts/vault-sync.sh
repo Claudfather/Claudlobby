@@ -119,7 +119,7 @@ sync_one_vault() {
     #    error (the CLI contract), i.e. an engine that predates the flag --
     #    recorded as unknown and NOT treated as a failing vault.
     local chk_out chk_rc=0
-    chk_out="$(cd "$vault" && claudron sync --check --json --vault "$vault" 2>/dev/null)" || chk_rc=$?
+    chk_out="$(trap - ERR; cd "$vault" && claudron sync --check --json --vault "$vault" 2>/dev/null)" || chk_rc=$?
     if [ "$chk_rc" -eq 0 ] && [ -n "$chk_out" ]; then
         state="$(_envelope_field "$chk_out" "data.state" "$STATE_UNKNOWN")"
     elif [ "$chk_rc" -eq 2 ]; then
@@ -131,7 +131,7 @@ sync_one_vault() {
     # 2. The sync itself. Runs whatever --check said, including unknown: the
     #    verdict is a report, never a gate.
     local out rc=0
-    out="$(cd "$vault" && claudron sync --json --timeout "$SYNC_TIMEOUT_S" --vault "$vault" 2>/dev/null)" || rc=$?
+    out="$(trap - ERR; cd "$vault" && claudron sync --json --timeout "$SYNC_TIMEOUT_S" --vault "$vault" 2>/dev/null)" || rc=$?
     if [ -n "$out" ]; then
         detail="$(_envelope_field "$out" "data.detail" "")"
         [ -n "$detail" ] || detail="$(_envelope_field "$out" "error" "")"
