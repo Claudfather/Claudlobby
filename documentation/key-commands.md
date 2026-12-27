@@ -143,7 +143,7 @@ It does not hold everything back:
 - **Alerts go on.** When its session is gone or its service is down, the alert says that the bot is left alone and until when.
 - **Messages still reach the bot,** and Claude Code still compacts a full conversation by itself.
 
-`fleet status` shows the note. It can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note that can't be read counts for 72 hours from the time of its file, and a person can take it away with `--end`.
+`fleet status` shows the note, and so does the manager's full brief. The short brief, which a manager with `brief: on_start` in `fleet.yaml` gets at a fresh start and after a compaction, names the bots with a note in one line, and until when. A note can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note that can't be read counts for 72 hours from the time of its file, and a person can take it away with `--end`.
 
 ## A team's keys
 

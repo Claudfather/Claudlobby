@@ -81,6 +81,7 @@ def dispatch(args) -> CommandOutput:
     from ..active_config import runtime_read_stamp
     from ..brief import (BriefIdentityMismatch, boot_provenance, build_brief,
                          format_boot_brief, format_brief)
+    from ..brief_bots import left_alone_at_start
     from ..config_plan import PlanError
     from ..context import BotNotFoundError, resolve_paths
     from ..env_tiers import ResolverUnavailable, resolve as resolve_env_tiers
@@ -127,7 +128,8 @@ def dispatch(args) -> CommandOutput:
                 brief["context"] = current_context(context.paths, context.fleet, viewer)
             lines = ((format_boot_brief(brief, boot_provenance(
                 context.paths, now, fleet_name=context.fleet.name, viewer=viewer,
-                selected_identity=selected_identity)).rstrip("\n"),)
+                selected_identity=selected_identity), left_alone=left_alone_at_start(
+                    context.fleet, context.paths, viewer, now)).rstrip("\n"),)
                      if args.boot else (f"Brief viewer: bot:{context.fleet.name}/{viewer} ({source})",
                                         format_brief(brief).rstrip("\n")))
         stamp.check(context.paths.root, package=context.paths.package,
