@@ -566,7 +566,8 @@ as it is:
 
 - **It says the same:** `duplicate`, a success. The times may differ (when it
   happened, was seen and was stored), and so may the schema version and the
-  import batch.
+  import batch. A registry snapshot is compared by what it describes and the
+  state it holds, not by the scan it came from.
 - **It says something else:** a contract violation (exit 2) that names the
   fields that differ and never what they hold. An entry that waited in the spool
   or among the staged batches goes into quarantine with that reason.
