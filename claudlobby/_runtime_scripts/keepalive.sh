@@ -615,11 +615,13 @@ _compact_num() {
 
 # _compact_look: the markers and the whole screen, before the lock. Ready: rc 0,
 # and `frame` is the screen it read. Not ready: rc 1, and `why` says why not.
+# `trap - ERR` here and at each answer below that may be "no": bash 3.2 fires the
+# inherited trap inside the substitution, though the "no" is handled (#1707).
 _compact_look() {
-    why=$(_compact_markers_idle) || return 1
+    why=$(trap - ERR; _compact_markers_idle) || return 1
     frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
         why="the pane could not be read"; return 1; }
-    why=$(pane_compact_ready "$frame") || { why="screen $why"; return 1; }
+    why=$(trap - ERR; pane_compact_ready "$frame") || { why="screen $why"; return 1; }
 }
 
 # _compact_look_locked <frame>: the same look under the pane's send lock. Prints
@@ -707,7 +709,7 @@ _compact_carry_on() {
         if stop_is_waiting "$TMUX_SOCKET"; then why="a stop is waiting"; else _compact_look || true; fi
     fi
     if [ -z "$why" ]; then
-        out=$(_pane_with_send_lock carry-on "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+        out=$(trap - ERR; _pane_with_send_lock carry-on "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
             _compact_carry_locked "$frame" "$line") || rc=$?
         case "$rc" in
             0) _compact_carry_end compaction_carry_on_sent; return 0 ;;
@@ -834,7 +836,7 @@ compact_tick() {
     esac
     _compact_look || { echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0; }
     rc=0
-    slot=$(python3 -S -E "$LIB_DIR/compaction-slot.py" take --fleet "${FLEET_NAME:-}" \
+    slot=$(trap - ERR; python3 -S -E "$LIB_DIR/compaction-slot.py" take --fleet "${FLEET_NAME:-}" \
         --bot "$BOT_NAME" --json 2>>"$LOG") || rc=$?
     case "$slot" in '{'*'}') ;; *) slot='{}' ;; esac
     if [ "$rc" -ne 0 ]; then
@@ -849,7 +851,7 @@ compact_tick() {
     ends=$(printf '%s' "$slot" | sed -n 's/.*"ends_at": "\([^"]*\)".*/\1/p')
     t0=$(date +%s)
     rc=0
-    sent=$(_pane_with_send_lock compact "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+    sent=$(trap - ERR; _pane_with_send_lock compact "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
         _compact_send_locked "$rid" "$frame") || rc=$?
     if [ "$rc" -ne 0 ]; then
         _compact_release "$lease"
@@ -966,7 +968,7 @@ held_press_tick() {
             || attached=""
         [ "$attached" != 0 ] || before=empty
     fi
-    out=$(held_later_match "$pane_content" "$before") || { rm -f "$_HELD_PRESS"; return 0; }
+    out=$(trap - ERR; held_later_match "$pane_content" "$before") || { rm -f "$_HELD_PRESS"; return 0; }
     read -r verdict id sha <<< "$out" || true
     if [ -f "$_HELD_PRESSED" ] && grep -qxF "$id" "$_HELD_PRESSED" 2>/dev/null; then
         rm -f "$_HELD_PRESS"; return 0
@@ -986,7 +988,7 @@ held_press_tick() {
     jid=$(json_escape "$id")
     printf -v row '{"msg_id":"%s","phase":"later","match":"%s","enters":1,"first_seen":"%s","waited_s":%s}' \
         "$jid" "$(json_escape "$verdict")" "$(epoch_to_iso_utc "$rec_at")" "$(( now - rec_at ))"
-    why=$(_pane_with_send_lock enter "${HELD_PRESS_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+    why=$(trap - ERR; _pane_with_send_lock enter "${HELD_PRESS_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" \
         _held_press_locked "$id" "$sha" "$row" "\"msg_id\":\"$jid\",\"phase\":\"later\"" "$verdict" "$before") || rc=$?
     case "$rc" in
         0)
@@ -1533,7 +1535,7 @@ if [ "$_pane_read" = 1 ]; then
             # later press"): an earlier tick, recent enough, saw the whole screen
             # idle with nothing in the box.
             _box_was_empty=0
-            _box_empty_at=$(cat "$_BOX_EMPTY" 2>/dev/null) || _box_empty_at=""
+            _box_empty_at=$(cat "$_BOX_EMPTY" 2>/dev/null || true)
             case "$_box_empty_at" in
                 ''|*[!0-9]*) ;;
                 *) [ "$(( $(date +%s) - _box_empty_at ))" -gt "${HELD_EMPTY_STAMP_MAX_S:-150}" ] || _box_was_empty=1 ;;
