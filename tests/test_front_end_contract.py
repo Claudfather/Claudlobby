@@ -1553,6 +1553,7 @@ def one_less(owner_clock, off, monkeypatch):  # noqa: F811
         run("a-request-waits", "rhea")
         asked.setattr(team_off, "_work", lambda *_: (2, {"perm_1": ("Add the prices page", "0" * 64)}))
         asked.setattr(team_answer, "_aliases", lambda *_: ({SHOP: "human:owner"}, {SHOP}))
+        asked.setattr(team_answer, "_context", lambda *_: None)
         run("work-an-approval-and-keys", "rhea", decline=True)
     off.down.discard((SHOP, "zoe"))
     run("the-team-runs", "rhea")
