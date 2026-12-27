@@ -146,6 +146,8 @@ It does not hold everything back:
 
 `fleet status` shows the note, and so does the manager's full brief. The short brief, which a manager with `brief: on_start` in `fleet.yaml` gets at a fresh start and after a compaction, names the bots with a note in one line, and until when. A note can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note that can't be read counts for 72 hours from the time of its file, and a person can take it away with `--end`.
 
+A note whose reason breaks the rules of `bot leave-alone` also counts as one that can't be read, but only until its own end.
+
 ## A team's keys
 
 To replace a key step by step, or to give a computer that was set up again its keys, follow
