@@ -87,6 +87,8 @@ Check `host doctor`, `fleet status`, and meaningful bot/provider behavior separa
 
 ### Keys
 
+Keep key and credential files out of a Claudron vault: `host doctor` names one that is committed in the vault's repository, that is staged there, or that git does not ignore there; `.env.test`, `.env.defaults`, `.env.dist` and `.env.schema` count as files that only show what belongs in an `.env`.
+
 Once the configuration is committed, see which keys the team's bots need and which of them have no value:
 
 ```bash
