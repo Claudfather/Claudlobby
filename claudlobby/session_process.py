@@ -35,6 +35,9 @@ class SessionProcess:
     resident_kib: int | None = None
     swapped_kib: int | None = None
     reason: str | None = None  # why there is no age, or no size
+    # The share of one core the process alone takes while no turn runs, as keepalive last read it, and when.
+    idle_cpu_pct: float | None = None
+    idle_cpu_at: str | None = None
 
 
 def _processes() -> dict[int, tuple[int, int, int]] | None:

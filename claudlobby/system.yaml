@@ -226,6 +226,14 @@ host:
       enroll: true
       unit: service
       script: "$CLAUDLOBBY_NATIVE_DIR/plane-daemon.sh"
+    # Tells the alert chat that the computer restarted in the middle of a host
+    # update, which stays stopped until a person goes on with it. It starts with
+    # the computer, sends one message at most, and ends. `unit: updater`: the end
+    # of an update puts its unit in beside the updater's own job, or takes it away
+    # when enroll is false. No update stops it, and enroll is its only setting.
+    update-restart-notice:
+      enroll: true
+      unit: updater
     # This computer's local reads (JSON, no page). Same compose-time dormancy
     # contract as plane-daemon: unarmed composes NO units.
     #

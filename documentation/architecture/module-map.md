@@ -16,7 +16,7 @@ claudlobby/
   sample_gaps.py     — The stretches without a keepalive sample, and the updates on record that ran in them (#2810), for `fleet uptime` and `fleet utilization`. It only reads.
   update_operation.py — Application half of the shared Git updater: rendered scope, context-preserving lifecycle, configuration publication and post-start health. First-team setup uses this same operation.
   update_services.py — Exact native inventory, parking, quiet observation and restoration; timers retain their schedules rather than firing every job on update.
-  update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding.
+  update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding, and the notice of a restart beside it.
   nothing_to_do.py    — What `host update apply` without a commit asks before it prepares anything: whether a file would change, or a running bot started before something it reads only at its start last changed. Anything unseen counts as a change.
   activation_state.py — Shared lifecycle errors and strict read-only historical activation/selection evidence; no legacy execution or journal mutation.
   migration_apply.py — Read-only historical migration receipts and shared SQLite backup/digest primitives; no sealed migration coordinator.
