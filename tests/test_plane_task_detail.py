@@ -261,7 +261,7 @@ def test_detail_explicit_projections_and_consistent_actor_labels(tmp_path):
                          task_event("completed", summary="Finished")])
     task = client(tmp_path).get(URL).json()["data"]["task"]
     assert set(task) == {"task_id", "fleet_uid", "title", "body", "repo", "project_key",
-        "workstream_id", "created_by_uid", "occurred_at", "state", "fleet", "created_by_alias",
+        "workstream_id", "goal", "created_by_uid", "occurred_at", "state", "fleet", "created_by_alias",
         "resolved", "current_assignment", "assignments", "history", "terminal_event", "issues",
         "display_ids", "history_window", "assignments_window", "issues_window", "display_ids_window",
         "attention", "attention_reason", "attention_since", "attention_question", "attention_by",

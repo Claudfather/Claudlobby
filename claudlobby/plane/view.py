@@ -88,6 +88,7 @@ from ..source_state import (
 from .ids import ID_PATTERNS
 from .daemon import probe_daemon, socket_path
 from .emit_api import CaptureConfigError, capture_mode, load_capture_config
+from .goals_read import goal_of, open_goals
 from .identity import provisional_actors
 from .ingest import CONSTRUCT_TABLES
 from .owner_access import AccessUnavailable
@@ -1139,6 +1140,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         aliases.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN ("
             + ",".join("?" * len(batch)) + ")", batch).fetchall())
     result = {key: getattr(task, key) for key in _DETAIL_TASK_FIELDS}
+    result["goal"] = goal_of(conn, task.fleet_uid, task.workstream_id)
     result.update(fleet=fleet, created_by_alias=aliases.get(task.created_by_uid),
         resolved=not task.blockers,
         current_assignment=_detail_assignment(task.current_assignment, aliases) if task.current_assignment else None,
@@ -1218,7 +1220,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 return {"attention_count": 0, "overdue_count": 0, "truncated": False}
             return {"tasks": [], "attention_count": 0, "issues": [],
                     "issue_count": 0, "issue_limit": 50, "issue_scope": "fleet",
-                    "limit": 200, "truncated": False}
+                    "limit": 200, "truncated": False,
+                    **({"goals": [], "more_goals": False} if cursor is None else {})}
         try:
             candidates, next_cursor = (_candidate_page if _candidate_page is not None
                                        else task_board_candidates(conn, fleet_uid=selected_uid, cursor=cursor))
@@ -1388,6 +1391,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "issue_limit": 50, "issues_truncated": len(rendered_issues) > 50,
                 "issue_scope": "displayed_tasks" if candidates else "fleet",
                 "limit": 200, "truncated": truncated,
+                **(open_goals(conn, selected_uid) if selected_uid and cursor is None else {}),
                 "task_page": {"version": 1, "cursor": cursor, "next_cursor": next_cursor}}
     finally:
         if own_snapshot:

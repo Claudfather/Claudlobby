@@ -247,14 +247,15 @@ _ADMIT_ELSEWHERE = "admit the task without --workstream, or into an open workstr
 _MOVE_ELSEWHERE = "move the task into an open workstream"
 
 
-def workstream_closed(conn, *, fleet_uid, workstream_id, moves=None):
+def workstream_closed(conn, *, fleet_uid, workstream_id, moves=None, held=None):
     """Why a workstream is closed to a join, or None while it is open.
 
     Closed is a recorded close (``workstream close``) or a derived one: the
     workstream holds a task, or a move took one out of it, and every task it
     holds has ended (the task reducer's first terminal fact). Its tasks are
     the ones after moves (``task_state.workstream_task_ids``); *moves* is the
-    fleet's ``read_moves`` when the caller already holds them. Admit's join, a
+    fleet's ``read_moves`` when the caller already holds them, and *held* what
+    ``workstream_task_ids`` answers for this workstream. Admit's join, a
     move and the workstream backfill (``workstream_operations.backfill_plan``)
     read this one predicate.
     """
@@ -263,8 +264,8 @@ def workstream_closed(conn, *, fleet_uid, workstream_id, moves=None):
         " AND fleet_uid=? AND event IN ('closed', 'archived')", (workstream_id, fleet_uid))}
     if ended:
         return "archived" if "archived" in ended else "closed"
-    task_ids, moved_out = workstream_task_ids(conn, fleet_uid=fleet_uid,
-                                              workstream_id=workstream_id, moves=moves)
+    task_ids, moved_out = held or workstream_task_ids(conn, fleet_uid=fleet_uid,
+                                                      workstream_id=workstream_id, moves=moves)
     if (task_ids or moved_out) and all(task.terminal_event is not None for task in (
             read_tasks(conn, fleet_uid=fleet_uid, task_ids=task_ids, moves=moves).tasks
             if task_ids else ())):
