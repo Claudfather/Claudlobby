@@ -299,17 +299,20 @@ svc_host_job_run_exact() {
 # Fixed independent updater only. The Python owner verifies exact installed
 # bytes and native overrides first. Neither verb enables, replaces or bounces
 # a service; the updater must live outside the owner service process group.
+# With "restart" as $3 it is the installation's other fixed job, the notice of
+# a restart during an update: neither name ever passes for the other.
 _svc_update_job_exact() {
-    local file="$1" target="$2" label="${2##*/}"
+    local file="$1" target="$2" label="${2##*/}" own='^com\.claudlobby\.update\.[0-9a-f]{16}'
+    [ "${3:-}" != restart ] || own='^com\.claudlobby\.update\.restart\.[0-9a-f]{16}'
     case "$file" in /*) ;; *) return 3 ;; esac
     [ -f "$file" ] && [ ! -L "$file" ] || return 3
     case "$_OS" in
         Linux)
-            [[ "$target" =~ ^com\.claudlobby\.update\.[0-9a-f]{16}\.service$ ]] || return 3
+            [[ "$target" =~ $own\.service$ ]] || return 3
             [ "${file##*/}" = "$target" ] || return 3
             ;;
         Darwin)
-            [[ "$label" =~ ^com\.claudlobby\.update\.[0-9a-f]{16}$ ]] || return 3
+            [[ "$label" =~ $own$ ]] || return 3
             [ "${file##*/}" = "$label.plist" ] || return 3
             _svc_inventory_domain "${target%/*}" || return 3
             ;;
@@ -322,7 +325,7 @@ _svc_update_job_exact() {
 svc_update_job_exec() {
     local file="$1" target="$2" object
     [ "$_OS" = Linux ] || return 3
-    _svc_update_job_exact "$file" "$target" || return 3
+    _svc_update_job_exact "$file" "$target" || _svc_update_job_exact "$file" "$target" restart || return 3
     object="/org/freedesktop/systemd1/unit/${target//./_2e}"
     busctl --user --json=short --auto-start=no --allow-interactive-authorization=no --timeout=20 \
         get-property org.freedesktop.systemd1 "$object" org.freedesktop.systemd1.Service ExecStart
