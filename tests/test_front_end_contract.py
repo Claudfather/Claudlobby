@@ -1643,6 +1643,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
         closed_version=1, **pair)
     run("check", "an-update-closed-itself", tmp_path, home, "update-status", compare_revision=later, closed_version=1)
     run("update", "that-one-was-closed", tmp_path, home, "update-continue", request_id=gone, closed_version=1)
+    kept.write_text(json.dumps({**note, "needs_yes": True}))
+    run("check", "an-update-needs-a-yes", tmp_path, home, "update-status", compare_revision=later, closed_version=1)
     return samples
 
 

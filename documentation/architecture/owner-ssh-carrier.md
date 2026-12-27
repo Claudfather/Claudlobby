@@ -675,7 +675,10 @@ A client that sends `"closed_version":1` with any of the three is told (never be
 - `update-status` gains `closed`: null, or an object with these fields.
   - `request_id` and `target`: the update that was closed.
   - `kind`: `update`, or `addition` for an added team or bot.
-  - `why`: `refused` while it was being prepared, or `timed_out` when its wait for the bots ran out.
+  - `why`: `refused` while it was being prepared, `needs_yes` when it was refused because it would
+    change something for a bot and nobody has said yes to that, or `timed_out` when its wait for the
+    bots ran out. The person is shown the changes, and asked, by `claudlobby host update apply` at a
+    terminal of the computer.
   - `at`: when it was closed, in epoch seconds.
 - `update` answers `closed` (exit 4) when an update to that commit closed itself during this call and
   no new one is on record. `update-status` then says which one it was.
