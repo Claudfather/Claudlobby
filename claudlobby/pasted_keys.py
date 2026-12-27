@@ -25,7 +25,7 @@ UNDER_A_HEADING = "under a heading, which can mean one bot alone"
 
 _LINE = re.compile(r"\s*(?:export\s+)?(?P<quote>['\"]?)(?P<name>[A-Za-z_][\w.-]*)(?P=quote)\s*(?P<sign>=|:(?=\s|$))(?P<rest>.*)")
 #: A heading in TOML. YAML's is a name without a value, with lines under it that stand further in.
-_HEADING = re.compile(r"\s*\[+([^\[\]]*)\]+\s*(?:#.*)?")
+_HEADING = re.compile(r"\s*(\[+[^\[\]]*\]+)\s*(?:#.*)?")
 _PLAIN_HEADING = "keys"
 _SINGLE = re.compile(r"'([^']*)'(?:\s+#.*)?")
 _DOUBLE = re.compile(r'"((?:[^"\\]|\\.)*)"(?:\s+#.*)?')
@@ -113,7 +113,7 @@ def _under(lines: list[str], first: int) -> int | None:
     if line.rstrip() in ("---", "..."):  # another text of its own
         return last_of(after)
     if heading := _HEADING.fullmatch(line):
-        if heading[1].strip() == _PLAIN_HEADING:
+        if re.fullmatch(rf"\[\s*{_PLAIN_HEADING}\s*\]", heading[1]):
             return first
         return last_of(range(first + 1, next((at for at in after if _HEADING.fullmatch(lines[at])), len(lines))))
     match, depth = _LINE.fullmatch(line), _depth(line)

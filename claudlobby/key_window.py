@@ -36,7 +36,6 @@ _NOT_YET = "x"
 _NOT_USED = "no bot here uses a key by that name"
 _ALL_THEIR_OWN = "each bot that uses it has a line of its own for it, which this would not change"
 _NEW_ADDRESS = "a new address, and this window takes one only together with every key that goes there"
-_KINDS = {"mcp": connectors.find_server, "integration": connectors.find_guide}
 
 
 class _Refused(Exception):
@@ -106,16 +105,15 @@ class KeyWindow:
         return self._step(step, "closed")
 
     def enter(self, values: dict[str, str], shown: list[str]) -> dict:
-        """Take what was typed into the fields of one key's window, and check it at once if it goes only to addresses that the
-        page had ``shown``."""
+        """Take the fields of one key's window that the person changed, and only those, and check them at once if they go only
+        to addresses that the page had ``shown``."""
         def step() -> dict:
             self._forget()
             offered = {change.name: change for change in self._offered()}
             for name, value in values.items():
                 if name not in offered:
                     raise CommandFailure("invalid_argument", "this window is for another key")
-                # A field that the page had filled in, and that nobody changed, or an empty one, changes nothing.
-                if value and (name == self.key or value != _now(offered[name], self._reading)):
+                if value:
                     self._take(offered[name], value)
             if self._left:
                 raise _Refused(*self._left)
@@ -176,12 +174,10 @@ class KeyWindow:
     # --- how they go -----------------------------------------------------------------
 
     def _step(self, step: Callable[[], dict], failed: str = "refused") -> dict:
-        """The state after ``step``, whatever happened in it. An error is told by its kind alone: its text can hold a value."""
-        from .commands.connector_keys import reading
-
+        """The state after ``step``, whatever happened in it. Of an error that is not in our own words the page gets
+        the kind, or what the system calls it: its text can hold a value. The command that lists the keys says more of it."""
         try:
-            with reading("the keys of this team cannot be read"):
-                self.state = step()
+            self.state = step()
         except _Refused as exc:
             self._forget()
             self.state = {"state": failed, "left": exc.left}
@@ -190,7 +186,8 @@ class KeyWindow:
             self.state = {"state": failed, "why": str(exc), "hint": exc.error.hint if isinstance(exc.error.hint, str) else None}
         except Exception as exc:  # noqa: BLE001 - the page has to hear that it went wrong
             self._forget()
-            self.state = {"state": "failed", "why": type(exc).__name__}
+            why = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
+            self.state = {"state": "failed", "why": why, "hint": f"claudlobby --fleet {self.fleet} connector keys list"}
         self.state |= {"number": self._number, "is_saved": self.is_done}
         return self.state
 
@@ -353,10 +350,12 @@ class KeyWindow:
     def _row(self, change: KeyChange, goes_to: dict[str, list[str]]) -> dict:
         """What the page says of one key or value, whether or not it is typed yet."""
         about, theirs = _services(self._reading, change)
+        # A team's own connector does not have to say which of its values is a key and which an address.
+        shown = change.shown if change.is_open or change.chosen else shown_ending(change.value)
         return {"name": change.name, "kind": "address" if change.is_address else change.what, "services": about,
                 "from_the_team": theirs, "bots": [*change.bots], "keep_their_own": [*change.own], "without_one": [*change.blank],
                 "hides": [*change.hides], "replaces": change.replaces, "goes_to": goes_to.get(change.name, [])} | (
-            {"shown": change.shown, "saved_already": change.kept} if change.value else {}) | (
+            {"shown": shown, "saved_already": change.kept} if change.value else {}) | (
             {"line": self._line[change.name], "cut": change.name in self._cut} if change.name in self._line else {})
 
 
@@ -364,10 +363,10 @@ class KeyWindow:
 
 
 def _now(change: KeyChange, reading) -> str:
-    """The value that all bots of ``change`` have now, when a person may be shown it, or ""."""
+    """The value that all bots of ``change`` have now, when a person may be shown all of it, or ""."""
     values = {getattr(reading.declared[bot][1].get(change.name), "value", "") for bot in change.bots}
     now = values.pop() if len(values) == 1 else ""
-    return now if now and (shown_address(now) == now if change.is_address else change.is_open) else ""
+    return now if now and change.is_open and (not change.is_address or shown_address(now) == now) else ""
 
 
 def _before(change: KeyChange, reading) -> dict:
@@ -382,11 +381,10 @@ def _services(reading, change: KeyChange) -> tuple[list[dict], bool]:
     paths, found, theirs = reading.context.paths, {}, False
     for bot in change.users:
         for need in (need for need in reading.declared[bot][0] if need.name == change.name):
-            kind, _, service = need.origin.partition("/")
-            its = _KINDS[kind](paths, service) if kind in _KINDS else None
+            its = connectors.of_origin(paths, need.origin)
             if its is not None and not its.shipped:
                 theirs = True
-            elif its is not None and (title := connectors.title(paths, service)):
+            elif its is not None and (title := connectors.title(paths, need.origin.partition("/")[2])):
                 found.setdefault(title, " ".join(need.description.split()))
     if change.channel:
         found.setdefault("Telegram", "")

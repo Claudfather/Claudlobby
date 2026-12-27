@@ -9,6 +9,7 @@ made up.
 from __future__ import annotations
 
 import errno
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -16,8 +17,12 @@ from pathlib import Path
 import pytest
 
 from claudlobby import connector_changes, dotenv
+from claudlobby.activation_state import ActivationError
+from claudlobby.active_config import NothingCommitted
 from claudlobby.command_result import CommandFailure
+from claudlobby.credentials import DeclarationsUnreadable
 from claudlobby.dotenv import read
+from claudlobby.env_tiers import ResolverUnavailable
 from claudlobby.key_window import KeyWindow, _as_it_is
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY
@@ -174,18 +179,43 @@ def test_a_window_takes_no_other_key(pair, page, fake):  # noqa: F811
 def test_what_the_test_needs_too_is_asked_for_in_the_same_window(pair, page, fake):  # noqa: F811
     window = page(key="TOKEN")
     keys = _named(window.open())
-    assert list(keys) == ["TOKEN", "PROJECT"] and (keys["PROJECT"]["kind"], keys["PROJECT"]["now"]) == ("value", "1")
+    assert list(keys) == ["TOKEN", "PROJECT"] and (keys["PROJECT"]["kind"], keys["PROJECT"]["has_one"]) == ("value", True)
     state = window.enter({"TOKEN": NEW_TOKEN, "PROJECT": "2"}, shown=[_host(fake)])
-    assert state["state"] == "checked" and _named(state)["PROJECT"]["shown"] == "2"
+    assert state["state"] == "checked" and [*_named(state)] == ["TOKEN", "PROJECT"]
     assert window.save(state["number"])["state"] == "saved"
     assert (read(pair.level)["TOKEN"], read(pair.level)["PROJECT"]) == (NEW_TOKEN, "2")
 
 
-def test_a_field_that_nobody_changed_is_not_written(pair, page, fake):  # noqa: F811
+def test_an_empty_field_leaves_its_value_as_it_is(pair, page, fake):  # noqa: F811
     fake.on("GET", "/example/projects/1", 200, {"ok": True})
     window = page(key="TOKEN")
-    state = window.enter({"TOKEN": NEW_TOKEN, "PROJECT": "1"}, shown=[_host(fake)])
-    assert list(_named(state)) == ["TOKEN"] and "export PROJECT='1'  # ours\n" in pair.level.read_text()
+    state = window.enter({"TOKEN": NEW_TOKEN, "PROJECT": ""}, shown=[_host(fake)])
+    assert list(_named(state)) == ["TOKEN"] and window.save(state["number"])["state"] == "saved"
+    assert read(pair.level)["TOKEN"] == NEW_TOKEN and "export PROJECT='1'  # ours\n" in pair.level.read_text()
+
+
+ACME = {"_env_contract": {"SNOWFLAKE_ACCOUNT": {}}, "acme": {"command": "acme", "env": {"AT": "${SNOWFLAKE_ACCOUNT}"}}}
+
+
+@pytest.mark.parametrize("name, origins, secret, is_whole", [
+    ("SNOWFLAKE_ACCOUNT", ["integration/snowflake"], False, True), ("SNOWFLAKE_USER", ["integration/snowflake"], True, True),
+    ("SNOWFLAKE_PASSWORD", ["integration/snowflake"], True, False),
+    ("SNOWFLAKE_ACCOUNT", ["mcp/acme"], False, False), ("ACME_ID", ["mcp/acme"], False, False),
+    ("SNOWFLAKE_ACCOUNT", ["integration/snowflake", "mcp/acme"], False, False), ("SNOWFLAKE_ACCOUNT", ["tool/acme"], False, False)])
+def test_a_value_is_shown_whole_only_when_a_connector_of_claudlobbys_says_it_is_no_secret(
+        crew, page, name, origins, secret, is_whole):  # noqa: F811
+    """One of a team's own that does not say what it is may be a key."""
+    path = crew.paths.overlay_library / "mcp/acme.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(ACME))
+    crew.needs["writer"] += [decl(name, origin, secret=secret) for origin in origins]
+    crew.level.write_text(f"{BEFORE}{name}=made-up-value-4321\n")
+    crew.started("writer")
+    window = page(key=name)
+    [value] = window.open()["keys"]
+    assert (value["has_one"], value["now"]) == (True, "made-up-value-4321" if is_whole else "")
+    [value] = window.enter({name: "made-up-value-5678"}, shown=[])["keys"]
+    assert value["shown"] == ("made-up-value-5678" if is_whole else "ending in 5678")
 
 
 def test_a_value_that_names_nothing_the_key_reaches_is_refused(pair, page, fake):  # noqa: F811
@@ -314,7 +344,7 @@ def test_a_full_disk_leaves_the_file_as_it_was(crew, page, fake, monkeypatch):  
 
     monkeypatch.setattr(dotenv, "edit", full)
     state = window.save(checked["number"])
-    assert (state["state"], state["is_saved"]) == ("refused", False) and "No space left" in state["why"]
+    assert (state["state"], state["is_saved"]) == ("failed", False) and state["why"] == os.strerror(errno.ENOSPC)
     assert crew.level.read_text() == BEFORE and crew.restarts == []
 
 
@@ -326,6 +356,7 @@ def test_an_error_is_told_by_its_kind_alone(crew, page, fake, monkeypatch):  # n
     monkeypatch.setattr("claudlobby.key_window.begin_set", breaks)
     state = window.enter({KEY: NEW_KEY}, shown=[_host(fake)])
     assert (state["state"], state["why"]) == ("failed", "RuntimeError") and window.window._values == {}
+    assert state["hint"] == f"claudlobby --fleet {FLEET} connector keys list"
 
 
 def test_one_that_breaks_after_the_save_says_that_it_is_saved(crew, page, fake, monkeypatch):  # noqa: F811
@@ -514,6 +545,22 @@ def test_of_several_the_person_chooses_one_or_none(crew, page, posthog, option, 
     state = window.choose(asked["number"], option)
     assert state["state"] == "checked" and window.save(state["number"])["state"] == "saved"
     assert read(crew.level).get(PROJECT) == project and read(crew.level)[HOST] == "mcp-eu.posthog.com"
+
+
+@pytest.mark.parametrize("exc", [
+    partial(DeclarationsUnreadable, "writer"), ResolverUnavailable, NothingCommitted, ActivationError, OSError])
+def test_what_a_team_cannot_be_read_for_is_not_repeated(crew, page, monkeypatch, exc):  # noqa: F811
+    """The command says it, on the computer itself. Its text can have come from a file that holds keys."""
+    broken = exc(ValueError(f"not a table: {OLD_KEY}"))
+    assert OLD_KEY in str(broken)
+
+    def refuses(**_asked):
+        raise broken
+
+    monkeypatch.setattr("claudlobby.key_window.read_for", refuses)
+    state = page(key=KEY).open()
+    assert (state["state"], state["why"]) == ("failed", type(broken).__name__) and OLD_KEY not in json.dumps(state)
+    assert state["hint"] == f"claudlobby --fleet {FLEET} connector keys list"
 
 
 def test_the_failure_of_a_team_that_cannot_be_read_is_said(crew, page, monkeypatch):  # noqa: F811

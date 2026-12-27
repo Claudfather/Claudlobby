@@ -85,7 +85,7 @@ class Slow:
     def check(self, number: int) -> dict:
         import ctypes
 
-        return {"state": "checked", "core": resource.getrlimit(resource.RLIMIT_CORE)[0], "umask": os.umask(0o077),
+        return {"state": "checked", "core": resource.getrlimit(resource.RLIMIT_CORE)[0],
                 "dumpable": ctypes.CDLL(None).prctl(3, 0, 0, 0, 0) if sys.platform == "linux" else 0,
                 "usual": [os.path.sameopenfile(usual, os.open(os.devnull, os.O_RDWR)) for usual in (0, 1, 2)]}
 
@@ -184,11 +184,13 @@ def test_it_asks_anew_for_each_step_whether_it_may_and_holds_that_no_longer(crew
         assert log.read_text().split() == ["begins", "ends"] * number
 
 
-def test_an_update_that_begins_meanwhile_costs_nothing_that_was_typed(crew, team):  # noqa: F811
+def test_an_update_that_begins_meanwhile_costs_nothing_that_was_taken_before(crew, team):  # noqa: F811
     held, update = team(), crew.home.parent / "update"
     found = held.go_through("paste", text=f"{KEY}={NEW_KEY}")
     update.touch()
     assert held.go_through("check", number=found["number"]) == {"state": "not_now", "before": found}
+    # A list that comes in just then is not kept. The page sends it again.
+    assert held.go_through("paste", text=f"{KEY}=lin-made-up-another-0002") == {"state": "not_now", "before": found}
     update.unlink()
     assert held.go_through("check", number=found["number"])["state"] == "checked"
 
@@ -301,7 +303,7 @@ def test_it_leaves_no_dump_and_has_only_its_own_pipe(start):
         held = start()
     finally:
         resource.setrlimit(resource.RLIMIT_CORE, (soft, hard))
-    assert held.go_through("check", number=1) == {"state": "checked", "core": 0, "umask": 0o077, "dumpable": 0,
+    assert held.go_through("check", number=1) == {"state": "checked", "core": 0, "dumpable": 0,
                                                   "usual": [True, True, True]}
 
 

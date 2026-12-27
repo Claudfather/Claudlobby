@@ -185,6 +185,12 @@ def find_guide(paths: Paths, name: str) -> Guide | None:
     return _pack_guide(paths, name) if path is None else _guide(name, path)
 
 
+def of_origin(paths: Paths, origin: str) -> Server | Guide | None:
+    """What asks for a key whose ``RequiredVar.origin`` is ``mcp/NAME`` or ``integration/NAME``, or None."""
+    kind, _, name = origin.partition("/")
+    return find_server(paths, name) if kind == "mcp" else find_guide(paths, name) if kind == "integration" else None
+
+
 def guides(paths: Paths, names: list[str]) -> list[Guide]:
     """The guides these entries name, in order: ``name``, ``dir/name``, or ``dir/`` for every one of a
     fleet's own below that folder. An entry that names none is left out; a guide that two entries name

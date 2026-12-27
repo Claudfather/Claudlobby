@@ -63,7 +63,7 @@ from typing import Any, Callable, NamedTuple
 import unicodedata
 from urllib.parse import unquote
 
-from . import dotenv, env_tiers, key_addresses, key_problems, leave_alone, session_environment, stop_request
+from . import connectors, dotenv, env_tiers, key_addresses, key_problems, leave_alone, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
 from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_address, shown_ending, unset
@@ -148,10 +148,13 @@ def _names_a_key(name: str, declared) -> bool:
     return bool(declared) and all(need.secret for need in declared) and not name.endswith(("_PATH", "_ID", "_USER"))
 
 
-def _is_open(name: str, declared) -> bool:
-    """Whether a person may be shown all of the value that ``name`` has: every service that asks for it says that it is no
-    secret, or it is an app's number or a user's name. One that none asks for by that name may be one."""
-    return bool(declared) and all(not need.secret or name.endswith(("_ID", "_USER")) for need in declared)
+def _is_open(paths, name: str, declared) -> bool:
+    """Whether a person may be shown all of the value that ``name`` has: every service that asks for it ships with Claudlobby
+    and says that it is no secret, or that it is an app's number or a user's name. A connector of a team's own that does not
+    say so may just have left it out."""
+    return bool(declared) and all(
+        (not need.secret or name.endswith(("_ID", "_USER"))) and getattr(connectors.of_origin(paths, need.origin), "shipped", False)
+        for need in declared)
 
 
 def _bare(text: str) -> str:
@@ -801,7 +804,7 @@ class KeyChange:
     lines: list[str] = field(default_factory=list, repr=False)
     #: Whether the value says, or may say, where a key goes.
     is_address: bool = False
-    #: Whether all of it can be shown, since its service says that it is no secret (``_is_open``).
+    #: Whether all of it can be shown, since a service that ships with Claudlobby says that it is no secret (``_is_open``).
     is_open: bool = False
     #: The patterns that a new value has to match, each with what the value is (``key_addresses.forms``).
     forms: dict[str, str] = field(default_factory=dict)
@@ -2136,7 +2139,7 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
         shared=tuple(tier.path for tier in wider if bot), lines=lines,
         hides=tuple(tier for tier, found in at.items() if not found.empty),
         replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value",
-        is_address=name in key_addresses.names(context.paths, declared), is_open=_is_open(name, needs),
+        is_address=name in key_addresses.names(context.paths, declared), is_open=_is_open(context.paths, name, needs),
         forms=key_addresses.forms(context.paths, needs),
         **({"now": told} if is_file else {}))
 

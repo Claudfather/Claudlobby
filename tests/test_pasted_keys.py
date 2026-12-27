@@ -108,6 +108,7 @@ def test_the_heading_that_names_nobody_changes_nothing(text):
     ("SENTRY:\n  - A_KEY=x\nD_KEY: w", {"D_KEY": "w"}, (1, 2)),
     ("A_KEY='x'\n[vera]\nB_KEY='y'\n\n[keys]\nD_KEY='w'", {"A_KEY": "x", "D_KEY": "w"}, (2, 3)),
     ("[[vera]]\nB_KEY='y'", {}, (1, 2)),
+    ("[[keys]]\nB_KEY='y'\n[keys]\nA_KEY='x'", {"A_KEY": "x"}, (1, 2)),
     ("[keys]\nA_KEY='x'\n[keys.vera]  # hers\nB_KEY='y'", {"A_KEY": "x"}, (3, 4)),
     ("A_KEY: x\n---\nB_KEY: y\nC_KEY: z\n", {"A_KEY": "x"}, (2, 4))])
 def test_what_stands_under_another_heading_goes_to_nobody(text, values, lines):

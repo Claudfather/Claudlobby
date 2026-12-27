@@ -175,8 +175,9 @@ to restart the bots that still have the old one, and restart only those you name
   or none, and each bot is offered one restart. A name that you give no value for, with Enter, stays as it is. The end says for
   each name what came of it, also when the save fails. When a line for one of the names changes while a question is open,
   nothing is saved.
-- **What the summary shows.** Of a key, its last four characters. A value that its connector says is no secret, such as a
-  project's number, stands there in full, so that you see what you say yes to. A name that no connector asks for counts as a key.
+- **What the summary shows.** Of a key, its last four characters. A value that is no secret, such as a PostHog
+  project's number, stands there in full, so that you see what you say yes to. Only a connector that ships with Claudlobby can
+  say that of a value. Everything else counts as a key.
 - **Values that a key needs.** When a key cannot be tested without another value and its bots have none, `set` asks for that
   one too. Some providers list what a key reaches, as PostHog does its projects. When that settles values that the bots have
   nowhere, `set` takes the only one, or asks you to choose. The summary before the question has them too, with the bots that

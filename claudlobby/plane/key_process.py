@@ -47,7 +47,7 @@ class KeyProcess:
 
     def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None):
         source = Path(__file__).resolve().parents[2]
-        self._process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ENTRY, str(source), str(root)], cwd="/", umask=0o077,
+        self._process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ENTRY, str(source), str(root)], cwd="/",
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         self._changed = threading.Condition()
         self._state: dict = {}
@@ -189,7 +189,7 @@ class _Work:
 
         try:
             return _for_the_service(self.root, step)
-        except AccessDenied:  # also while an update is under way, and what was typed is still there after it
+        except AccessDenied:  # also while an update is under way. What this step brought is gone, what one before it did is not
             return {"state": "not_now", "before": window.state}
         except Exception as exc:  # noqa: BLE001 - its text can hold a value, and the page has to hear that it went wrong
             return {"state": "failed", "why": type(exc).__name__, "is_saved": window.is_done}
