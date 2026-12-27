@@ -4219,27 +4219,29 @@ bot_is_stopping() {
 
 # bot_left_alone <bot_dir>
 # Is this bot to be left alone (claudlobby/leave_alone.py, #4075)? Prints until when and returns 0 while its
-# note stands. A file that is not exactly what leave_alone.py writes counts for 72 hours from its own time.
-_LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": ".+", "set_at": "[0-9TZ:-]{20}", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}$'
+# note stands, never longer than 72 hours from the time of its file. Anything but the one line that leave_alone.py
+# writes, whose pattern there (_LINE) is the same, counts for those 72 hours.
+_LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": "([] !#-[^-~]|\\["\\bfnrt]|\\u[0-9a-f]{4})+", "set_at": "([0-9TZ:-]{20})", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}'$'\n''$'
 bot_left_alone() {
-    local file="$1/data/.leave-alone" line="" end="" now from until
+    local file="$1/data/.leave-alone" line="" LC_ALL=C begin end now from until
     [ -e "$file" ] || [ -L "$file" ] || return 1
     from=$(stat_mtime "$file" 2>/dev/null) || return 1
+    [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -le "$from" ] || return 1
     now=$(date +%s)
     until=$((from + 259200))
-    if [ -f "$file" ] && [ ! -L "$file" ]; then
-        [ ! "$1/data/.spawn" -nt "$file" ] || return 1
-        IFS= read -r -n 16384 line 2>/dev/null <"$file" || true
-        if [[ $line =~ $_LEAVE_ALONE_LINE ]] && [ "${BASH_REMATCH[3]}" -gt "${BASH_REMATCH[1]}" ] \
-            && [ "${BASH_REMATCH[3]}" -le $((BASH_REMATCH[1] + 259200)) ]; then
-            until=${BASH_REMATCH[3]} end=${BASH_REMATCH[2]}
+    # read succeeds at a NUL or past 16 KB, and neither is in a note. Its times as text are the same times, and it may
+    # end a second later: the time of a file can lag a moment behind the clock.
+    if [ -f "$file" ] && [ ! -L "$file" ] && ! IFS= read -r -d '' -n 16385 line 2>/dev/null <"$file" \
+        && [[ $line =~ $_LEAVE_ALONE_LINE ]]; then
+        begin=${BASH_REMATCH[3]} end=${BASH_REMATCH[5]}
+        if [ "$end" -gt "$begin" ] && [ "$end" -le $((begin + 259200)) ] && [ "$end" -le $((until + 1)) ] \
+            && [ "$(epoch_to_iso_utc "$begin")" = "${BASH_REMATCH[2]}" ] \
+            && [ "$(epoch_to_iso_utc "$end")" = "${BASH_REMATCH[4]}" ]; then
+            until=$end
         fi
-    elif [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -gt "$from" ]; then
-        return 1
     fi
     [ "$now" -lt "$until" ] || return 1
-    [ -n "$end" ] || end=$(epoch_to_iso_utc "$until") || return 1
-    printf '%s\n' "$end"
+    epoch_to_iso_utc "$until"
 }
 
 # _pane_send_verified_locked <socket> <session> <text>
