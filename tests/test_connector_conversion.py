@@ -322,6 +322,9 @@ def test_where_the_old_file_is_stands_at_the_end_as_long_as_it_is_there(writing,
     monkeypatch.setattr(updater, "_why_it_ended", lambda *_args: {"message": "ada is down.", "next": "NEXT"})
     frame = {"state": "unhealthy", "next": "continue", "request_id": "r"}
     assert updater._last_words(None, frame, None) == (f"ada is down. {said}{where}\nTo go on: NEXT", 6)
+    record.update(health_errors={}, maintenance=False, stage_error=None, target="a" * 40)
+    words, code = updater._last_words(None, {**frame, "state": "healthy", "next": None}, None)
+    assert words.endswith(f"is running. {said}{where}") and code == 0
     writing.settings.with_name("fleet.yaml.before-connectors").unlink()
     assert _said(record, root) == said
 
@@ -523,15 +526,17 @@ def _on_a_computer(monkeypatch, line=None):
     return case, path, path.read_bytes()
 
 
-def test_an_update_rewrites_the_file_and_says_where_the_old_one_is(monkeypatch):
+def test_an_update_rewrites_the_file_and_says_where_the_old_one_is(monkeypatch, capsys):
     case, path, before = _on_a_computer(monkeypatch, "mcp: [posthog]  # numbers")
     assert case.update(case.add_target())["phase"] == "done" and _running(case)
     assert path.read_bytes() == rewritten(before, lambda _name: True) != before
     assert path.with_name("fleet.yaml.before-connectors").read_bytes() == before
     assert _config(case)["fleets"]["web-app"]["fleet"] == path.read_text()
-    assert updater._settings_files(read_update(case.installation)) == (
+    said = updater._settings_files(read_update(case.installation))
+    assert said == (
         "<data root>/local/web-app/fleet.yaml has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
         "Nothing changed for a bot. The file from before is beside it: fleet.yaml.before-connectors.")
+    assert f"claudlobby update: {said}\n" in "".join(capsys.readouterr())
 
 
 def test_a_file_saved_while_the_bots_go_down_is_in_effect_after_the_next_update(monkeypatch):
