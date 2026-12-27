@@ -320,11 +320,18 @@ def _told_more(monkeypatch, who):
     monkeypatch.setattr(composer, "render_bot_files", more)
 
 
+def _from_before(team):
+    """The defaults of a team made before the one list: ``mcp:`` where ``connectors:`` is now. One place never has both."""
+    assert team["defaults"].pop("connectors") == []
+    team["defaults"]["mcp"] = []
+    return team["defaults"]
+
+
 GIVES = {
     "an inbox": lambda team: team["defaults"].update(connectors=["gmail"]),
     "a tool server": lambda team: team["defaults"].update(connectors=["github"]),
-    "an inbox, in the old list": lambda team: team["defaults"].update(integrations=["gmail"]),
-    "a tool server, in the old list": lambda team: team["defaults"].update(mcp=["github"]),
+    "an inbox, in the old list": lambda team: _from_before(team).update(integrations=["gmail"]),
+    "a tool server, in the old list": lambda team: _from_before(team).update(mcp=["github"]),
     "the account's connections": lambda team: team["defaults"].update(account_connectors=True),
     "the account's connections, unsaid": lambda team: team["defaults"].pop("account_connectors"),
     "a hook": lambda team: team["defaults"].update(hooks={"PreToolUse": [{"command": "true"}]}),
@@ -355,6 +362,8 @@ def test_a_service_that_the_team_gives_every_bot_is_refused_in_any_spelling(join
         def spliced(content, name, entry):
             document = yaml.safe_load(splice(content, name, entry))
             team = document["fleet"]
+            if place == "the team" and key != "connectors":
+                _from_before(team)
             (team["defaults"] if place == "the team" else team["bots"]["zoe"])[key] = services
             return yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode()
         return spliced
