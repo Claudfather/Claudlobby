@@ -100,6 +100,7 @@ claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
 claudlobby event list --host  # the events recorded for this computer, with their text; from your own shell, a bot is refused
+claudlobby event list --all-fleets  # every fleet's events, newest first, each with its fleet, also a fleet with no folder here now; from your own shell, a bot is refused
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
@@ -143,7 +144,9 @@ It does not hold everything back:
 - **Alerts go on.** When its session is gone or its service is down, the alert says that the bot is left alone and until when.
 - **Messages still reach the bot,** and Claude Code still compacts a full conversation by itself.
 
-`fleet status` shows the note. It can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note that can't be read counts for 72 hours from the time of its file, and a person can take it away with `--end`.
+`fleet status` shows the note, and so does the manager's full brief. The short brief, which a manager with `brief: on_start` in `fleet.yaml` gets at a fresh start and after a compaction, names the bots with a note in one line, and until when. A note can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note that can't be read counts for 72 hours from the time of its file, and a person can take it away with `--end`.
+
+A note whose reason breaks the rules of `bot leave-alone` also counts as one that can't be read, but only until its own end.
 
 ## A team's keys
 

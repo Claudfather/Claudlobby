@@ -4271,8 +4271,8 @@ _NOTICE_SUPPORT = ("lib-common.sh", "cli-context.sh", "tg-post.sh")
 # and tg-post.sh posts to Telegram. When that pair refuses, the notice walks on
 # to every other bot with an alert chat, in the resolver's own scan order, until
 # one accepts (#2715). bash runs tg-post.sh, since a retained copy is not
-# executable. Its output is the one protocol line below: tg-post can echo a
-# carrier's error, and with it a token.
+# executable. The output is the one protocol line below, so what tg-post.sh
+# prints is thrown away.
 _NOTICE = r'''
 set -u
 door=$1 bots=$2

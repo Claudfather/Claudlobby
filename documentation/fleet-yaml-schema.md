@@ -374,7 +374,8 @@ fleet:
                                             # Composes a SessionStart hook (matchers: startup, compact) running
                                             # `claudlobby brief --bot <id> --boot`: own dispatch lines (open/
                                             # overdue/orphaned, <=3 + disclosed overflow) + an empty-state line
-                                            # with provenance (never a bare zero) + the door line. Token-capped
+                                            # with provenance (never a bare zero) + the door line, and for a manager
+                                            # the bots with a note to leave them alone, when there is one. Token-capped
                                             # ~250, fail-open one-liner on door failure, explicit 10s timeout.
                                             # Compose-time gate: generate REFUSES if the installed CLI lacks
                                             # `brief --boot` (composed settings outlive installs). Rollout is

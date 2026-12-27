@@ -9,7 +9,8 @@ that lists them (#2159). Skills consume THIS, never the plane db by hand — tha
 the door exists to kill. Explicit ``--usage-since`` adds a bounded transcript
 count for the selected viewer; default and boot reads do not scan transcripts. A manager's
 full brief also has BOTS (``brief_bots``), how each bot stands: the facts of `fleet status`,
-with the end of each bot's newest transcript for the size of its context.
+with the end of each bot's newest transcript for the size of its context. Its boot brief names
+the bots that have a note to leave them alone.
 
 Read-only by construction. Report acknowledgements use
 ``claudlobby fleet reports ack``; the pure ``ack_request`` encoder remains
@@ -1474,8 +1475,10 @@ def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
     return lines, max(0, len(ordered) - BOOT_DETAIL_LIMIT)
 
 
-def format_boot_brief(brief: dict, prov: dict) -> str:
-    """Bounded SessionStart pointer to canonical work and its read limitations."""
+def format_boot_brief(brief: dict, prov: dict, *, left_alone: str | None = None) -> str:
+    """Bounded SessionStart pointer to canonical work and its read limitations. ``left_alone`` is a manager's line
+    about the bots of its team that have a note to leave them alone (``brief_bots.left_alone_at_start``). Like the
+    pause line it counts towards the budget and is never dropped."""
     bot = brief["bot"]
     door = (f"full state: claudlobby brief --bot {bot} [--json]"
             " | current escalations and unseen reports: claudlobby fleet inbox")
@@ -1490,6 +1493,8 @@ def format_boot_brief(brief: dict, prov: dict) -> str:
     exempt: list[str] = [header]
     if brief.get("pause"):
         exempt.append(brief_pause_line(brief["pause"], limit=BOOT_PAUSE_REASON_LIMIT))
+    if left_alone:
+        exempt.append(left_alone)
     detail: list[str] = []
 
     if not work:

@@ -91,11 +91,13 @@ def _record(**changes):
     return json.dumps(record, sort_keys=True) + "\n"
 
 
+NO_REASONS = ["  ", "two\nlines", "x" * 201, "a\N{ZERO WIDTH SPACE}b", "\x1b[2J"]  # not one line that can be seen
 FILES = {
     "empty": lambda file: file.write_text(""),
     "no json": lambda file: file.write_text("until tomorrow\n"),
     "cut short": lambda file: file.write_text(_record()[:-30]),
     "no name": lambda file: file.write_text(_record(by="some body")),
+    "no reason": lambda file: file.write_text(_record(reason="")),
     "a key more": lambda file: file.write_text(_record(zeal=1)),
     "longer than a note may be": lambda file: file.write_text(_record(
         until_epoch=int(time.time()) + 73 * HOUR, until=_iso(time.time() + 73 * HOUR))),
@@ -128,6 +130,18 @@ def test_a_note_that_cannot_be_read_counts_for_72_hours_and_a_person_takes_it_aw
     assert _both(bot) is not None
 
 
+@pytest.mark.parametrize("reason", NO_REASONS)
+def test_a_note_whose_reason_breaks_the_rules_counts_as_one_that_cannot_be_read(bot, reason):
+    now = int(time.time())
+    _file(bot).write_text(_record(reason=reason))
+    note = leave_alone.standing(bot)
+    assert note == Note(until=note.until) and 0 <= note.until - now - HOUR <= 5
+    assert _both(bot) == note.end  # its own end, which the scripts read too
+    with pytest.raises(LeaveAloneError, match="^the note can't be read, and it may be a person's, so a bot can't"):
+        leave_alone.end(bot, by=ARI)
+    assert leave_alone.end(bot, by="operator") == note
+
+
 def test_a_file_that_cannot_be_removed_is_named(bot):
     (_file(bot) / "kept").mkdir(parents=True)
     for change in (lambda: leave_alone.end(bot, by="operator"),
@@ -154,7 +168,7 @@ def test_a_note_that_is_over_is_anybodys_to_replace(bot):
     assert leave_alone.end(bot, by=ARI) is None and not _file(bot).exists()
 
 
-@pytest.mark.parametrize("reason", ["", "  ", "two\nlines", "x" * 201, "a\N{ZERO WIDTH SPACE}b", "\x1b[2J"])
+@pytest.mark.parametrize("reason", ["", *NO_REASONS])
 def test_a_reason_is_one_line_that_can_be_seen(bot, reason):
     with pytest.raises(LeaveAloneError, match="^--reason must be one line of 1 to 200 characters that can be seen$"):
         leave_alone.leave(bot, by="operator", reason=reason, seconds=HOUR)
