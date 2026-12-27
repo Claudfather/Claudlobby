@@ -54,6 +54,7 @@ from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
+from claudlobby.task_state import TASK_EMITTER
 from claudlobby.update_job import update_job_label
 from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
@@ -137,8 +138,8 @@ class Team:
                                           host, fleet_uid, actors["lead"], actors)
         self.bot = {bot: replace(lead, caller=actors[bot]) for bot in BOTS}
 
-    def emit(self, kind, source=None, **payload):
-        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": "sample", "fleet": self.name,
+    def emit(self, kind, source=None, emitter="sample", **payload):
+        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": emitter, "fleet": self.name,
                                           "occurred_at": self.moment.iso(), "payload": payload,
                                           **({"source_ref": source} if source else {})}])
         assert done.status in ("committed", "duplicate"), done  # duplicate: a scan that found this part unchanged
@@ -211,6 +212,8 @@ class Team:
         moment.ago(hours=27)
         act(tasks.complete, "engineer", done.assignment_id,
             ReportPayload("completed", summary="The welcome page is written and its test passes."))
+        self.emit("system", emitter=TASK_EMITTER, event="project_merged", subject_kind="actor", subject="bot:web-app/lead",
+                  data={"project": "first-project", "branch": "task/welcome-page", "task_id": done.task_id})
         self.message("bot:web-app/lead", PERSON, "The welcome page is ready.", reply_to=goal, sent=False)
         moment.ago(hours=26)
         late = self.task("overdue", "Shrink the photos", "engineer", expected_by=moment.iso(hours=2))
