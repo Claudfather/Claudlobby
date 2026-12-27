@@ -1,0 +1,183 @@
+"""A note that nothing restarts or stops a bot for some hours, so that somebody can look at it (#4075).
+
+One JSON line, keys sorted, in ``<bot_dir>/data/.leave-alone``. It protects one session: it is over at its end, or
+as soon as the bot has a new session (``start-bot.sh`` writes ``data/.spawn`` at every start), so nothing has to
+clear it. A file that can't be read, or is no plain file, counts as a note for the longest time from its own date.
+The scripts read the same line in ``bot_left_alone`` (lib-common.sh), which knows its exact form.
+
+As with a stop and a team's pause, a person's word outranks a bot's.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import stat
+import time
+
+from .shown_text import has_hidden, something_to_see
+from .stdio_json import unique_object
+from .stop_record import _BY, write_line
+from .stop_request import _is_bot, iso
+
+RECORD_NAME = ".leave-alone"
+DEFAULT, LONGEST_S = "4h", 72 * 3600
+_REASON_MAX = 200
+_TIME = re.compile(r"([1-9][0-9]{0,4})([mhd])")
+_UNIT_S = {"m": 60, "h": 3600, "d": 86400}
+
+
+class LeaveAloneError(ValueError):
+    pass
+
+
+class LeaveAloneInputError(LeaveAloneError):
+    """What was asked for is no note: its reason or its time."""
+
+
+@dataclass(frozen=True)
+class Note:
+    """A note that stands. ``by``, ``reason`` and ``set_at`` are None for one that can't be read."""
+
+    until: int
+    by: str | None = None
+    reason: str | None = None
+    set_at: int | None = None
+
+    @property
+    def end(self) -> str:
+        return iso(self.until * 10**9)
+
+    @property
+    def since(self) -> str | None:
+        return None if self.set_at is None else iso(self.set_at * 10**9)
+
+    def line(self, bot: str, *, gone: bool = False) -> str:
+        """What a view says of it, after the bot's name; ``gone`` when the bot has no session."""
+        if self.by is None:
+            return (f"a note to leave it alone is on record but can't be read; it counts until {self.end}. "
+                    f"To take it away, run bot leave-alone {bot} --end.")
+        said = f"left alone until {self.end} (set by {self.by}): {self.reason}"
+        return said if not gone else (f"{said.removesuffix('.')}. Its session is gone, and keepalive does not bring it "
+                                      "back before then.")
+
+    def refusal(self, bot: str, done: str) -> str:
+        """Why a command did not do it; ``done`` is ``restarted``, ``started``, ``stopped`` or ``compacted``."""
+        return refusal(bot, done, **self.data())
+
+    def data(self) -> dict:
+        """What an answer in JSON says of it."""
+        return {"until": self.end, "by": self.by, "reason": self.reason}
+
+    def way_on(self, bot: str, by: str) -> str:
+        """What whoever asked can do about it."""
+        if not _may_change(self, by):
+            return "only a person can take this note away"
+        if _is_bot(by) and by.endswith(f"/{bot}"):
+            return "your team's manager or a person can take this note away"
+        return f"to do it anyway, take the note away first: bot leave-alone {bot} --end"
+
+
+def refusal(bot: str, done: str, *, until: str, by: str | None, reason: str | None) -> str:
+    if by is None:
+        return (f"a note to leave {bot} alone is on record but can't be read; it counts until {until}, "
+                f"so it was not {done}")
+    return f"{bot} is left alone until {until} (set by {by}: {reason}), so it was not {done}"
+
+
+def seconds(text: str) -> int:
+    """``--for``, in seconds."""
+    match = _TIME.fullmatch(text)
+    time_s = int(match[1]) * _UNIT_S[match[2]] if match else 0
+    if not 0 < time_s <= LONGEST_S:
+        raise LeaveAloneInputError("--for takes a time from 1m to 72h, such as 30m, 4h or 3d")
+    return time_s
+
+
+def standing(bot_dir: Path, *, now: float | None = None) -> Note | None:
+    """The note that stands for this bot."""
+    now = time.time() if now is None else now
+    path = _path(bot_dir)
+    try:
+        written = path.lstat()
+    except OSError:
+        return None
+    try:
+        if (path.parent / ".spawn").stat().st_mtime_ns > written.st_mtime_ns:
+            return None
+    except OSError:
+        pass
+    note = _read(path) or Note(until=int(written.st_mtime) + LONGEST_S)
+    return note if now < note.until else None
+
+
+def leave(bot_dir: Path, *, by: str, reason: str, seconds: int, now: float | None = None) -> Note:
+    """Set the note, or change the one that stands."""
+    if not 0 < len(reason) <= _REASON_MAX or has_hidden(reason) or not something_to_see(reason):
+        raise LeaveAloneInputError(f"--reason must be one line of 1 to {_REASON_MAX} characters that can be seen")
+    now = int(time.time() if now is None else now)
+    _refuse_a_bot(standing(bot_dir), by)
+    path = _path(bot_dir)
+    if path.is_dir() and not path.is_symlink():  # any other thing is replaced
+        _remove(path)
+    note = Note(until=now + seconds, by=by, reason=reason, set_at=now)
+    write_line(bot_dir, RECORD_NAME, _record(note))
+    return note
+
+
+def end(bot_dir: Path, *, by: str) -> Note | None:
+    """Take the note away, and return the one that stood. One that is over is removed too."""
+    note = standing(bot_dir)
+    _refuse_a_bot(note, by)
+    _remove(_path(bot_dir))
+    return note
+
+
+def _path(bot_dir: Path) -> Path:
+    return Path(bot_dir) / "data" / RECORD_NAME
+
+
+def _record(note: Note) -> dict:
+    return {"by": note.by, "reason": note.reason, "set_at": note.since, "set_epoch": note.set_at,
+            "until": note.end, "until_epoch": note.until}
+
+
+def _read(path: Path) -> Note | None:
+    """None for anything that is not exactly what ``leave`` writes."""
+    from .supervision_inventory import read_bounded_regular
+
+    try:
+        _, raw = read_bounded_regular(path, 16384)
+        held = json.loads(raw, object_pairs_hook=unique_object)
+        note = Note(until=held["until_epoch"], by=held["by"], reason=held["reason"], set_at=held["set_epoch"])
+        if (type(note.until) is int and type(note.set_at) is int and 0 < note.until - note.set_at <= LONGEST_S
+                and isinstance(note.reason, str) and _BY.fullmatch(note.by) and held == _record(note)):
+            return note
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
+        pass
+    return None
+
+
+def _may_change(note: Note, by: str) -> bool:
+    return not _is_bot(by) or note.by is not None and _is_bot(note.by)
+
+
+def _refuse_a_bot(note: Note | None, by: str) -> None:
+    if note is not None and not _may_change(note, by):
+        raise LeaveAloneError(
+            "a person set this note, so a bot can't change it or take it away" if note.by is not None else
+            "the note can't be read, and it may be a person's, so a bot can't change it or take it away")
+
+
+def _remove(path: Path) -> None:
+    try:
+        if stat.S_ISDIR(path.lstat().st_mode):
+            path.rmdir()
+        else:
+            path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise LeaveAloneError(f"data/{path.name} in the bot's folder can't be removed; "
+                              "move it away by hand, then try again") from exc

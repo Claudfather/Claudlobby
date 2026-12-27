@@ -265,6 +265,15 @@ _alert_current_bot() {
     _page_manager_subject "$1" "$2" "$bot_id $2 — $3"
 }
 
+# _until_left_alone <bot_dir>
+# What an alert that a bot is down adds while somebody asked that nothing restarts it (`bot leave-alone`, #4075):
+# until when. Its reason stays out, since the alert goes to a chat.
+_until_left_alone() {
+    local end
+    end=$(bot_left_alone "$1" || true)
+    [ -z "$end" ] || printf '; the bot is left alone until %s, so keepalive does not restart it before then' "$end"
+}
+
 # _push_current_bot <suffix> <type> <text> [since]
 # The alert's debounced push alone, with no post to the fleet's channel: for a
 # notice whose push the manager can act on even when the bot is the manager
@@ -1012,7 +1021,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     else
         emit_fleet_event "session_missing" "pulse" '{"session":"'"$session_name"'"}' "$bot_dir" "$bot_id"
         _alert_current_bot "session_alerted" session_missing \
-            "tmux session '$session_name' is gone"
+            "tmux session '$session_name' is gone$(_until_left_alone "$bot_dir")"
     fi
 
     # --- Check 2: supervised service state (systemd on Linux, launchd on macOS) ---
@@ -1039,7 +1048,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
             fi
             emit_fleet_event "service_down" "pulse" '{"unit":"'"$BOT_SERVICE"'","state":"'"$state"'","session":"'"$_sd_session"'"}' "$bot_dir" "$bot_id"
             _alert_current_bot "service_alerted" service_down \
-                "unit '$BOT_SERVICE' state=$state; $_sd_text"
+                "unit '$BOT_SERVICE' state=$state; $_sd_text$(_until_left_alone "$bot_dir")"
         else
             _clear_current_bot "service_alerted"
         fi
