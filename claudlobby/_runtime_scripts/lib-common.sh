@@ -8378,16 +8378,18 @@ def give_up(why):
 
 
 def remove_leftover(info):
-    """Remove the plain file of an earlier version. False: somebody holds it."""
-    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink == 1
+    """Remove the plain file of an earlier version, the one that was seen. False: somebody holds it, or was faster."""
+    # No link: somebody was just removing it at the look. What is there by now is another one, if anything.
+    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink < 2
             and info.st_uid == os.geteuid()):
         give_up(f"{lock} is in the way of Claude's lock, and it is not the empty file of an earlier version")
     fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if same(os.lstat(lock)) == same(os.fstat(fd)):
-            os.unlink(lock)
-            say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
+        if not same(info) == same(os.fstat(fd)) == same(os.lstat(lock)):
+            return False
+        os.unlink(lock)
+        say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
     except BlockingIOError:
         return False
     finally:
@@ -8435,7 +8437,9 @@ def write(new):
 
 def take():
     """Take Claude's lock. Ends the script when there is nothing to enter, or no lock to be had in time."""
+    cleared = False
     while True:
+        removed = False
         try:
             info = os.lstat(lock)
         except FileNotFoundError:
@@ -8448,17 +8452,19 @@ def take():
                 os.mkdir(lock)
                 return os.lstat(lock)
             if not stat.S_ISDIR(info.st_mode):
-                if remove_leftover(info):
-                    continue
-                if wanted() is None:
+                removed = remove_leftover(info)
+                if not removed and wanted() is None:
                     sys.exit(0)
             elif time.time() - info.st_mtime > LEFT_BEHIND_S:
                 # Somebody else can have taken it over while the file was read, and holds it now.
                 if same(os.lstat(lock)) == same(info):
                     os.rmdir(lock)
-                continue
-        except (FileExistsError, FileNotFoundError):
-            pass  # somebody was faster: look again
+                    removed = True
+        except (FileExistsError, FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            pass  # somebody was faster, and a file can be a folder by now: look again
+        if removed and not cleared:  # the place is free: once, that is worth a look after the deadline too
+            cleared = True
+            continue
         if time.monotonic() >= deadline:
             give_up(f"{lock} was held for {wait_s} s")
         time.sleep(0.05)
