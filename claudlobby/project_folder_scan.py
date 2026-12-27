@@ -40,10 +40,14 @@ _KEYS = re.compile(r"(?!.*\.(pub|go|py|js|ts|rb|rs|java|c|h|cpp|cs|php|swift|kt|
                    r"|service[-_]?account(?!s).*\.json|.*firebase-adminsdk.*\.json|client_secret.*\.json|authkey_.*\.p8"
                    r"|.+\.(p12|pfx|jks|keystore|ppk)", re.DOTALL)
 _MAYBE = re.compile(r"service[-_]?account.*\.json|.+\.(pem|key|p8|tfvars|tfstate|tfstate\.backup)|\.npmrc"
-                    r"|secrets?\.(json|ya?ml|toml|ini|env)", re.DOTALL)
+                    r"|secrets?\.(json|ya?ml|toml|ini|env|txt)|\.secrets(\.toml)?", re.DOTALL)
 _ENV = re.compile(r"\.env([^a-z].*)?|.+\.env", re.DOTALL)
 #: A file in a folder called `credentials` that could be one, not source code.
 _DATA = re.compile(r".+\.(json|ya?ml|txt|ini|toml)", re.DOTALL)
+#: Every file in a folder called `.secrets` may hold a key, and so may one named `...credentials.json`. Not so the
+#: files that only keep such a folder, or a name that says the file only shows what one looks like.
+_KEEPS = re.compile(r"\.git(ignore|keep|attributes)|readme(\..*)?", re.DOTALL)
+_EXAMPLES = ("example", "sample", "template", "schema")
 #: Last words in an `.env` file's name that say it only shows what belongs in one.
 _SHOWS = {"example", "sample", "template", "dist", "defaults", "test", "schema"}
 _BUSY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply")
@@ -130,6 +134,10 @@ def key_kind(path: str) -> str | None:
         signs_in = not inside or inside[0] in ("sso", "cli", "config") or last.startswith("credentials")
         return "key" if signs_in else "maybe"
     if _MAYBE.fullmatch(last) or last.startswith(".env") or "credentials" in parts[:-1] and _DATA.fullmatch(last):
+        return "maybe"
+    if any(word in last for word in _EXAMPLES):
+        return None
+    if last.endswith("credentials.json") or ".secrets" in parts[:-1] and not _KEEPS.fullmatch(last):
         return "maybe"
     return None
 

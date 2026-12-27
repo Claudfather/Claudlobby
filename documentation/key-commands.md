@@ -178,6 +178,15 @@ to restart the bots that still have the old one, and restart only those you name
   get them. It takes none that a line of a `.env` may set already in a form that it cannot read, and none that a bot with
   another key would get too, and says why. In the second case it names the command that takes the key, and what goes with it,
   for one bot alone.
+- **Addresses.** Some values say where a key is sent, such as `HA_URL` for Home Assistant. When one changes, the keys that
+  the bots have already go to the new address too. The summary shows that address in full, and names each such key and the
+  bots that will send it there. Such a key is sent nowhere new before your `yes`: `set` tests it there right after the
+  save, before it offers the restarts. A key that you give in the same command is tested before the question, as always. A
+  bot with a key of its own keeps that one, so the summary names that key too. `remove` says the same when a removal
+  uncovers another level's address or the provider's usual one. A password in an address, and
+  what follows a `?`, are not shown. When nothing says whether a value is an address, the summary says what follows if it is one.
+- **Values with a form.** `set` asks again for a value that its provider's test would not take, such as a Snowflake account
+  name with a space, and says what the value is. One from `--stdin` or a file is refused for the same reason.
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
   them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
 - **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
@@ -299,6 +308,13 @@ Newer instructions for the same assignment, with the option or without it, take 
 names them under `replaces`. This is also so when the newer ones then don't go in: the bot has neither, and the failed answer
 says that you deliver the newer ones again. While they wait, `instructions_state` reads `waits`. When the deadline has passed
 already, the option is refused.
+
+After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
+`projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch
+it stands on and the days, and `--json` has the same under `checkout`: the work may begin on old code. The bot is told nothing
+new, nothing is fetched, and the delivery stays as it is. The look reads small files of git and no network, so it doesn't know
+how much is missing. A fetch that failed, or that brought one branch only, counts as a fetch too. When the task names no
+repository, when the age of a checkout can't be told, or when there are very many folders, there is no line.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

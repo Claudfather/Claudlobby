@@ -179,7 +179,8 @@ runs a part, chosen by the job `choose` (`tests/linux_choice.py`), whose log nam
 
 - **Slow tests that the PR doesn't need.** Every test of at most three seconds by `.test_durations` runs (`SLOW_SECONDS`), and
   so does every test without a recorded time. A slower one runs when the PR changes its file, or when its file belongs
-  to a changed one: by name, or because it uses it, as for the macOS job below. The check's log says how many
+  to a changed one: by name, or because it uses it, as for the macOS job below. A slow shell suite (`tests/test_*.sh`) runs when the PR
+  changes it, or a file that its text names; what it reaches only through another script is left to main. The check's log says how many
   stayed out. They share one to six machines, by how long they take.
 - **The harness**, unless the PR changes what it tests: a test file that holds harness tests, or a file on the list
   `HARNESS`. A test fails when only harness tests name a file and the list does not have it. The check `harness`

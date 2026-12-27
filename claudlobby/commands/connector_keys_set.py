@@ -15,8 +15,8 @@ from pathlib import Path
 import sys
 
 from ..command_result import CommandFailure, CommandOutput
-from .connector_keys import (_also, _answers, _data, _left, _names, _s, _several, _to_restart, _whose, at_a_terminal, finish,
-                             refuse_words)
+from .connector_keys import (_addresses, _also, _answers, _data, _left, _names, _s, _several, _to_restart, _whose,
+                             at_a_terminal, finish, refuse_words)
 
 
 def ask_and_save(args) -> CommandOutput:
@@ -38,7 +38,7 @@ def _reader(args):
     return _from_stdin if args.stdin else partial(_from_file, args.file) if args.file is not None else None
 
 
-def _from_stdin(terminal, name: str) -> str:
+def _from_stdin(terminal, change) -> str:
     from ..connector_changes import _LONGEST
 
     if sys.stdin is None or sys.stdin.isatty():
@@ -51,18 +51,18 @@ def _from_stdin(terminal, name: str) -> str:
         text = sys.stdin.buffer.read(_LONGEST).decode(errors="replace")
     except OSError as exc:
         raise _unreadable("standard input", exc) from exc
-    return _one_value(name, text, "standard input", "the text on standard input")
+    return _one_value(change, text, "standard input", "the text on standard input")
 
 
-def _from_file(path: str, _terminal, name: str) -> str:
+def _from_file(path: str, _terminal, change) -> str:
     """The path is not repeated: it can be a key, typed where the path goes."""
     from ..connector_changes import _LONGEST
 
-    if name.endswith("_PATH"):
+    if change.name.endswith("_PATH"):
         raise CommandFailure(
-            "invalid_argument", f"{name} is the path of something that is no key, and --file gives what a file has in it; "
+            "invalid_argument", f"{change.name} is the path of something that is no key, and --file gives what a file has in it; "
                                 "nothing was changed", hint="leave --file out, and type the whole path that the bots are to use")
-    return _one_value(name, _read(path, _LONGEST)[1].decode(errors="replace"), "the file", "the text in the file")
+    return _one_value(change, _read(path, _LONGEST)[1].decode(errors="replace"), "the file", "the text in the file")
 
 
 def _read(path: str, *longest: int) -> tuple[Path, bytes]:
@@ -90,26 +90,22 @@ def _unreadable(what: str, exc: OSError | ValueError) -> CommandFailure:
                                          "nothing was changed")
 
 
-def _one_value(name: str, text: str, where: str, what: str) -> str:
+def _one_value(change, text: str, where: str, what: str) -> str:
     """``text`` without the line break that ends it, which most commands and editors put there. Nothing else is taken away."""
-    from ..connector_changes import why_again
-
     value = text[:-2] if text.endswith("\r\n") else text.removesuffix("\n")
     if not value:
         raise CommandFailure("invalid_argument", f"{where} has no value in it; nothing was changed")
-    if why := why_again(name, value):
+    if why := change.why_again(value):
         raise CommandFailure("invalid_argument", f"{what} {why}; nothing was changed",
                              hint="one line break at the end is left out, and nothing else is changed")
     return value
 
 
-def _typed(terminal, name: str, or_enter: str) -> str:
-    """What a person types for ``name``, asked again until it can be saved, or "" for none."""
-    from ..connector_changes import why_again
-
+def _typed(terminal, change, or_enter: str) -> str:
+    """What a person types for ``change``, asked again until it can be saved, or "" for none."""
     prompt = "  New value, not shown as you type: "
     value = terminal.hidden(prompt)
-    while why := why_again(name, value):
+    while why := change.why_again(value):
         terminal.say(f"  What you typed {why}. It was not tested.", f"  Type or paste it again, or press Enter to {or_enter}.")
         value = terminal.hidden(prompt)
     return value
@@ -135,8 +131,8 @@ def _save(terminal, changes, read, file: str | None) -> CommandOutput:
         if file is not None and isinstance(change, KeyFileChange):
             _take_the_file(change, file)
             continue
-        value = read(terminal, change.name) if read else _typed(
-            terminal, change.name, "change nothing" if len(asked) == 1 else "leave it as it is")
+        value = read(terminal, change) if read else _typed(
+            terminal, change, "change nothing" if len(asked) == 1 else "leave it as it is")
         if value:
             change.take(value)
         else:
@@ -146,12 +142,11 @@ def _save(terminal, changes, read, file: str | None) -> CommandOutput:
     while lacks := changes.lacks():
         for change, key in lacks:
             terminal.say(*_before(change), f"  Needed     {key} cannot be tested without it, and it has no value here")
-            if value := _typed(terminal, change.name, "go on without it"):
+            if value := _typed(terminal, change, "go on without it"):
                 changes.add(change, value)
             else:
                 changes.drop(change)
-    terminal.say(f"  Asking {_s(changes.keys, 'its provider', 'the providers')}...")
-    changes.test()
+    changes.test(asking=lambda: terminal.say(f"  Asking {_s(changes.keys, 'its provider', 'the providers')}..."))
     if _choose(terminal, changes):
         changes.test()
     terminal.say(*_summary(changes))
@@ -200,8 +195,9 @@ def _summary(changes) -> list[str]:
     lines = [line for one in changes.keys for line in ("", *_one_key(one))]
     lines += ["", *_several("Left", _left(changes, now=True))] * bool(changes.left)
     running, alone, stopping, stopped = _to_restart(changes)
-    if (len(changes.keys) > 1 or changes.left) and (running or alone or stopping or stopped):
+    if (len(changes.keys) > 1 or changes.left) and (changes.elsewhere or running or alone or stopping or stopped):
         lines.append("")
+    lines += _addresses(changes)
     if running and changes.kept:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'was', 'were')} not seen to run with "
                      f"{_s(changes.keys, 'it', 'them')}: a restart is offered next")

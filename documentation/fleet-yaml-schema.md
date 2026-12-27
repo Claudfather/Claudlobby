@@ -926,6 +926,8 @@ Sandbox network and filesystem allowlists, written to `settings.local.json`. Mer
 - `filesystem_allow_write` — additional writable paths beyond the bot directory
 - `auto_allow_bash` — skip Bash tool permission prompts when running in sandbox mode
 
+Both lists are written to the bot's settings whether the sandbox is on or off. With `enabled` off or not set they are not applied, unless the computer's managed settings turn the sandbox on. `claudlobby config validate` says so in a `note:` line, which never changes its exit status. Before you turn the sandbox on, check that the lists name everything the bot needs. The lists cover hosts and folders only. The sandbox also keeps commands from Unix sockets, which `claudlobby message send` needs to reach another bot's tmux, so try it with one bot first. In the permission mode `bypassPermissions` Claude Code connects to a host that is not listed without asking, so there the network list alone is no limit.
+
 ### `fleet.defaults.projects` / `bots.<name>.projects`
 
 The git projects a bot works on. Each bot keeps its own clone of each one at
@@ -1357,6 +1359,7 @@ rung reports the state of a checkout claudlobby does not own.
 - **Warn** — `teams.<X>.workers` references a bot not defined in `bots:`
 - **Warn** — `claudron_vault_path` is set but the `claudron` CLI is not on PATH, the path is not a full one, or it does not resolve to a vault
 - **Warn** — `fleet.sweep.audit_types` names a type the `code-audit-sweep` skill does not run (`audit-type`): the line names the type that replaced a renamed name, or else the closest type when one is close, and no type when neither applies; `data-model` and its old name `data-model-audit` are named as a lens that runs only by hand
+- **Warn** — a key that nothing reads, such as a misspelled one (`unknown-key`). The line names the place, the key and a close name when there is one, never the value; a key that is no plain name is shown cut. It also names a key that only a bot reads when it stands under `defaults:`, and a fleet key written outside `fleet:`. The removed field `bench` is left alone. Not checked: the names in maps such as `env` and `mounts`, what is inside one entry of `mcp`, `tools`, `external_paths`, `hooks` or `plugins.marketplaces`, the other keys of `scope`, the entries of `defaults.jobs`, and other top-level keys, which may hold a YAML anchor. A block kept only for its anchor belongs above `fleet:`, since under `fleet:` it is named
 
 Generate proceeds through warnings. Pass `--strict` to make warnings errors (CI use).
 

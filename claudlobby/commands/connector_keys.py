@@ -200,8 +200,9 @@ def _whose(change) -> str:
     return f"{change.bot} alone" if change.bot else change.fleet
 
 
-def _also(change, so: str = "this reaches them too") -> list[str]:
+def _also(change, so: str | None = None) -> list[str]:
     """The bots of other teams that a change of this file reaches, and what that is to them."""
+    so = so or "this reaches them too" + ", and their keys for it are used at the new address, untested" * change.is_address
     who = [f"{reader.who}, for {reader.why}" if reader.at else f"perhaps {reader.who} ({reader.why})" for reader in change.also]
     return [f"  Also       {'; '.join(who)}: every team of this installation reads this file, so {so}"] if who else []
 
@@ -218,10 +219,31 @@ def _to_restart(changes) -> tuple[list[str], list[str], list[str], list[str]]:
             sorted({bot for one in changes.keys for bot in one.bots if one.saw(bot).has == STOPPED}))
 
 
-def _answers(change, in_its_place=()) -> list[str]:
+def _addresses(changes) -> list[str]:
+    """The saved keys that go to another address with this change, which the yes is for too."""
+    from ..credentials import shown_address
+
+    alike: dict[tuple, list[str]] = {}
+    for one in changes.elsewhere:
+        alike.setdefault((one.key, one.to, one.sure, one.new, one.signs), []).append(one.bot)
+    said = []
+    for (key, to, sure, new, signs), bots in alike.items():
+        names, known = [name for name, _value in to], [f"{shown_address(value)} ({name})" for name, value in to if value]
+        there = _names(known) if known else "the provider's usual address"
+        said.append(
+            ("" if sure else f"if {_names(names)} {_s(names, 'is an address', 'are addresses')}, ") + f"{_names(bots)} "
+            + (f"{_s(bots, 'signs', 'sign')} in at {there} with the saved {key}" if signs else
+               f"{_s(bots, 'sends', 'send')} the saved {key} to {there}")
+            + f" from {_s(bots, 'its', 'their')} next start on"
+            + (". It was not tested there" if new else ", as another bot does already"))
+    return _several("Address", said)
+
+
+def _answers(change) -> list[str]:
     """What the providers said, for the summary."""
     def which(key: str, label: str) -> str:
-        return "" if key == change.name else f"{label}, which is {'in its place' if key in in_its_place else 'tested with it'}, "
+        how = "in its place" if key in change.in_its_place else "tested with it"
+        return "" if key == change.name else f"{label}, which is {how}, "
 
     if change.untested:
         return [f"  Test       not known: {change.untested}"]
@@ -473,6 +495,9 @@ def finish(terminal, changes, done: str, write: Callable, data: Callable) -> Com
                     raise
                 with suppress(KeyboardInterrupt):
                     terminal.say(f"{done.capitalize()}.")
+                    if changes.waits:
+                        terminal.say("  Asking at the new address...")
+                        terminal.say(*dict.fromkeys(line for one in changes.test_there() for line in _answers(one)))
                 changes.record()
             _restart(terminal, changes)
             changes.look()

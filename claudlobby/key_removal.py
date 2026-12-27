@@ -24,7 +24,7 @@ from pathlib import Path
 import re
 from typing import Any, NamedTuple
 
-from . import dotenv, env_tiers
+from . import dotenv, env_tiers, key_addresses
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
 from .connector_changes import (_TELEGRAMS, ANOTHER, NONE, OLD, UNSEEN, KeyChange, KeyChanges, Reading, _bare, _names_a_key,
@@ -48,6 +48,8 @@ class Left(NamedTuple):
     #: What a test of all that asks, by bot and key (``key_checks._Target.signature``).
     asks: dict[tuple[str, str], tuple]
     plan: Any
+    #: What each bot declares and gets then, as `credentials.declared_and_resolved`, but for those of which it is not known.
+    after: dict[str, tuple]
 
 
 @dataclass
@@ -139,6 +141,13 @@ class KeyRemoval(KeyChange):
         return has in (OLD, UNSEEN) or has == ANOTHER and (then.sure or then.set is False) or (
             has == NONE and then.set is not False and then.level != CHANNEL)
 
+    @property
+    def in_its_place(self):
+        return self.left.enough.values()
+
+    def changed(self, declared: dict) -> dict:
+        return self.left.after
+
     def instead(self):
         """The test of what the bots get instead."""
         return self.left.plan
@@ -202,7 +211,8 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
         context, name, level.path, tuple(one for one in users if one not in left.keeps), **own_lines(left.keeps), reads=reads,
         level=level.tier, bot=bot, hides=(), also=reading.also(name), provider=plan.session, channel=channel,
         shared=tuple(tier.path for tier in reading.wider if bot), replaces=False, what="key", old=set(), lines=lines,
-        needed_for=needed_for, left=left, tested=left, own_token=own_token)
+        needed_for=needed_for, left=left, tested=left, own_token=own_token,
+        is_address=name in key_addresses.names(context.paths, declared))
     needs = [need for needs, _values in declared.values() for need in needs if need.name == name]
     if not (_names_a_key(name, needs) if used else a_token or _A_KEYS_NAME.search(name)):
         change.what = "value"
@@ -211,7 +221,7 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
             change.old.add(value)
         elif value:
             change.unclear = level.path, None if change.unclear else _bare(value)  # with two of them, no bot settles both
-    return KeyChanges([change])
+    return KeyChanges([change], reading)
 
 
 def _left(reading: Reading, name: str, users, bots=None) -> Left:
@@ -261,7 +271,7 @@ def _left(reading: Reading, name: str, users, bots=None) -> Left:
             if target.key == enough.get(one) or name in target.optional:
                 still[one] = still.get(one, frozenset()) | _used_for(target.key, needs, targets)
     asks = {(target.bot, target.key): target.signature for target in plan.only(name, users).targets}
-    return Left(keeps, gets, enough, still, asks, plan)
+    return Left(keeps, gets, enough, still, asks, plan, {one: what for one, what in after.items() if not unclear.get(one)})
 
 
 def _applies(lines: list, name: str) -> tuple[Any, str | None]:
