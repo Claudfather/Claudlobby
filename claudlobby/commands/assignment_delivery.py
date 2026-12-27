@@ -10,6 +10,7 @@ from ..command_result import CommandFailure, CommandOutput
 def dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..application_messages import _effect_failure, deliver_bound_assignment
+    from ..checkout_age import old_checkout
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
     from ..message_context import MessageContextError, resolve_message_route
@@ -75,12 +76,15 @@ def dispatch(args) -> CommandOutput:
                 from ..application_waiting import send_when_free
                 result = send_when_free(route, body=body, request_id=request_id, assignment=view.assignment, minutes=minutes)
         data = result.data
+        checkout = old_checkout(selected.paths, workers[0], view.task.repo)
+        if checkout:
+            data = {**data, "checkout": checkout}
         held = data["delivery"] == "held"
         line = (f"{data['task_id']}\t{data['assignment_id']}\t{data['message_id']}\t"
                 f"recording={data['recording']}\tdelivery={'held' if held else 'received'}"
                 + (f"\treplaces={data['replaces']}" if "replaces" in data else ""))
-        return CommandOutput(data, release_id=release_id,
-                             lines=(line, f"{data['delivery_note']}.") if held else (line,))
+        notes = ([data["delivery_note"]] if held else []) + ([checkout["note"]] if checkout else [])
+        return CommandOutput(data, release_id=release_id, lines=(line, *(f"{note}." for note in notes)))
     except CommandFailure:
         raise
     except TaskRecordingError as exc:

@@ -283,6 +283,13 @@ names them under `replaces`. This is also so when the newer ones then don't go i
 says that you deliver the newer ones again. While they wait, `instructions_state` reads `waits`. When the deadline has passed
 already, the option is refused.
 
+After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
+`projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch
+it stands on and the days, and `--json` has the same under `checkout`: the work may begin on old code. The bot is told nothing
+new, nothing is fetched, and the delivery stays as it is. The look reads small files of git and no network, so it doesn't know
+how much is missing. A fetch that failed, or that brought one branch only, counts as a fetch too. When the task names no
+repository, when the age of a checkout can't be told, or when there are very many folders, there is no line.
+
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its
 place, there is one answer for both. It exits with 4 when a key fails or is missing, and with 0 for a value that nothing tests.
