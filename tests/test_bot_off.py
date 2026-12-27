@@ -23,7 +23,7 @@ from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import MissionConflict, apply_or_continue, read_update
-from claudlobby.plane import sampler, team_answer, team_lead, team_off
+from claudlobby.plane import sampler, team_answer, team_lead, team_off, team_start
 from claudlobby.planned_restart import taking_off
 from claudlobby.team_from_choices import Differs, without
 from tests.test_add_team_or_bot import _after, _Killed, _publication, _second, _stage
@@ -273,6 +273,7 @@ def test_what_changed_while_the_card_was_open_changes_nothing(off, monkeypatch):
         off.file.write_bytes(file)
     for code, change in (("team_runs", lambda patch: off.down.discard((TEAM, "zoe"))),
                          ("still_stopping", lambda patch: _state(patch, "zoe", "stopping")),
+                         ("goal_unsent", lambda patch: patch.setattr(team_start, "finish_waits", lambda *_args: True)),
                          ("request_waits", lambda patch: patch.setattr(team_off, "_work", waits))):
         with monkeypatch.context() as patch:
             off.refuses(code, cards=1, during=lambda: change(patch))
@@ -492,6 +493,9 @@ def test_the_candidate_is_this_team_without_this_bot_and_nothing_else(off, monke
                                          candidate_source=how["candidate_source"])
             except MissionConflict:
                 seen[what] = "refused"
+        with monkeypatch.context() as patch, pytest.raises(MissionConflict):  # who leaves is looked at by itself, too
+            patch.setattr(off_edit, "prove_candidate", lambda *_args, proves, **_how: proves(None, None))
+            off_edit.check_candidate(current, candidate, rendered, {**edit, "bot": "zoe"}, package=how["package"])
     monkeypatch.setattr(off_edit, "prove_candidate", prove)
     off()
     assert set(seen.values()) == {"refused"} and len(seen) == 11, seen
