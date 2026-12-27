@@ -77,7 +77,7 @@ def test_a_note_is_over_when_its_time_is_or_when_the_bot_has_a_new_session(bot):
     at = _file(bot).stat().st_mtime_ns
     os.utime(spawn, ns=(at, at))
     assert _both(bot) is not None
-    os.utime(spawn, ns=(at + 10**6, at + 10**6))
+    os.utime(spawn, ns=(at + 10**9, at + 10**9))  # a whole second: the bash that a Mac has compares nothing finer
     assert _both(bot) is None
     # A session from before the note is the one it protects.
     os.utime(spawn, ns=(at - HOUR * 10**9, at - HOUR * 10**9))
