@@ -523,9 +523,11 @@ fi
 #   - the host's compaction slot (compaction-slot.py): free, and taken.
 # Then, holding the pane's send lock, it reads the request, the markers and the
 # screen again: a screen that changed since the tick's read, or any other fact
-# that moved, vetoes and frees the slot. It types through pane_send_verified's
-# locked send with its repairs off, as `bot compact` does, takes the request
-# away and writes compaction_sent. Nothing from the request is ever typed.
+# that moved, vetoes and frees the slot. So does a start that still has its own
+# first input to type (compact-guard.py starting): the request stays. It types
+# through pane_send_verified's locked send with its repairs off, as `bot
+# compact` does, takes the request away and writes compaction_sent. Nothing from
+# the request is ever typed.
 #
 # Each later tick looks for the proof, the compaction's compact_boundary row
 # newer than the send (compact-guard.py proof): compaction_proven with its
@@ -631,14 +633,23 @@ _compact_look() {
 }
 
 # _compact_look_locked <frame>: the same look under the pane's send lock. Prints
-# "veto <why>" and returns 5 when a fact moved since the tick's read.
+# "veto <why>" and returns 5 when a fact moved since the tick's read, or a start still
+# has its own first input to type.
 _compact_look_locked() {
-    local before="$1" now_frame why
+    local before="$1" now_frame why starting
     why=$(_compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
     now_frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
     [ "$now_frame" = "$before" ] || { printf 'veto frame_changed'; return 5; }
     why=$(pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
+    # Asked after the look: a start leaves its mark before the session it makes can be on the screen.
+    starting=$(_compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
+        --session "$TMUX_SESSION") || starting=""
+    case "$starting" in
+        no) ;;
+        yes) printf 'veto a fresh session waits for its own first prompt'; return 5 ;;
+        *) printf 'veto the mark of a start could not be read'; return 5 ;;
+    esac
 }
 
 # _compact_send_locked <request_id> <frame>: run under the pane's send lock.
@@ -667,17 +678,9 @@ _compact_turn_since() {
 # renames the note types the line. A note still renamed once the lock is free
 # belongs to a send that was cut off (6). A 4 typed nothing: the line stays owed.
 _compact_carry_locked() {
-    local rc=0 starting
+    local rc=0
     [ ! -e "$_COMPACT_CARRY.typing" ] || return 6
     _compact_look_locked "$1" || return 5
-    # Asked after the look: a start leaves its mark before the session it makes can be on the screen.
-    starting=$(_compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
-        --session "$TMUX_SESSION") || starting=""
-    case "$starting" in
-        no) ;;
-        yes) printf 'veto a fresh session waits for its own first prompt'; return 5 ;;
-        *) printf 'veto the mark of a start could not be read'; return 5 ;;
-    esac
     mv "$_COMPACT_CARRY" "$_COMPACT_CARRY.typing" 2>/dev/null || { printf 'veto note_gone'; return 5; }
     PANE_SEND_IDLE_ONLY=1 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" "$2" || rc=$?
     [ "$rc" -ne 4 ] || mv "$_COMPACT_CARRY.typing" "$_COMPACT_CARRY"

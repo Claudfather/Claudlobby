@@ -748,6 +748,34 @@ def test_a_fresh_session_gets_its_own_first_prompt_before_any_line(rig, then, ro
     assert _carry_rows(rig) == [row] and _lines(rig) == (row[0] == "sent")
 
 
+@pytest.mark.parametrize("then", ["its-first-prompt-is-in", "the-start-died"])
+def test_compact_waits_for_a_fresh_sessions_own_first_prompt(rig, then):
+    """The same mark holds /compact back: the request stays, the slot is given back and one row says why."""
+    mark = rig.tmp / "state/pane-send/com.k.b1--b1.starting"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(f"{os.getpid()}\n")
+    rig.request()
+    rig.tick()
+    rig.tick()
+    assert _sent(rig.keys()) == 0 and rig.pending() and rig.slot()["state"] == "free"
+    [row] = rig.rows("compaction_skipped")
+    assert (row["data"]["reason"], row["data"]["request"]) == ("a fresh session waits for its own first prompt", "kept")
+    if then == "the-start-died":
+        died = subprocess.Popen(["true"])
+        died.wait()
+        mark.write_text(f"{died.pid}\n")
+    else:
+        mark.unlink()
+        (rig.transcripts / "s2.jsonl").write_text(json.dumps(
+            {"type": "user", "entrypoint": "cli", "timestamp": _iso(time.time()), "message": {}}) + "\n")
+    rig.tick()
+    if then == "the-start-died":
+        assert _sent(rig.keys()) == 1
+    else:   # today's rule for a newer session ends the request
+        assert _sent(rig.keys()) == 0 and not rig.pending()
+        assert rig.rows("compaction_skipped")[-1]["data"]["reason"] == "new_session_since_request"
+
+
 @pytest.mark.parametrize("held_by", ["held-box", "question-menu", "a-stop-that-waits", "a-screen-that-moves",
                                      "a-turn-that-starts"])
 def test_a_line_that_cannot_go_yet_goes_at_a_later_tick(rig, held_by):

@@ -228,7 +228,7 @@ CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-promp
 
 # A fresh session's first input is this start's own: the resume command, then the startup
 # prompt, once Telegram is up. Until both are in, this file has the message door and
-# keepalive's line after a compaction wait, for as long as the process it names is running
+# keepalive's /compact and its line after a compaction wait, for as long as the process it names is running
 # (turn_marks.py, still_starting).
 _starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
 [ "$_native_mode" = resume ] ||
