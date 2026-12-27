@@ -132,7 +132,7 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
 
 ## Leave a bot alone for now
 
-Somebody who looks into why a bot misbehaves needs its session as it is. `bot leave-alone BOT --reason TEXT` asks for that, for 4 hours or for as long as `--for` says, 72 hours at most. Until then `bot restart`, `bot start`, `bot stop` and `bot compact` refuse for this bot, also when it asks itself, and name who asked for the note, why and until when. `fleet restart`, `fleet start`, `fleet stop`, the weekly and the rolling restart and a key change leave it out and say so. Keepalive does not restart it, also when its session is gone, and holds back the reload and the compaction that it would type. A compaction that the bot asked for before the note waits on record, and is still dropped once its request is 2 hours old.
+Somebody who looks into why a bot misbehaves needs its session as it is. `bot leave-alone BOT --reason TEXT` asks for that, for 4 hours or for as long as `--for` says, 72 hours at most. Until then `bot restart`, `bot start`, `bot stop` and `bot compact` refuse for this bot, also when it asks itself, and name who asked for the note, why and until when. `fleet restart`, `fleet start`, `fleet stop`, the weekly and the rolling restart and a key change leave it out and say so. Keepalive does not restart it, also when its session is gone, and holds back the reload that it would type. A compaction that the bot asked for before the note and that still waits is not done. If the bot asked for it with `--carry-on`, a line tells it so once its turn is over, and until when it is left alone; if the note is over by then, the compaction is done after all.
 
 The note is for one session. It is over at its end, when somebody takes it away with `--end`, or as soon as the bot has a new session.
 
@@ -140,7 +140,7 @@ It does not hold everything back:
 
 - **A host update restarts the bot**, as every other one, and the note is over then.
 - **A stop of the whole team on the website stops it too,** and takes the note away.
-- **Alerts go on.** When the bot is down, the alert says that it is left alone and until when.
+- **Alerts go on.** When its session is gone or its service is down, the alert says that the bot is left alone and until when.
 - **Messages still reach the bot,** and Claude Code still compacts a full conversation by itself.
 
 `fleet status` shows the note. It can be set by a person, or by the team's manager for a bot of its team. A manager can't change or take away a note that a person set. A note that can't be read counts for 72 hours from the time of its file, and a person can take it away with `--end`.
