@@ -35,6 +35,7 @@ fleet:
     # cites its Step 2); self-scoping, so inert for a bot receiving no dispatches.
     protocols: [worker-lifecycle, context-management, telegram-routing, telegram-formatting]
     sandbox:
+      # While enabled is false, network_allowed_domains and filesystem_allow_write are not applied.
       enabled: false
       auto_allow_bash: true
       network_allowed_domains:
