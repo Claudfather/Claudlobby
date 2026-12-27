@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import yaml
 
-from .loader import LibraryItem, _read_tool_grants, library_item, parse_frontmatter, requires_in
-from .shown_text import shown_error, shown_shape
+from .loader import LibraryItem, PlacedLoader, _read_tool_grants, library_item, parse_frontmatter, requires_in
+from .shown_text import shown_error, shown_path, shown_shape
 
 if TYPE_CHECKING:
     from .config import ConnectorEntry
@@ -125,7 +125,7 @@ def _check(value, kind, at: str = "") -> None:
         if not isinstance(value, dict):
             raise ValueError(f"`{at}` is not a table" if at else "it is not a table")
         for name, held in value.items():
-            here = f"{at}.{name}" if at else f"{name}"
+            here = f"{at}.{shown_path(str(name))}" if at else shown_path(str(name))
             if name not in kind and (str not in kind or type(name) is not str):
                 raise ValueError(f"`{here}` is no field of a connector.yaml")
             _check(held, kind.get(name, kind.get(str)), here)
@@ -138,7 +138,7 @@ def _check(value, kind, at: str = "") -> None:
         raise ValueError(f"`{at}` holds {shown_shape(value)}, which is not {_WORDS[kind]}")
 
 
-class _PackLoader(yaml.SafeLoader):
+class _PackLoader(PlacedLoader):
     """Refuses a key written twice in one table. Yaml takes the last one and says nothing."""
 
     def compose_mapping_node(self, anchor):
@@ -146,7 +146,8 @@ class _PackLoader(yaml.SafeLoader):
         for key, _ in table.value:
             if isinstance(key, yaml.ScalarNode):
                 if key.value in seen:
-                    raise ValueError(f"`{key.value}` is written a second time in line {key.start_mark.line + 1}")
+                    raise ValueError(f"`{shown_path(key.value)}` is written a second time in line "
+                                     f"{key.start_mark.line + 1}")
                 seen.add(key.value)
         return table
 

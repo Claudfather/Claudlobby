@@ -271,6 +271,8 @@ class ValidationReport:
     #: What is so and is no fault: ``config validate`` says it. No exit status, count or other reader
     #: takes a note for a warning.
     notes: list[str] = field(default_factory=list)
+    #: The check ended at an error before it looked for warnings: that ``warnings`` is empty says nothing.
+    ended_early: bool = False
     # Each warning's category, keyed by its index in ``warnings``. Keyed, not a
     # parallel list, so a warning appended directly cannot shift every later
     # category onto the wrong message: it has no entry and reads UNCATEGORIZED.
@@ -758,8 +760,9 @@ def _validate_bots(
         for sf in audit_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths)):
             report.errors.append(
                 f"bot '{bot_name}': {sf.source} — {sf.reason}: "
-                f"{sf.shown} (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare "
-                "in external_paths, or drop any shell metacharacter)"
+                f"{sf.shown}" + (" (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare "
+                "in external_paths, or write a plain path)" if sf.of_a_path else
+                " (write a plain path from the team's folder)" if sf.plain_only else "")
             )
 
         # Grant-path parity: the allow-list L1 deny (a foreign absolute in
@@ -1922,27 +1925,27 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
             for key in keys:
                 if key.startswith("PUBLIC_WRITE_GUARD_"):
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. The list of "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' can't be set in a team's file. The list of "
                         "words to keep out of public places belongs to this computer. Remove the key"
                     )
                 elif key.startswith("GH_MENTION_"):
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. To let bots "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' can't be set in a team's file. To let bots "
                         "mention somebody on GitHub, use github.mention_allowlist. Remove the key"
                     )
                 elif bot.public_write_guard and key in _PUBLIC_WRITE_GUARD_NEEDS:
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' can't be set for a bot that has "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' can't be set for a bot that has "
                         "public_write_guard on, because the guard needs this computer's own value. Remove the key"
                     )
                 elif key in COMPOSED_INVARIANT_ENV:
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' is reserved. Claudlobby sets "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' is reserved. Claudlobby sets "
                         "it itself for every bot. Remove the key"
                     )
                 elif project_prefixes and key.startswith(project_prefixes):
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' is in the reserved projects "
+                        f"bot '{bot_name}': {block} key '{shown_key(key)}' is in the reserved projects "
                         "namespace — it would clobber the tier map composed from projects.yaml"
                     )
 
@@ -2961,6 +2964,13 @@ def validate(
 
     if not fleet.bots:
         report.errors.append("fleet.bots is empty — nothing to compose")
+
+    from .path_audit import settings_without_text
+
+    if no_text := [one for bot in fleet.bots.values() for one in settings_without_text(bot)]:
+        report.errors.extend(f"bot '{one.bot_id}': {one.source} — {one.reason}: {one.shown}" for one in no_text)
+        report.ended_early = True
+        return report  # every look below reads these as texts
 
     _validate_placeholders(fleet, report)
 
