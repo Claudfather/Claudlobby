@@ -635,6 +635,15 @@ def is_safe_anchored_path(value: str) -> bool:
     return bool(_SAFE_PATH_TAIL_RE.match(value[m.end() :]))
 
 
+def why_no_subpath(subpath: str) -> str:
+    """What is wrong with a refused fleet-relative *subpath*: the kind of mistake, not the path."""
+    if subpath.startswith(("/", "~")):
+        return f"it begins with '{subpath[0]}'"
+    if ".." in subpath.split("/"):
+        return "it has a '..' part"
+    return "it has an empty part or a sign that no plain path has"
+
+
 def is_safe_relative_subpath(subpath: str) -> bool:
     """True if *subpath* is a fleet-relative path of path-safe segments only — the
     shape a secret-file path must have to be anchored on ``$FLEET_ROOT`` and
