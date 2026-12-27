@@ -123,7 +123,8 @@ def test_a_line_that_another_one_overrules_is_named(tmp_path, monkeypatch):
             "or on the bot")
     assert _overruled(tmp_path, {"connectors": ["notion"]}, {"connectors": [guide]}) == [kept]
     assert _overruled(tmp_path, {"mcp": ["notion"]}, {"connectors": [guide]}) == [kept]
-    assert _overruled(tmp_path, {"connectors": [guide, "notion"]}, {}) == _overruled(tmp_path, {}, {"connectors": ["notion", guide]}) == [kept]
+    for defaults, own in ((["notion", guide], []), ([], [guide, "notion"])):
+        assert _overruled(tmp_path, {"connectors": defaults}, {"connectors": own}) == [kept]
     # Nothing is lost here: the same accounts, no accounts of its own, a guide alone that a bot or the older list adds to.
     for defaults, own in (([work], [work]), ([work], ["gws"]), ([guide], [guide]), ([guide], ["notion"])):
         assert _overruled(tmp_path, {"connectors": defaults}, {"connectors": own}) == []
