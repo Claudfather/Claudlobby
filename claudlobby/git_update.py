@@ -24,7 +24,6 @@ import runpy
 import shlex
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -6482,6 +6481,7 @@ def _restart_text(root, record):
 
 def _carrier_answers():
     """Whether the alert chat's service can be reached, without sending it anything."""
+    import socket
     try:
         socket.create_connection(("api.telegram.org", 443), 5).close()
     except OSError:
@@ -6490,7 +6490,7 @@ def _carrier_answers():
 
 
 def tell_restart(installation):
-    """Tell the alert chat, once for each restart, that the computer restarted in the middle of an update.
+    """Tell the alert chat, once for each run that was cut, that the computer restarted in the middle of an update.
 
     The service manager runs this when the computer starts. It only tells: it takes no lock of the update and never
     goes on with it. A send that failed may still have arrived, so there is one try, and its mark is written before
@@ -6498,29 +6498,30 @@ def tell_restart(installation):
     waits for that first. True when the message went out.
     """
     store, subject = UpdateStore(installation), "the computer restarted in the middle of this update"
-    if _restart_text(store.root, store.load()) is None:
+    record = store.load()
+    if _restart_text(store.root, record) is None:
         return False
+    # The run that was cut, by the start of the computer in which it ran. A later restart finds the same one.
+    run = [record["request_id"], record["runner_progress"]["boot"]]
     descriptor = os.open(store.state / "update-restart.json", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "rb+", buffering=0) as mark:
         try:
             fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False  # another run of this job is at it
+        try:
+            if json.load(mark) == run:
+                return False
+        except ValueError:
+            pass
         until = time.monotonic() + _RESTART_WAIT
         while not _carrier_answers():
             if time.monotonic() >= until:
                 _say(f"claudlobby update: nobody was told that {subject}: the alert chat could not be reached")
                 return False
             time.sleep(_RESTART_LOOK)
-        record = store.load()
-        if _restart_text(store.root, record) is None:
+        if _restart_text(store.root, store.load()) is None:
             return False  # somebody went on with it meanwhile
-        run = [record["request_id"], _boot()]
-        try:
-            if json.load(mark) == run:
-                return False
-        except ValueError:
-            pass
         said = json.dumps(run).encode()
         try:  # in place: the lock is on this very file
             os.pwrite(descriptor, said, 0)
