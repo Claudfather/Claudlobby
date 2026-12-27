@@ -270,6 +270,8 @@ class ValidationReport:
     #: What is so and is no fault: ``config validate`` says it. No exit status, count or other reader
     #: takes a note for a warning.
     notes: list[str] = field(default_factory=list)
+    #: The check ended at an error before it looked for warnings: that ``warnings`` is empty says nothing.
+    ended_early: bool = False
     # Each warning's category, keyed by its index in ``warnings``. Keyed, not a
     # parallel list, so a warning appended directly cannot shift every later
     # category onto the wrong message: it has no entry and reads UNCATEGORIZED.
@@ -758,7 +760,8 @@ def _validate_bots(
             report.errors.append(
                 f"bot '{bot_name}': {sf.source} — {sf.reason}: "
                 f"{sf.shown}" + (" (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare "
-                "in external_paths, or write a plain path)" if sf.of_a_path else "")
+                "in external_paths, or write a plain path)" if sf.of_a_path else
+                " (write a plain path from the team's folder)" if sf.plain_only else "")
             )
 
         # Grant-path parity: the allow-list L1 deny (a foreign absolute in
@@ -2971,6 +2974,7 @@ def validate(
 
     if no_text := [one for bot in fleet.bots.values() for one in settings_without_text(bot)]:
         report.errors.extend(f"bot '{one.bot_id}': {one.source} — {one.reason}: {one.shown}" for one in no_text)
+        report.ended_early = True
         return report  # every look below reads these as texts
 
     _validate_placeholders(fleet, report)

@@ -771,8 +771,14 @@ class SourceFinding:
 
     @property
     def of_a_path(self) -> bool:
-        """Whether an anchor, a declaration or a plain path can be the cure."""
-        return self.reason not in (_NAME_REASON, _TEXT_REASON)
+        """Whether an anchor or a declaration can be the cure."""
+        return self.reason not in (_NAME_REASON, _TEXT_REASON) and not self.plain_only
+
+    @property
+    def plain_only(self) -> bool:
+        """Whether only a plain path from the team's folder can be the cure: ``secret_files`` takes no other."""
+        in_secret_files = self.source.startswith(f"bots.{self.bot_id}.secret_files.")
+        return in_secret_files and self.reason not in (_NAME_REASON, _TEXT_REASON)
 
     @property
     def shown(self) -> str:
@@ -968,10 +974,14 @@ def source_findings_error(bot_id: str, findings: list[SourceFinding]) -> ValueEr
         "  - declare it: add an external_paths entry {path, purpose} blessing the "
         "absolute path, for a genuine dependency outside the fleet overlay.",
     ] if of_a_path else []
-    if any(f.reason == _EMISSION_METACHAR_REASON for f in findings):
+    plain = {
+        "from the team's folder in secret_files" if f.plain_only else "behind the anchor in env"
+        for f in findings if f.plain_only or f.reason == _EMISSION_METACHAR_REASON
+    }
+    if plain:
         tips.append(
             "  - write it plain: names of letters, digits and _ . @ : + = , % - with one "
-            "'/' between them, behind the anchor in env, from the team's folder in secret_files."
+            f"'/' between them, {', '.join(sorted(plain))}."
         )
     if any(f.reason == _NAME_REASON for f in findings):
         tips.append("  - rename it: a variable's name is letters, digits and _, with no digit at the start.")

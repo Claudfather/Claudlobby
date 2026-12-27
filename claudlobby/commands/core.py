@@ -32,7 +32,12 @@ def _warn_baseline_gate(report, path: Path, *, write: bool) -> int:
     and a category that shrinks or disappears never fails. Returns 0 when
     nothing grew, 1 when a category is new or grew, and 2 when the baseline
     cannot be read or written: an unreadable baseline is not an unchanged one.
+    A check that ended before it looked for warnings leaves the file alone: 2.
     """
+    if report.ended_early:
+        log.error("warning baseline %s was not %s: the check ended at an error, before it looked for warnings",
+                  path, "written" if write else "compared")
+        return 2
     current = report.warning_categories
     if write:
         try:
