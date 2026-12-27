@@ -79,12 +79,13 @@ _GIVES = ("mcp", "integrations", "account_connectors", "git_credentials", "githu
           "external_paths", "tools", "hooks", "sandbox")
 
 
-#: How the first prompt of a bot alone began, whatever it and its team were called on the day it was made: with the names
-#: in it, and without.
-_BEGAN_ALONE = re.compile(
-    r'Your person calls you "[^\n]+"\. You work alone, as the team "[^\n]+"\. '
+#: How the first prompt of a bot that leads, or that is alone, began, whatever it and its team were called on the day it was
+#: made: with the names in it, and without. What follows ``_GOES_ON`` tells the one from the other.
+_BEGAN = re.compile(
+    r'Your person calls you "[^\n]+"\. You (?:work alone, as|lead) the team "[^\n]+"\. '
     r"(?:Its mission is in your instructions\. Do not start on it by yourself\.|It has no mission yet\.)"
-    r"|If your person gave you and the team names, your instructions say them\. You work alone, as a team of one\. "
+    r"|If your person gave you and the team names, your instructions say them\. "
+    r"You (?:work alone, as a team of one|lead this team)\. "
     r"Its mission, if it has one, is there too\. Do not start on it by yourself\.")
 #: Where the prompt goes on in the same words for everybody.
 _GOES_ON = " Before you wait, once: "
@@ -114,22 +115,11 @@ class OneMore:
         """The file of a team that has to be told how to share the work before this bot, called ``name``, can join it: the
         website team as it is shipped, or a bot by itself. ``project`` is the name of its first one, or None.
 
-        The team is made twice as its file declares it, without the bot and with it, and only what differs is carried
-        over. So names, voices, models and missions stay, and so does every other place. ``Differs`` for a place that
-        would change and holds something of its own."""
-        text = content.decode()
-        if _commented(text):  # writing the file anew would lose it
-            raise Differs(None, "comments")
-        document = yaml.safe_load(text)
-        choices, named = _as_declared(document["fleet"], self.shipped)
-        seats = _seats(self.shipped)
-        joined = replace(choices, bots=(*choices.bots, replace(self.bot, mark=name)))
-        both = Names(named.team, {**named.bots, name: name}, named.project or project)
-
-        def made(choices, named):
-            return _document(choices, named, seats, self.shipped, package, Path("/"), projects_directory)
-
-        return _dumped(_carried(document, made(choices, named), made(joined, both), ()))
+        ``_remade`` says what stays."""
+        def joined(choices, named):
+            return (replace(choices, bots=(*choices.bots, replace(self.bot, mark=name))),
+                    Names(named.team, {**named.bots, name: name}, named.project or project))
+        return _remade(content, self.shipped, package, projects_directory, joined)
 
     def gets_more(self, path: Path, content: bytes, name: str) -> bool:
         """Whether the team's file gives this bot, once it is there, a connection or a right that it would not have on a
@@ -326,6 +316,63 @@ def _as_declared(body: Mapping, shipped: Mapping[str, dict]) -> tuple[Choices, N
             Names(body["name"], {name: name for name in body["bots"]}, projects[0]["name"] if projects else None))
 
 
+def _remade(content: bytes, shipped: Mapping[str, dict], package, projects_directory: Path, change) -> bytes:
+    """A team's file after ``change``, which gives the choices and the names of the team as it is to be from those it has.
+
+    The team is made twice as its file declares it, before the change and after it, and only what differs is carried over.
+    So names, voices, models and missions stay, and so does every other place. ``Differs`` for a place that would change
+    and holds something of its own."""
+    text = content.decode()
+    if _commented(text):  # writing the file anew would lose it
+        raise Differs(None, "comments")
+    document = yaml.safe_load(text)
+    choices, named = _as_declared(document["fleet"], shipped)
+    seats = _seats(shipped)
+
+    def made(choices, named):
+        return _document(choices, named, seats, shipped, package, Path("/"), projects_directory)
+    return _dumped(_carried(document, made(choices, named), made(*change(choices, named)), ()))
+
+
+def led_by(content: bytes, lead: str, package, projects_directory: Path) -> bytes:
+    """The file of a team with several bots that its bot ``lead`` runs from now on. The two bots change places: the new lead
+    gets what every lead has, and the one that led does the job it was made for. The others learn whom they report to."""
+    return _remade(content, _shipped(package), package, projects_directory,
+                   lambda choices, named: (replace(choices, lead=lead), named))
+
+
+def as_made(path: Path, content: bytes, paths, package, projects_directory: Path) -> bool:
+    """Whether every bot of the team in ``content`` may do exactly what it may on the same team made here, with this lead
+    from the start. If not, somebody wrote something into the file by hand that no card has words for."""
+    from .composer import compose_settings_local
+    from .config import load_fleet_snapshot
+
+    shipped, body = _shipped(package), yaml.safe_load(content)["fleet"]
+    made = _document(*_as_declared(body, shipped), _seats(shipped), shipped, package, Path("/"), projects_directory)
+    made["fleet"].update({key: body[key] for key in ("service_prefix", "accounts") if key in body})
+    made["fleet"]["defaults"]["projects"] = body["defaults"].get("projects", [])
+    (team, _), (usual, _) = (load_fleet_snapshot(path, file, None) for file in (content, _dumped(made)))
+    return team.plugins.required == usual.plugins.required and all(
+        all(getattr(bot, key) == getattr(usual.bots[name], key) for key in _GIVES)
+        and compose_settings_local(bot, team, paths) == compose_settings_local(usual.bots[name], usual, paths)
+        for name, bot in team.bots.items())
+
+
+def card_of_lead(team, was: str, paths, content: bytes, package) -> dict:
+    """What the card says of a team that another bot runs from now on, from the finished file: what its lead does
+    (``lead_does``), the bot ``was`` that led it as it is from then on, and what nobody does any more."""
+    seats = _seats(_shipped(package))
+    rules = {name: starter_team._rules(bot, paths) for name, bot in team.bots.items()}
+
+    def check(rule):
+        return starter_team.holds(rule, team, paths, list(rules.values()))
+
+    members = {_does(bot, rules[name][0]) for name, bot in team.bots.items() if name != team.manager}
+    return {"leads": lead_does(team, paths, content),
+            "was": _row(team.bots[was], seats[team.bots[was].made_from], rules[was][0], False, check),
+            "nobody_checks": "checks" not in members, "nobody_changes": not members & _CHANGES}
+
+
 #: Nothing at this place.
 _NOTHING = object()
 
@@ -338,8 +385,8 @@ def _carried(here, before, after, at: tuple[str, ...]):
         if at[3:] == ("startup_prompt",) and before is not _NOTHING:
             first, _, rest = str(here).partition(_GOES_ON)
             start, _, same = before.partition(_GOES_ON)
-            began = _BEGAN_ALONE.search(start)
-            if began and rest == same and first.startswith(start[:began.start()]) and _BEGAN_ALONE.fullmatch(
+            began = _BEGAN.search(start)
+            if began and rest == same and first.startswith(start[:began.start()]) and _BEGAN.fullmatch(
                     first, began.start()):
                 return after
         if here != before:

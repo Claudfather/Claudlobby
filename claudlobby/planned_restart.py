@@ -243,7 +243,8 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
 #: Each change of a team by its kind, as ``(reason, at the start of a sentence, inside one)``. A lead of another team on
 #: the computer reads it too.
 _CHANGES = {"projects": ("projects change", "A projects change", "the projects change"),
-            "settings": ("team change", "A change of a team", "a change of a team")}
+            "settings": ("team change", "A change of a team", "a change of a team"),
+            "lead": ("lead change", "A change of who runs a team", "a change of who runs a team")}
 _SAID = {reason: words for reason, *words in _CHANGES.values()}
 
 
@@ -259,6 +260,22 @@ def lead_warning(*, reason: str, off: bool = False) -> str:
                 "that you asked to stop.")
     return (f"{_SAID.get(reason, ('An update',))[0]} is about to restart your team. "
             "Finish the step you are in, commit, start nothing new, and tell your busy bots.")
+
+
+def new_lead(was: str, work: dict | None) -> str:
+    """What the bot reads that runs its team from now on, before the line about the restart. ``work`` is how much is open
+    (``lead_edit.open_work``), None when that can't be told."""
+    text = f"You run this team now. Before that it was {was}."
+    if work is None:
+        return text
+    with_whom = [f"{work[key]} with {name}" for key, name in (("was", was), ("lead", "you")) if work[key]]
+    text += f" Open tasks: {work['all']}" + (f", of them {' and '.join(with_whom)}." if with_whom else ".")
+    return text + (" Hand on what you can't finish." if with_whom else "")
+
+
+def led_until_now(lead: str) -> str:
+    """What the bot reads that ran the team until now."""
+    return f"{lead} runs this team now. Hand it what you can't finish."
 
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:

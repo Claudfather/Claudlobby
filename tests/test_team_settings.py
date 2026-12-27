@@ -106,8 +106,9 @@ def test_a_mission_changes_on_one_card(press, target):
     (after if target == "team" else after["bots"]["engineer"])["mission"] = old
     assert {**after, "mission": after.get("mission") or ""} == {**before, "mission": before.get("mission") or ""}
     assert press.told() == {"mission": TEXT if target == "team" else before.get("mission") or "", "mission_more": False,
-                            "takes_bot": "made_another_way", "settings_change": {**change, "state": "done"},
-                            "projects_change": None, "bot_change": None}
+                            "takes_bot": "made_another_way", "takes_lead": "made_another_way",
+                            "settings_change": {**change, "state": "done"},
+                            "projects_change": None, "bot_change": None, "lead_change": None}
     kept = mission_texts.texts(press.installation, "web-app", target)[0]
     assert (kept["mission"], kept["by"]) == (TEXT, team_settings.BY)
     press.refuses("already_set", f" {TEXT} ", target)
@@ -284,7 +285,8 @@ def test_a_card_says_a_name_only_where_nobody_else_goes_by_it():
             "ivo": {"display_name": " Zo\u00eb  "}, "kay": {"display_name": "Rhea"}, "rhea": None,
             "max": {"display_name": "Max"}, "b2": {"name": "two", "display_name": "Mia  S"}, "b3": {"display_name": "mia-s"},
             "b4": {"display_name": "two"}}}}))
-    assert (team, bots["ivo"], bots["rhea"], takes) == (["shop", "Tea"], ["ivo", "Zo\u00eb"], ["rhea", ""], "made_another_way")
+    assert (team, bots["ivo"], bots["rhea"], takes) == (["shop", "Tea"], ["ivo", "Zo\u00eb"], ["rhea", ""], {
+        "takes_bot": "made_another_way", "takes_lead": None})  # it names no lead
     assert mission_read._own(bots) == {"ivo": "Zo\u00eb", "max": "Max"}
     assert mission_read._own({"shop": team, "tea": ["tea", ""]}) == {}
 

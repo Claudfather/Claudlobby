@@ -1982,6 +1982,19 @@ def _bot_run(paths, store, package, state, asked, *, consent, ssh):
         store, package, asked["fleet"], asked["bot"], asked.get("project")), consent=consent, ssh=ssh)
 
 
+def _lead_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the lead intent (``set_lead``: ``{"fleet", "lead"}``): another bot of one team runs it from now
+    on, on one ``set_lead`` card, through ``plane/team_lead.py``.
+
+    Refused, asked, bound and dispatched as the settings intent is, with ``plan_lead``'s refusals in its order;
+    ``team_file_differs`` carries the bot and the place, ``request_waits`` the task's title. The card says what each of the
+    two may do more or no longer, how much work is open, which requests have to be asked again, and which bots restart with
+    what each is at. The answer is ``lead_changing`` with the change's request id."""
+    from ..plane import team_lead
+    return _change_run(paths, state, lambda: team_lead.plan_lead(store, package, asked["fleet"], asked["lead"]),
+                       consent=consent, ssh=ssh)
+
+
 def _change_run(paths, state, plan, *, consent, ssh):
     """One change of a team on one card of its own: the ``team_projects.CardChange`` that ``plan()`` works out. A refusal
     says more in its ``data`` where it has some."""
@@ -2093,8 +2106,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
     without the project intent (``args.project``, a dict), which goes to ``_project_run``. The
     running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``, the settings intent
-    (``args.settings``, a dict) to ``_settings_run`` and the new-bot intent (``args.add_bot``, a dict) to ``_bot_run``. A start
-    carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
+    (``args.settings``, a dict) to ``_settings_run``, the new-bot intent (``args.add_bot``, a dict) to ``_bot_run`` and the
+    lead intent (``args.set_lead``, a dict) to ``_lead_run``. A start carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
     start with no binding: only with one of these intents but the link's, after ``_intent_first``'s
     checks.
     """
@@ -2135,7 +2148,9 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     settings = settings if type(settings) is dict else None
     more = getattr(args, "add_bot", None)
     more = more if type(more) is dict else None
-    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more))
+    leads = getattr(args, "set_lead", None)
+    leads = leads if type(leads) is dict else None
+    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more, leads))
     if intents + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
@@ -2158,6 +2173,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh)
     if more is not None:
         return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh)
+    if leads is not None:
+        return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT
