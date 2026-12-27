@@ -12,6 +12,7 @@ from claudlobby import git_update as updater, installation
 from tests.test_update_failed_unit import REQUEST, bot
 
 BEFORE, NOW = "11111111-2222-4333-8444-555555555555", "99999999-2222-4333-8444-555555555555"
+LATER = "77777777-2222-4333-8444-555555555555"
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def computer(tmp_path, monkeypatch):
                    "job_dispatch": {"state": "entered", "attempt": 1}, "runner_progress": {"boot": BEFORE}}
 
     def send(_store, _door, text):
-        assert json.loads(case.mark.read_text()) == [REQUEST, case.boot], "the mark is there before the one try"
+        assert json.loads(case.mark.read_text())[0] == REQUEST, "the mark is there before the one try"
         case.posted.append(text)
         return case.answers, "made up"
 
@@ -82,13 +83,16 @@ def test_what_it_says_of_the_bots_is_what_a_start_of_a_bot_asks(computer, phase)
 
 
 @pytest.mark.parametrize("answer", ["carrier_accepted", "failed", "unavailable", "unconfigured"])
-def test_there_is_one_try_for_each_restart_whatever_came_of_it(computer, answer):
+def test_there_is_one_try_for_each_run_that_was_cut_whatever_came_of_it(computer, answer):
     computer.answers = answer
     assert bool(computer.start()) is (answer == "carrier_accepted")
     assert not computer.start() and len(computer.posted) == 1
-    computer.boot = "77777777-2222-4333-8444-555555555555"
+    computer.boot, computer.network = LATER, [False]
+    assert not computer.start() and len(computer.posted) == 1, "a later restart cut no run"
+    assert computer.slept == 0, "and it waits for no network"
+    computer.record["runner_progress"], computer.boot = {"boot": LATER}, BEFORE.replace("1", "3")
     computer.start()
-    assert len(computer.posted) == 2, "the next restart is told of again"
+    assert len(computer.posted) == 2, "the restart that cut the next run is told of"
 
 
 def test_a_job_that_is_cut_off_while_it_sends_is_not_repeated(computer, monkeypatch):
@@ -101,12 +105,13 @@ def test_a_job_that_is_cut_off_while_it_sends_is_not_repeated(computer, monkeypa
 
 
 def test_it_waits_for_the_network_an_hour_at_most(computer, capsys):
-    computer.network = [False] * 5
-    assert computer.start() is True and computer.slept == 5 * updater._RESTART_LOOK
-    computer.boot, computer.network, computer.slept = BEFORE.replace("1", "3"), [False] * 10_000, 0
-    assert not computer.start() and len(computer.posted) == 1
+    computer.network = [False] * 10_000
+    assert not computer.start() and computer.posted == []
     assert computer.slept == updater._RESTART_WAIT == 3600
     assert "nobody was told that the computer restarted" in capsys.readouterr().err
+    computer.boot, computer.network, computer.slept = LATER, [False] * 5, 0
+    assert computer.start() is True and len(computer.posted) == 1, "without a try, the next restart tells of it"
+    assert computer.slept == 5 * updater._RESTART_LOOK
 
 
 def test_an_update_that_somebody_went_on_with_while_it_waited_is_not_told_of(computer, monkeypatch):
