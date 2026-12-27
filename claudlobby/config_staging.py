@@ -149,15 +149,14 @@ def _access(builder, bot, fleet) -> Path | None:
     return target
 
 
-def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committed_trees) -> None:
+def _bot(builder, context, bot, delay, cascade, log, *, committed_trees) -> None:
     paths, fleet = context.paths, context.fleet
     directory = paths.bot_runtime(bot.bot_id)
     paths.assert_writable(directory)
     for relative in ("", ".claude", ".cli", ".cli/bin", "memory", "projects",
                      "data", "data/events", "logs", "mounts"):
         builder.directory(directory / relative)
-    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade,
-                                        manifest_sha256=manifest_sha256)
+    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade)
     unit_name = f"{fleet.service_prefix}.{bot.bot_id}"
     family = {name: (rendered[name].content.encode(), rendered[name].mode)
               for name in (unit_name + ".service", unit_name + ".plist")}
@@ -333,6 +332,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         "restart_bots": [f"{c.fleet.name}/{bot}" for c in contexts for bot in c.fleet.bots],
         # No update reads restart_bots: one that applies something restarts every
         # running bot, whatever changed, so the list is every declared bot (#2449).
+        # Only a reviewed change of a team's settings leaves some of them running (`stays_up`).
         "restart_reason": "an update that has something to apply stops every running bot and "
                           "starts it again; a stopped bot stays stopped",
         "bot_paths": {},
@@ -355,12 +355,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         scratch = Path(temporary)
         for index, context in enumerate(contexts):
             fleet, paths = context.fleet, context.paths
-            manifest_sha256 = source_digests[fleet.name]["fleet.yaml"]
             bases = (managers_before, managers_total + workers_before)
             for bot in fleet.bots.values():
                 delay = compose.bot_boot_delay_s(bot, fleet, paths, bases=bases)
-                _bot(builder, context, bot, delay, levels[fleet.name], log,
-                     manifest_sha256=manifest_sha256, committed_trees=committed_trees)
+                _bot(builder, context, bot, delay, levels[fleet.name], log, committed_trees=committed_trees)
             managers_before += len(fleet.manager_bots())
             workers_before += len(fleet.bots) - len(fleet.manager_bots())
             try:

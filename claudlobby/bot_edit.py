@@ -151,14 +151,11 @@ def _gained(before, after, home, name, folder, lead):
         value = json.loads(read(home / SETTINGS))
         return value, *(value.get("permissions", {}).pop(key, []) for key in ("allow", "deny"))
 
-    def conf(read):
-        return [line for line in read(home / "bot.conf").split(b"\n") if not line.startswith(b"export FLEET_MANIFEST_SHA256=")]
-
     (rest, allow, deny), (new_rest, new_allow, new_deny) = settings(before), settings(after)
     more = [rule for rule in new_allow if rule not in allow]
     # The new bot's folder is closed to the others, as theirs are to it.
     closed = [f"{tool}(/{folder}/**)" for tool in ("Read", "Edit")]
-    if (rest != new_rest or conf(before) != conf(after) or [rule for rule in new_allow if rule in allow] != allow
+    if (rest != new_rest or before(home / "bot.conf") != after(home / "bot.conf") or [rule for rule in new_allow if rule in allow] != allow
             or [rule for rule in new_deny if rule not in closed] != deny or not set(closed) <= set(new_deny)
             or not lead and (more or before(home / "CLAUDE.md") != after(home / "CLAUDE.md"))
             or not all(_looks_after(rule, name) for rule in more)):

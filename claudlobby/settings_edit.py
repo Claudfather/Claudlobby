@@ -38,13 +38,13 @@ TEAM_FILES = ("bot.conf", "CLAUDE.md", ".claude/skills")
 
 
 def _stays(name, content):
-    """The part of one of ``TEAM_FILES`` that is the same after a change: of ``bot.conf`` all but the bot's model and the
-    team file's fingerprint, of a skill all but the model it asks for. ``CLAUDE.md`` is what the change is about."""
+    """The part of one of ``TEAM_FILES`` that is the same after a change: of ``bot.conf`` all but the bot's model, of a
+    skill all but the model it asks for. ``CLAUDE.md`` is what the change is about."""
     if name == "CLAUDE.md":
         return None
     if name == "bot.conf":
         return [re.sub(rb" --model [^ ']+", b"", line) if line.startswith(b"CLAUDE_FLAGS=") else line
-                for line in content.split(b"\n") if not line.startswith(b"export FLEET_MANIFEST_SHA256=")]
+                for line in content.split(b"\n")]
     if name.endswith("/SKILL.md"):
         head, _, text = content.partition(b"\n---")
         return [line for line in head.split(b"\n") if not line.startswith(b"model: ")], text
@@ -129,8 +129,9 @@ def _has_effect(new, member, values, paths):
         raise MissionError("This bot's instructions don't use a voice. Change that in the team file.")
 
 
-def _review(package, fleet, target, wanted, request_id, authority):
+def _review(package, fleet, target, wanted, request_id, authority, for_card=False):
     from . import claudron_compat
+    from .stays_up import that_restart
     from .validator import validate
 
     if not valid(target, wanted):
@@ -173,13 +174,17 @@ def _review(package, fleet, target, wanted, request_id, authority):
               "source": _digest(content), "proposed": _digest(updated), "authority": authority}
     preview = {"fleet": fleet, "target": target, "request_id": request_id,
                "changes": {key: {"old": old[key], "new": value} for key, value in values.items()}}
+    if for_card:  # the updater renders the change again and asks once more, so the yes doesn't
+        spliced = _render(package, snapshot, path, content, updated)
+        about = set() if member is None else {f"{fleet}/{member}"}
+        preview["restarts"] = sorted(about | that_restart(spliced, root))
     return preview, intent
 
 
-def _reviewed(*args):
+def _reviewed(*args, **how):
     """``_review``, with a refusal for whatever the team's file or its folders do to it."""
     try:
-        return _review(*args)
+        return _review(*args, **how)
     except MissionError:
         raise
     except (UpdateError, ValueError, OSError, yaml.YAMLError, RecursionError) as exc:
@@ -189,11 +194,12 @@ def _reviewed(*args):
 def preview_unlabelled(package, fleet, target, wanted):
     """Review one change with reads only, for an approval whose label is known only once it is given.
 
-    Returns ``{fleet, target, request_id, changes}``, with the ``old`` and ``new`` value of each field that would change
-    (one that is set so already is left out), and ``review(authority)``, the review that this preview has under that
-    label: it binds the published configuration, the declaration before and after, the values and the label."""
+    Returns ``{fleet, target, request_id, changes, restarts}``, with the ``old`` and ``new`` value of each field that
+    would change (one that is set so already is left out) and the bots ("team/bot") that can't stay up through it, those
+    that are stopped among them; and ``review(authority)``, the review that this preview has under that label: it binds
+    the published configuration, the declaration before and after, the values and the label."""
     request_id = str(uuid4())
-    preview, intent = _reviewed(package, fleet, target, wanted, request_id, None)
+    preview, intent = _reviewed(package, fleet, target, wanted, request_id, None, for_card=True)
     return preview, lambda authority: _review_of(request_id, {**intent, "authority": authority})
 
 
@@ -204,8 +210,9 @@ def settings_status(package, fleet, request_id):
     return public_mission_outcome(kept)
 
 
-def apply_settings(package, fleet, target, values, request_id, review, *, authorize, guard=nullcontext, by):
-    """Dispatch one reviewed change of exactly ``values``, and return its receipt.
+def apply_settings(package, fleet, target, values, request_id, review, *, restarts, authorize, guard=nullcontext, by):
+    """Dispatch one reviewed change of exactly ``values``, and return its receipt. ``restarts`` is the preview's: no other
+    bot restarts for it, and a change that would need another is refused.
 
     ``authorize()`` returns the approval's label, the same at both calls under the update lock, or raises; ``guard`` is
     what else must hold there, just before the change is reserved; ``by`` is who the history of a mission names. A
@@ -218,7 +225,7 @@ def apply_settings(package, fleet, target, values, request_id, review, *, author
             raise MissionError("The team or the approval changed. Look at it again.", "preview_lapsed")
         if "mission" in values:
             kept.update(before=preview["changes"]["mission"]["old"], after=values["mission"])
-        return {**intent, "review": review}
+        return {**intent, "review": review, "restarts": list(restarts)}
 
     def replay(_existing):
         raise MissionError("The operation identifier belongs to another change.", "preview_lapsed")

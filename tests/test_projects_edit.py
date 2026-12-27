@@ -192,7 +192,7 @@ def _sha(data):
 
 
 def _conf(*names):
-    return ("export FLEET_MANIFEST_SHA256=x\nexport CLAUDLOBBY_PROJECTS='"
+    return ("export FLEET_NAME=sample\nexport CLAUDLOBBY_PROJECTS='"
             + " ".join(f"{name}={_origin(name)}" for name in names) + "'\n").encode()
 
 

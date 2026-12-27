@@ -298,7 +298,7 @@ class Plan:
                      "request_id": "11111111-1111-4111-8111-111111111111"}, lambda authority: "review:" + authority)
         monkeypatch.setattr(projects_edit, "preview_unlabelled", preview)
 
-        def restarting(access, package, fleet):
+        def restarting(access, package, fleet, _only=None):
             if "too_many_bots" in self.refuse:
                 raise AccessDenied("too_many_bots")
             return self.bots

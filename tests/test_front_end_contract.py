@@ -84,6 +84,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_bot import TEAM as SHOP, join, wanted  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
 from tests.test_team_run_choices import computer  # noqa: F401
+from tests.test_stays_up import up  # noqa: F401
 from tests.test_team_settings import press  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
@@ -1394,8 +1395,8 @@ def project(owner_clock, running, press, profile, tmp_path, monkeypatch):  # noq
 
 
 @pytest.fixture
-def settings(owner_clock, press):
-    samples, job = Samples(), press.computer.case.run_job
+def settings(owner_clock, up):  # noqa: F811
+    samples, press, job = Samples(), up, up.computer.case.run_job
 
     def run(case, wanted, target="team", **how):
         ran(samples, "settings", case, {"settings": {"fleet": FLEET, "target": target, "set": wanted}},
