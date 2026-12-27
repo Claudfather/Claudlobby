@@ -229,6 +229,7 @@ def _gained(before, after, home, name, folder, lead, grows, kept=frozenset()):
     own = {rule for rule in more if _looks_after(rule, name)}
     if (rest != new_rest or conf(before) != conf(after) or not shut <= new_deny
             or not (lead and grows) and (more != own or own and not lead or less or freed or closed != shut)
+            or not (lead or grows) and before(home / "CLAUDE.md") != after(home / "CLAUDE.md")
             or less - {_PROJECT_FILES} or closed - shut - kept - {_PROJECT_FILES}):
         raise TeamAddRefused("permissions", f"With {name}, another bot's rules change in a way this can't say.", [name])
     return ([*_said(more - own, _MORE, name), *([LOOKS_AFTER] if own else ()), *_said(freed, _FREED, name)],
