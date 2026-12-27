@@ -4,8 +4,9 @@
 on old code, and the checkout can't say so itself, because its own `origin/main` is as old as it is.
 
 Only small files of git are read: no git runs, nothing goes over the network, nothing is written.
-Every fetch, a failed one too, renews the FETCH_HEAD of the folder it ran in. So an old FETCH_HEAD is
-sure, nothing was fetched since, and a new one proves nothing: then nothing is said."""
+A fetch, a failed one too, renews the FETCH_HEAD of the folder it ran in. So an old FETCH_HEAD says that
+nothing was fetched since, but for a fetch in a worktree that was removed since; a new one proves
+nothing: then nothing is said."""
 
 from __future__ import annotations
 
@@ -131,7 +132,7 @@ def _is_of(repo: str, address: str | None) -> bool:
 
 
 def _last_fetch(shared: Path, folders) -> float:
-    """Nothing was fetched into *shared* after this time: the newest FETCH_HEAD of it and its worktrees, the last
+    """The last fetch into *shared* that its files show: the newest FETCH_HEAD of it and its worktrees, the last
     move of its main branch from origin (a worktree that fetched may be gone), and the time it was cloned.
     ValueError when no file tells."""
     main = _text(shared / "refs/remotes/origin/HEAD").strip().removeprefix("ref: ")
