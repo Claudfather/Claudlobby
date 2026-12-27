@@ -170,6 +170,19 @@ Compact `update.health_errors` carries the complete error map if its JSON fits i
 
 `config diff FINGERPRINT` reads the exact retained Git render. `config diff` without a fingerprint compares committed owned generated outputs with current disk state; it does not silently adopt pending authored edits. `--bot` limits that current report to the selected bot. Both reports expose metadata/digests, never secret bytes. `content` means bytes/kind/link/tree entries differ; `mode` means permissions alone differ; `unchanged` means the compared owned state matches. Ensured directories own their mode, not mutable children.
 
+<a id="whose-claude-md-grows"></a>**Whose CLAUDE.md grows.** For a pending render, `config diff FINGERPRINT` also compares each bot's installed CLAUDE.md with the new one. It shows the bots whose file grows, by how many characters, and which parts grew:
+
+```text
+CLAUDE.md grows for 2 of 8 bots:
+  acme/ada: 84,210 -> 86,900 characters (+2,690)
+    +2,400 Protocols: Dispatch
+    +540 Guardrails: Never push to main (new)
+    -250 in other parts
+  acme/ben: new, 61,300 characters
+```
+
+A part is what stands under a heading, down to `###`, and is named by the headings and not by its library file. A part's name is shown without hidden characters. If a heading stands more than once in a file, its parts are numbered (`Principles (2 of 2)`), or counted together where they cannot be told apart, and the line says so. If an installed file is gone or has changed since the render was made, the line for that bot says that its growth is not known, and why. For each bot, at most the five parts that grew most are named, and the rest is one sum. With `--json`, `claude_md` has one row for every bot, with all the parts that grew. This only shows: no size stops an update. An update that does not wait for an [approval](git-render-review.md) goes on without showing it; `bot show BOT` gives the size of a bot's CLAUDE.md by part at any time, from a fresh render.
+
 <a id="a-teams-timed-job-turned-off-or-on"></a>**A team's timed job, turned off or on.** The team's `fleet.yaml` decides which of its timed jobs run: a job under `defaults.jobs` by [`enroll`](fleet-yaml-schema.md#fleetdefaultsjobsnameenroll), the code audit sweep by [`fleet.sweep`](fleet-yaml-schema.md#fleetsweep), and a briefing by its slot in [`briefing`](fleet-yaml-schema.md#botsbotbriefing). An edit there takes effect at the next `host update apply`, also without a new version. Before anything stops, the update says which jobs it turns off or on. It stops a job that it turns off together with everything else, and does not start it again. It removes that job's units last, after it has tried to bring everything else back. `status` adds `jobs` for the latest update, whose `message` says which jobs it turned off or on, and which one it left off and why. A job that could not be turned off is named with what else failed, and `host update continue` tries it again.
 
 - **Off goes by what the file says now.** A job that is off in the team's settings is turned off, also when somebody installed or paused it by hand.

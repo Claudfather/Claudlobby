@@ -29,20 +29,29 @@ def shown_key(key: object) -> str:
     return start if start == str(key) else start + "…"
 
 
+def _unseen(char: str) -> bool:
+    return unicodedata.category(char) in _HIDDEN or any(low <= ord(char) <= high for low, high in _IGNORABLE)
+
+
 def _letter(char: str) -> bool:
-    return unicodedata.category(char)[:1] in ("L", "M")
+    return unicodedata.category(char)[:1] in ("L", "M") and not _unseen(char)
+
+
+def _hidden_at(text: str, at: int) -> bool:
+    if text[at] == _NON_JOINER and 0 < at < len(text) - 1 and _letter(text[at - 1]) and _letter(text[at + 1]):
+        return False
+    return text[at] not in _JOINERS and _unseen(text[at])
 
 
 def has_hidden(text: str) -> bool:
     """A control, a line break or a character nobody can see. A code point this Python doesn't know yet is
     not hidden: a new emoji is no reason to refuse a name."""
-    for at, char in enumerate(text):
-        if char == _NON_JOINER and 0 < at < len(text) - 1 and _letter(text[at - 1]) and _letter(text[at + 1]):
-            continue
-        if char not in _JOINERS and (unicodedata.category(char) in _HIDDEN
-                                     or any(low <= ord(char) <= high for low, high in _IGNORABLE)):
-            return True
-    return False
+    return any(_hidden_at(text, at) for at in range(len(text)))
+
+
+def without_hidden(text: str) -> str:
+    """The text without what ``has_hidden`` finds in it."""
+    return "".join(char for at, char in enumerate(text) if not _hidden_at(text, at))
 
 
 def something_to_see(text: str) -> bool:
