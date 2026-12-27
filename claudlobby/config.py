@@ -33,7 +33,7 @@ from .known_values import (
 )
 from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
-from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_key, shown_shape, something_to_see
+from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_error, shown_key, shown_shape, something_to_see
 
 log = logging.getLogger(__name__)
 
@@ -2923,7 +2923,7 @@ def _read_host_override(path: Path) -> tuple[dict, str]:
         with path.open() as f:
             override = yaml.safe_load(f) or {}
     except yaml.YAMLError as exc:
-        raise RuntimeError(f"{where} does not parse: {exc}") from exc
+        raise RuntimeError(f"{where} does not parse: {shown_error(exc)}") from exc
     host = override.get("host") or {} if isinstance(override, dict) else None
     if not (isinstance(host, dict) and set(override) <= {"host"}
             and set(host) <= {"jobs", "unit_prefix"}):
