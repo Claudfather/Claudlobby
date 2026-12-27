@@ -197,19 +197,19 @@ class TestAFolder:
 class TestTheFormat:
     @pytest.mark.parametrize("old, new, says", [
         ("title: Acme", "", "it has no `title`"),
-        ("title: Acme", "title: 2026", "`title` holds 2026, which is not text"),
+        ("title: Acme", "title: 2026", "`title` holds a number, which is not text"),
         ("title: Acme", "title: Acme\ncolour: red", "`colour` is no field of a connector.yaml"),
         ("title: Acme", "title: Acme\n2: red", "`2` is no field"),
         ("    level: bot", "    levle: bot", "`keys.ACME_TOKEN.levle` is no field"),
         ("    level: bot", "    scope: instance", "`keys.ACME_TOKEN.scope` is no field"),
-        ("    secret: true", "    secret: yes please", "`keys.ACME_TOKEN.secret` holds 'yes please', which is not true or false"),
-        ("    read: 2026-01-01", "    read: in January", "`keys.ACME_TOKEN.read` holds 'in January', which is not a date"),
+        ("    secret: true", "    secret: yes please", "`keys.ACME_TOKEN.secret` holds a text, which is not true or false"),
+        ("    read: 2026-01-01", "    read: in January", "`keys.ACME_TOKEN.read` holds a text, which is not a date"),
         ("kind: http, ", "kind: http, sned: {}, ", "`keys.ACME_TOKEN.check.sned` is no field"),
-        ("  as_of: 2026-01-02", "  as_of: soon", "`server.as_of` holds 'soon', which is not a date"),
+        ("  as_of: 2026-01-02", "  as_of: soon", "`server.as_of` holds a text, which is not a date"),
         ("  wrapper: wrap.py", "  _wrapper: wrap.py", "`server._wrapper` is no field"),
-        ("acme-mcp@1.0.0]", "acme-mcp@1.0.0, 3]", "`server.args` holds 3, which is not text"),
+        ("acme-mcp@1.0.0]", "acme-mcp@1.0.0, 3]", "`server.args` holds a number, which is not text"),
         ("[-y, acme-mcp@1.0.0]", "-y acme-mcp@1.0.0", "`server.args` is not a list"),
-        ('HOST: "${ACME_HOST}"', "PORT: 8080", "`server.env.PORT` holds 8080, which is not text"),
+        ('HOST: "${ACME_HOST}"', "PORT: 8080", "`server.env.PORT` holds a number, which is not text"),
         ('HOST: "${ACME_HOST}"', "true: a", "`server.env.True` is no field"),
         ("ask: [write]", "write: [write]", "`server.tools.write` is no field"),
         ("ask: [write]", "all: [write]", "`server.tools` has `all` beside another list"),
@@ -236,7 +236,8 @@ class TestTheFormat:
             connectors.find_guide(paths, "acme").keys
 
     @pytest.mark.parametrize("text, says", [("[1]", "it is not a table"), ("", "it is not a table"),
-                                            ("title: [", "while parsing a flow node")])
+                                            ("title: [", "expected the node content, but found '<stream end>', line 1, column 9"),
+                                            ("title: a\nkeys: b: c", "mapping values are not allowed here, line 2, column 8")])
     def test_a_file_that_is_no_table(self, paths, text, says):
         path = pack(paths, "acme", text)
         with pytest.raises(ValueError, match=re.escape(f"cannot use {path}: {says}")):

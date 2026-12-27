@@ -286,7 +286,7 @@ def _value_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[Fi
 
     return [
         Finding(
-            bot.bot_id, "denied_value", FAIL, f"{sf.source}: {sf.path} — {sf.reason}"
+            bot.bot_id, "denied_value", FAIL, f"{sf.source}: {sf.shown} — {sf.reason}"
         )
         for sf in audit_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths))
     ]

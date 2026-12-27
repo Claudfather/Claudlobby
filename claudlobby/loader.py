@@ -27,6 +27,8 @@ from pathlib import Path
 
 import yaml
 
+from .shown_text import shown_error
+
 log = logging.getLogger("claudlobby.loader")
 
 
@@ -62,7 +64,8 @@ def _parsed(head: str) -> tuple[object, str | None]:
     try:
         return yaml.safe_load(head), None
     except yaml.YAMLError as exc:
-        return None, f"malformed YAML frontmatter: {exc}"
+        said = shown_error(exc, above="---\n")
+        return None, f"malformed YAML frontmatter: {said}"
 
 
 def _split_frontmatter(text: str) -> tuple[dict | None, str, str | None]:

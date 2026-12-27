@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import yaml
 
 from .loader import LibraryItem, _read_tool_grants, library_item, parse_frontmatter, requires_in
+from .shown_text import shown_error, shown_shape
 
 if TYPE_CHECKING:
     from .paths import Paths
@@ -133,7 +134,7 @@ def _check(value, kind, at: str = "") -> None:
         for held in value:
             _check(held, kind[0], at)
     elif kind is not object and type(value) is not kind:
-        raise ValueError(f"`{at}` holds {value!r}, which is not {_WORDS[kind]}")
+        raise ValueError(f"`{at}` holds {shown_shape(value)}, which is not {_WORDS[kind]}")
 
 
 class _PackLoader(yaml.SafeLoader):
@@ -153,7 +154,7 @@ def _read_pack(text: str) -> dict:
     try:
         pack = yaml.load(text, Loader=_PackLoader)
     except yaml.YAMLError as exc:
-        raise ValueError(str(exc)) from exc
+        raise ValueError(shown_error(exc)) from exc
     _check(pack, _PACK)
     if "title" not in pack:
         raise ValueError("it has no `title`")
