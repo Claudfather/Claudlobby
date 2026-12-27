@@ -280,6 +280,15 @@ _keepalive_before_restart() {
     emit_keepalive_event "RESTART" "$_keepalive_restart_reason, $desc" >&3 2>&4
 }
 
+# _left_alone <reason>
+# Did somebody ask that nothing restarts this bot (`bot leave-alone`, #4075)? Then 0, and the log says so.
+_left_alone() {
+    local end
+    end=$(bot_left_alone "$BOT_DIR" || true)
+    [ -n "$end" ] || return 1
+    echo "$(ts_iso) SKIP — bot is left alone until $end, not restarting ($1)" >> "$LOG"
+}
+
 restart_bot_service() {
     local _keepalive_restart_reason="$1" rc=0 output_rc=0
     # A stop is on its way (claudlobby/bot_stop.py): keepalive-all.sh carries it out.
@@ -287,6 +296,7 @@ restart_bot_service() {
         echo "$(ts_iso) SKIP — bot is stopping, not restarting ($1)" >> "$LOG"
         return 0
     fi
+    if _left_alone "$1"; then return 0; fi
     # A concurrent explicit bot stop removes supervision. Even if this tick
     # began while its unit still existed, it may never convert that absence
     # into a direct session start on a supervised host.
@@ -386,6 +396,9 @@ _bridge_heal_bounce() {
         fi
         return 0
     fi
+
+    # A bounce that is held back is no attempt.
+    if _left_alone "bridge poller dark"; then return 0; fi
 
     # Record BEFORE the bounce so a crash mid-restart still advances the cap — never
     # an unbounded bounce loop.
@@ -758,6 +771,7 @@ compact_tick() {
     fi
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
     ! stop_is_waiting "$TMUX_SOCKET" || return 0
+    ! bot_left_alone "$BOT_DIR" >/dev/null || return 0
     out=$(_compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
         --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
@@ -1101,6 +1115,7 @@ _signin_restart_locked() {
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
     ! stop_is_waiting "$TMUX_SOCKET" || return 5
     if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
+    if _left_alone "new Claude sign-in"; then return 5; fi
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
     restart_bot_service "new Claude sign-in" 9>&- || rc=$?
@@ -1556,7 +1571,8 @@ case "$state" in
         # keystroke failed) leaves the marker for the next IDLE tick. A command
         # that later lands in the box makes the pane read HELD (#2070) or
         # UNKNOWN, never IDLE, so it is never typed twice.
-        if [ -f "$BOT_DIR/data/.reload-pending" ]; then
+        # A bot that is to be left alone gets it once that is over.
+        if [ -f "$BOT_DIR/data/.reload-pending" ] && ! bot_left_alone "$BOT_DIR" >/dev/null; then
             # #1053: a tick that tries the reload types no /compact, whatever the
             # send returns: a command that did not submit can sit in the box, or
             # arrive there, under the /compact.
