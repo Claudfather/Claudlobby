@@ -37,7 +37,7 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
     if (any(record.get(own) for own in ("mission_edit", "addition_scope", "initialization_scope", "conversion_scope"))
             or not (store.installation.source / "claudlobby/connector_conversion.py").is_file()):
         return {}
-    files, changed, kept = {}, [], {}
+    files, kept = {}, {}
     for paths in fleet_paths:
         path = paths.fleet_yaml
         try:
@@ -51,23 +51,24 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
             continue  # The render says so.
         except CannotRewrite as exc:
             kept[str(path)] = str(exc)
-            continue
-        try:
-            was, now = _both(fleet_paths, path, (old, new), store.root, package)
-        except _Before:
-            return {}  # The update's own render refuses the file as it is, and says why.
-        except (ConfigInputChanged, LevelUnopened):
-            raise
-        except PlanError as exc:
-            raise UpdateError(f"it puts one list, `connectors:`, into {os.path.relpath(path, store.root)}, and whether that "
-                              f"changes something for a bot can't be told: {exc}") from exc
-        files[path] = (old, new)
-        if was != now:
-            changed.append((path, (old, new), was, now))
+        else:
+            files[path] = (old, new)
     if kept:
         record["lists_kept"] = kept
-    if changed:
-        _ask(store, record, changed)
+    if not files:
+        return {}
+    names = _named([os.path.relpath(path, store.root) for path in files])
+    try:
+        was, now = _both(fleet_paths, files, store.root, package)
+    except _Before:
+        return {}  # The update's own render refuses the teams as they are, and says why.
+    except (ConfigInputChanged, LevelUnopened):
+        raise
+    except PlanError as exc:
+        raise UpdateError(f"it puts one list, `connectors:`, into {names}, and whether that changes something for a bot can't "
+                          f"be told: {exc}") from exc
+    if was != now:
+        _ask(store, record, files, names, was, now)
     return files
 
 
@@ -88,12 +89,12 @@ class _Before(PlanError):
     """The teams can't be rendered as they are."""
 
 
-def _both(fleet_paths, path, edit, root, package) -> tuple[dict, dict]:
-    """What an update would write with the file at ``path`` as it is, and with it rewritten, out of the same other files."""
+def _both(fleet_paths, files, root, package) -> tuple[dict, dict]:
+    """What an update would write with the ``files`` as they are, and with them rewritten, out of the same other files."""
     def render(as_it_was):
         return _render_configuration(fleet_paths, ConfigPlanBuilder(root, effects={}), root=root, package=package,
                                      log=lambda _message: None, validation_warning=lambda _row: None,
-                                     declaration_edit=None, rewritten={path: edit}, as_it_was=as_it_was)
+                                     declaration_edit=None, rewritten=files, as_it_was=as_it_was)
 
     while True:
         try:
@@ -103,7 +104,8 @@ def _both(fleet_paths, path, edit, root, package) -> tuple[dict, dict]:
         except PlanError as exc:
             raise _Before(str(exc)) from exc
         now = render(False)
-        if was.inputs == now.inputs and was.effects["switches"] == now.effects["switches"]:
+        if (all(was.inputs[path] == now.inputs[path] for path in was.inputs.keys() & now.inputs.keys())
+                and was.effects["switches"] == now.effects["switches"]):
             return _made(was), _made(now)
 
 
@@ -122,24 +124,23 @@ def _made(builder) -> dict[str, tuple]:
     return made
 
 
-def _ask(store, record, changed) -> None:
+def _ask(store, record, files, names, was, now) -> None:
     """Show every change and ask once. What was answered with yes isn't asked again while this update prepares."""
     from .commands.connector_keys import NoTerminal, open_terminal
 
     shown = []
-    for path, (old, new), was, now in changed:
-        shown += ["", str(path), *_lines(old, new)]
-        for target in sorted(was.keys() | now.keys()):
-            (kind, mode, content), (kind_now, mode_now, content_now) = (
-                made.get(target, ("absent", None, b"")) for made in (was, now))
-            if (kind, mode, content) != (kind_now, mode_now, content_now):
-                shown += ["", os.path.relpath(target, store.root), *_lines(content, content_now)]
-                if (kind, mode) != (kind_now, mode_now):
-                    shown.append(f"  {_kind(kind, mode)} becomes {_kind(kind_now, mode_now)}")
+    for path, edit in files.items():
+        shown += ["", os.path.relpath(path, store.root), *_lines(*edit)]
+    for target in sorted(was.keys() | now.keys()):
+        (kind, mode, content), (kind_now, mode_now, content_now) = (
+            made.get(target, ("absent", None, b"")) for made in (was, now))
+        if (kind, mode, content) != (kind_now, mode_now, content_now):
+            shown += ["", os.path.relpath(target, store.root), *_lines(content, content_now)]
+            if (kind, mode) != (kind_now, mode_now):
+                shown.append(f"  {_kind(kind, mode)} becomes {_kind(kind_now, mode_now)}")
     asked = hashlib.sha256("\n".join(shown).encode()).hexdigest()
     if record.get("settings_yes") == asked:
         return
-    names = _named([os.path.relpath(path, store.root) for path, *_ in changed])
     stays = "this computer stays on its version and gets no later updates, security fixes included"
     try:
         with open_terminal() as terminal:

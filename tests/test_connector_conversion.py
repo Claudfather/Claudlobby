@@ -156,6 +156,20 @@ def test_a_file_outside_the_installation_stays(case, tmp_path):
         str(outside.fleet_yaml): "it lies outside this installation, where another computer may read it too"}
 
 
+def test_all_teams_are_compared_at_once_and_asked_about_once(case, monkeypatch):
+    """The number of teams doesn't make the look longer: a computer can be slow, and a step has its time limit."""
+    from tests.test_config_staging import _fleet
+    other = _with(SimpleNamespace(paths=_fleet(case.root, case.root / "local/other", "other", case.package)),
+                  team="", bot="      integrations: style\n").paths
+    yes, real, renders = _asks(monkeypatch, "yes"), conversion._render_configuration, []
+    monkeypatch.setattr(conversion, "_render_configuration", lambda *args, **options: renders.append(1) or real(*args, **options))
+    assert list(_files(case, None, other)) == [case.paths.fleet_yaml, other.fleet_yaml]
+    shown = "\n".join(yes.lines)
+    assert len(renders) == 2 and yes.asked == 1
+    assert "\nfleet.yaml\n" in shown and "\nlocal/other/fleet.yaml\n" in shown
+    assert "other-worker/CLAUDE.md" in shown and "primary-worker" not in shown
+
+
 def test_teams_that_cannot_be_rendered_as_they_are_say_so_themselves(case):
     path = case.paths.fleet_yaml
     path.write_text(path.read_text().replace("expertise: [stage-role]", "expertise: [nowhere]"))
@@ -220,7 +234,8 @@ def test_without_a_yes_the_update_says_what_that_means(staging_case, monkeypatch
 
 
 def test_both_renders_have_to_see_the_same_other_files(case, monkeypatch):
-    """A file that is saved between the two is no change of the bots, so both are made again."""
+    """A file that is saved between the two is no change of the bots, so both are made again. One that a single render
+    reads is no reason to."""
     asked, real, seen = _asks(monkeypatch, "no"), conversion._render_configuration, []
     role = case.root / "library/expertise/stage-role.md"
 
@@ -228,7 +243,10 @@ def test_both_renders_have_to_see_the_same_other_files(case, monkeypatch):
         seen.append(options["as_it_was"])
         if len(seen) == 2:
             role.write_text("# Stage role\nRead the task twice.\n")
-        return real(*args, **options)
+        builder = real(*args, **options)
+        if not options["as_it_was"]:
+            builder.input(_write(case.root / "read-with-the-new-list-alone", "x"))
+        return builder
     monkeypatch.setattr(conversion, "_render_configuration", render)
     assert _files(case) and seen == [True, False] * 2 and asked.asked == 0
 
