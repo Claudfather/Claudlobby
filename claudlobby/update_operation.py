@@ -29,7 +29,7 @@ from pathlib import Path
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
                                   preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
-from .config_install import prepare_publication, apply_publication, verify_authored_publication
+from .config_install import apply_publication, look_before_publication, prepare_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
@@ -854,7 +854,8 @@ def _end_with_the_bot(store, record, package):
     package = package or get_resources(installation=store.installation, limit=None)
     withdraw(store.root, left["bot_binding"][1])
     if edit["taken_back"] is not None:
-        take_back(store.root, package, edit["fleet"], edit["taken_back"], left.setdefault("asked", {}), lambda: store.save(record))
+        take_back(store.root, package, edit["fleet"], edit["bot_uid"], edit["taken_back"], left.setdefault("asked", {}),
+                  lambda: store.save(record))
     left["ended"] = True
     store.save(record)
 
@@ -1470,6 +1471,7 @@ def publish_operation(store):
         record["phase"] = "publish"
         store.save(record)
         if record.get("leaves") is not None:
+            look_before_publication(rendered, store)  # a file that somebody saved since stops it before the folder moves
             _set_aside(store, record)
         apply_publication(rendered, store)
         record = store.load()

@@ -1780,8 +1780,19 @@ def test_the_brief_says_which_open_work_nobody_on_the_team_has(paths: Paths):
     said = format_brief(brief)
     assert "  1 of them with a bot that isn't on the team any more: hand each to another one with claudlobby task reassign" in said
     assert said.count("rhea left the team") == 1 and "alex left the team" not in said
+    # Those two are all that it adds: with everybody on the team the text is the same, byte for byte.
     fleet.bots["rhea"] = BotConfig(bot_id="rhea", name="Rhea", expertise=[])
-    assert "any more" not in format_brief(build_brief(fleet, paths, "mgr", NOW))
+    without = "".join(line for line in said.replace("  rhea left the team", "").splitlines(keepends=True)
+                      if "isn't on the team any more" not in line)
+    assert format_brief(build_brief(fleet, paths, "mgr", NOW)) == without
+
+
+def test_a_long_list_of_such_work_is_cut_like_any_other_and_the_number_is_whole(paths: Paths):
+    for number in range(30):
+        _land(paths, _dispatch("rhea", NOW - 9000, NOW + 3000, task_id=f"old-{number}"), title=f"Page {number} " + "x" * 300)
+    said = format_brief(build_brief(_fleet_with_manager(), paths, "mgr", NOW))
+    assert "  30 of them with a bot that isn't on the team any more" in said
+    assert said.count("rhea left the team") < 30 and "x" * 200 not in said
 
 
 def test_unresolved_history_alone_prevents_no_work_claim(paths: Paths):

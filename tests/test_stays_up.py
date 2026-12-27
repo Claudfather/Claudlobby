@@ -369,9 +369,13 @@ def swap(up):
         up(TEXT, target)
         if maintenance:
             path = up.root / "state/update.json"
-            before = path.read_bytes()
-            path.write_text(json.dumps({**json.loads(before), "maintenance": True}))
-            held.append(lambda: path.write_bytes(before))
+            before, beside = path.read_bytes(), path.with_name("beside.json")
+
+            def put(content):  # in one step, as the updater does: a command may read it at any moment
+                beside.write_bytes(content)
+                os.replace(beside, path)
+            put(json.dumps({**json.loads(before), "maintenance": True}).encode())
+            held.append(lambda: put(before))
         else:
             fd = stable._runtime_lock(up.installation, exclusive=True)
             held.append(lambda: os.close(fd))

@@ -16,9 +16,9 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from claudlobby import bot_left, composer, git_projects, git_update, off_edit, stop_record
+from claudlobby import bot_left, composer, config_install, git_projects, git_update, off_edit, projects_edit, stop_record
 from claudlobby import update_operation as operation
-from claudlobby.bot_edit import SETTINGS
+from claudlobby.bot_edit import GROWN_JOBS, SETTINGS
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
@@ -307,6 +307,32 @@ def test_a_team_that_was_started_again_keeps_the_bot(off, monkeypatch, name, lat
                                         "busy": [f"{TEAM}/{name}"]}
     assert off.file.read_bytes() == file and (off.folder / "rhea").is_dir() and not off.left.exists()
     assert off.native.states[unit].endswith(" active") and taking_off(off.computer.root, TEAM) is None
+    # Nothing of it is left in the way: stopped again, the team can be asked again.
+    off.native.states.pop(unit)
+    again = off()
+    assert again["state"] == "bot_leaving" and again["request_id"] != asked
+
+
+@pytest.mark.parametrize("others_run", [False, True])
+def test_a_file_that_somebody_saved_since_stops_it_before_the_folder_moves(off, monkeypatch, others_run):
+    """An editor doesn't wait for the updater. Beside bots that run on, the look is at the team's file only."""
+    file, asked, looks = off.file.read_bytes(), off()["request_id"], operation.look_before_publication
+
+    def saved(plan, store):
+        off.file.write_bytes(file + b"# by hand\n")
+        looks(plan, store)
+    with monkeypatch.context() as patch:
+        patch.setattr(operation, "look_before_publication", saved)
+        if others_run:
+            patch.setattr(config_install, "_inputs_stand", lambda *_: None)
+        off.ends("changed|change at")
+    assert read_update(off.installation)["phase"] == "publish"
+    assert (off.folder / "rhea/CLAUDE.md").is_file() and not off.left.exists()
+    off.file.write_bytes(file)
+    apply_or_continue(off.installation, expected_request_id=asked)
+    if read_update(off.installation)["phase"] != "done":
+        off.computer.case.run_job()
+    assert read_update(off.installation)["phase"] == "done" and (off.left / asked / "bot/CLAUDE.md").is_file()
 
 
 def test_a_folder_that_became_a_link_after_the_yes_is_left_alone(off):
@@ -332,7 +358,13 @@ def test_a_folder_that_is_nowhere_goes_on_and_says_so(off, monkeypatch):
     _finished(off, "rhea", asked)
     assert off.told()["off_change"]["folder"] is False
     assert [path.name for path in (off.left / asked).iterdir()] == ["left.json"]
-
+    # A record of such a change that doesn't say what the bot leaves is nobody's.
+    path = off.computer.root / "state/update.json"
+    record = json.loads(path.read_bytes())
+    del record["leaves"]
+    path.write_text(json.dumps(record))
+    with pytest.raises(git_update.UpdateError):
+        read_update(off.installation)
 
 
 def test_a_bot_of_another_team_restarts_only_where_its_place_in_the_start_order_changes(off, monkeypatch, tmp_path):  # noqa: F811
@@ -385,6 +417,14 @@ def test_the_briefings_of_the_bot_go_with_it(off):
     assert not jobs & {path.name for path in case.directory.iterdir()}
     assert not any(case.native.states.get(job, "").endswith(" active") for job in jobs)
     assert not any("briefing-rhea" in unit["source"] for unit in off.config()["units"])
+
+
+def test_the_list_of_briefings_is_compared_unless_a_briefing_goes():
+    files = {"DORMANT": 1, "BRIEFING_EXPECTED": 2, "com.claudlobby.shop.briefing-rhea-morning.timer": 3,
+             "com.claudlobby.shop.manager-checkin.timer": 4}
+    left = [set(projects_edit._other_timers({"files": files}, jobs)["files"]) for jobs in (GROWN_JOBS, ("briefing-rhea-morning",))]
+    assert left == [{"BRIEFING_EXPECTED", "com.claudlobby.shop.briefing-rhea-morning.timer"},
+                    {"com.claudlobby.shop.manager-checkin.timer"}]
 
 
 def test_the_candidate_is_this_team_without_this_bot_and_nothing_else(off, monkeypatch):
@@ -517,9 +557,9 @@ def work(team, monkeypatch):  # noqa: F811
         return team_off._work(team.access, team.package, "example", bot)
     read.team, read.saved = team, []
 
-    def take_back(taken, asked=None):
+    def take_back(taken, asked=None, bot="manager"):
         asked = {} if asked is None else asked
-        team_off.take_back(team.access.root, team.package, "example", {
+        team_off.take_back(team.access.root, team.package, "example", uids[bot], {
             "alias": ALIAS, "reason": team_off.REASON, "permissions": [{"id": one.permission_id, "scope": one.scope.digest} for one in taken]},
             asked, lambda: read.saved.append(dict(asked)))
         return asked
@@ -558,6 +598,9 @@ def test_what_was_approved_is_taken_back_once_in_the_owners_name(work):
     # Each request had its number on record before it was used, and a second run asks nothing.
     assert [set(saved) for saved in work.saved] == [{first.permission_id}, {first.permission_id, second.permission_id}]
     assert work.take_back([first, second], asked) == work.saved[-1] and len(work.team.decisions()) == len(before) + 2
+    # What another bot asked for isn't taken back, whatever the record names.
+    third = _approved(work, "Sort the shelves")
+    assert work.take_back([third], bot="engineer") == {} and set(work()[1]) == {third.permission_id}
 
 
 def test_a_run_cut_off_between_two_goes_on_with_the_same_numbers(work, monkeypatch):
@@ -595,10 +638,11 @@ def test_a_number_that_something_else_has_is_replaced_once(work):
     assert asked[second.permission_id] != taken and work() == (0, {})
 
 
-def test_nothing_is_taken_back_without_a_name_to_do_it_in(off, monkeypatch):
+@pytest.mark.parametrize("aliases", [{}, {TEAM: "human:nobody"}], ids=["none", "one that the records don't know"])
+def test_nothing_is_taken_back_without_a_name_to_do_it_in(off, monkeypatch, aliases):
     with monkeypatch.context() as patch:
         patch.setattr(team_off, "_work", lambda *_args: (1, {"perm_1": ("Add the page", "0" * 64)}))
-        patch.setattr(team_answer, "_aliases", lambda access, installation: ({}, set()))
+        patch.setattr(team_answer, "_aliases", lambda access, installation: (aliases, set()))
         off()
     card = off.channel.scopes[0]
     assert (card["taken_back"], card["taken_back_more"], card["takes_back"]) == (["Add the page"], 0, False)
@@ -610,13 +654,15 @@ def test_what_the_card_named_is_taken_back_before_the_change_is_done(off, monkey
     many = {f"perm_{n:02}": (f"Page {n}", f"{n:064x}") for n in range(12)}
     monkeypatch.setattr(team_off, "_work", lambda *_args: (0, many))
     monkeypatch.setattr(team_answer, "_aliases", lambda access, installation: ({TEAM: "human:owner"}, {TEAM}))
-    monkeypatch.setattr(team_off, "take_back", lambda root, package, fleet, taken, asked, save: seen.append(
-        (fleet, taken, read_update(off.installation)["phase"], (off.folder / "rhea").exists())))
+    monkeypatch.setattr(team_answer, "_context", lambda root, package, fleet, alias: None)
+    monkeypatch.setattr(team_off, "take_back", lambda root, package, fleet, bot, taken, asked, save: seen.append(
+        (fleet, bot, taken, read_update(off.installation)["phase"], (off.folder / "rhea").exists())))
+    number = off.config()["identities"]["fleets"][TEAM]["bots"]["rhea"]
     off()
     card = off.channel.scopes[0]
     assert (len(card["taken_back"]), card["taken_back_more"], card["takes_back"]) == (10, 2, True)
     assert seen == [] and off.work()["phase"] == "done"
-    ((fleet, taken, phase, there),) = seen
-    assert (fleet, phase, there) == (TEAM, "restore", False) and taken == {
+    ((fleet, bot, taken, phase, there),) = seen
+    assert (fleet, bot, phase, there) == (TEAM, number, "restore", False) and taken == {
         "alias": "human:owner", "reason": "The bot was taken off its team.",
         "permissions": [{"id": request, "scope": scope} for request, (_, scope) in sorted(many.items())]}

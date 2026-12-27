@@ -71,6 +71,19 @@ def _stopped(access, package, fleet):
         raise AccessDenied("still_stopping")
 
 
+def _in_whose_name(access, package, fleet):
+    """The owner's name in this team's records, else None. Looked up before the card, so that the change's last step can't
+    find out that there is none."""
+    from .team_answer import _aliases, _context
+    alias = (_aliases(access, package.installation)[0] or {}).get(fleet)
+    if alias is not None:
+        try:
+            _context(access.root, package, fleet, alias)
+        except AccessDenied:
+            return None
+    return alias
+
+
 def plan_off(access, package, fleet, bot):
     """The plan of a team without one of its bots: the refusals, in the run's order, then the card. Reads only.
 
@@ -85,7 +98,7 @@ def plan_off(access, package, fleet, bot):
     from ..mission_edit import MissionError
     from . import team_bot
     from .owner_setup import PLAN_SECONDS
-    from .team_answer import _aliases, _owner
+    from .team_answer import _owner
     from .team_start import _committed
     owner = _owner(access)
     if fleet not in _committed(access.root, package.installation):
@@ -99,9 +112,9 @@ def plan_off(access, package, fleet, bot):
         raise AccessDenied(exc.code) from None
     _stopped(access, package, fleet)
     work, approved = _work(access, package, fleet, bot)
-    alias = (_aliases(access, package.installation)[0] or {}).get(fleet)
+    alias = _in_whose_name(access, package, fleet) if approved else None
     taken = {"alias": alias, "reason": REASON, "permissions": [
-        {"id": request, "scope": scope} for request, (_, scope) in sorted(approved.items())]} if approved and alias else None
+        {"id": request, "scope": scope} for request, (_, scope) in sorted(approved.items())]} if alias else None
     bots, titles = restarting(access, package, fleet, frozenset(restarts)), [title for title, _ in approved.values()]
     keys = (folder / ".env").is_file() or os.path.lexists(keys_of(access.root, fleet, bot))
     card = with_names({**preview, "open": work, "projects": [name for name in preview["projects"] if os.path.lexists(
@@ -143,9 +156,10 @@ class TakeOff(CardChange):
             self._review(self._taken, self.label), authorize=self.authority, guard=self._locked))
 
 
-def take_back(root, package, fleet, taken, asked, save):
-    """Take back every approval in ``taken`` (``git_update._valid_taken_back``) that still stands. One that the owner has taken
-    back since, or that was used, counts as done, so a run that was cut off goes on where it was.
+def take_back(root, package, fleet, bot_uid, taken, asked, save):
+    """Take back every approval in ``taken`` (``git_update._valid_taken_back``) that still stands and is for the bot with this
+    number. One that the owner has taken back since, or that was used, counts as done, so a run that was cut off goes on where
+    it was.
 
     ``asked`` keeps the number of each one's request, written with ``save()`` before it is used: a second try is then the same
     request. If something else has the number, it gets another, once."""
@@ -157,7 +171,8 @@ def take_back(root, package, fleet, taken, asked, save):
         for attempt in (0, 1):
             with _snapshot(root, ctx.host_uid) as conn:
                 stands = read_permission(conn, one["id"], root=root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
-                if stands.state != "approved" or not unused(conn, ctx.host_uid, ctx.fleet_uid, one["id"]):
+                if (stands.state != "approved" or stands.requester.uid != bot_uid
+                        or not unused(conn, ctx.host_uid, ctx.fleet_uid, one["id"])):
                     break
             if attempt or one["id"] not in asked:
                 asked[one["id"]] = str(uuid4())

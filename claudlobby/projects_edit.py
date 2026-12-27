@@ -527,9 +527,11 @@ def _job(path):
 
 
 def _other_timers(state, jobs):
-    """A team's folder of timed jobs without ``jobs``, and without its lists of what is switched off and of briefings."""
+    """A team's folder of timed jobs without ``jobs``, without its list of what is switched off, and where one of them is a
+    briefing without its list of those."""
+    lists = {"DORMANT", *(["BRIEFING_EXPECTED"] if any(job.startswith("briefing-") for job in jobs) else [])}
     return {**state, "files": {name: file for name, file in state["files"].items()
-                               if name not in {"DORMANT", "BRIEFING_EXPECTED"} and _job(name) not in jobs}}
+                               if name not in lists and _job(name) not in jobs}}
 
 
 def _only_more(old, new):

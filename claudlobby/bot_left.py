@@ -42,27 +42,30 @@ def keys_of(root, fleet, bot) -> Path:
 
 
 def _own_folder(path, said):
-    """The state of a folder that this account owns and that is no link, nor lies behind one."""
+    """The state of a folder that this account owns and may change, and that is no link, nor lies behind one."""
     if os.path.realpath(path) != str(path):
         raise Unmovable(f"{said} is behind a link: {path}")
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
         raise Unmovable(f"{said} is not a folder of this account: {path}")
+    if not os.access(path, os.W_OK | os.X_OK):  # a folder that nobody may write in can't change its place either
+        raise Unmovable(f"{said} can't be changed by its own account: {path}")
     return info
 
 
 def refuse_unmovable(root, home, keys) -> None:
     """Refuse where ``home``, the bot's folder, or its ``keys`` can't be moved to ``FOLDER`` as they are: behind a link,
-    not this account's, or on another disk. Writes nothing."""
-    state = _own_folder(Path(root) / "state", "the computer's record")
-    left = Path(root) / FOLDER
-    if os.path.lexists(left) and _own_folder(left, "the place for what a bot leaves").st_mode & 0o077:
-        raise Unmovable(f"the place for what a bot leaves is open to others: {left}")
-    disks = {state.st_dev, _own_folder(home, "the bot's folder").st_dev}
-    if os.path.lexists(left):
-        disks.add(left.lstat().st_dev)
+    not this account's, not to be changed, or on another disk. Writes nothing."""
+    left, home, keys = Path(root) / FOLDER, Path(home), Path(keys)
+    folders = [(left.parent, "the computer's record"), (home.parent, "the folder of the team's bots"), (home, "the bot's folder")]
     if os.path.lexists(keys):
-        disks.add(_own_folder(keys, "the folder of the bot's keys").st_dev)
+        folders += [(keys.parent, "the folder of the team's keys"), (keys, "the folder of the bot's keys")]
+    disks = {_own_folder(path, said).st_dev for path, said in folders}
+    if os.path.lexists(left):
+        place = _own_folder(left, "the place for what a bot leaves")
+        if place.st_mode & 0o077:
+            raise Unmovable(f"the place for what a bot leaves is open to others: {left}")
+        disks.add(place.st_dev)
     if len(disks) > 1:
         raise Unmovable("the bot's folder is on another disk than the place where it would stay")
 

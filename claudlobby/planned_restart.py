@@ -99,10 +99,11 @@ def held_by_update(bot_dir: Path, root: Path) -> bool:
 
 def taking_off(root: Path, fleet: str) -> str | None:
     """The bot that a change which isn't through yet takes off this team, else None. Until then the team stays down: a bot
-    that started now could still have the files or the rules of before. None too where the record can't be read."""
+    that started now could still have the files or the rules of before. None too where the record can't be read, and once the
+    change gave up before its first stop (``waited_out``): nothing was changed, whether or not the record is closed yet."""
     record = _running_update(root)
-    edit = record.get("mission_edit")
-    if not isinstance(edit, dict) or record.get("mission_refused") or (edit.get("kind"), edit.get("fleet")) != ("off", fleet):
+    edit, over = record.get("mission_edit"), record.get("mission_refused") or record.get("waited_out")
+    if not isinstance(edit, dict) or over or (edit.get("kind"), edit.get("fleet")) != ("off", fleet):
         return None
     return str(edit.get("bot"))
 

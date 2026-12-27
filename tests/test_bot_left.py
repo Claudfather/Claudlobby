@@ -98,15 +98,16 @@ def test_a_place_that_somebody_else_has_is_left_alone(left):
 
 
 @pytest.mark.parametrize("which", ["home", "keys", "place"])
-@pytest.mark.parametrize("how", ["a link", "behind a link", "a file"])
+@pytest.mark.parametrize("how", ["a link", "behind a link", "behind a link further up", "a file"])
 def test_a_link_or_a_file_in_its_place_is_refused_before_anything_is_done(left, which, how):
     path = getattr(left, which)
     if which == "place":
         path.mkdir(mode=0o700)
     away = left.root.parent / "away"
-    if how == "behind a link":
-        path.parent.rename(away)
-        path.parent.symlink_to(away)
+    if how.startswith("behind a link"):
+        above = path.parent.parent if how.endswith("further up") else path.parent
+        above.rename(away)
+        above.symlink_to(away)
     else:
         path.rename(away)
         path.symlink_to(away) if how == "a link" else path.write_text("x")
@@ -125,6 +126,19 @@ def test_a_place_open_to_others_or_a_folder_that_is_gone_is_refused(left):
     left.home.rename(left.root / "gone")
     with pytest.raises(OSError):
         left.refuse()
+
+
+@pytest.mark.parametrize("which", ["home", "keys", "place", "the bots", "the keys of the team"])
+def test_a_folder_that_nobody_may_write_in_is_refused(left, which):
+    """Nothing can take it to another place, and by then the bots that restart would be down."""
+    left.place.mkdir(mode=0o700)
+    path = {"the bots": left.home.parent, "the keys of the team": left.keys.parent}.get(which) or getattr(left, which)
+    path.chmod(0o500)
+    with pytest.raises(Unmovable, match="can't be changed by its own account"):
+        left.refuse()
+    path.chmod(0o700)
+    left.refuse()
+    assert left.aside() is True
 
 
 @pytest.mark.parametrize("which", ["home", "keys", "place"])
@@ -227,9 +241,10 @@ def test_a_change_that_begins_while_a_bot_is_brought_back_is_heeded_before_the_e
 
 
 @pytest.mark.parametrize("what", [
-    {"phase": "done"}, {"mission_refused": True}, {"mission_edit": {"kind": "off", "fleet": "shop", "bot": "cara"}},
+    {"phase": "done"}, {"mission_refused": True}, {"waited_out": {"up": True, "busy": ["example/worker"], "can_close": False}},
+    {"mission_edit": {"kind": "off", "fleet": "shop", "bot": "cara"}},
     {"mission_edit": {"kind": "bot", "fleet": "example", "name": "cara"}}, {"mission_edit": None}, "not a record", None],
-    ids=["through", "refused", "another team", "another change", "an ordinary update", "can't be read", "a folder"])
+    ids=["through", "refused", "given up and not closed yet", "another team", "another change", "an ordinary update", "can't be read", "a folder"])
 def test_anything_else_holds_no_start_back(worker, what):  # noqa: F811
     """Also a record that can't be read: this look must never keep all bots down."""
     worker.call("bot", "stop", "worker", "--now")

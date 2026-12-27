@@ -106,13 +106,14 @@ def jobs_of(team, bot):
     return tuple(f"briefing-{bot}-{slot}" for slot in briefing.slots) if briefing else ()
 
 
-def _rights(prior, spliced, before, team, bot, root):
+def _rights(prior, spliced, team, bot, root):
     """``(digest, others)``: what every bot of the team may do and is told from then on, and in ``others`` each one that may
     do more or no longer, as ``{"bot", "can", "no_longer"}``. Read from the files of all bots on the computer as they are
     rendered as they were (``prior``) and without the bot. One render gives one digest."""
     was, now = _reader(prior), _reader(spliced)
     homes = {name: Path(paths[0]) for name, paths in prior.effects["bot_paths"].items()}
-    gone, told, others = homes.pop(f"{team.name}/{bot}"), {}, []
+    shut, about, mine = _shut(homes.pop(f"{team.name}/{bot}")), {*left_rules(root)}, team.name + "/"
+    told, others = {}, []
 
     def refuse(name):
         raise MissionError(f"Without {bot}, {name}'s rules change in a way this can't say.", "permissions")
@@ -120,20 +121,20 @@ def _rights(prior, spliced, before, team, bot, root):
     for target in sorted(prior.changes.keys() | spliced.changes.keys()):
         old, new = (render.changes[target].after if target in render.changes else None for render in (prior, spliced))
         owner = next((name for name, home in homes.items() if Path(target).is_relative_to(home)), None)
-        if owner is not None and old != new and not owner.startswith(team.name + "/") and not _starts_later(
+        if owner is not None and old != new and not owner.startswith(mine) and not _starts_later(
                 target, old, prior, spliced):
             refuse(owner)
     for name, home in homes.items():
-        if not {*left_rules(root)} <= _settings(was, home)[2]:
+        rest, allow, deny = _settings(was, home)
+        if not about <= deny:
             raise MissionError("This computer needs an update before a bot can be taken off.", "needs_update")
-        if not name.startswith(team.name + "/"):
+        if not name.startswith(mine):
             continue
         name = name.partition("/")[2]
         old, new = ({file: change.after if (change := render.changes.get(str(home / file))) else None for file in FILES}
                     for render in (prior, spliced))
         told[name] = new
-        (rest, allow, deny), (new_rest, new_allow, new_deny) = _settings(was, home), _settings(now, home)
-        shut = _shut(gone)
+        new_rest, new_allow, new_deny = _settings(now, home)
         own = {rule for rule in allow if _looks_after(rule, bot)} if name == team.manager else set()
         if (rest != new_rest or _conf(was, home, ()) != _conf(now, home, ()) or not shut <= deny or shut & new_deny
                 or any(old[file] != new[file] for file in FILES if file not in TEAM_FILES)):
@@ -164,18 +165,14 @@ def _checked_rights(package, leaving):
     if validate(team, leaving.paths, migration_reader=claudron_compat.vault_migration_reader()).has_errors:
         raise MissionError("The team file would not be valid without this bot.")
     spliced = _render(package, snapshot, leaving.path, leaving.content, leaving.updated)
-    rights, others = _rights(prior, spliced, leaving.before, team, leaving.bot, root)
+    rights, others = _rights(prior, spliced, team, leaving.bot, root)
     return rights, others, sorted(that_restart(spliced, root))
-
-
-def _number(identities, fleet, bot):
-    """The bot's registered number. ``KeyError`` for one that has none."""
-    return identities["fleets"][fleet]["bots"][bot]
 
 
 def _intent(leaving, rights, restarts, taken, authority):
     fleet, bot = leaving.team.name, leaving.bot
-    return {"kind": "off", "fleet": fleet, "bot": bot, "bot_uid": _number(leaving.snapshot["identities"], fleet, bot),
+    number = leaving.snapshot["identities"]["fleets"][fleet]["bots"][bot]
+    return {"kind": "off", "fleet": fleet, "bot": bot, "bot_uid": number,
             "shown": leaving.before.bots[bot].display_name, "file": leaving.updated.decode(), "rights": rights,
             "restarts": restarts, "taken_back": taken, "snapshot": leaving.snapshot["fingerprint"],
             "source": _digest(leaving.content), "proposed": _digest(leaving.updated), "authority": authority}
@@ -266,7 +263,7 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
 
     def approved(prior, spliced):
         if (team.manager != before.manager or before.bots.keys() - team.bots.keys() != {edit["bot"]}
-                or _rights(prior, spliced, before, team, edit["bot"], package.installation.data_root)[0] != edit["rights"]):
+                or _rights(prior, spliced, team, edit["bot"], package.installation.data_root)[0] != edit["rights"]):
             raise MissionConflict("what the bots may do differs from what was approved")
 
     prove_candidate(current, candidate, rendered, edit, package=package, candidate_source=candidate_source,

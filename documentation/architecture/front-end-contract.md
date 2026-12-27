@@ -719,7 +719,7 @@ the endings, and what `overview` says while the bot leaves and after it.
   has no words for what the team's file gives (`permissions`, below). The bot that runs a team leaves once another one does
   ([Who runs a team](#who-runs-a-team)), which needs a team that runs: start it, change who runs it, stop it.
 - **The team is stopped before, and stays stopped.** Every bot of it is stopped and has no session left. Until the change is through
-  none of them can be started, also from the command line. Somebody who starts one before the computer has begun keeps the bot
+  `claudlobby bot start` and `fleet start` refuse for them, too. Somebody who starts one before the computer has begun keeps the bot
   on the team: the change ends as `refused`, and `busy` names who runs.
 - **What stays on the computer:** the bot's folder, as it is, and its own keys that are files, in a place of their own under
   `state/left`. Nothing is deleted, and no key is ended at its service. No page can bring the bot back yet. A new bot never gets its
@@ -730,7 +730,7 @@ the endings, and what `overview` says while the bot leaves and after it.
   `bot` is one row as on the card of a new team, and `lead` the bot that runs the team. `nobody_checks` and `nobody_changes` are
   about the whole team without it. `others` has each bot that may do more or no longer from then on, in `can` and `no_longer`: it is empty
   for the teams that the workspace makes, where only the rules about this one bot go with it. `open` counts its open tasks.
-  `projects` are those that it has a copy of: work in there that it hasn't put into the project stays in its folder. `keys` is true
+  `projects` are those that it has a copy of: what it did there that isn't merged yet stays in its folder, whether or not it pushed it. `keys` is true
   when it has keys of its own; they work at their service until the person ends them there. `bots` are those of other teams that restart,
   as on [a change of a team's card](#changing-a-team-or-a-bot), mostly none.
 - **`taken_back`** has the titles of the tasks for which the person approved something for this bot that nobody used yet: at most 10,

@@ -950,8 +950,11 @@ def _validate(installation, record):
                         for key, item in record["stays"].items())
                 and not set(left_running(record)).intersection(mission["restarts"])):
             raise ValueError()
-        if "leaves" in record and not ((mission or {}).get("kind") == "off" and type(record["leaves"]) is dict
+        off = (mission or {}).get("kind") == "off"
+        if "leaves" in record and not (off and type(record["leaves"]) is dict
                                        and record["leaves"].get("target") not in record["scope"]):
+            raise ValueError()
+        if off and "consumers" in record and "leaves" not in record:  # the two are written together
             raise ValueError()
         if refused and mission is None:
             raise ValueError()
