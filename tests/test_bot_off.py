@@ -598,7 +598,7 @@ def test_what_was_approved_is_taken_back_once_in_the_owners_name(work):
     # Each request had its number on record before it was used, and a second run asks nothing.
     assert [set(saved) for saved in work.saved] == [{first.permission_id}, {first.permission_id, second.permission_id}]
     assert work.take_back([first, second], asked) == work.saved[-1] and len(work.team.decisions()) == len(before) + 2
-    # What another bot asked for isn't taken back, whatever the record names.
+    # Only what this bot asked for is taken back.
     third = _approved(work, "Sort the shelves")
     assert work.take_back([third], bot="engineer") == {} and set(work()[1]) == {third.permission_id}
 
