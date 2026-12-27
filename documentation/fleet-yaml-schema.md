@@ -279,6 +279,10 @@ fleet:
 
 Turn off a job that is on by default the same way, with `enroll: false`.
 
+A job's name holds its settings, written as lines under it. `claudlobby config validate`, `generate` and `host update apply` refuse a job written as anything else, such as `manager-checkin: true`, and name the team's file, the setting and what to write. A name with nothing after it is refused too, except where the team's default jobs are off (`system_defaults.timers: false` or `system_defaults: false`): there it does nothing and is only warned about.
+
+`enroll` is `true` or `false`, without quotes; leave the line out for the job's own default. `claudlobby config validate`, `generate` and `host update apply` refuse any other value, `null` included, and name the team's file, the setting and what to write. A refused update stops nothing, and the computer stays at its version until the line is fixed. Reading the file still works, so `status` and the other reads still answer.
+
 Either edit takes effect at the next `claudlobby host update apply`, which says what it turns off or on before anything stops. A job that is off here is turned off even when somebody installed it by hand, so set `enroll: true` for each such job that you want to keep. A job that is on here and that somebody removed by hand stays removed: to have it back, turn it off, update, turn it on and update again. See [A team's timed job, turned off or on](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on).
 
 #### Defaults: what a fleet gets without asking

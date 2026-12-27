@@ -64,7 +64,7 @@ from .known_values import (
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
 from .reference_hints import APPLY_SETTINGS
-from .shown_text import plain_start, shown_key
+from .shown_text import plain_start, shown_key, shown_shape
 
 _CADENCE_RE = re.compile(r"^\d+[mhd]$")
 _ORG_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -230,7 +230,8 @@ WARNING_CATEGORIES: dict[str, str] = {
     "plugin-uninstalled": "a declared plugin is not installed on this host yet",
     "plugin-state-unknown": "the installed-plugins file could not be read",
     "job-unarmed": "manager-checkin is not armed on a fleet with a check-in-equipped leaf manager",
-    "job-inert": "manager-checkin is armed on a fleet with no leaf manager, so nothing composes",
+    "job-inert": "a timed job's line does nothing: manager-checkin armed with no leaf manager, or a job with no "
+                 "settings",
     "alert-unpaired": "an alert chat has no sender that can post to it",
     "alert-pane-only": "fleet alerts have no Telegram target, so they reach the manager's pane only",
     "alert-sender": "fleet alerts are sent as a bot that is not the fleet manager",
@@ -2389,6 +2390,30 @@ def _validate_cross_fleet_collisions(
                 )
 
 
+def _validate_job_enroll(fleet: FleetConfig, paths: Paths, report: ValidationReport) -> None:
+    """Refuse a job that is no mapping of settings, and an ``enroll`` that is not ``true`` or ``false`` (#4149).
+
+    The composer can't read a job that is no mapping, and it asks only whether ``enroll`` is empty, so a quoted
+    "false" switches on a job that is off by default. A name with nothing after it is only warned about where the
+    default jobs are off: nothing reads it there, and such a team updates as it is. The check is here, not in
+    ``load_fleet``: a computer that runs with such a line must still be read and repaired."""
+    jobs_on = fleet.system_defaults.enabled and fleet.system_defaults.timers
+    for name, job in fleet.defaults.get("jobs", {}).items():
+        if not isinstance(job, dict):
+            said = (f"{paths.fleet_yaml}: defaults.jobs.{shown_key(name)} must be a mapping of the job's settings, got "
+                    f"{shown_shape(job)}; write them as lines under its name, such as enroll: true, or leave the job "
+                    "out for its default")
+            if job is None and not jobs_on:
+                report.warn("job-inert", said)
+            else:
+                report.errors.append(said)
+        elif "enroll" in job and not isinstance(job["enroll"], bool):
+            report.errors.append(
+                f"{paths.fleet_yaml}: defaults.jobs.{shown_key(name)}.enroll must be true or false, got "
+                f"{shown_shape(job['enroll'])}; write true or false without quotes, or leave the line out for the "
+                "job's own default")
+
+
 def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
     """Grant `validate` ≡ `generate` for timer scripts: a raw absolute in a fleet
     job's ``script`` fails generate (compose_fleet_timers), so the census must catch
@@ -2435,6 +2460,8 @@ def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
     # Never an error: the fleet.yaml line is well-formed and would fire the
     # moment the fleet gained a leaf manager.
     mc = jobs.get("manager-checkin")
+    if "manager-checkin" in jobs and not isinstance(mc, dict):
+        return  # neither armed nor unarmed: _validate_job_enroll says what is wrong with the line
     armed = mc is not None and mc.get("enroll", True)
     if armed and not fleet.leaf_manager_bots():
         report.warn(
@@ -2991,6 +3018,7 @@ def validate(
     _validate_teams(fleet, report)
     _validate_fleet(fleet, report)
     _validate_timers(fleet, report)
+    _validate_job_enroll(fleet, paths, report)
     _validate_alert_pair(fleet, report)
     _validate_alert_target(fleet, report)
     _validate_alert_sender(fleet, report)

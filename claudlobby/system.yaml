@@ -541,8 +541,9 @@ defaults:
       script: "$CLAUDLOBBY_NATIVE_DIR/weekly-worker-restart.sh"
       schedule: "Sun *-*-* 05:00:00"
       type: oneshot
-    # Weekly per-bot data/ hygiene, analogous to log-rotation. Purges only
-    # known-ephemeral files (vetted text-log names, *.bak) older than 30 days — durable files never age out.
+    # Weekly look at each bot's data/, analogous to log-rotation. Purges only the RC-relay hook's own markers,
+    # directly in data/, older than 30 days. Durable files never age out, a bot's backup copies (*.bak) among
+    # them: the job's log counts the old ones.
     # A fleet changes retention by overriding this job's script line
     # (e.g. "... --purge --days 60").
     data-sweep:

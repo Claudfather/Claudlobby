@@ -20,6 +20,7 @@ from pathlib import Path
 from claudlobby.plane.db import connect, db_path
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.inventory import bot_equipment, fleet_inventory
+from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
 
 FLEET = "f"
 
@@ -379,3 +380,56 @@ def test_cross_fleet_short_name_collision_is_qualified(tmp_path):
     assert shorts == ["f/dinesh", "f/erlich", "g/erlich"]
     lib = {(r["category"], r["name"]): r["used_by"] for r in inv["library"]}
     assert lib[("skills", "dispatch")] == ["f/erlich", "g/erlich"]
+
+
+def _merged(project, branch, *, at, fleet=FLEET, task_id="task-1", emitter="claudlobby.tasks.v1", **other):
+    return {"event_type": "system", "emitter": emitter, "fleet": fleet, "occurred_at": at,
+            "payload": {"event": "project_merged", "subject_kind": "actor", "subject": f"bot:{fleet}/erlich",
+                        "data": {"project": project, "branch": branch, "task_id": task_id, **other}}}
+
+
+def _last(root, fleet=FLEET):
+    conn = connect(db_path(root))
+    try:
+        return {row["alias"]: row["merged_last"] for row in fleet_inventory(conn, fleet)["projects"]}
+    finally:
+        conn.close()
+
+
+def test_a_project_tells_the_last_merge_its_own_team_made(tmp_path):
+    root = _root(tmp_path)
+    _seed(root)
+    other = {**_proj("surfaces", "The same one", "t1"), "fleet": "g"}
+    other["payload"]["entity_alias"] = "g/surfaces"
+    emit_batch(root, [_proj("quiet", "Nothing yet"), _done(), other, {**_done("t1"), "fleet": "g"}])
+    assert _last(root) == {"f/surfaces": None, "f/quiet": None}
+    emit_batch(root, [
+        _merged("surfaces", "task/first", at="2026-12-01T10:00:00+00:00"),
+        _merged("surfaces", "task/second", at="2026-12-02T10:00:00+00:00", task_id="task-2"),
+        _merged("surfaces", "task/theirs", at="2026-12-03T10:00:00+00:00", fleet="g"),
+        _merged("surfaces", "task/not-one", at="2026-12-04T10:00:00+00:00", emitter="somebody.else"),
+    ])
+    mine = {"at": "2026-12-02T10:00:00+00:00", "branch": "task/second", "task_id": "task-2", "task_title": None}
+    assert _last(root) == {"f/surfaces": mine, "f/quiet": None}
+    everyone = _last(root, None)
+    assert everyone["f/surfaces"] == mine and everyone["g/surfaces"]["branch"] == "task/theirs"
+
+
+def test_no_older_merge_passes_for_the_last_when_the_newest_cannot_be_read(tmp_path):
+    root = _root(tmp_path)
+    _seed(root)
+    emit_batch(root, [_proj("quiet", "Quiet"), _done(), _merged("surfaces", "task/first", at="2026-12-01T10:00:00+00:00"),
+                      _merged("quiet", "task/quiet", at="2026-12-01T11:00:00+00:00"),
+                      _merged("surfaces", None, at="2026-12-02T10:00:00+00:00")])
+    told = _last(root)
+    assert told["f/surfaces"] is None and told["f/quiet"]["branch"] == "task/quiet"
+    # One that doesn't say which project it was may be about any of them.
+    emit_batch(root, [_merged(None, "task/which", at="2026-12-03T10:00:00+00:00")])
+    assert _last(root) == {"f/surfaces": None, "f/quiet": None}
+    emit_batch(root, [_merged("surfaces", "task/again", at="2026-12-04T10:00:00+00:00")])
+    told = _last(root)
+    assert told["f/surfaces"]["branch"] == "task/again" and told["f/quiet"] is None
+
+
+def test_the_record_of_a_merge_is_never_removed_for_its_age():
+    assert "project_merged" not in PRUNABLE_SYSTEM_EVENTS

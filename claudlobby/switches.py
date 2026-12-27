@@ -890,7 +890,7 @@ def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
         # Compose-time dormancy: a service is dormant unless EXACTLY true.
         return cfg.get("enroll") is True, "system.yaml"
     cfg = (host_jobs if sw.scope == HOST_JOB else fleet_jobs).get(sw.job)
-    if cfg is None:
+    if not isinstance(cfg, dict):  # absent, or no mapping of settings, which `config validate` names
         return None, ""
     where = "system.yaml" if sw.scope == HOST_JOB else "fleet defaults.jobs"
     return cfg.get("enroll", True) is not False, where
