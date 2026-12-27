@@ -46,12 +46,21 @@ def _git(folder: str, until: float, *args: str) -> subprocess.CompletedProcess:
 
 
 def _passed_over(vault: str, top: str | None) -> bool:
-    """Whether the vault, or a folder above it and below *top*, has a ``.git`` that git did not use."""
+    """Whether the vault, or a folder above it and below *top*, has a ``.git`` that git did not use.
+
+    The folders are compared as folders, not as text: git can spell one differently.
+    """
     folder, below = os.path.realpath(vault), None
-    while folder not in (top, below):
-        if os.path.lexists(os.path.join(folder, ".git")):
+    while folder != below:
+        try:
+            if top is not None and os.path.samefile(folder, top):
+                return False
+            os.lstat(os.path.join(folder, ".git"))
             return True
-        below, folder = folder, os.path.dirname(folder)
+        except FileNotFoundError:
+            below, folder = folder, os.path.dirname(folder)
+        except OSError:
+            raise Unread("part of it cannot be read") from None
     return False
 
 
@@ -79,7 +88,10 @@ def _names(repo: str, until: float, *args: str) -> set[str]:
 
 
 def _look(repo: str, until: float) -> tuple[list[str], list[str], list[str]]:
-    """The key file names that are committed, those git does not ignore, and those that are staged."""
+    """The key file names that are committed, those git does not ignore, and those that are staged.
+
+    A staged one counts also when it is gone from the folder: the next commit takes it from the index.
+    """
     committed = set()
     if not _git(repo, until, "rev-parse", "-q", "--verify", "HEAD").returncode:
         committed = _names(repo, until, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")
@@ -92,10 +104,7 @@ def _look(repo: str, until: float) -> tuple[list[str], list[str], list[str]]:
         return sorted(name for name in names
                       if (kind := key_kind(name)) and not (kind == "maybe" and only_shows(name)))
 
-    def waiting(names):
-        return keys(name for name in names - committed if os.path.lexists(os.path.join(repo, name)))
-
-    return keys(committed), waiting(new), waiting(staged)
+    return keys(committed), keys(new - committed), keys(staged - committed)
 
 
 def _some(names: list[str]) -> str:
@@ -118,19 +127,27 @@ def _named(names: list[str], one_state: str, many_state: str) -> list[str]:
     return said
 
 
-def _detail(committed: list[str], new: list[str], staged: list[str], place: str, commits_everything: bool) -> str:
+def _staged(names: list[str], place: str) -> list[str]:
+    """The sentences for staged files: what a commit does with them, and what takes them out."""
+    said = _named(names, "is staged, so a plain git commit takes it, whatever .gitignore says",
+                  "are staged, so a plain git commit takes them, whatever .gitignore says")
+    if names:
+        each, it = ("", "it") if len(names) == 1 else (" for each", "them")
+        said.append(f"Run `git rm --cached FILE`{each}, then add {it} to the {place}'s .gitignore.")
+    return said
+
+
+def _detail(committed: list[str], new: list[str], staged: list[str], gone: list[str], place: str,
+            commits_everything: bool) -> str:
     said = _named(new, "git does not ignore it", "git does not ignore them")
     if new:
         it = "it" if len(new) == 1 else "them"
         where = f"the vault or add {it} to the vault's" if place == "vault" else f"the repository or add {it} to its"
         said.append(f"Move {it} out of {where} .gitignore.")
-    said += _named(staged, "is staged, so a plain git commit takes it, whatever .gitignore says",
-                   "are staged, so a plain git commit takes them, whatever .gitignore says")
-    if staged:
-        each, it = ("", "it") if len(staged) == 1 else (" for each", "them")
-        said.append(f"Run `git rm --cached FILE`{each}, then add {it} to the {place}'s .gitignore.")
+    said += _staged(staged, place)
     if commits_everything and new + staged:
         said.append(f"The next vault sync would commit {'it' if len(new + staged) == 1 else 'them'}.")
+    said += _staged(gone, place)  # after that sentence: the engine's sync takes a deleted file out of the index
     for names in ([name for name in committed if key_kind(name) == kind] for kind in ("key", "maybe")):
         if not names:
             continue
@@ -181,7 +198,9 @@ def rows(vaults: list[str], engine) -> list[tuple[str, str]]:
         if not committed and not new and not staged:
             found.append(("pass", f"{name}: no file is named like a key or credential file"))
             continue
+        gone = [file for file in staged if not os.path.lexists(os.path.join(repo, file))]
+        staged = [file for file in staged if file not in gone]
         everything = bool(new or staged) and _commits_everything(engine(held[0]))
         place = "repository" if whole else "vault"
-        found.append(("warn", f"{name}: {_detail(committed, new, staged, place, everything)}"))
+        found.append(("warn", f"{name}: {_detail(committed, new, staged, gone, place, everything)}"))
     return found

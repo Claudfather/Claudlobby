@@ -5,6 +5,7 @@ Made-up repositories only.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,6 +139,29 @@ def test_a_staged_file_is_said_to_be_staged_and_the_advice_clears_it(tmp_path):
     assert rows(vault) == [("pass", f"{vault}: no file is named like a key or credential file")]
 
 
+def test_a_staged_file_that_is_gone_from_the_folder_is_still_named(tmp_path):
+    vault = repository(tmp_path / "vault", new=("id_rsa",))
+    git(vault, "add", "id_rsa")
+    (vault / "id_rsa").unlink()  # the next commit still takes it from the index
+    assert rows(vault, engine="0.6.1") == [("warn", (
+        f"{vault}: id_rsa has the name of a key or credential file and is staged, so a plain git commit takes it, "
+        "whatever .gitignore says. Run `git rm --cached FILE`, then add it to the vault's .gitignore."))]
+    git(vault, "rm", "-q", "--cached", "id_rsa")
+    assert rows(vault) == [("pass", f"{vault}: no file is named like a key or credential file")]
+
+
+def test_the_next_sync_is_not_said_of_a_staged_file_that_is_gone(tmp_path):
+    vault = repository(tmp_path / "vault", new=(".env", "id_rsa"))
+    git(vault, "add", "id_rsa")
+    (vault / "id_rsa").unlink()
+    assert rows(vault, engine="0.6.1") == [("warn", (
+        f"{vault}: .env has the name of a key or credential file and git does not ignore it. "
+        "Move it out of the vault or add it to the vault's .gitignore. "
+        "The next vault sync would commit it. "
+        "id_rsa has the name of a key or credential file and is staged, so a plain git commit takes it, "
+        "whatever .gitignore says. Run `git rm --cached FILE`, then add it to the vault's .gitignore."))]
+
+
 def test_new_and_staged_files_each_get_their_own_advice(tmp_path):
     vault = repository(tmp_path / "vault", new=(".env", "a.pem", "b.pem"))
     git(vault, "add", "a.pem", "b.pem")
@@ -156,6 +180,32 @@ def test_new_and_staged_files_each_get_their_own_advice(tmp_path):
 def test_a_key_is_only_surely_to_be_replaced_when_a_committed_name_is_surely_one(tmp_path, names, said):
     vault = repository(tmp_path / "vault", committed=names)
     assert rows(vault)[0][1].endswith(f" {said}")
+
+
+def test_a_second_name_for_the_vaults_folder_is_the_same_folder(tmp_path, monkeypatch):
+    vault = repository(tmp_path / "vault", new=(".env",))
+    other = tmp_path / "other"
+    other.symlink_to(vault)
+    # A second name that realpath keeps, as with another case of letters on a disk that does not tell them apart.
+    monkeypatch.setattr(vault_key_files.os.path, "realpath", lambda path, **how: os.fspath(path))
+    assert rows(other)[0][1].startswith(f"{vault}: .env has the name")
+
+
+def test_folders_that_cannot_be_compared_are_not_checked(tmp_path, monkeypatch):
+    vault = repository(tmp_path / "vault", new=(".env",))
+
+    def fail(*paths):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(vault_key_files.os.path, "samefile", fail)
+    assert rows(vault) == [("warn", f"{vault}: not checked: part of it cannot be read")]
+
+
+def test_a_worktree_is_looked_at_like_any_repository(tmp_path):
+    main = repository(tmp_path / "main", committed=("id_rsa",))
+    git(main, "worktree", "add", "-q", str(tmp_path / "tree"))
+    assert rows(tmp_path / "tree") == [("warn", (
+        f"{tmp_path / 'tree'}: id_rsa is committed. Removing it leaves it in history, so replace the key."))]
 
 
 def test_one_time_limit_covers_the_whole_look_at_a_repository(tmp_path, monkeypatch):
