@@ -99,19 +99,63 @@ fi
 # Finish below the alert adapter's eight-second channel deadline, even when
 # Telegram stalls. The address holds the token, so curl reads it from a pipe: it
 # is on no command line and in no file.
-RESP="$(curl -s --max-time 6 -X POST \
-  --config <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN") \
-  -d "chat_id=${CHAT_ID}" \
-  --data-urlencode "text=${MSG}" \
-  -d "disable_web_page_preview=true")" || RESP=""
+# Two marked lines follow the reply: the HTTP status, which curl writes, and
+# curl's exit. The mark holds a byte that no JSON text can. At most 64 KB are
+# read, more than Telegram answers with, so a reply without the exit was cut.
+MARK=$'\n\036'
+RESP="$(
+  {
+    rc=0
+    curl -s --max-time 6 -X POST \
+      --config <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN") \
+      -d "chat_id=${CHAT_ID}" \
+      --data-urlencode "text=${MSG}" \
+      -d "disable_web_page_preview=true" \
+      -w "${MARK}%{http_code}" || rc=$?
+    printf '%s%s' "$MARK" "$rc" 2>/dev/null
+  } | head -c 65536 || true)"
+CURL_RC="" HTTP=""
+case "$RESP" in
+  *"$MARK"[0-9] | *"$MARK"[0-9][0-9] | *"$MARK"[0-9][0-9][0-9]) CURL_RC=${RESP##*"$MARK"} RESP=${RESP%"$MARK"*} ;;
+esac
+case "$RESP" in *"$MARK"[0-9][0-9][0-9]) HTTP=${RESP##*"$MARK"} RESP=${RESP%"$MARK"*} ;; esac
 
-# `.ok // empty` would turn a definitive ok:false into nothing, and the
-# rejection line below would read ok=<none>: keep false as false.
-OK="$(printf '%s' "$RESP" | jq -r 'if type == "object" and has("ok") then (.ok | tostring) else empty end' 2>/dev/null || true)"
+# One read of the reply gives four things: `ok`, the message's ID, why the send
+# was refused, and the JSON for the standard output. A reply that is no JSON
+# object is named by its size and status, and a description is shown as one line
+# of at most 200 characters, with [token] in place of the bot's token. jq reads
+# the token and then the reply from its standard input.
+# shellcheck disable=SC2016  # jq's variables, not the shell's
+SAID="$(printf '%s\n%s' "${TOKEN#*:}" "$RESP" | jq -Rrs --arg curl "$CURL_RC" --arg http "$HTTP" '
+  split("\n")[0] as $token | .[($token | length) + 1:] as $text
+  | (if $curl == "0" then [$text | try fromjson catch null][0] else null end
+     | if type == "object" then . else null end) as $reply
+  | def told: reduce range($token | length; 7; -1) as $n (.[:4000]; split($token[:$n]) | join("[token]"))
+      | explode | map(if . < 32 or (. > 126 and . < 160) then 32 else . end) | implode
+      | split(" ") | map(select(. != "")) | join(" ")
+      | if length > 200 then .[:199] + "…" else . end;
+    ($reply.ok | if type == "boolean" then . else null end) as $ok
+  | ([$reply | .result?.message_id? | numbers][0]) as $id
+  | (if $curl == "" then "the answer was not Telegram\u0027s JSON, longer than 64 KB"
+     elif $curl != "0" then "no answer, curl exit \($curl)"
+     elif $reply == null then "the answer was not Telegram\u0027s JSON, \($text | length) characters"
+       + (if $http == "" then "" else ", HTTP \($http)" end)
+     else $reply.description | if type == "string" then told else "" end end) as $why
+  | (if $ok == null then "" else $ok end), ($id // ""), $why,
+    (if $ok then {ok: $ok, msg_id: $id} else {ok: $ok, error: (if $why == "" then null else $why end)} end)
+' 2>/dev/null || true)"
+if [ -z "$SAID" ]; then
+  ERR="the answer could not be read, jq did not run"
+  SAID="$(printf '\n\n%s\n{\n  "ok": null,\n  "error": "%s"\n}' "$ERR" "$ERR")"
+fi
+NL=$'\n'
+OK=${SAID%%"$NL"*} SAID=${SAID#*"$NL"}
+TG_MSGID=${SAID%%"$NL"*} SAID=${SAID#*"$NL"}
+ERR=${SAID%%"$NL"*} SAID=${SAID#*"$NL"}
+
 if [ "$OK" = "true" ]; then
   if [ "$PLANE_ARMED" = "1" ]; then
-    TG_MSGID="$(printf '%s' "$RESP" | jq -r '.result.message_id // empty' 2>/dev/null || true)"
-    # Digits-only gate (gauntlet round): TG_MSGID is jq -r output from the
+    # Digits-only gate (gauntlet round): TG_MSGID comes from the
     # carrier's response — interpolating a non-numeric value into the ref
     # would corrupt the batch; a message_id is always an integer.
     case "$TG_MSGID" in *[!0-9]*) TG_MSGID="" ;; esac
@@ -120,11 +164,10 @@ if [ "$OK" = "true" ]; then
        '{events:[{event_type:"transmission",emitter:"tg-post",fleet:$fleet,payload:({msg_id:$msg_id,attempt_no:1,carrier:"telegram-tgpost",destination:$dest,state:"carrier_accepted"} + (if $ref == "" then {} else {carrier_ref:("tg:"+$ref)} end))}]}' \
       | plane_emit_events tg-post || true
   fi
-  printf '%s' "$RESP" | jq -r '{ok, msg_id: .result.message_id}' 2>/dev/null || true
+  printf '%s\n' "$SAID" || true
   exit 0
 fi
 
-ERR="$(printf '%s' "$RESP" | jq -r '.description // empty' 2>/dev/null || true)"
 if [ "$PLANE_ARMED" = "1" ]; then
   jq -nc --arg fleet "$FLEET_NAME" --arg msg_id "$PLANE_MSG_ID" \
      --arg dest "$CHAT_ID" --arg err "${ERR:-rejected}" \
@@ -132,5 +175,5 @@ if [ "$PLANE_ARMED" = "1" ]; then
     | plane_emit_events tg-post || true
 fi
 echo "tg-post: send REJECTED — message NOT delivered (ok=${OK:-<none>}${ERR:+; error: $ERR})" >&2
-printf '%s' "$RESP" | jq -r '{ok, error: .description}' 2>/dev/null || printf '%s\n' "${RESP:-<no response>}"
+printf '%s\n' "$SAID" || true
 exit 3
