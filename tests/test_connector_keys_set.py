@@ -50,6 +50,13 @@ def pair(crew, fake):  # noqa: F811
     return crew
 
 
+@pytest.mark.parametrize("name, shown", [("SNOWFLAKE_ROLE", "made-up-value-5678"), ("SNOWFLAKE_PASSWORD", "ending in 5678")])
+def test_the_summary_shows_a_value_that_is_no_secret_in_full(crew, set_key, name, shown):  # noqa: F811
+    crew.needs["writer"].append(decl(name, "integration/snowflake", secret=name == "SNOWFLAKE_PASSWORD"))
+    _status, _out, said = set_key("made-up-value-5678", "no", words=(name,))
+    assert f"  Key        {name}, {shown}\n" in said
+
+
 # --- several names -------------------------------------------------------------
 
 
