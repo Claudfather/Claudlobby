@@ -35,6 +35,17 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 
 > **The plane is the fleet's only record.** `emit_fleet_event` and fleet doors land on `state/plane/plane.db`; `claudlobby event list` / `fleet reports list` / `fleet uptime` / `fleet status` / `brief` read it; `plane prune` ages its metric samples. Health: `claudlobby plane status` / `plane doctor`.
 
+## What a row of `event list` says
+
+Each row gives the event's ID, its time, the bot, the type and the source, and then what the event's data says, as `name=value`:
+
+- `reason`, `cause`, `error`, `message`, `detail`, `state` and `outcome` come first, then numbers whose name ends in `_s` or `_seconds`, then other texts and true/false, then lists of texts, then the other numbers. Any other list or object is shown as its size, such as `[3 items]` or `{4 keys}`.
+- A list of texts shows its first entries and how many more there are. `request_id` and empty values are left out.
+- A long value is cut with `…`, and a `…` standing alone at the end says that more fields were left out. `(truncated)` says that the data was too large to keep.
+- The home folder is shown as `~`, and text shaped like a key, or standing in a field named like one, is shown as `[redacted]`. A name such as `fix-disk-alert-on-a-full-disk.md` stays whole.
+
+A `bot_restarted` row and the rows of `event list --host` show their data as before. `--json` gives the data as it is recorded.
+
 ## Which version ran
 
 `claudlobby host update history` lists the versions of Claudlobby that this computer had, the newest first. With `--as-of TIME`
