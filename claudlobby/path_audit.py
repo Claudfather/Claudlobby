@@ -29,7 +29,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from .shown_text import shown_key, shown_shape
+from .shown_text import shown_key, shown_path, shown_shape
 
 if TYPE_CHECKING:
     from .config import BotConfig, FleetConfig
@@ -468,8 +468,8 @@ def parse_external_decls(raw: object, *, where: str = "") -> list[ExternalDecl]:
     segment boundary and only below a breadth floor of two leading path segments
     — never ``/**``, ``/opt/**``, or another root-adjacent width. ``~``, relative
     paths, ``..``, and a non-tail ``*`` are all rejected. A refusal names the
-    entry by its number, or by its path once that is an absolute one; ``where``
-    goes before it.
+    entry by its number, or by its path (``shown_path``) once that is an absolute
+    one; ``where`` goes before it.
     """
     if not isinstance(raw, list):
         raise ValueError(
@@ -490,7 +490,7 @@ def parse_external_decls(raw: object, *, where: str = "") -> list[ExternalDecl]:
                 f"{named} needs a non-empty 'path', got {shown_shape(entry)}"
             )
         if path.startswith("/"):
-            named = f"{where}external_paths[{path!r}]"
+            named = f"{where}external_paths[{shown_path(path)!r}]"
         if not isinstance(purpose, str) or not purpose.strip():
             raise ValueError(
                 f"{named} needs a non-empty 'purpose' — the "
@@ -607,6 +607,7 @@ def is_anchor_headed(value: str) -> bool:
 _PATH_SEG = r"[A-Za-z0-9_.@:+=,%-]+"
 _SAFE_PATH_TAIL_RE = re.compile(rf"^(?:/{_PATH_SEG})*/?$")
 _SAFE_REL_PATH_RE = re.compile(rf"^{_PATH_SEG}(?:/{_PATH_SEG})*$")
+_NO_PATH_CHAR_RE = re.compile(rf"(?!{_PATH_SEG}|/).", re.DOTALL)
 # A single composer-anchor head — braced (``${FLEET_ROOT}``) or bare
 # (``$BOT_DIR``). Unlike the loose ``is_anchor_headed`` probe, the braced form
 # must close, so a truncated ``${FLEET_ROOT`` never reads as a safe anchor.
@@ -641,6 +642,24 @@ def is_safe_relative_subpath(subpath: str) -> bool:
     shell metacharacter; the caller still rejects an absolute/``~`` head and
     ``..`` traversal separately (#731)."""
     return bool(_SAFE_REL_PATH_RE.match(subpath))
+
+
+def _why_no_path(value: str, *, anchored: bool) -> str:
+    """What keeps a refused ``value`` from being path-safe segments: a kind of mistake, or the first character
+    that no segment may hold. ``anchored``: they come after a composer anchor."""
+    head = _ANCHOR_HEAD_RE.match(value) if anchored else None
+    if anchored and head is None:
+        return "no '}' behind the anchor's name"
+    start = head.end() if head else 0
+    if "://" in value:
+        return "a link"
+    if char := _NO_PATH_CHAR_RE.search(value, start):
+        return f"{char.group()!r} at character {char.start() + 1}"
+    if head and value[start] != "/":
+        return "no '/' behind the anchor"
+    if not value:
+        return "an empty text"
+    return "two '/' in a row" if "//" in value else "a '/' at the end"
 
 
 # ── The posture registry + the dataclass walk ───────────────────────────────
@@ -733,6 +752,12 @@ class SourceFinding:
     value: str  # the raw source value that carried it
     path: str  # the specific denied absolute path within value
     reason: str
+    kind: str = ""  # what is wrong with a value that is no path at all
+
+    @property
+    def shown(self) -> str:
+        """What a printed line says beside the place and the reason."""
+        return self.kind or shown_path(self.path)
 
 
 _SOURCE_DENY_REASON = "denied absolute path"
@@ -836,6 +861,7 @@ def audit_bot_sources(
                     value=value,
                     path=value,
                     reason=_EMISSION_METACHAR_REASON,
+                    kind=_why_no_path(value, anchored=True),
                 )
             )
     for key, subpath in bot.secret_files.items():
@@ -849,6 +875,7 @@ def audit_bot_sources(
                     value=subpath,
                     path=subpath,
                     reason=_EMISSION_METACHAR_REASON,
+                    kind=_why_no_path(subpath, anchored=False),
                 )
             )
     if isinstance(fragments, dict):
@@ -887,7 +914,7 @@ def source_findings_error(bot_id: str, findings: list[SourceFinding]) -> ValueEr
     wherever a denied path is found."""
     detail = "\n".join(
         # A grant is its own name: its start is enough, its path stands in the next line.
-        f"  fleet.yaml {f.source.replace(f' grant {f.value}', f' grant {shown_key(f.value)}')}\n      {f.reason}: {f.path}"
+        f"  fleet.yaml {f.source.replace(f' grant {f.value}', f' grant {shown_key(f.value)}')}\n      {f.reason}: {f.shown}"
         for f in findings
     )
     tips = [

@@ -756,8 +756,8 @@ def _validate_bots(
 
         for sf in audit_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths)):
             report.errors.append(
-                f"bot '{bot_name}': {sf.source} = {sf.value!r} — {sf.reason}: "
-                f"{sf.path} (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare "
+                f"bot '{bot_name}': {sf.source} — {sf.reason}: "
+                f"{sf.shown} (anchor on FLEET_ROOT/BOT_DIR/CLAUDLOBBY_ROOT, declare "
                 "in external_paths, or drop any shell metacharacter)"
             )
 
@@ -2400,7 +2400,7 @@ def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
     jobs = fleet.defaults.get("jobs", {})
     for sf in timer_script_findings(jobs):
         report.errors.append(
-            f"{sf.source} = {sf.value!r} — {sf.reason}: {sf.path} "
+            f"{sf.source} — {sf.reason}: {sf.shown} "
             "(anchor the script on $CLAUDLOBBY_ROOT)"
         )
     for name, job in jobs.items():
