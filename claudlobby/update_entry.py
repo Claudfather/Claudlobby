@@ -303,6 +303,7 @@ def _render_candidate(store, record, package):
     """
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
+    from .connector_conversion import rewritten_files
     options, warnings = {}, []
     if record.get("mission_edit"):
         kind = record["mission_edit"].get("kind")
@@ -319,6 +320,8 @@ def _render_candidate(store, record, package):
         from .bot_add import approved_declaration
         options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
+    if files := rewritten_files(store, record, package, paths):
+        options["rewritten"] = files
     try:
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
                                             validation_warning=warnings.append, **options)

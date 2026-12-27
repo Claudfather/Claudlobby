@@ -2931,7 +2931,7 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
-    for words in (_not_recorded, _restart_notice_failed):
+    for words in (_settings_files, _not_recorded, _restart_notice_failed):
         if said := words(store.load()):
             _say(f"claudlobby update: {said}")
     if said := away_words(store.load()):
@@ -2959,6 +2959,32 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _settings_files(record):
+    """What status says of a finished update that put one list, ``connectors:``, into a settings file (#2156), or had to
+    leave one as it is, or None."""
+    if not healthy_done(record):
+        return None
+    said = []
+    for row in (record.get("publication") or {}).get("rows", ()):
+        if not row.get("rewritten"):
+            continue
+        name = _short_paths(record, row["target"])
+        if row["status"] == "left":
+            said.append(f"{name} couldn't be replaced ({row['left']}), so it keeps its two lists, `mcp:` and `integrations:`. "
+                        "Nothing is different for a bot. claudlobby host update apply tries again."
+                        if row["left"] else f"{name} was saved while the update was at work, and it stays as it was saved. That "
+                        "isn't in effect yet: the bots run with what the file said before. claudlobby host update apply takes "
+                        "it in.")
+            continue
+        said.append(f"{name} has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
+                    + ("You said yes to what that changed." if record.get("settings_yes") else "Nothing changed for a bot."))
+        if row.get("kept"):
+            said.append(f"The file from before is beside it: {Path(row['kept']).name}.")
+    said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`: {_short_paths(record, why)}. "
+             "Both forms are read." for path, why in sorted((record.get("lists_kept") or {}).items())]
+    return " ".join(said) or None
 
 
 def _restart_notice_failed(record):
@@ -3624,7 +3650,7 @@ def _read_closed(state, request_id):
 
 
 def _closed_words(closed):
-    return closed["reason"] + (" Plan it again." if closed["addition"] else
+    return closed["reason"] + ("" if closed.get("needs_yes") else " Plan it again." if closed["addition"] else
                                _start_again(closed.get("down"), *_CHANGE_AGAIN) if closed.get("edit") else
                                " Once that is put right, run host update apply." if closed.get("refused") else
                                _start_again(closed.get("down"), "Run host update apply"))
@@ -3652,6 +3678,7 @@ def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(),
         "request_id": record["request_id"], "target": record["target"],
         "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
         "by_itself": by_itself, "down": list(down), "refused": refused,
+        **({"needs_yes": True} if refused and record.get("needs_yes") else {}),
         **({"edit": True, "busy": (record.get("waited_out") or {}).get("busy", [])} if edits else
            {"stands": stands and stands["request_id"]})}, sort_keys=True).encode())
 
@@ -3753,7 +3780,8 @@ def close_refused_update(store, exc):
     try:
         why = _why_refused(store, record, exc)
         _note_closing(store, record, f"{_no_way_on(why)} Nothing was stopped or changed." if edits else
-                      f"The update to {record['target']} was refused while it was being prepared: "
+                      f"The update to {record['target']} "
+                      f"{'needs your yes' if record.get('needs_yes') else 'was refused while it was being prepared'}: "
                       f"{why} Nothing was stopped, and the update was closed.",
                       by_itself=True, refused=True)
         close_untouched_update(store)
@@ -5254,7 +5282,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    finished = (" ".join(filter(None, (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record))))
+    finished = (" ".join(filter(None, (_candidate_kept(record), _settings_files(record), _not_recorded(record),
+                                       _restart_notice_failed(record))))
                 if record.get("job_outcome") else "")
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
@@ -6074,7 +6103,8 @@ def _last_words(installation, frame, away):
         return _closed_since(UpdateStore(installation), record) or "The change was refused. Nothing was changed.", 6
     if frame["state"] == "healthy":
         said = f"{_run_name(record) if record else 'The update'} is done, and all that it had to start is running."
-        left = (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record)) if record else ()
+        left = (_candidate_kept(record), _settings_files(record), _not_recorded(record),
+                _restart_notice_failed(record)) if record else ()
         return " ".join(filter(None, (said, away, *left))), 0
     if ended is not None:
         said, command = ended["message"], ended.get("next", _CONTINUE)

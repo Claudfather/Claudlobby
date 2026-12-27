@@ -172,6 +172,12 @@ def same_input(one: dict | None, other: dict | None) -> bool:
     return told(one) == told(other)
 
 
+def authored(effects: dict) -> set[str]:
+    """The settings files that a publication writes: the one a person changed with a reviewed edit, and each that the
+    update itself rewrites (``connector_conversion``). They stay the person's, so no update owns or removes them."""
+    return {*filter(None, [effects.get("authored_edit")]), *effects.get("rewritten", ())}
+
+
 @dataclass(frozen=True)
 class ConfigChange:
     target: str
@@ -215,7 +221,7 @@ class _FrozenConfiguration:
         while node["kind"] == "symlink":
             node = node["content"]
         digest = item["sha256"]
-        if isinstance(self, RenderedConfiguration) and self.effects.get("authored_edit") == str(path):
+        if isinstance(self, RenderedConfiguration) and str(path) in authored(self.effects):
             change = next((change for change in self.changes if change.target == str(path)), None)
             if (change is None or change.before != recorded["state"]
                     or node["kind"] != "file" or change.after.get("sha256") != digest):

@@ -234,12 +234,14 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
 
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
                              package=None, log=lambda message: None,
-                             validation_warning=None, declaration_edit=None) -> RenderedConfiguration:
+                             validation_warning=None, declaration_edit=None, rewritten=None) -> RenderedConfiguration:
     """Render candidate resources once with final installation paths, without a release seal.
 
     `root` and `package` name the computer itself. The list of teams may be
     empty, for a computer started with no team; then they are required and the
     plan holds the computer's own host resources only.
+    `rewritten` maps each settings file that this update rewrites by itself to its bytes now and then
+    (`connector_conversion`); it is published with the rest.
     """
     if fleet_paths:
         root = fleet_paths[0].root if root is None else root
@@ -252,17 +254,21 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
     return _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
-                                 validation_warning=validation_warning, declaration_edit=declaration_edit).freeze(revision)
+                                 validation_warning=validation_warning, declaration_edit=declaration_edit,
+                                 rewritten=rewritten).freeze(revision)
 
 
-def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit):
-    """Render the managed Git candidate using final runtime paths."""
+def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
+                          rewritten=None, as_it_was=False):
+    """Render the managed Git candidate using final runtime paths. With ``as_it_was`` the teams are read from the
+    ``rewritten`` files' bytes of now, and all else is as with the new ones: what differs then is what a bot gets."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
     manifests = {paths.fleet_yaml.resolve() for paths in fleet_paths}
     edited_path = declaration_edit[0] if declaration_edit is not None else None
     if edited_path is not None and edited_path not in manifests:
         raise PlanError("reviewed declaration is outside the original fleet scope")
+    edits = {**(rewritten or {}), **({edited_path: declaration_edit[1:]} if declaration_edit is not None else {})}
     if len(manifests) != len(fleet_paths):
         raise PlanError("duplicate fleet declaration in host plan")
     # Local declarations are host-owned. Vault discovery alone does not establish
@@ -282,12 +288,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         _inputs(builder, paths)
         fleet_content, fleet_digest = builder.input_snapshot(paths.fleet_yaml)
         projects_content, projects_digest = builder.input_snapshot(paths.projects_yaml)
-        if paths.fleet_yaml == edited_path:
-            _, original, replacement = declaration_edit
+        if paths.fleet_yaml in edits:
+            original, replacement = edits[paths.fleet_yaml]
             if fleet_content != original:
                 raise ConfigInputChanged("the reviewed declaration changed during rendering")
-            fleet_digest = builder.edit_declaration(edited_path, original, replacement)
-            fleet_content = replacement
+            fleet_digest = builder.edit_declaration(paths.fleet_yaml, original, replacement)
+            fleet_content = original if as_it_was else replacement
         elif fleet_content is None:
             if edited_path is not None:
                 raise ConfigInputChanged("a published team declaration disappeared during rendering")
@@ -343,6 +349,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         # renders again for a change before its approval, and publishes what was approved after it.
         "switches": {"host": switches.pop(None), "fleets": switches},
     }
+    if rewritten:
+        builder.effects["rewritten"] = sorted(map(str, rewritten))
     committed_trees = {}
     if edited_path is not None:
         builder.effects["authored_edit"] = str(edited_path)

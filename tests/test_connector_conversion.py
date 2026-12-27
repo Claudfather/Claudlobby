@@ -1,0 +1,501 @@
+"""An update puts one list ``connectors:`` into a team's settings file: by itself where no bot gets anything else, and after
+one yes where one would (#2156)."""
+
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import config_install as install, connector_conversion as conversion, git_update as updater, update_operation
+from claudlobby.active_config import snapshot_from_plan
+from claudlobby.commands import connector_keys
+from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError
+from claudlobby.config_staging import render_git_configuration
+from claudlobby.connector_lists import rewritten
+from claudlobby.git_update import UpdateError, read_update
+from claudlobby.published_state import changed_teams
+from tests.no_team_start import _commit, _run
+from tests.prepared_computer import put_back, saved_copies_unchanged  # noqa: F401
+from tests.test_add_team_or_bot import _config, _in_use
+from tests.test_config_install import _file, _publication_store
+from tests.test_config_staging import _write, staging_case  # noqa: F401 — a computer whose teams render for real
+from tests.test_git_update import update  # noqa: F401 — real managed checkout and dependency lock
+from tests.test_update_changed_file import _Cut, _closed, _running, _view
+
+TEAM = "    # What the whole team works with\n    mcp:\n      - posthog  # numbers\n      - gws: {instances: [work, home]}\n"
+BOT = "      integrations: [linear, posthog, style]\n"
+
+
+@pytest.fixture
+def case(staging_case):  # noqa: F811
+    """One team with the two lists, on a version that converts them."""
+    _write(staging_case.package.installation.source / "claudlobby/connector_conversion.py", "")
+    return _with(staging_case)
+
+
+def _with(case, team=TEAM, bot=BOT):
+    path = case.paths.fleet_yaml
+    text = path.read_text().replace("    channels: []\n", "    channels: []\n" + team)
+    path.write_text(text.replace("      skills: [stage-skill]\n", "      skills: [stage-skill]\n" + bot))
+    _write(path.parent / "library/integrations/style.md", "# Style\nWrite short sentences.\n")
+    return case
+
+
+def _store(case):
+    return SimpleNamespace(root=case.root, installation=case.package.installation, save=lambda _record: None)
+
+
+def _files(case, record=None, *paths):
+    return conversion.rewritten_files(_store(case), {} if record is None else record, case.package, [case.paths, *paths])
+
+
+def _said(record, root):
+    """What status says of the settings files after a finished update."""
+    return updater.status_view({**record, "phase": "done", "health_errors": {}, "maintenance": False, "config_committed": True,
+                                "stage_error": None, "data_root": str(root), "target": "a" * 40, "request_id": "r",
+                                "job_outcome": {"result": "finished"}})["finished"]["message"]
+
+
+def _asks(monkeypatch, answer):
+    """The person's terminal, or none for an ``answer`` of None. Returns what was shown and how often it asked."""
+    shown = SimpleNamespace(lines=[], asked=0)
+
+    @contextmanager
+    def terminal():
+        if answer is None:
+            raise connector_keys.NoTerminal("invalid_argument", "no terminal")
+
+        def ask(_prompt):
+            shown.asked += 1
+            return answer
+        yield SimpleNamespace(say=lambda *lines: shown.lines.extend(lines), ask=ask)
+    monkeypatch.setattr(connector_keys, "open_terminal", terminal)
+    return shown
+
+
+def _published(case, **options):
+    plan = render_git_configuration([case.paths], revision=case.package.source_revision, **options)
+    return plan, {path: value for path, value in conversion._made(SimpleNamespace(
+        changes={change.target: change for change in plan.changes},
+        contents={path.name: path.read_bytes() for path in (plan.directory / "files").iterdir()})).items()}
+
+
+def test_every_file_of_every_bot_is_as_before_and_nobody_is_asked(case, monkeypatch, tmp_path):
+    asked, path = _asks(monkeypatch, "no"), case.paths.fleet_yaml
+    record, old = {}, path.read_bytes()
+    files = _files(case, record)
+    new = old.replace(b"    mcp:\n", b"    connectors:\n").replace(
+        b"integrations: [linear, posthog, style]", b"connectors: [{linear: {server: false}}, posthog, style]")
+    assert files == {path: (old, new)} and record == {} and asked.asked == 0
+    before, was = _published(case)
+    now = {}
+    (case.root / "state/update-work/render").rename(tmp_path / "before")
+    plan, now = _published(case, rewritten=files)
+    # Bots, timers, units and host files: the same but for the fingerprint of the settings file that they were made from.
+    old_digest, new_digest = (next(change.after["sha256"] for change in plan.changes if change.target == str(path)),
+                              before.effects["fleet_sources"]["primary"]["fleet"]["sha256"])[::-1]
+    assert now.pop(str(path)) == ("file", path.stat().st_mode & 0o777, new)
+    assert {target: (kind, mode, content.replace(old_digest.encode(), new_digest.encode()))
+            for target, (kind, mode, content) in was.items()} == now
+    assert any(target.endswith("primary-manager/CLAUDE.md") for target in now) and any(
+        b"gws-home" in content for _, _, content in now.values())
+    # The committed configuration has the new text, and the file stays the person's: no update owns or removes it.
+    committed = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    assert committed["fleets"]["primary"]["fleet"] == new.decode()
+    assert str(path) not in {row["target"] for row in committed["owned_outputs"]}
+
+
+@pytest.mark.parametrize("own", [
+    {"mission_edit": {"kind": kind}} for kind in (None, "projects", "settings", "bot", "off")] + [
+    {"addition_scope": {"manifests": {}}}, {"initialization_scope": {}, "conversion_scope": {"selection": "x"}}])
+def test_an_update_with_a_persons_own_change_rewrites_nothing(case, own):
+    assert _files(case) and _files(case, dict(own)) == {}
+
+
+def test_the_update_that_brings_this_rewrites_nothing(case):
+    (case.package.installation.source / "claudlobby/connector_conversion.py").unlink()
+    assert _files(case) == {}
+
+
+def _link(case):
+    path = case.paths.fleet_yaml
+    path.rename(path.with_name("elsewhere.yaml"))
+    path.symlink_to("elsewhere.yaml")
+
+
+def _odd(case):
+    path = case.paths.fleet_yaml
+    path.write_text(path.read_text().replace("- posthog  # numbers", "- posthog:\n        linear:"))
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    (_link, "it is a link to another file"),
+    (lambda case: case.paths.fleet_yaml.parent.chmod(0o555), "nothing can be put beside it (Permission denied)"),
+    (_odd, "line 18 has an entry that `connectors:` has no form for"),
+])
+def test_a_file_that_has_to_stay_holds_nothing_up_and_is_told(case, change, why):
+    change(case)
+    record, path = {}, case.paths.fleet_yaml
+    try:
+        assert _files(case, record) == {}
+    finally:
+        path.parent.chmod(0o755)
+    assert record == {"lists_kept": {str(path): why}}
+    assert _said(record, case.root) == (
+        f"<data root>/fleet.yaml keeps its two lists, `mcp:` and `integrations:`: {why}. Both forms are read.")
+
+
+def test_a_file_outside_the_installation_stays(case, tmp_path):
+    from tests.test_config_staging import _fleet
+    outside = _fleet(case.root, tmp_path / "shared/other", "other", case.package)
+    outside.fleet_yaml.write_text(outside.fleet_yaml.read_text().replace("    channels: []\n", "    channels: []\n" + TEAM))
+    record = {}
+    assert list(_files(case, record, outside)) == [case.paths.fleet_yaml]
+    assert record["lists_kept"] == {
+        str(outside.fleet_yaml): "it lies outside this installation, where another computer may read it too"}
+
+
+def test_teams_that_cannot_be_rendered_as_they_are_say_so_themselves(case):
+    path = case.paths.fleet_yaml
+    path.write_text(path.read_text().replace("expertise: [stage-role]", "expertise: [nowhere]"))
+    record = {}
+    assert _files(case, record) == {} and record == {}
+
+
+def test_a_comparison_that_cannot_be_made_changes_nothing(case, monkeypatch):
+    real = conversion._render_configuration
+
+    def render(*args, **options):
+        if options["as_it_was"]:
+            return real(*args, **options)
+        raise PlanError("bot primary-worker: something is wrong")
+    monkeypatch.setattr(conversion, "_render_configuration", render)
+    record = {}
+    with pytest.raises(UpdateError) as caught:
+        _files(case, record)
+    assert str(caught.value) == ("it puts one list, `connectors:`, into fleet.yaml, and whether that changes something for a "
+                                 "bot can't be told: bot primary-worker: something is wrong")
+    assert record == {}
+
+
+def test_a_change_for_a_bot_is_shown_whole_and_asked_once(staging_case, monkeypatch):  # noqa: F811
+    # The old reader took one word for its letters, so this bot never had the guide.
+    _write(staging_case.package.installation.source / "claudlobby/connector_conversion.py", "")
+    case = _with(staging_case, team="", bot="      integrations: style\n")
+    record, yes = {}, _asks(monkeypatch, "yes")
+    path, old = case.paths.fleet_yaml, case.paths.fleet_yaml.read_bytes()
+    files = _files(case, record)
+    assert files == {path: (old, old.replace(b"integrations: style", b"connectors: [style]"))}
+    shown = "\n".join(yes.lines)
+    assert "  -       integrations: style\n  +       connectors: [style]" in shown
+    assert "runtime/bots/primary-worker/CLAUDE.md" in shown and "  + Write short sentences." in shown
+    assert "primary-manager" not in shown and "composed.json" not in shown
+    assert _files(case, record) == files and yes.asked == 1  # The same update prepares again after a download.
+    path.write_text(path.read_text() + "# edited\n")
+    _files(case, record)
+    assert yes.asked == 1  # What it changes is the same.
+    path.write_text(path.read_text().replace("      skills: [stage-skill]\n      integrations: style",
+                                             "      skills: [stage-skill]\n      integrations: linear"))
+    _files(case, record)
+    assert yes.asked == 2
+
+
+@pytest.mark.parametrize(("answer", "said"), [
+    (None, "it puts one list, `connectors:`, into fleet.yaml, and that changes something for a bot. To see every change and "
+           "answer, run claudlobby host update apply in a terminal on this computer. Until you say yes there, this computer "
+           "stays on its version and gets no later updates, security fixes included."),
+    ("", "you didn't say yes to what it changes in fleet.yaml. Until you do, this computer stays on its version and gets no "
+         "later updates, security fixes included. claudlobby host update apply shows the changes again and asks."),
+])
+def test_without_a_yes_the_update_says_what_that_means(staging_case, monkeypatch, answer, said):  # noqa: F811
+    _write(staging_case.package.installation.source / "claudlobby/connector_conversion.py", "")
+    case, record = _with(staging_case, team="", bot="      integrations: style\n"), {}
+    _asks(monkeypatch, answer)
+    before = case.paths.fleet_yaml.read_bytes()
+    with pytest.raises(UpdateError) as caught:
+        _files(case, record)
+    assert str(caught.value) == said and record == {"needs_yes": True}
+    assert case.paths.fleet_yaml.read_bytes() == before
+
+
+def test_both_renders_have_to_see_the_same_other_files(case, monkeypatch):
+    """A file that is saved between the two is no change of the bots, so both are made again."""
+    asked, real, seen = _asks(monkeypatch, "no"), conversion._render_configuration, []
+    role = case.root / "library/expertise/stage-role.md"
+
+    def render(*args, **options):
+        seen.append(options["as_it_was"])
+        if len(seen) == 2:
+            role.write_text("# Stage role\nRead the task twice.\n")
+        return real(*args, **options)
+    monkeypatch.setattr(conversion, "_render_configuration", render)
+    assert _files(case) and seen == [True, False] * 2 and asked.asked == 0
+
+
+# The writing. The settings file goes through the same journal as every other file of an update.
+
+OLD, NEW, EDITED = b"mcp: [posthog]\n", b"connectors: [posthog]\n", b"mcp: [posthog, gws]\n"
+
+
+@pytest.fixture
+def writing(update):  # noqa: F811
+    installation, revision, _, _ = update
+    root = installation.data_root
+    settings = _file(root / "local/acme/fleet.yaml", OLD, 0o640)
+    instructions = _file(root / "local/acme/runtime/ada/CLAUDE.md", b"old instructions\n")
+    builder = ConfigPlanBuilder(root, ("acme",), effects={"rewritten": [str(settings)]})
+    original, _ = builder.input_snapshot(settings)
+    builder.edit_declaration(settings, original, NEW)
+    builder.file(instructions, b"new instructions\n")
+    return SimpleNamespace(plan=builder.freeze(revision), installation=installation, settings=settings,
+                           instructions=instructions)
+
+
+def _apply(case):
+    with _publication_store(case.plan, case.installation) as store:
+        install.prepare_publication(case.plan, store)
+        assert install.apply_publication(case.plan, store) == "applied"
+        return next(row for row in store.load()["publication"]["rows"] if row.get("rewritten"))
+
+
+def _beside(case):
+    return {path.name: path.read_bytes() for path in case.settings.parent.iterdir()
+            if path.is_file() and path != case.settings}
+
+
+def test_the_old_file_itself_stays_beside_the_new_one(writing):
+    before = writing.settings.stat()
+    row = _apply(writing)
+    kept = writing.settings.with_name("fleet.yaml.before-connectors")
+    assert row["kept"] == str(kept) and _beside(writing) == {kept.name: OLD}
+    assert (kept.stat().st_ino, kept.stat().st_mode, kept.stat().st_mtime_ns) == (
+        before.st_ino, before.st_mode, before.st_mtime_ns)
+    assert writing.settings.read_bytes() == NEW and writing.settings.stat().st_mode == before.st_mode
+    assert writing.instructions.read_bytes() == b"new instructions\n"
+
+
+def test_a_taken_name_is_never_overwritten_and_stops_nothing(writing):
+    taken = {"fleet.yaml.before-connectors": b"an earlier one\n", "fleet.yaml.before-connectors-2": b"another\n"}
+    for name, content in taken.items():
+        _file(writing.settings.with_name(name), content)
+    row = _apply(writing)
+    assert Path(row["kept"]).name == "fleet.yaml.before-connectors-3"
+    assert _beside(writing) == {**taken, "fleet.yaml.before-connectors-3": OLD}
+
+
+def test_a_run_cut_off_anywhere_leaves_one_whole_file_and_the_next_goes_on(writing, monkeypatch):
+    """Every save, every link and every replacement is the last thing a run did, one after the other."""
+    left, real = [0], {name: getattr(install, name) for name in ("_save", "_replace")} | {"link": install.os.link}
+
+    def cut(name):
+        def step(*args, **options):
+            result = real[name](*args, **options)
+            left[0] -= 1
+            if left[0] == 0:
+                raise _Cut(name)
+            return result
+        return step
+    runs = 0
+    while True:
+        runs, left[0] = runs + 1, runs + 1
+        with monkeypatch.context() as patch, _publication_store(writing.plan, writing.installation) as store:
+            for name in ("_save", "_replace"):
+                patch.setattr(install, name, cut(name))
+            patch.setattr(install.os, "link", cut("link"))
+            try:
+                install.prepare_publication(writing.plan, store)
+                install.apply_publication(writing.plan, store)
+            except _Cut:
+                assert writing.settings.read_bytes() in (OLD, NEW)
+                assert writing.settings.read_bytes() == OLD or OLD in _beside(writing).values()
+        if left[0] > 0:
+            break
+        assert _apply(writing)["status"] == "applied"
+        assert writing.settings.read_bytes() == NEW and _beside(writing) == {"fleet.yaml.before-connectors": OLD}
+        _again(writing)
+    assert runs > 8
+
+
+def _again(case):
+    """The same update once more, from the files as they were."""
+    case.settings.unlink()
+    case.settings.with_name("fleet.yaml.before-connectors").rename(case.settings)
+    case.instructions.write_bytes(b"old instructions\n")
+    with _publication_store(case.plan, case.installation) as store:
+        record = store.load()
+        record.pop("publication")
+        store.save(record)
+        updater.shutil.rmtree(store.work / "publication")
+
+
+SAVED = ("<data root>/local/acme/fleet.yaml was saved while the update was at work, and it stays as it was saved. That isn't "
+         "in effect yet: the bots run with what the file said before. claudlobby host update apply takes it in.")
+
+
+@pytest.mark.parametrize("by", ["itself", "another file"])
+@pytest.mark.parametrize("when", ["before", "link", "linked", "replace"])
+def test_a_file_that_a_person_saves_meanwhile_stays_theirs(writing, monkeypatch, when, by):
+    """Whenever the save comes, the file has it afterwards, and no bot waits for that."""
+    saves, link, replace = [], install.os.link, install._replace
+
+    def save(now):
+        if now == when and not saves:
+            saves.append(now)
+            if by == "itself":
+                writing.settings.write_bytes(EDITED)
+            else:
+                _file(writing.settings.with_name("draft"), EDITED, 0o600).rename(writing.settings)
+
+    def linking(*args, **options):
+        save("link")
+        link(*args, **options)
+        save("linked")
+
+    def replacing(source, target):
+        if target == writing.settings:
+            save("replace")
+        replace(source, target)
+    monkeypatch.setattr(install.os, "link", linking)
+    monkeypatch.setattr(install, "_replace", replacing)
+    with _publication_store(writing.plan, writing.installation) as store:
+        install.prepare_publication(writing.plan, store)
+        save("before")
+        assert install.apply_publication(writing.plan, store) == "applied"
+        record = store.load()
+    assert saves and writing.instructions.read_bytes() == b"new instructions\n"
+    if (when, by) == ("replace", "another file"):
+        # The one moment that nothing can see: another file takes the name between the comparison and the replacement.
+        assert (writing.settings.read_bytes(), _beside(writing)) == (NEW, {"fleet.yaml.before-connectors": OLD})
+        return
+    assert writing.settings.read_bytes() == EDITED
+    assert _beside(writing) == ({"fleet.yaml.before-connectors": OLD} if (when, by) == ("linked", "another file") else {})
+    assert _said(record, writing.installation.data_root) == SAVED
+
+
+def test_a_save_and_a_cut_together_lose_nothing(writing, monkeypatch):
+    """Saved in the last instant, and the run was cut off before it saw that."""
+    replace = install._replace
+
+    def replacing(source, target):
+        if target != writing.settings:
+            return replace(source, target)
+        writing.settings.write_bytes(EDITED)
+        replace(source, target)
+        raise _Cut("replaced")
+    with monkeypatch.context() as patch, _publication_store(writing.plan, writing.installation) as store:
+        patch.setattr(install, "_replace", replacing)
+        install.prepare_publication(writing.plan, store)
+        with pytest.raises(_Cut):
+            install.apply_publication(writing.plan, store)
+    assert (writing.settings.read_bytes(), _beside(writing)) == (NEW, {"fleet.yaml.before-connectors": EDITED})
+    assert _apply(writing)["status"] == "left"
+    assert (writing.settings.read_bytes(), _beside(writing)) == (EDITED, {})
+
+
+@pytest.mark.parametrize("name", ["link", "replace", "mkdtemp"])
+def test_a_disk_that_refuses_holds_no_bot_back(writing, monkeypatch, name):
+    owner = install.tempfile if name == "mkdtemp" else install.os
+    real = getattr(owner, name)
+
+    def refuse(*args, **options):
+        if any(str(part).startswith(str(writing.settings)) for part in args) or (
+                str(options.get("dir")) == str(writing.settings.parent)):
+            raise OSError(28, "No space left on device")
+        return real(*args, **options)
+    monkeypatch.setattr(owner, name, refuse)
+    row = _apply(writing)
+    assert (row["status"], row["left"]) == ("left", "No space left on device")
+    assert writing.settings.read_bytes() == OLD and _beside(writing) == {}
+    assert writing.instructions.read_bytes() == b"new instructions\n"
+    assert _said({"publication": {"rows": [row]}}, writing.installation.data_root) == (
+        "<data root>/local/acme/fleet.yaml couldn't be replaced (No space left on device), so it keeps its two lists, `mcp:` "
+        "and `integrations:`. Nothing is different for a bot. claudlobby host update apply tries again.")
+
+
+# A whole computer: the team runs, and an ordinary update goes through all its steps.
+
+def _converts(_folder, monkeypatch):
+    """A running team, on a version that converts its settings from the next update on."""
+    case = _in_use(None, monkeypatch)
+    head = updater._head(case.installation)
+    _file(case.installation.source / "claudlobby/connector_conversion.py", b"# fixture: it is there\n")
+    brings = _commit(case.installation, "It converts")
+    _run(["git", "-C", case.installation.source, "checkout", "--quiet", head], case.root)
+    before = _settings(case).read_bytes()
+    assert case.update(brings)["phase"] == "done" and _settings(case).read_bytes() == before
+    return case
+
+
+def _settings(case):
+    return Path(_config(case)["fleets"]["web-app"]["manifest"])
+
+
+def _on_a_computer(monkeypatch, line=None):
+    """That computer, its file and what is in it. ``line`` is written in for the first bot, and an update takes it in."""
+    case = put_back("converts", _converts, monkeypatch)
+    path = _settings(case)
+    if line:
+        text = path.read_text()
+        first = next(one for one in text.splitlines() if one.strip().startswith("expertise:"))
+        path.write_text(text.replace(first, f"{first[:len(first) - len(first.lstrip())]}{line}\n{first}", 1))
+    return case, path, path.read_bytes()
+
+
+def test_an_update_rewrites_the_file_and_says_where_the_old_one_is(monkeypatch):
+    case, path, before = _on_a_computer(monkeypatch, "mcp: [posthog]  # numbers")
+    assert case.update(case.add_target())["phase"] == "done" and _running(case)
+    assert path.read_bytes() == rewritten(before, lambda _name: True) != before
+    assert path.with_name("fleet.yaml.before-connectors").read_bytes() == before
+    assert _config(case)["fleets"]["web-app"]["fleet"] == path.read_text()
+    assert updater._settings_files(read_update(case.installation)) == (
+        "<data root>/local/web-app/fleet.yaml has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
+        "Nothing changed for a bot. The file from before is beside it: fleet.yaml.before-connectors.")
+
+
+def test_a_file_saved_while_the_bots_go_down_is_in_effect_after_the_next_update(monkeypatch):
+    case, path, before = _on_a_computer(monkeypatch)
+    compared, edited = rewritten(before, lambda _name: True), before + b"# saved meanwhile\n"
+    real = update_operation.apply_publication
+
+    def saves(*args):
+        path.write_bytes(edited)
+        return real(*args)
+    with monkeypatch.context() as patch:
+        patch.setattr(update_operation, "apply_publication", saves)
+        assert case.update(case.add_target())["phase"] == "done" and _running(case)
+    assert path.read_bytes() == edited and _config(case)["fleets"]["web-app"]["fleet"] == compared.decode()
+    assert "saved while the update was at work" in updater._settings_files(read_update(case.installation))
+    assert changed_teams(_config(case)) == ["web-app"]  # So ``host update apply`` says that this team changed.
+    assert case.update(case.add_target("The next one"))["phase"] == "done"
+    assert path.read_bytes() == compared + b"# saved meanwhile\n" == _config(case)["fleets"]["web-app"]["fleet"].encode()
+    assert path.with_name("fleet.yaml.before-connectors").read_bytes() == edited
+
+
+def test_without_a_yes_nothing_changes_and_with_it_the_update_goes_through(monkeypatch):
+    case, path, before = _on_a_computer(monkeypatch, "integrations: linear")
+    stands, config, states = read_update(case.installation), _config(case), dict(case.native.states)
+    later = case.add_target()
+    for answer in (None, "no"):
+        _asks(monkeypatch, answer)
+        with pytest.raises(UpdateError) as caught:
+            updater.apply_or_continue(case.installation, target=later)
+        said = str(caught.value)
+        assert said.startswith(f"The update to {later} needs your yes: ") and "security fixes included" in said
+        assert "claudlobby host update apply" in said and said.endswith("Nothing was stopped, and the update was closed.")
+        _closed(case, stands)
+        assert _config(case) == config and case.native.states == states and path.read_bytes() == before
+        assert not path.with_name("fleet.yaml.before-connectors").exists() and said in _view(case)["closed"]["message"]
+    notes = [updater._read_closed(case.root / "state", note.stem) for note in (case.root / "state/closed-updates").glob("*.json")]
+    assert notes and all(note["needs_yes"] for note in notes)
+    _asks(monkeypatch, "yes")
+    assert case.update(later)["phase"] == "done" and path.read_bytes() == rewritten(before, lambda _name: True) != before
+    assert "You said yes to what that changed." in updater._settings_files(read_update(case.installation))
+
+
+def test_a_changed_input_is_still_the_updates_own_affair(case, monkeypatch):
+    def changes(*_args, **_options):
+        raise ConfigInputChanged("input changed during rendering: x")
+    monkeypatch.setattr(conversion, "_render_configuration", changes)
+    with pytest.raises(ConfigInputChanged):
+        _files(case)
