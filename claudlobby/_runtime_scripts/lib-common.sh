@@ -5591,6 +5591,32 @@ session_command_status() {
     return "$rc"
 }
 
+# fresh_handoff_verdict <handoff file> <bot_dir>
+# Whether a fresh session is told to read this saved handoff, in _FRESH_HANDOFF:
+# read, too_old, no_command, or none (no file, or no time to judge it by).
+# _FRESH_HANDOFF_AGE is its age in seconds, empty for none; at
+# _FRESH_HANDOFF_LIMIT seconds it is too old. The one place for this rule:
+# fresh_session_resume below follows it at the start, and `bot restart --fresh`
+# asks it before the stop (svc_bot_fresh_handoff, #1638).
+fresh_handoff_verdict() {
+    local handoff="$1" epoch=""
+    _FRESH_HANDOFF=none
+    _FRESH_HANDOFF_AGE=""
+    _FRESH_HANDOFF_LIMIT="${RESUME_MAX_AGE_S:-86400}"
+    case "$_FRESH_HANDOFF_LIMIT" in ''|*[!0-9]*) _FRESH_HANDOFF_LIMIT=86400 ;; esac
+    [ -f "$handoff" ] || return 0
+    epoch="$(session_md_handoff_epoch "$handoff" || true)"
+    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
+    _FRESH_HANDOFF_AGE="$(( $(date +%s) - epoch ))"
+    if [ "$_FRESH_HANDOFF_AGE" -ge "$_FRESH_HANDOFF_LIMIT" ]; then
+        _FRESH_HANDOFF=too_old
+    elif _session_command_resolve "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" "$2"; then
+        _FRESH_HANDOFF=read
+    else
+        _FRESH_HANDOFF=no_command
+    fi
+}
+
 # fresh_session_resume <mode> <bot_dir> <socket> <session> <log> <ticks> [<session_id>]
 # A fresh native session (`bot restart --fresh`, or any launch that mints a new
 # UUID) first restores the bot's saved handoff, so a fresh session means an
@@ -5604,23 +5630,21 @@ session_command_status() {
 # is submission evidence only, never a completed resume.
 fresh_session_resume() {
     local mode="$1" bot_dir="$2" socket="$3" session="$4" log="$5" ticks="$6" sid="${7:-}"
-    local handoff="$2/.claude/session.md" max_age="${RESUME_MAX_AGE_S:-86400}" epoch=""
+    local handoff="$2/.claude/session.md"
     local command="${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}"
     [ "$mode" = fresh ] || return 0
     if [ -n "$sid" ]; then
         handoff="$(handoff_files resume "$bot_dir" "$sid" || true)"
         handoff="${handoff%%$'\n'*}"
     fi
-    [ -f "$handoff" ] || return 0
-    case "$max_age" in ''|*[!0-9]*) max_age=86400 ;; esac
-    epoch="$(session_md_handoff_epoch "$handoff" || true)"
-    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
-    if [ "$(( $(date +%s) - epoch ))" -ge "$max_age" ]; then
+    fresh_handoff_verdict "$handoff" "$bot_dir"
+    if [ "$_FRESH_HANDOFF" = none ]; then return 0; fi
+    if [ "$_FRESH_HANDOFF" = too_old ]; then
         printf '%s RESUME SKIP — fresh session; handoff older than %ss, starting clean\n' \
-            "$(ts_iso)" "$max_age" >> "$log"
+            "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
         return 0
     fi
-    if ! _session_command_resolve "$command" "$bot_dir"; then
+    if [ "$_FRESH_HANDOFF" = no_command ]; then
         printf '%s RESUME SKIP — fresh session and handoff, but no resume command [%s]; it stays at %s\n' \
             "$(ts_iso)" "$_SESSION_COMMAND_STATUS" "$handoff" >> "$log"
         emit_fleet_event resume_skipped startup \

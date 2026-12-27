@@ -210,21 +210,47 @@ def test_a_session_that_went_down_in_a_turn_says_so(team):
     assert f"alice: {said}" in table and said in format_bot_detail(bot)
 
 
-def test_a_look_that_got_no_answer_says_nothing_about_the_turn(team):
+def slow(command):
+    raise subprocess.TimeoutExpired(command, 5)
+
+
+def missing(command):
+    raise FileNotFoundError(command[0])
+
+
+def gone(command):
+    return subprocess.CompletedProcess(command, 1)
+
+
+@pytest.mark.parametrize("tmux", [slow, missing])
+def test_a_look_that_got_no_answer_says_nothing_about_the_turn(team, tmux):
     """On a slow computer tmux may not answer in time, and the session of a busy bot is still there."""
-    def slow(command):
-        raise subprocess.TimeoutExpired(command, 5)
-
-    def missing(command):
-        raise FileNotFoundError(command[0])
-
     team.mark(".turn-open", HOUR)
-    for tmux in (slow, missing):
-        bot, row, table = team.alice(up=False, tmux=tmux)
-        assert row["turn"] is None, tmux.__name__
-        assert "middle of a turn" not in table + format_bot_detail(bot)
-    gone = team.alice(up=False, tmux=lambda command: subprocess.CompletedProcess(command, 1))
-    assert gone[1]["turn"]["state"] == "cut_off", "tmux answered: there is no such session"
+    bot, row, table = team.alice(up=False, tmux=tmux)
+    assert row["turn"] is None
+    assert "middle of a turn" not in table + format_bot_detail(bot)
+    assert team.alice(up=False, tmux=gone)[1]["turn"]["state"] == "cut_off", "tmux answered: no such session"
+
+
+@pytest.mark.parametrize("tmux", [slow, missing])
+def test_a_look_that_got_no_answer_is_unknown_and_not_down(team, tmux):
+    bot, row, table = team.alice(tmux=tmux)
+    assert (row["state"], row["session_undetermined"], row["tmux_alive"]) == ("unknown", True, False)
+    line = next(line for line in table.splitlines() if " alice " in line)
+    assert line.split()[:5] == ["?", "alice", "unknown", "up", "?"], "neither the sign nor the word of a dead bot"
+    said = "its session did not answer, so whether it runs is not known"
+    assert f"alice: {said}" in table and said in format_bot_detail(bot)
+    assert "0/2 up, 2 undetermined" in table, "the bots missing from the count are not said to be down"
+    assert team.alice(only="alice", tmux=tmux)[1]["state"] == "unknown", "bot status reads the same"
+    team.updating()
+    assert team.alice(tmux=tmux)[1]["state"] == "unknown", "nobody saw that it is down for the update"
+
+
+def test_an_answer_that_there_is_no_session_stays_down(team):
+    bot, row, table = team.alice(up=False, tmux=gone)
+    assert (row["state"], row["session_undetermined"]) == ("down", False)
+    assert next(line for line in table.splitlines() if " alice " in line).split()[0] == "x"
+    assert "did not answer" not in table + format_bot_detail(bot)
 
 
 # --- the pulse's own row ---------------------------------------------------------------

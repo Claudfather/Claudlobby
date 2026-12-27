@@ -10,6 +10,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Question | Where to look | Command |
 |----------|---------------|---------|
 | Is the fleet healthy? | Fleet status dashboard | `claudlobby fleet status` |
+| Which bot of the team needs a person? | BOTS in the manager's full brief: the facts of `fleet status`, those that need a person first | `claudlobby brief --bot <manager>`. In `--json`, `bot` is the name of the bot the brief is for, and `bots` is the team's state |
 | What happened recently? | The plane (`state/plane/plane.db`) | `claudlobby event list --critical --limit 20` |
 | Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
 | Why did a bot restart? | Keepalive events + journal | `claudlobby event list --bot <bot> --type keepalive_restart` |
@@ -19,6 +20,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | What's the bot doing right now? | tmux pane | `tmux -L "$(tmux_socket_for_bot runtime/bots/<bot>)" capture-pane -t <bot> -p \| tail -10` |
 | Which version of Claudlobby was here at a given time? | Git's log of the installation and what the updater keeps | `claudlobby host update history` lists them all; `claudlobby host update history --as-of 2026-05-03T00:00:00+02:00` names one |
 | Did the computer restart, and had an orderly shutdown begun before it? | The plane's record of each start | `claudlobby host boots` |
+| Did a timed job miss its planned run? | The service manager and the record of starts | `claudlobby host job status` |
 | How long has the fleet been up? | Uptime metrics | `claudlobby fleet uptime` |
 | What work completed? | The plane's fleet reports | `claudlobby --json fleet reports list --status completed --since "$CUTOFF"` (`CUTOFF` must be an offset-bearing RFC3339 instant derived for the intended window; follow `next_cursor`) |
 | What did a manager decide at its last check-in, and why? | The plane (the check-in's `checkin_decision` rows, joined through `checkin_dispatch` to the task's status) | `claudlobby --json --fleet <F> checkin list --bot <b> --last`; inspect `data.items[0]` |
@@ -75,6 +77,28 @@ records: it sends nothing and changes nothing on the computer. It is kept for go
 - **Reading the system journal** takes the right to do so. Without it the end of a start is `not known`.
 - **On a Mac** the answer comes from `last` and is about the start just before this one, also when that start is not on
   record. No count of starts between is given, and the clock cannot be asked, so each row says `clock not confirmed`.
+
+## Timed jobs that were missed
+
+`claudlobby host job status` lists the timed jobs of this computer and of the selected team (of every team when none is
+selected): when each was last planned to run, when it last ran, and whether the planned run was missed. `--json` has the
+same for a script. `claudlobby host doctor` adds one line, `job runs`, which warns for a missed run and for something
+it cannot read. It only reads.
+
+- **Daily and weekly jobs are judged.** A job that runs by interval shows its last run only: it goes on by itself.
+  A planned time is judged once the timer's random delay and 15 minutes more are past.
+- **`missed (computer off)`**: the record of starts shows the computer off at the planned time. **`missed (computer was
+  on)`** (Linux): the timer has been active since before the planned time, and the job did not run.
+- **After a shutdown that was not clean** the last thing on record can be well before the computer stopped, so the time
+  it was off is counted from an hour after that: a run planned in that hour is not called `missed (computer off)`.
+- **`caught up`**: the computer was off at the planned time and the job ran afterwards; the row gives both times. On
+  Linux a job with `Persistent=true` in its timer is caught up after the start, once its random delay has passed; until
+  then its row can read `missed (computer off)`.
+- **`not known`** is never taken to mean that the job ran, and the row says why. On Linux the last run is the job
+  service's own start time, which lasts until the computer starts again. An update starts each job's timer without
+  running the job and that drops the start time, so those rows read `not known` until the next run.
+- **On a Mac** a daily or weekly job that fell into a time the computer was off reads `not known`: no last run is on
+  record there, and the record of starts cannot confirm a Mac's clock.
 
 ## Event Data Flow
 
@@ -151,7 +175,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `tool_call` | vitals | Bot used a tool: `tool`, `event` (`PreToolUse` or `PostToolUse`) and `session`, and on a Skill call `skill`, the skill's name as the call gives it (for example `claudna:session`), never the call's arguments. High volume: filter or skip in queries |
 | `keepalive_restart`, `keepalive_skip`, `keepalive_reload`, `bridge_heal` | keepalive | A keepalive transition: it restarted a dead session, declined a restart (the session reappeared, a crash loop, a boot in flight), sent an idle bot `/reload-plugins` and `/reload-skills`, or bounced or reset a dark Telegram bridge. The per-tick verdict (BUSY, IDLE, HELD, LIMIT, UNKNOWN) rides the `bot.heartbeat` sample, not an event |
 | `bot_session_started` | startup | `start-bot.sh` started a session. `cause`: `watchdog` (keepalive), `operator` (`bot start` or `bot restart`), `rolling`, `weekly`, `update` (the host update's restore), `retry` (systemd retrying a failed start), `boot` (the first start after a reboot) or `unattributed` (none of these could be proved). `conversation`: `resume` or `fresh`. The fleet digest counts them per bot, by cause |
-| `bot_restarted` | lifecycle | A restart through `bot restart` is over: a person's or a lead's, a bot's own, one of `fleet restart`, the rolling or the weekly restart, or one that a connector change asked for. `by`: who asked, as the command found it: `operator`, or the bot (`bot:<fleet>/<bot>`). `cause`: the word its `bot_session_started` has. `fresh`: `true` for a new session, `false` where the bot carries on with its own. `ready`: `false` when the command could not prove that the bot came up again. A restart by keepalive, by a host update or by the service manager has no such row: its `bot_session_started` names the cause |
+| `bot_restarted` | lifecycle | A restart through `bot restart` is over: a person's or a lead's, a bot's own, one of `fleet restart`, the rolling or the weekly restart, or one that a connector change asked for. `by`: who asked, as the command found it: `operator`, or the bot (`bot:<fleet>/<bot>`). The rolling and the weekly restart read `operator` too: only `cause` tells them from a person. `cause`: the word its `bot_session_started` has. `fresh`: whether a new session was asked for; `conversation` in that `bot_session_started` says what the bot got. `ready`: `false` when the command could not prove that the bot came up again. A restart by keepalive, by a host update or by the service manager has no such row: its `bot_session_started` names the cause. Nor has one whose command was itself cut off (Ctrl-C, a time limit) while it waited for the bot to come up |
 | `usage_limit_hit` | hook | `usage-limit-hook.sh` (StopFailure): a claude.ai usage limit ended the bot's turn. `limit_line` is Claude Code's own line, with the reset time it printed (#996) |
 | `turn_failed` | hook | An API error ended a turn of the bot's, so the bot sits idle in the middle of its task until something reaches it (#3126). Its own `StopFailure` hook records one row for each such turn. Data: `error`, Claude Code's name for it: `server_error` (an overloaded service too), `billing_error`, `max_output_tokens` and others. A usage limit and a refused sign-in are not among them: they have their own records and alerts. While nothing has come after such a turn, the pulse tells the manager, once for each and for a day at most. It tells the same turn again only while the line has reached nobody, after one that stayed in the manager's input box was submitted by hand, or after the bot was stopped and started again: a sweep that finds it stopped forgets what was told. The manager's own goes where `activity_stuck` goes. Its pane is told again only after the manager has called a tool or ended a turn normally, after a restart that resumes its session, or after six hours: the line starts a turn, which fails too while the error lasts. The fleet's alert channel gets it once until a turn has ended normally or a sweep finds the manager stopped. The remedy is one message to the bot |
 | `keepalive_limit_resume` | keepalive | keepalive's one resume for a limit's reset (`KEEPALIVE_LIMIT_RESUME_ENABLED=1`): `menu` (`confirmed` when it chose the menu's wait option, "Stop and wait for limit to reset" or "Wait for limit to reset", by its exact label first, else `none`) and `outcome` (`submitted`, `unsubmitted`, `send-failed`, or why it stopped) |

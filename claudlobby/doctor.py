@@ -1870,6 +1870,20 @@ def check_goal_binding(
 # ----------------------------------------------------------------------
 
 
+def check_job_runs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Whether the computer's and this team's daily and weekly jobs ran when they were planned (#1597)."""
+    if paths.package.installation is None:
+        return
+    from . import job_runs
+
+    try:
+        line = job_runs.summary(job_runs.survey(paths.root, paths.package, fleet.name))
+    except Exception:  # noqa: BLE001 — a health command says what it cannot read and goes on
+        line = ("warn", "whether timed jobs were missed is not known: the applied settings cannot be read")
+    if line:
+        report.add("job runs", *line)
+
+
 def run_doctor(fleet: FleetConfig, paths: Paths, *,
                delivery: bool = True, live: bool = False, claude=None) -> DoctorReport:
     """Run all doctor checks and return the report. Only ``live`` lets the
@@ -1911,6 +1925,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_services(fleet, paths, report)
     check_update(paths, report)
     check_jobs(fleet, paths, report)
+    check_job_runs(fleet, paths, report)
     check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
     check_workstream_residual(fleet, paths, report)
