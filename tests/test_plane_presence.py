@@ -133,6 +133,23 @@ def test_a_step_is_said_beside_the_verdict_and_never_changes_it(live, marks, sto
     assert (r.step, r.presence) == (says, presence)
 
 
+@pytest.mark.parametrize("live, marks, said", [
+    ("up", ("running", NOW.timestamp() - 4.25), "2026-09-02T11:59:55.750Z"),
+    ("up", ("running", NOW.timestamp()), "2026-09-02T12:00:00.000Z"),
+    ("up", ("running", NOW.timestamp() + 0.5), None),       # from the future
+    ("up", ("running", 1e300), None),
+    ("up", ("running", -5.0), None),
+    ("up", ("running", 0), None),                           # nobody can say
+    ("up", ("none", NOW.timestamp() - 4), None),            # that is when it ended
+    ("up", None, None),
+    ("down", ("running", NOW.timestamp() - 4), None),       # crashed in a step
+])
+def test_an_open_step_says_when_input_last_reached_it(live, marks, said):
+    pane = {**_pane("f", "erlich", live), "captured_ago_s": 1.0, "no_turn": False}
+    (r,) = derive_presence([_hb(BOT, "BUSY")], [pane], now=NOW, marks={BOT: marks} if marks else {})
+    assert r.step_input_at == said
+
+
 def test_a_quiet_recording_is_stale_not_its_last_guess():
     """Up per the live poll, but the recorded half went dark past the
     horizon — render stale, never the stale BUSY/IDLE verdict."""
