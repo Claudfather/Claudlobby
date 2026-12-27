@@ -1,0 +1,3 @@
+### Fixed — an expected "no" is no script error on a Mac
+
+On a Mac, the runtime scripts could record critical `script_error` events while nothing was wrong, for example when a bot's bridge was gone, when somebody had scrolled up in a bot's pane while a message arrived, or when a checkout had no remote. The script took the "no" and went on, but macOS's bash 3.2 recorded it all the same. These places record nothing now. What the scripts decide and how they end is the same as before. A command that really fails in one of these places, where the script takes that as a "no", no longer adds a `script_error` on a Mac either, as on Linux (#1707, #1594).

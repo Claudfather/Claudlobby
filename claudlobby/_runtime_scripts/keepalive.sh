@@ -674,7 +674,7 @@ _compact_turn_since() {
     local marker at
     [ ! -e "$BOT_DIR/data/.turn-open" ] || return 0
     for marker in .turn-input .turn-ended; do
-        at=$(stat_mtime "$BOT_DIR/data/$marker" 2>/dev/null) || continue
+        at=$(trap - ERR; stat_mtime "$BOT_DIR/data/$marker" 2>/dev/null) || continue
         [ "$at" -lt "$1" ] || return 0
     done
     return 1

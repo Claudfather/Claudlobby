@@ -1,0 +1,3 @@
+### Fixed — no command succeeds on an assignment that the expiry has just closed
+
+`plane expire` closes assignments whose deadline passed long ago, and their tasks go back to the queue. When it did so just between a command's check and its write, the command still answered `committed`, and the same work could be handed to a second bot. `assignment accept`, `progress`, `block`, `return`, `complete`, `fail` and `reschedule`, and `task reassign`, now check again in the moment they write. If the expiry was faster, they record nothing and answer with a conflict that says what happened and what to do next (#4141).
