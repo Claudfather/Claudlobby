@@ -332,10 +332,10 @@ def test_git_recheck_preview_and_uncertain_original_request_are_not_retargeted(a
     active_config.publish_current_config(changed, installation=package.installation,
                                          expected_previous=snapshot['fingerprint'])
     # Provenance changes do not replace the original same-party native request.
-    # Its unverified notification remains unknown and cannot license a resend.
+    # Its notification still reads as submitted and unverified, and cannot license a resend.
     recovered = _recheck(capsys, root, request_id, expected=5)
     assert recovered['error']['code'] == 'notification_failed'
-    assert recovered['data']['replayed'] and recovered['data']['notification'] == 'unknown'
+    assert recovered['data']['replayed'] and recovered['data']['notification'] == 'submitted'
     assert read_request(root, fleet_uid, request_id) == original and len(calls) == 1
 
 

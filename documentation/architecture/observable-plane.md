@@ -696,7 +696,7 @@ program keeps refusing.
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
 | `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
-| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
+| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. With more than eight they take turns: first those not asked about yet for their current assignment, then the one whose last ask is the longest ago. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
 
 Dormancy is a compose-time fact where the composer can make it one (an unarmed
 `unit: service` job composes NO units) and a self-gate where it cannot (host
@@ -827,8 +827,11 @@ bookkeeping surface to reconcile.
    `source_ref = task-recheck:<task_id>:<current_assignment_id|queued>:<request_id>`,
    so there is no timer state file to lose. Each named row has a committed
    communication fact, but only the primary digest has a physical transmission;
-   the other rows have no individual delivery proof. A known failed send is
-   eligible on the next tick. A submitted digest holds rows for the repeat
+   the other rows have no individual delivery proof. One message names at most
+   eight rows, and with more of them they take turns: first those not asked about
+   yet for their current assignment, then the one whose last ask is the longest
+   ago. A known failed send is eligible on the next tick, and counts as an ask
+   for its turn. A submitted digest holds rows for the repeat
    window; an uncertain attempt or missing readable receipt holds them for
    inspection rather than implying delivery. Replaying the same request UUID
    never sends again.
