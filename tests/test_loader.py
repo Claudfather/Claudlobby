@@ -5,7 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from textwrap import dedent
 
+import pytest
 
+from claudlobby import loader
+from claudlobby.composer import render_bot_files
+from claudlobby.config import load_fleet_snapshot
 from claudlobby.loader import (
     _demote_headings,
     _derive_title,
@@ -20,6 +24,8 @@ from claudlobby.loader import (
     parse_frontmatter,
     parse_guardrail_permissions,
 )
+from claudlobby.paths import Paths
+from tests.package_fixtures import git_package
 
 
 # ── parse_frontmatter ────────────────────────────────────────────────
@@ -110,6 +116,67 @@ class TestFrontmatterError:
     def test_missing_closing_fence_reported(self):
         err = frontmatter_error("---\ntitle: Oops\nno close")
         assert err is not None and "closing" in err
+
+
+class TestEachHeadIsReadOnce:
+    """``_parsed`` keeps what a text held, so nobody may notice that it does."""
+
+    @pytest.fixture(autouse=True)
+    def read(self, monkeypatch):
+        """The texts that were really read, from an empty start."""
+        texts, real, kept = [], loader.yaml.safe_load, loader._parsed
+        monkeypatch.setattr(loader.yaml, "safe_load", lambda text: texts.append(text) or real(text))
+        kept.cache_clear()
+        yield texts
+        kept.cache_clear()
+
+    def test_by_its_text(self, read):
+        for body in ("One.", "Two."):
+            assert parse_frontmatter(f"---\ntitle: X\n---\n\n{body}") == ({"title": "X"}, body)
+        assert parse_frontmatter("---\ntitle: Y\n---\n\nOne.") == ({"title": "Y"}, "One.")
+        assert read == ["title: X\n", "title: Y\n"]
+        assert loader._parsed.cache_info().maxsize == 1024
+
+    def test_everybody_gets_their_own(self, read):
+        text = "---\nallow: &same\n  - Read\nmore:\n  deny: [Edit]\n  allow: *same\n---\n\nBody."
+        first, _ = parse_frontmatter(text)
+        first["allow"].append("Write")
+        first["more"]["deny"].clear()
+        first["title"] = "Mine"
+        assert parse_frontmatter(text)[0] == {"allow": ["Read"], "more": {"deny": ["Edit"], "allow": ["Read"]}}
+        assert len(read) == 1
+
+    @pytest.mark.parametrize("head,why", [
+        ("description: `x` bad\n", "malformed YAML frontmatter: "), (": [invalid yaml\n", "malformed YAML frontmatter: "),
+        ("- a\n- b\n", "frontmatter is not a mapping (got list)"), ("plain\n", "frontmatter is not a mapping (got str)")])
+    def test_a_malformed_one_says_the_same_each_time(self, read, caplog, head, why):
+        text = f"---\n{head}---\n\nBody."
+        said = [frontmatter_error(text) for _ in range(3)]
+        assert said[0].startswith(why) and said == said[:1] * 3
+        assert [parse_frontmatter(text) for _ in range(3)] == [({}, "Body.")] * 3
+        assert [row.getMessage() for row in caplog.records] == [f"malformed frontmatter ({said[0]}); dropping the block"] * 3
+        assert read == [head]
+
+    def test_what_raises_is_not_kept(self, read):
+        text = "---\nwhen: 2026-13-45\n---\n\nBody."
+        for _ in range(2):
+            with pytest.raises(ValueError, match="month must be in 1..12"):
+                parse_frontmatter(text)
+        assert len(read) == 2
+
+    def test_a_team_of_eight_is_rendered_the_same(self, tmp_path, monkeypatch):
+        package = git_package(tmp_path / "data")
+        paths = Paths(root=tmp_path / "data", fleet_dir=tmp_path / "data", package=package)
+        team = package.seeds / "examples/teams/online-store/fleet.yaml"
+        fleet, _ = load_fleet_snapshot(tmp_path / "fleet.yaml", team.read_bytes(), None)
+
+        def rendered():
+            return {name: render_bot_files(bot, fleet, paths, boot_delay_s=0, cascade={}) for name, bot in fleet.bots.items()}
+        kept, first = rendered(), loader._parsed.cache_info()
+        assert len(kept) == 8 and first.hits > 5 * first.misses > 0
+        assert rendered() == kept and loader._parsed.cache_info().misses == first.misses
+        monkeypatch.setattr(loader, "_parsed", loader._parsed.__wrapped__)
+        assert rendered() == kept
 
 
 # ── _derive_title ────────────────────────────────────────────────────
