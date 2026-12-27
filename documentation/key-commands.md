@@ -161,6 +161,15 @@ to restart the bots that still have the old one, and restart only those you name
   get them. It takes none that a line of a `.env` may set already in a form that it cannot read, and none that a bot with
   another key would get too, and says why. In the second case it names the command that takes the key, and what goes with it,
   for one bot alone.
+- **Addresses.** Some values say where a key is sent, such as `HA_URL` for Home Assistant. When one changes, the keys that
+  the bots have already go to the new address too. The summary shows that address in full, and names each such key and the
+  bots that will send it there. Such a key is sent nowhere new before your `yes`: `set` tests it there right after the
+  save, before it offers the restarts. A key that you give in the same command is tested before the question, as always. A
+  bot with a key of its own keeps that one, so the summary names that key too. `remove` says the same when a removal
+  uncovers another level's address or the provider's usual one. A password in an address, and
+  what follows a `?`, are not shown. When nothing says whether a value is an address, the summary says what follows if it is one.
+- **Values with a form.** `set` asks again for a value that its provider's test would not take, such as a Snowflake account
+  name with a space, and says what the value is. One from `--stdin` or a file is refused for the same reason.
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
   them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
 - **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
