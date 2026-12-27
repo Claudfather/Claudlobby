@@ -180,6 +180,23 @@ def test_new_staged_and_announced_files_are_told_apart(tmp_path):
         "Run `git rm --cached FILE` for each, then add them to the vault's .gitignore."))]
 
 
+def test_an_order_file_that_is_gone_does_not_stop_the_look(tmp_path):
+    vault = repository(tmp_path / "vault", new=("id_rsa",))
+    git(vault, "add", "id_rsa")
+    git(vault, "config", "diff.orderFile", str(tmp_path / "gone"))
+    assert rows(vault)[0][1].startswith(f"{vault}: id_rsa has the name of a key or credential file and is staged, ")
+
+
+def test_a_staged_submodule_is_staged_whatever_the_diff_settings_say(tmp_path):
+    vault = repository(tmp_path / "vault")
+    head = subprocess.run(["git", "-C", str(vault), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    git(vault, "update-index", "--add", "--cacheinfo", f"160000,{head},sub.pem")
+    (vault / "sub.pem").mkdir()
+    git(vault, "config", "diff.ignoreSubmodules", "all")
+    assert rows(vault)[0][1].startswith(f"{vault}: sub.pem may hold a key and is staged, ")
+
+
 def test_a_staged_file_that_is_gone_from_the_folder_is_still_named(tmp_path):
     vault = repository(tmp_path / "vault", new=("id_rsa",))
     git(vault, "add", "id_rsa")

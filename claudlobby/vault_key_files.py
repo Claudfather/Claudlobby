@@ -106,8 +106,10 @@ def _look(repo: str, until: float) -> tuple[list[str], list[str], list[str], lis
     elif _git(repo, until, "symbolic-ref", "-q", "HEAD").returncode:  # succeeds where there is no commit yet
         raise Unread("git cannot read it")
     listed = _names(repo, until, "ls-files", "-z", "--cached")
+    # The repository's own diff settings must not change the answer: they can name an order file that is gone, which
+    # stops git, and they can leave submodules out.
     staged = _names(repo, until, "diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff",
-                    "--no-textconv", "--ita-invisible-in-index")
+                    "--no-textconv", "--ita-invisible-in-index", "--ignore-submodules=none", "-O/dev/null")
     new = _names(repo, until, "ls-files", "-z", "--others", "--exclude-standard")
 
     def keys(names):
