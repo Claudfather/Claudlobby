@@ -123,8 +123,10 @@ _claudlobby_require_pulse_runtime() {
 # Verify the one publication across exec, then compare its exact contents
 # before effects without running another interpreter per member.
 _claudlobby_sweep_current() {
-    local LC_ALL=C file="$CLAUDLOBBY_ROOT/state/config.json" current
-    if [[ -f "$file" && ! -L "$file" ]] && current=$(trap - ERR; cat "$file"); then
+    local LC_ALL=C file="$CLAUDLOBBY_ROOT/state/config.json" current=""
+    # Read the entire snapshot in this shell. EOF is expected. A NUL is invalid.
+    if [[ -f "$file" && ! -L "$file" && -r "$file" ]] &&
+            ! IFS= read -r -d '' current < "$file" && [[ -n "$current" ]]; then
         if [[ -n "${_sweep_publication+x}" ]]; then
             [[ "$current" != "$_sweep_publication" ]] || return 0
         elif [[ "${CLAUDLOBBY_NATIVE_PYTHON:-}" = /* ]] &&
