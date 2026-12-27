@@ -20,8 +20,10 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts"
 BASH = "/bin/bash"
 BOOT = 1790000000
 
-# A pane whose input box takes the typed text and keeps it. $SCREEN says when somebody scrolls in it.
+# A pane whose input box takes the typed text and keeps it. $SCREEN says when somebody scrolls in it, or
+# that the session has ended.
 TMUX = r"""#!/bin/sh
+[ "$SCREEN" != ended ] || exit 1
 at() { [ -e "$MARKS/$1" ]; }
 case "$3 $*" in
     list-sessions*) echo "no server running on $TMUX_TMPDIR/tmux-$(id -u)/$2" >&2; exit 1 ;;
@@ -184,6 +186,17 @@ def test_a_turn_since_the_compaction(host, ended, code):
     assert host.ask(question) == (f"|{code}", [])
 
 
+@pytest.mark.parametrize("question, answer", [
+    ("pane_capture made-up worker || rc=$?", "|1"),
+    ("window_first_use made-up worker || rc=$?", "|1"),
+    ('bot_is_busy made-up worker "$BOT" || rc=$?', "|1"),
+    ('PANE_READY_TICKS=1; pane_await_input_box made-up worker > "$MARKS/said" || rc=$?; said=$(cat "$MARKS/said")',
+     "unverified|0"),
+], ids=["the pane", "a first screen", "busy", "the input box"])
+def test_a_look_at_a_session_that_has_ended(host, question, answer):
+    assert host.ask(question, SCREEN="ended") == (answer, [])
+
+
 @pytest.mark.parametrize("function, answer", [
     ("repo_remote_org", ""), ("repo_default_branch", "main"), ("repo_pull_blocker", "detached HEAD"),
 ])
@@ -192,6 +205,17 @@ def test_a_checkout_without_remote_or_branch(host, function, answer):
     host.git("-C", host.repo, "commit", "-q", "--allow-empty", "-m", "a")
     host.git("-C", host.repo, "checkout", "-q", "--detach")
     assert host.ask(f'said=$({function} "$REPO") || rc=$?') == (f"{answer}|0", [])
+
+
+def test_a_checkout_that_cannot_be_pulled(host):
+    repo = host.plain / "repo"
+    host.git("init", "-q", "-b", "main", repo)
+    host.git("-C", repo, "commit", "-q", "--allow-empty", "-m", "a")
+    host.git("-C", repo, "remote", "add", "origin", host.repo)
+    host.git("-C", repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    done, errors = host.run(host.lib / "git-pull-all.sh", host.plain, "--status-nul")
+    assert (done.stdout, done.returncode) == ("git-pull-all-v1\0repo\0failed\0", 1), done.stderr
+    assert errors == []
 
 
 def test_an_installed_project_outside_git_is_passed_over(host):

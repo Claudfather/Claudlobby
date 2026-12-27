@@ -67,7 +67,7 @@ fi
 # npx or uvx cache.
 # Unreachable is NOT empty: discarding this failure would read as nothing
 # missing. Exit 2 says so (source_state.py rule).
-if ! ROWS=$(python3 "$LIB_DIR/connector-launch.py" --cache-check ${COMPOSED[@]+"${COMPOSED[@]}"} 2>&1); then
+if ! ROWS=$(trap - ERR; python3 "$LIB_DIR/connector-launch.py" --cache-check ${COMPOSED[@]+"${COMPOSED[@]}"} 2>&1); then
     echo "check-npx-cache: cannot ask $LIB_DIR/connector-launch.py what the MCP servers start from" >&2
     printf '%s\n' "$ROWS" >&2
     exit 2
