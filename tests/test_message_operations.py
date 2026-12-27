@@ -609,10 +609,11 @@ def test_same_uuid_refuses_changed_route_and_semantics_before_native_effect(esta
     with pytest.raises(ReceiptConflict):
         _call(route, package, request_id, body="Changed private body", transport=forbidden,
               require_durable_request=durable)
-    for changed in (replace(route, manager=route.peer),
-                    replace(route, peer_destination=replace(route.peer_destination, socket="other-socket"))):
-        with pytest.raises(ReceiptConflict):
-            _call(changed, package, request_id, transport=forbidden, require_durable_request=durable)
+    with pytest.raises(ReceiptConflict):
+        _call(replace(route, peer_destination=replace(route.peer_destination, socket="other-socket")), package, request_id,
+              transport=forbidden, require_durable_request=durable)
+    assert _call(replace(route, manager=route.peer), package, request_id, transport=forbidden,
+                 require_durable_request=durable).replayed, "another lead: the same message, and it isn't typed again"
     with pytest.raises(messages.MessageConflict):
         _call(replace(route, peer_destination=replace(route.peer_destination, fleet="other")),
               package, request_id, transport=forbidden, require_durable_request=durable)

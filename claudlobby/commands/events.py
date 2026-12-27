@@ -25,9 +25,17 @@ import base64
 import binascii
 from datetime import datetime, timezone
 import json
+from pathlib import Path
+import re
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
+
+#: The fields whose words say most about an event: a row shows them first, in this order.
+_SAID_FIRST = ("reason", "cause", "error", "message", "detail", "state", "outcome")
+#: How long the last column of a plain row and one text in it may be, and how much of a text must still fit for
+#: it to be cut into what is left of the column.
+_COLUMN, _TEXT, _LEAST = 120, 60, 12
 
 
 def plane_events_conn(paths):
@@ -193,16 +201,126 @@ def _item(row: dict, fleet: str) -> dict:
             "detail_truncated": row["_truncated"]}
 
 
+def _plain(text: str) -> str:
+    """``text`` as a plain row shows it: one line with nothing hidden in it, the home folder as ``~``, and what
+    is shaped like a key as [redacted]."""
+    from ..git_update import _redacted
+    from ..shown_text import without_hidden
+
+    text = " ".join(without_hidden(" ".join(text.split())).split())
+    home = str(Path.home())
+    if home != "/":
+        text = re.sub(re.escape(home) + r"(?![\w-])", "~", text)
+    return _redacted(text)
+
+
+def _quoted(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False) if re.search(r'[ ="]', text) else text
+
+
+def _listed(entries: list[str], limit: int, unheld: int = 0) -> str:
+    """The first of ``entries`` that fit in ``limit`` and how many more there are, the ``unheld`` ones too, which
+    the event counted but does not hold. One text is a list of one."""
+    from ..finished_tasks import shortened
+
+    total = len(entries) + unheld
+    whole = ", ".join([*entries, f"{unheld} more"] if unheld else entries)
+    if len(whole) <= limit:
+        return whole
+    shown = []
+    for entry in entries:
+        if total == len(shown) + 1 or len(", ".join([*shown, entry, f"{total - len(shown) - 1} more"])) > limit:
+            break
+        shown.append(entry)
+    if shown:
+        return ", ".join([*shown, f"{total - len(shown)} more"])
+    more = f", {total - 1} more" if total > 1 else ""
+    return shortened(entries[0], max(1, limit - len(more))) + more
+
+
+def _fields(data: dict) -> list[tuple]:
+    """``(place, name, words, is_text)`` for each field a row can show: ``words(limit)`` is the value as written
+    there. A text is cleaned and masked alone, never together with its name, so that a name like ``pre_tokens``
+    hides no number."""
+    from ..finished_tasks import shortened
+    from ..git_update import _SECRET_SET
+
+    # A place orders the row. 0 to 6 are the fields said first, then: 7 numbers named as seconds, which say how
+    # long, 8 other texts and true/false, 9 lists of texts, 10 other numbers, 11 what is shown only as a size.
+    fields = []
+    for key, value in data.items():
+        if key == "request_id" or value is None or value == "":
+            continue
+        listed = isinstance(value, list) and bool(value) and all(isinstance(entry, str) for entry in value)
+        text = listed or isinstance(value, str)
+        if text:
+            entries = [said for said in map(_plain, value if listed else [value]) if said]
+            if not entries:
+                continue
+            # A short password has no shape to know it by: a text in a field named like a secret is never shown.
+            if _SECRET_SET.search(re.sub(r"\W+", "_", str(key)) + "=x"):
+                entries = ["[redacted]"]
+
+            total = data.get(f"{key}_total") if listed else None  # an emitter that caps its list states this
+            unheld = max(0, total - len(value)) if type(total) is int else 0
+
+            def words(limit, entries=entries, unheld=unheld):
+                return _quoted(_listed(entries, limit, unheld))
+            place = 9 if listed else 8
+        else:
+            if isinstance(value, (dict, list)):
+                of = "key" if isinstance(value, dict) else "item"
+                size = f"{len(value)} {of}{'' if len(value) == 1 else 's'}"
+                said, place = f"{{{size}}}" if of == "key" else f"[{size}]", 11
+            else:
+                said = json.dumps(value)
+                place = 8 if isinstance(value, bool) else 7 if str(key).endswith(("_s", "_seconds")) else 10
+
+            def words(limit, said=said):
+                return said
+        if key in _SAID_FIRST and place in (8, 10):
+            place = _SAID_FIRST.index(key)
+        fields.append((place, shortened(_plain(str(key)), _TEXT), words, text))
+    return sorted(fields, key=lambda field: field[0])
+
+
+def _account(data: dict) -> str:
+    """The last column of a plain row: what the event's data says, as ``name=value``. A text is cut before it is
+    quoted, so no quote is left open, and a last "…" says that fields were left out."""
+    fields = _fields(data)
+    column = ""
+    for at, (_, name, words, text) in enumerate(fields):
+        lead = f"{column} {_quoted(name)}=" if column else f"{_quoted(name)}="
+        room = _COLUMN - len(lead) - (2 if at + 1 < len(fields) else 0)
+        limit = _COLUMN if len(fields) == 1 else _TEXT
+        said = words(limit)
+        if len(said) > room:
+            if not text or column and room < _LEAST:
+                return f"{column} …"
+            limit = min(limit, room)
+            while len(said := words(limit)) > room and limit > 1:  # quotes and escapes take room too
+                limit = max(1, limit - (len(said) - room))
+        column = lead + said
+    return column
+
+
 def _line(item: dict, computer: bool) -> str:
-    """One row of the plain list. The computer's rows also have their data (#2109), and a restart's row says who
-    asked, and for which session (#1583)."""
-    columns = [item["event_id"], item["occurred_at"], item["bot"], item["type"], item["source"]]
-    if computer:
-        columns.append("(truncated)" if item["detail_truncated"] else json.dumps(item["data"]))
+    """One row of the plain list, ending in what the event's data says. The computer's rows show their data whole
+    (#2109), and a restart's row says who asked, and for which session (#1583)."""
+    from ..finished_tasks import shortened
+
+    columns = [item["event_id"], item["occurred_at"], item["bot"], item["type"],
+               shortened(_plain(str(item["source"])), _TEXT)]
+    if item["detail_truncated"]:
+        columns.append("(truncated)")
+    elif computer:
+        columns.append(json.dumps(item["data"]))
     elif item["type"] == "bot_restarted":
         said = item["data"]
         columns.append(" ".join(f"{word}={json.dumps(said[word]).strip(chr(34))}"
                                 for word in ("by", "fresh", "ready", "cause") if word in said))
+    elif account := _account(item["data"]):
+        columns.append(account)
     return "\t".join(columns)
 
 
@@ -326,8 +444,9 @@ def dispatch(args) -> CommandOutput:
                        if len(rows) > args.limit else None)
         coverage = _events_coverage_line(conn, paths, typed)
         items = [_item(row, fleet) for row in page]
-        lines = (tuple(_line(item, computer) for item in items)
-                 or ("No events found.", *_looked_at(paths, fleet, filters)))
+        # Only the plain list has words to build: --json gives the data as recorded and loads no masker.
+        said = () if getattr(args, "json", False) else tuple(_line(item, computer) for item in items)
+        lines = said if items else ("No events found.", *_looked_at(paths, fleet, filters))
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
         lines += (coverage,)

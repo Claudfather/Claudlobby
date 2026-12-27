@@ -70,7 +70,7 @@ def _operator_message(destination, view, identity, recipient, stamp):
         route = resolve_message_route(peer.removeprefix("bot:"), root=ctx.root,
                                       fleet=destination.fleet.name, package=destination.paths.package,
                                       caller_context=ctx)
-        if not same_native_route(view.route, route.receipt_binding()):
+        if not same_native_route(view.route, route.receipt_binding(), view.operation):
             raise MessageScopeMismatch
         return observe_message(ctx, view, route.peer, route.peer_fleet_uid).summary(destination.fleet.name)
     except (MessageScopeMismatch, MessageContextError, MessageQueryError, OperationContextError) as exc:

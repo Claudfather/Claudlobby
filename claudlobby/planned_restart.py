@@ -197,7 +197,8 @@ def route_again(root: Path, package, item: dict, *, resolve=None):
         raise ValueError("held message differs from its request")
     return (resolve or resolve_held_route)(
         receipt.route, root=Path(root), package=package, selected_fleet=item["selected_fleet"],
-        sender_fleet=item.get("sender_fleet"), sender_bot=item.get("sender_bot"), human_alias=item.get("human_alias"))
+        sender_fleet=item.get("sender_fleet"), sender_bot=item.get("sender_bot"), human_alias=item.get("human_alias"),
+        operation=receipt.operation)
 
 
 def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, list[str]]:

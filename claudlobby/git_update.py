@@ -4372,7 +4372,7 @@ _CREDENTIALS = re.compile(
     r"|(?<![0-9])[0-9]{5,}:[A-Za-z0-9_-]{20,}"  # a Telegram bot token, in an API URL too
     r"|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"  # GitHub
     r"|xox[abposr]-[A-Za-z0-9-]{10,}"  # Slack
-    r"|sk-[A-Za-z0-9_-]{16,}"  # OpenAI-style
+    r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"  # OpenAI-style, and not the end of a word such as "disk-"
     r"|AKIA[0-9A-Z]{16}")  # AWS
 _OPAQUE = re.compile(r"[A-Za-z0-9_+=-]{24,}")
 
