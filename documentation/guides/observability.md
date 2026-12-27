@@ -46,6 +46,8 @@ Each row gives the event's ID, its time, the bot, the type and the source, and t
 
 A `bot_restarted` row and the rows of `event list --host` show their data as before. `--json` gives the data as it is recorded.
 
+`event list --all-fleets` lists every fleet's events, newest first, with the fleet in a column before the bot, and only for the operator's shell. A fleet that is only in the records, with no folder here any more, still shows its rows. The computer's own events are not in it: `event list --host` shows them.
+
 ## Which version ran
 
 `claudlobby host update history` lists the versions of Claudlobby that this computer had, the newest first. With `--as-of TIME`
