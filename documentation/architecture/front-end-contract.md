@@ -791,6 +791,11 @@ the whole text isn't on record, or that it didn't fit; the task's `title` still 
 offers an update. Null means that the computer doesn't know it, and one that was not updated leaves the field out: both are
 "can't tell", never "up to date". The answer says nothing about newer versions; which one is offered is the page's to know.
 
+`host.claude` in `overview` is how Claude is signed in on this computer: `state` and `can_replace` as `setup/state` tells them
+in `provider`, for a page whose session can't ask that one. `can_replace` is always there, true or false. Null means that the
+computer can't tell, and one that was not updated leaves the field out: both are "can't tell", never "linked". It doesn't say
+which account it is, or how far a sign-in that is under way has come.
+
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
 
@@ -828,6 +833,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `presence`'s `step` | `running`, `none`, `cant_tell` |
 | a check-in's `action` | `ask`, `nothing`, *`dispatch`* |
 | `host.version` in `overview` | a commit, *null*: can't tell |
+| `host.claude` in `overview` | null: can't tell; or its `state`, which has the values of `provider.state` in `setup/state` |
 | `live_poll` in `overview` | `ok`, *`degraded`*, *`unavailable`* |
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |

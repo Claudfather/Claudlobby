@@ -1,7 +1,7 @@
 """The key and credential file names that a vault's repository holds, or that its next commit of
 everything would take (#1968).
 
-Names only: no file is opened, and nothing is written. The names are the ones ``project add`` knows. git is
+Names only: no file is opened, and nothing is written. The names are the ones ``project look`` knows. git is
 asked in the vault's own repository, to list names, with its file monitor and hooks switched off, so nothing
 that the repository's settings name is run.
 """
@@ -18,6 +18,12 @@ from .project_folder_scan import Refused, _program, key_kind, only_shows, shown
 TIMEOUT_S = 30.0  # for the whole look at one repository
 SHOWN = 3
 _OFF = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+#: What is said of a file that is in the index and not committed: of one, and of several.
+_STAGED = ("is staged, so a plain git commit takes it, whatever .gitignore says",
+           "are staged, so a plain git commit takes them, whatever .gitignore says")
+_ANNOUNCED = ("was announced with `git add -N`: a plain git commit leaves it, `git commit -a` or `git add -A` takes it",
+              "were announced with `git add -N`: a plain git commit leaves them, `git commit -a` or `git add -A` "
+              "takes them")
 
 
 class Unread(Exception):
@@ -87,24 +93,31 @@ def _names(repo: str, until: float, *args: str) -> set[str]:
     return {os.fsdecode(name) for name in done.stdout.split(b"\0") if name}
 
 
-def _look(repo: str, until: float) -> tuple[list[str], list[str], list[str]]:
-    """The key file names that are committed, those git does not ignore, and those that are staged.
+def _look(repo: str, until: float) -> tuple[list[str], list[str], list[str], list[str]]:
+    """The key file names that are committed, those git does not ignore, those that are staged, and those that
+    were only announced with ``git add -N``.
 
-    A staged one counts also when it is gone from the folder: the next commit takes it from the index.
+    A staged one counts also when it is gone from the folder: the next commit takes it from the index. An
+    announced one has nothing staged, so comparing the index with the last commit does not list it.
     """
     committed = set()
     if not _git(repo, until, "rev-parse", "-q", "--verify", "HEAD").returncode:
         committed = _names(repo, until, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")
     elif _git(repo, until, "symbolic-ref", "-q", "HEAD").returncode:  # succeeds where there is no commit yet
         raise Unread("git cannot read it")
-    staged = _names(repo, until, "ls-files", "-z", "--cached")
+    listed = _names(repo, until, "ls-files", "-z", "--cached")
+    # The repository's own diff settings must not change the answer: they can name an order file that is gone, which
+    # stops git, and they can leave submodules out.
+    staged = _names(repo, until, "diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                    "--no-textconv", "--ita-invisible-in-index", "--ignore-submodules=none", "-O/dev/null")
     new = _names(repo, until, "ls-files", "-z", "--others", "--exclude-standard")
 
     def keys(names):
         return sorted(name for name in names
                       if (kind := key_kind(name)) and not (kind == "maybe" and only_shows(name)))
 
-    return keys(committed), keys(new - committed), keys(staged - committed)
+    waiting = listed - committed
+    return keys(committed), keys(new - committed), keys(waiting & staged), keys(waiting - staged)
 
 
 def _some(names: list[str]) -> str:
@@ -127,27 +140,26 @@ def _named(names: list[str], one_state: str, many_state: str) -> list[str]:
     return said
 
 
-def _staged(names: list[str], place: str) -> list[str]:
-    """The sentences for staged files: what a commit does with them, and what takes them out."""
-    said = _named(names, "is staged, so a plain git commit takes it, whatever .gitignore says",
-                  "are staged, so a plain git commit takes them, whatever .gitignore says")
+def _indexed(names: list[str], place: str, states: tuple[str, str]) -> list[str]:
+    """The sentences for files in the index: what a commit does with them, and what takes them out."""
+    said = _named(names, *states)
     if names:
         each, it = ("", "it") if len(names) == 1 else (" for each", "them")
         said.append(f"Run `git rm --cached FILE`{each}, then add {it} to the {place}'s .gitignore.")
     return said
 
 
-def _detail(committed: list[str], new: list[str], staged: list[str], gone: list[str], place: str,
-            commits_everything: bool) -> str:
+def _detail(committed: list[str], new: list[str], staged: list[str], announced: list[str], gone: list[str],
+            place: str, commits_everything: bool) -> str:
     said = _named(new, "git does not ignore it", "git does not ignore them")
     if new:
         it = "it" if len(new) == 1 else "them"
         where = f"the vault or add {it} to the vault's" if place == "vault" else f"the repository or add {it} to its"
         said.append(f"Move {it} out of {where} .gitignore.")
-    said += _staged(staged, place)
-    if commits_everything and new + staged:
-        said.append(f"The next vault sync would commit {'it' if len(new + staged) == 1 else 'them'}.")
-    said += _staged(gone, place)  # after that sentence: the engine's sync takes a deleted file out of the index
+    said += _indexed(staged, place, _STAGED) + _indexed(announced, place, _ANNOUNCED)
+    if commits_everything and (waiting := new + staged + announced):
+        said.append(f"The next vault sync would commit {'it' if len(waiting) == 1 else 'them'}.")
+    said += _indexed(gone, place, _STAGED)  # after that sentence: the engine's sync takes a deleted file out of the index
     for names in ([name for name in committed if key_kind(name) == kind] for kind in ("key", "maybe")):
         if not names:
             continue
@@ -191,16 +203,18 @@ def rows(vaults: list[str], engine) -> list[tuple[str, str]]:
         whole = any(os.path.realpath(vault) != os.path.realpath(repo) for vault in held)
         name = repo if whole else held[0]
         try:
-            committed, new, staged = _look(repo, time.monotonic() + TIMEOUT_S - spent)
+            committed, new, staged, announced = _look(repo, time.monotonic() + TIMEOUT_S - spent)
         except Unread as why:
             found.append(("warn", f"{name}: not checked: {why}"))
             continue
-        if not committed and not new and not staged:
+        # An announced file that is gone from the folder is in no commit to come.
+        announced = [file for file in announced if os.path.lexists(os.path.join(repo, file))]
+        if not committed and not new and not staged and not announced:
             found.append(("pass", f"{name}: no file is named like a key or credential file"))
             continue
         gone = [file for file in staged if not os.path.lexists(os.path.join(repo, file))]
         staged = [file for file in staged if file not in gone]
-        everything = bool(new or staged) and _commits_everything(engine(held[0]))
+        everything = bool(new or staged or announced) and _commits_everything(engine(held[0]))
         place = "repository" if whole else "vault"
-        found.append(("warn", f"{name}: {_detail(committed, new, staged, gone, place, everything)}"))
+        found.append(("warn", f"{name}: {_detail(committed, new, staged, announced, gone, place, everything)}"))
     return found

@@ -171,9 +171,9 @@ catch, and reading `defaults.py` alone would never have shown it.
 > `optout:skills` arm composes a single non-manager bot, so the gate cannot see
 > that opt-out move; `tests/test_manager_status_default.py` pins it instead.
 > `system_defaults.resources` (#1168) switches off the `timezone` default.
-> Eight types still have no opt-out, and
-> **an unrecognised key is still silently dropped**, so the "cannot tell a
-> working opt-out from a typo" half of this finding stands untouched.
+> Eight types still have no opt-out. An unrecognised key is still ignored, but
+> `config validate` and `generate` now name it (`unknown-key`, #1807), so a typo
+> can be told from a working opt-out. The measurement below is from before that.
 
 `SystemDefaultsConfig` reads exactly five keys: `enabled`, `hooks`, `timers`,
 `observability`, `guardrails`. Of the twelve entity types, only `guardrails` has

@@ -227,11 +227,10 @@ def test_the_opt_out_surface_does_not_exist_for_eight_of_twelve_types():
     each of the 12 types, `system_defaults.<type>: false` demonstrably removes
     the default" — remains unsatisfiable for those eight.
 
-    Worse, and UNCHANGED by Phase 2 so far: an unrecognised key is accepted
-    silently. `_coerce_system_defaults` drops it and `generate` exits 0, so a
-    fleet still cannot tell a working opt-out from a typo. Both confirmed on
-    real composes by `harness/naked-bot-observe.py` (`optout:*` and
-    `control:unknown-key` arms).
+    An unrecognised key changes nothing: `_coerce_system_defaults` drops it and
+    `generate` exits 0 (measured on real composes by
+    `harness/naked-bot-observe.py`, `optout:*` and `control:unknown-key` arms).
+    Since #1807 `config validate` and `generate` name it (`unknown-key`).
 
     This test FAILS every time Phase 2 adds a key. That is the intent: it is the
     todo, and going red is it telling you to move the type into
