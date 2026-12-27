@@ -4204,7 +4204,7 @@ bot_is_stopping() {
 # note stands. A file that is not exactly what leave_alone.py writes counts for 72 hours from its own time.
 _LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": ".+", "set_at": "[0-9TZ:-]{20}", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}$'
 bot_left_alone() {
-    local file="$1/data/.leave-alone" line="" from until end="" now
+    local file="$1/data/.leave-alone" line="" end="" now from until
     [ -e "$file" ] || [ -L "$file" ] || return 1
     from=$(stat_mtime "$file" 2>/dev/null) || return 1
     now=$(date +%s)
