@@ -11,9 +11,9 @@
 # The recovery prompt (work_resume_tick) is typed once, for a turn a restart
 # cut off or Claude refused for its sign-in (data/.interrupted, written by start-bot.sh). The reload path
 # fires ONLY when a fleet reload is pending (data/.reload-pending) and the pane
-# is confirmed IDLE: the single activation point for Mechanism 1 of the fleet
-# update lifecycle (reload-fleet.sh marks bots; keepalive performs the /reload at
-# the next idle tick). The compaction path (compact_tick, #1053) types /compact
+# is confirmed IDLE at a bare prompt: the single activation point for Mechanism 1
+# of the fleet update lifecycle (reload-fleet.sh marks bots; keepalive performs
+# the /reload at the next such tick). The compaction path (compact_tick, #1053) types /compact
 # ONLY for a pending request (data/.compact-request), once its guards hold, and
 # after its proof one fixed line to a bot that asked for it (#3779). The
 # later press (held_press_tick, #3041) types nothing: it presses ONE Enter, once
@@ -1028,8 +1028,8 @@ held_press_tick() {
 # the last turn had ended: its line only names what the restart ended, and a note
 # this cannot read is dropped. So is one older than the end of a turn
 # (data/.turn-ended): the bot has worked since the restart, and the same job may
-# run again. On the first IDLE tick that tried nothing else (no reload, no later press),
-# work_resume_tick removes the marker with a plain rm, and only the run whose
+# run again. On the first IDLE tick at a bare prompt that tried nothing else (no
+# reload, no later press), work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
 # prompt, with no time in it, through pane_send_verified, idle only; for a
 # refused turn it says so instead of naming a restart. A
@@ -1113,8 +1113,8 @@ work_resume_tick() {
 # until start-bot.sh ends it: a message sent then is an open turn, which gets the
 # recovery prompt like any turn a restart cut off, but words a person types into
 # the box then are lost. A bot it holds back is looked at again next tick. The refused
-# screen reads UNKNOWN, because a hint stands in its box where IDLE wants a bare
-# prompt, so both verdicts get here.
+# screen reads UNKNOWN, because a hint stands in its box and a refused sign-in is
+# no rest (_rests_at_suggestion), so both verdicts get here.
 #
 # The turn Claude refused did nothing, so start-bot.sh owes the resumed
 # conversation the recovery prompt, whoever restarts the bot, and
@@ -1219,7 +1219,9 @@ signin_tick() {
 #           pane.
 #
 #   IDLE  — No recent tool-call marker, AND classify_pane matches a prompt glyph
-#           (>, ❯) or a known waiting-for-input marker (no active affordance).
+#           (>, ❯) or a known waiting-for-input marker (no active affordance),
+#           or the box holds only a suggestion and the last turn has ended
+#           (_rests_at_suggestion).
 #
 #   UNKNOWN — Neither signal matched.  Consecutive UNKNOWNs are tracked in
 #             a counter file; crossing a threshold logs a warning so fleet
@@ -1249,6 +1251,24 @@ classify_pane() {
     else
         echo "UNKNOWN"
     fi
+}
+
+# _rests_at_suggestion
+# Returns 0 when the bot waits at an input box that holds only a suggestion
+# ($pane_content, the whole screen) and its last turn has ended. classify_pane
+# reads such a box as UNKNOWN. A turn that hangs behind it may show no sign of
+# itself, so the turn markers decide: data/.turn-ended can be read, no
+# data/.turn-open is there in any form, and no restart has cut off a turn since
+# (data/.interrupted). Whatever they leave open stays UNKNOWN, which
+# fleet-pulse's pane_unknown names. So does a refused sign-in.
+_rests_at_suggestion() {
+    [ -f "$BOT_DIR/data/.turn-ended" ] && [ -r "$BOT_DIR/data/.turn-ended" ] || return 1
+    [ ! -e "$BOT_DIR/data/.turn-open" ] && [ ! -L "$BOT_DIR/data/.turn-open" ] || return 1
+    [ "$BOT_DIR/data/.turn-ended" -nt "$BOT_DIR/data/.interrupted" ] || return 1
+    ! svc_refused "$BOT_DIR" || return 1
+    # bash 3.2 runs the ERR trap for the "no" that pane_at_rest expects inside
+    # its own $( ), so the trap is dropped here, in a subshell.
+    (trap - ERR; pane_at_rest "$pane_content")
 }
 
 # ---------------------------------------------------------------------------
@@ -1296,6 +1316,7 @@ _LIMIT_RESUME_PROMPT="Your usage limit has reset. Continue the task you were wor
 _ul_verdict=""
 _ul_note=""
 _ul_hit=""
+_at_suggestion=""
 
 # usage_limit_read <pane> <anchor>
 # usage-limit.py's one-line verdict for a whole pane capture: screen, reset
@@ -1466,6 +1487,10 @@ if marker_age_within "$BOT_DIR/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_
 else
     last_lines=$(echo "$pane_content" | tail -10)
     state=$(classify_pane "$last_lines")
+    if [ "$state" = UNKNOWN ] && _rests_at_suggestion; then
+        state=IDLE
+        _at_suggestion=1
+    fi
     # #996: an IDLE or UNKNOWN pane is LIMIT when the bot's own hook recorded a
     # usage-limit stop with no tool call since, and the whole pane still shows
     # that limit as its last word (see "Usage limit" above).
@@ -1603,7 +1628,7 @@ case "$state" in
         rm -f "$UNKNOWN_COUNTER" "$BOT_DIR/data/.idle" "$BOT_DIR/data/.unknown"
         ;;
     IDLE)
-        echo "$(ts_iso) IDLE — at prompt${_ul_note}" >> "$LOG"
+        echo "$(ts_iso) IDLE — at prompt${_at_suggestion:+; its box holds only a suggestion, so nothing is typed}${_ul_note}" >> "$LOG"
         rm -f "$UNKNOWN_COUNTER"
         # Touch idle marker — fleet-pulse reads this; its pane_stuck alone looks
         # for an empty prompt on the screen as well
@@ -1618,8 +1643,12 @@ case "$state" in
         # keystroke failed) leaves the marker for the next IDLE tick. A command
         # that later lands in the box makes the pane read HELD (#2070) or
         # UNKNOWN, never IDLE, so it is never typed twice.
+        # Nothing is typed at a suggestion, neither this nor the recovery prompt
+        # below: an Enter there can send the suggestion. Both wait for a bare
+        # prompt.
         # A bot that is to be left alone gets it once that is over.
-        if [ -f "$BOT_DIR/data/.reload-pending" ] && ! bot_left_alone "$BOT_DIR" >/dev/null; then
+        if [ -z "$_at_suggestion" ] && [ -f "$BOT_DIR/data/.reload-pending" ] \
+            && ! bot_left_alone "$BOT_DIR" >/dev/null; then
             # #1053: a tick that tries the reload types no /compact, whatever the
             # send returns: a command that did not submit can sit in the box, or
             # arrive there, under the /compact.
@@ -1634,8 +1663,8 @@ case "$state" in
         fi
         # A turn a restart cut off gets its one recovery prompt (see
         # work_resume_tick), on a tick that tried no reload and no later press.
-        if [ -f "$BOT_DIR/data/.interrupted" ] && [ -z "${_reload_tried:-}" ] \
-            && [ -z "${_held_press_tried:-}" ]; then
+        if [ -z "$_at_suggestion" ] && [ -f "$BOT_DIR/data/.interrupted" ] \
+            && [ -z "${_reload_tried:-}" ] && [ -z "${_held_press_tried:-}" ]; then
             work_resume_tick
         fi
         # Tier-2 Telegram-bridge self-heal — gated OFF by default (F6b). Runs here, on
