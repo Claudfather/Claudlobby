@@ -809,6 +809,13 @@ which account it is, or how far a sign-in that is under way has come.
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
 
+`merged_last`, on each project in `inventory`, is the last branch that this team merged into the project's `main` with
+`claudlobby project merge`: `at`, `branch`, `task_id`, and `task_title`, cut after 300 letters and null when it isn't on record.
+It is what was merged last, not what `main` holds now. Show it, and decide nothing by it. Null means that this computer has no
+such merge to tell: there was none, branches are merged on GitHub, without this computer, or the newest record can't be read. So
+don't say "nothing was merged yet"; where `repos` names a repository on GitHub (`owner/name`), say that what is merged there
+can't be told here. When several teams share a project, each team's row has its own last merge.
+
 `reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
 was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one
 answers to the manager, although `org` lists it among the `roots`.

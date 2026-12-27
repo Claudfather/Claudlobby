@@ -472,7 +472,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "task_moved": "notice",
     # `claudlobby project merge` moved a project's main to include one approved
     # commit (git_projects: data.project, task_id, permission_id, branch,
-    # commit, before, after, commit_subject).
+    # commit, before, after, commit_subject). `inventory` tells a project's
+    # newest one, so it must never join retention's PRUNABLE_SYSTEM_EVENTS.
     "project_merged": "notice",
     # A bot start could not clone a declared project into projects/<name>
     # (lib-common's clone_project_copies: data.project, data.reason, one of
