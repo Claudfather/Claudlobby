@@ -123,11 +123,11 @@ def standing(installation, record):
 
 def _change(installation, record):
     """``(team, "settings_change", {"request_id", "target", "set", "state", "busy"})``, ``(team, "projects_change",
-    {"request_id", "does", "name", "state", "busy"})`` or ``(team, "bot_change", {"request_id", "bot", "name", "state",
-    "busy"})`` for the record of such a change, else None. ``set`` has the new value of each field that changes, as it
+    {"request_id", "does", "name", "state", "busy"})`` or ``(team, "bot_change", {"request_id", "bot", "name", "project",
+    "state", "busy"})`` for the record of such a change, else None. ``set`` has the new value of each field that changes, as it
     was asked for; a mission changed by a command is there too. ``does`` is ``add`` (a new project too) or ``remove``.
-    ``bot`` is what the computer calls the new bot, and ``name`` what the person does."""
-    import yaml
+    ``bot`` is what the computer calls the new bot, ``name`` what the person does, and ``project`` the team's first one if it
+    comes with the bot."""
     from ..git_update import mission_target
     edit = (record or {}).get("mission_edit")
     if not isinstance(edit, dict) or edit.get("kind") not in (None, "settings", "projects", "bot"):
@@ -136,7 +136,7 @@ def _change(installation, record):
     if edit.get("kind") == "projects":
         key, what = "projects_change", {"does": edit["change"]["op"], "name": edit["change"]["name"]}
     elif edit.get("kind") == "bot":
-        key, what = "bot_change", {"bot": edit["name"], "name": yaml.safe_load(edit["entry"])["display_name"]}
+        key, what = "bot_change", {"bot": edit["name"], "name": edit["shown"], "project": edit["project"]}
     else:
         wanted = edit["set"] if edit.get("kind") == "settings" else {"mission": edit["mission"]}
         key, what = "settings_change", {"target": mission_target(edit), "set": {
