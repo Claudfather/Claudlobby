@@ -1019,6 +1019,18 @@ def _operation_lock(root: Path, operation: str, fleet: str | None = None, bot: s
         os.close(fd)
 
 
+def refuse_while_changed(root: Path, operation: str, fleet: str, bot: str) -> None:
+    """Refuse while another command is at work on this very bot. The lock's file names whom it holds; a command
+    that was killed leaves its name there, but not the lock."""
+    try:
+        named = f" of {fleet}/{bot}, " in (root / "state/bot-lifecycle.lock").read_text(errors="replace")
+    except OSError:
+        return
+    if named:
+        with _operation_lock(root, operation, fleet, bot):
+            pass
+
+
 def _release_id(current):
     return None
 

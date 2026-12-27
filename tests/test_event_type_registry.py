@@ -387,6 +387,7 @@ PY_WRITERS = {
     "claudlobby/plane/fleet_events.py": "fleet_event_request",
     "claudlobby/fleet_notification.py": "fleet_event_request",
     "claudlobby/fleet_pause.py": "fleet_event_request",
+    "claudlobby/bot_leave_alone.py": "_event",
     "claudlobby/message_operations.py": "fleet_event_request",
     "claudlobby/native_session.py": "fleet_event_request",
     "claudlobby/key_problems.py": "fleet_event_request",

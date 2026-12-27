@@ -32,6 +32,10 @@ class LeaveAloneError(ValueError):
     pass
 
 
+class LeaveAloneInputError(LeaveAloneError):
+    """What was asked for is no note: its reason or its time."""
+
+
 @dataclass(frozen=True)
 class Note:
     """A note that stands. ``by``, ``reason`` and ``set_at`` are None for one that can't be read."""
@@ -44,6 +48,10 @@ class Note:
     @property
     def end(self) -> str:
         return iso(self.until * 10**9)
+
+    @property
+    def since(self) -> str | None:
+        return None if self.set_at is None else iso(self.set_at * 10**9)
 
     def line(self, bot: str, *, gone: bool = False) -> str:
         """What a view says of it, after the bot's name; ``gone`` when the bot has no session."""
@@ -75,7 +83,7 @@ def seconds(text: str) -> int:
     match = _TIME.fullmatch(text)
     time_s = int(match[1]) * _UNIT_S[match[2]] if match else 0
     if not 0 < time_s <= LONGEST_S:
-        raise LeaveAloneError("--for takes a time from 1m to 72h, such as 30m, 4h or 3d")
+        raise LeaveAloneInputError("--for takes a time from 1m to 72h, such as 30m, 4h or 3d")
     return time_s
 
 
@@ -99,7 +107,7 @@ def standing(bot_dir: Path, *, now: float | None = None) -> Note | None:
 def leave(bot_dir: Path, *, by: str, reason: str, seconds: int, now: float | None = None) -> Note:
     """Set the note, or change the one that stands."""
     if not 0 < len(reason) <= _REASON_MAX or has_hidden(reason) or not something_to_see(reason):
-        raise LeaveAloneError(f"--reason must be one line of 1 to {_REASON_MAX} characters that can be seen")
+        raise LeaveAloneInputError(f"--reason must be one line of 1 to {_REASON_MAX} characters that can be seen")
     now = int(time.time() if now is None else now)
     _refuse_a_bot(standing(bot_dir), by)
     path = _path(bot_dir)
@@ -123,7 +131,7 @@ def _path(bot_dir: Path) -> Path:
 
 
 def _record(note: Note) -> dict:
-    return {"by": note.by, "reason": note.reason, "set_at": iso(note.set_at * 10**9), "set_epoch": note.set_at,
+    return {"by": note.by, "reason": note.reason, "set_at": note.since, "set_epoch": note.set_at,
             "until": note.end, "until_epoch": note.until}
 
 
