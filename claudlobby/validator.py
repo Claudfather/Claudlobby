@@ -62,7 +62,7 @@ from .known_values import (
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
 from .reference_hints import APPLY_SETTINGS
-from .shown_text import plain_start, shown_key
+from .shown_text import plain_start, shown_key, shown_shape
 
 _CADENCE_RE = re.compile(r"^\d+[mhd]$")
 _ORG_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -2381,6 +2381,20 @@ def _validate_cross_fleet_collisions(
                 )
 
 
+def _validate_job_enroll(fleet: FleetConfig, paths: Paths, report: ValidationReport) -> None:
+    """Refuse a job's ``enroll`` that is not ``true`` or ``false`` (#4149).
+
+    The composer asks only whether it is empty, so a quoted "false" switches on a job that is off by default and a
+    null switches off one that is on. The check is here, not in ``load_fleet``: a computer that runs with such a line
+    must still be read and repaired."""
+    for name, job in fleet.defaults.get("jobs", {}).items():
+        if isinstance(job, dict) and "enroll" in job and not isinstance(job["enroll"], bool):
+            report.errors.append(
+                f"{paths.fleet_yaml}: defaults.jobs.{shown_key(name)}.enroll must be true or false, got "
+                f"{shown_shape(job['enroll'])}; write true or false without quotes, or leave the line out for the "
+                "job's own default")
+
+
 def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
     """Grant `validate` ≡ `generate` for timer scripts: a raw absolute in a fleet
     job's ``script`` fails generate (compose_fleet_timers), so the census must catch
@@ -2982,6 +2996,7 @@ def validate(
     _validate_teams(fleet, report)
     _validate_fleet(fleet, report)
     _validate_timers(fleet, report)
+    _validate_job_enroll(fleet, paths, report)
     _validate_alert_pair(fleet, report)
     _validate_alert_target(fleet, report)
     _validate_alert_sender(fleet, report)
