@@ -138,7 +138,7 @@ def test_bot_create_names_the_new_option_for_an_old_one(old, value, capsys):
 
 def _files(root, defaults, own, bot="lead"):
     fleet, paths = _team(root, defaults, own)
-    return composer.render_bot_files(fleet.bots[bot], fleet, paths, boot_delay_s=0, cascade={}, manifest_sha256="0" * 64)
+    return composer.render_bot_files(fleet.bots[bot], fleet, paths, boot_delay_s=0, cascade={})
 
 
 @pytest.fixture
