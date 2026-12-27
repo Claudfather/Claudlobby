@@ -241,6 +241,7 @@ def test_after_a_save_it_ends_by_itself(start):
     held.go("write", "writer", "tester")
     assert held.go_through("save", number=1)["state"] == "saved"
     assert held.ended()["state"] == "saved"
+    assert not held.process.ask("check", number=1) and held.process.state["state"] == "saved"
 
 
 def test_a_key_that_nobody_saves_is_forgotten(start):
@@ -294,9 +295,23 @@ def test_what_goes_wrong_or_is_printed_in_it_is_told_without_its_words(start, ca
 
 
 def test_it_leaves_no_dump_and_has_only_its_own_pipe(start):
-    held = start()
+    soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+    try:
+        held = start()
+    finally:
+        resource.setrlimit(resource.RLIMIT_CORE, (soft, hard))
     assert held.go_through("check", number=1) == {"state": "checked", "core": 0, "umask": 0o077, "dumpable": 0,
                                                   "usual": [True, True, True]}
+
+
+def test_one_that_cannot_begin_says_why_where_the_service_writes(tmp_path, monkeypatch, capfd):
+    """It has read nothing yet that could be a key."""
+    monkeypatch.setattr(key_process, "_ENTRY", "raise SystemExit('no such module')")
+    held = Held(tmp_path, KeyProcess(tmp_path, fleet=FLEET, key=KEY))
+    held.process.ask("enter", values={KEY: NEW_KEY}, shown=[])
+    assert held.ended() == {"state": "lost", "may_be_saved": False}
+    assert capfd.readouterr().err.strip() == "no such module"
 
 
 # --- whom it works for ------------------------------------------------------------------

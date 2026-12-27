@@ -9,8 +9,8 @@ these for a window and hands the typed values on through a pipe. They end with i
     process.state                                           for the page: how far that is, or what it came to
     process.end()
 
-Each line of the pipe is JSON. Nothing else leaves the process: its output and its errors go nowhere, since either can hold a
-value, its arguments say only where it runs, and it leaves no memory dump.
+Each line of the pipe is JSON. Nothing else leaves the process: from before the first of them its output and its errors go
+nowhere, since either can hold a value, its arguments say only where it runs, and it leaves no memory dump.
 
 It proves anew for each step that it belongs to the owner service, as the app's own actions do, and keeps nothing of that until
 the next one: a proof holds up an update, and a window can stay open for hours.
@@ -48,8 +48,7 @@ class KeyProcess:
     def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None):
         source = Path(__file__).resolve().parents[2]
         self._process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ENTRY, str(source), str(root)], cwd="/", umask=0o077,
-                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                         start_new_session=True)
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         self._changed = threading.Condition()
         self._state: dict = {}
         #: The step that is under way.
@@ -71,7 +70,7 @@ class KeyProcess:
     def ask(self, step: str, **given: Any) -> bool:
         """Have it take a step, and say whether it does. What comes of it is in ``state``."""
         with self._changed:
-            if self._step or self._is_ending or self._has_ended:
+            if self._step or self._is_ending:
                 return False
             self._step, self._state = step, {"state": "started", "step": step}
         self._send({"step": step, **given})
@@ -126,7 +125,7 @@ class KeyProcess:
         with self._changed:
             if self._step:
                 self._state = {"state": "lost", "may_be_saved": self._step == "save"}
-            self._step, self._has_ended = None, True
+            self._step, self._is_ending, self._has_ended = None, True, True
             self._changed.notify_all()
         self.stop()
 
