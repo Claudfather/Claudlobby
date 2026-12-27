@@ -122,7 +122,7 @@ _mgr_token_key=""; _mgr_token_val=""
 _resolve_manager_token() {
     local target mgr_socket mgr
     _mgr_token=""
-    target=$(_manager_target "$1") || return 0
+    target=$(trap - ERR; _manager_target "$1") || return 0
     [ -n "$target" ] || return 0
     # Memoized on the resolved target: a fleet shares one manager, so the round
     # trip is paid once per sweep, not once per bot on every healthy fleet.
@@ -183,7 +183,7 @@ notify_manager() {
     _claudlobby_sweep_current
     local bot_dir="$1" msg="$2" target="" mgr="" mgr_socket="" rc=0 floor marker pane box_ticks
     _NOTICE_LOST=1
-    target=$(_manager_target "$bot_dir") || return 0
+    target=$(trap - ERR; _manager_target "$bot_dir") || return 0
     [ -n "$target" ] || return 0
     mgr_socket="${target%%|*}"; mgr="${target##*|}"
     check_tmux_session "$mgr" "$mgr_socket" || return 4

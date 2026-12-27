@@ -124,7 +124,7 @@ _claudlobby_require_pulse_runtime() {
 # before effects without running another interpreter per member.
 _claudlobby_sweep_current() {
     local LC_ALL=C file="$CLAUDLOBBY_ROOT/state/config.json" current
-    if [[ -f "$file" && ! -L "$file" ]] && current=$(<"$file"); then
+    if [[ -f "$file" && ! -L "$file" ]] && current=$(trap - ERR; cat "$file"); then
         if [[ -n "${_sweep_publication+x}" ]]; then
             [[ "$current" != "$_sweep_publication" ]] || return 0
         elif [[ "${CLAUDLOBBY_NATIVE_PYTHON:-}" = /* ]] &&
