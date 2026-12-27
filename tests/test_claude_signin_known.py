@@ -9,12 +9,21 @@ import pytest
 
 from claudlobby.claude_signin import computer_signed_out
 from claudlobby.plane import owner_setup
-from claudlobby.plane.provider_signin import environment_linked, saved_signin
+from claudlobby.plane.provider_signin import environment_linked, saved_signin, signin_told
 from claudlobby.plane.sampler import discover_bot_dirs
 from tests.connected_session import approve_signin
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
     _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
 from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
+
+
+def _told(link):
+    """The setup read's word on Claude's sign-in, which is also the overview's."""
+    found = link.engine.state(link.reader)["provider"]
+    assert signin_told(link.access, owner_setup.managed_setup(link.access.root).installation) == {
+        "state": found["state"], "can_replace": found.get("can_replace", False)}
+    return found
+
 
 SAVED = "export CLAUDE_CODE_OAUTH_TOKEN='sk-ant-oat01-" + "o" * 80 + "'\n"
 
@@ -52,7 +61,7 @@ def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refus
         os.utime(bots / name / "data/.spawn", (200, 200))
 
     def provider():
-        found = link.engine.state(link.reader)["provider"]
+        found = _told(link)
         return found["state"], found.get("signed_out_since", "left out")
     refused("own", "1791578000\n")
     (bots / "own/.env").write_text(SAVED)
@@ -175,7 +184,7 @@ def test_a_replacement_is_offered_only_when_the_run_would_take_it(link_signin, m
     link, update = link_signin, link_signin.engine.root / "state/update.json"
 
     def offered():
-        return link.engine.state(link.reader)["provider"].get("can_replace", "left out")
+        return _told(link).get("can_replace", "left out")
     for text, answer in (("export A=1\n", "left out"), (SAVED + "two words\n", "left out"),
                          ("CLAUDE_CODE_OAUTH_TOKEN=\n", True), (SAVED, True)):
         link.env.write_text(text)
@@ -204,6 +213,19 @@ def test_a_replacement_is_offered_only_when_the_run_would_take_it(link_signin, m
     lease.chmod(mode)
     monkeypatch.setattr(owner_setup, "_linux", lambda: False)
     assert offered() == "left out"
+
+
+def test_the_overview_says_nothing_of_a_sign_in_it_cannot_tell(link_signin, monkeypatch):  # noqa: F811
+    link, installation = link_signin, owner_setup.managed_setup(link_signin.access.root).installation
+    assert signin_told(link.access, None) is None
+    # Path.resolve raises a RuntimeError for a link to itself, up to Python 3.12.
+    for error in (ValueError, RuntimeError, RecursionError, AttributeError):
+        def broken(*_a, _error=error, **_more):
+            raise _error("a synthetic refusal")
+        with monkeypatch.context() as patch:
+            patch.setattr("claudlobby.plane.provider_signin.saved_signin", broken)
+            assert signin_told(link.access, installation) is None, error
+    assert signin_told(link.access, installation) is not None
 
 
 def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(replacing, monkeypatch):  # noqa: F811
