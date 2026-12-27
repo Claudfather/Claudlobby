@@ -29,6 +29,14 @@ PLANE_EMIT_CLASS=background   # nothing reads its plane record's result: its soc
 . "$LIB_DIR/lib-common.sh"
 
 BOT_DIR="${1:?Usage: keepalive.sh /path/to/bot/dir}"
+# The tick opens plain files only. At any other one it ends here, before it opens or changes anything, and says
+# which on stderr and in the sweep's log; keepalive-all.sh goes on with the next bot.
+if ! bot_files_are_plain "$BOT_DIR"; then
+    _said="$(ts_iso) STOPPED — $(basename "$BOT_DIR"): $NOT_PLAIN is not a plain file, so this tick did nothing; take it away and the next one runs"
+    printf '%s\n' "$_said" >&2
+    [ ! -d "${CLAUDLOBBY_ROOT:-}/state/logs" ] || printf '%s\n' "$_said" >>"$CLAUDLOBBY_ROOT/state/logs/keepalive-all.log"
+    exit 1
+fi
 load_bot_conf "$BOT_DIR"
 # Refuse the whole tick before receipts, markers, reloads or restart work.
 # shellcheck source=runtime-admission.sh
