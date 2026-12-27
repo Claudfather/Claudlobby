@@ -14,7 +14,7 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from claudlobby import composer, git_update, lead_edit
+from claudlobby import application_messages, composer, context, git_update, lead_edit, message_operations
 from claudlobby import git_projects as gp
 from claudlobby import update_operation as operation
 from claudlobby.commands import host_owner_setup as guide
@@ -22,14 +22,18 @@ from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import MissionConflict, apply_or_continue, read_update
+from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.planned_restart import new_lead
 from claudlobby.plane import sampler, team_answer, team_lead, team_projects, team_running
 from claudlobby.plane.owner_access import AccessDenied
+from claudlobby.runtime_admission import RuntimeIdentity
 from claudlobby.stdio_json import wire
 from claudlobby.team_choices import BOTS_MAX, takes_lead
 from claudlobby.team_from_choices import TEAMS, Differs, as_made, led_by
 from tests.test_add_team_or_bot import _Killed, _native, _publication
+from tests.test_message_write_cli import _human
 from tests.test_task_operations import estate  # noqa: F401
+from tests.test_task_write_cli import _call
 from tests.test_team_answer import Team, permissions, tasks, tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, TEAM, _kept, _rules, joining
 from tests.test_team_from_choices import SEATS, SHIPPED, _choices, _marks, made  # noqa: F401
@@ -166,10 +170,8 @@ def test_what_a_person_chose_stays_with_each_bot(made):  # noqa: F811
     assert (after["manager"], after["display_name"], after["mission"]) == ("pat1", "Meine Läden", "Sell coffee: too.")
     assert all({key: after["bots"][name][key] for key in mine} == mine for name in ("pat0", "pat1"))
     assert after["bots"]["pat1"]["mission"] == "Only mornings. # really"
-    # The new lead's first words have the names of today; nothing else tells the two ways apart.
-    words = after["bots"]["pat1"].pop("startup_prompt")
-    assert 'Your person calls you "Zoë". You lead the team "Meine Läden".' in words
-    assert by_hand["bots"]["pat1"].pop("startup_prompt") != words and after == by_hand
+    # The new lead's first words name nobody, so nothing tells the two ways apart.
+    assert "Zoë" not in after["bots"]["pat1"]["startup_prompt"] and after == by_hand
 
 
 @pytest.mark.parametrize("change,bot,place", [
@@ -309,6 +311,54 @@ def test_another_bot_leads_on_one_card(leads):
     assert leads.channel.scopes[0]["was"]["does"] == "changes" and not leads.channel.scopes[0]["nobody_changes"]
     assert leads.work()["phase"] == "done" and (leads.file.read_bytes(), _runs_it(leads)) == (file, "dee")
     assert {name: _rules(leads, name) for name in before} == before
+
+
+def test_a_message_sent_while_the_team_restarts_for_another_lead_arrives_once(leads, monkeypatch, capsys):
+    """The whole way: the card, the updater's own stages, and the commands of a bot and of the person at the computer. All bots
+    are down when they send, and the lead that the message was sent under leads no more when it goes in."""
+    case, root, sent, typed = leads.computer.case, leads.computer.root, [], []
+    down, mark, send = [], operation._mark_restarting, message_operations.send_message
+    began = {"dee": "I asked you before the change.", "zoe": "The list is ready.", "rhea": "Is the shop open on Sunday?"}
+
+    def screen(_package, destination, *, body, **_options):
+        if down:
+            return TransportOutcome("failed", reason=SESSION_ABSENT)
+        typed.append((destination.session, body))
+        return TransportOutcome("submitted", "sha256:" + "0" * 64, len(body), 0)
+
+    def say(sender, recipient):
+        with monkeypatch.context() as patch:
+            _human(patch, leads.installation)
+            package, installation = case.native.package, leads.installation
+            identity = RuntimeIdentity(installation.cli, installation.native, "", installation, package.source_revision)
+            patch.setattr(context, "get_resources", lambda: package)
+            patch.setattr(RuntimeIdentity, "current", classmethod(lambda cls: identity))
+            where = {} if sender is None else {
+                "FLEET_NAME": TEAM, "BOT_ID": sender, "CLAUDLOBBY_ROOT": str(root), "FLEET_ROOT": str(root / f"local/{TEAM}"),
+                "BOT_DIR": str(leads.folder / sender)}
+            for key, value in where.items():
+                patch.setenv(key, value)
+            sent.append(_call(capsys, root, *(("--fleet", TEAM) if sender is None else ()), "message", "send", "--to", recipient,
+                              "--text", began[recipient], "--request-id", str(uuid4()))["data"]["delivery"])
+
+    def told(record):
+        mark(record)
+        down.append(True)
+        assert _runs_it(leads) == "dee"
+        for sender, recipient in (("rhea", "dee"), ("rhea", "zoe"), (None, "rhea")):
+            say(sender, recipient)
+    resume = operation._resume_restarted
+    monkeypatch.setattr(operation, "_mark_restarting", told)
+    monkeypatch.setattr(operation, "_resume_restarted", lambda *args: (down.clear(), resume(*args))[1])
+    monkeypatch.setattr(message_operations, "send_message", lambda *args, **options: send(
+        *args, **{**options, "transport": screen, "notify": lambda *a, **k: None, "clear": lambda *a, **k: None}))
+    monkeypatch.setattr(message_operations, "read_recipient_box", lambda *args, **options: None)
+    monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
+    leads()
+    assert leads.work()["phase"] == "done" and _runs_it(leads) == "zoe"
+    assert sent == ["held"] * 3 and {bot: body.rsplit("\n", 1)[1] for bot, body in typed} == began and len(typed) == 3
+    lead, words = leads.lines[0]
+    assert lead == "zoe" and "3 messages sent during the restart reached their teammates." in words
 
 
 MERGE_RULE = "Bash(claudlobby --json project merge *)"

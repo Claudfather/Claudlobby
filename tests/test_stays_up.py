@@ -102,7 +102,8 @@ def told(monkeypatch):
 
 @pytest.mark.parametrize("target,wanted,restarts", [
     (ENGINEER, {"mission": TEXT}, {"engineer"}),
-    (ENGINEER, {"voice": "deadpan-wit"}, {"engineer"}), (ENGINEER, {"name": "Zo\u00eb"}, set()),
+    (ENGINEER, {"voice": "deadpan-wit"}, {"engineer"}),
+    (ENGINEER, {"name": "Zo\u00eb"}, set(BOTS)),  # everybody's instructions say who is on the team
     (ENGINEER, {"model": "haiku"}, {"engineer", "lead"}),  # the lead's own instructions name every bot's model
     ("team", {"mission": TEXT}, set(BOTS))])
 def test_only_the_bots_that_a_change_reaches_restart(up, told, target, wanted, restarts):
