@@ -1335,6 +1335,8 @@ def _request_own_compaction(root: Path, identity, destination, origin, bot: str,
         raise BotLifecycleError("self compaction target differs from generated origin")
     if request_id is None:
         raise BotLifecycleError("a request for your own compaction needs --request-id UUID")
+    if not cancel:
+        heed_note(destination.paths.bot_runtime(bot), bot, by=f"bot:{origin.fleet.name}/{bot}", done="compacted")
     from .transcript_usage import current_context
 
     with mutation_admission(root, identity=identity,

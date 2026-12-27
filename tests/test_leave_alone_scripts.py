@@ -88,6 +88,23 @@ def test_a_reload_and_a_compaction_wait_for_the_end(tmp_path):
     assert _sent(rig.keys()) == 1 and not rig.pending()
 
 
+def test_a_compaction_that_waits_for_the_end_is_recorded_once_and_still_gets_too_old(tmp_path):
+    rig = Rig(tmp_path)
+    rig.show("idle-before-turn", on_submit="idle-before-turn")
+    rig.request()
+    note = _set(rig.bot)
+    rig.tick()
+    rig.tick()
+    (row,) = rig.rows("compaction_skipped")
+    assert {key: row["data"][key] for key in ("request_id", "reason", "request", "until")} == {
+        "request_id": "req-1", "reason": "left_alone", "request": "kept", "until": note.end}
+    assert rig.pending() and rig.compact_log()[-1].endswith(f"request req-1 kept: bot is left alone until {note.end}")
+    rig.request(ago=7200)
+    rig.tick()
+    assert rig.rows("compaction_skipped")[1]["data"]["reason"] == "request_expired"
+    assert not rig.pending() and rig.keys() == []
+
+
 def _team(tmp_path):
     """A team of two workers and its lead, whose service files are there and whose commands are written down."""
     fleet = tmp_path / "local/acme"

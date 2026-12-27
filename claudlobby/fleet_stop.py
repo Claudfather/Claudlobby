@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from . import bot_stop, leave_alone, stop_request
 from .bot_leave_alone import take_away
-from .bot_operations import BotLifecycleError, BotLifecycleResult, stop_label
+from .bot_operations import BotLifecycleError, BotLifecycleResult, LeftAlone, stop_label
 from .fleet_operations import FleetLifecycleError, FleetLifecycleResult, scope_for_sweep
 from .runtime_admission import runtime_provenance
 from .stop_record import read_stop
@@ -45,12 +45,15 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
     if past_notes:
         _end_notes(destination, targets, by)
     rows, failed = [], []
+
+    def left_out(bot):
+        return BotLifecycleResult(
+            fleet, bot, None, "", "skipped", False, "not_checked", reason="left_alone", left_alone=notes[bot].data(),
+            lead_kept=lead if bot == kept_by and lead in targets and lead not in notes else None)
+
     for bot in targets:
         if bot in notes:
-            rows.append(BotLifecycleResult(
-                fleet, bot, None, "", "skipped", False, "not_checked", reason="left_alone",
-                left_alone=notes[bot].data(),
-                lead_kept=lead if bot == kept_by and lead in targets and lead not in notes else None))
+            rows.append(left_out(bot))
             continue
         if bot == lead and kept_by:
             rows.append(BotLifecycleResult(fleet, bot, None, "", _state(destination, bot), False, "not_checked"))
@@ -58,6 +61,10 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
         try:
             row = (bot_stop.stop_bot(root=root, fleet=fleet, bot=bot, now=True, past_note=past_notes) if now
                    else bot_stop.carry_out(root=root, fleet=fleet, bot=bot))
+        except LeftAlone as exc:  # --now, and the note came after the look above
+            notes[bot] = exc.note
+            kept_by = kept_by or (bot if bot != lead else None)
+            row = left_out(bot)
         except bot_stop.StopPending as exc:  # --now, and it is not down yet
             row = BotLifecycleResult(fleet, bot, None, "", "stopping", False, "not_checked", reason=str(exc),
                                      waits_for=exc.waits_for, waits_on=exc.waits_on,

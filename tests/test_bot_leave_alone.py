@@ -15,7 +15,7 @@ import uuid
 
 import pytest
 
-from claudlobby import bot_operations, leave_alone, planned_restart, stop_record
+from claudlobby import bot_operations, bot_stop, leave_alone, planned_restart, stop_record, stop_request
 from claudlobby.__main__ import main
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_stop import worker  # noqa: F401
@@ -287,14 +287,27 @@ def test_a_bot_is_told_who_can_take_the_note_away(worker, lead, monkeypatch):  #
         assert refused["message"].endswith("so it was not restarted") and refused["hint"] == hint
 
 
-def test_what_neither_restarts_nor_stops_goes_on(worker, monkeypatch):  # noqa: F811
+def test_what_neither_restarts_nor_stops_goes_on(worker):  # noqa: F811
     _set(worker.dir)
     worker.call("bot", "interrupt", "worker")
     worker.call("bot", "handoff", "worker")
-    with monkeypatch.context() as as_bot:  # its own request waits on record, as keepalive reads it
-        _act_as(as_bot, worker, "worker")
-        worker.call("bot", "compact", "worker", "--request-id", str(uuid.uuid4()), use_root=False)
     assert _note(worker) is not None
+
+
+def test_a_bot_is_refused_its_own_compaction_and_can_still_take_a_request_back(worker, monkeypatch):  # noqa: F811
+    _act_as(monkeypatch, worker, "worker")
+    asked = worker.dir / "data/.compact-request"
+
+    def compact(*more, **how):
+        return worker.call("bot", "compact", "worker", "--request-id", str(uuid.uuid4()), *more, use_root=False, **how)
+    note = _set(worker.dir)
+    refused = compact("--carry-on", expected=4)
+    assert refused["error"]["message"].endswith("so it was not compacted")
+    assert refused["data"]["left_alone"] == _in_json(note) and not asked.exists()
+    leave_alone.end(worker.dir, by="operator")
+    assert compact()["data"]["outcome"] == "requested" and asked.exists()
+    _set(worker.dir)
+    assert compact("--cancel")["data"]["outcome"] == "cancelled" and not asked.exists()
 
 
 @pytest.mark.parametrize("running", [True, False], ids=["restart", "start"])
@@ -396,6 +409,26 @@ def test_a_fleet_stop_leaves_the_bot_out_and_the_lead_runs_on_with_it(team, caps
 
 
 @whole_team
+@pytest.mark.parametrize("late", ["worker-b", "manager"])
+def test_a_note_set_while_the_team_stops_at_once_counts_like_an_early_one(team, monkeypatch, late):  # noqa: F811
+    stop, notes = bot_stop.stop_bot, {}
+
+    def stop_bot(**how):
+        if how["bot"] == "worker":
+            notes[late] = _set(team.dir(late))
+        return stop(**how)
+    monkeypatch.setattr(bot_stop, "stop_bot", stop_bot)
+    rows = _rows(team.call("fleet", "stop", "--now"))
+    assert (rows[late]["state"], rows[late]["reason"]) == ("skipped", "left_alone")
+    assert rows[late]["left_alone"] == _in_json(notes[late])
+    if late == "manager":
+        assert rows["worker-b"]["state"] == "stopped" and rows[late]["lead_kept"] is None
+    else:
+        assert rows["manager"]["state"] == "running" and rows[late]["lead_kept"] == "manager"
+    assert team.down() == [bot for bot in ("worker", "worker-b") if bot != late]
+
+
+@whole_team
 @AT_ONCE
 def test_a_lead_that_is_left_alone_runs_on_by_itself(team, capsys, now):  # noqa: F811
     note = _set(team.dir("manager"))
@@ -469,6 +502,21 @@ def test_the_websites_stop_goes_past_the_note_and_takes_it_away(team, monkeypatc
     assert row["payload"]["subject"] == "bot:example/worker"
     assert _event(row) == ("bot_leave_alone_ended", {  # by the owner, as every record names them
         "by": "operator", "set_by": by, "reason": "a look" if by else None})
+
+
+@whole_team
+@AT_ONCE
+def test_the_websites_stop_takes_away_a_note_set_while_it_is_written_down(team, monkeypatch, now):  # noqa: F811
+    """From when every stop is on record no note can be set, so ending them after that leaves none."""
+    ask, notes = stop_request.ask, []
+
+    def late(root, label, **how):
+        if how["bot"] == "worker-b" and not notes:
+            notes.append(_set(team.dir("worker-b")))
+        return ask(root, label, **how)
+    monkeypatch.setattr(stop_request, "ask", late)
+    assert _website_stops(team, now) == {"worker": "stopped", "worker-b": "stopped", "manager": "stopped"}
+    assert notes and leave_alone.standing(team.dir("worker-b")) is None
 
 
 @whole_team

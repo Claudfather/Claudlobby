@@ -512,6 +512,7 @@ fi
 #     and the last turn ended COMPACT_TURN_SETTLE_S (10 s) ago or more;
 #   - the whole screen (pane_compact_ready): no running turn, no menu or dialog,
 #     no text in the box, and a prompt;
+#   - no note to leave the bot alone (`bot leave-alone`, #4075);
 #   - the host's compaction slot (compaction-slot.py): free, and taken.
 # Then, holding the pane's send lock, it reads the request, the markers and the
 # screen again: a screen that changed since the tick's read, or any other fact
@@ -759,7 +760,7 @@ _compact_proof() {
 
 compact_tick() {
     local transcripts out verdict reason hook rid by req_at req_epoch carry="" data why frame
-    local slot srsn lease ends rc t0 sent
+    local slot srsn lease ends end rc t0 sent
     transcripts=$(_compact_transcripts)
     if [ -f "$_COMPACT_SENT" ]; then
         _compact_proof "$transcripts"
@@ -771,7 +772,6 @@ compact_tick() {
     fi
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
     ! stop_is_waiting "$TMUX_SOCKET" || return 0
-    ! bot_left_alone "$BOT_DIR" >/dev/null || return 0
     out=$(_compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
         --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
@@ -783,6 +783,16 @@ compact_tick() {
     [ "$hook" != - ] || hook=""
     data="${out#*$'\n'}"
     case "$data" in '{'*'}') ;; *) data='{}' ;; esac
+    case "$verdict" in
+        go | skip)
+            if end=$(bot_left_alone "$BOT_DIR"); then
+                _compact_once "$rid" left_alone "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","reason":"left_alone","request":"kept","until":"%s","guard":%s}' \
+                    "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" \
+                    "$(json_escape "$end")" "$data")"
+                echo "$(ts_iso) COMPACT — request $rid kept: bot is left alone until $end" >> "$LOG"
+                return 0
+            fi ;;
+    esac
     case "$verdict" in
         none) return 0 ;;
         drop)
