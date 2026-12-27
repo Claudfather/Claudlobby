@@ -261,7 +261,7 @@ def test_a_value_of_a_teams_own_connector(crew, set_key, fake, told, says):  # n
     ("ann:made-up@home.example.com", "...@home.example.com"),
     ("https://home.example.com/ha?key=made-up", "https://home.example.com/ha?..."),
     ("https://home.example.com#made-up", "https://home.example.com?..."),
-    ("https://home.example.com/@ha", "https://home.example.com/@ha"),
+    ("https://home.example.com/@ha", "https://home.example.com/..."),
     ("https://good.example.com:made-up@home.example.com?a@b", "https://...@home.example.com?..."),
     ("http://[fd00::1]:8123/ha", "http://[fd00::1]:8123/ha"),
     ("home.example.com:8123", "home.example.com:8123"),
@@ -270,6 +270,7 @@ def test_a_value_of_a_teams_own_connector(crew, set_key, fake, told, says):  # n
     ("https://ann:made/up@home.example.com", "https://ann:..."),
     ("https://ann:made?up@home.example.com/ha", "https://ann:..."),
     ("https://ann:made#up@home.example.com/ha", "https://ann:..."),
+    ("https://ann:1234/up@home.example.com/ha", "https://ann:..."),
     ("ann:made/up@home.example.com", "ann:..."),
     # The end of a computer's name is what counts, so it is never cut.
     ("https://home.example.com" + ".a" * 60 + ".example.net/" + "b" * 80,

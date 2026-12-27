@@ -248,11 +248,13 @@ def shown_ending(value: str) -> str:
 
 def shown_address(value: str) -> str:
     """An address as a person's own terminal shows it, so that they see where a key goes: its computer in full, and no
-    password. What follows a ``?`` can be a key too, and what follows a ``:`` that is no port can be half a password."""
+    password. What follows a ``?`` can be a key too, and with an ``@`` in the path, or a ``:`` before no port, the rest can
+    be half a password."""
     scheme, host, path, more = re.match(r"((?:[^/?#]*://)?)([^/?#]*)([^?#]*)(.?)", value, re.S).groups()
     _login, at, host = host.rpartition("@")
-    if not re.fullmatch(r"(\[[^]]*\]|[^:]*)(:\d*)?", host):
-        host, path, more = f"{host.partition(':')[0]}:...", "", ""
+    if "@" in path or not re.fullmatch(r"(\[[^]]*\]|[^:]*)(:\d*)?", host):
+        name, port, _rest = host.partition(":")
+        host, path, more = f"{name}{port or '/'}...", "", ""
     return scheme + "...@" * bool(at) + host + (path if len(path) <= 60 else f"{path[:60]}...") + "?..." * bool(more)
 
 
