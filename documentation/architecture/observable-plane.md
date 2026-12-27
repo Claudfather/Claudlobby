@@ -569,7 +569,7 @@ as it is:
   import batch. A registry snapshot is compared by what it describes and the
   state it holds, not by the scan it came from.
 - **It says something else:** a contract violation (exit 2) that names the
-  fields that differ and never what they hold. An entry that waited in the spool
+  fields that differ, as the stored row calls them, and never what they hold. An entry that waited in the spool
   or among the staged batches goes into quarantine with that reason.
 - **Something cannot be compared:** `duplicate`, and the outcome's `detail` says
   what: a row that was pruned, a text the capture policy left out, or a detail

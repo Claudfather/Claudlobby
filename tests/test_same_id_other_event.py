@@ -125,7 +125,7 @@ CHANGES = [
     ("workstream_event", "event", "closed", "event"),
     ("workstream_event", "renewed_until", LATER, "renewed_until"),
     ("metric_sample", "value", 18, "value"),
-    ("transmission", "state", "failed", "state"),
+    ("transmission", "state", "failed", "event"),
     ("transmission", "msg_id", _id("msg", "2"), "msg_id"),
     ("transmission", "attempt_no", 2, "attempt_no"),
     ("declaration", "subject", "second-vault", "subject"),
@@ -158,7 +158,7 @@ def test_a_refusal_names_every_field_that_differs(root):
         root, _raw("task", event="completed", actor="bot:example-fleet/nobody-yet", summary="done"))
 
 
-@pytest.mark.parametrize("family", PAYLOADS)
+@pytest.mark.parametrize("family", [family for family in PAYLOADS if family != "registry_snapshot"])
 def test_the_same_event_again_is_a_duplicate_whatever_its_times_say(root, family):
     assert emit(root, _raw(family)).status == "committed"
     before = _dump(root)
@@ -168,9 +168,9 @@ def test_the_same_event_again_is_a_duplicate_whatever_its_times_say(root, family
 
 
 def test_an_older_snapshot_told_again_after_a_newer_one_is_a_duplicate(root):
-    """While the state is the newest one, a snapshot is not even looked up by its ID."""
+    """While its state is the newest one, a snapshot is a duplicate before anybody looks at its ID."""
     newer = {**PAYLOADS["registry_snapshot"]["payload"], "tier": "human"}
-    emit(root, _raw("registry_snapshot"))
+    assert [emit(root, _raw("registry_snapshot")).status for _ in range(2)] == ["committed", "duplicate"]
     assert emit(root, _raw("registry_snapshot", event_id=_id("ev", "b"), payload=newer)).status == "committed"
     before = _dump(root)
     again = emit(root, _raw("registry_snapshot"))
