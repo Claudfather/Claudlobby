@@ -171,7 +171,7 @@ DECISION = {
         "If the bot is meant to run, the selected manager calls `claudlobby --json bot start BOT_ID` with its literal declared ID; inspect state and readiness.",
     ),
     "session_missing": (
-        "The tmux session is gone while the unit is active (keepalive restarts it within a minute), or on a bot with no supervised service configured.",
+        "The tmux session is gone while the unit is active (keepalive restarts it within a minute, unless the bot is left alone), or on a bot with no supervised service configured.",
         "If the bot is meant to run, the selected manager calls `claudlobby --json bot start BOT_ID` with its literal declared ID; inspect state and readiness.",
     ),
     "unit_missing": (

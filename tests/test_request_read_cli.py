@@ -140,6 +140,54 @@ def test_git_request_read_uses_committed_provenance_without_historical_selection
     assert _counts(root) == before
 
 
+def test_a_bot_reads_who_the_recipient_is_not_the_way_to_its_window(active, monkeypatch, capsys):
+    from claudlobby import message_operations
+    from tests.test_message_write_cli import _generated, _human
+    from tests.test_plane_owner_messages import native_receiver
+
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    monkeypatch.setattr(message_operations, "read_recipient_box", lambda *a, **k: None)
+    native_receiver(monkeypatch, received=True)
+    request_id = str(uuid4())
+    _call(capsys, root, "message", "send", "--to", "worker", "--text", "made-up text", "--request-id", request_id)
+
+    shown = _call(capsys, root, "request", "show", request_id)["data"]["request"]
+    route = shown["route"]
+    assert (route["caller_alias"], route["recipient_alias"]) == ("bot:example/manager", "bot:example/worker")
+    assert not {"peer_destination", "manager_destination"} & set(route)
+    assert str(root) not in json.dumps(shown)
+    assert shown["transmissions"][0]["transport"]["status"] == "submitted"
+
+    _human(monkeypatch, host.installation)
+    whole = _call(capsys, root, "--fleet", "example", "request", "show", request_id)["data"]["request"]
+    for way in ("peer_destination", "manager_destination"):
+        assert whole["route"].pop(way)["root"] == str(root)
+    assert whole == shown
+
+
+def test_a_bot_reads_a_connected_request_without_its_account(active, monkeypatch, capsys):
+    from dataclasses import replace
+    from claudlobby import request_queries
+    from tests.test_message_write_cli import _generated
+
+    root, host = active
+    request_id, read = str(uuid4()), request_queries.read_request
+    _call(capsys, root, "task", "admit", "--title", "Inspect retained work", "--request-id", request_id)
+    sent = {"carrier": "connected", "account": "00000000-0000-4000-8000-0000000000aa", "binding_revision": 3}
+    monkeypatch.setattr(request_queries, "read_request", lambda *a, **k: replace(read(*a, **k), provenance=sent))
+
+    def shown():
+        provenance = _call(capsys, root, "request", "show", request_id)["data"]["request"]["provenance"]
+        assert main(["--root", str(root), "request", "show", request_id]) == 0
+        return provenance, next(x for x in capsys.readouterr().out.splitlines() if x.startswith("provenance"))
+
+    assert shown() == (sent, f"provenance\tcarrier=connected\taccount={sent['account']}\tbinding_revision=3")
+    _generated(monkeypatch, root, host.installation)
+    assert shown() == ({"carrier": "connected", "binding_revision": 3},
+                       "provenance\tcarrier=connected\tbinding_revision=3")
+
+
 @pytest.mark.parametrize("received", [True, False])
 def test_operator_recovers_only_the_bound_message(active, monkeypatch, capsys, received):
     from dataclasses import replace

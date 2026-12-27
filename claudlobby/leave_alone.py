@@ -2,7 +2,8 @@
 
 One JSON line, keys sorted, in ``<bot_dir>/data/.leave-alone``. It protects one session: it is over at its end, or
 as soon as the bot has a new session (``start-bot.sh`` writes ``data/.spawn`` at every start), so nothing has to
-clear it. A file that can't be read, or is no plain file, counts as a note for the longest time from its own date.
+clear it. A file that can't be read, or is no plain file, counts as a note for the longest time from its own date;
+one whose reason alone breaks the rules counts until its own end.
 The scripts read the same line in ``bot_left_alone`` (lib-common.sh), which knows its exact form.
 
 As with a stop and a team's pause, a person's word outranks a bot's.
@@ -55,12 +56,8 @@ class Note:
 
     def line(self, bot: str, *, gone: bool = False) -> str:
         """What a view says of it, after the bot's name; ``gone`` when the bot has no session."""
-        if self.by is None:
-            return (f"a note to leave it alone is on record but can't be read; it counts until {self.end}. "
-                    f"To take it away, run bot leave-alone {bot} --end.")
-        said = f"left alone until {self.end} (set by {self.by}): {self.reason}"
-        return said if not gone else (f"{said.removesuffix('.')}. Its session is gone, and keepalive does not bring it "
-                                      "back before then.")
+        return said(**self.data(), gone=gone) + (
+            f" To take it away, run bot leave-alone {bot} --end." if self.by is None else "")
 
     def refusal(self, bot: str, done: str) -> str:
         """Why a command did not do it; ``done`` is ``restarted``, ``started``, ``stopped`` or ``compacted``."""
@@ -114,7 +111,7 @@ def standing(bot_dir: Path, *, now: float | None = None) -> Note | None:
 
 def leave(bot_dir: Path, *, by: str, reason: str, seconds: int, now: float | None = None) -> Note:
     """Set the note, or change the one that stands."""
-    if not 0 < len(reason) <= _REASON_MAX or has_hidden(reason) or not something_to_see(reason):
+    if not _is_a_reason(reason):
         raise LeaveAloneInputError(f"--reason must be one line of 1 to {_REASON_MAX} characters that can be seen")
     now = int(time.time() if now is None else now)
     _refuse_a_bot(standing(bot_dir), by)
@@ -134,6 +131,15 @@ def end(bot_dir: Path, *, by: str) -> Note | None:
     return note
 
 
+def said(*, until: str, by: str | None, reason: str | None, gone: bool = False) -> str:
+    """A note in words, from what ``Note.data`` says of it. ``fleet status`` and a manager's brief both have these."""
+    if by is None:
+        return f"a note to leave it alone is on record but can't be read; it counts until {until}."
+    words = f"left alone until {until} (set by {by}): {reason}"
+    return words if not gone else (f"{words.removesuffix('.')}. Its session is gone, and keepalive does not bring it "
+                                   "back before then.")
+
+
 def _path(bot_dir: Path) -> Path:
     return Path(bot_dir) / "data" / RECORD_NAME
 
@@ -143,8 +149,14 @@ def _record(note: Note) -> dict:
             "until": note.end, "until_epoch": note.until}
 
 
+def _is_a_reason(text: str) -> bool:
+    """One line, not too long, with something to see and nothing hidden."""
+    return 0 < len(text) <= _REASON_MAX and not has_hidden(text) and something_to_see(text)
+
+
 def _read(path: Path) -> Note | None:
-    """None for anything that is not exactly what ``leave`` writes."""
+    """None for anything that hasn't the form of what ``leave`` writes. With a reason that ``leave`` would refuse
+    only the end counts, which ``bot_left_alone`` reads too."""
     from .supervision_inventory import read_bounded_regular
 
     try:
@@ -152,8 +164,8 @@ def _read(path: Path) -> Note | None:
         held = json.loads(raw, object_pairs_hook=unique_object)
         note = Note(until=held["until_epoch"], by=held["by"], reason=held["reason"], set_at=held["set_epoch"])
         if (type(note.until) is int and type(note.set_at) is int and 0 < note.until - note.set_at <= LONGEST_S
-                and isinstance(note.reason, str) and _BY.fullmatch(note.by) and held == _record(note)):
-            return note
+                and isinstance(note.reason, str) and note.reason and _BY.fullmatch(note.by) and held == _record(note)):
+            return note if _is_a_reason(note.reason) else Note(until=note.until)
     except (KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
         pass
     return None

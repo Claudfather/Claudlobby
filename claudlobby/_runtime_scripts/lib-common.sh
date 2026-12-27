@@ -683,6 +683,24 @@ load_bot_conf() {
     . "$bot_dir/bot.conf"
 }
 
+# --- Plain files only --------------------------------------------------------
+
+# bot_files_are_plain BOT_DIR
+# Looks, without opening one, at the files of the bot's own folder that a keepalive tick opens: its log, the
+# unknown count, the composed settings, and every name in data/ that begins with a dot. False when one of them is
+# there and is neither a plain file nor a folder; NOT_PLAIN then names the first, quoted and cut to one short line.
+# A link counts as what it leads to, and one that leads nowhere as no file.
+bot_files_are_plain() {
+    local file
+    for file in "$1/keepalive.log" "$1/.keepalive-unknown-count" "$1/.claude/settings.local.json" "$1"/data/.*; do
+        if [ -e "$file" ] && [ ! -f "$file" ] && [ ! -d "$file" ]; then
+            NOT_PLAIN=$(LC_ALL=C; printf '%q' "${file#"$1"/}")
+            [ "${#NOT_PLAIN}" -le 80 ] || NOT_PLAIN="${NOT_PLAIN:0:77}..."
+            return 1
+        fi
+    done
+}
+
 # --- Restricted .env parser -------------------------------------------------
 
 # Safely parse a .env file without executing arbitrary shell code.
