@@ -296,10 +296,12 @@ def test_an_import_edited_after_a_spooled_try_is_kept_in_quarantine(root):
         return [{**raw, "schema_version": "1.0.0"} for raw in plan(
             doc, {}, fleet="example-fleet", import_batch=batch).events]
 
-    _spooled(root, [rows("the first step", "batch-1"), rows("the first step", "batch-2"),
-                    rows("an edited step", "batch-3")])
-    report = _drain(root)
-    assert (report.ingested, report.duplicates, report.quarantined) == (1, 1, 1)
+    ends = []
+    for batch in rows("the first step", "batch-1"), rows("the first step", "batch-2"), rows("an edited step", "batch-3"):
+        _spooled(root, [batch])
+        report = _drain(root)
+        ends.append((report.ingested, report.duplicates, report.quarantined))
+    assert ends == [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     (reason,) = _reasons(root)
     assert "differs: goal" in reason and "differs: next_step" in reason and "edited" not in reason
     with ro(root) as conn:
