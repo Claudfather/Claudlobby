@@ -30,6 +30,7 @@ from .loader import LibraryItem, _read_tool_grants, library_item, parse_frontmat
 from .shown_text import shown_error, shown_shape
 
 if TYPE_CHECKING:
+    from .config import ConnectorEntry
     from .paths import Paths
 
 
@@ -196,6 +197,11 @@ def guides(paths: Paths, names: list[str]) -> list[Guide]:
         elif (guide := find_guide(paths, entry)) is not None:
             out.append(guide)
     return out
+
+
+def wired(paths: Paths, entries: list[ConnectorEntry]) -> list[tuple[ConnectorEntry, Server]]:
+    """The entries of a bot's ``connectors`` that give it a server, each with that server."""
+    return [(entry, server) for entry in entries if entry.server and (server := find_server(paths, entry.name)) is not None]
 
 
 def servers(paths: Paths) -> list[Server]:

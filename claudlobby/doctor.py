@@ -278,10 +278,10 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
     missing_cmds = []
 
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
-            server = connectors.find_server(paths, entry.name)
+        for entry in bot.connectors:
+            server = connectors.find_server(paths, entry.name) if entry.server else None
             try:
-                entries = None if server is None else server.entries
+                entries = {} if server is None and connectors.guides(paths, [entry.name]) else server and server.entries
             except ValueError:
                 entries = None
             if entries is None:
@@ -300,7 +300,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
         report.add(
             "mcp-configs",
             "fail",
-            f"missing fragments: {', '.join(missing_frags)}",
+            f"missing or unreadable connectors: {', '.join(missing_frags)}",
         )
     elif missing_cmds:
         report.add(
@@ -309,7 +309,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
             f"commands not found: {', '.join(missing_cmds)}",
         )
     else:
-        total = sum(len(b.mcp) for b in fleet.bots.values())
+        total = sum(len(connectors.wired(paths, b.connectors)) for b in fleet.bots.values())
         report.add("mcp-configs", "pass", f"{total} MCP entries resolve")
 
 

@@ -233,12 +233,12 @@ class TestValidate:
         report = validate(fleet, paths)
         assert any("GITHUB_PAT" in w for w in report.warnings)
 
-    def test_an_explicit_integrations_list_keeps_the_auto_paired_doc_contract(
+    def test_a_guide_without_a_server_keeps_the_contract_of_another_connectors_guide(
         self, fleet_dir, monkeypatch
     ):
-        # An explicit integrations: list adds to auto-pairing (the composer's
-        # union), so validate still checks the env contract of the doc paired
-        # with the bot's mcp server. Only that doc declares the var here.
+        # Both lists of a file from before `connectors:` count, so validate
+        # checks the env contract of the guide beside the bot's server. Only
+        # that guide declares the var here.
         monkeypatch.delenv("SPROCKET_API_KEY", raising=False)
         library = fleet_dir / "library"
         (library / "mcp" / "sprocket.json").write_text(
@@ -1720,13 +1720,13 @@ class TestSourceGuardParity:
         assert not any("printify" in e for e in report.errors)
 
     def test_foreign_mcp_fragment_arg_is_a_validate_error(self, fleet_dir, monkeypatch):
-        from claudlobby.config import McpEntry
+        from claudlobby.config import ConnectorEntry
 
         self._env_patch(monkeypatch)
         frag = {"srv": {"command": "node", "args": ["/opt/evil/index.js"]}}
         (fleet_dir / "library" / "mcp" / "evil.json").write_text(json.dumps(frag))
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        fleet.bots["lead"].mcp = [McpEntry(name="evil")]
+        fleet.bots["lead"].connectors = [ConnectorEntry(name="evil")]
         report = validate(fleet, _make_paths(fleet_dir))
         assert any("/opt/evil/index.js" in e for e in report.errors)
 
@@ -2327,7 +2327,7 @@ class TestEnvContractShapeGate:
             name="orphan",
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        assert all("orphan" not in [e.name for e in b.mcp] for b in fleet.bots.values())
+        assert all("orphan" not in [e.name for e in b.connectors] for b in fleet.bots.values())
         errors = self._errors(fleet_dir, monkeypatch)
         assert any("unregistered source" in e and "orphan" in e for e in errors), errors
 
@@ -2349,7 +2349,7 @@ class TestEnvContractShapeGate:
             )
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        equipping = [b for b in fleet.bots.values() if [e.name for e in b.mcp]]
+        equipping = [b for b in fleet.bots.values() if [e.name for e in b.connectors]]
         assert len(equipping) == 2, "fixture must have >1 bot equipping it"
         errors = self._errors(fleet_dir, monkeypatch)
         secret_errors = [e for e in errors if "missing required 'secret'" in e]

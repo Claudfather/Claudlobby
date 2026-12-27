@@ -8,7 +8,7 @@ One folder for each outside service a bot can use:
 | `guide.md` | What the bot reads under `## Integrations`, with no header. Sign-in, the few calls it makes, the traps, what a failure looks like, when to use something else |
 | anything else | A file only this service uses, such as `vercel/vercel_preview_gate.sh` |
 
-A bot equips a service in `fleet.yaml`. `mcp: [notion]` wires the server, and brings the guide and all the keys with it. `integrations: [vercel]` gives the guide and the keys the guide needs, and wires no server.
+A bot gets a service through `connectors:` in `fleet.yaml`: `connectors: [notion, vercel]`. It brings what the folder has: the server, the guide and their keys. `notion: {server: false}` leaves the server out, and brings the guide and the keys the guide needs. [More on the list](../../documentation/fleet-yaml-schema.md#botsnameconnectors).
 
 ## connector.yaml
 

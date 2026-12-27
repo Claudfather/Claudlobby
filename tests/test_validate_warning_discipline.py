@@ -171,7 +171,7 @@ class TestSharedCauseIsOneLine:
     ):
         _env(monkeypatch)
         monkeypatch.delenv("GITHUB_PAT", raising=False)
-        _grow(fleet_dir, defaults="    mcp: [github]\n")
+        _grow(fleet_dir, defaults="    connectors: [github]\n")
         (fleet_dir / ".env").write_text("GITHUB_PAT=\n")
         own_env = _paths(fleet_dir).bot_runtime("w4") / ".env"
         own_env.parent.mkdir(parents=True, exist_ok=True)
@@ -189,7 +189,7 @@ class TestSharedCauseIsOneLine:
     def test_an_env_var_no_tier_sets_warns_once(self, fleet_dir, monkeypatch):
         _env(monkeypatch)
         monkeypatch.delenv("GITHUB_PAT", raising=False)
-        _grow(fleet_dir, defaults="    mcp: [github]\n")
+        _grow(fleet_dir, defaults="    connectors: [github]\n")
         hits = [w for w in _validate(fleet_dir).warnings if "mcp/github requires GITHUB_PAT" in w]
         assert len(hits) == 1, hits
         assert "no .env tier sets it" in hits[0]
@@ -302,10 +302,10 @@ def test_every_warning_has_a_category_and_the_counts_sum(fleet_dir, monkeypatch)
     monkeypatch.delenv("TELEGRAM_TOKEN_WORKER1", raising=False)
     _grow(
         fleet_dir,
-        defaults="    mcp: [github]\n    observability:\n      reap_days: 30\n",
+        defaults="    connectors: [github]\n    observability:\n      reap_days: 30\n",
         bots={
             "w2": "      voice: no-such-voice\n      skills: [no-such-skill]\n",
-            "w3": "      guardrails: [no-such-guardrail]\n      mcp: [no-such-mcp]\n",
+            "w3": "      guardrails: [no-such-guardrail]\n      connectors: [no-such-connector]\n",
             "w4": "      model: gpt-banana\n      reports_to: nobody\n      runtime: claude\n",
             "w5": "      observability:\n        pulse_interval: 0\n"
                   '      hooks:\n        PreToolUse:\n          - command: "$CLAUDLOBBY_ROOT/lib/bot-vitals.sh"\n',
@@ -314,7 +314,7 @@ def test_every_warning_has_a_category_and_the_counts_sum(fleet_dir, monkeypatch)
     report = _validate(fleet_dir)
     raised = set(report.warning_categories)
     assert {
-        "voice-missing", "skill-missing", "guardrail-missing", "mcp-missing",
+        "voice-missing", "skill-missing", "guardrail-missing", "connector-missing",
         "model-unknown", "topology", "obs-range", "retired-key", "env-unset", "hook-retired-path",
     } <= raised, report.categorized()
     assert UNCATEGORIZED not in raised, report.categorized()

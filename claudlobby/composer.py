@@ -45,6 +45,7 @@ from .config import (
     telegram_handle,
     DEFAULT_SESSION_RESUME_COMMAND,
     BotConfig,
+    ConnectorEntry,
     FleetConfig,
     declared_project_source,
     derived_project_sources,
@@ -241,10 +242,10 @@ def _build_jinja_env(paths: Paths) -> jinja2.Environment:
 # ----------------------------------------------------------------------
 
 
-def _mcp_identities_by_fragment(bot: BotConfig) -> dict[str, list[ExpandedMcp]]:
+def _mcp_identities_by_fragment(entries: list[ConnectorEntry]) -> dict[str, list[ExpandedMcp]]:
     """Keep empty declarations distinct from absent ones while grouping identities."""
-    identities: dict[str, list[ExpandedMcp]] = {entry.name: [] for entry in bot.mcp}
-    for identity in expand_mcp_entries(bot.mcp):
+    identities: dict[str, list[ExpandedMcp]] = {entry.name: [] for entry in entries}
+    for identity in expand_mcp_entries(entries):
         identities[identity.name].append(identity)
     return identities
 
@@ -255,8 +256,7 @@ def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
     compose_bot, the validator, and freshbox."""
     return {
         f"library/{'connectors' if server.shipped else 'mcp'}/{server.file}": server.document
-        for entry in bot.mcp
-        if (server := connectors.find_server(paths, entry.name)) is not None
+        for _entry, server in connectors.wired(paths, bot.connectors)
     }
 
 
@@ -277,11 +277,9 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
 
     launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
-    identities = _mcp_identities_by_fragment(bot)
-    for entry in bot.mcp:
-        server = connectors.find_server(paths, entry.name)
-        if server is None:
-            continue
+    wired = connectors.wired(paths, bot.connectors)
+    identities = _mcp_identities_by_fragment([entry for entry, _server in wired])
+    for entry, server in wired:
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
@@ -375,7 +373,7 @@ def _granting_server(paths: Paths, name: str) -> connectors.Server | None:
 def _resolve_mcp_permissions(bot: BotConfig, paths: Paths) -> list[str]:
     """Resolve MCP permission patterns from fragment _permissions_contract fields.
 
-    For each MCP entry the bot uses, reads the fragment contract and generates
+    For each server the bot has, reads the fragment contract and generates
     permission patterns per instance:
 
     - ``read_only_tools`` declared — one exact ``mcp__<server>__<tool>`` entry
@@ -386,9 +384,10 @@ def _resolve_mcp_permissions(bot: BotConfig, paths: Paths) -> list[str]:
       This keeps settings.local.json compact and prevents staleness when the
       server adds new tools.
     """
-    identities = _mcp_identities_by_fragment(bot)
+    entries = [entry for entry, _server in connectors.wired(paths, bot.connectors)]
+    identities = _mcp_identities_by_fragment(entries)
     patterns: list[str] = []
-    for entry in bot.mcp:
+    for entry in entries:
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
@@ -458,7 +457,7 @@ def _assert_no_write_autoallows(
     read set. Runs before fleet.yaml ``tool_permissions.allow`` is appended — that layer
     is the operator's deliberate, auditable escape hatch and stays exempt.
     """
-    for entry in bot.mcp:
+    for entry, _server in connectors.wired(paths, bot.connectors):
         granting = _granting_server(paths, entry.name)
         if granting is None or granting.read_only is None:
             continue
@@ -488,23 +487,22 @@ def _resolve_integration_grants(bot: BotConfig, paths: Paths) -> list[str]:
     Reads ``tool_grants`` frontmatter from each of the bot's effective
     integrations (see :func:`resolve_effective_integrations`) and expands it
     into settings.local.json allow entries. One rule produces three shapes,
-    keyed on whether a ``bot.mcp`` entry shares the integration's name (a
+    keyed on whether the bot's connector of that name has its server (a
     fragment-backed integration is named after its mcp server):
 
-    - **fragment-backed** with a matching ``bot.mcp`` entry — the
+    - **fragment-backed** with the server — the
       ``mcp__<name>__`` prefix is rewritten per instance (``default`` →
       ``mcp__<name>__``; named → ``mcp__<name>-<instance>__``), reproducing
       :func:`_resolve_mcp_permissions` output byte-for-byte;
-    - **fragment-backed equipped without a matching mcp entry** — the grant is
-      emitted literally (the default ``mcp__<name>__*``); the validator warns
-      that the paired server is not configured;
-    - **connector-backed** (no matching mcp entry, e.g. ``mcp__claude_ai_*``) —
+    - **fragment-backed without the server** (``server: false``) — the grant is
+      emitted literally (the default ``mcp__<name>__*``);
+    - **connector-backed** (no server, e.g. ``mcp__claude_ai_*``) —
       emitted literally;
     - **CLI-backed** (no ``tool_grants``) — nothing.
     """
     # Refuse ambiguous wiring before any grant is rewritten (#1808): _instance_rules
     # rewrites one entry at a time, so it cannot tell when two identities name one server.
-    expand_mcp_entries(bot.mcp)
+    expand_mcp_entries([entry for entry, _server in connectors.wired(paths, bot.connectors)])
     grants: list[str] = []
     # Folder-aware (dir/ expansion) so generate resolves the same grant set the
     # validator shape-checks — the reader is shared with validator.py.
@@ -519,11 +517,11 @@ def _resolve_integration_grants(bot: BotConfig, paths: Paths) -> list[str]:
 def _instance_rules(bot: BotConfig, name: str, rules: list[str]) -> list[str]:
     """``rules`` with each ``mcp__<name>__`` prefix rewritten per instance.
 
-    Applies when a ``bot.mcp`` entry shares the integration's name (``default`` ->
+    Applies when the bot's connector of that name has its server (``default`` ->
     ``mcp__<name>__``; named -> ``mcp__<name>-<instance>__``); every other rule,
-    and every rule of an integration with no such entry, is kept as written.
+    and every rule of a guide without a server, is kept as written.
     """
-    entry = next((e for e in bot.mcp if e.name == name), None)
+    entry = next((e for e in bot.connectors if e.name == name and e.server), None)
     if entry is None:
         return list(rules)
     prefix = f"mcp__{name}__"
@@ -2211,7 +2209,7 @@ def resolve_effective_protocols(
             if defaults.available(name, facts) and name not in protocol_names:
                 protocol_names.append(name)
     # An integration brings the protocols its ``requires.protocols`` names, so
-    # one ``integrations:`` line equips them and deleting the line removes
+    # one ``connectors:`` line equips them and deleting the line removes
     # them. They join before the exclusions, which apply to them as they do
     # to a declared protocol.
     for guide in connectors.guides(paths, resolve_effective_integrations(bot, paths)):
@@ -2222,32 +2220,8 @@ def resolve_effective_protocols(
 
 
 def resolve_effective_integrations(bot: BotConfig, paths: Paths) -> list[str]:
-    """Return the list of integration names to use for a bot.
-
-    Returns the UNION of explicit ``bot.integrations`` and the auto-paired
-    mcp names (any MCP entry whose name has a matching integrations/<name>.md
-    file in the overlay or base library), with explicit integrations first and
-    order preserved. When ``bot.integrations`` is unset this is exactly the
-    auto-paired set.
-
-    The union is load-bearing: returning ``bot.integrations`` verbatim would
-    strip the mcp-derived permission grants the moment a bot sets integrations:
-    explicitly, because grant resolution keys off the effective-integration set.
-    Explicit connector integrations must be *additive* to the mcp-paired set,
-    never a replacement.
-    """
-    auto_paired = [
-        e.name
-        for e in bot.mcp
-        if connectors.find_guide(paths, e.name) is not None
-    ]
-    if not bot.integrations:
-        return auto_paired
-    result = list(bot.integrations)
-    for name in auto_paired:
-        if name not in result:
-            result.append(name)
-    return result
+    """The entries of the bot's ``connectors`` that give it a guide, by name: ``name``, ``dir/name`` or ``dir/``."""
+    return [entry.name for entry in bot.connectors if connectors.guides(paths, [entry.name])]
 
 
 def resolve_effective_skills(
@@ -3325,8 +3299,8 @@ def compose_settings_local(
     # is removed, and no integration is meant to cover them, so the gate skips it.
     deprecated = tuple(
         f"mcp__{entry.output_name(instance)}__"
-        for entry in bot.mcp
-        if (server := connectors.find_server(paths, entry.name)) is not None and server.deprecated is not None
+        for entry, server in connectors.wired(paths, bot.connectors)
+        if server.deprecated is not None
         for instance in entry.instances
     )
     _assert_grant_superset(
@@ -3900,7 +3874,7 @@ def _attaching_bots(fleet: FleetConfig, equipment: str) -> frozenset[str]:
 
     The spec's line is "a bot-level MCP declaration puts its var stub in that
     bot's .env". Read literally that keys on the SPELLING, and the spelling is
-    not what it is trying to distinguish — most fleets list `mcp: [github]`
+    not what it is trying to distinguish — most fleets list `connectors: [github]`
     under every bot rather than in `fleet.defaults`, which has identical scope
     and identical meaning. Taken literally the rule moves one fleet-tier stub
     into N per-bot stubs, each landing at the MOST specific tier there is,
@@ -3935,13 +3909,10 @@ def collect_env_contracts(fleet: FleetConfig, paths: Paths) -> list[EnvVar]:
 
     seen_mcp: set[str] = set()
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
+        for entry, server in connectors.wired(paths, bot.connectors):
             if entry.name in seen_mcp:
                 continue
             seen_mcp.add(entry.name)
-            server = connectors.find_server(paths, entry.name)
-            if server is None:
-                continue
             # Operator-facing vars only: the shared kernel skips
             # provided_by:composer (a composer-emitted var like CLAUDRON_VAULT_PATH
             # would otherwise scaffold a misleading empty .env stub and false-alarm

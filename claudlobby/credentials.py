@@ -62,6 +62,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import connectors
 from .dotenv import read as read_env_file
 
 
@@ -303,8 +304,8 @@ def declared_for_fleet(fleet, paths) -> tuple[Declared, set[str]]:
     projects = getattr(fleet, "projects", None) or {}
     for bot_name in sorted(bots):
         bot = bots[bot_name]
-        for name in getattr(bot, "integrations", []) or []:
-            integrations.add(name)
+        equipped = getattr(bot, "connectors", [])
+        integrations |= {entry.name for entry in equipped} - {entry.name for entry, _ in connectors.wired(paths, equipped)}
         needs = declared_by_bot(bot_name, bot, paths, projects=projects)
         found.unread |= getattr(needs, "unread", {})
         for req in needs:
@@ -527,7 +528,7 @@ def reconcile(paths, fleet) -> tuple[list[Finding], dict]:
         # fragment's name without being equipped with it (#2968).
         "mcp_equipped": sorted({d.source for d in declarations if d.kind == "mcp"}
                                & {entry.name for bot in getattr(fleet, "bots", {}).values()
-                                  for entry in getattr(bot, "mcp", []) or []}),
+                                  for entry in getattr(bot, "connectors", []) if entry.server}),
         "declarations": len(declarations),
     }
     return findings, scope

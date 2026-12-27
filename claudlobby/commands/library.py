@@ -11,7 +11,7 @@ from ..command_result import CommandFailure, CommandOutput
 
 _SLUG = re.compile(r"[a-z][a-z0-9_-]*\Z")
 _MARKDOWN = (
-    ("expertise", "Expertise"), ("integrations", "Integrations"),
+    ("expertise", "Expertise"),
     ("protocols", "Protocols"), ("guardrails", "Guardrails"),
     ("principles", "Principles"), ("resources", "Resources"),
     ("lessons", "Lessons"), ("post_actions", "Post-actions"),
@@ -73,17 +73,16 @@ def _walk_voices(paths) -> list[dict]:
 
 
 def _list(paths) -> CommandOutput:
-    categories = {kind: _walk_markdown(paths, kind) for kind, _label in _MARKDOWN if kind != "integrations"}
-    guides = {guide.name: "base" if guide.shipped else "overlay"
-              for guide in connectors.all_guides(paths)}
-    categories["integrations"] = [{"name": name, "source": source} for name, source in sorted(guides.items())]
-    categories["mcp"] = [{"name": server.name, "source": "base"}
-                         for server in connectors.servers(paths) if server.shipped]
+    categories = {kind: _walk_markdown(paths, kind) for kind, _label in _MARKDOWN}
+    services = (*connectors.servers(paths), *connectors.all_guides(paths))
+    own = {service.name for service in services if not service.shipped}
+    categories["connectors"] = [{"name": name, "source": "overlay" if name in own else "base"}
+                                for name in sorted({service.name for service in services})]
     categories["skills"] = _walk_skills(paths)
     categories["tools"] = [{"name": name, "source": "overlay" if overlay else "base"}
                            for name, overlay in sorted(paths.library_dir_names("tools", "tool.yaml").items())]
     categories["voices"] = _walk_voices(paths)
-    labels = (*_MARKDOWN, ("mcp", "MCP fragments (base only)"),
+    labels = (*_MARKDOWN, ("connectors", "Connectors"),
               ("skills", "Skills"), ("tools", "Tools"), ("voices", "Voices"))
     lines = []
     for kind, label in labels:

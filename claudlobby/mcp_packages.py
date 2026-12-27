@@ -131,9 +131,8 @@ def declared_servers(fleet: "FleetConfig", paths: "Paths") -> list[connectors.Se
     fleet is not served by warnings about a fragment it never names. The library
     as a whole is the operator's question, which `claudlobby host doctor` answers.
     """
-    names = {entry.name for bot in fleet.bots.values() for entry in bot.mcp}
-    found = [connectors.find_server(paths, name) for name in sorted(names)]
-    return [server for server in found if server is not None]
+    found = {entry.name: server for bot in fleet.bots.values() for entry, server in connectors.wired(paths, bot.connectors)}
+    return [found[name] for name in sorted(found)]
 
 
 def fleet_declarations(fleet: "FleetConfig", paths: "Paths", grammar) -> list[tuple]:

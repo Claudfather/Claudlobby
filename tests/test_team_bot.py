@@ -321,7 +321,9 @@ def _told_more(monkeypatch, who):
 
 
 GIVES = {
-    "an inbox": lambda team: team["defaults"].update(integrations=["gmail"]), "a tool server": lambda team: team["defaults"].update(mcp=["github"]),
+    "an inbox": lambda team: team["defaults"].update(connectors=["gmail"]), "a tool server": lambda team: team["defaults"].update(connectors=["github"]),
+    "an inbox, in the old list": lambda team: team["defaults"].update(integrations=["gmail"]),
+    "a tool server, in the old list": lambda team: team["defaults"].update(mcp=["github"]),
     "the account's connections": lambda team: team["defaults"].update(account_connectors=True),
     "the account's connections, unsaid": lambda team: team["defaults"].pop("account_connectors"),
     "a hook": lambda team: team["defaults"].update(hooks={"PreToolUse": [{"command": "true"}]}),

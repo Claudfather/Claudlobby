@@ -173,10 +173,7 @@ def connector_packages(paths, fleet, g, launch):
     downloads: set[tuple[str, str, str]] = set()
     unreadable: set[str] = set()
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
-            server = connectors.find_server(paths, entry.name)
-            if server is None:
-                continue
+        for entry, server in connectors.wired(paths, bot.connectors):
             try:
                 entries = server.entries
             except ValueError as exc:

@@ -44,19 +44,19 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "db22c073af88b7fc7434a7276658215b0f34b095d402d1dd0404cc1486d2b110",
+      "instruction_sha256": "098faa5ff9d3f4669062964bd1764f6501e7e6201d58a410b032342773805d9d",
       "snippets": [
         {
           "source": "expertise/canary.md",
           "marker": "canary-first-finch"
         },
         {
-          "source": "integrations/canary-stdio.md",
-          "marker": "canary-stdio-tern"
-        },
-        {
           "source": "integrations/canary-http.md",
           "marker": "canary-http-swift"
+        },
+        {
+          "source": "integrations/canary-stdio.md",
+          "marker": "canary-stdio-tern"
         },
         {
           "source": "protocols/report-back.md",
@@ -409,19 +409,19 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "8043f5932c21008228f23f480ec6c2a24052b9ab80b9e3bae4e0629b6f064065",
+      "instruction_sha256": "1cbd4156c0c63102b7c5cba81524b2a5e1ba806540b3b7b3c59b2679986ce686",
       "snippets": [
         {
           "source": "expertise/canary.md",
           "marker": "canary-first-finch"
         },
         {
-          "source": "integrations/canary-stdio.md",
-          "marker": "canary-stdio-tern"
-        },
-        {
           "source": "integrations/canary-http.md",
           "marker": "canary-http-swift"
+        },
+        {
+          "source": "integrations/canary-stdio.md",
+          "marker": "canary-stdio-tern"
         },
         {
           "source": "protocols/report-back.md",
