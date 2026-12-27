@@ -346,6 +346,25 @@ def test_a_folder_that_became_a_link_after_the_yes_is_left_alone(off):
     assert off.told()["off_change"]["state"] == "refused" and not off.left.exists()
 
 
+@pytest.mark.parametrize("which", ["rhea", "."], ids=["its folder", "the one above it"])
+def test_a_folder_that_nobody_may_write_in_refuses_before_the_card_and_before_anything_stops(off, monkeypatch, which):
+    """It can't be moved then, and once bots are down there would be no way on or back."""
+    folder, stopped = off.folder / which, []
+    monkeypatch.setattr(operation, "_mark_restarting", lambda *args, **how: stopped.append(args))
+    folder.chmod(0o500)
+    off.refuses("not_editable")
+    folder.chmod(0o700)
+    asked = off()["request_id"]
+    states = dict(off.native.states)
+    folder.chmod(0o500)
+    off.ends("can't be changed by its own account")
+    folder.chmod(0o700)
+    change = off.told()["off_change"]
+    assert (change["request_id"], change["state"]) == (asked, "refused")
+    assert stopped == [] and off.native.states == states and not off.left.exists()
+    assert (off.folder / "rhea/CLAUDE.md").is_file()
+
+
 def test_a_folder_that_is_nowhere_goes_on_and_says_so(off, monkeypatch):
     asked = off()["request_id"]
     aside = operation._set_aside
