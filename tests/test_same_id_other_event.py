@@ -50,6 +50,13 @@ PAYLOADS = {
     "workstream_event": {"workstream_id": "first-goal", "event": "renewed", "actor": ALPHA, "renewed_until": AT},
     "metric_sample": {"subject_kind": "actor", "subject": ALPHA, "metric": "context_tokens", "value": 17},
     "system": {"event": "bot_restarted", "subject_kind": "actor", "subject": ALPHA, "data": {"cause": "first"}},
+    "transmission": {"msg_id": _id("msg", "1"), "attempt_no": 1, "carrier": "tmux", "destination": BETA,
+                     "state": "pane_submitted"},
+    "declaration": {"event": "revision_seen", "subject_kind": "vault", "subject": "first-vault", "vault_rev": "rev-1"},
+    "registry_snapshot": {"entity_type": "project", "entity_alias": "example-fleet/first-project", "cause": "generate",
+                          "scan_id": "scan-1", "payload": {
+                              "key": "first-project", "title": "The first project", "repos": [], "tier": "review",
+                              "validation_hash": "v1", "declared_hash": "d1", "schema_version": "1.0.0"}},
 }
 
 
@@ -76,7 +83,7 @@ def _dump(root) -> list:
     with ro(root) as conn:
         return [[tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY 1")] for table in (
             "ingest_ledger", "events", "communications", "work_items", "assignments", "workstreams",
-            "metric_samples", "identity_registry")]
+            "metric_samples", "registry_snapshots", "identity_registry")]
 
 
 def _refused(root, raw: dict) -> str:
@@ -118,6 +125,13 @@ CHANGES = [
     ("workstream_event", "event", "closed", "event"),
     ("workstream_event", "renewed_until", LATER, "renewed_until"),
     ("metric_sample", "value", 18, "value"),
+    ("transmission", "state", "failed", "state"),
+    ("transmission", "msg_id", _id("msg", "2"), "msg_id"),
+    ("transmission", "attempt_no", 2, "attempt_no"),
+    ("declaration", "subject", "second-vault", "subject"),
+    ("declaration", "vault_rev", "rev-2", "vault_rev"),
+    ("registry_snapshot", "entity_alias", "example-fleet/second-project", "entity"),
+    ("registry_snapshot", "payload", {**PAYLOADS["registry_snapshot"]["payload"], "tier": "human"}, "payload_hash"),
     ("system", "event", "bot_stopped", "event"),
     ("system", "subject", BETA, "subject"),
     ("system", "fleet", "second-fleet", "fleet"),
@@ -149,6 +163,17 @@ def test_the_same_event_again_is_a_duplicate_whatever_its_times_say(root, family
     assert emit(root, _raw(family)).status == "committed"
     before = _dump(root)
     again = emit(root, _raw(family, occurred_at=LATER, observed_at=LATER, import_batch="second-try"))
+    assert (again.status, again.detail) == ("duplicate", None)
+    assert _dump(root) == before
+
+
+def test_an_older_snapshot_told_again_after_a_newer_one_is_a_duplicate(root):
+    """While the state is the newest one, a snapshot is not even looked up by its ID."""
+    newer = {**PAYLOADS["registry_snapshot"]["payload"], "tier": "human"}
+    emit(root, _raw("registry_snapshot"))
+    assert emit(root, _raw("registry_snapshot", event_id=_id("ev", "b"), payload=newer)).status == "committed"
+    before = _dump(root)
+    again = emit(root, _raw("registry_snapshot"))
     assert (again.status, again.detail) == ("duplicate", None)
     assert _dump(root) == before
 
