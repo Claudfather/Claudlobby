@@ -37,9 +37,9 @@ from tests.test_team_from_choices import _rules as rules_of
 from tests.test_team_projects import Channel
 from tests.test_team_run_choices import computer  # noqa: F401
 
-WORK, MERGE, CARE, FIRST, TELEGRAM, RAISE = (line for line, _, _ in lead_edit._LEADS)
+WORK, MERGE, CARE, TELEGRAM, RAISE = (line for line, _, _ in lead_edit._LEADS)
 PROJECT, ELSEWHERE = lead_edit.CHANGES_PROJECT, lead_edit.WRITES_ELSEWHERE
-LEADS = [WORK, MERGE, CARE, FIRST, TELEGRAM, RAISE]
+LEADS = [WORK, MERGE, CARE, TELEGRAM, RAISE]
 
 # --- the file, and what the two may do --------------------------------------------------------------
 
@@ -88,6 +88,15 @@ def test_a_rule_that_belongs_to_no_line_refuses(at):
     kinds[at].add("Bash(another command *)")
     with pytest.raises(ValueError, match="another command"):
         lead_edit.trades((kinds[0], kinds[1]), (kinds[2], kinds[3]), {"zoe"})
+
+
+def test_only_the_greeting_of_a_new_team_changes_hands_without_a_line():
+    greets = {"Bash(claudlobby --json message open --text *)"}
+    assert lead_edit._ONLY_AT_THE_START == greets
+    assert lead_edit.trades((set(), set()), (greets, set()), ()) == lead_edit.trades((greets, set()), (set(), set()), ()) == ([], [])
+    for before, after in (((set(), greets), (set(), set())), ((set(), set()), ({"Bash(claudlobby --json message open *)"}, set()))):
+        with pytest.raises(ValueError):  # a rule against it, or a wider one
+            lead_edit.trades(before, after, ())
 
 
 def test_administrator_rights_have_a_line_of_their_own():

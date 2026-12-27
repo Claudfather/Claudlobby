@@ -25,6 +25,7 @@ from uuid import uuid4
 import yaml
 
 from .bot_edit import SETTINGS, TEAM_FILES, TeamFileDiffers, _looks_after, _reader, _refusing
+from .commands.setup import OPENING_RULE
 from .composer import WORKER_SUDO_DENY
 from .git_projects import PROJECTS_FOLDER
 from .git_update import MissionConflict, UpdateBusyError, _digest, public_mission_outcome
@@ -71,13 +72,15 @@ _LEADS = (
     (LOOKS_AFTER, frozenset(f"Bash(claudlobby --json fleet {command})" for command in (
         "start --workers", "stop --workers", "stop --workers --now", "stop --workers --cancel", "restart --workers", "reload",
         "logs", "logs --lines *", "pulse")), frozenset()),
-    ("Write to you first.", frozenset(("Bash(claudlobby --json message open --text *)",)), frozenset()),
     ("Write to you on Telegram, once you connect it.", frozenset((
         "Bash(*tg-post.sh*)", "mcp__plugin_telegram_telegram__reply",
         "Bash(claudlobby --json fleet notify --level * --event * --message *)")), frozenset()),
     # By itself, whatever else comes with it.
     (MAY_RAISE, frozenset(), frozenset(WORKER_SUDO_DENY)),
 )
+#: The one rule of a lead that no line is about, because it does nothing for a team that runs: a team is greeted once, by the
+#: bot that led at its start (``message_context.resolve_owner_opening_route``).
+_ONLY_AT_THE_START = frozenset((OPENING_RULE,))
 #: The rules about writing files. What they come to is said, not each one: the last two lines of the card.
 _PROJECT = "Edit(./projects/**)"
 _ANYWHERE = frozenset(("Edit", "Write", "NotebookEdit"))
@@ -86,7 +89,7 @@ _ANYWHERE = frozenset(("Edit", "Write", "NotebookEdit"))
 def trades(before, after, others):
     """``(can, no_longer)``: the card's lines for a bot that takes a team over, or gives it away, by its finished
     ``(allow, deny)`` rules ``before`` and ``after``. ``others`` are the team's other bots. ``ValueError`` for a rule that
-    comes or goes and belongs to no line."""
+    comes or goes and belongs to no line, but for the one in ``_ONLY_AT_THE_START``."""
     (allow, deny), (new_allow, new_deny) = before, after
 
     def files(allow, deny):
@@ -100,7 +103,7 @@ def trades(before, after, others):
 
     def lines(gained, freed):
         """For the rules that allow (``gained``) and the ones that keep a bot from something (``freed``), each by itself."""
-        said, gained, freed = [], gained - (told & {_PROJECT}), freed - told
+        said, gained, freed = [], gained - (told & {_PROJECT}) - _ONLY_AT_THE_START, freed - told
         for line, allows, keeps in _LEADS:
             mine = {rule for rule in gained if rule in allows or line == LOOKS_AFTER and any(
                 _looks_after(rule, name) for name in others)}
