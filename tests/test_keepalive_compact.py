@@ -325,6 +325,11 @@ def _waits(rig: Rig, why: str) -> bool:
     return any(f"waits: {why}" in line for line in rig.compact_log())
 
 
+def _no_error(rig: Rig) -> bool:
+    """A "no" that keepalive expects is no error on record, in a Mac's bash 3.2 either (#1707)."""
+    return rig.rows("script_error") == []
+
+
 # --- the one send, and its record -------------------------------------------------
 
 def test_an_idle_empty_prompt_gets_one_compact_and_its_row(rig):
@@ -394,7 +399,7 @@ def test_2_a_held_box_or_a_menu_gets_no_keys(rig, name, why):
     rig.show(name)
     rig.tick()
     assert rig.keys() == [] and rig.pending()
-    assert _waits(rig, f"screen {why}")
+    assert _waits(rig, f"screen {why}") and _no_error(rig)
 
 
 # --- 3: a turn open (a prompt or a tool call since the turn's end) ---------------
@@ -414,6 +419,7 @@ def test_3_markers_that_do_not_say_idle_get_no_keys(rig, markers, why):
     rig.tick()
     assert rig.keys() == [] and rig.pending()
     assert _waits(rig, why), rig.compact_log()
+    assert _no_error(rig)
 
 
 def test_3_marker_times_alone_do_not_say_a_turn_is_open(rig):
@@ -430,7 +436,7 @@ def test_3_no_turn_end_marker_gets_no_keys(rig):
     rig.request()
     (rig.data / ".turn-ended").unlink()
     rig.tick()
-    assert rig.keys() == [] and rig.pending() and _waits(rig, "no_turn_end")
+    assert rig.keys() == [] and rig.pending() and _waits(rig, "no_turn_end") and _no_error(rig)
 
 
 # --- 4: a frame that changes between the two reads ------------------------------
@@ -450,6 +456,7 @@ def test_4_a_frame_that_changes_under_the_lock_gets_no_keys(rig, first, second):
     [row] = rig.rows("compaction_skipped")
     assert row["data"]["reason"] == "frame_changed" and row["data"]["request"] == "kept"
     assert rig.slot()["state"] == "free"   # the slot it took is given back
+    assert _no_error(rig)
 
 
 # --- 5: a delivery since the request --------------------------------------------
@@ -524,6 +531,7 @@ def test_6_load1_at_40_gets_no_keys_and_keeps_the_request(rig):
     assert rig.keys() == [] and rig.pending()
     [row] = rig.rows("compaction_skipped")
     assert row["data"]["reason"] == "slot_load" and row["data"]["slot"]["load1"] == 40.0
+    assert _no_error(rig)
 
 
 def test_6_load1_under_40_sends(rig):
@@ -793,7 +801,7 @@ def test_a_line_that_cannot_go_yet_goes_at_a_later_tick(rig, held_by):
     stop.unlink(missing_ok=True)
     rig.show("compacted-idle", on_submit="running-turn")
     rig.tick()
-    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)]
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)] and _no_error(rig)
 
 
 @pytest.mark.parametrize("pane,row", [("question-menu", ("failed", "not_ready")),
