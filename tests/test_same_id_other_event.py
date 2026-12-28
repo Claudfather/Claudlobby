@@ -219,7 +219,7 @@ def test_a_field_that_an_older_version_never_wrote_is_named_and_no_conflict(root
 def test_a_pruned_row_is_a_duplicate_that_says_it_was_not_compared(tmp_path):
     root = _root(tmp_path)
     (first,) = _sample(root)
-    _backdate_all(root, days_old=40, ledger=True)
+    _backdate_all(root, days_old=40)
     conn = connect(db_path(root))
     assert prune_metric_samples(conn, now=NOW).deleted == 1
     conn.close()

@@ -294,6 +294,17 @@ def test_message_list_pages_visible_ties_and_filters_without_bodies(active, monk
     assert _counts(root) == before
 
 
+def test_message_list_answers_for_the_first_day_of_the_calendar(active, monkeypatch, capsys):  # noqa: F811
+    """No day comes before it, so the list reads the record from its first row on."""
+    root, _ = active
+    parties = {"sender": "bot:other/worker", "recipient": "bot:example/worker"}
+    first = _communication(root, 1, occurred_at="0001-01-01T12:00:00Z", **parties)
+    _communication(root, 2, occurred_at="2026-09-28T12:00:00Z", **parties)
+    _generated(monkeypatch, root, "worker")
+    window = ("--since", "0001-01-01T00:00:00Z", "--until", "0001-01-02T00:00:00Z")
+    assert [item["message_id"] for item in _call(capsys, root, "list", *window)["data"]["items"]] == [first]
+
+
 def test_reply_wait_facade_and_read_only_context_refusal(active, monkeypatch, capsys):  # noqa: F811
     from claudlobby import message_queries
 

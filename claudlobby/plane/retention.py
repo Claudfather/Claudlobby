@@ -257,6 +257,11 @@ def prune_metric_samples(conn, *, now=None, days: int = DEFAULT_RETENTION_DAYS,
     conn: a WRITE connection to the plane db. ``now`` is injected (defaults
     to real UTC) so the whole thing is deterministic under test. Returns
     the count acted on; a dry run reports candidates without deleting.
+
+    Only the rows before the place that first_ledger_row finds are looked at.
+    While the recorded times grow, that is the first row that is young enough.
+    Where a clock was wrong, an old row can lie behind that place. It waits for
+    a later run, at the latest for one that finds every row before it old too.
     """
     if now is None:
         now = datetime.now(timezone.utc)
@@ -264,9 +269,10 @@ def prune_metric_samples(conn, *, now=None, days: int = DEFAULT_RETENTION_DAYS,
         raise ValueError("retention days cannot be negative")
     cutoff = _cutoff_iso(now, days)
 
+    stop = first_ledger_row(conn, lambda written: written >= cutoff)
     candidates = conn.execute(
-        "SELECT COUNT(*) FROM metric_samples WHERE ingested_at < ?",
-        (cutoff,)).fetchone()[0]
+        "SELECT COUNT(*) FROM metric_samples WHERE ingest_seq < ? AND ingested_at < ?",
+        (stop, cutoff)).fetchone()[0]
     if dry_run or candidates == 0:
         return RetentionResult(cutoff=cutoff, candidates=candidates,
                                deleted=0, dry_run=dry_run)
@@ -274,7 +280,7 @@ def prune_metric_samples(conn, *, now=None, days: int = DEFAULT_RETENTION_DAYS,
     # The DELETE names metric_samples explicitly and by nothing else — the
     # ledger (and every other family) is untouched by construction.
     cur = conn.execute(
-        "DELETE FROM metric_samples WHERE ingested_at < ?", (cutoff,))
+        "DELETE FROM metric_samples WHERE ingest_seq < ? AND ingested_at < ?", (stop, cutoff))
     deleted = cur.rowcount
 
     if deleted:
