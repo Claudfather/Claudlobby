@@ -533,14 +533,15 @@ def test_unreadable_bot_level_during_review_keeps_the_team_running(tmp_path, mon
     assert case.native.states == states and case.dispatches == runs
 
 
-def test_software_refuses_bot_account_override_before_dispatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("separator", [" ", "\t"])
+def test_software_refuses_bot_account_override_before_dispatch(tmp_path, monkeypatch, separator):
     from claudlobby.config_plan import ConfigInputChanged
 
     case, _ = _enrolled_team(tmp_path, monkeypatch)
     _recorded_source(case, tmp_path)
     target = case.add_target()
     level = case.root / "local/web-app/runtime/bots/engineer/.env"
-    level.write_text("export CLAUDE_CONFIG_DIR='another'\n")
+    level.write_text(f"export{separator}CLAUDE_CONFIG_DIR='another'\n")
     runs, states = list(case.dispatches), dict(case.native.states)
     with pytest.raises(ConfigInputChanged, match="CLAUDE_CONFIG_DIR"):
         git_update.apply_or_continue(case.installation, target=target, update_intent="software")

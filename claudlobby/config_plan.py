@@ -261,13 +261,15 @@ class _FrozenConfiguration:
             if not same_input(path_state(Path(path), source=recorded["follow_links"]), recorded["state"]):
                 raise ConfigInputChanged(f"configuration input changed: {path}", path)
         for level in self.effects.get("restore_levels", ()):
-            from .dotenv import read
+            from .dotenv import assignment_names
 
             try:
-                check_launch_overrides(read(Path(level)))
+                check_launch_overrides(assignment_names(Path(level)))
             except (OSError, UnicodeError) as exc:
                 raise ConfigInputChanged("cannot verify launch overrides in an environment file", level) from exc
         for source, destination in self.effects.get("mount_sources", {}).items():
+            if destination is None and self.effects.get("update_intent"):
+                raise ConfigInputChanged("cannot verify mount destination before updating", source)
             if mount_destination(Path(source)) != destination:
                 raise ConfigInputChanged("mount destination changed", source)
         for change in self.changes:

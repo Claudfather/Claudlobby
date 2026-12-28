@@ -1586,6 +1586,19 @@ def test_software_update_uses_published_declarations(staging_case, monkeypatch, 
         plan.check_fresh()
 
 
+def test_settings_refuse_an_unverifiable_mount_before_publication(staging_case):
+    paths = staging_case.paths
+    parent = _write(Path.home() / "not-a-folder", "ordinary file")
+    source = paths.fleet_yaml
+    source.write_text(source.read_text().replace(
+        "  manager:", "  plugins: {include_defaults: false}\n  manager:").replace(
+        "primary-worker:\n", f"primary-worker:\n      mounts: {{files: '{parent}/reports'}}\n"))
+    with pytest.raises(ConfigInputChanged, match="mount destination"):
+        config_staging.render_git_configuration([paths], revision=staging_case.package.source_revision,
+                                                update_intent="settings")
+    assert not (paths.bot_runtime("primary-worker") / "mounts/files").is_symlink()
+
+
 @pytest.mark.parametrize("retarget", ["before", "outside", "after", "dangling"])
 def test_software_update_binds_mount_destination(staging_case, retarget):
     case, paths = staging_case, staging_case.paths

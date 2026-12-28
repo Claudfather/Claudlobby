@@ -444,7 +444,7 @@ read -r finish
 
 @pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
                                  "pane", "other_account", "missing_env", "missing_conf", "missing_tier",
-                                 "skill", "link", "mount", "flags", "alias", "plugins", "lost_plugin"])
+                                 "skill", "link", "mount", "nested", "flags", "alias", "plugins", "lost_plugin"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
 
@@ -477,11 +477,11 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     builder.input(account)
     if cut == "other_account":
         builder.input(default)
-    if cut == "mount":
+    if cut in {"mount", "nested"}:
         source = directory / "source"
         source.symlink_to(trust)
-        mount = directory / "mounts/files"
-        mount.parent.mkdir()
+        mount = directory / "mounts" / ("shared/files" if cut == "nested" else "files")
+        mount.parent.mkdir(parents=True)
         mount.symlink_to(source)
         builder.mount(mount, source)
         snapshot["owned_outputs"].append({"target": str(mount), "state": {"kind": "symlink", "target": str(source)}})
@@ -562,7 +562,7 @@ seed_claude_profile "$BOT_DIR"
             plugin.unlink()
         elif cut == "skill":
             skill.write_bytes(b"changed")
-        elif cut == "mount":
+        elif cut in {"mount", "nested"}:
             source.unlink()
             source.symlink_to(settings)
         elif cut == "link":

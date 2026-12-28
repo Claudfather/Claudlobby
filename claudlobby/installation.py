@@ -1711,7 +1711,7 @@ def _restored_start(installation, record, directory, environment):
         elif kind == "symlink":
             if not path.is_symlink() or os.readlink(path) != expected["target"]:
                 raise FencedError("bot link changed during restore")
-            if path.parent == directory / "mounts":
+            if path.is_relative_to(directory / "mounts"):
                 source = expected["target"]
                 destination = plan["effects"]["mount_sources"][source]
                 if destination is None or mount_destination(Path(source)) != destination:
