@@ -133,7 +133,8 @@ def test_nothing_of_a_line_that_gives_a_time_is_printed(one_bot, report):
 
 def test_the_age_survives_gits_housekeeping(tmp_path, one_bot, report):
     """Real git, on a made-up clone and work tree: `git gc` rewrites their HEAD logs and empties those whose
-    entries are older than it keeps."""
+    entries are older than it keeps. How long it keeps them is set here, because git's own default differs between
+    versions: 2.50 to 2.56 drop after 30 days what older and newer ones keep for 90."""
     root, projects = one_bot
     projects.mkdir(parents=True)
 
@@ -146,7 +147,8 @@ def test_the_age_survives_gits_housekeeping(tmp_path, one_bot, report):
         clone, tree = projects / f"clone-{name}", projects / f"tree-{name}"
         for args in (("init", "-q", str(clone)), ("-C", str(clone), "commit", "-q", "--allow-empty", "-m", "one"),
                      ("-C", str(clone), "worktree", "add", "-q", "-b", "side", str(tree)),
-                     ("-C", str(clone), "gc", "-q")):
+                     ("-C", str(clone), "-c", "gc.reflogExpire=90.days", "-c", "gc.reflogExpireUnreachable=30.days",
+                      "gc", "-q")):
             subprocess.run(["git", *args], env=env, check=True, capture_output=True, text=True)
 
     made("kept", 40)
@@ -231,7 +233,9 @@ def test_a_folder_that_cannot_be_read_is_marked_and_does_not_fail_the_job(
         lines, _ = report(root, serve=True)
     finally:
         locked.chmod(0o700)
-    assert re.fullmatch(rf"  tbot/projects: {SIZE} \(incomplete\)", lines[1]), lines
+    # A Mac's du gives no size at all for a folder it cannot open, GNU du gives the folder's own.
+    size = SIZE if closed else rf"(?:{SIZE}|unknown)"
+    assert re.fullmatch(rf"  tbot/projects: {size} \(incomplete\)", lines[1]), lines
     _one_script_error(root, "disk-monitor.sh", None)
 
 
