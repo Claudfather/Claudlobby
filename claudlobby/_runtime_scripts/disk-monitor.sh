@@ -14,6 +14,7 @@
 # checkouts there whose HEAD has not moved for 30 days or more (when HEAD last moved, not when somebody last worked
 # there). What was measured is kept in state/disk-monitor-projects.txt and given again, with its day, until the next
 # measure. Nothing in projects/ is changed, and no git command runs there (#1619).
+# A projects/ folder that cannot be read in full is marked "incomplete" too, and does not fail the job.
 #
 # It needs no free disk space: the alert goes out before its log line, and a log
 # that cannot be written does not end the run. The script then exits 1.
@@ -22,7 +23,7 @@
 # dir if needed). Alerting rides the shared emit_failure_alert primitive, so
 # delivery works fleet-less (host job) via the cross-fleet fallback. Exits 0
 # on OK and on alert — non-fatal.
-# A folder that cannot be read in full is marked "incomplete" and the run
+# A data/ folder that cannot be read in full is marked "incomplete" and the run
 # goes on to the next bot. The script then exits 1. This is a host job: its
 # failure is recorded, and pages nobody until a host recipient is declared
 # (#1611). A file that a bot deletes while its folder is measured is no
@@ -175,9 +176,10 @@ measure_projects() {
         return 0
     fi
     [ -d "$projects" ] || return 0
+    # Marked and no more: a checkout may hold files of another user (a container's, say), and the job would then
+    # fail at every measure.
     if ! sizes=$(trap - ERR; read_changing_folder "$projects" nice du -h -d1 "$projects"); then
         mark=" (incomplete)"
-        UNREAD="${UNREAD:+$UNREAD, }$bot/projects"
     fi
     total=$(size_of "$sizes" "$projects")
     part_line "  $bot/projects: $total$mark"
@@ -222,7 +224,7 @@ if [ -z "$FLEET" ] && [ -f "$KEPT" ] && [ -r "$KEPT" ]; then
     { IFS=' ' read -r KEPT_AT KEPT_DAY && PART=$(cat); } <"$KEPT" || true
 fi
 case "$KEPT_AT" in *[!0-9]*|?????????????*) KEPT_AT="" ;; esac
-if [ -n "$KEPT_AT" ] && [ "$KEPT_AT" -le "$NOW" ] && [ $((NOW - KEPT_AT)) -lt "$MEASURE_AFTER" ]; then
+if [ -n "$KEPT_AT" ] && [ "$KEPT_AT" -le "$NOW" ] && [ $((NOW - 10#$KEPT_AT)) -lt "$MEASURE_AFTER" ]; then
     DAY="$KEPT_DAY"
 else
     PART=""

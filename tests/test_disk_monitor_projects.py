@@ -220,17 +220,19 @@ def test_a_link_is_not_followed(tmp_path, one_bot, report):
 
 @NOT_ROOT
 @pytest.mark.parametrize("closed", ["", "shut"], ids=["projects", "a-checkout"])
-def test_a_folder_that_cannot_be_read_is_marked_and_fails_the_job(one_bot, report, closed, *, scratch_plane_env):
+def test_a_folder_that_cannot_be_read_is_marked_and_does_not_fail_the_job(
+        one_bot, report, closed, *, scratch_plane_env):
+    """A checkout may hold files of another user, a container's say: the mark in the log is all."""
     root, projects = one_bot
     _checkout(projects / "shut", _head_line(99))
     locked = projects / closed
     locked.chmod(0o000)
     try:
-        lines, _ = report(root, ends=1, serve=True)
+        lines, _ = report(root, serve=True)
     finally:
         locked.chmod(0o700)
     assert re.fullmatch(rf"  tbot/projects: {SIZE} \(incomplete\)", lines[1]), lines
-    _one_script_error(root, "disk-monitor.sh", "could not read in full: tbot/projects")
+    _one_script_error(root, "disk-monitor.sh", None)
 
 
 def test_a_file_that_goes_away_while_projects_is_measured_is_no_failure(tmp_path, one_bot, report):
@@ -262,8 +264,9 @@ def test_the_folders_are_measured_once_a_week_and_the_day_is_said(one_bot, repor
     assert [line.split(":")[0].strip() for line in lines[2:]] == ["second", "first"]
 
 
-@pytest.mark.parametrize("first_line", ["", "words 2000-01-02", "9999999999 2000-01-02"],
-                         ids=["empty", "no-number", "from-the-future"])
+@pytest.mark.parametrize("first_line", ["", "words 2000-01-02", "9999999999 2000-01-02",
+                                        "0099999999 2000-01-02"],
+                         ids=["empty", "no-number", "from-the-future", "leading-zero"])
 def test_a_kept_file_that_cannot_be_trusted_is_measured_anew(one_bot, report, first_line):
     root, projects = one_bot
     _checkout(projects / "first", _head_line(45))
