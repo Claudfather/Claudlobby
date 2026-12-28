@@ -3781,6 +3781,9 @@ def _read_closed(state, request_id):
 
 
 def _closed_words(closed):
+    if intent := closed.get("update_intent"):
+        step = "Retry the software update" if intent == "software" else "Review the settings change again"
+        return closed["reason"] + _start_again(closed.get("down"), step, "after resolving the cause")
     return closed["reason"] + (" Plan it again." if closed["addition"] else
                                _start_again(closed.get("down"), *_CHANGE_AGAIN) if closed.get("edit") else
                                " Once that is put right, run host update apply." if closed.get("refused") else
@@ -3809,6 +3812,7 @@ def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(),
         "request_id": record["request_id"], "target": record["target"],
         "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
         "by_itself": by_itself, "down": list(down), "refused": refused,
+        **({"update_intent": record["update_intent"]} if record.get("update_intent") else {}),
         **({"edit": True, "busy": (record.get("waited_out") or {}).get("busy", [])} if edits else
            {"stands": stands and stands["request_id"]})}, sort_keys=True).encode())
 

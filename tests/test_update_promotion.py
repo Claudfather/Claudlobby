@@ -595,8 +595,9 @@ def test_software_preparation_refusal_then_notice_only_recovery(tmp_path, monkey
 
     with monkeypatch.context() as patch:
         patch.setattr(update_entry, "_render_candidate", refuse)
-        with pytest.raises(UpdateError, match="cannot retain"):
+        with pytest.raises(UpdateError, match="cannot retain") as error:
             git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+        assert "host update apply" not in str(error.value) and "software update" in str(error.value)
     kept = read_update(case.installation)
     assert kept["request_id"] == old["request_id"]
     assert kept["retired_basis"]["publication"] == before["fingerprint"]
