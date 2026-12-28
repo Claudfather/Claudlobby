@@ -1099,7 +1099,8 @@ start says that its input is not in yet is still there
 start, and the receipt holds no checkpoint. Otherwise it refuses as above, also when
 that file did not reach the disk before a power cut. A session that was given anything
 is continued, and its startup prompt can be missing. A `CUT_OFF` line in `startup.log`
-names both cases.
+names both cases. Two starts cut off in a row page once (`start_cut_off`), except while
+systemd retries them: `crash_loop` names that.
 
 Missing or invalid transcript/session evidence refuses before stopping a running
 bot. For a running pre-feature bot without a receipt, the same checkpoint owner

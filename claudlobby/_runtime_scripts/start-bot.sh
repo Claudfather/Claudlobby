@@ -249,6 +249,25 @@ if [ -e "$_starting" ]; then _cut_off=1; fi
 # Kill any prior session — expected to fail on first boot or after clean shutdown
 bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 
+# Two starts cut off in a row page once (start_cut_off, emit_failure_alert): here, before Claude Code starts,
+# because this start can be cut off too. data/.start-cut-off holds the count, or "paged", and goes with the mark.
+# It begins anew when somebody ordered this start, since that order ended the one before it. While systemd retries
+# a failed start nothing is raised: the pulse names that (crash_loop).
+_cut_count="$BOT_DIR/data/.start-cut-off"
+case "$_cut_off:$_start_cause" in
+    :* | *:operator | *:rolling | *:weekly | *:update) rm -f "$_cut_count" 2>/dev/null || true ;;
+    *)
+        _cuts=""
+        if [ -f "$_cut_count" ]; then IFS= read -r _cuts <"$_cut_count" || true; fi
+        case "$_cuts" in "") _cuts=1 ;; 1) _cuts=2 ;; esac
+        _cut_page=""
+        if [ "$_cuts" = 2 ] && [ "$_start_cause" != retry ]; then _cut_page=1; _cuts=paged; fi
+        printf '%s\n' "$_cuts" 2>/dev/null >"$_cut_count" || true
+        [ -z "$_cut_page" ] || emit_failure_alert "$(dirname "$BOT_DIR")" "start_cut_off" \
+            "${BOT_ID:-${BOT_DIR##*/}}'s last two starts were cut off before the bot was ready, and it is being started again now: look for the cause at the end of logs/startup.log in its folder." || true
+        ;;
+esac
+
 # A turn a restart cut off. data/.turn-open says a turn is open (turn-marker.sh,
 # bot-vitals.sh). It is read here, with the old session gone and before the new
 # one is spawned, so no hook of the new session can have touched it. Found at a
@@ -697,7 +716,7 @@ else
 fi
 
 # The start's own input is in, so messages may follow.
-rm -f "${_starting:-}" 2>/dev/null || true
+rm -f "${_starting:-}" "${_cut_count:-}" 2>/dev/null || true
 
 # Mark bot as idle in fleet-state — non-fatal if helper is missing or fails
 [ -x "$LIB_DIR/fleet-state-update.sh" ] && "$LIB_DIR/fleet-state-update.sh" "$BOT_NAME" "idle" || true
