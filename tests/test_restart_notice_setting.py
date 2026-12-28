@@ -4,6 +4,7 @@ It is on by default and switched off in this host's own settings, like the other
 unit in or takes it away, so off means that the unit is gone and stays gone."""
 import json
 import os
+import plistlib
 import shlex
 import subprocess
 from pathlib import Path
@@ -115,23 +116,27 @@ systemctl() {{
 
     def read(self, function, *args):
         there = self.job.installed.is_file()
+        enrollment = "enabled" if self.wanted.is_symlink() else "disabled"
         argv = [str(self.updater), self.job.word]
         if function == "svc_inventory_catalog":
             return f"manager\tLinux\ndirectory\t{self.units}\n"
         if function == "svc_update_job_exec":
             return json.dumps({"type": "a(sasbttttuii)", "data": [[argv[0], argv, False, 0, 0, 0, 0, 0, 0, 0]]})
         if function == "svc_inventory_state":
-            return "enabled loaded inactive"
+            return f"{enrollment} loaded inactive" if there else "not-found not-found inactive"
         assert function == "svc_inventory_properties"
         return "\n".join(f"{key}={value}" for key, value in {
             "Id": self.job.target, "LoadState": "loaded" if there else "not-found", "ActiveState": "inactive",
-            "UnitFileState": "enabled" if there else "", "FragmentPath": self.job.installed if there else "",
+            "UnitFileState": enrollment if there else "", "FragmentPath": self.job.installed if there else "",
             "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": "",
             "WorkingDirectory": self.installation.directory if there else "", "Environment": "",
             "ExecStart": f"{{ path={argv[0]} ; argv[]={' '.join(argv)} ; }}" if there else ""}.items())
 
     def set(self, on):
         return update_job.set_restart_notice(self.installation, self, self.units, on=on)
+
+    def observe(self):
+        return update_job.observe_restart_notice(self.installation, self, self.units)
 
     def told(self):
         """What the service manager was told since the last look."""
@@ -158,6 +163,101 @@ def test_on_puts_the_unit_in_for_the_next_start_of_the_computer(computer):
     before = [path.stat().st_ino for path in computer.files()]
     assert computer.set(True) == "in place"
     assert [path.stat().st_ino for path in computer.files()] == before, "a second update writes nothing anew"
+    assert computer.told() == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_cut_after_writing_the_file_leaves_a_disabled_unit_to_reconcile(computer, on):
+    assert computer.observe() is False
+    update_job._publish_missing(computer.job.installed, computer.job.content)
+    assert computer.observe() is None and not computer.wanted.is_symlink() and computer.told() == []
+    computer.set(on)
+    assert computer.observe() is on and computer.job.installed.exists() is on
+    assert computer.wanted.is_symlink() is on
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_lost_reply_after_the_native_change_never_repeats_it(computer, monkeypatch, on):
+    computer.set(not on)
+    computer.told()
+    call = computer.call
+
+    def lose_reply(*args, **kwargs):
+        assert call(*args, **kwargs).returncode == 0
+        return SimpleNamespace(returncode=3)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(computer, "call", lose_reply)
+        with pytest.raises(UpdateError, match="outcome unknown"):
+            computer.set(on)
+    assert computer.told() and computer.observe() is on
+    assert computer.set(on) == ("in place" if on else "off")
+    assert computer.told() == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_an_acknowledgement_without_the_effect_is_incomplete(computer, monkeypatch, on):
+    computer.set(not on)
+    acknowledged = SimpleNamespace(returncode=0, stdout="enabled" if on else "removed")
+    monkeypatch.setattr(computer, "call", lambda *_args, **_kwargs: acknowledged)
+    with pytest.raises(UpdateError, match="did not reach"):
+        computer.set(on)
+    assert computer.observe() is (None if on else True)
+
+
+@pytest.mark.parametrize("state", ["enabled-runtime", "enabled"])
+def test_unproved_or_changing_enablement_never_licenses_removal(computer, monkeypatch, state):
+    update_job._publish_missing(computer.job.installed, computer.job.content)
+    read = computer.read
+
+    def conflicting(function, *args):
+        answer = read(function, *args)
+        if function == "svc_inventory_properties" or state == "enabled-runtime":
+            return answer.replace("disabled", state)
+        return answer
+
+    monkeypatch.setattr(computer, "read", conflicting)
+    with pytest.raises(UpdateError, match="enablement"):
+        computer.set(False)
+    assert computer.files() and computer.told() == []
+
+
+def test_a_missing_file_does_not_prove_the_job_is_gone(computer, monkeypatch):
+    read = computer.read
+    monkeypatch.setattr(computer, "read", lambda function, *args: (
+        "enabled loaded inactive" if function == "svc_inventory_state" else read(function, *args)))
+    with pytest.raises(UpdateError, match="absence"):
+        computer.set(False)
+    assert computer.told() == []
+
+
+def test_launchd_needs_the_right_loaded_registration_and_no_disabled_override(computer, monkeypatch):
+    from tests.test_supervision_inventory import observed_print
+
+    domain = f"gui/{os.getuid()}"
+    job = update_job.update_job_definition(computer.installation, manager="Darwin", domain=domain,
+                                           install_directory=computer.units, word=update_job.RESTART_NOTICE)
+    update_job._publish_missing(job.installed, job.content)
+    source = {**plistlib.loads(job.content), "EnvironmentVariables": {}}
+    answers = {
+        "svc_inventory_catalog": f"manager\tDarwin\ndomain\t{domain}\ndirectory\t{computer.units}\nPID\tStatus\tLabel\n",
+        "svc_inventory_disabled": "\tdisabled services = {\n\t}\n",
+        "svc_inventory_state": "unchanged unloaded inactive",
+    }
+    monkeypatch.setattr(computer, "read", lambda function, *args: answers[function])
+    assert computer.observe() is None
+    answers["svc_inventory_catalog"] += f"-\t0\t{job.installed.stem}\n"
+    answers["svc_inventory_state"] = "unchanged loaded inactive"
+    printed = observed_print(job.target, source, job.installed, active=False)
+    answers["svc_inventory_properties"] = printed.replace("gui/501 [", domain + " [")
+    assert computer.observe() is True
+    answers["svc_inventory_properties"] = answers["svc_inventory_properties"].replace(job.word, "_run")
+    with pytest.raises(UpdateError, match="verified"):
+        computer.set(False)
+    answers["svc_inventory_disabled"] = f'\tdisabled services = {{\n\t\t"{job.installed.stem}" => disabled\n\t}}\n'
+    with pytest.raises(UpdateError, match="disabled native override"):
+        computer.set(True)
+    assert job.installed.read_bytes() == job.content and computer.told() == []
 
 
 def test_off_takes_the_unit_away_and_a_later_update_leaves_it_away(computer):

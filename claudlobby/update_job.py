@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
 import tempfile
 
 from .git_update import UpdateError, _sync, read_update
@@ -118,8 +119,11 @@ def _definition(installation, adapter, install_directory, *, native_target=None,
         raise UpdateError("updater native directory is absent from the observed search path")
     job = update_job_definition(installation, manager=manager, domain=domain, install_directory=install_directory,
                                 native_target=native_target, word=word)
-    if not job.installed.exists() and job.installed.name in loaded:
-        raise UpdateError("loaded updater name has no owned installed definition")
+    if not job.installed.exists():
+        if job.installed.name in loaded:
+            raise UpdateError("loaded updater name has no owned installed definition")
+        if word == RESTART_NOTICE and job.installed.name in names:
+            raise UpdateError("restart notice is listed without its installed definition")
     if manager == "Darwin":
         disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
         if disabled.get(job.installed.stem) == "disabled":
@@ -200,7 +204,8 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
     props = _properties(adapter.read("svc_inventory_properties", job.target)) if job.manager == "Linux" else None
     if props is not None and props["LoadState"] == "not-found":
         if (props["Id"] != job.target or props["ActiveState"] != "inactive" or props["FragmentPath"]
-                or props["DropInPaths"] or props["WorkingDirectory"] or props["Environment"] or props["ExecStart"]):
+                or props["DropInPaths"] or props["WorkingDirectory"] or props["Environment"] or props["ExecStart"]
+                or job.word == RESTART_NOTICE and (props["UnitFileState"] or props["Triggers"] or props["TriggeredBy"])):
             raise UpdateError("absent updater native binding is unknown")
         return "unloaded"
     if observed_properties is None:
@@ -241,12 +246,18 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
             _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target) if state[1] == "loaded" else {})
         bound = _darwin_binding(job.installed.name, job.content, str(job.installed),
             str(installation.directory), {}, props, state[1] == "loaded", disabled)
-        if bound["EnabledState"] != "enabled" or bound["ActiveState"] != state[2]:
+        if state[0] != "unchanged" or bound["EnabledState"] != "enabled" or bound["ActiveState"] != state[2]:
             raise UpdateError("updater launchd state or disabling differs")
     if state[1] == "unloaded" and state[2] == "inactive":
         return "unloaded"
     if state[1] != "loaded" or state[2] not in {"active", "activating", "inactive", "failed"}:
         raise UpdateError("updater native state is unknown")
+    if job.word == RESTART_NOTICE and job.manager == "Linux":
+        # A cut after publishing the unit may leave an exact, loaded job disabled at boot.
+        if props["UnitFileState"] != state[0] or state[0] not in {"enabled", "disabled"}:
+            raise UpdateError("restart notice enablement is unknown or changed during observation")
+        if state[0] == "disabled":
+            return "disabled"
     return {"active": "running", "activating": "starting", "inactive": "inactive", "failed": "failed"}[state[2]]
 
 
@@ -285,23 +296,52 @@ def restart_notice_on(jobs):
     return job is not None and job.get("enroll", True) is not False
 
 
+def _restart_notice(installation, adapter, install_directory):
+    try:
+        job = _definition(installation, adapter, install_directory, word=RESTART_NOTICE)
+        if not job.installed.exists() and not job.installed.is_symlink():
+            expected = "not-found not-found inactive" if job.manager == "Linux" else "unchanged unloaded inactive"
+            if adapter.read("svc_inventory_state", job.installed, job.target).strip() != expected:
+                raise UpdateError("restart notice absence is unverified")
+            return job, False
+        state = _observe(job, installation, adapter)
+        return job, None if state in {"disabled", "unloaded"} else True
+    except UpdateError:
+        raise
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise UpdateError("restart notice enrollment could not be verified") from exc
+
+
+def observe_restart_notice(installation, adapter, install_directory) -> bool | None:
+    """True for enrolled, False for absent, None for an exact file still disabled or unloaded.
+
+    Unknown ownership or native state raises UpdateError and never authorizes a change.
+    """
+    return _restart_notice(installation, adapter, install_directory)[1]
+
+
 def set_restart_notice(installation, adapter, install_directory, *, on):
     """Put the notice of a restart in, or take it away, and say which. A second call changes nothing.
 
-    It starts with the computer, so nothing starts it here. Only the exact file of this job is ever
-    removed: anything else under its name is refused, as every update refuses it."""
-    job = _definition(installation, adapter, install_directory, word=RESTART_NOTICE)
+    Linux enables it at boot. A new launchd registration runs once at load.
+    Only the exact file and native binding of this job may be removed."""
+    if type(on) is not bool:
+        raise UpdateError("restart notice choice is unknown")
+    job, observed = _restart_notice(installation, adapter, install_directory)
+    result = "in place" if on else "off"
+    if observed is on:
+        return result
     if on:
         _publish_missing(job.installed, job.content)
         if _native(adapter, "svc_restart_notice_enable_exact", job) != "enabled":
             raise UpdateError("the notice of a restart was not acknowledged")
-        _observe(job, installation, adapter)
-        return "in place"
-    if job.installed.exists() or job.installed.is_symlink():
+    else:
         _check_file(job.installed, job.content)
         if _native(adapter, "svc_restart_notice_remove_exact", job) != "removed":
             raise UpdateError("the notice of a restart was not taken away")
-    return "off"
+    if _restart_notice(installation, adapter, install_directory) != (job, on):
+        raise UpdateError("restart notice did not reach the requested state")
+    return result
 
 
 def run_update_job(installation, adapter, install_directory, *, native_target=None):
