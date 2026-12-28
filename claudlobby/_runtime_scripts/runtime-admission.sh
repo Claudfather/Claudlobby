@@ -17,15 +17,17 @@ native_admission() {
         echo "native admission: stable installation CLI unavailable" >&2
         return 7
     fi
-    # The updater owns creation; this shell retains the open description.
-    exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock" || return 7
+    # A second check before spawn uses the original lock without reopening it.
+    if [ "${2:-}" != recheck ]; then
+        exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock" || return 7
+    fi
     local git_rc
     if "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-shell acquire \
         9 "$$" "$operation" "$BOT_DIR" "${BOT_SERVICE:-}" "${FLEET_NAME:-}" "$LIB_DIR"; then
-        :
+        if [ "${2:-}" = recheck ]; then return 0; fi
     else
         git_rc=$?
-        exec 9<&-
+        if [ "${2:-}" != recheck ]; then exec 9<&-; fi
         return "$git_rc"
     fi
     # That one start has compared this installation with the launcher's own and

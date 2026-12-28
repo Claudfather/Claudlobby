@@ -462,6 +462,8 @@ fi
 # The last look at Claude's own files, minutes after the first at times.
 seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
+# Startup may have waited on the boot lock and plugins since admission.
+native_admission start-bot recheck
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse

@@ -1347,11 +1347,11 @@ def _native_shell(installation, arguments, environment):
             raise InstallationError("native shell caller changed")
         fd = _native_lock(installation, inherited=fd)
         try:
-            update = _check_maintenance(installation, native=True)
+            directory = _path(Path(directory))
+            update = _check_maintenance(installation, native=True, bot_directory=directory)
             if (operation not in {"start-bot", "keepalive"} or native != str(installation.native)
                     or environment.get("CLAUDLOBBY_NATIVE_DIR") != native):
                 raise ValueError()
-            directory = _path(Path(directory))
             snapshot = _committed_snapshot(installation)
             platform = "Darwin" if sys.platform == "darwin" else "Linux" if sys.platform == "linux" else "unsupported"
             rows = [row for row in snapshot["units"] if row["platform"] == platform
@@ -1640,7 +1640,18 @@ def _update_route(argv: list[str]) -> str | None:
     return None
 
 
-def _check_maintenance(installation: Installation, *, native=False) -> dict | None:
+def _check_restored_file(path, expected, label):
+    try:
+        with open(_path(path), "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            mode = os.fstat(stream.fileno()).st_mode
+            if not stat.S_ISREG(mode) or expected != {
+                    "kind": "file", "mode": stat.S_IMODE(mode), "sha256": hashlib.sha256(stream.read()).hexdigest()}:
+                raise FencedError(f"{label} changed during restore; inspect the original update")
+    except OSError as exc:
+        raise FencedError(f"cannot verify {label} during restore") from exc
+
+
+def _check_maintenance(installation: Installation, *, native=False, bot_directory=None) -> dict | None:
     record = installation.data_root / "state/update.json"
     try:
         if record.is_symlink() or record.parent.resolve() != record.parent:
@@ -1666,17 +1677,12 @@ def _check_maintenance(installation: Installation, *, native=False) -> dict | No
             # legitimately have a mount with the same name.
             outputs = {item["target"]: item["state"] for item in current["owned_outputs"]}
             for row in payload["publication"]["rows"]:
-                if not row.get("shared"):
-                    continue
-                path = Path(row["target"])
-                try:
-                    with open(_path(path), "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
-                        mode = os.fstat(stream.fileno()).st_mode
-                        if not stat.S_ISREG(mode) or outputs.get(str(path)) != {
-                                "kind": "file", "mode": stat.S_IMODE(mode), "sha256": hashlib.sha256(stream.read()).hexdigest()}:
-                            raise FencedError("channel access changed during restore; inspect the original update")
-                except OSError as exc:
-                    raise FencedError("cannot verify channel access during restore") from exc
+                if row.get("shared"):
+                    _check_restored_file(Path(row["target"]), outputs.get(row["target"]), "channel access")
+            if bot_directory is not None:
+                for target, expected in outputs.items():
+                    if expected["kind"] == "file" and Path(target).is_relative_to(bot_directory):
+                        _check_restored_file(Path(target), expected, "bot settings")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
         return payload

@@ -442,6 +442,39 @@ read -r finish
     return installation, directory, environment, start
 
 
+@pytest.mark.parametrize("cut", ["before", "during"])
+def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
+    installation, directory, _, start = native_shell
+    _, _, snapshot, save, _, _ = native
+    settings = directory / ".claude/settings.local.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b"{}")
+    settings.chmod(0o600)
+    snapshot["owned_outputs"].append({"target": str(settings), "state": {
+        "kind": "file", "mode": 0o600, "sha256": hashlib.sha256(settings.read_bytes()).hexdigest()}})
+    save()
+    (installation.data_root / "state/update.json").write_text(json.dumps({
+        "schema": 1, "maintenance": False, "phase": "restore", "update_intent": "software",
+        "config_committed": True, "candidate_config": snapshot, "publication": {"rows": []}}))
+    if cut == "before":
+        settings.write_bytes(b"competing edit")
+    process = start(body="""set -euo pipefail
+_lc_cleanup() { :; }
+. "$LIB_DIR/runtime-admission.sh"
+native_admission start-bot
+touch "$CLAUDLOBBY_ROOT/acquired"
+read -r proceed
+native_admission start-bot recheck
+echo spawned
+""")
+    if cut == "during":
+        _await_native_shell(process, installation.data_root / "acquired")
+        settings.write_bytes(b"competing edit")
+    output, errors = process.communicate("ready\n", timeout=10)
+    assert process.returncode and "spawned" not in output and "settings changed" in errors, (output, errors)
+    assert settings.read_bytes() == b"competing edit"
+
+
 def _await_native_shell(process, marker):
     """Wait for `marker`, which its writer moves into place, so that it is whole once it exists."""
     for _ in range(500):
