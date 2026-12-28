@@ -4196,6 +4196,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     installation = store.installation
     proposed = _initialization_scope(initialization) if initialization is not None else None
     original = store.load()
+    if (original or {}).get("update_intent"):
+        # A replacement must not hide the previous request's closing receipt.
+        _require_expected_request(original, expected_request_id, store.state)
     fetched = False  # A replacement still needs all public apply checks after resolving its target.
     _check_selection(original, update_intent, target, expected_request_id,
                      continuing=not (from_prepared_remote or proposed or convert_sealed or reserve_mission))

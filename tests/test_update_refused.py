@@ -167,11 +167,12 @@ def test_the_same_commit_goes_on_with_the_one_that_was_cut_off(monkeypatch):
 
 
 def test_another_commit_closes_one_that_was_cut_off_and_starts(tmp_path, monkeypatch, capsys):
-    from tests.test_update_operation import _reads_the_levels, _recorded_source
+    from tests.test_update_operation import _recorded_source, _switched_team
 
-    case, _, later = _cut_off(monkeypatch)
-    _reads_the_levels(monkeypatch)
+    case, _ = _switched_team(tmp_path, monkeypatch)
     _recorded_source(case, tmp_path)
+    later = case.add_target()
+    _cut(case, later, "render", -9)
     stood, other = read_update(case.installation)["request_id"], case.add_target("Another")
     monkeypatch.setattr(updater, "_fetch_prepared_target", lambda installation, asked: asked)
     result = updater.apply_or_continue(case.installation, target=other, from_prepared_remote=True)
