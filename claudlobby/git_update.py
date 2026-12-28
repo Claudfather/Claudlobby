@@ -68,7 +68,8 @@ class MissionConflict(UpdateError):
 
 # The record's `mission_edit` slot holds a reviewed one-team declaration edit: a mission
 # (no `kind`, the original shape), a team's git projects (`kind: projects`), what a team or a
-# bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`),
+# bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`, and in
+# `restarts` the bots that its approval named; a record without them restarts every bot),
 # one more bot (`kind: bot`: its `name`, and in `shown` the one that people see; the team's whole `file` with it;
 # whether the team `grows` into one that shares the work, and the first `project` it gets with that, or none; in
 # `rights` the digest of what everybody may do and is told; and only where the new bot runs the team from then on, the one
@@ -109,6 +110,12 @@ def _valid_settings(target, values):
             and all(isinstance(value, str) or key == "voice" and value is None for key, value in values.items()))
 
 
+def _valid_restarts(names):
+    """Bots as "team/bot", each once and in order."""
+    return (type(names) is list and all(isinstance(name, str) and re.fullmatch(r"[^/\s]+/[^/\s]+", name) for name in names)
+            and names == sorted(set(names)))
+
+
 def _valid_edit(edit):
     if type(edit) is not dict:
         return False
@@ -125,7 +132,8 @@ def _valid_edit(edit):
         texts = ("fleet", "lead", "lead_uid", "was", "was_uid", "file", "authority")
     elif edit.get("kind") in {"projects", "settings"}:
         shape = (set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"]) if edit["kind"] == "projects"
-                 else set(edit) == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"]))
+                 else set(edit) - {"restarts"} == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"])
+                 and _valid_restarts(edit.get("restarts", [])))
         digests = ("source", "proposed", "snapshot", "review")
         texts = ("fleet", "authority")
     else:
@@ -923,6 +931,12 @@ def _decline_promotion(store, record):
     raise UpdateError("operator declined the candidate render; no update dispatched")
 
 
+def left_running(record):
+    """The bots ("team/bot") that this update doesn't restart, because its approval says so (``stays_up``); most updates
+    have none."""
+    return ["{fleet}/{bot}".format(**item["intent"]["declaration"]) for item in (record.get("stays") or {}).values()]
+
+
 def _validate(installation, record):
     try:
         if type(record) is not dict:
@@ -995,6 +1009,12 @@ def _validate(installation, record):
                 or record.get("addition_scope") is not None):
             raise ValueError()
         if "settled_before" in record and (type(record["settled_before"]) is not bool or mission is None):
+            raise ValueError()
+        if "stays" in record and not (
+                isinstance((mission or {}).get("restarts"), list) and type(record["stays"]) is dict and record["stays"]
+                and all(key == item["intent"]["target"] and key not in record["scope"] and item["intent"]["bot_binding"]
+                        for key, item in record["stays"].items())
+                and not set(left_running(record)).intersection(mission["restarts"])):
             raise ValueError()
         if refused and mission is None:
             raise ValueError()
@@ -1191,7 +1211,7 @@ def ended_update(record):
 
 
 #: The parts of the record that can be large. No check of `UpdateStore.save` compares one with the record on disk.
-_LARGE = {"candidate_config", "consumers", "publication"}
+_LARGE = {"candidate_config", "consumers", "publication", "stays"}
 
 
 class UpdateStore:
@@ -1210,7 +1230,7 @@ class UpdateStore:
         self.state.mkdir(parents=True, exist_ok=True)
         try:
             self._fd = os.open(self.state / "update.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-            fcntl.flock(self._fd, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+            self._take()
         except OSError as exc:
             if self._fd is not None:
                 os.close(self._fd)
@@ -1219,6 +1239,17 @@ class UpdateStore:
                 raise UpdateBusyError("another update is running and owns the process lock") from exc
             raise UpdateError("update process lock is unavailable") from exc
         return self
+
+    def _take(self):
+        """Somebody who only looks whether an update runs holds the lock for an instant (``installation._swap_under_way``),
+        so one try more tells that from another update."""
+        for left in reversed(range(1 if self.wait else 5)):
+            try:
+                return fcntl.flock(self._fd, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                if not left:
+                    raise
+                time.sleep(0.02)
 
     def __exit__(self, *_):
         self._written = None
@@ -3319,7 +3350,7 @@ def _authorize_retained_operator(store, adapter, *, batch=False):
         raise UpdateError("host update requires an operator outside generated bot context")
     record = store.load()
     units = []
-    for key, progress in record["consumers"].items():
+    for key, progress in {**record["consumers"], **record.get("stays", {})}.items():
         row = progress["intent"]
         if not row["installed"] or "@." in key:
             continue
@@ -3698,7 +3729,8 @@ def _changed_since(record, path):
 
 def waited_words(record):
     """What a person reads when an update gave up before its first stop, because a bot was at work to the end of the
-    wait or could not be looked at (``update_operation`` notes it), with the way on; None for any other record."""
+    wait or could not be looked at, or a command never paused (``update_operation`` notes it), with the way on; None for
+    any other record."""
     out = (record or {}).get("waited_out")
     if out is None:
         return None
@@ -3728,12 +3760,14 @@ def _ran_out(record):
 
 
 def _who(out):
-    return out.get("busy") or [out["unread"]]
+    return [] if out.get("command") else out.get("busy") or [out["unread"]]
 
 
 def _held_up(record):
-    """Which bots kept the update from its first stop."""
+    """What kept the update from its first stop."""
     out = record["waited_out"]
+    if out.get("command"):
+        return f"This change needs a moment without any claudlobby command, and none came in {_minutes(out['limit_s'])}."
     if out.get("unread"):
         why = _redacted(_short_paths(record, out["why"]))[:200].rstrip(".")
         return f"{out['unread']} could not be looked at: {why}."
@@ -3742,7 +3776,7 @@ def _held_up(record):
 
 
 def _pane(out):
-    """Whose pane says what kept the update; None when all of these bots went down since."""
+    """Whose pane says what kept the update; None when no bot did, or all of these went down since."""
     if any(name.rpartition("/")[2] not in out["down"] for name in _who(out)):
         return "its pane" if len(_who(out)) == 1 else "their panes"
 
@@ -4798,6 +4832,11 @@ def _own_bots(record):
             and row["intent"].get("disposition") == "running" and row["intent"].get("kind") != "added"]
 
 
+def _called(rows):
+    """The bots of these rows by name, for an update that leaves others running (``left_running``)."""
+    return ["{fleet}/{bot}".format(**row["intent"]["declaration"]) for row in rows]
+
+
 def _not_looked_at(row):
     """Was this bot's start asked for, and has nobody looked at it since? It may be up, on its way or down."""
     return row.get("restore") == "pending" and "restore_error" not in row
@@ -4806,17 +4845,24 @@ def _not_looked_at(row):
 def _bots_down(record):
     """Which bots an unfinished update stopped and has not brought back, in words, or "" for none (#3529)."""
     bots = _own_bots(record)
-    down = sum(row.get("stop") == "done" and not _unit_done(row, "restore") and not _not_looked_at(row) for row in bots)
+    down = [row for row in bots
+            if row.get("stop") == "done" and not _unit_done(row, "restore") and not _not_looked_at(row)]
     if not down:
         return ""
-    return "The team is stopped" if down == len(bots) else f"{down} of {len(bots)} bots are stopped"
+    if record.get("stays"):
+        return f"{_named(_called(down))} {'is' if len(down) == 1 else 'are'} stopped"
+    return "The team is stopped" if len(down) == len(bots) else f"{len(down)} of {len(bots)} bots are stopped"
 
 
 def _bots_told_to_start(record):
     """Of which bots nobody can say yet whether they run, in words, or "" for none."""
     bots = _own_bots(record)
-    told = sum(map(_not_looked_at, bots))
-    return (f"{told} of {len(bots)} bots were told to start, and nobody has looked yet whether they run"
+    told = list(filter(_not_looked_at, bots))
+    if told and record.get("stays"):
+        one = len(told) == 1
+        return (f"{_named(_called(told))} {'was' if one else 'were'} told to start, and nobody has looked yet whether "
+                f"{'it runs' if one else 'they run'}")
+    return (f"{len(told)} of {len(bots)} bots were told to start, and nobody has looked yet whether they run"
             if told else "")
 
 
@@ -5542,7 +5588,7 @@ def _run_native_update(installation):
 #: 136 units they made 1.56 MB of a 1.57 MB status (#2783), so `host update status` leaves them out
 #: unless it is given `--full`, and counts them instead. Compact `health_errors` also includes as
 #: much of the error map as can represent every failure within its budget.
-_BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "render_warnings", "scope")
+_BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "render_warnings", "scope", "stays")
 #: The member collections a compact status counts in the two of them that are not keyed by unit.
 _COUNTED = {"candidate_config": ("fleets", "owned_outputs", "units"), "publication": ("blobs", "rows")}
 
@@ -5622,7 +5668,7 @@ _LEGACY_FIELDS = frozenset("""
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
     stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors registry_scans
-    render_warnings
+    render_warnings stays
 """.split())
 
 
@@ -6232,6 +6278,9 @@ def _job_summary(installation, record, now):
         keys[declaration["source"]] = key
         if intent["bot_binding"]:
             bindings[declaration["fleet"], declaration["bot"]] = intent["bot_binding"]
+    for item in record.get("stays", {}).values():  # the jobs look after these bots as well
+        declaration = item["intent"]["declaration"]
+        bindings[declaration["fleet"], declaration["bot"]] = item["intent"]["bot_binding"]
     summary = {}
     for source, row in units.items():
         job = policy.recovery_job(installation, row)

@@ -1372,11 +1372,8 @@ reader can tell whether the inputs moved under a running fleet.
   `projects.yaml`, the `mission_file` when configured, the package
   `system.yaml`), the compose instant, and the fleet directory's git state
   (branch, commit, dirty, and whether a rebase or merge is in progress).
-- `bot.conf` carries **one** new export, `FLEET_MANIFEST_SHA256` — the hash of
-  `fleet.yaml`. It is content-derived, so it changes exactly when the manifest
-  changes, which is exactly when `generate` would rewrite `bot.conf` anyway.
-  Nothing volatile is written there: `diff` compares `bot.conf` as exact text,
-  so a timestamp or commit id would read as permanent drift on every bot.
+- `bot.conf` carries no provenance: `diff` compares it as exact text, and a hash
+  of the whole manifest there would change every bot's file with any edit.
 
 `doctor`'s `manifest-provenance` rung reads that record. It is **warn**-level: the
 rung reports the state of a checkout claudlobby does not own.

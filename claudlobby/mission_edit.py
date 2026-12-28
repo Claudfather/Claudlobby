@@ -527,7 +527,6 @@ def check_candidate(current, candidate, rendered, edit):
     instructions = {str(path / "CLAUDE.md"): name for name, path in dirs.items()
                     if member is None or name == member}
     hashes = {}
-    confs = {str(path / "bot.conf") for path in dirs.values()}
     stamps = {str(Path(path).parent / "runtime" / "composed.json")
               for path in rendered.effects["fleet_manifests"].values()}
     for change in changes:
@@ -541,12 +540,6 @@ def check_candidate(current, candidate, rendered, edit):
             hashes[instructions[change.target]] = change.after["sha256"]
             if change.after != {**old, "sha256": change.after["sha256"]}:
                 raise MissionConflict("instruction file metadata changed; recompose refused")
-        elif change.target in confs:
-            line = b"export FLEET_MANIFEST_SHA256="
-            data = rendered.content(change)
-            reverted = data.replace(line + edit["proposed"].encode() + b"\n", line + edit["source"].encode() + b"\n")
-            if {**change.after, "sha256": _digest(reverted)} != old:
-                raise MissionConflict("other bot settings changed; recompose refused")
         elif change.target not in stamps and change.after != old:
             raise MissionConflict("other generated settings changed; recompose refused")
     if not hashes or _instruction_digest(hashes) != edit["instructions"]:
