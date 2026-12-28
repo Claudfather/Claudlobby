@@ -155,7 +155,8 @@ size_of() {
 head_moved() {
     local folder="$1" git_dir="$1/.git" said log
     if [ -f "$git_dir" ]; then      # a work tree: this file names the folder that holds its log
-        said=$(trap - ERR; head -c 4096 "$git_dir" 2>/dev/null | head -n 1) || return 0
+        # sed reads to the end: a reader that left early could fail the first command, and the age would be lost.
+        said=$(trap - ERR; head -c 4096 "$git_dir" 2>/dev/null | sed -n 1p) || return 0
         case "$said" in "gitdir: "?*) git_dir="${said#gitdir: }" ;; *) return 0 ;; esac
         case "$git_dir" in /*) ;; *) git_dir="$folder/$git_dir" ;; esac
     fi
