@@ -1272,17 +1272,21 @@ def _why_uncounted(root: Path) -> tuple[str, bool]:
 def _last_sync(root: Path) -> tuple[str, bool]:
     """How the last try to sync this vault ended, and whether it reported a problem.
 
-    `claudron sync` notes each try in `.claudron/sync.json`: its time, `ok` or `refused`, and the time of the
-    last `ok`. It notes `refused` whenever it had a problem to report, also when the notes went through, so
-    the line says no more than that. `claudron sync --check` tells neither the last try nor the reason.
+    `claudron sync` notes in `.claudron/sync.json` how a try ended: its time, `ok` or `refused`, and the time
+    of the last `ok`. It notes `refused` whenever it had a problem to report, also when the notes went through,
+    so the line says no more than that. A push that gets no answer in time leaves no note, and the one before
+    it stands. `claudron sync --check` tells neither the last try nor the reason.
+
+    The note is read only where it is a plain file, as `hooks.log` is.
     """
     from .uptime import _fmt_duration
 
     def ago(stamp: str) -> str:
         return _fmt_duration(max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds()))
 
+    note = root / ".claudron" / "sync.json"
     try:
-        record = json.loads((root / ".claudron" / "sync.json").read_text(encoding="utf-8"))
+        record = json.loads(note.read_text(encoding="utf-8")) if stat.S_ISREG(note.stat().st_mode) else {}
         state, tried = record["last_state"], ago(record["last_attempt_at"])
         worked = ago(record["last_ok_at"]) if "last_ok_at" in record else None
     except (FileNotFoundError, NotADirectoryError):

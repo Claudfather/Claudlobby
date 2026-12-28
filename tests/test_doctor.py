@@ -817,6 +817,24 @@ class TestCheckClaudron:
         assert loop.status == "pass"
         assert loop.detail.startswith(f"{vault}: the record of the last sync cannot be read; last commit ")
 
+    @pytest.mark.parametrize("put", [os.mkdir, os.mkfifo, lambda note: note.symlink_to(os.devnull)],
+                             ids=["a-folder", "a-pipe", "a-link-to-a-device"])
+    def test_loop_evidence_reads_the_record_only_where_it_is_a_plain_file(self, doctor_fleet, tmp_path, monkeypatch, put):
+        vault = self._tracking(tmp_path)
+        (vault / ".claudron").mkdir()
+        note = vault / ".claudron" / "sync.json"
+        put(note)
+        real = Path.open
+
+        def watched(path, *args, **kwargs):
+            assert path != note, "the record was opened"
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", watched)  # `read_text` and `read_bytes` go through it
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "pass"
+        assert loop.detail.startswith(f"{vault}: the record of the last sync cannot be read; last commit ")
+
     def test_loop_evidence_warns_when_the_vault_is_absent(
         self, doctor_fleet, tmp_path, monkeypatch
     ):
