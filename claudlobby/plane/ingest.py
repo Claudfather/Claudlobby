@@ -39,6 +39,7 @@ from .contracts import (
 )
 from .identity import lookup, resolve, resolve_fleet, resolve_party
 from .registries import METRIC_NAMES
+from .registries import CONSTRUCT_TABLES
 from .ids import mint_event_id
 from .registries import CONTENT_FIELDS, FIELD_POLICY, SYSTEM_EVENT_SEVERITY
 
@@ -55,18 +56,7 @@ class IngestResult:
     detail: str | None = None  # what a duplicate's comparison could not settle
 
 
-_CONSTRUCT_TABLE = {
-    "communication": "communications",
-    "work_item": "work_items",
-    "assignment": "assignments",
-    "workstream": "workstreams",
-    "registry_snapshot": "registry_snapshots",
-    "metric_sample": "metric_samples",
-}
-# Public alias: the trust surface derives its emitter-coverage roster from
-# this registry (a hand-list drifted at birth — #1393 gauntlet), and a
-# second consumer must not import a private name.
-CONSTRUCT_TABLES = _CONSTRUCT_TABLE
+_CONSTRUCT_TABLE = CONSTRUCT_TABLES
 
 # The wire->kind mapping lives in contracts.WIRE_TO_KIND (spec ruling #8),
 # imported above — F4 was a consumer missing it; a private copy here was the
