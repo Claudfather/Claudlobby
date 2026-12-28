@@ -99,6 +99,22 @@ PY
 ORDER_LOG="$TMPD/order.log"
 : > "$ORDER_LOG"
 
+# The send's own waits are written down there and not waited: every pane they
+# wait for is a stub, and test_sh_suites.py gives the whole file 120 s. Every
+# other wait is real, and a value that sleep refuses is still refused.
+write_waits_down() {
+    sleep() {
+        case "${1:-}" in
+            ''|*[!0-9.]*) ;;
+            *) case "${FUNCNAME[1]}" in
+                   *pane_*|_startup_send) printf 'sleep:%s\n' "$1" >> "$ORDER_LOG"; return 0 ;;
+               esac ;;
+        esac
+        command sleep "$@"
+    }
+}
+write_waits_down
+
 # Compress the #860 readiness budget suite-wide. In production it is 45s (0.5s x
 # 90), sized off the 10-19s measured box draw; here every capture is a stub, so
 # the wall-clock wait buys nothing and any glyph-less fixture would otherwise
@@ -1344,7 +1360,8 @@ run_send_rc "$payload2500" "${BIG_SENT[@]}" >/dev/null
 assert_eq "a malformed settle still settles, at the default value" \
     "2" "$(count_sleeps 0.15)"
 
-unset -f sleep count_sleeps
+unset -f count_sleeps
+write_waits_down
 unset PANE_SEND_CHUNK_BYTES
 export PANE_SEND_CHUNK_SETTLE_S=0
 export PANE_SEND_SETTLE_S=0
@@ -1718,13 +1735,6 @@ echo "=== a send that cannot read the screen looks once more, then types nothing
 #
 # sent <text> <fixture...> -> "<send-keys calls> <rc> [<reason>]"; before_typing N
 # -> the last N things done before the typing, or before the end without one.
-# The send's own ticks are written down and not waited; every other wait is real.
-sleep() {
-    case "${FUNCNAME[1]}" in
-        *pane_*|_startup_send) printf 'sleep:%s\n' "${1:-}" >> "$ORDER_LOG" ;;
-        *) command sleep "$@" ;;
-    esac
-}
 sent() { run_send_rc "$@" > "$TMPD/sent"; printf '%s [%s]\n' "$(cat "$TMPD/sent")" "${_PANE_SEND_WHY-unset}"; }
 before_typing() { sed '/^send:text$/,$d' "$ORDER_LOG" | sed 's/^\(capture:[a-z]*\):.*/\1/' | tail -"$1" | tr '\n' ' '; }
 said() { grep '^pane_send:' "$SEND_ERR" || true; }
@@ -1790,7 +1800,7 @@ r=$(start $(rep "$PANE_READY_TICKS" "$FIXTURES/predraw-empty.txt") | head -1)
 assert_eq "a blank screen is a good look: the prompt is typed" "1 0" "$r"
 r=$(start "$FIXTURES/input-stuck-literal.txt"); assert_eq "a held box: the start goes on, as before" $'0 0\n'"$HELD_LINE" "$r"
 r=$(start "$FIXTURES/first-use-security-notes.txt"); assert_eq "a first-use screen: its note is asked for" $'0 0\n'"$HELD_LINE"$'\nasked' "$r"
-unset -f sleep sent before_typing said misses start waits
+unset -f sent before_typing said misses start waits
 
 echo "=== $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
