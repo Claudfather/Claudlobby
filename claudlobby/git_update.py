@@ -6768,14 +6768,18 @@ def _plan_deadline():
         signal.signal(signal.SIGALRM, previous)
 
 
+def _generated_caller():
+    """Match caller_markers.BOT_OR_TIMER even when the application cannot be loaded."""
+    return any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
+                                            "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"))
+
+
 def _inspect_update(installation, target, inputs):
     # Reserve the last 250 ms for reaping a timed-out reader and closing
     # its inherited locks before the outer deadline can interrupt cleanup.
     deadline = time.monotonic() + _PLAN_SECONDS - 0.25
     state = installation.data_root / "state"
-    # Match operation_context.is_generated_caller before importing application code.
-    if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
-                                        "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT")):
+    if _generated_caller():
         return {"plan_version": 1, "read_only": True, "blockers": ["operator_required"]}
     with (_inspection_lock(state / "update.lock") as lock,
           _inspection_lock(state / "runtime-use.lock") as runtime):
@@ -7021,8 +7025,7 @@ def _settings_cli(installation, argv, *, deciding):
     else:
         args.expected_request = None
     try:
-        if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
-                                             "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT")):
+        if _generated_caller():
             raise UpdateError("settings require an operator")
         if not deciding:
             held, review = _settings_hold(installation)
@@ -7140,9 +7143,7 @@ def main(argv=None):
             parser.error("progress and watch require host update status on this installation alone")
         if args.expected_request is not None and not _canonical_request_id(args.expected_request):
             parser.error("expected request must be one canonical UUID")
-        # Match operation_context.is_generated_caller without loading the application.
-        if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
-                                             "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT")):
+        if _generated_caller():
             raise UpdateError("host update progress requires an operator outside generated bot context")
         if args.browser_status_v2:
             try:
