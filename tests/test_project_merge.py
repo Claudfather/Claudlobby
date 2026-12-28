@@ -517,7 +517,7 @@ def test_the_cli_requests_and_merges_for_the_lead_only(active, shop, monkeypatch
 
 def test_the_merge_verb_parses_both_forms():
     import argparse
-    from claudlobby.command_result import CommandFailure, _PUBLIC
+    from claudlobby.command_result import CommandFailure
     from claudlobby.commands._project_parsers import register_project_merge
     from claudlobby.commands.project_merge import _arguments
     from claudlobby.request_receipts import _OPERATIONS
@@ -534,7 +534,7 @@ def test_the_merge_verb_parses_both_forms():
     for wrong in ({**vars(ask), "permission_id": "perm_x"}, {**vars(do), "reason": "r"}, {**vars(ask), "task_id": None}):
         with pytest.raises(CommandFailure):
             _arguments(argparse.Namespace(**wrong))
-    assert _PUBLIC[("project", "merge")] == "project.merge" and "project.merge" in _OPERATIONS
+    assert ask.public_command == do.public_command == "project.merge" and "project.merge" in _OPERATIONS
 
 
 @pytest.mark.parametrize(("project", "branch", "commit"), [
