@@ -292,7 +292,7 @@ def test_no_bot_may_do_more_than_its_role_needs(tmp_path, team):
     assert not validate(fleet, paths).errors
     for shipped, (role, *_) in TEAMS[team].items():
         bot = fleet.bots[shipped]
-        assert bot.permission_mode == "auto" and not bot.mcp and not bot.integrations and not bot.channels
+        assert bot.permission_mode == "auto" and not bot.connectors and not bot.channels
         permissions = compose_settings_local(bot, fleet, paths)["permissions"]
         allow, deny = set(permissions["allow"]), set(permissions["deny"])
         assert not allow & {"Bash", "Edit", "Write", "NotebookEdit", "Agent", "WebFetch"}, shipped
@@ -373,7 +373,7 @@ def test_the_chief_of_staff_works_without_a_project_and_has_no_file_tool_that_wr
             "Bash(claudlobby message send *)", "Bash(claudlobby * message send *)"} <= deny and any(".config/gh" in rule for rule in deny)
     assert not allow & {"Bash", "Edit", "Write", "NotebookEdit", "Agent", "WebFetch"}
     assert not [rule for rule in allow if "project merge" in rule]
-    assert not bot.mcp and not bot.integrations and not bot.channels
+    assert not bot.connectors and not bot.channels
     assert not set(effective_parts(bot, fleet, paths)) - set(team_words.PARTS)
     card = composed_team(data, package, yaml.safe_dump(document, sort_keys=False).encode())
     assert card["members"][0]["title"] == "Chief of staff"

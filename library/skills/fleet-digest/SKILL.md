@@ -234,7 +234,7 @@ strings, since the two readers can print different offsets; this gives the
 minutes between two instants:
 
 ```bash
-python3 -c 'import sys; from datetime import datetime as d; a, b = (d.fromisoformat(x.replace("Z", "+00:00")) for x in sys.argv[1:3]); print(round((b - a).total_seconds() / 60, 1))' PROMPT_AT REPORT_AT
+python3 -I -B -c 'import sys; from datetime import datetime as d; a, b = (d.fromisoformat(x.replace("Z", "+00:00")) for x in sys.argv[1:3]); print(round((b - a).total_seconds() / 60, 1))' PROMPT_AT REPORT_AT
 ```
 
 A prompt with no later report is `open`, never zero. A failed read is

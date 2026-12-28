@@ -6,15 +6,15 @@ Two layers, and the split is deliberate:
     diffing) is tested offline. A gate whose reader is wrong reports a clean
     baseline for the wrong reason, and that failure is a PASS.
   * The three properties the plan mandates are tested at the layer that can
-    actually decide them for all twelve types. Only ONE type has a populated
+    actually decide them for all eleven types. Only ONE type has a populated
     default today, so a compose-level assertion could only ever demonstrate the
     property for `guardrails`; the merge layer demonstrates the MECHANISM for
     every type, which is what Phase 2 needs before it populates the other
-    eleven.
+    ten.
 
 The real compose sweep is `harness/naked-bot-observe.py` itself, run against a
 history-free export. It is not invoked here: it shells out to `git archive` and
-runs twelve-plus full `generate` passes, which is a minutes-long job and belongs
+runs eleven-plus full `generate` passes, which is a minutes-long job and belongs
 in the gate, not in every suite run.
 """
 
@@ -142,39 +142,35 @@ def test_surface_sections_match_the_template():
 
 
 def test_types_with_no_instruction_surface_are_recorded_as_none():
-    """`skills`/`mcp`/`tools`/`expertise` add files, not sections.
+    """`skills`/`tools`/`expertise` add files, not sections.
 
     Recording them as `[]` would make "composed no instruction" and "cannot
     compose an instruction" read identically.
     """
-    for t in ("skills", "mcp", "tools", "expertise"):
+    for t in ("skills", "tools", "expertise"):
         assert nbo.SURFACES[t].section is None
 
 
 # -------------------------------------------------- the three mandated properties
 
 
-def test_all_twelve_types_have_an_explicit_disposition():
+def test_all_eleven_types_have_an_explicit_disposition():
     """F4's junk-drawer guard, asserted from the gate's side as well.
 
     Duplicated deliberately: P1's copy lives beside the registry and this one
     beside the observer. If the registry module is ever refactored out from
-    under the harness, the gate must fail rather than observe eleven types and
-    report a clean twelve.
+    under the harness, the gate must fail rather than observe ten types and
+    report a clean eleven.
     """
     sys.path.insert(0, str(REPO_ROOT))
     import claudlobby.defaults as registry
 
-    # A service's folder holds its server and its guide, which a fleet lists apart (#3402).
-    held = {"connectors": ("mcp", "integrations")}
     library_types = {
-        etype
-        for p in (REPO_ROOT / "library").iterdir()
+        p.name for p in (REPO_ROOT / "library").iterdir()
         if p.is_dir() and p.name != "__pycache__"
-        for etype in held.get(p.name, (p.name,))
     } - set(registry.NON_ENTITY_FOLDERS)
     assert set(registry.REGISTRY) == library_types
-    assert len(registry.REGISTRY) == 12
+    assert len(registry.REGISTRY) == 11
 
 
 @pytest.mark.parametrize("etype", sorted(nbo.SURFACES))
@@ -184,13 +180,13 @@ def test_declaring_a_list_does_not_act_as_an_opt_out(etype, monkeypatch):
     A fleet that lists two skills has not said "and none of the defaults". This
     is asserted at the merge layer because only one type has a populated default
     today — the compose arm in the harness demonstrates it live for `guardrails`
-    and cannot for the other eleven until Phase 2 populates them.
+    and cannot for the other ten until Phase 2 populates them.
 
     Driven through the REAL `_coerce_bot`, per type, not through `_merge_lists`
-    directly: `mcp` and `tools` resolve via `_merge_mcp_lists` /
+    directly: `connectors` and `tools` resolve via `_merge_connectors` /
     `_merge_tool_lists` and would be exempted by construction from a test that
     only exercised the shared merger. A parametrised test that asserted the same
-    generic thing twelve times would name twelve types and check one.
+    generic thing eleven times would name eleven types and check one.
     """
     sys.path.insert(0, str(REPO_ROOT))
     import claudlobby.config as config
@@ -201,7 +197,7 @@ def test_declaring_a_list_does_not_act_as_an_opt_out(etype, monkeypatch):
         {etype: ["compositor-default"]},
     )
     got = getattr(bot, etype)
-    # `mcp`/`tools` merge into entry objects rather than bare strings; compare on
+    # `connectors`/`tools` merge into entry objects rather than bare strings; compare on
     # the name so the assertion is about membership, not representation.
     names = [g if isinstance(g, str) else g.name for g in got]
     assert "compositor-default" in names, (
@@ -219,13 +215,13 @@ def test_declaring_a_list_does_not_act_as_an_opt_out(etype, monkeypatch):
 TYPES_WITH_AN_OPT_OUT = {"guardrails", "protocols", "skills", "resources"}
 
 
-def test_the_opt_out_surface_does_not_exist_for_eight_of_twelve_types():
+def test_the_opt_out_surface_does_not_exist_for_seven_of_eleven_types():
     """MEASURED, and this test records a GAP rather than blessing it.
 
     `SystemDefaultsConfig` reads a FIXED set of keys, not one per entity type.
-    Eight of the twelve still have no opt-out, so the plan's checklist item — "for
-    each of the 12 types, `system_defaults.<type>: false` demonstrably removes
-    the default" — remains unsatisfiable for those eight.
+    Seven of the eleven still have no opt-out, so the plan's checklist item — "for
+    each of the 11 types, `system_defaults.<type>: false` demonstrably removes
+    the default" — remains unsatisfiable for those seven.
 
     An unrecognised key changes nothing: `_coerce_system_defaults` drops it and
     `generate` exits 0 (measured on real composes by
@@ -252,8 +248,8 @@ def test_the_opt_out_surface_does_not_exist_for_eight_of_twelve_types():
         "the per-entity-type opt-out surface changed — re-run "
         "harness/naked-bot-observe.py and update the baseline record"
     )
-    assert still_on and len(still_on) == 8, (
-        f"expected eight types without an opt-out, got {len(still_on)}: {sorted(still_on)}"
+    assert still_on and len(still_on) == 7, (
+        f"expected seven types without an opt-out, got {len(still_on)}: {sorted(still_on)}"
     )
 
 
@@ -373,13 +369,13 @@ def test_read_content_keys_distinguishes_empty_from_unreadable(tmp_path):
 
 
 def test_the_two_always_present_files_have_a_content_probe():
-    """`mcp` and `permissions` write into a file a naked bot already has.
+    """`connectors` and `permissions` write into a file a naked bot already has.
 
     Without a content probe the gate would report "no change" for a default that
-    landed inside one of them — blind for two of twelve, in the direction that
+    landed inside one of them — blind for two of eleven, in the direction that
     reads clean.
     """
-    for etype in ("mcp", "permissions"):
+    for etype in ("connectors", "permissions"):
         assert nbo.SURFACES[etype].content_keys is not None
 
 
@@ -387,7 +383,7 @@ def test_inert_flags_a_registry_entry_that_composed_nothing():
     """The Phase 2 trap: the constant moves and no bot changes.
 
     `config.py` consumes only `DEFAULT_GUARDRAILS` and `DEFAULT_RESOURCES`; nothing
-    feeds `resolve(<type>)` into that merge for the other ten. Measured with a REAL
+    feeds `resolve(<type>)` into that merge for the other nine. Measured with a REAL
     skill (`doctor`): in the registry it composed no symlink, declared in
     fleet.yaml it composed one.
     """
@@ -413,8 +409,8 @@ def test_diff_survives_a_record_written_before_a_field_existed():
     forgetting to bump the schema is the likely slip — and it is the one that
     actually happened while building this harness.
     """
-    old = _report(baseline={"mcp": {"tier": "wire", "registry_entries": []}})
-    new = _report(baseline={"mcp": _t(None)})
+    old = _report(baseline={"connectors": {"tier": "wire", "registry_entries": []}})
+    new = _report(baseline={"connectors": _t(None)})
     drift = nbo.diff_reports(old, new)
     assert drift and all(isinstance(d, str) for d in drift)
 

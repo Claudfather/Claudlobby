@@ -32,6 +32,7 @@ from tests.plane_setup import initialize_plane
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 from dataclasses import replace
@@ -1478,6 +1479,16 @@ class TestBootRender:
         assert "more" in out and "door" in out  # overflow disclosure survived
         assert "full state: claudlobby brief" in out  # door line survived
 
+    def test_the_line_about_bots_left_alone_stays_when_the_budget_is_spent(self, paths: Paths):
+        rows = [_dispatch("alex", NOW - 9000 + i, NOW + 9000, task_id=f"t-left-{i}") for i in range(3)]
+        brief = self._brief(paths, dispatches=rows, reports=[])
+        line = "left alone: " + "x" * 600
+        without, out = (format_boot_brief(brief, boot_provenance(paths, NOW), left_alone=said)
+                        for said in (None, line))
+        assert "more capped" not in without
+        assert len(out) <= BOOT_CHAR_BUDGET and line in out.splitlines()
+        assert re.search(r"^  \(\+[1-3] more capped — door\)$", out, re.M), "an open task it pushes out is counted"
+
     def test_omitted_work_renders_unavailable_not_zero(self, paths: Paths):
         # No plane under the root -> the door omits the dispatch section (#1467).
         assert not (paths.root / "state" / "plane" / "plane.db").exists()
@@ -1503,6 +1514,27 @@ class TestBootRender:
 
 
 class TestBootCLI:
+    def test_a_start_names_a_bot_that_is_to_be_left_alone_to_the_manager_only(self, active, capsys, monkeypatch):
+        from claudlobby import brief, env_tiers, leave_alone
+        from claudlobby.__main__ import main
+        from claudlobby.paths import load_lib_module
+
+        root, _ = active
+        monkeypatch.setattr(brief, "load_dispatch_doors",
+                            lambda paths: load_lib_module(source_package().native, "dispatch-overdue.py"))
+        monkeypatch.setattr(env_tiers, "resolve", lambda paths, bot_name=None, fleet_name=None: {})
+
+        def start(*who):
+            assert main(["--root", str(root), "brief", "--boot", *who]) == 0
+            return capsys.readouterr().out
+
+        assert "left alone" not in start()
+        (root / "runtime/bots/worker/data").mkdir(parents=True, exist_ok=True)
+        leave_alone.leave(root / "runtime/bots/worker", by="operator", reason="a look", seconds=600)
+        said = start()
+        assert re.search(r"^left alone: worker until (\d{4}-\d\d-\d\d )?\d\d:\d\d UTC$", said, re.M)
+        assert "a look" not in said and "left alone" not in start("--bot", "worker")
+
     def test_selected_viewer_envelope_and_boot_are_read_only(self, active, capsys, monkeypatch):
         import sqlite3
         from datetime import datetime, timezone

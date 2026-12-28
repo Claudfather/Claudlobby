@@ -167,7 +167,7 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
     (native / "fleet-pulse.sh").parent.mkdir()
     (native / "fleet-pulse.sh").touch()
     release = SimpleNamespace(native_path=native, cli_path=tmp_path / "bin/claudlobby",
-                              release_id="selected-release",
+                              release_id="selected-release", snapshot={},
                               installation=Installation(tmp_path.parent / "managed", tmp_path))
     destination = SimpleNamespace(fleet=SimpleNamespace(name="example", manager="manager",
                                                         fleet_pulse=FleetPulseConfig(timeout_s=450)),
@@ -190,6 +190,7 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
         assert env["CLAUDLOBBY_UPDATE_HELD_BOTS"] == ""  # not the one below
         return "worker DOWN\n", "watchdog dark\n", 0
 
+    monkeypatch.setattr(fleet_pulse, "sweep_roster", lambda *_: SimpleNamespace(environment=lambda *_: {}))
     monkeypatch.setattr(fleet_pulse, "_sweep", run)
     monkeypatch.setenv("CLAUDLOBBY_UPDATE_HELD_BOTS", "worker")
     result = fleet_pulse.pulse_fleet(root=tmp_path, fleet="example")
@@ -221,12 +222,12 @@ def test_the_sweep_leaves_out_its_own_bots_that_an_update_did_not_put_back(tmp_p
             name: {"intent": {"bot_binding": [str(tmp_path / team / name), name, "/tmp"]}, "restore": restore}
             for team, name, restore in (("acme", "ada", "files"), ("acme", "bea", "done"), ("birch", "cleo", "files"))}}
 
-    def remind(_installation):
+    def remind(_installation, *, roster):
         raise OSError("the disk is full")
     monkeypatch.setattr(git_update, "read_update", read)
     monkeypatch.setattr(git_update, "remind_unfinished", remind)
     assert fleet_pulse._not_put_back(None, tmp_path / "acme") == held
-    fleet_pulse._remind(None)
+    fleet_pulse._remind(None, None)
     said = capsys.readouterr().err
     assert ("no bot is left out: UpdateError" in said) is (record == "unreadable")
     assert "the daily reminder of an unfinished update failed: OSError" in said

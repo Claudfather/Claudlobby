@@ -5,9 +5,9 @@ Callers supply the host's exact fleet Paths, including external declarations;
 the updater reconciles that coverage with native consumers. Source authoring,
 enrollment and registry receipts remain with their canonical owners.
 
-A render reads the `.env` levels for its on/off switches alone. It records what
-those resolved to and never the files, so a key can be saved or removed at any
-moment of an update (#3401).
+A render records effective switches, never the contents of an environment file.
+A typed restore also checks that no level overrides its launch settings.
+Credential values remain live (#3401).
 """
 
 from __future__ import annotations
@@ -21,13 +21,14 @@ import tempfile
 from . import claudron_compat, dotenv, env_tiers
 from . import composer as compose
 from .active_config import read_current_config
-from .config import decode_fleet_snapshot, host_override_path, host_unit_name
-from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError, RenderedConfiguration
+from .config import decode_fleet_snapshot, host_jobs_snapshot, host_override_path, host_unit_name
+from .config_plan import (ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError,
+                          RenderedConfiguration, check_launch_overrides)
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, unnamed_team_files
 from .resources import selected_cli
-from .runtime_admission import RESIDENT_UNIT_PHASES
+from .runtime_admission import RESIDENT_UNIT_PHASES, verify_required_plugins
 from .validator import validate
 
 
@@ -149,14 +150,14 @@ def _access(builder, bot, fleet) -> Path | None:
     return target
 
 
-def _bot(builder, context, bot, delay, cascade, log, *, committed_trees) -> None:
+def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, published) -> None:
     paths, fleet = context.paths, context.fleet
     directory = paths.bot_runtime(bot.bot_id)
     paths.assert_writable(directory)
     for relative in ("", ".claude", ".cli", ".cli/bin", "memory", "projects",
                      "data", "data/events", "logs", "mounts"):
         builder.directory(directory / relative)
-    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade)
+    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade, published=published)
     unit_name = f"{fleet.service_prefix}.{bot.bot_id}"
     family = {name: (rendered[name].content.encode(), rendered[name].mode)
               for name in (unit_name + ".service", unit_name + ".plist")}
@@ -221,9 +222,12 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees) -> None
     if mounts.exists():
         for child in mounts.iterdir():
             if child.is_symlink() and child.name not in bot.mounts:
+                if published is not None:
+                    raise ConfigInputChanged(
+                        "cannot preserve published settings: outputs changed (stale mount)", str(child))
                 builder.remove(child)
     for name, target in compose.resolve_mount_sources(bot, directory, log).items():
-        builder.symlink(mounts / name, target)
+        builder.mount(mounts / name, target)
     access = _access(builder, bot, fleet)
     # Every path staged for this bot sits in its directory or is its channel
     # access file; config diff names the bots a content change reaches (#2449).
@@ -233,7 +237,8 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees) -> None
 
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
                              package=None, log=lambda message: None,
-                             validation_warning=None, declaration_edit=None) -> RenderedConfiguration:
+                             validation_warning=None, declaration_edit=None,
+                             published_review=None, update_intent=None) -> RenderedConfiguration:
     """Render candidate resources once with final installation paths, without a release seal.
 
     `root` and `package` name the computer itself. The list of teams may be
@@ -250,11 +255,47 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
             or package.source_revision != revision or package.artifact_id):
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
-    return _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
-                                 validation_warning=validation_warning, declaration_edit=declaration_edit).freeze(revision)
+    _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
+                          validation_warning=validation_warning, declaration_edit=declaration_edit,
+                          published_review=published_review, update_intent=update_intent)
+    return builder.freeze(revision)
 
 
-def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit):
+def _publication_basis(installation, current, record, *, restart_notice_enrolled):
+    """Called in the publishing revision before the verified render is retired.
+
+    The updater owns the lock, supplied record and native inventory. A later
+    request can carry this proof only for the very same committed generation.
+    """
+    from .active_config import snapshot_from_plan
+    from .config_evidence import compare_settings
+    from .config_plan import read_rendered
+    from .git_update import _canonical_request_id, healthy_done
+
+    if (not healthy_done(record) or record.get("finalized") is not True
+            or not _canonical_request_id(record.get("request_id"))
+            or record.get("git_complete") is not True or record.get("target") != current["revision"]
+            or record.get("candidate_config") != current or not current.get("supervision")
+            or (current["fleets"] and not current.get("identities"))
+            or read_current_config(installation.data_root, installation=installation) != current):
+        raise PlanError("published settings unknown: no matching committed generation")
+    previous = read_rendered(installation.data_root, record.get("config_fingerprint"))
+    if (previous.revision != current["revision"] or len(set(previous.fleets)) != len(previous.fleets)
+            or snapshot_from_plan(previous, installation, previous.revision, identities=current["identities"],
+                                  supervision=current["supervision"]) != current):
+        raise PlanError("published settings unknown: render does not match the publication")
+    notice = previous.effects.get("restart_notice")
+    if (type(notice) is not bool or restart_notice_enrolled is not notice
+            or record.get("restart_notice") != {"on": notice, "job": "in place" if notice else "off"}):
+        raise PlanError("published settings unknown: restart notice enrollment is unconfirmed")
+    settings = previous.effects.get("settings_proof")
+    compare_settings(settings, settings, require_same=True)
+    return {"publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
+            "request_id": record["request_id"], "settings": settings, "restart_notice": notice}
+
+
+def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
+                          published_review=None, update_intent=None):
     """Render the managed Git candidate using final runtime paths."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
@@ -269,18 +310,45 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     missing = unnamed_team_files(root, manifests)
     if missing:
         raise PlanError("host plan omits local fleet declarations: " + ", ".join(map(str, missing)))
+    published = None
+    if published_review is not None:
+        if declaration_edit is not None:
+            raise PlanError("software updates cannot write declarations")
+        current = read_current_config(root, installation=package.installation)
+        if (published_review.get("publication") != current["fingerprint"]
+                or published_review.get("revision") != current["revision"]):
+            raise ConfigInputChanged("the selected publication changed")
+        published = {Path(item["manifest"]): item for item in current["fleets"].values()}
+        if (set(published) != manifests or len(published) != len(current["fleets"])
+                or any(paths.fleet_yaml not in published or not paths.fleet_yaml.is_file() for paths in fleet_paths)):
+            raise PlanError("requested fleet paths differ from the selected publication")
     policy = host_override_path()
-    builder.input(policy)
+    host_jobs, prefix = host_jobs_snapshot(policy, builder.input_snapshot(policy, retain=False)[0])
     builder.input(Path.home() / ".gitconfig")
     contexts = []
     guard_manifests = []
     source_digests = {}
-    levels = {}
+    accounts = {}
+    restore_levels = set()
+    levels, tier_order = {}, {}
+
+    def resolve(paths, name=None, bots=()):
+        tiers = _tiers(paths, name, bots)
+        if update_intent is not None and name is not None:
+            restore_levels.update(str(tier.path) for tier in tiers if tier.path is not None)
+        tier_order[name or ""] = [(tier.tier, str(tier.path)) for tier in tiers]
+        levels[name] = _levels(tiers, "host" if name is None else "fleet")
+
     migration_reader = claudron_compat.vault_migration_reader()
     for paths in sorted(fleet_paths, key=lambda item: str(item.fleet_yaml)):
         _inputs(builder, paths)
-        fleet_content, fleet_digest = builder.input_snapshot(paths.fleet_yaml)
-        projects_content, projects_digest = builder.input_snapshot(paths.projects_yaml)
+        if published is None:
+            fleet_content, fleet_digest = builder.input_snapshot(paths.fleet_yaml)
+            projects_content, projects_digest = builder.input_snapshot(paths.projects_yaml)
+        else:
+            item = published[paths.fleet_yaml]
+            fleet_content, fleet_digest = builder.published_input(paths.fleet_yaml, item["fleet"])
+            projects_content, projects_digest = builder.published_input(paths.projects_yaml, item["projects"])
         if paths.fleet_yaml == edited_path:
             _, original, replacement = declaration_edit
             if fleet_content != original:
@@ -299,11 +367,27 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         context = Context(paths, fleet, defaults)
         for source in compose.manifest_inputs(context.fleet, paths).values():
             builder.input(source)
+        if not (paths.overlay_templates / "claude.md.j2").is_file():
+            builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
-            builder.input(compose.account_settings_path(bot, context.fleet, paths))
+            account = compose.account_settings_path(bot, context.fleet, paths)
+            builder.input(account)
+            if update_intent is not None:
+                directory = paths.bot_runtime(bot.bot_id)
+                check_launch_overrides(bot.env)
+                check_launch_overrides(bot.secret_files)
+                restore_levels.add(str(directory / ".env"))
+                accounts[str(directory)] = str(account)
+                try:
+                    verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
+                except ValueError as exc:
+                    raise PlanError(f"{fleet.name}/{bot.bot_id}: {exc}. Provision the required plugins "
+                                    "before updating") from exc
+            if bot.voice and (voice := paths.find_voice_file(bot.voice)):
+                builder.input(voice)
         # Before the checks, which read these files too and would refuse in other words.
-        levels[fleet.name] = _levels(_tiers(paths, fleet.name, map(paths.bot_runtime, fleet.bots)), "fleet")
-        report = validate(context.fleet, paths, migration_reader=migration_reader)
+        resolve(paths, fleet.name, map(paths.bot_runtime, fleet.bots))
+        report = validate(context.fleet, paths, migration_reader=migration_reader, published=published)
         if report.has_errors:
             raise PlanError("invalid fleet configuration: " + "; ".join(map(str, report.errors)))
         if validation_warning is None:
@@ -320,9 +404,11 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         raise PlanError("fleet names and service prefixes must be unique on the selected host")
     builder.fleets = tuple(sorted(names))
     # The computer's own through its first team's levels, as its units always were.
-    levels[None] = _levels(_tiers(contexts[0].paths if contexts else Paths(root, package=package)), "host")
+    resolve(contexts[0].paths if contexts else Paths(root, package=package))
     switches = {scope: compose._switch_env(found, found) for scope, found in levels.items()}
+    from .update_job import restart_notice_on
     builder.effects = {
+        "restart_notice": restart_notice_on(host_jobs),
         "host_policy_path": os.path.abspath(policy),
         "fleet_manifests": {c.fleet.name: str(c.paths.fleet_yaml) for c in contexts},
         "fleet_sources": {c.fleet.name: {
@@ -343,10 +429,14 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         # renders again for a change before its approval, and publishes what was approved after it.
         "switches": {"host": switches.pop(None), "fleets": switches},
     }
+    if update_intent is not None:
+        builder.effects.update(update_intent=update_intent, restore_accounts=accounts,
+                               restore_levels=sorted(restore_levels))
     committed_trees = {}
     if edited_path is not None:
         builder.effects["authored_edit"] = str(edited_path)
         current = read_current_config(root, installation=package.installation, revision=package.source_revision)
+    if edited_path is not None or published is not None:
         committed_trees = {row["target"]: row["state"]["files"] for row in current["owned_outputs"]
                            if row["state"]["kind"] == "tree"}
     managers_total = sum(len(c.fleet.manager_bots()) for c in contexts)
@@ -358,7 +448,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             bases = (managers_before, managers_total + workers_before)
             for bot in fleet.bots.values():
                 delay = compose.bot_boot_delay_s(bot, fleet, paths, bases=bases)
-                _bot(builder, context, bot, delay, levels[fleet.name], log, committed_trees=committed_trees)
+                _bot(builder, context, bot, delay, levels[fleet.name], log, committed_trees=committed_trees,
+                     published=published)
             managers_before += len(fleet.manager_bots())
             workers_before += len(fleet.bots) - len(fleet.manager_bots())
             try:
@@ -373,19 +464,39 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             if paths.shared_docs:
                 for name in ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks"):
                     builder.directory(paths.assert_writable(paths.shared_docs / name))
-            provenance = compose.manifest_provenance(fleet, paths, declaration_digests=source_digests[fleet.name])
+            provenance = compose.manifest_provenance(
+                fleet, paths, declaration_digests=source_digests[fleet.name], include_git=published is None)
             builder.file(paths.runtime / "composed.json",
                          (json.dumps(provenance, sort_keys=True, indent=2) + "\n").encode())
         host = scratch / "host"
         # Host resources take no team; a computer with no team renders them alone.
         paths = contexts[0].paths if contexts else Paths(root, package=package)
-        timers = compose.compose_host_timers(paths, output_dir=host, cascade=levels[None])
+        timers = compose.compose_host_timers(paths, output_dir=host, cascade=levels[None],
+                                             host_settings=(host_jobs, prefix))
         paths.assert_writable(root / "runtime/_host/timers")
         _stage_timers(builder, timers, root / "runtime/_host/timers", committed_trees,
-                      scope="host", resident_phases={host_unit_name(name): phase
+                      scope="host", resident_phases={host_unit_name(name, prefix=prefix): phase
                                                      for name, phase in RESIDENT_UNIT_PHASES.items()})
         for render in (compose.compose_host_bot_handles, compose.compose_host_mention_allowlist):
             result = render(paths, output_dir=host, manifests=guard_manifests)
             paths.assert_writable(root / "runtime/_host" / result.name)
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
+    from .config_evidence import compare_settings, settings_proof
+    proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
+    builder.effects["settings_proof"] = proof
+    if published is not None:
+        if any(item["path"] in builder.changes for pair in builder.effects["fleet_sources"].values()
+               for item in pair.values()):
+            raise PlanError("software updates cannot write declarations")
+        for targets in builder.effects["bot_paths"].values():
+            for access in targets[1:]:
+                if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
+                    raise ConfigInputChanged("channel access inputs changed")
+        if (read_current_config(root, installation=package.installation) != current
+                or unnamed_team_files(root, manifests)):
+            raise ConfigInputChanged("the selected publication or fleet scope changed during rendering")
+        if published_review.get("restart_notice") is not builder.effects["restart_notice"]:
+            raise ConfigInputChanged("published settings changed: restart notice")
+        compare_settings(published_review.get("settings"), proof, require_same=True)
+        builder.effects["published_review"] = published_review
     return builder

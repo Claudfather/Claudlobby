@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from ..command_result import CommandFailure, CommandOutput
 from ..reference_hints import note_prefix, uuid_shape
@@ -28,11 +28,27 @@ def _lines(view) -> tuple[str, ...]:
         lines.append(f"transmission {attempt.attempt_no}\ttransport={transport}\t"
                      f"recorded={attempt.recorded_status}\trecording_proof={proof}"
                      + (f"\treason={reason}" if reason else ""))
+    for row in view.recipients or ():
+        lines.append(f"{row.to}\trequest={row.request_id}\tdelivery={row.delivery}"
+                     + (f"\treason={row.transport_reason}" if row.transport_reason else ""))
     if view.provenance is not None:
         lines.append("provenance\t" + "\t".join(f"{key}={view.provenance[key]}"
                                                  for key in ("carrier", "account", "binding_revision")
                                                  if key in view.provenance))
     return tuple(lines)
+
+
+def _record(view) -> dict:
+    """The record as its reader gets it: a bot's names the recipient, not the way to its window."""
+    from ..operation_context import is_generated_caller
+
+    record = asdict(view)
+    if record["recipients"] is None:
+        del record["recipients"]
+    if is_generated_caller():
+        for part, name in (("route", "peer_destination"), ("route", "manager_destination"), ("provenance", "account")):
+            (record[part] or {}).pop(name, None)
+    return record
 
 
 def _operator_message(destination, view, identity, recipient, stamp):
@@ -152,8 +168,10 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
                        message="active request selection changed during read")
         if identity is not None:
             return message
-        data = {"fleet": destination.fleet.name, "request": asdict(view), **selected.provenance}
-        lines = note_prefix(data, _lines(view), request_id, view.request_id)
+        record = _record(view)
+        data = {"fleet": destination.fleet.name, "request": record, **selected.provenance}
+        lines = note_prefix(data, _lines(replace(view, provenance=record["provenance"])), request_id,
+                            view.request_id)
         waits = standing(destination.paths.root, view.message_id) if view.message_id else None
         if waits is not None:
             data["waiting"] = waits

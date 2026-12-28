@@ -4,6 +4,9 @@ What a browser may ask a computer, and what comes back, with an example of every
 screen on the examples first and connect it later. Claudlobby answers and serves no page; the website
 owns every screen and needs only what is here.
 
+The one exception is [the window that takes a key](#the-window-that-takes-a-key). The computer serves that itself, and the
+website only opens it.
+
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
@@ -100,7 +103,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `overview` | nothing | one row for each team; 2,000 characters of its mission, then `mission_more` | none; `fleet list` and `fleet status` come nearest, and `config mission read` for a mission |
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
-| `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
+| `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards; with one team's first page its open `goals`, 20 of its newest 100, each with its newest 200 open tasks, then `more_goals` | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `keys` | `fleet` | 100 that don't work, oldest first, then `more`; 100 others, by service, then `more_others`; no next page | `connector keys list`, one team at a time |
 | `jobs` | nothing | none | `host supervision failed`, which lists bots too |
@@ -152,8 +155,10 @@ without a problem, in `others`.
   (`lacks_permission`), there is none (`missing`), or another setting that goes with it is wrong (`other_value`).
   `fix_key` is the one to change: the key itself, but for `other_value`. Two of them are no key: `github-sign-in`, the computer's
   own sign-in to GitHub, and `alert-chat`, the chat that a team's alerts can't reach.
-- `help` says what a person does. `set_key` has the `command`; it asks for the value in a terminal of the person's own, so
-  no screen takes a key. `sign_in_github` has one too. `change_shared_file`, `change_team_file` and `change_bot_file` name
+- `help` says what a person does. `set_key` has the `command`, which asks for the value in a terminal of the person's own, and
+  `window`, the row that [the computer's own window](#the-window-that-takes-a-key) opens for. No screen of the website takes a
+  key. `window` is null with every other code. An older computer leaves it out: show the command there. `sign_in_github` has a
+  `command` too. `change_shared_file`, `change_team_file` and `change_bot_file` name
   the kind of file, with no command: [Replace a key](../runbooks/replace-a-key.md) has the steps. A Telegram token that nothing
   sets has `change_bot_file` with the place `team`. `alert_chat` has no command either.
 - A row of `others` has the same `id`, `service`, `key`, `place`, `place_bot`, `teams` and `help`, which here says how a person
@@ -215,7 +220,8 @@ not when that was recorded. A task ends once, so it is in the list once.
   in the last two means that no report can be shown, never that there were no links. A bot wrote them and any kind of address is
   possible: make a link only of one that starts with `https://`.
 - `review` has `by_alias`, `verdict` (`approve`, `changes` or `unclear`), `at` and the `commit` judged last. Only a review
-  by a bot called exactly `reviewer`, on this task, is found. So null never means that nobody checked: another bot may
+  by a bot that checks the team's work, on this task, is found: one with the role `reviewer`, or one called `reviewer`
+  that has no role of its own. So null never means that nobody checked: another bot may
   have, or the team keeps its words private. With null, say nothing. Nothing records which commit the task ended with, so
   say "checked by", never that the finished work is what was checked.
 - **Finished is what the bot says,** not that it is right or that it is live.
@@ -373,6 +379,42 @@ something about it: `answer_empty`, `answer_too_long`, `answer_not_allowed_chara
 **Its permission is its own.** One for messages does not cover answers. `context` then refuses with 403 `denied` and the
 `code` `answers_not_allowed`: say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
 Taking messages back for a team takes answers back with them; answers can also be taken back alone. A 403 without a `code` is as for a message.
+
+## The window that takes a key
+
+A person types a key in a window that their own computer serves, so no page of the website can read it. The website opens
+the window and learns nothing from it. The examples are in `actions/key-window`.
+
+1. **The app asks for a pass at the press:** `POST /api/owner/connected/key-window`, with the headers of an action and the row
+   from `keys`, a key's `help.window`, sent back as it came. To paste several keys at once, send the team with `bot` and
+   `key` null, or one bot's name and `key` null.
+2. **`/workspace` opens the tab and sends the pass.** The app can't: its frame may neither open a tab nor send a form. It hands
+   over the pass and which saved computer it is for, and never an address. `/workspace` looks up that computer's address. It
+   opens a new tab at the person's press and, once the pass is there, sends a form into it: `POST https://COMPUTER/key/open`
+   with the one field `pass`. The form goes under `strict-origin`, since the computer wants the website's address as the
+   `Origin`. When no pass comes, `/workspace` closes the tab.
+3. **A pass opens one window, once, within `expires_in` seconds.** A newer one for the same row ends the one before. A pass
+   that opens nothing gets a page that says so and sends the person back to the app. Loading the window again counts as a
+   second use.
+4. **Read `keys` again when the person comes back to the app.** The window tells the website nothing, also not that it was
+   closed.
+
+It works only on a device in the person's own Tailscale: a session over the website's page gets no pass, and the computer's
+address can't be reached from there either. Say so before the press. No permission is asked for beside the session. The
+person says yes once for each save, in the window, which also names the bots that restart.
+
+| Answer | Means |
+| --- | --- |
+| 200 | `pass`, for `/workspace` alone. Keep it nowhere. |
+| 400 `invalid_request` | The row is not one of the three fields in their form. |
+| 403 `denied` | The session has ended, or the device isn't on Tailscale. An older computer answers this too, so go by `help.window`. |
+| 503 `unavailable` | The computer can't say right now. Press again. |
+
+A pass is given for any row of that form. Whether the window can take the key it says itself: it takes no key that is a
+file, none that every team on the computer reads, and none that no bot needs. There it names the command.
+
+At the computer's own screen a person can open the same window with `claudlobby connector keys set --window`. The website has
+no part in that.
 
 ## Setup operations
 
@@ -713,7 +755,7 @@ or are one look at something that moves. Every example file lists its own under 
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
 | a thread's task | Found by following replies back. |
 | busy percentages, `idle_since` | Added up from heartbeats. `idle_since` is null unless the last one was idle. |
-| `review.verdict` | Read off the first line of the reviewer's newest report that names this commit. |
+| `review.verdict` | Read off the first line of a checker's newest report that names this commit. Of several checkers the one that asks for changes goes first, else the newest. On an approval card the bot that asks for the merge never counts. |
 | `copies` | A look at the bot's own folder, at that moment. |
 | `bots` counts | They include names nobody declared. |
 | `answerable` | Whether a card could be shown when asked, true or false. The answer run checks again. |
@@ -733,6 +775,13 @@ a bot that is `down`, whose look may only have failed, and one with typed text o
 the bot left running in the background doesn't count here. If somebody pressed Escape in the bot's own window, it reads
 `running` until its next step ends. A bot interrupted by command reads `cant_tell` until its next step ends. One that shows
 a suggested prompt in its box reads `cant_tell` too. A computer that doesn't send the field can't tell.
+
+`step_input_at` is when input last reached the open step, by the computer's clock, in UTC with milliseconds, whoever or
+whatever it came from: a person, another bot or the computer itself. It is null unless `step` is `running`, and also when
+the newest input belongs to a step that is over or the time can't be right. It says neither which message that was nor
+that the bot answers it. So say that a bot is writing to somebody only while its step is `running`, their message was
+sent before that time and has reached the bot, and the bot hasn't answered it. With null, or without the field, say
+nothing.
 
 **Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
 asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is
@@ -764,10 +813,21 @@ these two back), `running` (it had no stop) or `refused` (a bot asked, and a per
 a stopping team is started, kept running or added, its lead keeps running too; the answer to that start or cancel names
 it in `lead_kept`.
 
+What a team works toward is `goals`, with the first page of `tasks` when one team is named: the goals that somebody
+opened by name and that are still open, newest first. Each has its `id`, its `title` (300 characters), `by_alias` (who
+set it), how many `tasks` it holds, how many of them are `done` (completed; a cancelled or failed one counts only among
+its `tasks`) and `open_task_ids`. A goal closes by itself once every task in it has ended, also while the lead still
+plans more. One that never got a task stays until somebody closes it: its lead, or a person with
+`claudlobby workstream close ID --status abandoned`. `more_goals` says that there may be others: the read looks at the
+100 newest goals, open or closed. `goals` is null when they can't be read, which isn't the same as none; the field is
+missing on a second page, without a team, and from an earlier version. `tasks/ID` has the one `goal` that its task is
+part of, with `id` and `title`: also once that goal is closed, and null for a task that is part of none. Only an
+earlier version leaves it out.
+
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
-`workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
-groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
+`workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so read `goals`
+and `goal` for what somebody set on purpose, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
 
 Who leads a team is `manager`, on each bot in `inventory` and once in `equipment` and `org`: the bot its own team's file names,
 which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
@@ -798,6 +858,13 @@ which account it is, or how far a sign-in that is under way has come.
 
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
+
+`merged_last`, on each project in `inventory`, is the last branch that this team merged into the project's `main` with
+`claudlobby project merge`: `at`, `branch`, `task_id`, and `task_title`, cut after 300 letters and null when it isn't on record.
+It is what was merged last, not what `main` holds now. Show it, and decide nothing by it. Null means that this computer has no
+such merge to tell: there was none, branches are merged on GitHub, without this computer, or the newest record can't be read. So
+don't say "nothing was merged yet"; where `repos` names a repository on GitHub (`owner/name`), say that what is merged there
+can't be told here. When several teams share a project, each team's row has its own last merge.
 
 `reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
 was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one

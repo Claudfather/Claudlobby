@@ -39,8 +39,8 @@ def stamp():
     return st.st_ino, st.st_mtime_ns
 
 
+seen = stamp()  # before the first draw, or a frame replaced right after it is missed
 draw()
-seen = stamp()
 with open(log, "ab", buffering=0) as keys:
     while True:
         ready, _, _ = select.select([fd], [], [], 0.05)

@@ -161,6 +161,9 @@ class RequestIntent:
     message_id: str | None = None
     route: MessageRouteBinding | RecordedReplyBinding | None = None
     expected_by: str | None = None  # task routing's frozen fleet-default deadline only
+    # A message to several bots only (SEVERAL): each one's alias, actor uid and own request ID, sorted.
+    # Left out of the written receipt when None.
+    recipients: tuple[tuple[str, str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -208,7 +211,7 @@ _OPERATIONS = frozenset(
     "task.question.answer task.question.withdraw "
     "task.admit task.assign task.withdraw task.reassign task.escalate task.nudge task.recheck task.feedback task.move "
     "assignment.deliver assignment.reschedule assignment.accept assignment.progress assignment.block assignment.return "
-    "assignment.complete assignment.fail message.send message.reply fleet.reports.submit fleet.reports.ack "
+    "assignment.complete assignment.fail message.send message.send.several message.reply fleet.reports.submit fleet.reports.ack "
     "checkin.record project.merge workstream.open workstream.progress workstream.renew workstream.block "
     "workstream.unblock workstream.close workstream.prune workstream.backfill".split())
 _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
@@ -216,7 +219,7 @@ _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
              "notification": {"prepared", "unknown", "received", "submitted", "failed"}}
 # This operation codec supports task/message facts and report acknowledgements.
 # These are wire event_type / ingest_ledger.family values, never SQL table names;
-# physical storage mapping remains owned by ingest.CONSTRUCT_TABLES.
+# physical storage mapping remains owned by registries.CONSTRUCT_TABLES.
 FACT_FAMILIES = frozenset({"communication", "transmission", "work_item", "assignment", "task", "system", "workstream", "workstream_event"})
 _NATIVE_STAGES = {
     "message.send": "delivery", "message.reply": "delivery",
@@ -320,6 +323,38 @@ def opening_request_id(fleet_uid: str) -> str:
     return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
 
 
+#: One ``message send`` to several bots: a record of its own, beside an ordinary ``message.send`` for each of them.
+SEVERAL = "message.send.several"
+SEVERAL_MOST = 10
+
+
+def several_request_id(request_id: str, recipient_uid: str) -> str:
+    """The request ID of one recipient's own message, made from the group's, so that a repeat finds the same one."""
+    from uuid import uuid5
+    return str(uuid5(UUID(request_id), "claudlobby:message-several:" + recipient_uid))
+
+
+def _several(receipt):
+    """The record of a message to several bots of one team says who gets it, and nothing that a send has."""
+    intent, rows = receipt.intent, receipt.intent.recipients
+    if (intent.stages or receipt.attempt or receipt.message_attempts
+            or any(getattr(intent, field) is not None for field in
+                   ("recipient_uid", "task_id", "assignment_id", "message_id", "route", "expected_by"))):
+        raise ReceiptError("a message to several bots is sent by each one's own request")
+    if (type(rows) is not tuple or not 2 <= len(rows) <= SEVERAL_MOST or any(len(row) != 3 for row in rows)
+            or list(rows) != sorted(rows) or len({row[1] for row in rows}) != len(rows)):
+        raise ReceiptError("invalid recipients of a message to several bots")
+    teams = set()
+    for alias, uid, own in rows:
+        _id(uid, "actor")
+        named = re.fullmatch(r"bot:([A-Za-z0-9_-]+)/[A-Za-z0-9_-]+", alias)
+        if named is None or own != several_request_id(receipt.request_id, uid):
+            raise ReceiptError("invalid recipient of a message to several bots")
+        teams.add(named[1])
+    if len(teams) != 1:
+        raise ReceiptError("a message to several bots names one team")
+
+
 def _recorded_reply(intent, request_id):
     """The one message shape with no delivery stage (#2068), keyed on positive
     facts only: a reply, from a bot, to a recorded human, planning one recording;
@@ -384,6 +419,10 @@ def _validate(receipt):
         if getattr(intent, field) is not None:
             _id(getattr(intent, field), kind)
     _sha(intent.semantic_sha256)
+    if (intent.operation == SEVERAL) != (intent.recipients is not None):
+        raise ReceiptError("only a message to several bots names recipients")
+    if intent.recipients is not None:
+        _several(receipt)
     if intent.expected_by is not None:
         from datetime import datetime
         try:
@@ -502,6 +541,8 @@ def _receipt_payload(receipt):
     payload = asdict(receipt)
     if payload["provenance"] is None:
         payload.pop("provenance")
+    if payload["intent"]["recipients"] is None:
+        payload["intent"].pop("recipients")
     route = payload["intent"]["route"]
     if route is not None and route["revision"] is None and route["config_fingerprint"] is None:
         route.pop("revision")
@@ -519,6 +560,8 @@ def _decode(raw):
         if "expected_by" not in raw["intent"]:
             # Receipts written before the frozen default kept routing open-ended.
             raw = {**raw, "intent": {**raw["intent"], "expected_by": None}}
+        if "recipients" not in raw["intent"]:
+            raw = {**raw, "intent": {**raw["intent"], "recipients": None}}
         intent = raw["intent"]
         route = intent["route"]
         if route is not None and "revision" not in route and "config_fingerprint" not in route:
@@ -533,7 +576,9 @@ def _decode(raw):
                 "peer_destination": NativeDestination(**route["peer_destination"]),
                 "manager_destination": NativeDestination(**route["manager_destination"]),
             })
-        intent = RequestIntent(**{**intent, "route": route, "stages": tuple(
+        rows = intent["recipients"]
+        rows = None if rows is None else tuple(tuple(row) for row in rows)
+        intent = RequestIntent(**{**intent, "route": route, "recipients": rows, "stages": tuple(
             StagePlan(**{**s, "facts": tuple(ExpectedFact(**{**f, "fields": tuple(f["fields"])})
                                              for f in s["facts"])})
             for s in intent["stages"])})

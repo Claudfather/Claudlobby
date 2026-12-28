@@ -226,6 +226,23 @@ def _sign_in(listing, signed, by_bot: bool) -> list[str]:
     return lines
 
 
+def _on_github(listing) -> list[str]:
+    """Whose GitHub login each bot has, on one line for those that have the same."""
+    def login(one, computers: str = "this computer's sign-in") -> str:
+        return {"computer": computers, "app": "the team's GitHub App"}.get(one.kind, f"the key {one.key}")
+
+    def logins(its, *words) -> str:
+        return login(its.usual, *words) + "".join(f", for {owner} {login(one, *words)}" for owner, one in its.apart.items())
+
+    bots: dict[str, list[str]] = {}
+    for one in listing.github:
+        said = f"gh and git use {logins(one.gh)}" if one.gh == one.git else (
+            f"gh uses {logins(one.gh)}; git uses {logins(one.git, 'what this computer has for it')}")
+        said += "".join(f"; its GitHub server uses {login(server)}" for server in one.servers)
+        bots.setdefault(said, []).append(one.bot)
+    return ["", "How the bots sign in to GitHub", *(f"  {_names(names)}: {said}" for said, names in bots.items())]
+
+
 def _refused(refused: dict) -> list[str]:
     """One line for all the bots that Claude refused at the same time and with the same sign-in."""
     lines = []
@@ -264,6 +281,12 @@ def _json(listing) -> dict:
         return [{"bot": user.bot, "runs_with": user.runs_with, "stopping": user.stopping,
                  "restart": listing.restart(row, user)} for user in row.users]
 
+    def login(one) -> dict:
+        return {"login": one.kind, "key": one.key or None}
+
+    def logins(its) -> dict:
+        return {**login(its.usual), "owners": {owner: login(one) for owner, one in its.apart.items()}}
+
     def file(source) -> str | None:
         return str(source.file) if source.file else None
 
@@ -277,6 +300,8 @@ def _json(listing) -> dict:
                       "refused": [{"bot": bot, "since": refusal.since, "sign_in": refusal.sign_in,
                                    "saved": str(refusal.saved) if refusal.saved else None}
                                   for bot, refusal in one.refused.items()]} for one in listing.sign_ins],
+        "github_logins": [{"bot": one.bot, "gh": logins(one.gh), "git": logins(one.git), "servers": list(map(login, one.servers))}
+                          for one in listing.github],
         "unread": [{"bot": bot, "tool": tool, "problem": why} for (bot, tool), why in listing.unread.items()],
         "record_unusable": listing.unrecorded,
     }
@@ -301,6 +326,7 @@ def list_keys(args) -> CommandOutput:
     for (bot, tool), why in listing.unread.items():
         lines += ["", f"The keys that {bot}'s tool {tool} reads are not listed, because it cannot be read: {why}",
                   "Until it can be read, `connector keys` sets and removes no key of this team."]
+    lines += _on_github(listing)
     for signed in listing.sign_ins:
         lines += _sign_in(listing, signed, by_bot)
     if any(map(_fails, listing.rows)):

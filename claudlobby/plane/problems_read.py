@@ -5,8 +5,9 @@ has what the last key check recorded, and ``failed_units`` has what the service 
 provider, opens a file with a key in it, looks at a running bot, or records anything.
 
 Their data has names, kinds and times. It never has a value or a part of one, the text of a check, a line of a log or
-a path. ``help`` says what puts the row right: a code, and the command where there is one. A record that isn't in the
-expected shape is named as unread and nothing of it is passed on.
+a path. ``help`` says what puts the row right: a code, the command where there is one, and what a pass for the key window
+(``owner_key_window``) is asked for. A record that isn't in the expected shape is named as unread and nothing of it is
+passed on.
 """
 
 from __future__ import annotations
@@ -75,20 +76,22 @@ def _last_answers(conn, fleet: str) -> tuple[str | None, list[tuple[Group, str]]
 
 
 def _help(key: str, level: str, at_fault: str | None, bot: str | None, fleet: str) -> dict:
-    """What puts it right: the step that ``key_problems._fix`` writes out, as a code and its command."""
+    """What puts it right: the step that ``key_problems._fix`` writes out, as a code, its command and, where the key window
+    takes the value too, the row that it opens for."""
     fix = at_fault or key
     if key == SIGN_IN:
-        return {"code": "sign_in_github", "command": "gh auth login"}
+        return {"code": "sign_in_github", "command": "gh auth login", "window": None}
     if key == ALERT_CHAT:
-        return {"code": "alert_chat", "command": None}
+        return {"code": "alert_chat", "command": None, "window": None}
     if level in _SHARED:
-        return {"code": "change_shared_file", "command": None}
+        return {"code": "change_shared_file", "command": None, "window": None}
     if level in IN_FLEET_YAML or level == "fleet" and fix == TELEGRAM_PLUGIN_TOKEN_VAR:
-        return {"code": "change_team_file", "command": None}
+        return {"code": "change_team_file", "command": None, "window": None}
     if fix == TELEGRAM_PLUGIN_TOKEN_VAR or level == "bot" and at_fault:
-        return {"code": "change_bot_file", "command": None}
+        return {"code": "change_bot_file", "command": None, "window": None}
+    its_bot = bot if level == "bot" else None
     return {"code": "set_key", "command": f"claudlobby --fleet {fleet} connector keys set {fix}"
-            + (f" --bot {bot}" if level == "bot" else "")}
+            + (f" --bot {its_bot}" if its_bot else ""), "window": {"fleet": fleet, "bot": its_bot, "key": fix}}
 
 
 def _row(fleet: str, data: dict) -> dict:

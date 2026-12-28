@@ -78,6 +78,12 @@ class Terminal:
             mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
         termios.tcsetattr(self._stream, termios.TCSAFLUSH, mode)
 
+    def silence(self) -> None:
+        """Show nothing of what is typed from here on. `show` drops it, so that a key pasted into the wrong window ends up
+        nowhere, and not in the person's shell. A terminal that can't do that goes on as it is."""
+        with suppress(termios.error, OSError):
+            self._without(termios.ECHO)
+
     def _leave(self, number, _frame) -> None:
         self.show()
         raise SystemExit(128 + number)
@@ -163,10 +169,10 @@ def open_terminal(piped: bool = False):
 
 
 @contextmanager
-def _finishing():
+def _finishing(closed: Callable = lambda: None):
     """Go on when the terminal is closed, which would end the program: a key on its way into the file is
-    still recorded, and its bots are told."""
-    before = signal.signal(signal.SIGHUP, lambda *_: None)
+    still recorded, and its bots are told. ``closed`` is called then."""
+    before = signal.signal(signal.SIGHUP, lambda *_: closed())
     try:
         yield
     finally:
@@ -207,16 +213,6 @@ def _also(change, so: str | None = None) -> list[str]:
     return [f"  Also       {'; '.join(who)}: every team of this installation reads this file, so {so}"] if who else []
 
 
-def _to_restart(changes) -> tuple[list[str], list[str], list[str]]:
-    """The bots that a change reaches only when they start again: those that run, those that are stopping and those that
-    are not running."""
-    from ..connector_changes import STOPPED
-
-    late = [bot for bot in sorted({bot for one in changes.keys for bot in (*one.users, *one.holders)}) if changes.late(bot)]
-    return ([bot for bot in late if bot not in changes.stopping], [bot for bot in late if bot in changes.stopping],
-            sorted({bot for one in changes.keys for bot in one.bots if one.saw(bot).has == STOPPED}))
-
-
 def _addresses(changes) -> list[str]:
     """The saved keys that go to another address with this change, which the yes is for too."""
     from ..credentials import shown_address
@@ -246,7 +242,7 @@ def _answers(change) -> list[str]:
     if change.untested:
         return [f"  Test       not known: {change.untested}"]
     if not change.bots:
-        return ["  Test       not tested: no bot reads it from here"]
+        return [] if change.ahead else ["  Test       not tested: no bot reads it from here"]
     return [f"  Test       {which(group.key, group.label)}{_tested(group)}" for group in change.answers] or [
         "  Test       not tested: nothing checks this value"]
 
@@ -291,6 +287,9 @@ def _stands(change, bot: str) -> str:
     again = f": {change.restart_command(bot)}"
     if change.late(bot) and bot in change.stopping:
         line += f", and is stopping. It reads {gets} at its next start. If you take the stop back, restart it."
+    elif change.late(bot) and not change.is_back(bot) and bot in change.alone:
+        line += (f", and is left alone until {change.alone[bot].end}. It reads {gets} at its next restart after that"
+                 f"{'.' if blank else again}")
     elif change.late(bot) and not change.is_back(bot):
         line += f". It reads {gets} when it is restarted{'.' if blank else again}"
     elif change.late(bot) and has != UNSEEN:
@@ -336,7 +335,7 @@ def _after(changes) -> tuple[list[str], dict[str, list[dict]]]:
     first += _left(changes)
     for one in changes.keys:
         lines, rows[one.name] = _how_it_stands(one)
-        then += ["", f"{one.name}:", *lines] if len(changes.keys) > 1 else lines
+        then += ["", f"{one.name}:", *lines] if len(changes.keys) > 1 and lines else lines
     return [*first, *then], rows
 
 
@@ -364,39 +363,34 @@ def _outcome(change) -> str:
             else f"{change.name} is removed for {whose}, from {change.path}.")
 
 
-def _how_it_stands(change) -> tuple[list[str], list[dict]]:
-    from ..connector_changes import UNSEEN
-
-    lines, rows, keep = [*change.gaps], [], change.keep
-    for bot in change.users:
-        has = change.saw(bot).has
-        lines.append(_stands(change, bot))
-        rows.append({"bot": bot, "reads": "own_value" if bot in change.own else "no_key" if bot in change.blank
-                     else change.reads_from(bot),
-                     "runs_with": has, "may_use_the_old_one": has == UNSEEN or bool(change.saw(bot).old_in),
-                     "stopping": bot in change.stopping, "restarted": change.is_back(bot),
-                     "problem": change.restarted.get(bot)})
-    lines += [_stands_by(change, bot) for bot in change.besides]
+def _old_one(name: str, keep: list[str] | None, skipped: list[str], looked_in=(), has_a_file: bool = False) -> list[str]:
+    """Whether the old key can go: why not yet, or where it was looked for. Nothing when there was none."""
+    if keep is None:
+        return []
     if keep:
-        lines.append(f"Keep the old {change.name} valid at its provider:" + (
-            f" {keep[0]}." if len(keep) == 1 else "".join(f"\n  - {why}." for why in keep)))
-    elif keep is not None:
-        # What the look did, and no more: another place can have the key, and only a person knows of that.
-        lines += [f"The old {change.name} was not found. This looked at the variables of every running bot in the teams of this "
-                  "installation and, for the key as plain text outside a comment" + (
-                      " and for the path of its old file" if change.files.names else "") + ", at:",
-                  "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
-                  "files, secret files and Telegram folders; and this account's settings for a GitHub App.",
-                  *([f"  - the files that it found named there: {', '.join(map(str, change.looked_in))}."] if change.looked_in else []),
-                  *(["It could not look at:", *(f"  - {one}." for one in change.skipped)] if change.skipped else []),
-                  ("If it is in none of that and" if change.skipped else "If") + " nothing else uses it, you can delete it at its "
-                  "provider."]
+        return [f"Keep the old {name} valid at its provider:" + (
+            f" {keep[0]}." if len(keep) == 1 else "".join(f"\n  - {why}." for why in keep))]
+    # What the look did, and no more: another place can have the key, and only a person knows of that.
+    return [f"The old {name} was not found. This looked at the variables of every running bot in the teams of this "
+            "installation and, for the key as plain text outside a comment" + (
+                " and for the path of its old file" if has_a_file else "") + ", at:",
+            "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
+            "files, secret files and Telegram folders; and this account's settings for a GitHub App.",
+            *([f"  - the files that it found named there: {', '.join(map(str, looked_in))}."] if looked_in else []),
+            *(["It could not look at:", *(f"  - {one}." for one in skipped)] if skipped else []),
+            ("If it is in none of that and" if skipped else "If") + " nothing else uses it, you can delete it at its provider."]
+
+
+def _how_it_stands(change) -> tuple[list[str], list[dict]]:
+    lines, keep = [*change.gaps, *(_stands(change, bot) for bot in change.users)], change.keep
+    lines += [_stands_by(change, bot) for bot in change.besides]
+    lines += _old_one(change.name, keep, change.skipped, change.looked_in, bool(change.files.names))
     if old := change.old_files:
         them = _s(old, "it", "them")
         lines.append(f"Older {_s(old, 'file', 'files')} of {change.name}, still there: {', '.join(old)}. " + (
             f"Delete {them} too once nothing uses {them}" if keep == [] else
             f"Leave {them} there until no bot and no other program reads {them}") + ": no file is deleted here.")
-    return lines, rows
+    return lines, change.standing()
 
 
 @contextmanager
@@ -507,13 +501,13 @@ def finish(terminal, changes, done: str, write: Callable, data: Callable) -> Com
 def _restart(terminal, changes) -> None:
     """Restart the bots a person says yes to."""
     changes.look()
-    # `bot restart` is refused for a stopping bot, and the stop is somebody's wish.
-    offered = _to_restart(changes)[0]
+    # `bot restart` is refused for a stopping bot and for one to be left alone, and both are somebody's wish.
+    offered = changes.to_restart().running
     wanted = _wanted(terminal, changes, offered) if offered else []
     if wanted:
         changes.look()  # an answer can take minutes, and a bot can start or be stopped in them
     for bot in wanted:
-        if not changes.late(bot) or bot in changes.stopping:
+        if not changes.late(bot) or bot in changes.stopping or bot in changes.alone:
             continue
         terminal.say(f"Restarting {bot}...")
         try:

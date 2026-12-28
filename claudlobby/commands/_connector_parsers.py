@@ -13,13 +13,15 @@ def register_connector_subparsers(sub):
     actions = keys.add_subparsers(dest="connector_keys_command", required=True)
     set_ = actions.add_parser(
         "set", help="Ask for keys without showing them, test them, save them for the whole fleet or one bot and offer the restarts")
-    set_.add_argument("names", metavar="NAME", nargs="+", help="A key's name. Its value is asked for, never given here")
+    set_.add_argument("names", metavar="NAME", nargs="*", help="A key's name. Its value is asked for, never given here")
     set_.add_argument("--bot", metavar="BOT", action=SingleSelector, help="Save for this bot alone, not for the whole fleet")
     set_.add_argument("--stdin", action="store_true",
                       help="Read the value of one key from standard input, such as from a password manager's command. One line "
                            "break at its end is left out, and a value with any other is refused")
     set_.add_argument("--file", metavar="PATH", action=SingleSelector,
                       help="Read it from a file, by the same rule. For a key that is a file, save a copy of this one")
+    set_.add_argument("--window", action="store_true",
+                      help="Open a page in the browser of this computer to type one key in, or without a NAME to paste several")
     set_.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.set", extra=[])
     remove = actions.add_parser(
         "remove", help="Say what the bots get instead of one key, remove it on a yes and offer the restarts")
@@ -37,5 +39,11 @@ def register_connector_subparsers(sub):
         "test", help="Ask each provider whether the saved keys work, and record the answers")
     test.add_argument("name", metavar="NAME", nargs="?", help="One key's name. Every key is tested without it")
     test.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.test")
-    for one in (set_, remove, list_, test):
+    link = families.add_parser(
+        "link", help="Link a service that takes more than one key: ask for what only you have, ask it for the rest, save on a yes")
+    link.add_argument("service", choices=["github"], help="The service: github, for a GitHub App of the team's own")
+    link.add_argument("--existing", action="store_true",
+                      help="The App is there already. You are asked for its ID and its key file, and GitHub says the rest")
+    link.set_defaults(func=lazy(".connector_link"), public_command="connector.link", bot=None)
+    for one in (set_, remove, list_, test, link):
         one.add_argument("--json", action="store_true", help="One schema-1 result object")

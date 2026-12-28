@@ -26,9 +26,11 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import yaml
 
-from .loader import LibraryItem, _read_tool_grants, library_item, parse_frontmatter, requires_in
+from .loader import LibraryItem, PlacedLoader, _read_tool_grants, library_item, parse_frontmatter, requires_in
+from .shown_text import shown_error, shown_path, shown_shape
 
 if TYPE_CHECKING:
+    from .config import ConnectorEntry
     from .paths import Paths
 
 
@@ -123,7 +125,7 @@ def _check(value, kind, at: str = "") -> None:
         if not isinstance(value, dict):
             raise ValueError(f"`{at}` is not a table" if at else "it is not a table")
         for name, held in value.items():
-            here = f"{at}.{name}" if at else f"{name}"
+            here = f"{at}.{shown_path(str(name))}" if at else shown_path(str(name))
             if name not in kind and (str not in kind or type(name) is not str):
                 raise ValueError(f"`{here}` is no field of a connector.yaml")
             _check(held, kind.get(name, kind.get(str)), here)
@@ -133,10 +135,10 @@ def _check(value, kind, at: str = "") -> None:
         for held in value:
             _check(held, kind[0], at)
     elif kind is not object and type(value) is not kind:
-        raise ValueError(f"`{at}` holds {value!r}, which is not {_WORDS[kind]}")
+        raise ValueError(f"`{at}` holds {shown_shape(value)}, which is not {_WORDS[kind]}")
 
 
-class _PackLoader(yaml.SafeLoader):
+class _PackLoader(PlacedLoader):
     """Refuses a key written twice in one table. Yaml takes the last one and says nothing."""
 
     def compose_mapping_node(self, anchor):
@@ -144,7 +146,8 @@ class _PackLoader(yaml.SafeLoader):
         for key, _ in table.value:
             if isinstance(key, yaml.ScalarNode):
                 if key.value in seen:
-                    raise ValueError(f"`{key.value}` is written a second time in line {key.start_mark.line + 1}")
+                    raise ValueError(f"`{shown_path(key.value)}` is written a second time in line "
+                                     f"{key.start_mark.line + 1}")
                 seen.add(key.value)
         return table
 
@@ -153,7 +156,7 @@ def _read_pack(text: str) -> dict:
     try:
         pack = yaml.load(text, Loader=_PackLoader)
     except yaml.YAMLError as exc:
-        raise ValueError(str(exc)) from exc
+        raise ValueError(shown_error(exc)) from exc
     _check(pack, _PACK)
     if "title" not in pack:
         raise ValueError("it has no `title`")
@@ -182,6 +185,15 @@ def find_guide(paths: Paths, name: str) -> Guide | None:
     return _pack_guide(paths, name) if path is None else _guide(name, path)
 
 
+def of_origin(paths: Paths, origin: str) -> Server | Guide | None:
+    """What asks for a key whose ``RequiredVar.origin`` is ``mcp/NAME`` or ``integration/NAME``, or the login of a bot's
+    ``github`` line, or None."""
+    kind, _, name = origin.partition("/")
+    if kind == "github_login":
+        return find_guide(paths, "github")
+    return find_server(paths, name) if kind == "mcp" else find_guide(paths, name) if kind == "integration" else None
+
+
 def guides(paths: Paths, names: list[str]) -> list[Guide]:
     """The guides these entries name, in order: ``name``, ``dir/name``, or ``dir/`` for every one of a
     fleet's own below that folder. An entry that names none is left out; a guide that two entries name
@@ -197,6 +209,11 @@ def guides(paths: Paths, names: list[str]) -> list[Guide]:
     return out
 
 
+def wired(paths: Paths, entries: list[ConnectorEntry]) -> list[tuple[ConnectorEntry, Server]]:
+    """The entries of a bot's ``connectors`` that give it a server, each with that server."""
+    return [(entry, server) for entry in entries if entry.server and (server := find_server(paths, entry.name)) is not None]
+
+
 def servers(paths: Paths) -> list[Server]:
     """Every server: the install's, then the fleet's own, also one that replaces another."""
     return _all(paths, _pack_server) + _all_own(paths, "mcp", "*.json", _server)
@@ -205,6 +222,14 @@ def servers(paths: Paths) -> list[Server]:
 def all_guides(paths: Paths) -> list[Guide]:
     """Every guide, a fleet's in folders too: the install's, then the fleet's own, as in :func:`servers`."""
     return _all(paths, _pack_guide) + _all_own(paths, "integrations", "**/*.md", _guide)
+
+
+def title(paths: Paths, name: str) -> str | None:
+    """What a person calls the service ``name``, by the install's folder, or None without one that can be used. A title can
+    say more, for the bot that reads it: "Linear MCP", "Google Calendar (native connector)"."""
+    path = _pack_file(paths.base_library, name)
+    pack = _held(_parsed, path, _read_pack, "cannot use") if path else None
+    return re.sub(r"(?: MCP)?(?: \(.*\))?$", "", pack["title"]) if isinstance(pack, dict) else None
 
 
 def key_tests(library: Path) -> dict[str, dict[str, dict]]:

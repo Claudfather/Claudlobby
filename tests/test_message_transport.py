@@ -11,14 +11,16 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from tempfile import TemporaryDirectory
 
 import pytest
 
-from claudlobby import message_transport as transport
+from claudlobby import message_transport as transport, native_session
 from tests.package_fixtures import source_package
+from tests.test_native_session import Observation, session_start
 
 
 MSG = "msg_" + "a" * 32
@@ -523,32 +525,50 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
         assert _read_submissions(log, expected) == expected
 
 
+def _start_folder(destination):
+    bot = destination.root / destination.session  # start-bot.sh names the session after the folder
+    (bot / "data").mkdir(parents=True)
+    (bot / ".claude").mkdir()
+    (bot / ".claude/session.md").touch()
+    (bot / "bot.conf").touch()
+    return bot
+
+
+def _start(destination, package, log, after, **env):
+    """start-bot.sh itself, from the line after the one that begins with *after* to its idle mark.
+    The wait for Telegram is a stand-in, and the input box plays Claude Code."""
+    script = (package.native / "start-bot.sh").read_text(encoding="utf-8")
+    script = script[script.index("\n", script.index(after) + 1):script.index("# Mark bot as idle")]
+    root, bot = destination.root, destination.root / destination.session
+    env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "HOME": str(root / "h"),
+           "TMUX_TMPDIR": str(destination.tmux_tmpdir), "CLAUDLOBBY_ROOT": str(root), "BOT_DIR": str(bot),
+           "BOT_LABEL": "worker", "TMUX_SOCKET": destination.socket, "TMUX_SESSION": destination.session,
+           "PLANE_EMIT_DISABLED": "1", "SESSION_RESUME_COMMAND": "/resume-it", "STARTUP_PROMPT": "Begin.",
+           "CLAUDE_BIN": str(Path(__file__).resolve().parent / "fixtures/input-box-stub.py"),
+           "CLAUDE_FLAGS": f"--log {shlex.quote(str(log))}",
+           "_sb_plugin_startup_policy": "manage", "_start_cause": "test", **env}
+    telegram = 'wait_bridge_ready_state() { until [ -e "$BOT_DIR/up" ]; do sleep 0.05; done; printf up; }\n'
+    with (root / "out").open("wb") as out:
+        return subprocess.Popen(["/bin/bash", "-c", '. "$0"; set -euo pipefail\n' + telegram + script,
+                                 str(package.native / "lib-common.sh")],
+                                env=env, stdout=out, stderr=out, start_new_session=True)
+
+
+def _end(start):
+    if start.poll() is None:
+        os.killpg(start.pid, signal.SIGKILL)  # the subshell that waits for Telegram, too
+        start.wait()
+
+
 @pytest.mark.parametrize(("mode", "expected"), [("fresh", ["/resume-it", "set +H; Begin.", "a task"]),
                                                 ("resume", ["a task"])])
 def test_a_message_sent_while_a_start_waits_for_telegram_goes_in_after_the_starts_own_input(
         monkeypatch, mode, expected):
-    """Runs start-bot.sh itself, from the end of the old session to its idle mark: it spawns
-    the new session, waits, then types what only a fresh session gets. The wait for Telegram
-    is a stand-in, and the input box plays Claude Code."""
+    """Runs start-bot.sh from the end of the old session on (_start): it spawns the new
+    session, waits, then types what only a fresh session gets."""
     with _private_recipient("-start-") as (_, wait_for, log, destination, package):
-        script = (package.native / "start-bot.sh").read_text(encoding="utf-8")
-        script = script[script.index("\n", script.index("\nCLAUDE_FLAGS=") + 1):script.index("# Mark bot as idle")]
-        root, bot = destination.root, destination.root / "bot"
-        (bot / ".claude").mkdir(parents=True)
-        (bot / ".claude/session.md").touch()
-        (bot / "bot.conf").touch()
-        env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "HOME": str(root / "h"),
-               "TMUX_TMPDIR": str(destination.tmux_tmpdir), "CLAUDLOBBY_ROOT": str(root), "BOT_DIR": str(bot),
-               "BOT_LABEL": "worker", "TMUX_SOCKET": destination.socket, "TMUX_SESSION": destination.session,
-               "PLANE_EMIT_DISABLED": "1", "SESSION_RESUME_COMMAND": "/resume-it", "STARTUP_PROMPT": "Begin.",
-               "CLAUDE_BIN": str(Path(__file__).resolve().parent / "fixtures/input-box-stub.py"),
-               "CLAUDE_FLAGS": f"--log {shlex.quote(str(log))}", "_native_mode": mode,
-               "_native_session_id": "", "_sb_plugin_startup_policy": "manage", "_start_cause": "test"}
-        telegram = 'wait_bridge_ready_state() { until [ -e "$BOT_DIR/up" ]; do sleep 0.05; done; printf up; }\n'
-        with (root / "out").open("wb") as out:
-            start = subprocess.Popen(["/bin/bash", "-c", '. "$0"; set -euo pipefail\n' + telegram + script,
-                                      str(package.native / "lib-common.sh")],
-                                     env=env, stdout=out, stderr=out, start_new_session=True)
+        root, bot = destination.root, _start_folder(destination)
+        start = _start(destination, package, log, "\nCLAUDE_FLAGS=", _native_mode=mode, _native_session_id="")
         waits = threading.Event()
         monkeypatch.setattr(transport, "_sleep", lambda seconds: (waits.set(), time.sleep(0.02)))
 
@@ -568,13 +588,74 @@ def test_a_message_sent_while_a_start_waits_for_telegram_goes_in_after_the_start
             assert sent.result().status == "submitted", sent.result()
             assert start.wait(timeout=60) == 0, (root / "out").read_text()
         finally:
-            if start.poll() is None:
-                os.killpg(start.pid, signal.SIGKILL)  # the subshell that waits for Telegram, too
-                start.wait()
+            _end(start)
         received = _read_submissions(log, "".join(f"{line}\n" for line in expected).encode())
         assert received.decode().splitlines() == expected
         assert waits.is_set() is (mode == "fresh")
         assert not list((root / "state/pane-send").glob("*.starting"))
+
+
+# The launch door of the claudlobby command, for a made-up account. Every other call gets no answer.
+LAUNCH_DOOR = """#!{python}
+import sys
+sys.path.insert(0, {repo!r})
+from pathlib import Path
+from types import SimpleNamespace
+from claudlobby import native_session as native, resources
+if sys.argv[3:5] == ["_native-session", "launch"]:
+    resources.get_resources = lambda: None
+    native._context = lambda *_: (None, Path({account!r}))
+    native.require_provider = lambda _: None
+    sys.exit(native.entry(SimpleNamespace(action="launch", root=sys.argv[2], directory=sys.argv[5],
+                                          label=sys.argv[6], tmpdir=sys.argv[7])))
+"""
+
+
+@pytest.mark.parametrize(("went_in", "typed", "says"), [
+    (False, ["/resume-it", "set +H; Begin."], "this one begins a session and gives it its first input"),
+    (True, [], "this one continues that session, and its startup prompt may be missing"),
+], ids=["nothing-went-in", "something-went-in"])
+def test_the_start_after_one_that_was_cut_off_gives_the_first_input_once(went_in, typed, says):
+    """The first start ends after Claude Code came up and before it typed anything. The next one
+    types the resume command and the startup prompt, unless the session was given something."""
+    with _private_recipient("-cut-") as (_, wait_for, log, destination, package):
+        destination = replace(destination, root=destination.root.resolve())  # macOS: /tmp is a link
+        root, bot = destination.root, _start_folder(destination)
+        account, door = root / "account", root / "claudlobby"
+        door.write_text(LAUNCH_DOOR.format(python=sys.executable, account=str(account),
+                                           repo=str(Path(__file__).resolve().parents[1])))
+        door.chmod(0o755)
+
+        def begin():
+            return _start(destination, package, log, "# Resolve only the retained native identity",
+                          CLAUDLOBBY_CLI=str(door), BOT_ID="worker")
+
+        first = begin()
+        try:
+            deadline = time.monotonic() + 30
+            while not (bot / "data/.spawn").exists():
+                assert first.poll() is None and time.monotonic() < deadline, (root / "out").read_text()
+                time.sleep(0.02)
+            wait_for(">")
+            cut = native_session.read(bot)
+            native_session.capture(bot, destination.socket, destination.tmux_tmpdir, account, Observation(root),
+                                   session_start(bot, account, cut["session_id"]), caller=os.getpid())
+        finally:
+            _end(first)
+        assert not log.exists() and list((root / "state/pane-send").glob("*.starting"))
+        if went_in:
+            Path(cut["transcript"]).parent.mkdir(parents=True)
+            Path(cut["transcript"]).write_text("{}\n")
+        (bot / "up").touch()
+        second = begin()
+        try:
+            assert second.wait(timeout=60) == 0, (root / "out").read_text()
+        finally:
+            _end(second)
+        assert _read_submissions(log, "".join(f"{line}\n" for line in typed).encode()).decode().splitlines() == typed
+        assert (native_session.read(bot)["session_id"] == cut["session_id"]) is went_in
+        assert [line.split(" ", 1)[1] for line in (bot / "logs/startup.log").read_text().splitlines()
+                if says in line] and not list((root / "state/pane-send").glob("*.starting"))
 
 
 @pytest.mark.parametrize(("alive", "sends", "ends"), [(True, 0, 60.0), (False, 1, 10.0)],
@@ -672,6 +753,22 @@ def test_an_enter_withheld_on_an_unshown_text_says_where_the_text_is(destination
     assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 3)
     assert result.reason == ("the end of the text was never seen in the recipient's input box, so Enter was "
                              "not pressed; the text may sit there unsent")
+
+
+def test_a_send_whose_end_nobody_could_read_is_not_called_submitted(destination):
+    # The helper's own line, session name and all, as pane_send_verified prints it with rc 0.
+    said = "could not be read after the Enter, so whether it took the text is not known"
+    assert said in (source_package().native / "lib-common.sh").read_text(encoding="utf-8")
+    def send(line):
+        def runner(command, **kwargs):
+            return subprocess.CompletedProcess(command, 0,
+                f"transport-v1\tinvoked\ntransport-v1\tresult\t0\t{HASH}\t42\n".encode(), line)
+        return transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
+    result = send(f"pane_send: worker {said}\n".encode())
+    assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 0)
+    assert result.reason == ("recipient pane could not be read after Enter was pressed; "
+                             "whether it took the text is not known")
+    assert send(b"").status == "submitted"
 
 
 def test_the_enter_not_pressed_line_needs_rc_3_and_an_unclassified_rc_3_is_unchanged(destination):

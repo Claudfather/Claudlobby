@@ -52,7 +52,7 @@ include-package-data = false
 # hook, host job and boot policy is read from it. A built wheel must include it,
 # and a missing or empty copy is refused by _load_system_defaults.
 claudlobby = ["system.yaml", "contracts/*.json", "contracts/*.ref", "preinstall/*.sh"]
-"claudlobby.plane" = ["migrations/*.sql"]
+"claudlobby.plane" = ["migrations/*.sql", "key_window/*"]
 
 [tool.pytest.ini_options]
 # The framework's suite is exactly tests/. Bare `pytest` from the root otherwise

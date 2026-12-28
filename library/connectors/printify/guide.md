@@ -5,8 +5,9 @@
 Printify is reached through its v1 REST API. The tool is the `printify` skill, `library/skills/printify/printify_api.sh`. Equip both:
 
 ```yaml
-skills: [printify]          # the tool: reads, and draft-first writes
-integrations: [printify]    # this guide, and the PRINTIFY_* env contract that doctor checks
+skills: [printify]              # the tool: reads, and draft-first writes
+connectors:
+  - printify: {server: false}   # this guide, and the PRINTIFY_* env contract that doctor checks
 ```
 
 Run the tool from the bot directory, where every session starts:
@@ -32,7 +33,7 @@ The skill's `tool_grants` allow its reads in the form above, so they run without
 
 ### The MCP server (deprecated)
 
-`server:` in `library/connectors/printify/connector.yaml`, the `@tsavo/printify-mcp` server, is deprecated. A bot that still lists `mcp: [printify]` composes as before: the server starts, its read tools are allowed by the fragment's own `server.tools`, its writes ask, and `config validate` warns `mcp-deprecated`. This integration grants no `mcp__printify__` tool. To move a bot to the API, replace `mcp: [printify]` with the two lines above.
+`server:` in `library/connectors/printify/connector.yaml`, the `@tsavo/printify-mcp` server, is deprecated. A bot that lists `printify` without `server: false` still gets it: the server starts, its read tools are allowed by the fragment's own `server.tools`, its writes ask, and `config validate` warns `mcp-deprecated`. This integration grants no `mcp__printify__` tool. To move a bot to the API, write the lines above.
 
 ### API / developer reference
 

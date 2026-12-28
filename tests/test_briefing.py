@@ -446,11 +446,9 @@ class TestBriefingValidator:
         """
         fleet, _md = load_fleet(_write(tmp_path / "f", body))
         report = validate(fleet, _make_paths(tmp_path / "f"))
-        assert any("briefing" in w and "source" in w.lower() for w in report.warnings)
+        assert "briefing-no-source" in dict(report.categorized())
 
     def test_briefing_with_mcp_source_no_warn(self, tmp_path):
         fleet, _md = load_fleet(_write(tmp_path / "f", _BRIEFING_FLEET))
         report = validate(fleet, _make_paths(tmp_path / "f"))
-        assert not any(
-            "briefing" in w and "source" in w.lower() for w in report.warnings
-        )
+        assert "briefing-no-source" not in dict(report.categorized())

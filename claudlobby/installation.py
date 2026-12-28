@@ -1245,6 +1245,132 @@ def _committed_unit(installation, target, environment, *, directory=None):
         raise InstallationError("native command or context differs from committed configuration") from exc
 
 
+@dataclass(frozen=True)
+class SweepRoster:
+    """One admitted publication. No account settings or channel secrets cross into the sweep."""
+
+    generation: str
+    teams: dict[str, tuple[Path, tuple[str, ...]]]
+    owners: dict[str, str]
+    reporter: str | None = None
+
+    def environment(self, fleet, root):
+        if fleet not in self.teams or str(self.teams[fleet][0]) != root:
+            raise InstallationError("published supervision roster belongs to another team")
+        return {"CLAUDLOBBY_FLEET": fleet, "FLEET_NAME": fleet,
+                "CLAUDLOBBY_SWEEP_GENERATION": self.generation,
+                "CLAUDLOBBY_SWEEP_BOTS": "\n".join(self.teams[fleet][1]) or "-",
+                "CLAUDLOBBY_SWEEP_FIRST": self.reporter or min(self.teams),
+                "CLAUDLOBBY_SWEEP_UNITS": "\n".join(f"{label}={owner}" for label, owner in self.owners.items())}
+
+
+def sweep_roster(installation, snapshot, *, native_fleet=None):
+    """Join verified identities to published native owners and the exact bot.conf the shell will read.
+
+    Called under runtime admission, including in the standalone launcher. Never resolve a working fleet.yaml.
+    """
+    try:
+        host_platform = "Darwin" if sys.platform == "darwin" else "Linux"
+        teams, actors, members, owners = {}, set(), {}, {}
+        identities = snapshot["identities"]["fleets"]
+        if set(identities) != set(snapshot["fleets"]):
+            raise ValueError()
+        for fleet, item in sorted(identities.items()):
+            manifest = Path(snapshot["fleets"][fleet]["manifest"])
+            root = _path(manifest.parent)
+            bots = item["bots"]
+            # As in active_config.snapshot_context, an enrolled fleet can live
+            # outside the data root. Its canonical path must avoid protected trees.
+            if (manifest.name != "fleet.yaml" or manifest.is_relative_to(installation.directory)
+                    or manifest.is_relative_to(installation.data_root / "state")
+                    or (manifest.is_relative_to(installation.data_root)
+                        and "runtime" in manifest.relative_to(installation.data_root).parts)
+                    or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", fleet)
+                    or not isinstance(bots, dict) or (bots and bots[item["manager"]] != item["manager_uid"])):
+                raise ValueError()
+            teams[fleet] = root, tuple(sorted(bots))
+            for bot, actor in bots.items():
+                directory = _path(root / "runtime/bots" / bot)
+                if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", bot) or directory in members
+                        or not isinstance(actor, str) or not actor or actor in actors):
+                    raise ValueError()
+                actors.add(actor)
+                members[directory] = (fleet, bot)
+
+        units = {}
+        managed = {row["fleet"] for row in snapshot["units"]}
+        for row in snapshot["units"]:
+            if row["platform"] != host_platform or row["scope"] != "bot":
+                continue
+            directory = Path(row["working_directory"])
+            fleet, bot = members[directory]
+            label = row["admission"]["unit"]
+            if (directory in units or label in owners or row["enroll"] is not True
+                    or (row["fleet"], row["bot"]) != (fleet, bot)
+                    or row["environment"]["FLEET_ROOT"] != str(teams[fleet][0])
+                    or row["admission"]["command"] != [str(installation.native / "start-bot.sh"), str(directory)]):
+                raise ValueError()
+            units[directory] = label
+            owners[label] = f"{fleet}/{bot}"
+
+        states = {Path(row["target"]): row["state"] for row in snapshot["owned_outputs"]}
+        if len(states) != len(snapshot["owned_outputs"]):
+            raise ValueError()
+        # An observation-only team owns just its published bot.conf files. It can
+        # have no native unit on either platform, nor a timer, directory or other
+        # output. Losing even all the unit rows of a managed team must refuse.
+        for fleet, (root, bots) in teams.items():
+            if fleet not in managed:
+                owned = {path for path in states if path.is_relative_to(root / "runtime")}
+                if fleet == native_fleet or owned != {root / "runtime/bots" / b / "bot.conf" for b in bots}:
+                    raise ValueError()
+        for directory, (fleet, bot) in members.items():
+            conf = _path(directory / "bot.conf")
+            if not conf.is_file():
+                raise ValueError()
+            raw = conf.read_bytes()
+            if states[conf] != {"kind": "file", "mode": stat.S_IMODE(conf.stat().st_mode),
+                                "sha256": hashlib.sha256(raw).hexdigest()}:
+                raise ValueError()
+            fields = {}
+            for key, value in re.findall(
+                    rb"(?m)^(?:export )?(BOT_SERVICE|BOT_ID|FLEET_NAME|TMUX_SOCKET|MANAGER_TMUX(?:_SOCKET)?)=(.*)$", raw):
+                if len(value) >= 2 and value[:1] in (b'"', b"'") and value[-1:] == value[:1]:
+                    value = value[1:-1]
+                # The composer may repeat a bot env setting. The first assignment
+                # read by bot_conf_get and the last one sourced by bash must agree.
+                normalized = value.decode()
+                if fields.setdefault(key, normalized) != normalized:
+                    raise ValueError()
+            label = fields.get(b"BOT_SERVICE", "")
+            if label and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@:-]*", label):
+                raise ValueError()
+            if fleet in managed:
+                manager = identities[fleet]["manager"]
+                expected = {b"BOT_SERVICE": units[directory], b"BOT_ID": bot, b"FLEET_NAME": fleet,
+                            b"TMUX_SOCKET": label, b"MANAGER_TMUX": manager,
+                            b"MANAGER_TMUX_SOCKET": units[directory.parent / manager]}
+                if not label or any(value != expected[key] for key, value in fields.items()):
+                    raise ValueError()
+            elif label:
+                if label in owners:
+                    raise ValueError()
+                owners[label] = f"{fleet}/{bot}"
+        # Host events need a team whose pulse runs here. Keep one reporter
+        # for manual sweeps when no nonempty team has an enrolled pulse.
+        nonempty = {fleet for fleet, (_, bots) in teams.items() if bots}
+        scheduled = {row["fleet"] for row in snapshot["units"]
+                     if row["platform"] == host_platform and row["enroll"] is True
+                     and recovery_job(installation, row) == "fleet-pulse"}
+        reporter = min((scheduled & nonempty) or nonempty, default=None)
+        generation = snapshot["fingerprint"]
+        if _committed_snapshot(installation)["fingerprint"] != generation:
+            raise ValueError()
+        return SweepRoster(generation, teams, owners, reporter)
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
+        raise InstallationError("published supervision roster unavailable, ambiguous or changed") from exc
+
+
 def bots_not_put_back(update):
     """The folders of the bots whose service the restore of `update` could not put back (#2737).
 
@@ -1278,11 +1404,11 @@ def _native_shell(installation, arguments, environment):
             raise InstallationError("native shell caller changed")
         fd = _native_lock(installation, inherited=fd)
         try:
+            directory = _path(Path(directory))
             update = _check_maintenance(installation, native=True)
             if (operation not in {"start-bot", "keepalive"} or native != str(installation.native)
                     or environment.get("CLAUDLOBBY_NATIVE_DIR") != native):
                 raise ValueError()
-            directory = _path(Path(directory))
             snapshot = _committed_snapshot(installation)
             platform = "Darwin" if sys.platform == "darwin" else "Linux" if sys.platform == "linux" else "unsupported"
             rows = [row for row in snapshot["units"] if row["platform"] == platform
@@ -1295,7 +1421,15 @@ def _native_shell(installation, arguments, environment):
             if (target.argv[0] != str(installation.cli) or target.root != installation.data_root
                     or target.command != (str(installation.native / "start-bot.sh"), str(directory))):
                 raise ValueError()
-            _committed_unit(installation, target, row["environment"], directory=directory)
+            _, current = _committed_unit(installation, target, row["environment"], directory=directory)
+            if operation == "keepalive" and "CLAUDLOBBY_SWEEP_GENERATION" in environment:
+                if (environment["CLAUDLOBBY_SWEEP_GENERATION"] != snapshot["fingerprint"]
+                        or current["fingerprint"] != snapshot["fingerprint"]
+                        or fleet != environment.get("CLAUDLOBBY_FLEET")
+                        or row["bot"] not in current["identities"]["fleets"][fleet]["bots"]
+                        or environment["CLAUDLOBBY_SWEEP_BOTS"].splitlines()
+                        != sorted(current["identities"]["fleets"][fleet]["bots"])):
+                    raise InstallationError("published supervision roster changed during keepalive")
             expected = row["environment"]
             keys = ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_INSTALLATION", "CLAUDLOBBY_CLI",
                     "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_LIBRARY_DIR", "FLEET_ROOT")
@@ -1315,6 +1449,9 @@ def _native_shell(installation, arguments, environment):
             python = installation.environment / "bin/python"
             if python.parent.resolve() != python.parent or not python.is_file() or not os.access(python, os.X_OK):
                 raise InstallationError("recorded runtime Python is unavailable")
+            if operation == "start-bot" and _restoring_settings(update):
+                _restored_start(installation, update, directory, environment)
+                print("restore")
             return 0
         except BaseException:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1440,9 +1577,17 @@ def _exec_git_unit(installation, target, environment):
         update = _check_maintenance(installation, native=True)
         row, snapshot = _committed_unit(installation, target, environment)
         clean = {key: value for key, value in environment.items()
-                 if key not in {"BASH_ENV", "ENV", "PYTHONPATH", "PYTHONHOME"} and not key.startswith("BASH_FUNC_")}
-        clean.pop("CLAUDLOBBY_JOB_FD", None)
+                 if key not in {"BASH_ENV", "ENV", "PYTHONPATH", "PYTHONHOME", "CLAUDLOBBY_JOB_FD"}
+                 and not key.startswith(("BASH_FUNC_", "CLAUDLOBBY_SWEEP_"))}
         if target.mode == "oneshot":
+            if recovery_job(installation, row) == "fleet-pulse":
+                clean["CLAUDLOBBY_SWEEP_GENERATION"] = snapshot["fingerprint"]
+            if target.command[0] == str(installation.native / "keepalive-all.sh"):
+                if recovery_job(installation, row) != "keepalive":
+                    raise InstallationError("unbound keepalive sweep")
+                roster = sweep_roster(installation, snapshot, native_fleet=row["fleet"])
+                clean.update(roster.environment(row["fleet"], row["environment"].get("FLEET_ROOT")),
+                             CLAUDLOBBY_NATIVE_PYTHON=sys.executable)
             try:
                 result = _job_observation(installation, row, snapshot, update)
                 if result is not None:
@@ -1555,6 +1700,101 @@ def _update_route(argv: list[str]) -> str | None:
     return None
 
 
+def _check_restored_file(path, expected, label):
+    try:
+        with open(_path(path), "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            mode = os.fstat(stream.fileno()).st_mode
+            content = stream.read() if stat.S_ISREG(mode) else None
+            if content is None or expected != {
+                    "kind": "file", "mode": stat.S_IMODE(mode), "sha256": hashlib.sha256(content).hexdigest()}:
+                raise FencedError(f"{label} changed during restore; inspect the original update")
+            return content
+    except OSError as exc:
+        raise FencedError(f"cannot verify {label} during restore") from exc
+
+
+def _restoring_settings(record):
+    return record and record.get("update_intent") and (
+        record["phase"] == "restore" or record["phase"] == "done" and record.get("health_errors"))
+
+
+def mount_destination(source: Path) -> dict | None:
+    """Resolve only the link destination. Mounted files remain mutable and private."""
+    try:
+        try:
+            return {"resolved": str(source.resolve(strict=True)), "present": True}
+        except FileNotFoundError:
+            # The composer supports dangling mounts, including a missing leaf under an alias.
+            return {"resolved": str(source.resolve()), "present": False}
+    except (OSError, RuntimeError):
+        return None
+
+
+def _restored_start(installation, record, directory, environment):
+    """Verify the specific bot's selected account and published files before launch."""
+    render = installation.data_root / "state/update-work/render/render.json"
+    raw = _path(render).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record["config_fingerprint"]:
+        raise FencedError("cannot verify the approved settings during restore")
+    account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
+    plan = json.loads(raw)
+    if plan["effects"]["restore_accounts"][str(directory)] != str(account):
+        raise FencedError("selected account changed during restore")
+    policy = plan["inputs"][str(account)]["state"]
+    resolved = account.resolve()
+    expected = policy["node"]
+    target = os.readlink(account) if account.is_symlink() else None
+    if str(resolved) != policy["resolved"] or target != expected.get("target"):
+        raise FencedError("account settings changed during restore")
+    if target is not None:
+        expected = expected["content"]
+    if expected["kind"] != "absent" or resolved.exists() or resolved.is_symlink():
+        _check_restored_file(resolved, expected, "account settings")
+
+    for output in record["candidate_config"]["owned_outputs"]:
+        path, expected = Path(output["target"]), output["state"]
+        if not path.is_relative_to(directory):
+            continue
+        _path(path.parent)
+        kind = expected["kind"]
+        if kind == "file":
+            _check_restored_file(path, expected, "bot settings")
+        elif kind == "tree":
+            _check_restored_tree(path, expected)
+        elif kind == "directory":
+            # An ensured folder may contain mutable bot data.
+            if not _path(path).is_dir() or stat.S_IMODE(path.stat().st_mode) != expected["mode"]:
+                raise FencedError("bot folder changed during restore")
+        elif kind == "symlink":
+            if not path.is_symlink() or os.readlink(path) != expected["target"]:
+                raise FencedError("bot link changed during restore")
+            if path.is_relative_to(directory / "mounts"):
+                source = expected["target"]
+                destination = plan["effects"]["mount_sources"][source]
+                if destination is None or mount_destination(Path(source)) != destination:
+                    raise FencedError("mount destination changed during restore")
+        elif kind != "absent" or path.is_symlink() or path.exists():
+            raise FencedError("bot settings changed during restore")
+
+
+def _check_restored_tree(root, expected):
+    """An owned tree has exactly the staged files and their parent folders."""
+    folders = {root: set()}
+    for name, entry in expected["files"].items():
+        path = root / name
+        if not path.is_relative_to(root) or ".." in Path(name).parts or path == root:
+            raise FencedError("invalid bot tree during restore")
+        _check_restored_file(path, {"kind": "file", **entry}, "bot settings")
+        while path != root:
+            folders.setdefault(path.parent, set()).add(path.name)
+            path = path.parent
+    for folder, entries in folders.items():
+        mode = expected["mode"] if folder == root else 0o755
+        if (not _path(folder).is_dir() or stat.S_IMODE(folder.stat().st_mode) != mode
+                or {child.name for child in folder.iterdir()} != entries):
+            raise FencedError("bot tree changed during restore")
+
+
 def _check_maintenance(installation: Installation, *, native=False) -> dict | None:
     record = installation.data_root / "state/update.json"
     try:
@@ -1570,6 +1810,18 @@ def _check_maintenance(installation: Installation, *, native=False) -> dict | No
             raise InstallationError("maintenance record has an unsupported schema")
         if payload["maintenance"]:
             raise RuntimeInUse("maintenance is active; use host update status or recovery")
+        if native and _restoring_settings(payload):
+            # A reboot can reload a resident service before the restore loop
+            # runs. Check shared access at actual launch, even after a lost reply.
+            current = _committed_snapshot(installation)
+            if not payload["config_committed"] or current != payload["candidate_config"]:
+                raise FencedError("startup requires the approved publication")
+            # Only the journal's shared targets are channel files. A bot can
+            # legitimately have a mount with the same name.
+            outputs = {item["target"]: item["state"] for item in current["owned_outputs"]}
+            for row in payload["publication"]["rows"]:
+                if row.get("shared"):
+                    _check_restored_file(Path(row["target"]), outputs.get(row["target"]), "channel access")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
         return payload

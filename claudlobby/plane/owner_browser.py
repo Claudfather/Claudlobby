@@ -2,9 +2,11 @@
 
 Requires a trusted identity verifier and configured external HTTPS origin. This
 module authenticates nobody itself. Each door admits its own requests; the
-backend/proxy trust boundary and local confirmation remain caller-owned. Only
-the fixed line at ``/owner`` is public. An address with no door, whatever it
-carries, gets one fixed refusal.
+backend/proxy trust boundary and local confirmation remain caller-owned. Public
+are only the fixed line at ``/owner`` and the page of the window that takes a key,
+with its program and its look: the same for everybody, and of no use without a
+pass (``owner_key_window``). Every other screen is the website's. An address with
+no door, whatever it carries, gets one fixed refusal.
 """
 
 from __future__ import annotations
@@ -106,6 +108,7 @@ class _OwnerBrowser:
         self.connected_reads = None
         self.connected_actions = None
         self.connected_setup = None
+        self.key_windows = None
         self.pairing_bootstrap = None
         if pairing_origin is not None:
             from . import owner_pairing_http as pairing
@@ -114,6 +117,7 @@ class _OwnerBrowser:
             self.routes.append((pairing.PATH, self.pairing_bootstrap))
         if workspace_bootstrap is not None:
             from . import owner_connected_actions_http as actions, owner_connected_http as reads
+            from . import owner_key_window as keys
             from . import owner_setup_http as setup, owner_workspace_http as workspace
             from .sampler import team_live
             options = dict(config=workspace_bootstrap, authority=self.authority,
@@ -124,8 +128,12 @@ class _OwnerBrowser:
             self.connected_actions = actions.ConnectedActionsHTTP(self.access, package=package, **options)
             self.connected_setup = setup.SetupHTTP(self.access,
                 live=partial(team_live, self.read_app.app.state.sampler), **options)
+            self.key_windows = keys.KeyWindows(self.access.root)
+            self.key_pass, self.key_window = (door(self.access, windows=self.key_windows, **options)
+                                              for door in (keys.KeyPassHTTP, keys.KeyWindowHTTP))
             self.routes += [(setup.PREFIX, self.connected_setup), (actions.PREFIX, self.connected_actions),
-                            (reads.PREFIX, self.connected_reads),
+                            (keys.PASS_PATH, self.key_pass), (reads.PREFIX, self.connected_reads),
+                            *((path, self.key_window) for path in keys.PAGE_PATHS),
                             *((path, self.workspace_bootstrap) for path in sorted(workspace.PATHS))]
 
     def _boundary(self, scope: Scope) -> None:
@@ -154,6 +162,9 @@ class _OwnerBrowser:
                         if self.pairing_bootstrap is not None:
                             await self.pairing_bootstrap.shutdown()
                         if self.workspace_bootstrap is not None:
+                            self.key_windows.stop()  # first, so that what was typed is gone whatever else takes its time
+                            await self.key_pass.shutdown()
+                            await self.key_window.shutdown()
                             await self.connected_setup.shutdown()
                             await self.connected_actions.shutdown()
                             await self.connected_reads.shutdown()
@@ -175,7 +186,7 @@ def create_owner_browser_app(root: Path, *, verify_principal: PrincipalVerifier,
     """The owner service's app: the fixed line at ``/owner``, and the doors this configuration opens.
 
     ``workspace_bootstrap`` opens the website's workspace link and its connected
-    sessions; ``pairing_origin`` opens only the start of pairing. With neither,
+    sessions, and the window that takes a key; ``pairing_origin`` opens only the start of pairing. With neither,
     only ``/owner`` answers. Never initializes authority or exposes local pairing
     confirmation, grants or revocation. The verifier must establish a PrincipalRef
     from trusted ingress, not cookie/query/header claims accepted here. The external

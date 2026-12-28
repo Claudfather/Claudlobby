@@ -8,7 +8,7 @@ import re
 import sqlite3
 
 from .plane.ids import ID_PATTERNS, mint_msg_id
-from .plane.queries import ESCALATION_IGNORED
+from .plane.queries import DELIVERY_STATUS_SQL, ESCALATION_IGNORED
 from .request_facts import reconcile_facts
 from .request_queries import RequestQueryError, read_request
 from .request_receipts import MessageRouteBinding, ReceiptConflict, locked_request, semantic_digest
@@ -178,7 +178,10 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
     With the fleet's bound `bot_uids`, a person's deadline-less assignment is a
     disclosed standing goal rather than a due row (#2011). A task that waits for a
     person's answer is left alone, unless something was recorded on it since: the
-    answer may have come another way, so the row names its open questions."""
+    answer may have come another way, so the row names its open questions.
+    A digest has room for `MAX_ROWS`, so the tasks take turns (#4143): first those not
+    asked about yet for their current assignment, then the one whose last ask is the
+    longest ago, and by admission where that says nothing."""
     if max_age_h < 0 or repeat_h < 0:
         raise ValueError("recheck windows must be nonnegative")
     snapshot = read_tasks(conn, fleet_uid=fleet_uid)
@@ -214,6 +217,7 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
         ask = asks.get((task.task_id, task.current_assignment.assignment_id
                         if task.current_assignment else None))
         request_id = ask[0][len(prefix):] if ask and ask[0].startswith(prefix) else None
+        at = None
         if request_id is not None:
             if request_id not in receipts:
                 try:
@@ -224,7 +228,13 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
                         receipts[request_id] = "unknown"
                     else:
                         observation = prior.transmissions[-1].transport
-                        receipts[request_id] = observation.status if observation else "unknown"
+                        status = observation.status if observation else "unknown"
+                        if status == "unknown" and prior.message_id is not None:
+                            # Nobody saw this digest go in: its receipt tells, where there is one.
+                            told = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (prior.message_id,)).fetchone()
+                            if told is not None and told[3] == "delivered":
+                                status = "submitted"
+                        receipts[request_id] = status
                 except RequestQueryError:
                     receipts[request_id] = "unknown"
             status = receipts[request_id]
@@ -232,8 +242,10 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
                 uncertain += 1
                 uncertain_requests.add(request_id)
                 continue
+            # A failed ask may be repeated at once, but it counts for the turn: at the front again,
+            # eight tasks whose send always fails would hold up all the others.
+            at = _instant(ask[1])
             if status != "failed":
-                at = _instant(ask[1])
                 if at is None:
                     uncertain += 1
                     uncertain_requests.add(request_id)
@@ -241,8 +253,9 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
                 if (now - at).total_seconds() < repeat_h * 3600:
                     held += 1
                     continue
-        eligible.append(task)
-    return RecheckSelection(tuple(eligible[:MAX_ROWS]), held, uncertain, waiting,
+        eligible.append((at, task))
+    eligible.sort(key=lambda row: (row[0] is not None, row[0]))
+    return RecheckSelection(tuple(task for _, task in eligible[:MAX_ROWS]), held, uncertain, waiting,
                             max(0, len(eligible) - MAX_ROWS), snapshot.issues,
                             tuple(sorted(uncertain_requests)), standing, went_on)
 

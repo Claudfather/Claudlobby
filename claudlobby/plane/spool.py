@@ -7,9 +7,10 @@ retried forever.
 Concurrency: a drainer CLAIMS an entry by renaming it to a per-pid inflight
 name before reading it — two drainers partition the set instead of racing
 read-then-unlink. A crash mid-claim leaves an inflight file whose pid is
-dead; the next drain recovers it (rename back if the original is absent,
-drop it if a retry rewrite already landed a newer original). Replay is
-idempotent, so reprocessing a recovered entry classifies as duplicate.
+dead; the next drain recovers it (rename back if the original is absent;
+if a retry rewrite already landed a newer original, hand that its waiting
+time and count and drop it). Replay is idempotent, so reprocessing a
+recovered entry classifies as duplicate.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from pathlib import Path
 from .contracts import ContractViolation, validate_request
 from .queue_names import name_tag
 from .queue_paths import SpoolScan, scan_spool, spool_path
-from .ingest import ingest_many  # patched in tests; keep module-level name
+from .ingest import ingest_many, said_key  # ingest_many is patched in tests; keep module-level name
 
 MAX_ATTEMPTS = 5
 HISTORY_LIMIT = 5
@@ -175,14 +176,39 @@ def _write_entry_file(directory: Path, name: str, entry: dict) -> Path:
     )
 
 
+def _read_entry(f: Path) -> dict | None:
+    """The entry in f as spool_write lays one out, None when there is none that anybody can read."""
+    try:
+        entry = json.loads(f.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    whole = isinstance(entry, dict) and all(
+        isinstance(entry.get(key), kind) for key, kind in (("spooled_at", str), ("attempts", int), ("history", list)))
+    return entry if whole else None
+
+
+def _still_waiting(entry: dict, before: dict | None) -> dict:
+    """`entry` with the waiting time and the failed drains of the same event's entry from before: sent
+    again after every failed drain, an event that can never go in would otherwise wait for ever."""
+    if before is None:
+        return entry
+    kept = {**entry, "spooled_at": min(entry["spooled_at"], before["spooled_at"])}
+    if before["attempts"] > entry["attempts"]:
+        kept.update(attempts=before["attempts"], history=before["history"])
+    return kept
+
+
 def spool_write(root: Path, finalized_requests: list[dict], error: str) -> Path:
     """Persist an already-finalized batch (event_ids + occurred_at +
     schema_version set by emit BEFORE the first db attempt — F6, §10). fsync
     file AND directory before returning: a spool 'success' that evaporates on
     power loss is a lost event wearing a receipt (round-2 F6). The name carries
     the message its transmissions name (queue_names), so a receipt check
-    passes over an entry of other work (#2430)."""
+    passes over an entry of other work (#2430), and what the batch says
+    (ingest.said_key): the same event again replaces the entry that waits,
+    and one that says something else waits beside it, for the drain to judge."""
     lead = finalized_requests[0]["event_id"]
+    name = f"{lead}{name_tag(finalized_requests)}.{said_key(finalized_requests)}.json"
     entry = {
         "event_ids": [r["event_id"] for r in finalized_requests],
         "spooled_at": datetime.now(timezone.utc).isoformat(),
@@ -192,7 +218,8 @@ def spool_write(root: Path, finalized_requests: list[dict], error: str) -> Path:
         "requests": finalized_requests,
     }
     try:
-        return _write_entry_file(spool_dir(root), f"{lead}{name_tag(finalized_requests)}.json", entry)
+        waiting = spool_dir(root)
+        return _write_entry_file(waiting, name, _still_waiting(entry, _read_entry(waiting / name)))
     except OSError as exc:
         raise SpoolWriteError(f"db failed ({error}) AND spool failed ({exc})") from exc
 
@@ -228,19 +255,44 @@ def spool_entries(root: Path) -> list[dict]:
     return out
 
 
-def quarantine_entry(root: Path, f: Path, reason: str, as_name: str | None = None) -> None:
-    """THE quarantine door — drain and the operator CLI both use it.
-    Round-5 F6: a cross-directory rename dirties BOTH directories; fsync
-    source AND destination, or a crash can resurrect the entry in spool
-    (double-processing) or lose it from quarantine. `as_name` restores the
-    original basename when the source is a claimed (inflight-renamed) file."""
+@dataclass(frozen=True)
+class QuarantineMove:
+    source: Path
+    target: Path
+
+    def matches(self, digest: str) -> bool:
+        reason = self.target.with_name(self.target.name + ".reason")
+        return (all(not p.is_symlink() and p.is_file() for p in (self.target, reason))
+                and hashlib.sha256(self.target.read_bytes()).hexdigest() == digest)
+
+    def sync(self) -> None:
+        # A cross-directory rename dirties both directories. Persist the
+        # destination before the source so a crash cannot lose the entry.
+        _fsync_dir(self.target.parent)
+        _fsync_dir(self.source.parent)
+
+
+def move_to_quarantine(root: Path, f: Path, reason: str, as_name: str | None = None) -> QuarantineMove:
+    """Move once, then call sync() on the result. Staged replay can retry
+    the sync alone once the file is no longer discoverable in staging."""
     q = quarantine_dir(root)
+    if f.parent != q.parent:
+        # A failed first mkdir sync leaves a visible directory. Before
+        # removing a source outside spool/, persist both destination names
+        # even on retry, when mkdir alone would skip these syncs.
+        _fsync_dir(q.parent.parent)  # plane/ owns spool/
+        _fsync_dir(q.parent)         # spool/ owns quarantine/
     name = as_name or f.name
     _write_bytes_secure(q, name + ".reason", (reason + "\n").encode())
     os.chmod(f, 0o600)          # a malformed file arrived at ITS creator's mode
     os.replace(f, q / name)
-    _fsync_dir(q)
-    _fsync_dir(f.parent)
+    return QuarantineMove(f, q / name)
+
+
+def quarantine_entry(root: Path, f: Path, reason: str, as_name: str | None = None) -> None:
+    """Drain and the operator CLI finish the move synchronously. `as_name`
+    restores the original basename of a claimed (inflight-renamed) file."""
+    move_to_quarantine(root, f, reason, as_name).sync()
 
 
 @dataclass(frozen=True)
@@ -295,12 +347,13 @@ def _claim(f: Path) -> Path | None:
     return claimed
 
 
-def _recover_stale_inflight(sd: Path) -> None:
+def _recover_stale_inflight(sd: Path, reviewed: bool) -> None:
     """A drainer that died mid-claim leaves an inflight file. Only DEAD-pid
     claims are touched — a live drainer's claim is its property. If the
     original name exists again, a retry rewrite landed newer content and the
-    stale claim is the older copy (drop it); otherwise rename back and let
-    idempotent replay classify it."""
+    stale claim is the older copy: drop it, its waiting time and count handed
+    on, unless this drain takes entries as they were `reviewed`, by content.
+    Otherwise rename back and let idempotent replay classify it."""
     for f in sd.glob("*.json.inflight.*"):
         m = _INFLIGHT_RE.search(f.name)
         if not m or _pid_alive(int(m.group(1))):
@@ -308,6 +361,9 @@ def _recover_stale_inflight(sd: Path) -> None:
         orig = sd / f.name[: f.name.index(".inflight.")]
         try:
             if orig.exists():
+                newer = _read_entry(orig)
+                if newer is not None and not reviewed:
+                    _write_entry_file(sd, orig.name, _still_waiting(newer, _read_entry(f)))
                 f.unlink()
             else:
                 os.rename(f, orig)
@@ -334,7 +390,7 @@ def drain(root: Path, conn: sqlite3.Connection, host_uid: str, *,
     an atomic ingest/fsync already in progress is never reported cancelled.
     """
     sd = spool_dir(root)
-    _recover_stale_inflight(sd)
+    _recover_stale_inflight(sd, reviewed=approved is not None)
     ingested = duplicates = quarantined = 0
     attempted, refused, limited = 0, [], False
     claims: list[tuple[str, Path]] = []

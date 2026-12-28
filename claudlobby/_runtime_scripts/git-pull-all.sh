@@ -78,13 +78,13 @@ for repo in "$DIR"/*/; do
         REPO_NAME=$(basename "$repo")
         # A fast-forward pull is still allowed to move a dirty checkout when
         # its changes do not overlap. Refuse before fetch for operator work.
-        if ! BEFORE=$(git -C "$repo" rev-parse HEAD 2>&1); then
+        if ! BEFORE=$(trap - ERR; git -C "$repo" rev-parse HEAD 2>&1); then
             echo "$(ts_iso) $REPO_NAME: FAILED — $BEFORE" >> "$LOG"
             report_status "$REPO_NAME" failed
             FAILURES=$((FAILURES + 1))
         # A read that takes no lock (#3276): a plain `status` creates
         # .git/index.lock on every run, so each pull wrote in every repo.
-        elif ! DIRTY=$(git --no-optional-locks -C "$repo" status --porcelain 2>&1); then
+        elif ! DIRTY=$(trap - ERR; git --no-optional-locks -C "$repo" status --porcelain 2>&1); then
             echo "$(ts_iso) $REPO_NAME: FAILED — $DIRTY" >> "$LOG"
             report_status "$REPO_NAME" failed
             FAILURES=$((FAILURES + 1))
@@ -94,8 +94,8 @@ for repo in "$DIR"/*/; do
         elif BLOCKER=$(repo_pull_blocker "$repo"); [ -n "$BLOCKER" ]; then
             echo "$(ts_iso) $REPO_NAME: SKIPPED — $BLOCKER" >> "$LOG"
             report_status "$REPO_NAME" skipped_blocked
-        elif RESULT=$(cd "$repo" && git pull --ff-only 2>&1); then
-            if AFTER=$(git -C "$repo" rev-parse HEAD 2>&1); then
+        elif RESULT=$(trap - ERR; cd "$repo" && git pull --ff-only 2>&1); then
+            if AFTER=$(trap - ERR; git -C "$repo" rev-parse HEAD 2>&1); then
                 if [ "$AFTER" = "$BEFORE" ]; then
                     report_status "$REPO_NAME" unchanged
                 else
