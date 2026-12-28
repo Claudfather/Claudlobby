@@ -189,8 +189,8 @@ def test_one_of_several_accounts_is_chosen_and_kept(crew, github, link, keys):  
     assert "    1  acme\n    2  other-org\n" in shown and "no number from 1 to 2" in shown
     link("42", str(keys / "app.pem"), "2", "yes")
     assert read(crew.level)[INSTALLATION] == "888"
-    link("", "")  # and is not asked again
-    assert read(crew.level)[INSTALLATION] == "888"
+    status, _out, shown = link("", "")  # and is not asked again
+    assert status == 0 and "2 repositories of other-org" in shown and read(crew.level)[INSTALLATION] == "888"
 
 
 def test_a_suspended_app_is_named(crew, github, link, keys):  # noqa: F811
