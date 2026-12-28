@@ -92,15 +92,15 @@ claudlobby --fleet TEAM connector link github --existing
 It asks for the App ID and for the path of the `.pem`, and GitHub says the rest. Before it saves anything it shows the
 App's name, the repositories that it reaches, those of the team's projects that it doesn't reach, and each permission of
 Step 1 that it lacks. On your `yes` it saves the three `GITHUB_APP_*` values in the team's `.env`, and a copy of the key for
-your user only. The file that you named stays where it is. At the end it says what to add to `fleet.yaml`, with this App's
-own name and number (Step 4). No bot uses the App before that.
+your user only. The file that you named stays where it is. Once the App reaches repositories, the command ends with the lines
+to add to `fleet.yaml`, with this App's own name and number (Step 4). No bot uses the App before that.
 
-- **Run it again at any time.** Enter keeps what is saved. So the same command goes on once an App that was on no account is
+- **Run it again later.** Enter keeps what is saved. So the same command goes on once an App that was on no account is
   installed, takes a new key, and shows how the App stands now.
-- **One App for a team.** When the App is on several accounts, you pick one. A team whose bots sign in as another App is
-  refused. Another team of this installation can have an App of its own.
-- **When GitHub refuses,** nothing is saved. The command gives the fingerprint of the key in your file, to compare with those
-  on the App's page, or says by how much this computer's clock is off.
+- **One App for a team.** When the App is on several accounts, you pick one. A team whose `fleet.yaml` names
+  another App is refused. Another team of this installation can have an App of its own.
+- **When GitHub doesn't know the App with that key,** nothing is saved. The command gives the fingerprint of the key in your
+  file, to compare with those on the App's page, or says by how much this computer's clock is off.
 
 ### The older way: `host github-app setup`
 
@@ -132,9 +132,12 @@ On success it prints the fleet-`.env` names, the `fleet.yaml` `github_app:` snip
 bot commit identity. On a 401 it prints a troubleshooting tree (wrong key vs wrong App ID vs
 revoked key vs clock skew) with a key-fingerprint recipe.
 
+This command writes nothing for the team. So before Step 4, put the three `GITHUB_APP_*` values that it prints in the team's
+`.env` yourself: point 1 of [the older settings](#the-older-settings) shows them.
+
 ## Step 4 — wire the fleet
 
-Add the lines that Step 3 ends with to `fleet.yaml`:
+Add these lines to `fleet.yaml`. `connector link` ends with them, and the older way prints the App's two facts:
 
 ```yaml
 fleet:
@@ -147,7 +150,8 @@ fleet:
 ```
 
 The `gh` and `git` of the team's bots then sign in as the App and as nobody else, unless a bot's own line names another
-login: [The GitHub login of a bot](../fleet-yaml-schema.md#the-github-login-of-a-bot). Apply it with `claudlobby host update
+login: [The GitHub login of a bot](../fleet-yaml-schema.md#the-github-login-of-a-bot). A `gh` that you signed in on this
+computer stays there, and a program that goes around the bots' own `gh` and `git` can use it. Apply it with `claudlobby host update
 apply` from an operator shell. A running bot has it from its next restart.
 
 ### The older settings

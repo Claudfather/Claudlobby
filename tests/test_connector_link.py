@@ -118,7 +118,7 @@ def test_an_app_is_linked_with_two_answers_and_one_yes(crew, github, link, keys,
     crew.fleet.projects = {"site": ProjectConfig("site", "Site", repos=["Acme/Site", "acme/docs"]),
                            "tool": ProjectConfig("tool", "Tool", git=GitProject("tool", github="else/tool"))}
     github.installations = [github.on("acme", statuses="read", actions=None)]
-    status, out, shown = link("no number", "42", "/no/such.pem", "-----BEGIN RSA PRIVATE KEY-----", str(keys / "app.pem"), "yes")
+    status, out, shown = link("no number", "042", "/no/such.pem", "-----BEGIN RSA PRIVATE KEY-----", str(keys / "app.pem"), "yes")
     assert status == 0, out
     has, copy = read(crew.level), next((crew.root / "state/keys" / FLEET).iterdir())
     assert {name: has[name] for name in (NUMBER, INSTALLATION, KEY)} == {NUMBER: "42", INSTALLATION: "777", KEY: str(copy)}
@@ -267,8 +267,10 @@ def test_what_is_there_already_and_who_else_reads_it_is_said_before_the_yes(crew
 def test_a_second_team_has_an_app_of_its_own(crew, github, link, keys):  # noqa: F811
     """What the whole installation has stays, and this team's own comes before it."""
     (crew.root / ".env").write_text(f"{NUMBER}=7\n")
-    _status, _out, shown = link("42", str(keys / "app.pem"), "yes")
+    _status, out, shown = link("42", str(keys / "app.pem"), "yes", words=("--existing", "--json"))
     assert (crew.root / ".env").read_text() == f"{NUMBER}=7\n" and read(crew.level)[NUMBER] == "42"
+    assert json.loads(out)["data"]["app"] == {"id": 42, "name": "crew-bots", "owner": "acme", "account": "acme",
+                                              "bot_user_id": 9001, "repositories": ["acme/site", "acme/api"], "lacks": []}
     assert re.search(r"Hides +the App of .*, for this team alone", shown)
 
 

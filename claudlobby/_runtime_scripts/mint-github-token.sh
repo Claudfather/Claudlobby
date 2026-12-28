@@ -9,8 +9,9 @@
 # the OS keychain), so a fill-based mint SUCCEEDS with the operator identity
 # mislabeled as an App token. Helper-direct is the only shape that survives
 # every context (bot, operator shell); the helper's own config-file
-# fallback (~/.config/claudlobby/github-app.conf) covers hosts with no env,
-# and is off for a bot whose `github` line names its login (#3403).
+# fallback (~/.config/claudlobby/github-app.conf) covers hosts with no env.
+# The composed `gh` of a bot whose `github` line names its login turns that
+# off (#3403).
 #
 # Usage:
 #   token=$(claudlobby/_runtime_scripts/mint-github-token.sh) || exit 1

@@ -77,7 +77,7 @@ def _number(terminal, saved: str | None) -> str | None:
     terminal.say("  The App ID is the number at the top of the App's page at GitHub, not the Client ID below it.")
     while typed := terminal.ask(prompt, ends=True):
         if _is_a_number(typed):
-            return typed
+            return str(int(typed))
         terminal.say("  That is no App ID: one has only digits.")
     return saved
 

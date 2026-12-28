@@ -1372,7 +1372,8 @@ def _validate_bots(
                     f"bot '{bot_name}': github_app declares {have} without {need} — "
                     f"the App commit identity composes only when BOTH are set, so "
                     f"commits will carry the operator identity (get both from "
-                    f"claudlobby host github-app setup output)"
+                    + ("claudlobby host github-app setup output)" if line is None else
+                       f"claudlobby --fleet {fleet.name} connector link github --existing)")
                 )
         if app and line is None:
             if git_identity_problem and not app.composes_identity:
