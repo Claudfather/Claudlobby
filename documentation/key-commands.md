@@ -106,6 +106,7 @@ claudlobby event list --all-fleets  # every fleet's events, newest first, each w
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
+claudlobby message send --to BOT --to BOT --text TEXT --request-id UUID  # bots only: the same text to up to 10 bots of one team, a message of its own for each
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
@@ -296,6 +297,11 @@ Two bots for which it differs have a block each. It says:
   command. A bot that is stopped, is stopping or could not be seen is named as that. Where one of two keys is enough, a bot
   that has the other one is said not to need this one.
 
+- **How the bots sign in to GitHub.** Whose login their `gh` and `git` have: this computer's sign-in, the team's GitHub App
+  or a key by its name, and where an owner of repositories has another one, that too. A GitHub server is a login beside
+  the two and is named with its own. Bots with the same logins share a line. "What this computer has for it" is said of
+  `git` where the settings leave it to the computer, which may use a key for SSH.
+
 The sign-ins of GitHub and Claude come last, with the command or the step that signs in again. When Claude refused a bot,
 the block says whether it was this sign-in, the one that the bot started with, or not known: then it names the file that
 was saved since. When the refused session was not seen, a `.env` that was deleted since it started goes unnoticed.
@@ -311,11 +317,21 @@ message goes in at once. Otherwise the command returns with `delivery=held`, `he
 behind older messages that wait for the same bot. While a menu, typed text, a usage limit or a restart has the bot, it goes on
 waiting. A message without the option goes in before it. The same command with the same request UUID says how the message
 stands and sends nothing; `message receipt` and `request show` say it under `waiting`. When the time is over, or the bot is
-stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, or whose
-session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
+stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, whose
+screen cannot be read, or whose session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
 `state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
 other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
 nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.
+
+A bot may give `message send` more than one `--to`, up to 10, for bots of one team. A name without a team belongs to the
+sender's own team. All names are checked before the first send: with one that is wrong, named twice or of another team, nobody
+gets the message. Then each bot gets an ordinary message of its own, one after the other, and one that can't take it does not
+stop the others. In the answer, `data.recipients` has the request ID, the message ID and the `delivery` of each, and
+`data.counts` how many stand how. `request show` with the UUID of the command shows the same later. The exit is 0 when every
+message is received or held. After 90 seconds no further send begins: those left read `not_started`, with exit 8 unless another
+message failed or is unknown (5) or a recording is missing (11). The same command with the same request UUID goes on with those
+that were never tried, with `--retry-uncertain` it also tries those whose send failed, and nobody gets the message twice.
+With `--when-idle` each message waits for its own bot.
 
 `assignment deliver ASSIGNMENT_ID --when-idle [MINUTES]` lets the instructions of an assignment wait in the same way, in one
 line with the messages for that bot. They go in only while the assignment is still that bot's. So the wait also ends when the
@@ -356,6 +372,7 @@ With `--json`, `connector keys list` puts these in `data`. No field has a value,
 | `keys[].bots[]` | `bot`; `runs_with`: `current`, `another`, `none`, `not_running` or `not_known`, as always for `channel` and `settings`; `stopping`; `restart`, the command that gives it the value, or null; `instead`, the key that it has in the place of this one, or null |
 | `sign_ins[]` | `service` (`github` or `claude`), `level` (`computer` or `account`, or the place of the variable in `key`), `file`, `problem` and `test` as for a key, `to_sign_in`, and `bots` as for a key but for `instead`. For a sign-in that is no variable `runs_with` is null, or `another` when Claude's session has a variable that it signs in with before the account; `restart` is null then too, because whether the account is signed in is not known |
 | `sign_ins[].refused[]` | Each `bot` that Claude refused, `since` when, or null, and which `sign_in` that was: the `current` one, `another` or `not_known`. For `not_known`, `saved` is the newest file saved since that session started, or null when its start is not known |
+| `github_logins[]` | For each `bot` its `gh` and `git`, each with `login` (`computer`, `app` or `key`), `key`, the name of that key or null, and `owners`, the same two for each owner with another login; and `servers`, the login of each GitHub server it has |
 | `unread[]` | Each `bot` and `tool` whose keys are not listed, because the tool cannot be read, and the `problem` |
 | `record_unusable` | Why the last tests cannot be read, or null |
 

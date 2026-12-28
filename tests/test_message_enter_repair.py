@@ -33,6 +33,7 @@ from claudlobby.__main__ import main
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
+from claudlobby.plane.emit_api import emit_batch
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
 from tests.package_fixtures import source_package
 from tests.plane_fixtures import F as SCENE_FLEET, _scene
@@ -88,11 +89,12 @@ class _Box:
 
 
 def _held(monkeypatch, box, *, rc=0, reason=None):
-    """The send is submitted (rc 0) or withheld (rc 3, #1236); the box decides the rest."""
+    """The send is submitted (rc 0), withheld (rc 3, #1236), or pressed Enter and could not read the pane after it
+    (rc 0 with a reason); the box decides the rest."""
     real = message_operations.send_message
     def wrapped(*args, **kwargs):
         def transport(*_, **native):
-            status = "submitted" if rc == 0 else "unknown"
+            status = "submitted" if rc == 0 and reason is None else "unknown"
             return TransportOutcome(status, "sha256:" + "a" * 64, 99, rc, reason)
         return real(*args, transport=transport,
                     notify=lambda *a, **k: RecordingAlertOutcome(
@@ -189,21 +191,24 @@ def test_a_withheld_enter_rc3_is_repaired_once_the_box_holds_it(active, monkeypa
 
 
 WITHHELD = "the box never showed the end of the text"
+UNSEEN = "recipient pane could not be read after Enter was pressed; whether it took the text is not known"
 
 
-after_a_withheld_enter = pytest.mark.parametrize(("box", "said"), [
-    ({"verdict": "chips"}, f"was typed, but the send did not submit it: {WITHHELD}"),
-    ({"needs": 99}, "was typed, and Enter was pressed on a second look"),
-], ids=["no-repair", "repair-pressed"])
+without_a_receipt = pytest.mark.parametrize(("code", "why", "box", "said"), [
+    (3, WITHHELD, {"verdict": "chips"}, f"was typed, but the send did not submit it: {WITHHELD}"),
+    (3, WITHHELD, {"needs": 99}, "was typed, and Enter was pressed on a second look"),
+    (0, UNSEEN, {"verdict": "unknown"}, f"was typed, but the send did not see it go in: {UNSEEN}"),
+    (0, UNSEEN, {"needs": 99}, "was typed, and Enter was pressed on a second look"),
+], ids=["withheld", "withheld-then-pressed", "unseen", "unseen-then-pressed"])
 
 
-@after_a_withheld_enter
-def test_a_withheld_enter_is_not_answered_as_submitted(active, monkeypatch, capsys, box, said):
+@without_a_receipt
+def test_a_message_that_nobody_saw_go_in_is_not_answered_as_submitted(active, monkeypatch, capsys, code, why, box, said):
     root, host = active
     _generated(monkeypatch, root, host.installation)
-    _held(monkeypatch, _Box(**box), rc=3, reason=WITHHELD)
+    _held(monkeypatch, _Box(**box), rc=code, reason=why)
     out = _send(capsys, root, expected=5)
-    assert out["data"]["transport_reason"] == WITHHELD
+    assert out["data"]["transport_reason"] == why
     assert out["error"]["message"].endswith(f". message {said}; final receiver proof is incomplete")
 
 
@@ -223,8 +228,9 @@ def test_a_receipt_read_that_fails_after_the_repairs_enter_blames_only_the_send(
         f". message was typed, but the send did not submit it: {WITHHELD}; final receipt proof is unavailable")
 
 
-@after_a_withheld_enter
-def test_an_assignment_whose_enter_was_withheld_is_not_answered_as_submitted(active, monkeypatch, capsys, tmp_path, box, said):  # noqa: F811
+@without_a_receipt
+def test_an_assignment_that_nobody_saw_go_in_is_not_answered_as_submitted(
+        active, monkeypatch, capsys, tmp_path, code, why, box, said):  # noqa: F811
     root, host = active
     _generated(monkeypatch, root, host.installation)
     ctx, task, assigned = _assigned(root)
@@ -234,14 +240,14 @@ def test_an_assignment_whose_enter_was_withheld_is_not_answered_as_submitted(act
     real = assignment_delivery.deliver
     def injected(*args, **kwargs):
         return real(*args, transport=lambda *_, **__: TransportOutcome(
-            "unknown", "sha256:" + "a" * 64, 99, 3, WITHHELD), **kwargs)
+            "unknown", "sha256:" + "a" * 64, 99, code, why), **kwargs)
     monkeypatch.setattr(assignment_delivery, "deliver", injected)
     monkeypatch.setattr(message_transport, "press_held_enter", box.press, raising=False)
     monkeypatch.setattr(message_transport, "read_box", box.read_box, raising=False)
     monkeypatch.setattr(message_queries, "receipt", box.receipt)
     out = _delivery_call(capsys, root, assigned.assignment_id, "--file", str(body),
                          "--request-id", str(uuid4()), expected=5)
-    assert out["data"]["reason"] == WITHHELD
+    assert out["data"]["reason"] == why
     assert out["error"]["message"].endswith(f". assignment {said}; final receiver proof is incomplete")
 
 
@@ -694,12 +700,13 @@ _WAYS = ["report", "unlinked-report", "message", "assignment-delivery"]
 
 
 class _Repeated:
-    """One command, run again under its own request ID. The transport is a stand-in and no receipt ever comes;
+    """One command, run again under its own request ID. The transport is a stand-in and no receipt comes unless ``received``;
     the box reads empty before each run. ``look`` answers a look at the box, else it holds nothing to submit."""
 
     def __init__(self, way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
         self.root, host = active
         self.capsys, self.sends, self.befores, self.look = capsys, [], [], None
+        self.received, self.waits = False, []
         self.outcomes = [TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)] * 2
         self.native_look = message_transport.press_held_enter
         monkeypatch.setattr(message_transport, "read_box", self.read_box)
@@ -750,15 +757,17 @@ class _Repeated:
         return SimpleNamespace(verdict="not-held", pressed=False, match=None, reason=None)
 
     def receipt(self, ctx, message_id, *, destination, wait):
+        self.waits.append(wait)
         peer = ctx.bots[destination.rsplit("/", 1)[1]]
         return ReceiptObservation(message_id, str(ctx.root),
                                   MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid),
                                   MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid),
-                                  "missing", "unconfirmed", 8, "timeout", None)
+                                  *(("received", "delivered", 0, None, None) if self.received else
+                                    ("missing", "unconfirmed", 8, "timeout", None)))
 
-    def run(self, *more):
-        """No receipt comes, so every run answers that the delivery is not confirmed."""
-        assert main(["--root", str(self.root), "--json", *self.command, *more]) == 5
+    def run(self, *more, expected=5):
+        """Without a receipt a run answers that the delivery is not confirmed."""
+        assert main(["--root", str(self.root), "--json", *self.command, *more]) == expected
         return json.loads(self.capsys.readouterr().out)["data"]
 
 
@@ -766,11 +775,51 @@ class _Ended(BaseException):
     """The process ends here."""
 
 
-@pytest.mark.parametrize("code", [0, 3], ids=["submitted", "typed-without-enter"])
+def _unseen():
+    """The text was typed and Enter pressed; then the pane could not be read."""
+    return TransportOutcome("unknown", "sha256:" + "a" * 64, 99, 0, UNSEEN)
+
+
 @pytest.mark.parametrize("way", _WAYS)
-def test_only_a_run_that_sends_hands_on_what_the_box_showed_before(way, code, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+def test_a_send_that_could_not_read_the_pane_after_its_enter_waits_for_the_receipt(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
     asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
-    asked.outcomes.insert(0, TransportOutcome("unknown" if code else "submitted", "sha256:" + "a" * 64, 99, code))
+    asked.outcomes.insert(0, _unseen())
+    asked.received = True
+    said = asked.run(expected=0)
+    assert (said["transport"], said["notification" if way == "report" else "delivery"]) == ("unknown", "received")
+    assert asked.waits == [10] and asked.befores == []
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_without_that_receipt_it_looks_at_the_box_again_and_names_the_reason(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, _unseen())
+    said = asked.run()
+    assert (said["transport"], said["notification" if way == "report" else "delivery"]) == ("unknown", "unknown")
+    assert said["reason" if way == "assignment-delivery" else "transport_reason"] == UNSEEN
+    assert asked.waits == [10] and asked.befores == ["empty"]
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_a_retry_of_such_a_send_types_nothing_once_its_receipt_is_on_record(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, _unseen())
+    first = asked.run()["message_id"]
+    emit_batch(asked.root, [{"event_type": "transmission", "fleet": "example", "emitter": "receiver-test",
+                             "payload": {"msg_id": first, "attempt_no": 1, "carrier": "tmux", "state": "received",
+                                         "destination": "bot:example/" + ("manager" if "report" in way else "worker"),
+                                         "received_sha256": "sha256:" + "a" * 64, "received_bytes": 99}}],
+               require_commit=True)
+    asked.run("--retry-uncertain", expected=4)
+    assert asked.sends == [first]
+
+
+@pytest.mark.parametrize(("status", "code"), [("submitted", 0), ("unknown", 3), ("unknown", 0)],
+                         ids=["submitted", "typed-without-enter", "typed-and-not-seen-after-enter"])
+@pytest.mark.parametrize("way", _WAYS)
+def test_only_a_run_that_sends_hands_on_what_the_box_showed_before(way, status, code, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, TransportOutcome(status, "sha256:" + "a" * 64, 99, code))
     asked.run()
     asked.run()
     assert len(asked.sends) == 1 and asked.befores == ["empty", None]

@@ -125,6 +125,11 @@ def test_a_line_that_another_one_overrules_is_named(tmp_path, monkeypatch):
     assert _overruled(tmp_path, {"mcp": ["notion"]}, {"connectors": [guide]}) == [kept]
     for defaults, own in ((["notion", guide], []), ([], [guide, "notion"])):
         assert _overruled(tmp_path, {"connectors": defaults}, {"connectors": own}) == [kept]
+    login = {"github": {"login": "app"}}
+    assert _overruled(tmp_path, {"connectors": [login]}, {"mcp": ["github"]}) == [
+        "'github' has no server in spite of `mcp:`, since a line that names a GitHub login brings none"]
+    assert _overruled(tmp_path, {"connectors": [login]}, {"connectors": ["github"]}) == []  # which keeps the team's line
+    assert _overruled(tmp_path, {"mcp": ["github"]}, {"connectors": [login]}) == []  # the bot's own line says so
     # Nothing is lost here: the same accounts, no accounts of its own, a guide alone that a bot or the older list adds to.
     for defaults, own in (([work], [work]), ([work], ["gws"]), ([guide], [guide]), ([guide], ["notion"])):
         assert _overruled(tmp_path, {"connectors": defaults}, {"connectors": own}) == []
