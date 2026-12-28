@@ -685,15 +685,10 @@ def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alo
     # It looked at that bot alone, whose own start still stood: nothing was started again.
     assert not [args for function, args in case.native.calls
                 if function in ("svc_activation_resume", "svc_activation_start") and set(running) & set(args)]
-    # The bot is back. The cut preceded the separate restart notice, so finish only that effect.
+    # Nothing is left to put back, so the update is finished, and nobody is told that it stopped.
     done = updater.read_update(case.installation)
     assert (done["phase"], done["health_errors"], updater.unhealthy_words(done)) == ("done", {}, "")
-    assert not updater.healthy_done(done) and "notice is incomplete" in updater._restart_notice_failed(done)
-    request, runs = done["request_id"], list(case.dispatches)
-    result = updater.apply_or_continue(case.installation, expected_request_id=request)
-    assert result["dispatch"] == "notice_completed" and case.dispatches == runs
-    done = updater.read_update(case.installation)
-    assert done["request_id"] == request and updater.healthy_done(done) and "stopped" not in updater.status_view(done)
+    assert updater.healthy_done(done) and "stopped" not in updater.status_view(done)
     assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
     # Its temporary checkout goes as after any run that ended before its clean-up: first thing in the next update.
     assert Path(done["candidate_source"]).exists()
