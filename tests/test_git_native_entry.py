@@ -102,6 +102,90 @@ def test_native_entry_refuses_unapproved_or_changed_native_binding(native, chang
     assert "Traceback" not in outcome.stderr
 
 
+def test_keepalive_job_binds_the_admitted_roster(native, native_shell):
+    installation, _, snapshot, save, run, _ = native
+    _, directory, environment, _ = native_shell
+    conf = directory / "bot.conf"
+    conf.write_text("BOT_SERVICE=example.worker\n")
+    snapshot["owned_outputs"][0]["state"]["sha256"] = hashlib.sha256(conf.read_bytes()).hexdigest()
+    manifest = Path(environment["FLEET_ROOT"]) / "fleet.yaml"
+    manifest.write_text("fleet:\n  bots:\n    pending:\n")
+    snapshot["fleets"]["example"] = {"manifest": str(manifest)}
+    bots = {"worker": "w"}
+    snapshot["identities"] = {"fleets": {"example": {"manager": "worker", "manager_uid": "w", "bots": bots}}}
+    job = installation.native / "keepalive-all.sh"
+    job.write_text('#!/bin/bash\nprintf "%s\\n" "$CLAUDLOBBY_SWEEP_GENERATION" "$CLAUDLOBBY_SWEEP_BOTS"\n')
+    job.chmod(0o755)
+    row = snapshot["units"][0]
+    command = (str(job), "example")
+    argv = wrap_unit_argv(row["environment"], unit="example-job", phase="producers", mode="oneshot", argv=command)
+    snapshot["units"].append(dict(row, scope="fleet", bot=None, phase="producers",
+                                  working_directory=str(installation.data_root),
+                                  admission=dict(row["admission"], unit="example-job", mode="oneshot",
+                                                 argv=list(argv), command=list(command))))
+    save()
+    for _ in range(2):
+        result = run(argv, CLAUDLOBBY_SWEEP_BOTS="pending", CLAUDLOBBY_SWEEP_GENERATION="old")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [snapshot["fingerprint"], "worker"]
+        manifest.unlink(missing_ok=True)
+    bots.clear()
+    save()
+    refused = run(argv)
+    assert refused.returncode == 6 and "roster" in refused.stderr and not refused.stdout
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path, scheduled):
+    from claudlobby.standalone.installation import InstallationError, sweep_roster
+
+    installation, _, snapshot, save, _, _ = native
+    roots = {"example": installation.data_root / "local/example", "alpha": tmp_path / "external"}
+    template = snapshot["units"].pop()
+    snapshot["identities"] = {"fleets": {}}
+    for fleet, root in roots.items():
+        directory = root / "runtime/bots/worker"
+        directory.mkdir(parents=True)
+        (directory.parent / "pending").mkdir()
+        (directory.parent / "pending/bot.conf").write_text("BOT_SERVICE=stale\n")
+        snapshot["fleets"][fleet] = {"manifest": str(root / "fleet.yaml")}
+        label = f"{fleet}.worker"
+        snapshot["identities"]["fleets"][fleet] = {
+            "manager": "worker", "manager_uid": label, "bots": {"worker": label}}
+        conf = directory / "bot.conf"
+        conf.write_text(f"BOT_SERVICE={label}\nBOT_ID=worker\nFLEET_NAME={fleet}\n")
+        snapshot["owned_outputs"].append({"target": str(conf), "state": {
+            "kind": "file", "mode": conf.stat().st_mode & 0o777, "sha256": hashlib.sha256(conf.read_bytes()).hexdigest()}})
+        env = dict(template["environment"], FLEET_ROOT=str(root))
+        command = [str(installation.native / "start-bot.sh"), str(directory)]
+        argv = wrap_unit_argv(env, unit=label, phase="bots", mode="exec", argv=command)
+        snapshot["units"].append(dict(template, scope="bot", phase="bots", fleet=fleet, bot="worker",
+            working_directory=str(directory), environment=env,
+            admission=dict(template["admission"], unit=label, mode="exec", argv=list(argv), command=command)))
+        # A dormant external job and an enrollment on the other platform cannot report here.
+        command = [str(installation.cli), "--root", str(installation.data_root), "--fleet", fleet, "fleet", "pulse"]
+        label = f"{fleet}.fleet-pulse"
+        argv = wrap_unit_argv(env, unit=label, phase="producers", mode="oneshot", argv=command)
+        for platform in ("Darwin", "Linux"):
+            snapshot["units"].append(dict(template, scope="fleet", fleet=fleet, platform=platform, environment=env,
+                enroll=platform != template["platform"] or (scheduled and fleet == "example"),
+                admission=dict(template["admission"], unit=label, argv=list(argv), command=command)))
+    save()
+    for fleet, root in roots.items():
+        pulse = sweep_roster(installation, snapshot).environment(fleet, str(root))
+        keepalive = sweep_roster(installation, snapshot, native_fleet=fleet).environment(fleet, str(root))
+        assert pulse == keepalive
+        assert pulse["CLAUDLOBBY_SWEEP_BOTS"] == "worker"
+        assert pulse["CLAUDLOBBY_SWEEP_GENERATION"] == snapshot["fingerprint"]
+        assert pulse["CLAUDLOBBY_SWEEP_FIRST"] == ("example" if scheduled else "alpha")
+        assert "alpha.worker=alpha/worker" in pulse["CLAUDLOBBY_SWEEP_UNITS"].splitlines()
+    external = roots["alpha"]
+    external.rename(tmp_path / "moved")
+    external.symlink_to(tmp_path / "moved", target_is_directory=True)
+    with pytest.raises(InstallationError, match="roster"):
+        sweep_roster(installation, snapshot)
+
+
 def _write_update(installation, phase, maintenance=False):
     (installation.data_root / "state/update.json").write_text(json.dumps({
         "schema": 1, "phase": phase, "maintenance": maintenance}))
@@ -411,7 +495,7 @@ def test_the_launcher_starts_once_for_a_whole_admission(native_shell, operation)
         pass
 
 
-@pytest.mark.parametrize("change", ["configuration", "directory", "label", "fleet", "native", "installation", "operation", "python", "quiesce", "maintenance"])
+@pytest.mark.parametrize("change", ["configuration", "directory", "label", "fleet", "native", "installation", "operation", "python", "generation", "quiesce", "maintenance"])
 def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, change):
     installation, directory, _, start = native_shell
     extra = {}
@@ -428,6 +512,9 @@ def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, chang
         extra["CLAUDLOBBY_NATIVE_DIR"] = str(directory)
     elif change == "installation":
         extra["CLAUDLOBBY_INSTALLATION"] = str(directory)
+    elif change == "generation":
+        operation = "keepalive"
+        extra["CLAUDLOBBY_SWEEP_GENERATION"] = "0" * 64
     elif change == "operation":
         operation = "unrecognized-start"
     elif change == "python":

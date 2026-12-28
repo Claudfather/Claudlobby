@@ -4402,19 +4402,47 @@ door=$1 bots=$2
 . "$door/lib-common.sh" >/dev/null 2>&1 || { printf 'unavailable\tlib-common.sh did not load\n'; exit 0; }
 set +e
 message=''; IFS= read -r -d '' message
-resolve_alert_target "$bots" any >/dev/null 2>&1
-if [ -z "${_alert_chat_id:-}" ]; then
+shift 2
+unconfigured() {
     printf 'unconfigured\t%s\n' "${_alert_refusal:-no alert chat was found}"
     exit 0
+}
+if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
+    # No current code may ask an old retained helper to discover a sender.
+    if [ -z "${_published_alert_members+x}" ] || ! . "$door/cli-context.sh" ||
+            ! declare -F _claudlobby_sweep_current >/dev/null; then
+        printf 'unavailable\talert door cannot verify the published roster\n'
+        exit 0
+    fi
+    unset _sweep_publication
+    _claudlobby_sweep_current
+    # Each pair is a published bots directory and its exact, nonempty roster.
+    first() {
+        while [ "$#" -ge 2 ]; do
+            _published_alert_members=$2
+            resolve_alert_target "$1" fleet >/dev/null 2>&1
+            [ -z "$_alert_chat_id" ] || return 0
+            # An explicit host route must resolve. An implicit chat can lack
+            # a sender in this fleet while the next fleet has a usable pair.
+            [ -z "${FLEET_PULSE_ESCALATION_CHAT_ID:-}${TELEGRAM_GROUP_CHAT_ID:-}" ] || unconfigured
+            shift 2
+        done
+    }
+    first "$@"
+else
+    resolve_alert_target "$bots" any >/dev/null 2>&1
+    [ -n "${_alert_chat_id:-}" ] || unconfigured
 fi
 tab=$(printf '\t') tried='' refused=0 last=0
 post() {  # <chat> <sender state dir> <token> <label>: one try per pair; exits once one accepts
     case "$tried" in *"<$1$tab$2>"*) return 0 ;; esac
+    [ -z "${CLAUDLOBBY_SWEEP_GENERATION:-}" ] || _claudlobby_sweep_current
     tried="$tried<$1$tab$2>"
     TELEGRAM_GROUP_CHAT_ID="$1" TELEGRAM_STATE_DIR="$2" TELEGRAM_BOT_TOKEN="$3" \
         /bin/bash "$door/tg-post.sh" "$message" >/dev/null 2>&1
     last=$?
     if [ "$last" -eq 0 ]; then
+        [ -z "${CLAUDLOBBY_SWEEP_GENERATION:-}" ] || _claudlobby_sweep_current
         if [ "$refused" -gt 0 ]; then
             printf 'carrier_accepted\t%s, after %s refused\n' "$4" "$refused"
         else
@@ -4425,24 +4453,40 @@ post() {  # <chat> <sender state dir> <token> <label>: one try per pair; exits o
     refused=$((refused + 1))
 }
 scan() {  # each bot of one bots dir with an alert chat, as first_bot_with_conf reads them
-    local bot chat
+    local bot chat name
     [ -n "$1" ] && [ -d "$1" ] || return 0
     for bot in "$1"/*/; do
         [ -d "$bot" ] || continue
+        name="${bot%/}"
+        [ -z "${2:-}" ] || bot_in_fleet "${name##*/}" "$2" || continue
         chat=$(bot_conf_get "$bot" TELEGRAM_GROUP_CHAT_ID "")
         [ -n "$chat" ] || continue
+        if [ -n "${2:-}" ]; then
+            [ -z "$(_alert_sender_unfit "$bot" "$chat" "$2")" ] || continue
+        fi
         post "$chat" "$(bot_conf_get_path "$bot" TELEGRAM_STATE_DIR "")" "" "scan:bot:$(basename "$bot")"
     done
 }
-post "$_alert_chat_id" "${_alert_state_dir:-}" "${_alert_token:-}" "${_alert_target_src:-}"
-# The walk of first_bot_with_conf_any_fleet: this bots dir, then every fleet's.
-scan "$bots"
-while IFS= read -r dir; do
-    [ "$dir" = "$bots" ] || scan "$dir"
-done <<EOF
+if [ -n "${_alert_chat_id:-}" ]; then
+    post "$_alert_chat_id" "${_alert_state_dir:-}" "${_alert_token:-}" "${_alert_target_src:-}"
+fi
+if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
+    while [ "$#" -ge 2 ]; do
+        scan "$1" "$2"
+        shift 2
+    done
+else
+    # The independent recovery job can predate any committed publication.
+    scan "$bots"
+    while IFS= read -r dir; do
+        [ "$dir" = "$bots" ] || scan "$dir"
+    done <<EOF
 $(host_fleet_bots_dirs 2>/dev/null)
 EOF
-if [ "$refused" -gt 1 ]; then
+fi
+if [ "$refused" -eq 0 ]; then
+    unconfigured
+elif [ "$refused" -gt 1 ]; then
     printf 'failed\ttg-post.sh exit %s, the last of %s recipients\n' "$last" "$refused"
 else
     printf 'failed\ttg-post.sh exit %s\n' "$last"
@@ -4958,12 +5002,22 @@ def _record_stopped_run(store, failure):
     _record_event("host_update_stopped", store, record, reason)
 
 
-def _send_notice(store, door, text):
+def _send_notice(store, door, text, roster=None):
     """Post one line through the alert door in `door`: (status, detail)."""
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _NOTICE, "update-notice",
                str(door), str(store.root / "runtime/bots")]
     environment = {"PATH": _NOTICE_PATH, "LC_ALL": "C", "HOME": str(Path.home()),
                    "CLAUDLOBBY_ROOT": str(store.root), "PLANE_EMIT_DISABLED": "1"}
+    if roster is not None:
+        environment["CLAUDLOBBY_SWEEP_GENERATION"] = roster.generation
+        environment["CLAUDLOBBY_NATIVE_PYTHON"] = sys.executable
+        # Keep host order (root, flat, nested). A fleet's own channel environment
+        # never selects a host recipient. No runtime directories outside the map.
+        for root, names in sorted(roster.teams.values(), key=lambda item: (len(item[0].parts), item[0])):
+            if names:
+                command.extend([str(root / "runtime/bots"), "\n".join(names)])
+        if not roster.generation or not any(names for _, names in roster.teams.values()):
+            return "unavailable", "no published host alert recipient"
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, cwd=store.root, env=environment,
@@ -4981,7 +5035,7 @@ def _send_notice(store, door, text):
     return status, detail
 
 
-def _notify(store, subject, compose):
+def _notify(store, subject, compose, *, roster=None):
     """Post through the alert door. Return True only for carrier acceptance. Never raise (#2702)."""
     note = None
     try:
@@ -4990,7 +5044,10 @@ def _notify(store, subject, compose):
         if text is None:
             return
         door, note = _notice_door(store, record)
-        status, detail = _send_notice(store, door, text)
+        if roster is None:
+            status, detail = _send_notice(store, door, text)
+        else:
+            status, detail = _send_notice(store, door, text, roster)
     except Exception as exc:  # a notice must never replace the update's own result
         status, detail = "failed", type(exc).__name__
     note = f"; {note}" if note else ""
@@ -5086,7 +5143,7 @@ def _last_run_ended(installation, record):
     return max(point["at"] for point in _run_points(record))
 
 
-def remind_unfinished(installation):
+def remind_unfinished(installation, *, roster):
     """Tell the people whom the update's own alert went to, once a day, that it is still unfinished (#2737).
 
     Every team's pulse calls this, and they share one mark for the update. Its lock is held while the reminder is
@@ -5128,7 +5185,10 @@ def remind_unfinished(installation):
         except OSError as exc:
             _say(f"claudlobby update: no reminder was sent, because its mark cannot be written: {type(exc).__name__}")
             return False
-        if not _notify(store, "this update is still unfinished", compose):
+        if roster is None:
+            _say("claudlobby update: no reminder was sent without a published roster")
+            return False
+        if not _notify(store, "this update is still unfinished", compose, roster=roster):
             return False
         write(_epoch())
     return True

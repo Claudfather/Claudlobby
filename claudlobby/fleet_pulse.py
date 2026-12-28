@@ -17,7 +17,7 @@ import time
 
 from .config import FLEET_PULSE_TIMEOUT_RANGE
 from .context import native_environment
-from .standalone.installation import UNIT_STARTED_ENV, bots_not_put_back, job_descriptor
+from .standalone.installation import UNIT_STARTED_ENV, InstallationError, bots_not_put_back, job_descriptor, sweep_roster
 from .operation_context import resolve_operation_scope
 from .runtime_admission import mutation_admission, runtime_release_id, runtime_provenance, bound_runtime_release
 
@@ -208,11 +208,11 @@ def _not_put_back(installation, bots: Path) -> str:
         return ""
 
 
-def _remind(installation) -> None:
+def _remind(installation, roster) -> None:
     """The daily reminder of an unfinished update, which every team's pulse looks after. It never costs a sweep."""
     from .git_update import remind_unfinished
     try:
-        remind_unfinished(installation)
+        remind_unfinished(installation, roster=roster)
     except Exception as exc:
         print(f"fleet-pulse: the daily reminder of an unfinished update failed: {type(exc).__name__}", file=sys.stderr)
 
@@ -228,15 +228,23 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
         if native != destination.paths.package.runtime_native / "fleet-pulse.sh":
             raise FleetPulseError("pulse owner differs from the selected release",
                                   code="release_mismatch")
-        env = {**os.environ, **native_environment(destination.paths, current=release),
-               "CLAUDLOBBY_FLEET": destination.fleet.name,
-               "CLAUDLOBBY_PRIVATE_PULSE_RUNTIME": "1",
-               "CLAUDLOBBY_UPDATE_HELD_BOTS": _not_put_back(release.installation, destination.paths.runtime_bots)}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDLOBBY_SWEEP_")}
+        env.update(native_environment(destination.paths, current=release),
+                   CLAUDLOBBY_PRIVATE_PULSE_RUNTIME="1",
+                   CLAUDLOBBY_UPDATE_HELD_BOTS=_not_put_back(release.installation, destination.paths.runtime_bots))
+        try:
+            roster = sweep_roster(release.installation, release.snapshot)
+            if (os.environ.get(UNIT_STARTED_ENV, "").partition(" ")[0] == str(os.getpid())
+                    and os.environ.get("CLAUDLOBBY_SWEEP_GENERATION", roster.generation) != roster.generation):
+                raise InstallationError("published supervision roster changed after scheduled admission")
+            env.update(roster.environment(destination.fleet.name, env.get("FLEET_ROOT")))
+        except InstallationError as exc:
+            raise FleetPulseError(str(exc)) from exc
         summary_path = (destination.paths.root / "state/pulse" /
                         f"{destination.fleet.name}.pulse-summary.txt")
         pulse = destination.fleet.fleet_pulse
         # Beside the sweep: a carrier that does not answer takes nothing of the sweep's time.
-        reminder = threading.Thread(target=_remind, args=(release.installation,), daemon=True)
+        reminder = threading.Thread(target=_remind, args=(release.installation, roster), daemon=True)
         reminder.start()
         try:
             summary, stderr_tail, returncode = _sweep([str(native), destination.fleet.name], env,
@@ -247,6 +255,8 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
         finally:
             reminder.join()
         if returncode:
+            if "published supervision roster" in stderr_tail:
+                raise FleetPulseError("published supervision roster changed or unavailable", effect_attempted=True)
             raise FleetPulseError("private fleet pulse failed; inspect its events and state/pulse summary",
                                   effect_attempted=True)
         return FleetPulseResult(destination.fleet.name, runtime_release_id(release), summary_path,
