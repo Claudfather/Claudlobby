@@ -444,7 +444,7 @@ read -r finish
 
 @pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
                                  "pane", "other_account", "missing_env", "missing_conf", "missing_tier",
-                                 "skill", "link", "mount", "nested", "flags", "alias", "plugins", "lost_plugin"])
+                                 "charter", "skill", "link", "mount", "nested", "flags", "alias", "plugins", "lost_plugin"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
 
@@ -472,8 +472,12 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
         account.symlink_to(trust)
     default = Path.home() / ".claude/settings.json"
     selected = default if cut == "other_account" else account
-    builder = ConfigPlanBuilder(installation.data_root, ("example",),
-                                effects={"restore_accounts": {str(directory): str(selected)}})
+    charter = account.parent / "charter.md"
+    charter.write_text("Reviewed mission.")
+    builder = ConfigPlanBuilder(installation.data_root, ("example",), effects={
+        "restore_accounts": {str(directory): str(selected)},
+        "restore_charters": {str(directory): str(charter)}})
+    builder.input(charter)
     builder.input(account)
     if cut == "other_account":
         builder.input(default)
@@ -530,7 +534,8 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
         (account.parent / "plugins").mkdir()
         (account.parent / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {
             "example@test": [{"scope": "user", "installPath": str(plugin.parent.parent)}]}}))
-    process = start(CLAUDE_CONFIG_DIR=str(account.parent), COMMON=str(scripts / "lib-common.sh"),
+    process = start(CLAUDE_CONFIG_DIR=str(account.parent), FLEET_MISSION_FILE=str(charter),
+                    COMMON=str(scripts / "lib-common.sh"),
                     CUT=cut, body="\n".join(["""set -euo pipefail
 . "$COMMON"
 . "$LIB_DIR/runtime-admission.sh"
@@ -560,6 +565,8 @@ seed_claude_profile "$BOT_DIR"
             link.symlink_to(replacement)
         elif cut == "lost_plugin":
             plugin.unlink()
+        elif cut == "charter":
+            charter.write_text("Later mission.")
         elif cut == "skill":
             skill.write_bytes(b"changed")
         elif cut in {"mount", "nested"}:

@@ -1677,8 +1677,21 @@ def mount_destination(source: Path) -> dict | None:
         return None
 
 
+def _check_restored_input(plan, path, label):
+    policy = plan["inputs"][os.path.abspath(path)]["state"]
+    resolved = path.resolve()
+    expected = policy["node"]
+    target = os.readlink(path) if path.is_symlink() else None
+    if str(resolved) != policy["resolved"] or target != expected.get("target"):
+        raise FencedError(f"{label} changed during restore")
+    if target is not None:
+        expected = expected["content"]
+    if expected["kind"] != "absent" or resolved.exists() or resolved.is_symlink():
+        _check_restored_file(resolved, expected, label)
+
+
 def _restored_start(installation, record, directory, environment):
-    """Verify the specific bot's selected account and published files before launch."""
+    """Verify the specific bot's live inputs and published files before launch."""
     render = installation.data_root / "state/update-work/render/render.json"
     raw = _path(render).read_bytes()
     if hashlib.sha256(raw).hexdigest() != record["config_fingerprint"]:
@@ -1687,16 +1700,12 @@ def _restored_start(installation, record, directory, environment):
     plan = json.loads(raw)
     if plan["effects"]["restore_accounts"][str(directory)] != str(account):
         raise FencedError("selected account changed during restore")
-    policy = plan["inputs"][str(account)]["state"]
-    resolved = account.resolve()
-    expected = policy["node"]
-    target = os.readlink(account) if account.is_symlink() else None
-    if str(resolved) != policy["resolved"] or target != expected.get("target"):
-        raise FencedError("account settings changed during restore")
-    if target is not None:
-        expected = expected["content"]
-    if expected["kind"] != "absent" or resolved.exists() or resolved.is_symlink():
-        _check_restored_file(resolved, expected, "account settings")
+    _check_restored_input(plan, account, "account settings")
+    charter = plan["effects"].get("restore_charters", {}).get(str(directory))
+    if charter is not None:
+        if environment.get("FLEET_MISSION_FILE") != charter:
+            raise FencedError("selected charter changed during restore")
+        _check_restored_input(plan, Path(charter), "fleet charter")
 
     for output in record["candidate_config"]["owned_outputs"]:
         path, expected = Path(output["target"]), output["state"]

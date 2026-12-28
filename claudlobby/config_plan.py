@@ -64,7 +64,8 @@ def _absolute(path: Path) -> Path:
 
 def check_launch_overrides(values):
     """A restore has one approved account, command and plugin selection."""
-    for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_FLAGS", "FLEET_PLUGINS_REQUIRED", "FLEET_PLUGIN_STARTUP_POLICY"):
+    for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_FLAGS", "FLEET_MISSION_FILE",
+                "FLEET_PLUGINS_REQUIRED", "FLEET_PLUGIN_STARTUP_POLICY"):
         if key in values:
             raise ConfigInputChanged(f"remove the {key} override before updating and use the fleet settings")
 

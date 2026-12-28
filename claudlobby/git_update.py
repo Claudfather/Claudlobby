@@ -5041,7 +5041,8 @@ def stopped_view(record):
         return {"message": _restart_notice_failed(record), "next": f"{_CONTINUE} --expected-request {record['request_id']}"}
     if record.get("settings_review") and record.get("awaiting_review"):
         if record.get("settings_confirmation"):
-            return {"message": "Settings confirmed. Check independent canary approval and the original request.",
+            advice = " Check independent canary approval." if "promotion" in record else ""
+            return {"message": "Settings confirmed." + advice,
                     "next": f"{_CONTINUE} --expected-request {record['request_id']}"}
         return {"message": "Settings need review. Nothing has stopped.", "next": "claudlobby config apply"}
     error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
@@ -6017,6 +6018,13 @@ def _progress_state(frame, record, observation, now):
     if not dispatch:
         if record.get("mission_refused"):
             return "refused", "review"
+        if record.get("update_intent") == "settings":
+            if phase == "done" and record.get("declined_render"):
+                frame["stopped"] = "Proposal closed without publication. Review again with claudlobby config apply."
+                return "refused", "review"
+            if record.get("awaiting_review"):
+                frame["stopped"] = stopped_view(record)["message"]
+                return "awaiting_review", "review"
         if team_preparation(record) or record.get("initialization_scope") is not None:
             return "setup", "return_to_setup"
         if phase == "quiesce" and record.get("finalized") and record.get("conversion_scope"):
@@ -6619,7 +6627,7 @@ def _follow_progress(installation, args, *, stay=False, final_only=False):
             if final_only and not again:
                 args.final_frame = frame
                 said, code = _last_words(installation, frame, away)
-                if code and not args.json:
+                if code and not args.json and (state == "health_issues" or frame["next"] == "continue"):
                     print(said, flush=True)
                 if state == "request_changed" and frame["stopped"]:
                     raise SettingsDeclined(said)  # Exact closure receipt, not the restored predecessor.
@@ -6656,7 +6664,7 @@ def _follow_progress(installation, args, *, stay=False, final_only=False):
             previous = change
             time.sleep(min(15, 2 * 2**failures))
     except KeyboardInterrupt:
-        if stay:
+        if stay and not final_only:
             print(f"\nOnly the watching has ended. The update goes on by itself. To watch it again: {_WATCH}",
                   file=sys.stderr)
         elif not args.json:
@@ -7032,7 +7040,9 @@ def _settings_result(args, outcome, code, message, *, next_step=None, **details)
         print(json.dumps(data, separators=(",", ":")))
     elif message:
         print(message)
-        if code and args.expected_request:
+        if next_step == "inspect" and args.expected_request:
+            print(f"claudlobby host update status --progress --expected-request {args.expected_request}")
+        elif code and args.expected_request:
             print(f"Request {args.expected_request}")
     return code
 
@@ -7140,17 +7150,17 @@ def _settings_cli(installation, argv, *, deciding):
         if code == 6 and final.get("next") == "continue":
             return _settings_result(args, "incomplete", 6, "", next_step="continue")
         outcome = {7: "conflict", 130: "interrupted"}.get(code, "incomplete")
-        return _settings_result(args, outcome, code, "Inspect claudlobby host update status --progress.",
+        return _settings_result(args, outcome, code, "Check the original request before continuing.",
                                 next_step="inspect")
     except SettingsDeclined:
         return _settings_result(args, "declined" if approve is False else "stale", 6,
                                 "Proposal closed. Settings remain pending. Review again with claudlobby config apply.",
                                 next_step="review")
     except NotContinuable:
-        return _settings_result(args, "conflict", 7, "Check the original request with claudlobby host update status.",
+        return _settings_result(args, "conflict", 7, "Request or decision conflict. Check the original request.",
                                 next_step="inspect")
     except KeyboardInterrupt:
-        return _settings_result(args, "interrupted", 130, "Inspect the original request with claudlobby host update status.",
+        return _settings_result(args, "interrupted", 130, "Interrupted. Check the original request.",
                                 next_step="inspect")
     except (UpdateError, OSError, ValueError):
         if args.revision and args.expected_request:
@@ -7170,7 +7180,7 @@ def _settings_cli(installation, argv, *, deciding):
                     return _settings_result(args, "canary_required", 6,
                         "Verify the independent canary decision before continuing the original request.",
                         next_step="review_canary")
-        return _settings_result(args, "refused", 6, "Check the review and claudlobby host update status before continuing.",
+        return _settings_result(args, "refused", 6, "Check the review and update status before continuing.",
                                 next_step="inspect")
 
 

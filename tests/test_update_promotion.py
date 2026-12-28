@@ -997,6 +997,22 @@ def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monke
     assert case.dispatches == before and not read_update(case.installation)["maintenance"]
     assert manifest.read_bytes() == later
 
+    # A lost reply must be recoverable even if a healthy predecessor is current again.
+    request = held["request_id"]
+    code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                    "--progress", "--expected-request", request)
+    assert frame["request_id"] == request
+    if interrupted:
+        assert read_update(case.installation)["request_id"] != request
+        assert code == 7 and frame["state"] == "request_changed" and "was closed" in frame["stopped"]
+    else:
+        assert code == 6 and frame["state"] == "refused" and frame["next"] == "review"
+    argv = ["--root", str(case.root), "host", "update", "continue",
+            "--expected-request", request, "--approve", held["review"]]
+    assert git_update._settings_cli(case.installation, argv, deciding=True) == 7
+    assert f"host update status --progress --expected-request {request}" in capsys.readouterr().out
+    assert case.dispatches == before
+
 
 @pytest.mark.parametrize("live_charter", [False, True])
 def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, monkeypatch, live_charter):
@@ -1050,6 +1066,7 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
         case.settings.write_bytes(next_host)
         local_rule.write_text("# Local rule\nLater wording.\n")
         if live_charter:
+            assert set(plan.effects["restore_charters"].values()) == {str(charter)}
             charter.write_text("# Charter\nLater mission.\n")
         return publish(plan, store)
 

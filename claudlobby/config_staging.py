@@ -331,6 +331,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     guard_manifests = []
     source_digests = {}
     accounts = {}
+    charters = {}
     restore_levels = set()
     levels, tier_order = {}, {}
 
@@ -380,6 +381,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                 check_launch_overrides(bot.secret_files)
                 restore_levels.add(str(directory / ".env"))
                 accounts[str(directory)] = str(account)
+                if fleet.mission_file:
+                    charters[str(directory)] = str(paths.fleet_config_dir / fleet.mission_file)
                 try:
                     verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
                 except ValueError as exc:
@@ -432,7 +435,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     }
     if update_intent is not None:
         builder.effects.update(update_intent=update_intent, restore_accounts=accounts,
-                               restore_levels=sorted(restore_levels))
+                               restore_charters=charters, restore_levels=sorted(restore_levels))
     committed_trees = {}
     if edited_path is not None:
         builder.effects["authored_edit"] = str(edited_path)
@@ -489,8 +492,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         overlays = [d for c in contexts for d in
                     (c.paths.overlay_library, c.paths.legacy_overlay_voices, c.paths.overlay_templates)]
         authored = {path for path in builder.inputs if any(Path(path).is_relative_to(d) for d in overlays)}
-        authored.difference_update(os.path.abspath(c.paths.fleet_config_dir / c.fleet.mission_file)
-                                   for c in contexts if c.fleet.mission_file)
+        authored.difference_update(map(os.path.abspath, charters.values()))
         builder.effects["settings_sources"] = sorted(authored)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
