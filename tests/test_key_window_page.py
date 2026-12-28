@@ -14,7 +14,7 @@ import subprocess
 import pytest
 
 from claudlobby import key_window, pasted_keys
-from claudlobby.plane import key_process, owner_key_window
+from claudlobby.plane import key_page, key_process, owner_key_window
 from tests.fixtures.fake_provider import fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY
 from tests.test_connector_key_addresses import HA, NEW, URL, home  # noqa: F401 - a fixture
@@ -22,7 +22,7 @@ from tests.test_connector_keys import crew  # noqa: F401 - a fixture
 from tests.test_connector_keys_set import NEW_TOKEN, PH_KEY, POSTHOG, pair, posthog  # noqa: F401 - fixtures
 from tests.test_key_window import WRONG, Page, _host, page  # noqa: F401 - a fixture
 
-FOLDER = Path(owner_key_window.__file__).with_name("key_window")
+FOLDER = Path(key_page.__file__).with_name("key_window")
 PROGRAM = (FOLDER / "window.js").read_text()
 TOKEN_OF_IT = "t" * 43
 PC = "studio-pc"
@@ -38,14 +38,17 @@ CHECKED = {"state": "checked", "left": [], "saved_already": False, "number": 1, 
 FIELD = f"the-{KEY}"
 
 
-def shown(answers: list, *does: dict, token: str = TOKEN_OF_IT) -> tuple[list[dict], list[dict]]:
+def shown(answers: list, *does: dict, token: str = TOKEN_OF_IT, host: str = f"{PC}.example.test") -> tuple[list[dict], list[dict]]:
     """What stood on the page at first and after each thing that the person did, and what it asked."""
     done = subprocess.run(["node", str(Path(__file__).with_name("fixtures") / "key_page.mjs")], input=json.dumps(
-        {"source": PROGRAM, "token": token, "answers": answers, "does": does}), capture_output=True, text=True, timeout=60)
+        {"source": PROGRAM, "token": token, "host": host, "answers": answers, "does": does}), capture_output=True, text=True,
+        timeout=60)
     assert done.returncode == 0, done.stderr
     told = json.loads(done.stdout)
     for view in told["views"]:  # a value that is not there must not become a word
         assert not re.search(r"undefined|\bnull\b|NaN|\[object", "\n".join(view["text"])), view["text"]
+    # The door refuses cookies, and those of any other web app on the computer would come along.
+    assert {one.get("credentials") for one in told["asked"]} <= {"omit"}
     return told["views"], told["asked"]
 
 
@@ -259,7 +262,7 @@ def test_how_each_bot_stands(standing, says):
 
 def test_every_way_a_bot_can_stand_and_every_state_has_its_words():
     """The page falls back on one general line, so a new one would not be seen to lack its own."""
-    source = {module: Path(module.__file__).read_text() for module in (key_window, key_process, owner_key_window)}
+    source = {module: Path(module.__file__).read_text() for module in (key_window, key_process, key_page, owner_key_window)}
     told = re.findall(r'(?:"state": |_tell\()"(\w+)"', "".join(source.values()))
     states = {*told, "closed", "refused"}
     views = PROGRAM.partition("const VIEWS = {")[2].partition("\n};")[0]
@@ -290,6 +293,8 @@ def test_what_was_typed_is_asked_for_again_when_it_did_not_get_through(state, ti
     views, _ = shown([READY, state], _type(NEW_KEY), {"press": "Check the key"})
     assert views[2]["title"] == title and not any(field["value"] for field in views[2]["fields"].values())
     _says(views[2], says)
+    if not views[2]["fields"]:  # so it is a view of its own, from where the window begins again unless it has ended
+        assert [button for button, _ in views[2]["buttons"]] == ([] if state.get("status") == 403 else ["Try again", "Not now"])
 
 
 def test_a_check_that_an_update_holds_up_stays_to_be_pressed_again():
@@ -328,6 +333,94 @@ def test_one_who_went_back_to_enter_it_again_is_asked_for_it_again():
                      {"press": "Enter it again"}, _type(NEW_KEY), {"press": "Check the key"})
     assert views[2]["title"] == "Look where it goes" and views[3]["title"] == views[5]["title"] == "A new key for Linear"
     _says(views[5], "Nothing was saved, and what you typed is gone.")
+
+
+# --- on the computer's own screen ---------------------------------------------------------------
+
+
+HERE = "127.0.0.1"
+CODE = "abcde fghjk"
+OPENED = {"state": "open", "token": TOKEN_OF_IT}
+LET_IN = ({"type": {"code": CODE}}, {"press": "Go on"})
+
+
+def test_the_code_is_asked_for_first_and_gives_the_page_its_token():
+    [asks, typed, ready], asked = shown([OPENED, READY], *LET_IN, token="", host=HERE)
+    assert (asks["title"], asks["focus"]) == ("Type the code from your terminal", "code")
+    assert asks["fields"]["code"]["autocomplete"] == asks["fields"]["code"]["autocapitalize"] == "off"
+    assert [asks["buttons"], typed["buttons"]] == [[["Go on", False]], [["Go on", True]]]
+    _says(asks, "It’s in the terminal where you ran the command. If you ran none, close this page.",
+          "To stop, press Ctrl-C in the terminal.")
+    assert ready["title"] == "A new key for Linear" and CODE not in json.dumps(ready)
+    assert [(one["path"], one["body"], one["headers"]["X-Key-Window"]) for one in asked] == [
+        ("/key/open", {"code": CODE}, ""), ("/key/window", {"step": "open"}, TOKEN_OF_IT)]
+
+
+@pytest.mark.parametrize("press", [{"press": "Go on"}, {"key": "Enter", "in": "code"}])
+def test_the_code_is_sent_once_for_each_press(press):
+    _, asked = shown(["never"], {"key": "Enter", "in": "code"}, {"type": {"code": "  "}}, {"key": "Enter", "in": "code"}, LET_IN[0],
+                     press, {"key": "Enter", "in": "code"}, token="", host=HERE)
+    assert [one["body"] for one in asked] == [{"code": CODE}]
+
+
+def test_a_wrong_code_is_asked_for_again():
+    views, asked = shown([{"state": "wrong_code"}, OPENED, READY], *LET_IN, *LET_IN, token="", host=HERE)
+    _says(views[2], "That isn’t the code.", "Look at the terminal, and type it again.")
+    assert views[2]["fields"]["code"]["value"] == "" and views[4]["title"] == "A new key for Linear" and len(asked) == 3
+
+
+@pytest.mark.parametrize("answer", [{"status": 403}, {"status": 400}, "gone"])
+def test_a_code_that_opens_nothing_any_more_ends_it(answer):
+    views, asked = shown([answer], *LET_IN, token="", host=HERE)
+    assert views[2]["title"] == "This window has ended" and views[2]["fields"] == {} and len(asked) == 1
+    _says(views[2], "No key was changed.", "To add a key, run the command again.")
+
+
+def test_before_the_code_there_is_nothing_to_end():
+    views, asked = shown([], LET_IN[0], {"page": "pagehide"}, token="", host=HERE)
+    assert asked == [] and views[2]["title"] == "This window is closed" and CODE not in json.dumps(views[2])
+
+
+def test_when_the_command_has_ended_the_page_does_not_go_on_asking():
+    views, asked = shown([OPENED, READY, "gone", "gone"], *LET_IN, _type(NEW_KEY), {"press": "Check the key"}, {}, token="",
+                         host=HERE)
+    assert views[4]["title"] == "No answer from this computer" and "Tailscale" not in " ".join(views[4]["text"])
+    assert views[5]["title"] == "This window has ended" and views[5]["waits"] == [] and len(asked) == 4
+    # One silence can have another reason.
+    views, _ = shown([OPENED, READY, "gone", CHECKED, "gone", {**CHECKED, "number": 2}], *LET_IN, _type(NEW_KEY),
+                     {"press": "Check the key"}, {}, {"press": "Save"}, {}, token="", host=HERE)
+    assert [view["title"] for view in views[5:]] == ["Linear accepts this key", "No answer from this computer",
+                                                     "Linear accepts this key"]
+
+
+@pytest.mark.parametrize("state, says", [
+    ({"state": "forgotten"}, "nothing was saved in that time."),
+    ({"state": "lost", "may_be_saved": False}, "Nothing was saved."),
+    ({"state": "lost", "may_be_saved": True}, "It may have been saved.")])
+def test_here_nothing_is_offered_once_the_process_has_ended(state, says):
+    """The command ends with it, so that a press could only find nobody there."""
+    checked = [OPENED, READY, CHECKED, state]
+    views, _ = shown(checked, *LET_IN, _type(NEW_KEY), {"press": "Check the key"}, {"press": "Save"}, token="", host=HERE)
+    assert views[-1]["buttons"] == [] and views[-1]["waits"] == []
+    _says(views[-1], says, "To add a key, run the command again.")
+
+
+def test_here_it_speaks_of_this_computer_in_every_state():
+    unsure = {**CHECKED, "keys": [{**CHECKED["keys"][0], "answers": [], "goes_to": []}]}
+    saved = {**CHECKED, "state": "saved", "keys": [{**CHECKED["keys"][0], "standing": [], "old": [], "keep_the_old_one": [],
+                                                    "not_looked_in": ["x"], "gaps": []}]}
+    several = {**READY, "key": None}
+    untested = {**READY, "keys": [{**READY["keys"][0], "goes_to": []}]}
+    before = [[READY], [untested], [several]]
+    after = [CHECKED, unsure, saved, {**CHECKED, "state": "found"}, {"state": "checking"}, {"state": "busy"},
+             {"state": "forgotten"}, {"state": "not_now", "before": READY}, {"status": 400}, "gone",
+             {"state": "failed", "why": "x", "is_saved": True}, {"state": "closed", "why": "x"}, {"status": 403}]
+    said = [shown([OPENED, *one], *LET_IN, token="", host=HERE)[0][2] for one in before] + [
+        shown([OPENED, READY, one], *LET_IN, _type(NEW_KEY), {"press": "Check the key"}, token="", host=HERE)[0][4]
+        for one in after]
+    for text in (text for view in said for text in view["text"]):
+        assert not re.search(r"127|in the app|Tailscale|(^|[.!?] )this computer|[a-z,] This computer", text), text
+    assert sum("his computer" in " ".join(view["text"]) for view in said) == len(said) - 1  # the last one has ended
 
 
 # --- the end ------------------------------------------------------------------------------------
@@ -380,7 +473,7 @@ def test_a_page_that_the_browser_shows_again_from_its_memory_has_ended():
 def test_a_link_that_opens_no_window_asks_for_nothing():
     [view], asked = shown([], token="")
     assert asked == [] and view["title"] == "This link no longer opens the window"
-    _says(view, "No key was changed.", "Press Add key in the app again.")
+    _says(view, "No key was changed.", "To add a key, press Add key in the app again.")
 
 
 def test_what_the_window_cannot_take_is_said_at_once_with_the_command(crew, page):  # noqa: F811
@@ -398,7 +491,7 @@ def test_the_page_writes_text_only_keeps_nothing_and_asks_no_other_address():
                   "WebSocket", "sendBeacon", "import(", ".src", "clipboard."):
         assert never not in PROGRAM, never
     assert re.findall(r"https?://[^\"'` ]+", PROGRAM) == ["http://www.w3.org/2000/svg"]
-    assert re.findall(r"fetch\(([^,]+),", PROGRAM) == ['"/key/window"']
+    assert re.findall(r"fetch\(([^,]+),", PROGRAM) == ['token ? "/key/window" : "/key/open"']
     html = (FOLDER / "window.html").read_text()
     assert re.findall(r'(?:src|href)="([^"]+)"', html) == ["/key/window.css", "/key/window.js"]
     assert not re.search(r"<style|<script(?! src)|\son\w+=|style=", html) and html.count("@TOKEN@") == 1

@@ -1692,6 +1692,25 @@ def test_the_value_is_read_as_it_is_typed_and_never_shown(person, typed, value):
     assert [signal.getsignal(one) for one in connector_keys._ENDS] == meant
 
 
+def test_what_is_typed_while_a_window_is_open_is_not_shown_and_reaches_no_shell(person):
+    """A key that somebody pastes into the terminal by mistake."""
+    meant = [signal.getsignal(one) for one in connector_keys._ENDS]
+    person.terminal.silence()
+    assert person.off() == {"ECHO"}  # so Ctrl-C ends it, as ever
+    os.write(person.mine, b"made-up-key\n")
+    typed = person.terminal._stream.fileno()
+    assert select.select([typed], [], [], 5)[0]
+    person.terminal.show()
+    assert select.select([typed, person.mine], [], [], 0.2)[0] == []
+    assert termios.tcgetattr(person.mine) == person.before
+    assert [signal.getsignal(one) for one in connector_keys._ENDS] == meant
+
+
+def test_a_terminal_that_cannot_be_silenced_stops_nothing(monkeypatch):
+    with open(os.devnull, "r+") as nothing:
+        connector_keys.Terminal(nothing).silence()
+
+
 def test_ctrl_c_ends_it_where_a_value_is_typed_too(person):
     with pytest.raises(KeyboardInterrupt):
         person.types(b"made-up\x03")
