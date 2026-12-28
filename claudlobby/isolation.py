@@ -178,13 +178,13 @@ def host_bot(bot: BotConfig, fleet: FleetConfig, paths: Paths, home: Path) -> Ho
     )
 
 
-def host_roster(fleet: FleetConfig, paths: Paths, *, home: Path) -> Roster:
+def host_roster(fleet: FleetConfig, paths: Paths, *, home: Path, published=None) -> Roster:
     """This fleet from the config being composed, and every other fleet on the
     host from its own manifest. Nobody is excluded here: excluding self is the
     rule builder's job."""
     import yaml
 
-    from .config import load_fleet
+    from .config import load_fleet, load_fleet_snapshot
     from .paths import Paths as _Paths
     from .paths import _iter_fleet_dirs
 
@@ -205,8 +205,20 @@ def host_roster(fleet: FleetConfig, paths: Paths, *, home: Path) -> Roster:
     for fleet_dir, manifest in others:
         if fleet_dir is not None:
             fleet_dirs.append(fleet_dir)
+        if published is not None:
+            # An update keeping published settings must use the *same* roster
+            # to generate the sibling deny rules and to validate them.
+            item = published.get(manifest)
+            if item is None:
+                raise ValueError("a local fleet is outside the published roster")
+            projects = item["projects"]
+            other, _ = load_fleet_snapshot(manifest, item["fleet"].encode(),
+                                           projects.encode() if projects is not None else None)
+        else:
+            other = None
         try:
-            other, _defaults = load_fleet(manifest)
+            if other is None:
+                other, _defaults = load_fleet(manifest)
         # A sibling's broken manifest must not stop this generate, and must not
         # be swallowed either: it is returned, and every reader says it. Narrow
         # to what malformed DATA raises, so a programming error still surfaces
