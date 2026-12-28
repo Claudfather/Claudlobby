@@ -4,13 +4,15 @@ The running one is Claude Code's own record of the process (``native_session.run
 reads too). The new start's is read out of the path a start would take: found by the rule a start uses
 (``fleet_claude_path``), with the bot's ``CLAUDE_BIN`` as doctor reads it. Nothing here starts ``claude``, because
 ``fleet status`` is read often and must not wait on it; a path that names no release is "not known". Doctor, run by a
-person, asks the program itself.
+person, asks the program itself. What a start takes has one limit for the whole team (``LOOK_UP_SECS``).
 """
 
 from __future__ import annotations
 
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +24,10 @@ ONLY_ITS_SHELL = "only the bot's shell can say what a start takes"
 NOT_FOUND = "no claude is found for a start"
 NOT_NAMED = "the path a start takes names no release"
 NOT_LOOKED_UP = "what a start takes could not be looked up"
+
+#: How long ``read`` waits for what a start takes, of all bots together: a bot's settings and the search for a
+#: program may each take 30 seconds, and the other looks of a status stop after 5 or 10.
+LOOK_UP_SECS = 10
 
 #: Where both installers keep a release: ``…/claude/versions/X.Y.Z``. Any other number in a path (the release of
 #: Node in an npm install, say) is not Claude Code's.
@@ -72,20 +78,40 @@ def _next_start(doctor, name, bot, paths, looked_up: dict) -> tuple[str | None, 
     return looked_up[program]
 
 
+def _next_starts(doctor, fleet, paths, names: list[str]) -> dict[str, tuple[str | None, str | None]]:
+    """The next start of those of ``names`` that were answered within ``LOOK_UP_SECS``; after it no other bot is
+    asked about. A look-up under way then is left behind, to end by its own limit."""
+    found: dict = {}
+    looked_up: dict = {}
+    until = time.monotonic() + LOOK_UP_SECS
+
+    def look():
+        for name in names:
+            if time.monotonic() >= until:
+                return
+            found[name] = _next_start(doctor, name, fleet.bots[name], paths, looked_up)
+
+    asking = threading.Thread(target=look, name="session-release", daemon=True)  # daemon: no exit waits for it
+    asking.start()
+    asking.join(LOOK_UP_SECS)
+    return found.copy()
+
+
 def read(fleet, paths, names: list[str]) -> dict[str, SessionRelease]:
     """Those of ``names`` that run Claude Code. What could not be read is None with its reason."""
+    from . import nothing_to_do  # noqa: F401 (loaded here, so that loading it is not part of the limit)
     from .claude_doctor import ClaudeCode
 
-    doctor = ClaudeCode(paths)
-    looked_up: dict = {}
+    names = [name for name in names if fleet.bots[name].agent_cli == "claude"]
+    next_starts = _next_starts(ClaudeCode(paths), fleet, paths, names)
     out = {}
     for name in names:
-        bot = fleet.bots[name]
-        if bot.agent_cli != "claude":
-            continue
-        told, running = native_session.running_version(paths.bot_runtime(name))
-        reason = None if told else GONE if told is False else NOT_TOLD
-        next_start, next_reason = _next_start(doctor, name, bot, paths, looked_up)
-        change = _change(running, next_start) if running and next_start else None
+        next_start, next_reason = next_starts.get(name, (None, NOT_LOOKED_UP))
+        try:
+            told, running = native_session.running_version(paths.bot_runtime(name))
+            reason = None if told else GONE if told is False else NOT_TOLD
+            change = _change(running, next_start) if running and next_start else None
+        except Exception:  # one odd record never ends the read for the team
+            running, reason, change = None, NOT_TOLD, None
         out[name] = SessionRelease(running, reason, next_start, next_reason, change)
     return out

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -130,6 +131,53 @@ def test_bots_with_one_program_share_one_look_up(mock_fleet, mock_paths, monkeyp
     mock_fleet.bots["bob"].env["CLAUDE_BIN"] = "/opt/bob/claude"
     read(mock_fleet, mock_paths)
     assert asked == ["", "/opt/bob/claude"]
+
+
+@pytest.mark.parametrize("silent, asked", [("alice", ["alice"]), ("bob", ["alice", "bob"])])
+def test_the_next_start_of_the_whole_team_has_one_short_limit(mock_fleet, mock_paths, monkeypatch, no_color,
+                                                             silent, asked):
+    install(mock_paths, "7.2.0")
+    running(monkeypatch, alice=(True, "7.1.0"), bob=(True, "7.1.0"))
+    monkeypatch.setattr(session_release, "LOOK_UP_SECS", 2)
+    monkeypatch.setattr(nothing_to_do, "_claude", lambda *given: mock_paths.root / "state" / "bin" / "claude")
+    answer, seen = threading.Event(), []
+
+    def program_of(self, name, bot, paths):
+        seen.append(name)
+        if name == silent:
+            answer.wait(15)  # what gives the bot's settings does not answer
+        return None, True
+
+    monkeypatch.setattr(ClaudeCode, "program_of", program_of)
+    bots = read(mock_fleet, mock_paths)
+    answer.set()
+    for thread in threading.enumerate():
+        if thread.name == "session-release":
+            thread.join(10)
+
+    unknown = release_of("7.1.0", None, None, session_release.NOT_LOOKED_UP, None)
+    known = release_of("7.1.0", None, "7.2.0", None, "newer")
+    assert bots["alice"].release == (unknown if silent == "alice" else known)
+    assert bots["bob"].release == unknown
+    assert seen == asked  # after the limit no other bot is asked about
+
+
+@pytest.mark.parametrize("odd", [OverflowError, RecursionError, (True, "7" * 5000 + ".0.0")],
+                         ids=["a process id too large", "a record nested too deep", "a number too long"])
+def test_one_odd_record_does_not_end_the_read_for_the_team(mock_fleet, mock_paths, monkeypatch, no_color, odd):
+    install(mock_paths, "7.2.0")
+
+    def version(folder):
+        if folder.name != "alice":
+            return True, "7.1.0"
+        if isinstance(odd, type):
+            raise odd("made up")
+        return odd
+
+    monkeypatch.setattr(native_session, "running_version", version)
+    bots = read(mock_fleet, mock_paths)
+    assert bots["alice"].release == release_of(None, session_release.NOT_TOLD, "7.2.0", None, None)
+    assert bots["bob"].release == release_of("7.1.0", None, "7.2.0", None, "newer")
 
 
 @pytest.mark.parametrize("old, new, change", [("7.1.9", "7.1.10", "newer"), ("7.2.0", "7.1.358", "older")])
