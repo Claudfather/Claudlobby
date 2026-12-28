@@ -51,9 +51,10 @@ upstream.
 
 NO VALUE IS EVER EMITTED here. Presence, emptiness and tier are facts about a
 credential; the credential itself is not, and this output goes into PR bodies
-and chat. One door shows more: ``connector keys`` prints a key's last four
-characters (``shown_ending``), to a person's own terminal only, so they can tell
-one key from another. A pipe, a file, ``--json`` and a bot get "set".
+and chat. Two doors show more, a key's last four characters (``shown_ending``),
+so a person can tell one key from another: ``connector keys``, to that person's
+own terminal, and the key window (``key_window.py``), to the page they typed it
+in. A pipe, a file, ``--json`` and a bot get "set".
 """
 
 from __future__ import annotations
