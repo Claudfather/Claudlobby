@@ -163,7 +163,9 @@ Three shapes, from the schema reference
   as you, and **the App needs zero permissions on the company org** for those pushes, which
   route through the host's default git helper. `orgs:` scopes `git` only: the bot's `gh` runs
   as the App in every repo unless `GH_TOKEN` or `GITHUB_TOKEN` is set, so `gh pr create` on a
-  company repo acts as the App, and fails where the App is not installed.
+  company repo acts as the App, and fails where the App is not installed. To give `gh` and `git` the
+  same login for each owner, name it in the bot's `github` line instead of `orgs:`
+  ([The GitHub login of a bot](../fleet-yaml-schema.md#the-github-login-of-a-bot)).
 
 Worked example — a fleet that works in both `AcmeBot`'s repos (as the bot) and your company
 `AcmeCorp`'s repos (as you):

@@ -41,6 +41,7 @@ from .composer import (
     compose_settings_local,
     resolve_effective_skills,
 )
+from . import github_login
 from .config import BotConfig, FleetConfig
 from .paths import Paths
 from .reference_hints import APPLY_SETTINGS
@@ -582,7 +583,8 @@ def _externals_report(
     # correctly while user.name/user.email vanish, surfacing only as
     # 'Author identity unknown' at the first commit with nothing pointing back at
     # the composed file. An absent host prerequisite belongs in the fresh-box gate.
-    if bot.git_credentials or bot.github_app:
+    git = github_login.of_git(bot)
+    if not git.plain:
         from .composer import _operator_gitconfig, _resolve_gh_executable
 
         # An App bot with a COMPOSED identity ([user] after the include) does
@@ -596,7 +598,7 @@ def _externals_report(
         # identity (#1300) covers only the App's org repos; non-App repos still
         # rely on the operator include for user.email, so a missing include
         # there is a real 'Author identity unknown' FAIL, not a WARN.
-        app_identity = bool(app and app.composes_identity and not app.orgs)
+        app_identity = bool(app and app.composes_identity and git.usual == github_login.APP)
         operator = _operator_gitconfig()
         if operator.is_file():
             findings.append(
@@ -632,13 +634,13 @@ def _externals_report(
                     "it (git config --global user.email …) or drop the declaration",
                 )
             )
-        if app:
+        if github_login.uses_app(bot):
             findings.extend(_app_key_findings(bot, paths))
         # gh fallback: emitted for git_credentials bots and org-scoped App
         # bots; a host-generic App suppresses it in the composed file, so
         # reporting it as an external would claim a dependency that is not
         # wired (coverage honesty).
-        if (gh_bin := _resolve_gh_executable()) and not (app and app.host_generic):
+        if (gh_bin := _resolve_gh_executable()) and git.usual == github_login.COMPUTER:
             findings.append(
                 Finding(
                     bot.bot_id,

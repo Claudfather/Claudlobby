@@ -43,8 +43,13 @@ check_tmux_session() { return "${STUB_SESSION_RC:-0}"; }
 # $BUSY_ONCE: busy at the first check, which deletes it, and idle after.
 bot_is_busy() { rm "${BUSY_ONCE:-}" 2>/dev/null && return 0; return "${STUB_BUSY_RC:-1}"; }
 # What the pane shows: $PANE_ONCE's text at the first look, which deletes it, and
-# $PANE after that. "held" and "menu" stand for the two states a send refuses.
-pane_capture() { cat "${PANE_ONCE:-}" 2>/dev/null && rm "$PANE_ONCE" || printf '%s' "${PANE:-}"; }
+# $PANE after that, or an empty input box. "held", "menu", "unreadable" (the look
+# fails) and "blank" (it reads nothing) stand for the states a slot waits for.
+pane_capture() {
+    local shown=${PANE:-'❯ '}
+    if [ -e "${PANE_ONCE:-}" ]; then shown=$(cat "$PANE_ONCE"); rm "$PANE_ONCE"; fi
+    case "$shown" in unreadable) return 1 ;; blank) ;; *) printf '%s' "$shown" ;; esac
+}
 pane_is_held() { [ "$1" = held ]; }
 pane_box_end_held() { return 1; }
 pane_is_menu() { [ "$1" = menu ]; }
@@ -170,9 +175,10 @@ def test_a_deferred_slot_is_sent_at_the_bots_next_idle_check(tmp_path):
     assert _notices(tmp_path) == []
 
 
-@pytest.mark.parametrize("shown, reason", [("held", "input_held"), ("menu", "menu_open")])
-def test_a_slot_waits_for_a_held_box_or_a_menu_to_clear(tmp_path, shown, reason):
-    """#3606. The first look finds text, or a menu, in the box, and the next one finds it clear."""
+@pytest.mark.parametrize("shown, reason", [("held", "input_held"), ("menu", "menu_open"),
+                                           ("unreadable", "pane_unreadable"), ("blank", "pane_unreadable")])
+def test_a_slot_waits_until_the_pane_shows_a_clear_box(tmp_path, shown, reason):
+    """#3606. The first look finds text or a menu, or it cannot read the pane, and the next one finds a clear box."""
     once = tmp_path / "pane_once"
     once.write_text(shown)
     rc, _out, err = _run(
@@ -197,6 +203,8 @@ def test_a_slot_waits_for_a_held_box_or_a_menu_to_clear(tmp_path, shown, reason)
         ({"STUB_SESSION_RC": "1"}, "session_absent"),
         ({"PANE": "held"}, "input_held"),
         ({"PANE": "menu"}, "menu_open"),
+        ({"PANE": "unreadable"}, "pane_unreadable"),
+        ({"PANE": "blank"}, "pane_unreadable"),
     ],
 )
 def test_a_slot_deferred_through_the_whole_window_is_noticed_once(tmp_path, env, reason):

@@ -391,7 +391,7 @@ def _services(reading, change: KeyChange) -> tuple[list[dict], bool]:
             its = connectors.of_origin(paths, need.origin)
             if its is not None and not its.shipped:
                 theirs = True
-            elif its is not None and (title := connectors.title(paths, need.origin.partition("/")[2])):
+            elif its is not None and (title := connectors.title(paths, its.name)):
                 found.setdefault(title, " ".join(need.description.split()))
     if change.channel:
         found.setdefault("Telegram", "")

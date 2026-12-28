@@ -22,7 +22,7 @@ import yaml
 
 log = logging.getLogger(__name__)
 
-from . import claudron_compat, connectors, dotenv, tool_resolve
+from . import claudron_compat, connectors, dotenv, github_login, tool_resolve
 from .claudron_compat import CLAUDRON_INTEGRATION_URL, MigrationReader
 from .config import (
     _RETIRED_BOT_KEYS,
@@ -86,17 +86,18 @@ def _env_has_value(effective_env: dict[str, str], var: str) -> bool:
     return bool(effective_env.get(var))
 
 
-def _git_config_probe(operator: Path, *query: str):
+def _git_config_probe(operator: Path | None, *query: str):
     """One ``git config --file <operator> --includes <query...>`` run, or None
-    when the file or git is absent. ``--includes`` is NON-OPTIONAL and lives
+    when the file or git is absent. Without ``operator`` it asks the computer's
+    system-wide settings. ``--includes`` is NON-OPTIONAL and lives
     here so no probe can drop it: it is off by default for ``--file`` reads
     but ON when git reads the same file as global config — which is exactly
     how the bot will read it — so omitting it silently under-detects anything
     living one [include] deeper."""
-    if not operator.is_file() or not shutil.which("git"):
+    if operator and not operator.is_file() or not shutil.which("git"):
         return None
     return subprocess.run(
-        ["git", "config", "--file", str(operator), "--includes", *query],
+        ["git", "config", *(["--file", str(operator)] if operator else ["--system"]), "--includes", *query],
         capture_output=True,
         text=True,
     )
@@ -133,28 +134,38 @@ def _operator_git_identity_problem() -> str | None:
     return None
 
 
-def _operator_reverse_insteadof() -> str | None:
-    """An ssh-forcing GitHub rewrite in the operator gitconfig, or None.
+#: The key of a git rewrite whose target is an SSH address: ``ssh://…`` or ``[user@]host:…``.
+_SSH_TARGET = re.compile(r"url\.(?:[a-z+]*ssh[a-z+]*://|[^/:]+:(?!//))", re.IGNORECASE)
+
+
+def _ssh_rewrites() -> list[tuple[str, bool, str]]:
+    """The ssh-forcing GitHub rewrites in the system-wide and the operator's git config: the addresses each takes,
+    whether git reads it before a bot's own gitconfig, and the words for it.
 
     The composed App routing works over https; a
     ``url."git@github.com:".insteadOf = https://github.com/`` (or
     ``pushInsteadOf``) in the INCLUDED operator config rewrites https remotes
     to ssh BEFORE the credential layer runs, bypassing it entirely (D6).
-    Single-pass rewriting means nothing composable can undo it — the only
-    honest handling is naming it at validate time. Same delegation posture as
+    Rewriting is single-pass, and that routing stands after the include, so it
+    cannot undo one: it is named at validate time. What a ``github`` line
+    composes stands before the include (``github_login.git_addresses``) and
+    gives way to a longer one, and to one as long in the system-wide config,
+    which git reads first. Same delegation posture as
     ``_operator_git_identity_problem``: ask git, never hand-parse the file.
     """
     from .composer import _operator_gitconfig  # local: composer imports config, not us
 
-    operator = _operator_gitconfig()
-    probe = _git_config_probe(operator, "--get-regexp", r"url\..*\.(push)?insteadof")
-    if probe is None or probe.returncode != 0:
-        return None  # unprobeable, or no insteadOf config at all
-    for line in probe.stdout.splitlines():
-        key, _, value = line.partition(" ")
-        if "git@github.com" in key.lower() and "https://github.com" in value.lower():
-            return f"{operator} carries '{key} = {value}'"
-    return None
+    found: dict[str, tuple[str, bool, str]] = {}
+    for operator in (None, _operator_gitconfig()):
+        probe = _git_config_probe(operator, "--get-regexp", r"url\..*\.(push)?insteadof")
+        if probe is None or probe.returncode != 0:
+            continue  # unprobeable, or no insteadOf config at all
+        for line in probe.stdout.splitlines():
+            key, _, value = line.partition(" ")
+            if _SSH_TARGET.match(key) and ("https://github.com" in value.lower() or value.startswith(github_login.GITHUB)):
+                where = operator or "the system-wide git config"
+                found.setdefault(value, (value, operator is None, f"{where} carries '{key} = {value}'"))
+    return list(found.values())
 
 
 #: The root checkout's lib/ is retired (#1989); hook commands there run beside the release's copy (#2062).
@@ -707,21 +718,18 @@ def _validate_bots(
     # and only when some bot actually declares git_credentials.
     git_identity_problem = (
         _operator_git_identity_problem()
-        if any(
-            b.git_credentials or b.github_app for b in fleet.bots.values()
-        )
+        if any(not github_login.of_git(b).plain for b in fleet.bots.values())
         else None
     )
     # D6 (App-auth P3): an operator ~/.gitconfig carrying an ssh-FORCING
     # rewrite (url."git@github.com:".insteadOf/pushInsteadOf = https://...)
-    # defeats the whole composed credential layer — URL rewriting is
-    # single-pass, so the composed git@→https rule cannot chain to undo it.
-    # Nothing composable fixes it; a warning at validate time is the only
-    # place the failure points back to its cause. Probed once per run.
-    reverse_insteadof_problem = (
-        _operator_reverse_insteadof()
-        if any(b.github_app for b in fleet.bots.values())
-        else None
+    # defeats the composed App routing — URL rewriting is single-pass, so its
+    # git@→https rule cannot chain to undo it. A warning at validate time is
+    # the only place the failure points back to its cause. Probed once per run.
+    ssh_rewrites = (
+        _ssh_rewrites()
+        if any(b.github_app or github_login.named(b) and not github_login.of_git(b).plain for b in fleet.bots.values())
+        else []
     )
     # Vault resolution is a full walk-up + scan per call, and `claudron_vault_path`
     # falls back to a fleet-wide default (config.py) — so every bot in a fleet
@@ -1313,20 +1321,51 @@ def _validate_bots(
                 bot_name,
             )
 
+        # The login that a `github` line names (#3402). It never gives way to another one, so what is missing
+        # stops the bot's `gh` and `git` there. Nothing here stops the bot.
+        line, app = github_login.named(bot), bot.github_app
+        for owner, env_name in (line.keys if line else {}).items():
+            if not _env_has_value(effective_env, env_name):
+                report.warn(
+                    "env-unset",
+                    f"bot '{bot_name}': {env_name}, the GitHub login that its `github` line names"
+                    f"{'' if owner == '*' else f' for {owner}'}, is not set in any tier of .env. `gh` and `git` refuse "
+                    f"there until it is, and use no other login. A person sets it with: "
+                    f"claudlobby --fleet {fleet.name} connector keys set {env_name}",
+                    key=env_name,
+                )
+        if line and not line.plain:
+            has_identity = bot.projects or line.usual == github_login.APP and app and app.composes_identity
+            if git_identity_problem and not has_identity:
+                shared.add("git-identity", "commits have this computer's git identity for want of another, but "
+                           f"{git_identity_problem}, so they fail 'Author identity unknown'", bot_name)
+            apart = {owner.lower(): login for owner, login in line.apart.items()}
+            for taken, read_first, rewrite in ssh_rewrites:
+                ours = next((way for way in github_login.GITHUB if taken.startswith(way)), None)  # git tells capitals apart
+                if ours is None or len(taken) + read_first <= len(ours):
+                    continue
+                owner, whole, _rest = taken[len(ours):].lower().partition("/")
+                logins = [apart.get(owner, line.usual)] if whole else [
+                    line.usual, *(login for name, login in apart.items() if name.startswith(owner))]
+                if any(login != github_login.COMPUTER for login in logins):
+                    shared.add("git-rewrite", "the GitHub login of a `github` line is defeated by this computer's git "
+                               f"settings: {rewrite}. That sends git to SSH there, which no key or App can sign in to. "
+                               "Remove it", bot_name)
+
         # GitHub App routing (App-auth P3 #1273) — all warn, never fail.
-        app = bot.github_app
-        if app:
+        if github_login.uses_app(bot):
             for var_name in GITHUB_APP_ENV_VARS:
                 if not _env_has_value(effective_env, var_name):
                     report.warn(
                         "env-unset",
-                        f"bot '{bot_name}': github_app routing requires {var_name}, "
-                        f"not set in any tier of .env — the composed helper will "
+                        f"bot '{bot_name}': {'github_app routing' if line is None else 'its GitHub App login'} "
+                        f"requires {var_name}, not set in any tier of .env — the composed helper will "
                         f"fail loudly (quit=1) at the first git auth; set it, or "
                         f"run claudlobby host github-app setup (its config-file fallback "
                         f"covers operator shells only, never bot sessions)",
                         key=var_name,
                     )
+        if app:
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (
                     ("slug", "bot_user_id") if app.slug else ("bot_user_id", "slug")
@@ -1338,6 +1377,7 @@ def _validate_bots(
                     f"commits will carry the operator identity (get both from "
                     f"claudlobby host github-app setup output)"
                 )
+        if app and line is None:
             if git_identity_problem and not app.composes_identity:
                 shared.add(
                     "git-identity",
@@ -1359,11 +1399,11 @@ def _validate_bots(
                         f"identity substitution the wrapper exists to stop)",
                         key=shadow,
                     )
-            if reverse_insteadof_problem:
+            if https := [rewrite for taken, _first, rewrite in ssh_rewrites if "https://github.com" in taken.lower()]:
                 shared.add(
                     "git-rewrite",
-                    f"github_app routing is defeated by the "
-                    f"operator gitconfig: {reverse_insteadof_problem} — an "
+                    f"github_app routing is defeated by this computer's "
+                    f"git settings: {https[0]} — an "
                     f"ssh-forcing rewrite bypasses the credential layer entirely "
                     f"(URL rewriting is single-pass; the composed git@->https "
                     f"rule cannot undo it); remove it or scope it away from "

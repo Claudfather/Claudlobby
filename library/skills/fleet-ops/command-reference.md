@@ -402,6 +402,21 @@ number, at most 1440). For a recipient that is not free the answer reads
 in once when it is free, and `message receipt` and `request show` have it under
 `waiting`. If it does not go in, the framework tries for a day to tell the sender why.
 
+The same text to several bots of one team is one command with `--to` for each, up to 10:
+
+```bash
+claudlobby --json message send --to WORKER_A --to WORKER_B --text "A note for both" --request-id UUID
+```
+
+Each gets a message of its own, one after the other. `data.recipients` has the request
+ID, the message ID and the `delivery` of each, and `request show UUID` has them later. If
+one name is wrong or belongs to another team, nobody gets the message. The exit is 0 when
+every message is received or held. After 90 seconds no further send begins, and the one
+that runs goes to its end: with many bots, give the call a longer shell limit. Those left
+read `not_started`, and the exit is 8 when nothing else went wrong. The same command with
+the same UUID goes on with them, with `--retry-uncertain` it also tries those that read
+`failed`, and nobody gets the message twice.
+
 `message show` tells the bot that sent a message, and an operator, the request ID it
 was sent with: `data.message.request_id`, null where none is recorded.
 

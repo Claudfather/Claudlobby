@@ -62,7 +62,7 @@ A script gets the same answer as JSON, with `"dispatch": "nothing_to_do"` and th
 
 An installation enrolled in [managed Git render review](git-render-review.md) holds a preflighted proposal for an explicit operator decision. Continuing rechecks that exact proposal. Changed inputs require a fresh render and approval.
 
-**If the restart notice is incomplete**, check `host update status --progress`. The bots can be back up while the last job change is unfinished. Wait while the original worker is running. When status advises continuation, run `host update continue --expected-request UUID` with the original request ID. On new requests this verifies the committed settings and finishes only the outstanding notice, without restarting the bots again. If the updater cannot verify ownership, inspect the original installation. Older requests without notice recovery keep their original instructions.
+**If the restart notice is incomplete** after an ordinary `host update apply`, the update is finished all the same: its record says what could not be done, and the next update tries again. Only a request that updates the software or the settings alone keeps the notice open under its own ID. For such a request, check `host update status --progress`. The bots can be back up while the last job change is unfinished. Wait while the original worker is running. When status advises continuation, run `host update continue --expected-request UUID` with the original request ID. This verifies the committed settings and finishes only the outstanding notice, without restarting the bots again. If the updater cannot verify ownership, inspect the original installation. The version that came with #4183 keeps the notice open after an ordinary update as well: on a computer that still runs it, the same `continue` is needed once before the next update.
 
 **Once, on a computer set up with a version from before #3699:** with the team running, run this right before the `host update apply` that brings #3699 in. INSTALLATION is `update.installation` in `host update status`.
 
@@ -1069,7 +1069,8 @@ and its transcript stays on disk. The restart succeeds only once SessionStart
 has confirmed the new UUID. Every fresh UUID, this one included, first submits
 `SESSION_RESUME_COMMAND` when the handoff is under `RESUME_MAX_AGE_S` (86400 s)
 old, then the authored startup prompt. The handoff is the one the replaced
-session saved (the renewal records which session it replaced): its own
+session saved (the renewal records which session it replaced and passes over one
+that was given nothing): its own
 `R/sessions/<native session ID>/handoff.md` (R is the bot's `CLAUDNA_STATE_DIR`, `<bot dir>/data/claudna`) when it has one, else
 `.claude/session.md`. A self restart into a fresh
 session also requires a handoff under 300 s old, when it is requested and again
@@ -1086,8 +1087,20 @@ launchd job relaunching) is first stopped as `bot stop --now` stops it, without 
 record, so the command is `bot stop --now` then `bot start --fresh` in one; a unit left
 `failed` starts directly. A launchd job waiting to relaunch (`state = spawn
 scheduled`, no PID) reads `activating`, as systemd shows the same wait, and this
-update's parking recheck still refuses it outside a restore. Nothing starts a new
+update's parking recheck still refuses it outside a restore. Nothing replaces a
 conversation by itself; a person decides (#2713).
+
+A start can be cut off after Claude Code came up and before the start typed anything.
+That session holds no conversation: Claude Code writes the transcript with the first
+input. So the next start retains a new UUID as `--fresh` does and submits the resume
+command and the authored startup prompt, when three things hold: the file by which a
+start says that its input is not in yet is still there
+(`state/pane-send/<socket>--<session>.starting`), no input reached the bot since that
+start, and the receipt holds no checkpoint. Otherwise it refuses as above, also when
+that file did not reach the disk before a power cut. A session that was given anything
+is continued, and its startup prompt can be missing. A `CUT_OFF` line in `startup.log`
+names both cases. Two starts cut off in a row page once (`start_cut_off`), except while
+systemd retries them: `crash_loop` names that.
 
 Missing or invalid transcript/session evidence refuses before stopping a running
 bot. For a running pre-feature bot without a receipt, the same checkpoint owner

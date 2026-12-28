@@ -80,7 +80,7 @@ discover_vaults() {
 # The envelope is parsed as JSON, never grepped: #142 is about this door's text
 # being success-shaped, so reading the text would inherit the bug it reports.
 _envelope_field() {   # <json> <dotted-key> <default>
-    printf '%s' "$1" | python3 -S -E -c '
+    printf '%s' "$1" | python3 -I -S -c '
 import json,sys
 raw=sys.stdin.read()
 key=sys.argv[1]; default=sys.argv[2]
