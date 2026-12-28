@@ -377,6 +377,14 @@ def test_ctrl_c_during_the_save_finishes_that_and_restarts_no_further_bot(crew, 
     assert read(crew.level)[KEY] == NEW_KEY and _events(crew, "key_changed")
 
 
+@pytest.mark.parametrize("state, is_done", [
+    ({"state": "started", "step": "enter"}, False), ({"state": "started", "step": "save"}, True), ({"state": "saving"}, True),
+    ({"state": "restarting", "is_saved": True}, True), ({"state": "lost", "may_be_saved": True}, True),
+    ({"state": "lost", "may_be_saved": False}, False), ({"state": "refused", "is_saved": False}, False)])
+def test_a_save_that_has_begun_counts_as_a_change(state, is_done):
+    assert connector_keys_window._Window.is_done.fget(SimpleNamespace(state=state)) is is_done
+
+
 def test_a_second_ctrl_c_does_not_say_that_nothing_changed(crew, window, fake):  # noqa: F811
     crew.slow_restart.touch()
 

@@ -293,6 +293,8 @@ def test_what_was_typed_is_asked_for_again_when_it_did_not_get_through(state, ti
     views, _ = shown([READY, state], _type(NEW_KEY), {"press": "Check the key"})
     assert views[2]["title"] == title and not any(field["value"] for field in views[2]["fields"].values())
     _says(views[2], says)
+    if not views[2]["fields"]:  # so it is a view of its own, from where the window begins again unless it has ended
+        assert [button for button, _ in views[2]["buttons"]] == ([] if state.get("status") == 403 else ["Try again", "Not now"])
 
 
 def test_a_check_that_an_update_holds_up_stays_to_be_pressed_again():
@@ -345,6 +347,7 @@ LET_IN = ({"type": {"code": CODE}}, {"press": "Go on"})
 def test_the_code_is_asked_for_first_and_gives_the_page_its_token():
     [asks, typed, ready], asked = shown([OPENED, READY], *LET_IN, token="", host=HERE)
     assert (asks["title"], asks["focus"]) == ("Type the code from your terminal", "code")
+    assert asks["fields"]["code"]["autocomplete"] == asks["fields"]["code"]["autocapitalize"] == "off"
     assert [asks["buttons"], typed["buttons"]] == [[["Go on", False]], [["Go on", True]]]
     _says(asks, "It’s in the terminal where you ran the command. If you ran none, close this page.",
           "To stop, press Ctrl-C in the terminal.")
