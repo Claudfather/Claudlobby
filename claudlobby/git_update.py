@@ -5039,12 +5039,17 @@ def stopped_view(record):
         return None
     if _notice_incomplete(record):
         return {"message": _restart_notice_failed(record), "next": f"{_CONTINUE} --expected-request {record['request_id']}"}
-    if record.get("settings_review") and record.get("awaiting_review"):
-        if record.get("settings_confirmation"):
-            advice = " Check independent canary approval." if "promotion" in record else ""
-            return {"message": "Settings confirmed." + advice,
-                    "next": f"{_CONTINUE} --expected-request {record['request_id']}"}
-        return {"message": "Settings need review. Nothing has stopped.", "next": "claudlobby config apply"}
+    if record.get("update_intent") == "settings" and not record.get("job_dispatch"):
+        if record.get("declined_render"):
+            return {"message": "Proposal declined. Finish closing it.", "next": _continue_command(record)}
+        if record.get("awaiting_review") and not record.get("settings_confirmation"):
+            return {"message": "Settings need review. Nothing has stopped.", "next": "claudlobby config apply"}
+        if record.get("settings_confirmation") or record.get("finalized"):
+            advice = " Check independent canary approval." if record.get("awaiting_review") and "promotion" in record else ""
+            return {"message": "Settings confirmed. No worker started." + advice, "next": _continue_command(record)}
+        if not record.get("stage_error"):
+            return {"message": "Preparation has not dispatched a worker. If the original command ended, resume it.",
+                    "next": _continue_command(record)}
     error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
     ended = outcome.get("result") in {"unfinished", "refused"}
     if words := changed_words(record):
@@ -6022,8 +6027,10 @@ def _progress_state(frame, record, observation, now):
             if phase == "done" and record.get("declined_render"):
                 frame["stopped"] = "Proposal closed without publication. Review again with claudlobby config apply."
                 return "refused", "review"
-            if record.get("awaiting_review"):
-                frame["stopped"] = stopped_view(record)["message"]
+            if view := stopped_view(record):
+                if view.get("next") == _continue_command(record):
+                    return "interrupted", "continue"
+                frame["stopped"] = view["message"]
                 return "awaiting_review", "review"
         if team_preparation(record) or record.get("initialization_scope") is not None:
             return "setup", "return_to_setup"
@@ -6377,16 +6384,22 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
         frame = progress_view(record, None, _point())
     # A closing receipt outlives the review hold. Until its predecessor is
     # restored, only continuing the same request can finish cleanup.
-    preparing = record and record.get("update_intent") == "settings" and not record.get("job_dispatch")
-    if (preparing or frame["stopped"]) and (closing := closing_update(store, record)) is not None:
+    dispatch = (record or {}).get("job_dispatch")
+    can_close = record and record.get("update_intent") == "settings" and (
+        not dispatch or dispatch["state"] == "pending" and frame["worker"] in _INACTIVE)
+    if (can_close or frame["stopped"]) and (closing := closing_update(store, record)) is not None:
         frame["stopped"] = _closing_view(closing)["message"]
-        if preparing:
+        if can_close:
             frame.update(state="interrupted", next="continue")
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
     if settings and frame["state"] == "health_issues":
         # Only verified committed results reach this state. Never include error text.
         frame["outstanding"] = sorted(record["health_errors"]) or ["update-restart-notice"]
+    elif settings and frame["phase"] == "restore" and frame["next"] == "continue" and record.get("config_committed"):
+        # The first restore check can stop before any per-unit errors are recorded.
+        frame["outstanding"] = sorted(key for key, row in record["consumers"].items()
+                                      if not _unit_done(row, "restore"))
     return _browser_status_v2(record, frame) if browser else frame
 
 
@@ -6633,6 +6646,8 @@ def _follow_progress(installation, args, *, stay=False, final_only=False):
                 args.final_frame = frame
                 said, code = _last_words(installation, frame, away)
                 if code and not args.json and (state == "health_issues" or frame["next"] == "continue"):
+                    if state != "health_issues" and "outstanding" in frame:
+                        print("Settings saved. Restoration pending for " + (", ".join(frame["outstanding"]) or "final checks") + ".")
                     print(said, flush=True)
                 if state == "request_changed" and frame["stopped"]:
                     raise SettingsDeclined(said)  # Exact closure receipt, not the restored predecessor.
@@ -7149,8 +7164,9 @@ def _settings_cli(installation, argv, *, deciding):
         if code == 0:
             return _settings_result(args, "applied", 0, "Settings applied. Software stayed at " + args.revision + ".")
         final = args.final_frame
-        if code == 6 and final.get("state") == "health_issues":
-            return _settings_result(args, "health_issues", 6, "", next_step=final["next"],
+        if code == 6 and "outstanding" in final:
+            outcome = "health_issues" if final["state"] == "health_issues" else "incomplete"
+            return _settings_result(args, outcome, 6, "", next_step=final["next"],
                                     committed=True, outstanding=final["outstanding"])
         if code == 6 and final.get("next") == "continue":
             return _settings_result(args, "incomplete", 6, "", next_step="continue")
@@ -7290,11 +7306,18 @@ def main(argv=None):
         held = {"plain": True} if stays else {}
         if args.expected_request is not None:
             # Before any dispatch; apply_or_continue holds the same id under its lock.
-            _require_continuable(read_update(installation), args.expected_request, installation.data_root / "state")
+            original = read_update(installation)
+            _require_continuable(original, args.expected_request, installation.data_root / "state")
             held["expected_request_id"] = args.expected_request
-        result = apply_or_continue(installation, target=args.target,
-                                   from_prepared_remote=args.action == "apply",
-                                   convert_sealed=args.convert_sealed, prepare_only=args.prepare_only, **held)
+        try:
+            result = apply_or_continue(installation, target=args.target,
+                                       from_prepared_remote=args.action == "apply",
+                                       convert_sealed=args.convert_sealed, prepare_only=args.prepare_only, **held)
+        except SettingsDeclined:
+            if not args.expected_request or original.get("update_intent") != "settings":
+                raise
+            args.json, args.revision = not stays, original["target"]
+            return _settings_result(args, "declined", 6, "Proposal closed. Settings remain pending.", next_step="review")
         if stays:
             return _stay(installation, args, result)
         if args.expected_request and result.get("dispatch") == "closed":

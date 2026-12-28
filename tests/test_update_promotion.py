@@ -957,6 +957,50 @@ def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, mo
     assert case.dispatches == before + [held["request_id"]]
 
 
+@pytest.mark.parametrize("cut", ["decline", "retired", "confirmed", "quiesce"])
+def test_config_apply_recovers_a_saved_choice_before_dispatch(tmp_path, monkeypatch, capsys, cut):
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    directory.rmdir()
+    _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    edits = manifest.read_bytes() + b"\n# proposal\n"
+    manifest.write_bytes(edits)
+    runs = list(case.dispatches)
+    code, review = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and review["outcome"] == "review_needed"
+    request = review["request_id"]
+    command = ("host", "update", "continue", "--expected-request", request)
+    approve = cut in {"confirmed", "quiesce"}
+    stage = {"decline": "_finish_refusal", "retired": "_retire_candidate_render",
+             "confirmed": "apply_or_continue", "quiesce": "_check_dispatch_decision"}[cut]
+    original = getattr(git_update, stage)
+
+    def interrupt(*args, **kwargs):
+        if cut == "retired":
+            original(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, stage, interrupt)
+        code, answer = _settings_command(case, monkeypatch, capsys, *command,
+                                         "--approve" if approve else "--decline", review["review"])
+    assert code == 130 and answer["request_id"] == request and case.dispatches == runs
+    held = read_update(case.installation)
+    assert not held.get("job_dispatch") and not held["maintenance"]
+    assert held["phase"] == ("quiesce" if cut == "quiesce" else "prepare")
+    code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                    "--progress", "--expected-request", request)
+    assert code == 6 and frame["request_id"] == request and frame["next"] == "continue"
+    assert git_update.stopped_view(held)["next"] == "claudlobby " + " ".join(command)
+    code, result = _settings_command(case, monkeypatch, capsys, *command)
+    assert code == (0 if approve else 6) and result["request_id"] == request
+    assert case.dispatches == runs + ([request] if approve else [])
+    if not approve:
+        assert result["outcome"] == "declined" and result["next"] == "review"
+        assert read_update(case.installation)["phase"] == "done"
+    assert manifest.read_bytes() == edits
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monkeypatch, capsys, interrupted):
     case, directory = _enrolled_team(tmp_path, monkeypatch)
@@ -996,6 +1040,16 @@ def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monke
     if interrupted:
         assert (code, answer["outcome"], answer["next"]) == (6, "incomplete", "continue")
         assert read_update(case.installation)["request_id"] == answer["request_id"] == held["request_id"]
+        # Lose the late refusal reply after the attempt was reserved. A live
+        # worker still takes precedence over a receipt for the same request.
+        for worker, action in (("running", "wait"), ("inactive", "continue")):
+            with monkeypatch.context() as patch:
+                patch.setattr(git_update, "_observe_progress", lambda store, rec: dict(
+                    key=git_update._observation_key(rec), state=worker, deadline=git_update.time.monotonic() + 1))
+                code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                               "--progress", "--expected-request", held["request_id"])
+            assert frame["next"] == action and frame["request_id"] == held["request_id"]
+        assert code == 6 and frame["state"] == "interrupted" and held["request_id"] in frame["stopped"]
         code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
                                         "--expected-request", held["request_id"])
     assert read_update(case.installation)["phase"] == "done"

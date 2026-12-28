@@ -23,7 +23,7 @@ Approval waits for completion or an actionable stop. Exit 0 means applied or unc
 
 A scheduled job can finish during review without changing the approved command or enrollment. The updater checks the inputs again before stopping services. Once stops begin, later edits to fleet and project declarations, copied local library files, templates, voices and host job settings stay pending for the next review. Workers read the mission charter from its original path. A change there can hold restoration on the original request, even inside the local library. The selected account, launch settings and generated files must still pass their live checks.
 
-A result of `health_issues` with `committed: true` means the settings were saved. Check the units in `outstanding`. If `next` is `repair`, fix the reported problem before continuing the original request. For a pending restart notice, `next` is `continue`. Neither case needs another settings publication.
+Both `health_issues` and `incomplete` with `committed: true` mean the settings were saved. Restoration can stop before the first unit restarts. Check the units in `outstanding`. If `next` is `repair`, fix the reported problem before continuing the original request. For a pending restart notice, `next` is `continue`. Neither case needs another settings publication.
 
 ## Enrollment and review
 

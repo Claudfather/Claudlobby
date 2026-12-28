@@ -263,9 +263,15 @@ def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monk
     assert (code, out) == (6, said + "\n")
 
 
-@pytest.mark.parametrize("closed", [False, True])
-def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, closed):
-    record = None if closed else dict(_bad("health_issues"), update_intent="settings")
+@pytest.mark.parametrize("end", ["closed", "health_issues", "restore"])
+def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, end):
+    record = None if end == "closed" else dict(_bad(end), update_intent="settings")
+    if end == "restore":
+        record["phase"] = record["runner_progress"]["phase"] = "restore"
+        record["config_committed"] = True
+        record["stage_error"] = {"stage": "restore", "detail": "private charter changed"}
+        record["consumers"]["sample.timer"]["restore"] = "done"
+        record["consumers"]["sample.service"].update(restore="done", restore_error="private error")
     monkeypatch.setattr(updater, "_generated_caller", lambda: False)
     monkeypatch.setattr(updater, "review_settings", lambda *a, **kw: {"target": "a" * 40})
     monkeypatch.setattr(updater, "apply_or_continue", lambda *a, **kw: {"job": True})
@@ -276,7 +282,7 @@ def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch,
     monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
     monkeypatch.setattr(updater, "_observe_progress", lambda store, rec: dict(
         key=updater._observation_key(rec), state="inactive", deadline=57, repeated=True))
-    if closed:
+    if end == "closed":
         path = tmp_path / "closed-updates" / f"{REQUEST}.json"
         path.parent.mkdir()
         path.write_text(json.dumps(dict(request_id=REQUEST, at=141, reason="Still at work.", update_intent="settings")))
@@ -285,8 +291,12 @@ def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch,
     assert updater._settings_cli(SimpleNamespace(data_root=tmp_path), args, deciding=True) == 6
     reply = json.loads(capsys.readouterr().out)
     assert reply["request_id"] == REQUEST
-    if closed:
+    if end == "closed":
         assert (reply["outcome"], reply["next"]) == ("stale", "review")
+    elif end == "restore":
+        assert (reply["outcome"], reply["next"]) == ("incomplete", "continue")
+        assert reply["committed"] is True and reply["outstanding"] == ["lead.service", "sample.service"]
+        assert "private" not in json.dumps(reply)
     else:
         assert (reply["outcome"], reply["next"]) == ("health_issues", "repair")
         assert reply["committed"] is True and reply["outstanding"] == ["lead.service"]
