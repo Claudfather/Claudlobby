@@ -1,16 +1,18 @@
 #!/bin/bash
-# data-sweep.sh — report per-bot data/ directory sizes and optionally
-# remove known-ephemeral files older than N days.
+# data-sweep.sh — report per-bot data/ directory sizes and old backup copies,
+# and optionally remove the framework's own markers older than N days.
 #
 # Usage:
 #   data-sweep.sh [--purge] [--days N] [<fleet-name>]
-#     (report only by default; --purge deletes known-ephemeral files older
+#     (report only by default; --purge deletes the RC-relay markers older
 #      than N days, default 30. Composed fleet units pass flags first and
 #      the fleet name last — the uniform fleet-job arg convention.)
 #
-# Purge scope is an allowlist of known-ephemeral classes (see
-# find_stale_ephemeral for the contract); directories are always left
-# intact.
+# Purge scope is an allowlist (see find_stale_ephemeral for the contract):
+# those markers, directly in data/. Everything else there is the bot's own
+# and stays, however old; directories are always left intact. Backup copies
+# (*.bak) older than N days are counted, one line for each bot that has some,
+# and no run deletes them.
 #
 # Reports sizes to stdout and to $CLAUDLOBBY_ROOT/state/logs/data-sweep.log.
 # A folder that cannot be read, or whose old files cannot be deleted, is named
@@ -20,7 +22,7 @@
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LIB_COMMON_NO_SCRATCH=1   # it frees space, so it has to start on a full disk too
+LIB_COMMON_NO_SCRATCH=1   # its sizes show what fills a disk, so it has to start on a full one too
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
 install_error_trap ""
@@ -55,15 +57,19 @@ setup_log_dir "$LOG"
 TS=$(ts_iso)
 
 # One line to stdout and to the log. On a full disk the log loses the line, and
-# the sweep goes on: it is the job that frees space.
+# the sweep goes on: stdout still gets it.
 LOG_LOST=""
 log_line() {
     printf '%s\n' "$1" | tee -a "$LOG" || LOG_LOST=1
 }
 
-# The only file classes purge may remove — protect by default. A pattern
-# belongs here only when the class is regenerable or append-only history
-# nothing reads back after the retention window:
+# The only file class purge may remove — protect by default. A pattern
+# belongs here only for files the framework itself writes, in the folder where
+# it writes them, that nothing reads back after the retention window:
+#   .plane-rc-relay-* the RC-relay Stop hook's dedupe markers (0-byte, one per
+#                     relayed turn), directly in data/, where
+#                     plane-rc-relay-out.sh writes them. A file of that name in
+#                     a folder below is not the hook's.
 #   (events/*.jsonl   were the framework event stream until the F18 closure;
 #                     nothing writes them and nothing reads them -- the plane
 #                     holds the events, plane prune ages its samples. Any file
@@ -72,15 +78,29 @@ log_line() {
 #                     browser profile's *.log among them, and no framework
 #                     job writes a log there, so no log is purged by name.
 #                     log-rotate-fleet.sh does not reach into data/ either.)
-#   *.bak             backup copies
-#   .plane-rc-relay-* the RC-relay Stop hook's dedupe markers (0-byte, one per relayed turn)
+#   (*.bak            none, whatever stands before the ending: no framework job
+#                     writes a backup there, and a bot's own can be the only
+#                     copy of something. find_old_backups counts them.)
 # Durable assets (scripts, configs, ledgers, drafts) never match and are
 # never swept, wherever they sit under data/.
 find_stale_ephemeral() {
-    read_changing_folder "$1" find "$1" -type f \
-        \( -name '*.bak' \
-           -o -name '.plane-rc-relay-*' \) \
+    read_changing_folder "$1" find "$1" -maxdepth 1 -type f \
+        -name '.plane-rc-relay-*' ! -name '*.bak' \
         -mtime +"$2" -print0
+}
+
+# The backup copies older than $2 days under $1, at any depth, for the report only.
+find_old_backups() {
+    read_changing_folder "$1" find "$1" -type f -name '*.bak' -mtime +"$2" -print0
+}
+
+# 1536 -> 1.5K, with the units of `du -h`
+short_size() {
+    LC_ALL=C awk -v n="$1" 'BEGIN {
+        split("B K M G T", unit, " ")
+        for (i = 1; n >= 1024 && i < 5; i++) n /= 1024
+        printf((i > 1 ? "%.1f" : "%d") "%s", n, unit[i])
+    }'
 }
 
 # The folders under $1 that this user cannot list or enter, each ended by a NUL.
@@ -146,6 +166,26 @@ for bot_dir in "$BOTS_DIR"/*/; do
         done < <(trap - ERR; unreadable_folders "$data_dir")
         # Nothing to name, for example a folder that went away during the scan.
         [ "$named" -eq 1 ] || left_undone "could not read" "$data_dir"
+    fi
+
+    # Old backup copies are counted, with and without --purge, and stay. The empty
+    # name at the end says that the search finished, as in the purge below.
+    backups=0
+    bytes=0
+    searched=0
+    more=""
+    while IFS= read -r -d '' file; do
+        [ -n "$file" ] || { searched=1; continue; }
+        file_bytes=$(trap - ERR; stat_size "$file" 2>/dev/null) || continue     # it went away
+        backups=$((backups + 1))
+        bytes=$((bytes + file_bytes))
+    done < <(trap - ERR; find_old_backups "$data_dir" "$DAYS" && printf '\0')
+    if [ "$searched" -eq 0 ]; then
+        more=", incomplete"
+        [ -n "$partial" ] || left_undone "could not read" "$data_dir"
+    fi
+    if [ "$backups" -gt 0 ]; then
+        log_line "    kept $backups *.bak files older than $DAYS days, $(short_size "$bytes") together$more; nothing deletes them"
     fi
 
     if [ "$PURGE" -eq 1 ]; then

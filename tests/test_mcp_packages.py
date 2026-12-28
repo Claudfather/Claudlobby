@@ -295,7 +295,7 @@ class TestAgainstTheShippedLibrary:
 
 class TestTheRungIsAWarningNeverAnError:
     def _fleet(self, tmp_path, fragments: dict[str, dict]):
-        from claudlobby.config import BotConfig, FleetConfig, McpEntry
+        from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 
         mcp_dir = tmp_path / "library" / "mcp"
         mcp_dir.mkdir(parents=True)
@@ -305,7 +305,7 @@ class TestTheRungIsAWarningNeverAnError:
             bot_id="alpha",
             name="alpha",
             expertise=["software-engineering"],
-            mcp=[McpEntry(name=n) for n in fragments],
+            connectors=[ConnectorEntry(name=n) for n in fragments],
         )
         return FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}
@@ -357,7 +357,7 @@ class TestTheRungIsAWarningNeverAnError:
         from claudlobby.paths import Paths
 
         # No native directory or library — the grammar cannot load at all.
-        bot = BotConfig(bot_id="alpha", name="alpha", expertise=["x"], mcp=[])
+        bot = BotConfig(bot_id="alpha", name="alpha", expertise=["x"], connectors=[])
         fleet = FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}
         )
@@ -373,7 +373,7 @@ class TestTheRungIsAWarningNeverAnError:
     def test_the_grammar_warning_carries_no_absolute_path(self, tmp_path):
         """Declaring MCP with no reachable grammar DOES warn — and the warning
         must not interpolate a filesystem path (see the regression above)."""
-        from claudlobby.config import BotConfig, FleetConfig, McpEntry
+        from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
         from claudlobby import validator
         from tests.package_fixtures import source_package
         from claudlobby.paths import Paths
@@ -384,7 +384,7 @@ class TestTheRungIsAWarningNeverAnError:
             json.dumps({"ghost": {"command": "npx", "args": ["-y", "ghost-pkg"]}})
         )
         bot = BotConfig(
-            bot_id="alpha", name="alpha", expertise=["x"], mcp=[McpEntry(name="ghost")]
+            bot_id="alpha", name="alpha", expertise=["x"], connectors=[ConnectorEntry(name="ghost")]
         )
         fleet = FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}

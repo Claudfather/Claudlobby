@@ -278,10 +278,12 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
     missing_cmds = []
 
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
+        for entry in bot.connectors:
+            if not entry.server:  # a guide alone. A name that no library has is said by ``config validate``
+                continue
             server = connectors.find_server(paths, entry.name)
             try:
-                entries = None if server is None else server.entries
+                entries = {} if server is None and connectors.guides(paths, [entry.name]) else server and server.entries
             except ValueError:
                 entries = None
             if entries is None:
@@ -300,7 +302,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
         report.add(
             "mcp-configs",
             "fail",
-            f"missing fragments: {', '.join(missing_frags)}",
+            f"missing or unreadable connectors: {', '.join(missing_frags)}",
         )
     elif missing_cmds:
         report.add(
@@ -309,7 +311,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
             f"commands not found: {', '.join(missing_cmds)}",
         )
     else:
-        total = sum(len(b.mcp) for b in fleet.bots.values())
+        total = sum(len(connectors.wired(paths, b.connectors)) for b in fleet.bots.values())
         report.add("mcp-configs", "pass", f"{total} MCP entries resolve")
 
 
@@ -1394,6 +1396,23 @@ def check_claudron(
                 report.add(*row)
 
 
+def check_vault_key_files(fleet: FleetConfig, report: DoctorReport) -> None:
+    """Key and credential file names in the repository of a vault that the fleet's bots are wired to (#1968)."""
+    from . import vault_key_files
+
+    wired = {bot.claudron_vault_path for bot in fleet.bots.values() if bot.claudron_vault_path}
+    held = sorted(str(path) for path in {Path(vault).expanduser() for vault in wired} if path.is_dir())
+
+    def engine(vault: str):
+        if shutil.which("claudron") is None:
+            return None
+        _, _, data = _claudron_probe(vault, run=_run, timeout=10.0)
+        return (data or {}).get("engine_version")
+
+    for row in vault_key_files.rows(held, engine):
+        report.add("vault key files", *row)
+
+
 # ----------------------------------------------------------------------
 # Check: a residual pre-cutover workstream file the plane does not hold (#1635)
 # ----------------------------------------------------------------------
@@ -1928,6 +1947,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_job_runs(fleet, paths, report)
     check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
+    check_vault_key_files(fleet, report)
     check_workstream_residual(fleet, paths, report)
     if claude is not None:
         claude.check_fleet(fleet, report, paths)

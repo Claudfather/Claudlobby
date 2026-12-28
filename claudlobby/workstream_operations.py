@@ -23,6 +23,7 @@ from .request_receipts import (ReceiptError, RequestIntent, StagePlan, locked_re
 #: ``workstream open`` mints ``ws-<slug>`` and refuses this form for ``--id``,
 #: and the active cap does not count it: it is one per task, not one per plan.
 TASK_WORKSTREAM_ID = re.compile(r"ws_[0-9a-f]{32}")
+_ID_TAKEN = "workstream ID is already taken; choose another --id"
 
 
 def task_workstream_id(task_id: str) -> str:
@@ -292,20 +293,27 @@ def _plan(ctx, verb, args, registry, request_id, now, maximum, days, open_tasks=
     if verb == "open":
         title = args["title"]
         explicit = args.get("id")
-        if explicit:
-            wid = explicit
-            if TASK_WORKSTREAM_ID.fullmatch(wid):
-                raise WorkstreamError("invalid_argument", "--id ws_<32 hex digits> is the form of a "
-                                      "task's own workstream, which task admit opens; choose another ID")
-            if wid in work or wid in archived:
-                raise WorkstreamError("conflict", "workstream ID already exists or was archived")
-        else:
-            stem = _slug(title)
-            wid, number = stem, 2
-            while wid in work or wid in archived:
-                wid, number = f"{stem}-{number}", number + 1
-                if len(wid) > 131:
-                    raise WorkstreamError("conflict", "no available workstream ID within the slug bound")
+        if explicit and TASK_WORKSTREAM_ID.fullmatch(explicit):
+            raise WorkstreamError("invalid_argument", "--id ws_<32 hex digits> is the form of a "
+                                  "task's own workstream, which task admit opens; choose another ID")
+        with closing(connect_ro(db_file(ctx.root))) as conn:
+            require_current_schema(conn)
+
+            def taken(wid):
+                # An ID stands once on the computer: every team's rows count, archived ones too.
+                return wid in work or wid in archived or _workstream_exists(conn, wid)
+
+            if explicit:
+                wid = explicit
+                if taken(wid):
+                    raise WorkstreamError("conflict", _ID_TAKEN)
+            else:
+                stem = _slug(title)
+                wid, number = stem, 2
+                while taken(wid):
+                    wid, number = f"{stem}-{number}", number + 1
+                    if len(wid) > 131:
+                        raise WorkstreamError("conflict", "no available workstream ID within the slug bound")
         if _active(work) >= maximum:
             raise WorkstreamError("conflict", f"active workstreams are at the cap ({maximum})")
         owner = args.get("owner")
@@ -406,6 +414,12 @@ def _workstream_exists(conn, workstream_id):
         "SELECT 1 FROM workstreams WHERE workstream_id=? UNION ALL"
         " SELECT 1 FROM events WHERE kind='workstream' AND workstream_id=? LIMIT 1",
         (workstream_id, workstream_id)).fetchone() is not None
+
+
+def _recheck_open(write, workstream_id):
+    """The ID is still nobody's, under the plane's write lock: a writer may take no ID lock."""
+    if _workstream_exists(write, workstream_id):
+        raise WorkstreamError("conflict", _ID_TAKEN)
 
 
 def backfill_plan(conn, *, fleet_uid):
@@ -533,7 +547,7 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
     lock_path = ctx.context.paths.fleet_state / "workstreams.lock"
     try:
         with locked_request(ctx.root, ctx.fleet_uid, request_id) as store:
-            with registry_lock(lock_path):
+            with registry_lock(lock_path), ExitStack() as held:
                 previous = store.load()
                 if previous is not None:
                     intent = previous.intent
@@ -559,6 +573,10 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                         raise WorkstreamError("conflict", "workstream fact conflicts with retained request state")
                     if previous.stages[0].status == "unknown":
                         store.outcome(0, "unrecorded")
+                if verb == "open":
+                    # Held from the look for a free ID to its write, so that of two teams only one
+                    # picks at a time. It comes last, and no other lock is taken while it is held.
+                    held.enter_context(registry_lock(ctx.root / "state" / "workstream-ids.lock"))
                 registry = _reader(ctx, days, or_empty=True)
                 now = datetime.now(timezone.utc).isoformat()
                 open_tasks = _close_read(ctx, args["id"]) if verb == "close" else ()
@@ -598,6 +616,8 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                         checks = _lock_tasks(locks, store, [item.task_id for item in planned],
                                              act="filed", again="apply again once it is free")
                         batch["precondition"] = lambda write: _recheck_backfill(ctx, planned, write)  # noqa: E731
+                    elif verb == "open":
+                        batch["precondition"] = lambda write: _recheck_open(write, ids[0])
                     store.prepare(RequestIntent(f"workstream.{verb}", 1, ctx.host_uid, ctx.fleet_uid,
                                                 ctx.caller.uid, None, semantic,
                                                 (StagePlan("recording", facts),)))
@@ -607,9 +627,9 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                     try:
                         outcome = emit_batch(ctx.root, raws, require_commit=True, **batch)
                     except WorkstreamError:
-                        # Raised only by a precondition (the close's or the backfill's),
-                        # after BEGIN IMMEDIATE and before any row: the batch is definitely
-                        # absent. A failed outcome write leaves it unknown, which the next
+                        # Raised only by a precondition (the open's, the close's or the
+                        # backfill's), after BEGIN IMMEDIATE and before any row: the batch is
+                        # definitely absent. A failed outcome write leaves it unknown, which the next
                         # attempt reconciles.
                         try:
                             store.outcome(0, "unrecorded")

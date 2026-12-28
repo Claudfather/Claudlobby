@@ -197,11 +197,12 @@ def test_starts_at_the_same_time_keep_every_entry(tmp_path):
     _lock(path).touch()
     bots = [f"/bots/b{n}" for n in range(6)]
     starts = [subprocess.Popen(["/bin/bash", "-c", f'. "{LIB}/lib-common.sh"; seed_workspace_trust {bot}'],
-                               env=constructed_env(HOME=tmp_path), stderr=subprocess.DEVNULL) for bot in bots]
-    assert [start.wait(60) for start in starts] == [0] * len(bots)
+                               env=constructed_env(HOME=tmp_path), stderr=subprocess.PIPE, text=True) for bot in bots]
+    said = "".join(start.communicate(timeout=60)[1] for start in starts)
+    assert [start.returncode for start in starts] == [0] * len(bots), said
     saved = json.loads(path.read_text())
     assert saved["theme"] == "dark"
-    assert sorted(saved["projects"]) == bots
+    assert sorted(saved["projects"]) == bots, said
     assert _only(path)
 
 
@@ -212,6 +213,66 @@ def _merge_with(path: Path, meddler: str, *more: str) -> subprocess.CompletedPro
     before = f"import os, tempfile\npath, lock = {str(path)!r}, {str(_lock(path))!r}\n{meddler}\n"
     return subprocess.run(["python3", "-I", "-S", "-", "now", "1", "x", str(path), '{"a":1}', *more],
                           input=before + text, capture_output=True, text=True, timeout=60)
+
+
+FASTER = {
+    "it made the earlier version's file its lock": """import time
+real, nap = os.open, time.sleep
+def opens(name, *how):
+    if name == lock:
+        os.open = real
+        os.unlink(lock)
+        os.mkdir(lock)
+    return real(name, *how)
+def saves(seconds):
+    time.sleep = nap
+    open(path, "w").write('{"saved":true}')
+    os.rmdir(lock)
+os.open, time.sleep = opens, saves""",
+    "it is just removing the earlier version's file": """real = os.lstat
+def lstat(name):
+    if name != lock:
+        return real(name)
+    os.lstat = real
+    fd = os.open(name, os.O_RDONLY)
+    os.unlink(name)
+    open(path, "w").write('{"saved":true}')
+    return os.fstat(fd)
+os.lstat = lstat""",
+    "it took a dead Claude's lock away, and an earlier version made its file": """real = os.rmdir
+os.unlink(lock)
+os.mkdir(lock)
+os.utime(lock, (0, 0))
+def rmdir(name):
+    os.rmdir = real
+    real(name)
+    open(name, "w").close()
+    open(path, "w").write('{"saved":true}')
+    real(name)
+os.rmdir = rmdir""",
+}
+
+
+@pytest.mark.parametrize("faster", FASTER.values(), ids=FASTER)
+def test_a_start_that_was_not_the_fastest_looks_again(tmp_path, faster):
+    """What stood in the lock's place at the look is gone at the next step, and another kind of thing can be there."""
+    path = _file(tmp_path, TRUST, "{}")
+    _lock(path).touch()
+    result = _merge_with(path, faster)
+    assert json.loads(path.read_text()) == {"saved": True, "a": 1}, result.stderr
+    assert _only(path)
+
+
+def test_a_file_that_comes_back_each_time_ends_the_looks(tmp_path):
+    path = _file(tmp_path, TRUST, "{}")
+    _lock(path).touch()
+    result = _merge_with(path, """real = os.unlink
+def unlink(name):
+    real(name)
+    open(name, "w").close()
+os.unlink = unlink""")
+    assert f"{_lock(path)} was held for 1 s" in result.stderr
+    assert path.read_text() == "{}"
 
 
 def test_a_save_between_the_look_and_the_lock_is_kept(tmp_path):
@@ -239,16 +300,22 @@ os.mkdir = mkdir""")
     assert (path.read_text(), _lock(path).is_dir()) == ("{}", True)
 
 
-def test_a_file_that_came_in_place_of_the_earlier_versions_stays(tmp_path):
+@pytest.mark.parametrize("step", ["os.lstat", "os.open", "fcntl.flock"])
+def test_a_file_that_came_in_place_of_the_earlier_versions_stays(tmp_path, step):
+    """Whenever it came: while the start looked, before it opened what it had seen, or after that."""
     path = _file(tmp_path, TRUST, "{}")
     _lock(path).touch()
-    result = _merge_with(path, """import fcntl
-real = fcntl.flock
-def flock(*args):
-    os.rename(lock, lock + "-gone")
+    result = _merge_with(path, f"""import fcntl
+fcntl_flock, real = fcntl.flock, {step}
+def meets(what, *how):
+    if what != lock and real is not fcntl_flock:
+        return real(what, *how)
+    {step} = real
+    seen = os.open(lock, os.O_RDONLY)
+    os.unlink(lock)
     open(lock, "w").write("another one")
-    real(*args)
-fcntl.flock = flock""")
+    return os.fstat(seen) if real is os.lstat else real(what, *how)
+{step} = meets""")
     assert "is in the way of Claude's lock" in result.stderr
     assert (path.read_text(), _lock(path).read_text()) == ("{}", "another one")
 

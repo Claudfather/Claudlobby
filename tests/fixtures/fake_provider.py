@@ -129,6 +129,9 @@ def table(fake: Fake) -> dict:
     for name, row in rows["posthog"].items():  # as it is shipped, but for the address
         rows["posthog"][name] = replace(row, check={**row.check, "request": {
             region: request.replace("https://", f"{fake.base}/") for region, request in row.check["request"].items()}})
+    row = rows["gitguardian"]["GITGUARDIAN_API_KEY"]
+    rows["gitguardian"]["GITGUARDIAN_API_KEY"] = replace(row, check={
+        **row.check, "request": row.check["request"].replace(":-https://", f":-{fake.base}/")})
     return rows
 
 

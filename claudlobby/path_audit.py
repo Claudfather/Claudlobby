@@ -29,6 +29,9 @@ from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from .known_values import SHELL_IDENT_RE
+from .shown_text import shown_key, shown_path, shown_shape
+
 if TYPE_CHECKING:
     from .config import BotConfig, FleetConfig
     from .paths import Paths
@@ -332,7 +335,7 @@ def assert_bot_paths(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> None:
     findings = audit_bot_paths(bot, fleet, paths)
     if not findings:
         return
-    detail = "\n".join(f"  {f.file}: {f.path}\n      {f.reason}" for f in findings)
+    detail = "\n".join(f"  {f.file}: {shown_path(f.path)}\n      {f.reason}" for f in findings)
     raise ValueError(
         f"bot {bot.bot_id!r}: improper absolute fleet path(s) in composed wiring — "
         "derive the path from a composer anchor (FLEET_ROOT / BOT_DIR / "
@@ -457,7 +460,7 @@ class ExternalDecl:
     purpose: str
 
 
-def parse_external_decls(raw: object) -> list[ExternalDecl]:
+def parse_external_decls(raw: object, *, where: str = "") -> list[ExternalDecl]:
     """Validate and build the ``external_paths`` declarations, rejecting the
     shapes that would turn a declaration into a silent over-grant.
 
@@ -465,49 +468,54 @@ def parse_external_decls(raw: object) -> list[ExternalDecl]:
     ``purpose``. A trailing ``/**`` blesses a whole subtree, but only on a
     segment boundary and only below a breadth floor of two leading path segments
     — never ``/**``, ``/opt/**``, or another root-adjacent width. ``~``, relative
-    paths, ``..``, and a non-tail ``*`` are all rejected.
+    paths, ``..``, and a non-tail ``*`` are all rejected. A refusal names the
+    entry by its path once that is an absolute one, or by its number, with the start
+    of a path that can't be shown whole (``shown_path``); ``where`` goes before it.
     """
     if not isinstance(raw, list):
         raise ValueError(
-            "external_paths must be a list of {path, purpose} mappings, got "
+            f"{where}external_paths must be a list of {{path, purpose}} mappings, got "
             f"{type(raw).__name__}"
         )
     decls: list[ExternalDecl] = []
-    for entry in raw:
+    for n, entry in enumerate(raw, 1):
+        named = f"{where}external_paths entry {n}"
         if not isinstance(entry, dict):
             raise ValueError(
-                "external_paths entry must be a mapping with 'path' and 'purpose', "
-                f"got {entry!r}"
+                f"{named} must be a mapping with 'path' and 'purpose', got {shown_shape(entry)}"
             )
         path = entry.get("path")
         purpose = entry.get("purpose")
         if not isinstance(path, str) or not path:
             raise ValueError(
-                f"external_paths entry needs a non-empty 'path': {entry!r}"
+                f"{named} needs a non-empty 'path', got {shown_shape(entry)}"
             )
+        if path.startswith("/"):
+            shown = shown_path(path)
+            named = f"{where}external_paths[{shown!r}]" if shown == path else f"{named} ({shown!r})"
         if not isinstance(purpose, str) or not purpose.strip():
             raise ValueError(
-                f"external_paths[{path!r}] needs a non-empty 'purpose' — the "
+                f"{named} needs a non-empty 'purpose' — the "
                 "justification is a verifiable schema field, not a YAML comment"
             )
         if not path.startswith("/"):
             raise ValueError(
-                f"external_paths[{path!r}] must be an absolute path — declare the "
+                f"{named} must be an absolute path — declare the "
                 "expanded form (a '~' or relative path is not accepted)"
             )
         is_glob = path.endswith("/**")
         core = path[:-3] if is_glob else path
         if "*" in core:
             raise ValueError(
-                f"external_paths[{path!r}]: '**' is only allowed as a single "
+                f"{named}: '**' is only allowed as a single "
                 "trailing '/**' segment"
             )
         segments = [s for s in core.split("/") if s]
         if ".." in segments:
-            raise ValueError(f"external_paths[{path!r}] must not contain '..'")
+            raise ValueError(f"{named} must not contain '..'")
         if is_glob and len(segments) < 2:
             raise ValueError(
-                f"external_paths[{path!r}] is too broad — a '/**' subtree needs at "
+                f"{named} is too broad — a '/**' subtree needs at "
                 "least two leading path segments (never '/**' or '/<top>/**')"
             )
         decl = ExternalDecl(path=path, purpose=purpose)
@@ -599,8 +607,9 @@ def is_anchor_headed(value: str) -> bool:
 # these; anything else after the anchor is not a well-formed path and is denied
 # rather than expanded at source time (#731).
 _PATH_SEG = r"[A-Za-z0-9_.@:+=,%-]+"
-_SAFE_PATH_TAIL_RE = re.compile(rf"^(?:/{_PATH_SEG})*/?$")
-_SAFE_REL_PATH_RE = re.compile(rf"^{_PATH_SEG}(?:/{_PATH_SEG})*$")
+_SAFE_PATH_TAIL_RE = re.compile(rf"^(?:/{_PATH_SEG})*/?\Z")
+_SAFE_REL_PATH_RE = re.compile(rf"^{_PATH_SEG}(?:/{_PATH_SEG})*\Z")
+_NO_PATH_CHAR_RE = re.compile(rf"(?!{_PATH_SEG}|/).", re.DOTALL)
 # A single composer-anchor head — braced (``${FLEET_ROOT}``) or bare
 # (``$BOT_DIR``). Unlike the loose ``is_anchor_headed`` probe, the braced form
 # must close, so a truncated ``${FLEET_ROOT`` never reads as a safe anchor.
@@ -635,6 +644,36 @@ def is_safe_relative_subpath(subpath: str) -> bool:
     shell metacharacter; the caller still rejects an absolute/``~`` head and
     ``..`` traversal separately (#731)."""
     return bool(_SAFE_REL_PATH_RE.match(subpath))
+
+
+def why_no_path(value: str, *, anchored: bool = False) -> str:
+    """What keeps a refused ``value`` from being path-safe segments: a kind of mistake, or the first character
+    that no segment may hold. ``anchored``: they come after a composer anchor, else they start in the team's folder."""
+    head = _ANCHOR_HEAD_RE.match(value) if anchored else None
+    if anchored and head is None:
+        return "no '}' behind the anchor's name"
+    start = head.end() if head else 0
+    if "://" in value:
+        return "a link"
+    if not anchored and value.startswith(("/", "~")):
+        return f"a '{value[0]}' at the start"
+    if not anchored and ".." in value.split("/"):
+        return "a '..' part"
+    if char := _NO_PATH_CHAR_RE.search(value, start):
+        return f"{char.group()!r} at character {char.start() + 1}"
+    if head and value[start] != "/":
+        return "no '/' behind the anchor"
+    if not value:
+        return "an empty text"
+    return "two '/' in a row" if "//" in value else "a '/' at the end"
+
+
+def _why_no_name(name: str) -> str:
+    """What keeps a refused ``name`` from being a shell variable's."""
+    if not name or name[0] in "0123456789":
+        return "a digit at the start" if name else "an empty text"
+    char = re.search(r"[^A-Za-z0-9_]", name)
+    return f"{char.group()!r} at character {char.start() + 1}"
 
 
 # ── The posture registry + the dataclass walk ───────────────────────────────
@@ -709,7 +748,8 @@ def _walk_source_leaves(obj: object, segments: tuple[str, ...] = (), display: st
     elif isinstance(obj, dict):
         for k, v in obj.items():
             key = str(k)
-            child = key if not display else f"{display}.{key}"
+            shown = shown_path(key)
+            child = shown if not display else f"{display}.{shown}"
             yield from _walk_source_leaves(v, segments + (key,), child)
     elif isinstance(obj, (list, tuple)):
         for i, v in enumerate(obj):
@@ -727,19 +767,35 @@ class SourceFinding:
     value: str  # the raw source value that carried it
     path: str  # the specific denied absolute path within value
     reason: str
+    kind: str = ""  # what is wrong with a value that is no path at all
+
+    @property
+    def of_a_path(self) -> bool:
+        """Whether an anchor or a declaration can be the cure."""
+        return self.reason not in (_NAME_REASON, _TEXT_REASON) and not self.plain_only
+
+    @property
+    def plain_only(self) -> bool:
+        """Whether only a plain path from the team's folder can be the cure: ``secret_files`` takes no other."""
+        in_secret_files = self.source.startswith(f"bots.{self.bot_id}.secret_files.")
+        return in_secret_files and self.reason not in (_NAME_REASON, _TEXT_REASON)
+
+    @property
+    def shown(self) -> str:
+        """What a printed line says beside the place and the reason."""
+        return self.kind or shown_path(self.path)
 
 
 _SOURCE_DENY_REASON = "denied absolute path"
+_NAME_REASON = "a name that no shell variable can have"
+_TEXT_REASON = "a text is needed"
 
 # A value emitted DOUBLE-quoted into bot.conf (an anchored bot.env value's tail, a
 # secret-file path anchored on $FLEET_ROOT) expands at source time — so a shell
 # metacharacter in it would execute on every bot start. Findings tagged with this
 # reason are that emission-safety class (#731), distinct from a foreign absolute
 # (a path-ownership finding).
-_EMISSION_METACHAR_REASON = (
-    "shell metacharacter in a value emitted double-quoted into bot.conf "
-    "(sourcing it would execute the metacharacter)"
-)
+_EMISSION_METACHAR_REASON = "a value for bot.conf that is no plain path"
 
 
 def _checked_config_leaves(bot: BotConfig):
@@ -784,6 +840,19 @@ def _mcp_fragment_findings(
     ]
 
 
+def settings_without_text(bot: BotConfig) -> list[SourceFinding]:
+    """The names and values of ``env`` and ``secret_files`` that YAML doesn't read as a text: a number, or nothing."""
+    return [
+        SourceFinding(
+            bot.bot_id, f"bots.{bot.bot_id}.{setting}.{shown_path(str(name))}", "", "", reason, shown_shape(held)
+        )
+        for setting, table in (("env", bot.env), ("secret_files", bot.secret_files))
+        for name, value in table.items()
+        for reason, held in ((_NAME_REASON, name), (_TEXT_REASON, value))
+        if not isinstance(held, str)
+    ]
+
+
 def audit_bot_sources(
     bot: BotConfig,
     fleet: FleetConfig,
@@ -800,6 +869,8 @@ def audit_bot_sources(
     new raw parse/read of a fleet-controlled file (a new ``json.loads`` /
     ``yaml.safe_load``) is a new source surface — wire it here or bless it, or
     the guard-the-guard tripwire (``tests/test_source_guard_tripwire.py``) fails."""
+    if without_text := settings_without_text(bot):
+        return without_text  # every look below reads a text
     decls = list(bot.external_paths)
     findings: list[SourceFinding] = []
     for source, value, word_split in _checked_config_leaves(bot):
@@ -826,25 +897,37 @@ def audit_bot_sources(
             findings.append(
                 SourceFinding(
                     bot_id=bot.bot_id,
-                    source=f"bots.{bot.bot_id}.env.{key}",
+                    source=f"bots.{bot.bot_id}.env.{shown_path(key)}",
                     value=value,
                     path=value,
                     reason=_EMISSION_METACHAR_REASON,
+                    kind=why_no_path(value, anchored=True),
                 )
             )
     for key, subpath in bot.secret_files.items():
-        # a relative subpath with a shell metacharacter — the walk above already
-        # denies an absolute/~ subpath; '..' traversal stays the emission guard's job
-        if not subpath.startswith(("/", "~")) and not is_safe_relative_subpath(subpath):
+        # An absolute/~ subpath is refused even where external_paths declares it, as the
+        # composer does; an undeclared one is already denied by the walk above.
+        if denied_source_paths(subpath, decls):
+            continue
+        if ".." in subpath.split("/") or not is_safe_relative_subpath(subpath):
             findings.append(
                 SourceFinding(
                     bot_id=bot.bot_id,
-                    source=f"bots.{bot.bot_id}.secret_files.{key}",
+                    source=f"bots.{bot.bot_id}.secret_files.{shown_path(key)}",
                     value=subpath,
                     path=subpath,
                     reason=_EMISSION_METACHAR_REASON,
+                    kind=why_no_path(subpath),
                 )
             )
+    for setting, names in (("env", bot.env), ("secret_files", bot.secret_files)):
+        findings.extend(
+            SourceFinding(
+                bot.bot_id, f"bots.{bot.bot_id}.{setting}.{shown_path(name)}", "", "", _NAME_REASON, _why_no_name(name)
+            )
+            for name in names
+            if not SHELL_IDENT_RE.match(name)
+        )
     if isinstance(fragments, dict):
         findings.extend(_mcp_fragment_findings(bot.bot_id, fragments, decls))
     return findings
@@ -880,26 +963,36 @@ def source_findings_error(bot_id: str, findings: list[SourceFinding]) -> ValueEr
     fragment / grant / tool / timer sites), so the remediation reads the same
     wherever a denied path is found."""
     detail = "\n".join(
-        f"  fleet.yaml {f.source} = {f.value!r}\n      {f.reason}: {f.path}"
+        # A grant is its own name: its start is enough, its path stands in the next line.
+        f"  fleet.yaml {f.source.replace(f' grant {f.value}', f' grant {shown_key(f.value)}')}\n      {f.reason}: {f.shown}"
         for f in findings
     )
+    of_a_path = any(f.of_a_path for f in findings)
     tips = [
         "  - anchor it: rewrite against FLEET_ROOT / BOT_DIR / CLAUDLOBBY_ROOT "
         "(e.g. ${FLEET_ROOT}/sub/path) so the composer derives the real location;",
         "  - declare it: add an external_paths entry {path, purpose} blessing the "
         "absolute path, for a genuine dependency outside the fleet overlay.",
-    ]
-    if any(f.reason == _EMISSION_METACHAR_REASON for f in findings):
+    ] if of_a_path else []
+    plain = {
+        "from the team's folder in secret_files" if f.plain_only else "behind the anchor in env"
+        for f in findings if f.plain_only or f.reason == _EMISSION_METACHAR_REASON
+    }
+    if plain:
         tips.append(
-            "  - de-fang it: a value emitted into bot.conf (an anchored env value's "
-            "tail, a secret-file path) must be only path segments — drop the shell "
-            "metacharacter (a fleet path has no $(...), backtick, or quote)."
+            "  - write it plain: names of letters, digits and _ . @ : + = , % - with one "
+            f"'/' between them, {', '.join(sorted(plain))}."
         )
+    if any(f.reason == _NAME_REASON for f in findings):
+        tips.append("  - rename it: a variable's name is letters, digits and _, with no digit at the start.")
+    if any(f.reason == _TEXT_REASON for f in findings):
+        tips.append("  - write a text: put a number in quotes, or take the line out.")
     return ValueError(
         f"bot {bot_id!r}: denied source value(s):\n{detail}\n\n"
-        "Fix — pick one:\n" + "\n".join(tips) + "\n"
-        "Triage: anchor first (in-fleet paths), declare last (true externals); "
-        "for a host mount use the bot's mounts: map, not a raw path."
+        "Fix — pick one:\n" + "\n".join(tips) + (
+            "\nTriage: anchor first (in-fleet paths), declare last (true externals); "
+            "for a host mount use the bot's mounts: map, not a raw path." if of_a_path else ""
+        )
     )
 
 

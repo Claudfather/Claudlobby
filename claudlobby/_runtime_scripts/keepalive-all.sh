@@ -16,7 +16,13 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
 
-if [ -n "${1:-}" ]; then
+_kf_fleet="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
+if [ -n "${CLAUDLOBBY_INSTALLATION:-}" ]; then
+    # shellcheck source=cli-context.sh
+    . "$LIB_DIR/cli-context.sh"
+    _claudlobby_sweep_scope "$LIB_DIR" "$_kf_fleet" || exit $?
+    case "${1:-}" in ""|"$_kf_fleet"|"$BOTS_DIR") ;; *) exit 3 ;; esac
+elif [ -n "${1:-}" ]; then
     case "$1" in
         /*) BOTS_DIR="$1" ;;
         *) BOTS_DIR=$(resolve_bots_dir "$1") ;;
@@ -47,36 +53,24 @@ fi
 
 install_error_trap ""
 
-# fleet.yaml is authoritative for which bots this fleet owns. Skip stale/cross-fleet
-# residue dirs that are no longer declared — otherwise two fleets' keepalive timers
-# both supervise a same-named bot. Derive the fleet.yaml from the fleet name, or
-# from the bots-dir parent when called with an explicit dir. Empty result (no/
-# unreadable fleet.yaml) → scan every dir, preserving prior behavior.
-_kf_fleet="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
-if [ -n "$_kf_fleet" ]; then
-    # Flat local/<fleet> byte-identically, or nested local/<system>/<fleet>.
-    _kf_dir=$(resolve_fleet_dir "$_kf_fleet") || _kf_dir="$CLAUDLOBBY_ROOT/local/$_kf_fleet"
-    _kf_yaml="$_kf_dir/fleet.yaml"
-else
-    _kf_yaml="$(dirname "$(dirname "$BOTS_DIR")")/fleet.yaml"
+# Only standalone source probes have no installed launcher.
+if [ -z "${CLAUDLOBBY_INSTALLATION:-}" ]; then
+    sweep_dirs=("$BOTS_DIR"/*/)
+    _sweep_members=$(parse_fleet_bots "$(dirname "$(dirname "$BOTS_DIR")")/fleet.yaml")
+    _claudlobby_sweep_current() { :; }
 fi
-# #1146: an empty roster here does NOT mean do-nothing — bot_in_fleet reads
-# empty as "declared", so a manifest that drifts out of the documented
-# 2/4-space shape makes this act on EVERY bot dir on the host, other fleets
-# included. Classified as over-inclusive-action, not a delete; if this ever
-# grows a destructive leg, move it to declared_bots_strict (the loud door).
-declared_bots=$(parse_fleet_bots "$_kf_yaml")
 
 AGENTS_DIR="$HOME/Library/LaunchAgents"
 failed=""
 paused=""
 attempted=0
 
-for conf in "$BOTS_DIR"/*/bot.conf; do
-    [ -f "$conf" ] || continue
-    bot_dir="$(dirname "$conf")"
-    bot_name="$(basename "$bot_dir")"
-    bot_in_fleet "$bot_name" "$declared_bots" || continue   # not in fleet.yaml → not ours to supervise
+for bot_dir in "${sweep_dirs[@]}"; do
+    _claudlobby_sweep_current
+    bot_dir="${bot_dir%/}"
+    bot_name="${bot_dir##*/}"
+    bot_in_fleet "$bot_name" "$_sweep_members" || continue
+    [ -f "$bot_dir/bot.conf" ] || continue
 
     # Read BOT_SERVICE from bot.conf (falls back to bot_name for pre-generate fleets).
     svc=$(bot_conf_get "$bot_dir" BOT_SERVICE "$bot_name")
@@ -85,7 +79,7 @@ for conf in "$BOTS_DIR"/*/bot.conf; do
     if [ "$_OS" = "Darwin" ]; then
         if [ ! -f "$AGENTS_DIR/$svc.plist" ]; then
             # Fallback: check for legacy plist pattern (*.$bot_name.plist)
-            plist=$(find "$AGENTS_DIR" -maxdepth 1 -name "*.$bot_name.plist" 2>/dev/null | head -1) || true
+            plist=$(trap - ERR; find "$AGENTS_DIR" -maxdepth 1 -name "*.$bot_name.plist" 2>/dev/null | head -1) || true
             [ -n "$plist" ] || continue
         fi
     else
@@ -118,8 +112,10 @@ done
 _kf_name="${_kf_fleet:-$(basename "$(dirname "$(dirname "$BOTS_DIR")")")}"
 for request in "$CLAUDLOBBY_ROOT"/state/stop-requests/*.json; do
     [ -f "$request" ] || continue
-    [ "$(sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null)" = "$_kf_name" ] || continue
-    bot_name=$(sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null) || continue # taken back meanwhile
+    [ "$(trap - ERR; sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null)" = "$_kf_name" ] || continue
+    bot_name=$(trap - ERR; sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null) || continue # taken back meanwhile
+    bot_in_fleet "$bot_name" "$_sweep_members" || continue
+    _claudlobby_sweep_current
     [ -n "$bot_name" ] && [ -d "$BOTS_DIR/$bot_name" ] || continue
     claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$_kf_name" --json \
         bot stop "$bot_name" --carry-out >>"$LOG" 2>&1 \
@@ -133,6 +129,8 @@ _kf_down=" "
 for note in "$CLAUDLOBBY_ROOT/state/answers-to-send/$_kf_name"/ev_*; do
     [ -f "$note" ] || continue
     { read -r bot_name <"$note"; } 2>/dev/null || continue # sent meanwhile
+    bot_in_fleet "$bot_name" "$_sweep_members" || continue
+    _claudlobby_sweep_current
     case "$_kf_down" in *" $bot_name "*) continue ;; esac  # looked at already
     if [ ! -d "$BOTS_DIR/$bot_name" ] || ! check_tmux_session "=$bot_name" \
         "$(bot_conf_get "$BOTS_DIR/$bot_name" BOT_SERVICE "$bot_name")"; then
@@ -151,6 +149,7 @@ done
 _waiting="$CLAUDLOBBY_ROOT/state/waiting-messages/$_kf_name"
 for note in "$_waiting"/*/*.json "$_waiting"/*/*.notice "$_waiting"/*/.*.tmp; do
     [ -f "$note" ] || continue
+    _claudlobby_sweep_current
     (claudlobby_cli --root "$CLAUDLOBBY_ROOT" _waiting-messages-tick "$_kf_name" >>"$LOG" 2>&1 </dev/null) &
     break
 done
@@ -171,6 +170,7 @@ _keepalive_alert() {
     fi
     return 0 # The debounce limits retries even when delivery is unavailable.
 }
+_claudlobby_sweep_current
 if [ -n "$failed" ]; then
     message="keepalive admission/runtime failed for $failed; inspect $LOG and the selected release"
     printf '%s ERROR — %s\n' "$TS" "$message" >&2

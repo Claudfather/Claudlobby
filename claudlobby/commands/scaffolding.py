@@ -124,6 +124,10 @@ def cmd_new_bot(args):
         raise CommandFailure("invalid_argument", "JSON bot creation requires complete flags")
     if args.voice and args.voice_text:
         raise CommandFailure("invalid_argument", "choose --voice or --voice-text")
+    for old in ("mcp", "integrations"):
+        if getattr(args, old, None) is not None:
+            raise CommandFailure("invalid_argument", f"--{old} is now --connectors, which gives the bot a service's server and its guide",
+                                 hint="for the guide alone, write `- NAME: {server: false}` under the bot's `connectors:` in fleet.yaml")
     if args.interactive or (not args.name and not args.json and sys.stdin.isatty()):
         interactive = True
     else:
@@ -160,9 +164,9 @@ def cmd_new_bot(args):
         inp = NewBotInputs(
             name=args.name, expertise=csv(args.expertise) or [], voice=args.voice,
             mission=args.mission, model=args.model, effort=args.effort, account=args.account,
-            mcp=csv(args.mcp), skills=csv(args.skills), guardrails=csv(args.guardrails),
+            connectors=csv(args.connectors), skills=csv(args.skills), guardrails=csv(args.guardrails),
             protocols=csv(args.protocols), resources=csv(args.resources),
-            lessons=csv(args.lessons), integrations=csv(args.integrations),
+            lessons=csv(args.lessons),
             remote_control=args.remote_control,
             dangerously_skip_permissions=True if args.dangerously_skip_permissions else None,
             extra_flags=csv(args.extra_flags), scope_org=args.scope_org,

@@ -147,10 +147,11 @@ def dispatch(args) -> CommandOutput:
             "warnings": warnings, "warning_categories": report.warning_categories,
             "error_count": len(report.errors), "warning_count": len(report.warnings),
             "strict": args.strict, "warning_baseline": baseline,
-            "baseline_written": False}
+            "baseline_written": False, "notes": list(report.notes)}
     lines = (*report.errors, *warnings)
     if report.warnings:
         lines += (warning_summary(report),)
+    lines += tuple(f"note: {note}" for note in report.notes)
     findings = "\n".join(lines)
     gate = _warn_baseline_gate(report, Path(baseline), write=args.write) if baseline else 0
     data["baseline_written"] = bool(baseline and args.write and gate == 0)

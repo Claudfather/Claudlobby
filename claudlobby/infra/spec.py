@@ -486,6 +486,7 @@ def _bots(host: Host, root: Path | None):
 
     from ..config import load_fleet
     from ..context import declared_paths
+    from ..shown_text import file_of, shown_error
 
     fleets = declared_paths(paths.root, paths.package)
     count = 0
@@ -493,7 +494,7 @@ def _bots(host: Host, root: Path | None):
         try:
             config, _defaults = load_fleet(fleet.fleet_yaml)
         except (OSError, yaml.YAMLError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            raise Unreadable(f"{fleet.fleet_yaml} cannot be read: {exc}") from exc
+            raise Unreadable(f"{file_of(exc, fleet.fleet_yaml)} cannot be read: {shown_error(exc)}") from exc
         count += len(config.bots)
     return ({"bots": count, "fleets": len(fleets), "root": str(paths.root)},
             f"{count} in {len(fleets)} fleet(s) under {paths.root}")

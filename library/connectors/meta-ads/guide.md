@@ -109,7 +109,7 @@ campaigns is a deliberate, separate, reviewed change.
    ```
    META_ACCESS_TOKEN=<your-long-lived-ads_read-token>
    ```
-7. **Attach the MCP** — add `meta-ads` to a bot's `mcp:` list, then
+7. **Attach the MCP** — add `meta-ads` to a bot's `connectors:` list, then
    the operator applies the reviewed change with `claudlobby host update apply`
    (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
    isn't a cold download. **Verify** on
@@ -222,12 +222,12 @@ campaigns → drill with `meta_ads_get_adset_insights` / `meta_ads_get_ad_insigh
 
 ## Equipping a bot
 
-In `fleet.yaml`, add the server to the bot's `mcp:` list:
+In `fleet.yaml`, add it to the bot's `connectors:` list:
 
 ```yaml
 bots:
   your-bot:
-    mcp: [github, meta-ads]
+    connectors: [github, meta-ads]
 ```
 
 Set the one fleet `.env` var (gitignored — the real token lives only there):

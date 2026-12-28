@@ -298,7 +298,7 @@ def transmit_native_attempt(route: MessageRoute, package: PackageResources,
     """
     if (not isinstance(envelope, RenderedNativeEnvelope) or
             envelope.message_id != intent.message_id or not isinstance(envelope.body, str) or
-            not same_native_route(intent.route, route.receipt_binding())):
+            not same_native_route(intent.route, route.receipt_binding(), intent.operation)):
         raise MessageConflict("native envelope or route differs from frozen request")
     prior = reservation.previous
     if reservation.new:
@@ -391,7 +391,7 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
     if store.load() != receipt:
         raise ReceiptConflict("request changed before native notification")
     intent = receipt.intent
-    if (not same_native_route(intent.route, route.receipt_binding())
+    if (not same_native_route(intent.route, route.receipt_binding(), intent.operation)
             or intent.message_id != envelope.message_id
             or package != route.selected.paths.package
             or intent.host_uid != route.host_uid or intent.fleet_uid != route.selected_fleet_uid
@@ -579,7 +579,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                     or old.host_uid != route.host_uid or old.fleet_uid != route.selected_fleet_uid
                     or old.caller_uid != route.caller.uid or old.recipient_uid != route.peer.uid
                     or old.semantic_sha256 != semantic
-                    or not same_native_route(old.route, route.receipt_binding())):
+                    or not same_native_route(old.route, route.receipt_binding(), operation)):
                 raise ReceiptConflict("request UUID already has different message semantics or route")
             waits = not waiting and waiting_messages.find(root, old.message_id) is not None
             if not existing.message_attempts and not retry_uncertain and not waits:
@@ -939,7 +939,11 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
     proof is still queued) does this look at the recipient's box. Each look presses
     ONE Enter, and only on held_delivery_match's text or chip verdict; a chip only
     when ``box_before`` (the owner's read_box just before its send) is ``empty``,
-    since a chip carries no message id. A second look
+    since a chip carries no message id. An owner that sent nothing itself, a
+    repeated request, passes None: it presses only on text that carries this
+    message's id. A chip, and a text taller than the window, stay in the box then,
+    and the caller reads ``chip-unproven`` or ``tail-unproven`` as the look's
+    verdict and that the delivery is not confirmed. A second look
     comes only after a further ``recheck_s`` receipt wait (``observe``) found no
     receipt, and presses only on the same match: a first Enter can only strip the CR
     a swallowed Enter left in the box (#1236), and the second then submits. Never a

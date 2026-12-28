@@ -367,6 +367,7 @@ def test_a_client_attached_gets_no_enter_until_it_leaves(rig):
     rig.detach()
     rig.tick()
     assert rig.sent() == b"\r"
+    assert rig.rows("script_error") == []  # a "no" that it expects is no error, in a Mac's bash 3.2 either (#1707)
 
 
 def test_copy_mode_with_no_client_is_left_and_the_enter_lands(rig):

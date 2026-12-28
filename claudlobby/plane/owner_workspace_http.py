@@ -77,6 +77,8 @@ class WorkspaceBootstrapHTTP:
     def response_seconds(self, scope):
         return RESPONSE_SECONDS
     paths = PATHS
+    #: The headers that a browser may send with a request.
+    allowed_headers = "Content-Type, X-Claudlobby-Owner"
 
     def __init__(self, access, *, config, authority, verify_principal):
         from .owner_workspace_jwks import WorkspaceKeyset
@@ -242,6 +244,27 @@ class WorkspaceBootstrapHTTP:
             timer.cancel()
             self._operations.pop(operation, None)
 
+    async def _in_time(self, scope, receive):
+        """What ``_perform`` answers, or that it is unavailable: with too much at work, or after its seconds."""
+        if self._stopping or len(self._workers) >= 8:
+            return {"state": "unavailable"}, 503
+        # Reserve before body read/task creation. A disconnect/cancel only
+        # abandons its response, never its still-running owned work/count.
+        deadline = time.monotonic() + self.response_seconds(scope)
+        token = _DEADLINE.set(deadline)
+        try:
+            job = asyncio.create_task(self._response(scope, receive))
+        finally:
+            _DEADLINE.reset(token)
+        self._workers.add(job)
+        def done(task):
+            self._workers.discard(task)
+            if not task.cancelled():
+                task.exception()
+        job.add_done_callback(done)
+        completed, _ = await asyncio.wait({job}, timeout=max(0, deadline - time.monotonic()))
+        return job.result() if completed else ({"state": "unavailable"}, 503)
+
     async def __call__(self, scope, receive, send):
         headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
                    "Vary": "Origin", "X-Content-Type-Options": "nosniff"}
@@ -256,28 +279,11 @@ class WorkspaceBootstrapHTTP:
         if scope["method"] not in self.methods:
             headers["Allow"] = "POST, OPTIONS"
             body, status = {"state": "denied"}, 405
-        elif self._stopping or len(self._workers) >= 8:
-            body, status = {"state": "unavailable"}, 503
         else:
-            # Reserve before body read/task creation. A disconnect/cancel only
-            # abandons its response, never its still-running owned work/count.
-            deadline = time.monotonic() + self.response_seconds(scope)
-            token = _DEADLINE.set(deadline)
-            try:
-                job = asyncio.create_task(self._response(scope, receive))
-            finally:
-                _DEADLINE.reset(token)
-            self._workers.add(job)
-            def done(task):
-                self._workers.discard(task)
-                if not task.cancelled():
-                    task.exception()
-            job.add_done_callback(done)
-            completed, _ = await asyncio.wait({job}, timeout=max(0, deadline - time.monotonic()))
-            body, status = job.result() if completed else ({"state": "unavailable"}, 503)
+            body, status = await self._in_time(scope, receive)
         if status == 204:
             headers.update({"Access-Control-Allow-Methods": "POST",
-                            "Access-Control-Allow-Headers": "Content-Type, X-Claudlobby-Owner",
+                            "Access-Control-Allow-Headers": self.allowed_headers,
                             "Vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"})
             await Response(status_code=204, headers=headers)(scope, receive, send)
         else:

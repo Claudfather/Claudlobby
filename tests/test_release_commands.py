@@ -313,3 +313,175 @@ def test_pending_git_diff_reads_canonical_render_without_new_planning(tmp_path, 
     assert calls == [(installation.data_root, rendered.fingerprint)]
     assert result.release_id is None and result.data['source_revision'] == rendered.revision
     assert 'plan_id' not in result.data and 'release_seal' not in result.data
+    assert result.data['claude_md'] is None
+    assert ("How much each bot's CLAUDE.md grows is not known, since this plan records no bot paths."
+            in result.lines)
+
+
+def _md(*parts):
+    return "".join(f"{heading}\n{text}\n" for heading, text in parts)
+
+
+OLD = _md(("# ada", "Engineer."), ("## Protocols", ""), ("### Dispatch", "Ask first."),
+          ("### Reports", "Say what you did, in full."), ("## Lessons", "Read the log. " * 6_000))
+NEW = _md(("# ada", "Engineer."), ("## Protocols", ""), ("### Dispatch", "Ask first, then go."),
+          ("### Reports", "Say it."), ("### Merges", "Wait for a second look."),
+          ("## Lessons", "Read the log. " * 6_000))
+
+
+@pytest.fixture
+def held(tmp_path, monkeypatch):
+    """Hold a render for these bots, bot=(installed CLAUDE.md or None, new one), and ask `config diff` for it."""
+    from claudlobby.installation import Installation
+    root = tmp_path / "data"
+    package = SimpleNamespace(installation=Installation(tmp_path / "installation", root))
+    monkeypatch.setattr(resources, "get_resources", lambda: package)
+
+    def keep(meanwhile=lambda folder: None, **bots):
+        folders = {f"team/{bot}": root / "runtime/bots" / bot for bot in bots}
+        builder = ConfigPlanBuilder(root, ("team",), effects={
+            "bot_paths": {bot: [str(folder)] for bot, folder in folders.items()}})
+        for (old, new), folder in zip(bots.values(), folders.values()):
+            folder.mkdir(parents=True)
+            if old is not None:
+                (folder / "CLAUDE.md").write_text(old, encoding="utf-8")
+            builder.file(folder / "CLAUDE.md", new.encode())
+        rendered = builder.freeze("a" * 40)
+        meanwhile(root / "runtime/bots")
+        return commands._config_diff(SimpleNamespace(bot=None, fingerprint=rendered.fingerprint), root)
+
+    return keep
+
+
+def _about_claude_md(result):
+    """The lines between the bots that the change reaches and the restarts."""
+    start, = (at for at, line in enumerate(result.lines) if line.startswith("Content changes reach "))
+    end, = (at for at, line in enumerate(result.lines) if line.startswith("Declared restart scope: "))
+    return list(result.lines[start + 1:end])
+
+
+def test_a_pending_render_shows_whose_claude_md_grows_and_in_which_parts(held):
+    result = held(ada=(OLD, NEW), ben=(None, NEW), cleo=(NEW, NEW), dan=(NEW, OLD))
+    assert _about_claude_md(result) == [
+        "CLAUDE.md grows for 2 of 4 bots:",
+        "  team/ada: 84,105 -> 84,130 characters (+25)",
+        "    +35 Protocols: Merges (new)",
+        "    +9 Protocols: Dispatch",
+        "    -19 in other parts",
+        "  team/ben: new, 84,130 characters"]
+    ada, ben, cleo, dan = result.data["claude_md"]
+    assert ada == {"bot": "team/ada", "before": 84_105, "after": 84_130, "reason": None, "grew": [
+        {"part": "Protocols: Merges", "before": None, "after": 35},
+        {"part": "Protocols: Dispatch", "before": 24, "after": 33}]}
+    assert ben == {"bot": "team/ben", "before": None, "after": 84_130, "reason": None, "grew": []}
+    assert cleo == {"bot": "team/cleo", "before": 84_130, "after": 84_130, "reason": None, "grew": []}
+    # The file as a whole gets shorter, so it is no bot whose CLAUDE.md grows; the answer still names the part.
+    assert dan["after"] < dan["before"] and [row["part"] for row in dan["grew"]] == ["Protocols: Reports"]
+
+
+@pytest.mark.parametrize("lost, others", [(0, "+10"), (10, "0"), (15, "-5")])
+def test_a_pending_render_names_the_five_parts_that_grew_most(held, lost, others):
+    def doc(more, lessons):
+        return _md(("## Rules", ""), *((f"### Rule {n}", "Text." + "y" * more * n) for n in range(1, 7)),
+                   ("## Lessons", "x" * lessons))
+
+    before, after = doc(0, 100), doc(10, 100 - lost)
+    result = held(ada=(before, after))
+    assert _about_claude_md(result) == [
+        "CLAUDE.md grows for 1 of 1 bots:",
+        f"  team/ada: {len(before)} -> {len(after)} characters (+{210 - lost})",
+        "    +60 Rules: Rule 6", "    +50 Rules: Rule 5", "    +40 Rules: Rule 4", "    +30 Rules: Rule 3",
+        "    +20 Rules: Rule 2",
+        f"    {others} in other parts"]
+    assert [row["part"] for row in result.data["claude_md"][0]["grew"]] == [f"Rules: Rule {n}" for n in range(6, 0, -1)]
+
+
+def test_a_pending_render_names_a_part_without_hidden_characters(held):
+    result = held(ada=(_md(("## Rules", "One.")), _md(("## \x1bRu\N{ZERO WIDTH SPACE}les\b", "One, two."))))
+    assert _about_claude_md(result)[2:] == ["    +8 Rules"]
+    assert [row["part"] for row in result.data["claude_md"][0]["grew"]] == ["Rules"]
+
+
+def test_a_pending_render_says_that_no_claude_md_grows(held):
+    assert _about_claude_md(held(ada=(OLD, OLD), dan=(NEW, OLD))) == ["No bot's CLAUDE.md grows."]
+
+
+def _unlinked(path):
+    path.unlink()
+
+
+def _rewritten(path):
+    path.write_text(OLD + "edited", encoding="utf-8")
+
+
+def _updated(path):
+    path.write_text(NEW, encoding="utf-8")
+
+
+def _a_link(path):
+    path.rename(path.with_name("moved"))
+    path.symlink_to(path.with_name("moved"))
+
+
+def _a_folder(path):
+    path.unlink()
+    path.mkdir()
+
+
+@pytest.mark.parametrize("change, reason", [
+    (_unlinked, "the installed file is gone"),
+    (_rewritten, "the installed file changed after this render was made"),
+    (_updated, "the new file is already installed"),
+    (_a_link, "the installed file changed after this render was made"),
+    (_a_folder, "the installed file changed after this render was made")])
+def test_a_claude_md_that_is_gone_or_changed_reads_not_known(held, change, reason):
+    result = held(lambda bots: change(bots / "ada/CLAUDE.md"), ada=(OLD, NEW), ben=(OLD, NEW))
+    assert _about_claude_md(result) == [
+        "CLAUDE.md grows for 1 of 2 bots, not known for 1:",
+        f"  team/ada: how much it grows is not known ({reason})",
+        "  team/ben: 84,105 -> 84,130 characters (+25)",
+        "    +35 Protocols: Merges (new)",
+        "    +9 Protocols: Dispatch",
+        "    -19 in other parts"]
+    assert result.data["claude_md"][0] == {
+        "bot": "team/ada", "before": None, "after": 84_130, "grew": [], "reason": reason}
+
+
+def test_a_claude_md_put_there_after_the_render_reads_not_known(held):
+    result = held(lambda bots: (bots / "ben/CLAUDE.md").write_text(OLD), ben=(None, NEW))
+    assert _about_claude_md(result) == [
+        "CLAUDE.md grows for 0 of 1 bots, not known for 1:",
+        "  team/ben: how much it grows is not known (the installed file changed after this render was made)"]
+
+
+def test_a_claude_md_that_cannot_be_read_reads_not_known(held, monkeypatch):
+    read = Path.read_bytes
+
+    def refuse(path):
+        if path.name == "CLAUDE.md":
+            raise PermissionError(13, "Permission denied", str(path))
+        return read(path)
+
+    def shut(bots):
+        monkeypatch.setattr(Path, "read_bytes", refuse)
+
+    result = held(shut, ada=(OLD, NEW))
+    assert _about_claude_md(result)[1] == (
+        "  team/ada: how much it grows is not known (the installed file cannot be read: Permission denied)")
+
+
+def test_a_claude_md_that_was_no_text_or_no_plain_file_reads_not_known(tmp_path):
+    folders = [tmp_path / name for name in ("ada", "ben", "cleo")]
+    for folder in folders:
+        folder.mkdir()
+    (folders[0] / "CLAUDE.md").write_bytes(b"\xff\xfe")
+    (folders[1] / "CLAUDE.md").symlink_to(folders[0] / "CLAUDE.md")
+    builder = ConfigPlanBuilder(tmp_path, ("team",), effects={
+        "bot_paths": {f"team/{folder.name}": [str(folder)] for folder in folders}})
+    for folder in folders[:2]:
+        builder.file(folder / "CLAUDE.md", NEW.encode())
+    rows = commands._render_data(builder.freeze("a" * 40))["claude_md"]
+    assert [(row["bot"], row["after"], row["reason"]) for row in rows] == [
+        ("team/ada", 84_130, "the installed file is not UTF-8 text"),
+        ("team/ben", 84_130, "the installed CLAUDE.md is not a plain file"),
+        ("team/cleo", None, "this render has no CLAUDE.md for it")]

@@ -127,7 +127,7 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
    GSC_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
    ```
    To reuse the GA4 service account, this is the *same* path as `GA4_SA_KEY_PATH`.
-6. **Attach the MCP** — add `google-search-console` to a bot's `mcp:` list, then
+6. **Attach the MCP** — add `google-search-console` to a bot's `connectors:` list, then
    the operator applies the reviewed change with `claudlobby host update apply`
    (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
    isn't a cold download.
@@ -270,12 +270,12 @@ low-CTR queries → `get_advanced_search_analytics` to see which page ranks for 
 
 ## Equipping a bot
 
-In `fleet.yaml`, add the server to the bot's `mcp:` list:
+In `fleet.yaml`, add it to the bot's `connectors:` list:
 
 ```yaml
 bots:
   your-bot:
-    mcp: [github, google-analytics, google-search-console]
+    connectors: [github, google-analytics, google-search-console]
 ```
 
 Set the one fleet `.env` var (gitignored — the real path lives only there; reuse the

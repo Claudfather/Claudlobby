@@ -8,7 +8,7 @@ One folder for each outside service a bot can use:
 | `guide.md` | What the bot reads under `## Integrations`, with no header. Sign-in, the few calls it makes, the traps, what a failure looks like, when to use something else |
 | anything else | A file only this service uses, such as `vercel/vercel_preview_gate.sh` |
 
-A bot equips a service in `fleet.yaml`. `mcp: [notion]` wires the server, and brings the guide and all the keys with it. `integrations: [vercel]` gives the guide and the keys the guide needs, and wires no server.
+A bot gets a service through `connectors:` in `fleet.yaml`: `connectors: [notion, vercel]`. It brings what the folder has: the server, the guide and their keys. `notion: {server: false}` leaves the server out, and brings the guide and the keys the guide needs. [More on the list](../../documentation/fleet-yaml-schema.md#botsnameconnectors).
 
 ## connector.yaml
 
@@ -43,6 +43,7 @@ server:
 - `description`: what the value is, for the person who fills it in. `tests/test_connectors.py` fails without one.
 - `secret`, required: can the service sign in without this value? No: `true`, a user name and a key file's path included. Yes: `false`, as for a host, a project or a shop.
 - `level`: `host`, `root`, `fleet` or `bot`, where the value conventionally belongs. A value at any level is found, and the most specific one wins. `root` is being wound down.
+- `address`: whether a `secret: false` value says where the service's keys are sent. `connector keys set` and `remove` name such an address before the yes, with the bots whose saved key goes there. Leave it out for a value that stands in the server's `url`, in one of its `args` that is an address, or in a `request`, `token`, `only` or `instead` of a check: that is read there. Of any other `secret: false` value they say "if it is an address" until this says `true` or `false`. `tests/test_connectors.py` fails for a shipped one that neither tells.
 - `source`: only where the install can supply the value itself (`known_values.KNOWN_CREDENTIAL_SOURCES`). Leave it out when a person supplies it.
 - `scope: instance`, under `server.keys`: one key for each instance of the server. Notion's `TOKEN` is `NOTION_TOKEN`, and `NOTION_WORK_TOKEN` for an instance `work`.
 - The rest says how the key is tested: see [Testing a key](#testing-a-key).
@@ -75,7 +76,7 @@ Take the request from the provider's own pages, and put them in `docs` with the 
 | `login` | `github` only: `token` or `app` |
 | `reads` | Other values the check needs that no request names |
 | `instead` | `{NAME: "METHOD URL"}`: the only request made where `NAME` is set, for a provider on the fleet's own computer |
-| `only`, `shape` | `{NAME: [values]}`, `{NAME: pattern}`: with any other value the key isn't sent, and reads `unknown` |
+| `only`, `shape` | `{NAME: [values]}`, `{NAME: pattern}`: with any other value the key isn't sent, and reads `unknown`. `connector keys set` asks again for a value that `shape` doesn't take |
 | `error`, `codes` | Where the answer holds the provider's error (a dotted path), and `{result: [code, ...]}` with `*` and `?`. Read before the HTTP status |
 | `rejected`, `lacks_permission` | HTTP statuses. `[401]` and `[403]` unless given, `[]` where the status doesn't say |
 | `wrong_value` | `{status: NAME}`: the key works, and `NAME` is at fault |
@@ -99,7 +100,7 @@ An update installs the copies its version needs, a daily job does it again, and 
 
 A fleet's `library/connectors/` isn't read yet, and `config validate` warns of one. Its own services are two files in its library, each used in place of that half of the folder here:
 
-- `mcp/<name>.json`: the entry for `.mcp.json` under the service's name, beside `_env_contract` (the keys, with `default_tier` for `level`), `_permissions_contract` (`tools`, and `read_only_tools` for those that run without asking), `_resolve_as_of`, `_wrapper`, `_deprecated`, and `_global_binary`, an installed command to use in place of npx when there is no date.
+- `mcp/<name>.json`: the entry for `.mcp.json` under the service's name, beside `_env_contract` (the keys, with `default_tier` for `level`, and `address` as above), `_permissions_contract` (`tools`, and `read_only_tools` for those that run without asking), `_resolve_as_of`, `_wrapper`, `_deprecated`, and `_global_binary`, an installed command to use in place of npx when there is no date.
 - `integrations/<name>.md`: the guide, under a header with `title`, `env_contract`, `tool_grants`, `ask_grants`, `deny_grants` and `requires`. Here `tool_grants` names the server's tools too, the same ones as `read_only_tools`.
 
 A key of `provided_by: composer` is one that `fleet.yaml` gives, so nobody is asked for it. Keys that only a fleet's file declares read "Not checked": a fleet's file can't say where a key is sent.

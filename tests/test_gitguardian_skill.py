@@ -13,7 +13,7 @@ Wrapped in Python so CI runs it. The surfaces:
     HasMySecretLeaked sample, so a match it confirms is the secret.
   - The execute bit, the env contract, the frontmatter and the grants, as
     ``tests/test_printify_skill.py`` pins them for printify.
-  - **Composition**: ``integrations: [gitguardian]`` alone brings the skill and
+  - **Composition**: ``connectors: [gitguardian]`` alone brings the skill and
     the protocol into a bot composed from the shipped library, and deleting the
     line takes them away again.
 
@@ -430,7 +430,7 @@ def test_fixtures_are_synthetic():
 
 # --- Composition from the shipped library -----------------------------------
 
-LINE = "      integrations: [gitguardian]\n"
+LINE = "      connectors: [gitguardian]\n"
 SECTIONS = ("### GitGuardian", "### Secret Incidents")
 
 
