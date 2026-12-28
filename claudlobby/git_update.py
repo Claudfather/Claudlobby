@@ -4190,12 +4190,13 @@ def _check_selection(record, intent, target, expected, *, continuing):
 
 def _prepare_update_locked(store, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
                            from_prepared_remote=False, convert_sealed=False, reserve_mission=None, mission_owner=False,
-                           update_intent=None):
+                           update_intent=None, bind_request=None):
     """Use the held update lock for canonical preparation; never dispatch native work."""
     store._assert_locked()
     installation = store.installation
     proposed = _initialization_scope(initialization) if initialization is not None else None
     original = store.load()
+    fetched = False  # A replacement still needs all public apply checks after resolving its target.
     _check_selection(original, update_intent, target, expected_request_id,
                      continuing=not (from_prepared_remote or proposed or convert_sealed or reserve_mission))
     # A one-field approval cannot clear another operation or its authored files.
@@ -4213,7 +4214,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         if applies == adds or not store.load()["changed_input"]["can_close"]:
             raise UpdateError(changed)
         if applies:
-            target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
+            target, fetched = _admit_another(store, target, from_prepared_remote), True
         stopped, record = record["target"], close_untouched_update(store)
         if applies and target != stopped:
             _say(f"The stopped update to {stopped} is closed.")
@@ -4244,7 +4245,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         raise UpdateError("prepare-only requires an undispatched first-install operation")
     if (pending and target not in (None, record["target"]) and expected_request_id is None
             and _closes_unprepared(store, record, replacing=True)):
-        target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
+        target, fetched = _admit_another(store, target, from_prepared_remote), True
         stopped = "change" if record.get("mission_edit") is not None else f"update to {record['target']}"
         record = _close_for_another(store, record)
         _say(f"The stopped {stopped} is closed.")
@@ -4285,6 +4286,10 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 if state != "inactive" and not (state == "failed" and record.get("notice_reconciled")):
                     raise UpdateError("inspect the original update worker before another operation")
                 if software:
+                    now = _point()
+                    observation = {"key": _observation_key(record), "state": state, "deadline": now["monotonic"]}
+                    if progress_view(record, observation, now)["state"] != "healthy":
+                        raise UpdateError("previous update outcome unverified")
                     notice = record.get("restart_notice") or {}
                     on = jobs.observe_restart_notice(previous, adapter, directory)
                     if (type(on) is not bool or notice.get("on") is not on
@@ -4299,11 +4304,12 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 # current application alone can confirm an empty installation.
                 fleet_apply = (not software and not conversion and authorized.get("has_fleets") is not False
                                and (record is not None or authorized.get("has_fleets")))
-                target = (_fetch_prepared_target(installation, target, tested_only=True) if software
-                          else _fetch_prepared_target(installation, target))
+                if not fetched:
+                    target = (_fetch_prepared_target(installation, target, tested_only=True) if software
+                              else _fetch_prepared_target(installation, target))
                 if software:
                     _source_receipt(installation, expected=receipt)
-                elif fleet_apply and _pending_files((record or {}).get("candidate_config")) != 0:
+                elif fleet_apply and authorized.get("pending_files") != 0:
                     raise UpdateError("pending or unknown settings: use claudlobby update for software or "
                                       "claudlobby config apply for edits")
                 if (not update_intent and not named and not conversion and settled_update(record)
@@ -4340,6 +4346,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 elif record is not None and not record.get("declined_render"):
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
+                if bind_request:
+                    bind_request(request["request_id"])
         record = store.load()
         if record["phase"] == "prepare":
             if _undispatched_first_team(record) and not record.get("prepared_untold"):
@@ -4383,7 +4391,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
 
 
 def _apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
-                       from_prepared_remote=False, convert_sealed=False, update_intent=None):
+                       from_prepared_remote=False, convert_sealed=False, update_intent=None, bind_request=None):
     """The single operator route; always continue the original frozen operation."""
     dispatch = None
     with UpdateStore(installation) as store:
@@ -4399,7 +4407,7 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
             record = _prepare_update_locked(store, target=target, initialization=initialization,
                                              prepare_only=prepare_only, expected_request_id=expected_request_id,
                                              from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed,
-                                             update_intent=update_intent)
+                                             update_intent=update_intent, bind_request=bind_request)
         except UpdateError as exc:
             detail = _refusal_detail(store, exc)
             if not detail:
@@ -7342,17 +7350,24 @@ def _software_cli(installation, argv):
         record = read_update(installation)
         current = False
         if not _pending(record):
+            def bind(request_id):
+                args.expected_request = request_id
+
             try:
-                started = apply_or_continue(installation, update_intent="software", from_prepared_remote=True)
+                started = _apply_or_continue(installation, update_intent="software", from_prepared_remote=True,
+                                             bind_request=bind)
                 current = started.get("dispatch") == "nothing_to_do"
                 record = started["update"]
-            except (UpdateError, KeyboardInterrupt) as exc:
-                # A saved request survives loss of the submitting terminal.
-                found = read_update(installation)
-                if not found or not _pending(found):
+            except UpdateError:
+                # Only the request this caller saved can survive a lost reply.
+                if not args.expected_request:
                     raise
-                if isinstance(exc, KeyboardInterrupt):
-                    args.expected_request = found["request_id"]
+                found = read_update(installation)
+                if not found or found["request_id"] != args.expected_request:
+                    if _read_closed(installation.data_root / "state", args.expected_request):
+                        raise
+                    raise NotContinuable("request changed") from None
+                if not _pending(found):
                     raise
                 record = found
         if not current:
@@ -7377,6 +7392,8 @@ def _software_cli(installation, argv):
             code = _follow_progress(installation, args, stay=True, final_only=True)
             frame = args.final_frame
             if code:
+                if frame.get("state") == "request_changed" and frame.get("stopped"):
+                    return result("refused", 6, frame["stopped"], "retry_after_resolution", reason="closed")
                 outcome = {130: "interrupted", 7: "conflict"}.get(code, "incomplete")
                 return result(outcome, code, "Check the original request.", frame.get("next", "inspect"),
                               reason=frame.get("state", outcome), outstanding=frame.get("outstanding"))
@@ -7385,8 +7402,9 @@ def _software_cli(installation, argv):
             _require_expected_request(done, record["request_id"])
             if not current and not healthy_done(done):
                 raise UpdateError("cannot verify completion")
-            args.revision = _installed_software(store, done, _authorize_operator(store))
-            count = _pending_files(done.get("candidate_config"))
+            authorized = _authorize_operator(store)
+            args.revision = _installed_software(store, done, authorized)
+            count = authorized.get("pending_files")
         message = ("Already up to date at " if current else "Updated to ") + args.revision[:12] + "."
         details = dict(settings="preserved", pending_files=count)
         if count is None:
@@ -7416,6 +7434,9 @@ def _software_cli(installation, argv):
     except _READ_ERRORS as error:
         reason = "verification_failed"
         message = "Cannot verify the installation or release. Check host update status."
+        if "previous update outcome" in str(error):
+            return result("incomplete", 6, "Check the previous worker outcome with claudlobby host update status.",
+                          "inspect", reason="outcome_unverified")
         if "tested version" in str(error):
             reason, message = "tested_version_unavailable", "Check the tested version and the prepared source."
         elif "custom source" in str(error):

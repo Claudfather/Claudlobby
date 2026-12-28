@@ -491,7 +491,7 @@ def test_a_command_that_cannot_join_says_what_is_in_its_way(  # noqa: F811
 
 # A whole update.
 
-@pytest.mark.parametrize("bot", ["idle", "busy"])
+@pytest.mark.parametrize("bot", ["idle", "busy", "busy-short", "busy-json"])
 def test_one_apply_shows_a_whole_update_until_its_end(
         clock, leads, terminal, tmp_path, monkeypatch, capsys, bot):  # noqa: F811
     """The job runs while the command waits for its next look. Only what the service manager says of it is made up.
@@ -524,6 +524,22 @@ def test_one_apply_shows_a_whole_update_until_its_end(
         _run(case)
     monkeypatch.setattr(updater, "_observe_progress", look)
     terminal.sleep = wait
+    if bot.startswith("busy-"):
+        request = updater.apply_or_continue(case.installation, target=later, from_prepared_remote=True)["update"]
+        capsys.readouterr()
+        args = ["--root", str(case.root), "update"]
+        if bot == "busy-json":
+            args.append("--json")
+        assert updater._software_cli(case.installation, args) == 6
+        out = capsys.readouterr().out
+        if bot == "busy-json":
+            result = json.loads(out)
+            assert result["request_id"] == request["request_id"]
+            assert result["outcome"] == "refused" and result["reason"] == "closed"
+            assert result["next"] == "retry_after_resolution"
+        else:
+            assert RAN_OUT in out and "Retry the software update after resolving the cause." in out
+        return
     code, out, err = _host_update(monkeypatch, capsys, case, "apply", later)
     started, *lines = _lines(out.replace("\n", "\x1b[1A\r\x1b[J", 1))
     assert started == f"The update to {later} has been started, as a job of its own. {ONLY_WATCHING}", err

@@ -475,6 +475,7 @@ class Case:
                     "revision": snapshot["revision"],
                     "publication": snapshot["fingerprint"],
                     "has_fleets": bool(snapshot["fleets"]),
+                    "pending_files": updater._pending_files(snapshot),
                 }
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
