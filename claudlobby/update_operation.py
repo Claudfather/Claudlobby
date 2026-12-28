@@ -605,6 +605,17 @@ def _verify_native_scope(record, rows, refusal):
 
 def verify_prepared_update(store, adapter):
     """Recheck the frozen choice before dispatch and again after the common idle wait."""
+    try:
+        _verify_prepared_update(store, adapter)
+    except ConfigInputChanged:
+        from .git_update import _note_closing
+        record = store.load()
+        if record.get("update_intent") and untouched_update(record, dispatched=False):
+            _note_closing(store, record, "Reviewed inputs changed before dispatch.", refused=True)
+        raise
+
+
+def _verify_prepared_update(store, adapter):
     record = _operation(store, "quiesce")
     if "update_intent" not in record:
         return
@@ -625,6 +636,10 @@ def verify_prepared_update(store, adapter):
     _check_connectors(store, record, rendered)
     verify_publication(rendered, store, applied=False)
     if not stops_begun(record):
+        from .update_job import observe_restart_notice
+        enrolled = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
+        if enrolled is not record["publication_basis"]["restart_notice"]:
+            raise ConfigInputChanged("restart notice enrollment changed since review")
         # The inventory and connector probes can outlast a declaration edit.
         _check_declarations(store, rendered)
         rendered.check_inputs()

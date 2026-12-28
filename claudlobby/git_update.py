@@ -852,9 +852,43 @@ def _decline_if_requested(store, record):
         decision = _review_decision(store.installation)
     except UpdateError:
         return  # The mandatory check at consent will refuse a missing or invalid approval.
-    if decision == {"purpose": "decline-git-render-v1", "request_id": record["request_id"],
-                    "target": record["target"], "render": record["candidate_render"]}:
+    if _declines(decision, record):
         _decline_promotion(store, record)
+
+
+def _declines(decision, record):
+    return decision == {"purpose": "decline-git-render-v1", "request_id": record["request_id"],
+                        "target": record["target"], "render": record["candidate_render"]}
+
+
+def _held_decision(store, record):
+    decision = _review_decision(store.installation)
+    if record.get("update_intent") and _declines(decision, record):
+        # Preserve the observed withdrawal before the file can change again.
+        record["declined_render"] = record.pop("awaiting_review")
+        store.save(record)
+        raise UpdateError("operator declined the candidate render; no update dispatched")
+    return decision
+
+
+def _check_dispatch_decision(store, record):
+    """A final approval survives a missing decision file, never an observed decline."""
+    if record.get("promotion"):
+        try:
+            decision = _review_decision(store.installation)
+        except UpdateError:
+            return
+        if not _declines(decision, record):
+            return
+        reason = "The reviewed update was declined."
+    elif _promotion_required(store.installation, record):
+        with suppress(FileExistsError):
+            _write(store.state / "canary-promotion-required", b"required\n", replace=False)
+        reason = "Canary approval is now required."
+    else:
+        return
+    _note_closing(store, record, reason, refused=True)
+    raise UpdateError(reason)
 
 
 def _decline_promotion(store, record):
@@ -1338,22 +1372,25 @@ class UpdateStore:
                 _decline_promotion(self, self.load())
             record["review_effects"] = effects
             if intent == "settings" and record.get("settings_confirmation") != effects:
+                if _promotion_required(self.installation, record):
+                    record["promotion"] = None
                 record["awaiting_review"] = config_fingerprint
                 self.save(record)
                 raise UpdateError("explicit settings review required for the retained render")
         if _promotion_required(self.installation, record):
             if record.get("initialization_scope") is not None:
                 raise UpdateError("finish initial installation before enrolling in canary approval")
+            newly_enrolled = "promotion" not in record
             record["promotion"] = None
             if record.get("candidate_render") != config_fingerprint:
                 raise UpdateError("canary approval requires the exact retained render")
             # Only a render that passed application preflight may wait for review.
             # Bind the approval and the frozen consent in the same atomic write.
-            if record.get("awaiting_review") != config_fingerprint:
+            if newly_enrolled or record.get("awaiting_review") != config_fingerprint:
                 record["awaiting_review"] = config_fingerprint
                 self.save(record)
                 raise UpdateError("canary approval required for the retained render")
-            decision = _review_decision(self.installation)
+            decision = _held_decision(self, record)
             if not _matches_render(decision, record, config_fingerprint):
                 raise UpdateError("canary approval differs from the pending request or render")
             if check_review_inputs is None:
@@ -1362,7 +1399,7 @@ class UpdateStore:
             # failed recheck unconsented so the operator can still decline.
             self.verify_dependencies()
             check_review_inputs(final=True)
-            if _review_decision(self.installation) != decision:
+            if _held_decision(self, record) != decision:
                 raise UpdateError("canary approval changed during preparation; review the held render again")
             record["promotion"] = decision
             del record["awaiting_review"]
@@ -1370,6 +1407,8 @@ class UpdateStore:
             self.verify_dependencies()
             check_review_inputs(final=True)
             if _promotion_required(self.installation, record):
+                record.update(promotion=None, awaiting_review=config_fingerprint)
+                self.save(record)
                 raise UpdateError("canary approval now required")
             record.pop("awaiting_review", None)
         if "restart_notice" in record:
@@ -2274,7 +2313,8 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
                             cwd=store.root, env=clean, pass_fds=tuple(inherited))
     except (OSError, subprocess.SubprocessError) as exc:
         record = store.load()
-        if not _stage_owns(record, stage):
+        # A failed proof belongs to the proposed request, not its healthy predecessor.
+        if require_basis or not _stage_owns(record, stage):
             raise UpdateError(f"application stage {stage} interrupted before an update operation was recorded") from exc
         if _restore_finished(record, stage, f"was interrupted: {_interruption(exc, stage)}"):
             return record
@@ -2285,7 +2325,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         record = store.load()
         if _restore_finished(record, stage, f"exited {result.returncode}"):
             return record
-        if _stage_owns(record, stage):
+        if not require_basis and _stage_owns(record, stage):
             _keep_stage_error(store, record, stage, result.stderr[-2000:])
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
                 raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
@@ -4005,7 +4045,8 @@ def _continue_notice(store, record):
     if observed["state"] not in {"inactive", "failed"} or not record.get("git_complete"):
         raise UpdateError("inspect the original updater before continuing its restart notice")
     notice = record["restart_notice"]
-    result = jobs.set_restart_notice(installation, adapter, directory, on=notice["on"])
+    result = jobs.set_restart_notice(installation, adapter, directory, on=notice["on"],
+                                     preserve=record.get("update_intent") == "software")
     record["notice_reconciled"] = {"prior": notice.get("job"), "at": _epoch()}
     if record.get("stage_error"):
         record["notice_reconciled"]["error"] = record.pop("stage_error")
@@ -4116,7 +4157,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         authorized = _authorize_operator(store, **options)
         if not pending:
             if update_intent and record and record.get("config_committed"):
-                if _original_worker(store, record)[-1]["state"] != "inactive":
+                state = _original_worker(store, record)[-1]["state"]
+                if state != "inactive" and not (state == "failed" and record.get("notice_reconciled")):
                     raise UpdateError("inspect the original update worker before another operation")
             receipt = _source_receipt(installation) if update_intent else None
             if update_intent == "settings":
@@ -4249,9 +4291,16 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
         if prepare_only:
             return {"update": record, "dispatch": "prepared"}
         if record.get("update_intent") and record["phase"] == "quiesce" and not record.get("job_dispatch"):
-            if _source_receipt(installation) != record["source_receipt"]:
-                raise UpdateError("installation source changed before dispatch")
-            _application_stage(store, "check-inputs")
+            try:
+                if _source_receipt(installation) != record["source_receipt"]:
+                    _note_closing(store, record, "Installation source changed before dispatch.", refused=True)
+                    raise UpdateError("installation source changed before dispatch")
+                _application_stage(store, "check-inputs")
+                _check_dispatch_decision(store, record)
+            except ValueError:
+                if closing_update(store, record) and untouched_update(record, dispatched=False):
+                    close_untouched_update(store)
+                raise
         observed, dispatch = _dispatch_locked(store, record)
         dispatched_request_id = record["request_id"]
         if dispatch is None:
@@ -4461,7 +4510,9 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
             raise UpdateBusyError("another update is active; inspect its original operation") from None
         store = UpdateStore(installation)
         record = store.load()
-        _check_selection(record, update_intent, target, expected_request_id, continuing=not from_prepared_remote)
+        if not (_notice_incomplete(record) and expected_request_id == record["request_id"]
+                and target is None and not (from_prepared_remote or initialization or convert_sealed or update_intent)):
+            _check_selection(record, update_intent, target, expected_request_id, continuing=not from_prepared_remote)
         _require_expected_request(record, expected_request_id)
         if record is None or record.get("updater_job") is None:
             raise UpdateBusyError(_BUSY_ELSEWHERE if plain
@@ -5992,7 +6043,7 @@ def _progress_state(frame, record, observation, now):
             return "unknown", "inspect"
         if _notice_incomplete(record):
             return "health_issues", "continue"
-        if record.get("notice_reconciled") and worker == "inactive" and healthy_done(record):
+        if record.get("notice_reconciled") and worker in {"inactive", "failed"} and healthy_done(record):
             return "healthy", "verify_schedules"
         if errors:
             _require_continuable(record, frame["request_id"])

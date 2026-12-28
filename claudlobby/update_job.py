@@ -320,7 +320,7 @@ def observe_restart_notice(installation, adapter, install_directory) -> bool | N
     return _restart_notice(installation, adapter, install_directory)[1]
 
 
-def set_restart_notice(installation, adapter, install_directory, *, on):
+def set_restart_notice(installation, adapter, install_directory, *, on, preserve=False):
     """Put the notice of a restart in, or take it away, and say which. A second call changes nothing.
 
     Linux enables it at boot. A new launchd registration runs once at load.
@@ -331,6 +331,8 @@ def set_restart_notice(installation, adapter, install_directory, *, on):
     result = "in place" if on else "off"
     if observed is on:
         return result
+    if preserve:
+        raise UpdateError("restart notice enrollment changed during the software update")
     if on:
         _publish_missing(job.installed, job.content)
         if _native(adapter, "svc_restart_notice_enable_exact", job) != "enabled":
