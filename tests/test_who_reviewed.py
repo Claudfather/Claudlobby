@@ -383,14 +383,14 @@ def _gh_review(ts, body, node):
     return {"submittedAt": ts, "body": body, "id": node, "state": "COMMENTED"}
 
 
-def _report_facts(bot, ts, *artifacts, fleet="f", linked=False):
+def _report_facts(bot, ts, *artifacts, fleet="f", linked=False, assignment=None, status="completed"):
     """One reviewed report as the report door records it: the communication that
     carries the typed body (and its artifacts), plus the companion — a task
     event when linked, the report_status marker when not."""
     n = next(_MSG)
-    link = ReportLink(f"wi_{n:032x}", f"asg_{n:032x}", "completed") if linked else None
+    link = ReportLink(f"wi_{n:032x}", assignment or f"asg_{n:032x}", status) if linked or assignment else None
     return encode_report_facts(
-        ReportPayload("completed", summary=f"review {n}", pr_url=LPR_URL, pr_role="reviewed",
+        ReportPayload(status, summary=f"review {n}", pr_url=LPR_URL, pr_role="reviewed",
                       artifacts=tuple(artifacts)),
         fleet=fleet, sender=f"bot:{fleet}/{bot}", recipient=f"bot:{fleet}/mgr",
         msg_id=f"msg_{n:032x}", event_ids=(f"ev_{2 * n:032x}", f"ev_{2 * n + 1:032x}"),
@@ -572,7 +572,8 @@ class TestReadsOnlyWhatCanAnswer:
         with ro(root) as conn:
             conn.set_progress_handler(lambda: steps.append(1), 1)
             result = who.assess_payloads(
-                conn, [_payload(comments=[_gh_comment(self.VERDICT, _verdict("w1"), 1)])], LREPO)
+                conn, [{**_payload(comments=[_gh_comment(self.VERDICT, _verdict("w1"), 1)]),
+                        "createdAt": self.VERDICT}], LREPO)
             conn.set_progress_handler(None, 0)
         assert _seen(_events(result)[0]) == ("MATCH", "bot:f/w1", "window")
         assert result["prs"][0]["attribution"]["epoch"].startswith("2026-08-01T00:00:00")

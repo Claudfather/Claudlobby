@@ -25,6 +25,10 @@ claudlobby --json assignment show ASSIGNMENT_ID
 claudlobby --json workstream list
 ```
 
+On `task reviews`: `data.prs[].opened_by` is the bot (`bot:FLEET/NAME`) whose recorded
+`gh pr create` opened the PR, and null when no record of this computer names one: a person,
+another computer or another tool opened it.
+
 `claudlobby --json brief --start` makes the brief's reads, checks and refusals and gives an answer of limited size,
 for a session that has just started: whole counts, the most urgent rows, and beside each list that is cut
 the command that lists all of it. `claudlobby --json workstream list` lists every open task of each workstream,
@@ -327,6 +331,36 @@ delivery to another bot. If review requests changes, reassign the still-open
 task to the engineer instead of admitting a duplicate. A completed task cannot
 be reassigned; when all tasks in a workstream have ended, it refuses new tasks
 joining it.
+
+## Delivering a review
+
+```bash
+claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve --body-file FILE --assignment ASSIGNMENT_ID --request-id UUID
+claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --request-changes --body-file FILE --assignment ASSIGNMENT_ID --request-id UUID
+```
+
+Bots only, never the bot on record as having opened the PR, and only on the PR's newest commit while it is open.
+The file holds your findings without a verdict line. In order, the command posts one signed review
+(always as a comment, never as GitHub's own approval), files the reviewed report with its address, and
+sets the commit status `Team review` from what `task reviews` then resolves.
+
+Always give `--assignment` with the assignment the review is for. The report is filed there as progress:
+the manager is told, the task stays open, and an approval card and the finished tasks find the verdict.
+File no second report. Add `--ends-task` only when the review ends the whole task. Without an assignment
+the report goes to the fleet manager and is on no task, so a card doesn't show it.
+
+The status:
+
+| Status | When |
+| --- | --- |
+| `failure` | any reviewer's newest verdict asks for changes, whichever commit it was on |
+| `success` | otherwise, you approved this commit, and somebody else is known to have opened the PR |
+| `pending` | otherwise, you approved this commit, and nothing says who opened the PR |
+
+A bot can set this status itself, the reviewed bot included, so only a person's own approval on
+GitHub is independent. Where the login may not set a status, the review and the report stand and the
+command says so. Run again, it finds what is already done and does only the rest; the status is set again.
+It says what held when the last review was delivered. `task reviews` is what counts.
 
 ## Deadline watch
 
