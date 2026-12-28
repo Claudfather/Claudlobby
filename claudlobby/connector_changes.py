@@ -798,6 +798,8 @@ class KeyChange:
     provider: Any = field(default=None, repr=False)
     #: For one bot's level: the files of the less specific ones, which other bots read too.
     shared: tuple[Path, ...] = ()
+    #: Whether it is saved before any bot has to use it, as when a service is linked first (``github_link``).
+    ahead: bool = False
     #: The file's lines for the name, as they were read. A yes is for these and no others.
     lines: list[str] = field(default_factory=list, repr=False)
     #: Whether the value says, or may say, where a key goes.
@@ -1531,6 +1533,10 @@ class KeyChanges:
         """Something was changed: the file, or what a bot runs with."""
         return bool(self.restarted) or any(one.changed_at for one in self.keys)
 
+    def before(self, bot: str, name: str) -> str | None:
+        """What ``bot`` got for ``name`` before these changes."""
+        return getattr(self._reading.declared[bot][1].get(name), "value", None) or None
+
     def _then(self) -> dict:
         """What each bot of the fleet declares and gets once these changes are made."""
         return reduce(lambda declared, one: one.changed(declared), self.keys, self._reading.declared)
@@ -2096,14 +2102,16 @@ def begin_set(*, root: Path, fleet: str | None, names: list[str], bot: str | Non
                        for name in dict.fromkeys(names)], reading)
 
 
-def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange:
-    """The change of one key that ``begin_set`` is asked for."""
+def _set_change(reading: Reading, name: str, by: str = "that name", need=None) -> KeyChange:
+    """The change of one key that ``begin_set`` is asked for. With ``need``, which declares it, no bot has to use it yet."""
     context, declared, plan, level, wider, uses, reads, bot, _all_teams = reading
-    config, targets, users = context.fleet, plan.targets, bots_using(plan, name, "changed", bot=bot, reads=uses, by=by)
+    config, targets = context.fleet, plan.targets
+    ahead = need is not None and not any(name in uses[one] for one in uses if bot in (None, one))
+    users = [] if ahead else bots_using(plan, name, "changed", bot=bot, reads=uses, by=by)
     values = {one: declared[one][1].get(name) for one in users}
     at_bot = {one: line for one, found in values.items() if (line := _own_line(context, one, name, found, level.tier))}
     bots = tuple(one for one in users if one not in at_bot)
-    needs = [need for needs, _values in declared.values() for need in needs if need.name == name]
+    needs = [need] if ahead else [one for theirs, _values in declared.values() for one in theirs if one.name == name]
     # A Telegram bot whose own variable is unset runs with the token in its channel's folder.
     tokens = {target.bot: channel_token(config.bots[target.bot]) for target in targets
               if target.bot in values and target.key == name and target.service == "telegram"
@@ -2134,7 +2142,7 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
     return (KeyFileChange if is_file else KeyChange)(
         context, name, level.path, bots, **own_lines(at_bot), channel=channels(targets, name), reads=reads, old=old,
         unclear=unclear, level=level.tier, bot=bot, also=reading.also(name), provider=plan.session,
-        shared=tuple(tier.path for tier in wider if bot), lines=lines,
+        shared=tuple(tier.path for tier in wider if bot), ahead=ahead, lines=lines,
         hides=tuple(tier for tier, found in at.items() if not found.empty),
         replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value",
         is_address=name in key_addresses.names(context.paths, declared), is_open=_is_open(context.paths, needs),

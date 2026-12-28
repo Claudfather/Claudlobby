@@ -242,7 +242,7 @@ def _answers(change) -> list[str]:
     if change.untested:
         return [f"  Test       not known: {change.untested}"]
     if not change.bots:
-        return ["  Test       not tested: no bot reads it from here"]
+        return [] if change.ahead else ["  Test       not tested: no bot reads it from here"]
     return [f"  Test       {which(group.key, group.label)}{_tested(group)}" for group in change.answers] or [
         "  Test       not tested: nothing checks this value"]
 
@@ -335,7 +335,7 @@ def _after(changes) -> tuple[list[str], dict[str, list[dict]]]:
     first += _left(changes)
     for one in changes.keys:
         lines, rows[one.name] = _how_it_stands(one)
-        then += ["", f"{one.name}:", *lines] if len(changes.keys) > 1 else lines
+        then += ["", f"{one.name}:", *lines] if len(changes.keys) > 1 and lines else lines
     return [*first, *then], rows
 
 

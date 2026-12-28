@@ -2055,7 +2055,7 @@ fi
 _GH_APP_MINT = """# The App identity, mechanically (App-auth P3). Mints per call (F5): the
 # token dies in about an hour, so nothing is exported at boot.
 if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
-""" + textwrap.indent(github_login.MINT, "    ") + "fi\n"
+""" + textwrap.indent(github_login.mint(), "    ") + "fi\n"
 
 # Straight to gh only what cannot carry text: a pr, issue or release verb that sends
 # text only through a flag, given none of them; gh api with GET (the last method
