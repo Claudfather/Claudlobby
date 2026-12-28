@@ -158,7 +158,8 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
                            wait=_RECEIPT_WAIT_S)
         repair, observed = repair_held_delivery(
             route, package, result.message_id, first=observed,
-            box_before=box_before,
+            # A repeat that sent nothing has no box "just before its send".
+            box_before=None if result.replayed else box_before,
             observe=lambda wait: receipt(ctx, result.message_id,
                                          destination=route.peer.alias, wait=wait))
         if repair is not None:
@@ -311,7 +312,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
             with phase("repair check"):
                 repair, observed = repair_held_delivery(
                     route, package, outcome.message_id, first=observed,
-                    box_before=box_before,
+                    # As in deliver_bound_assignment.
+                    box_before=None if outcome.replayed else box_before,
                     observe=lambda wait: receipt(ctx, outcome.message_id,
                                                  destination=route.peer.alias, wait=wait))
                 if repair is not None:
