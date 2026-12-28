@@ -205,6 +205,15 @@ def test_an_acknowledgement_without_the_effect_is_incomplete(computer, monkeypat
     assert computer.observe() is (None if on else True)
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_software_never_repairs_late_notice_drift(computer, on):
+    computer.set(not on)
+    computer.told()
+    with pytest.raises(UpdateError, match="enrollment changed"):
+        update_job.set_restart_notice(computer.installation, computer, computer.units, on=on, preserve=True)
+    assert computer.told() == [] and computer.observe() is not on
+
+
 @pytest.mark.parametrize("state", ["enabled-runtime", "enabled"])
 def test_unproved_or_changing_enablement_never_licenses_removal(computer, monkeypatch, state):
     update_job._publish_missing(computer.job.installed, computer.job.content)

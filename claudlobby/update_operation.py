@@ -1689,7 +1689,7 @@ def _finish(store, record, adapter):
     from .update_job import set_restart_notice
     try:
         said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
-                                  on=wanted["on"])
+                                  on=wanted["on"], preserve=record.get("update_intent") == "software")
     except Exception as exc:  # noqa: BLE001 - named in the record
         said = "failed: " + _reason(record, exc)
     record["restart_notice"] = {**wanted, "job": said}
