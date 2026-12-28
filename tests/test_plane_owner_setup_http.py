@@ -929,8 +929,15 @@ def test_team_reads_travel_the_ssh_route():
             operation_request(operation, value, token, None)
 
 
+def _no_closing(monkeypatch):
+    """The setup fixture's installation has no data root to look for the note of a change that is being closed."""
+    from claudlobby.plane import mission_read
+    monkeypatch.setattr(mission_read,'ends_by_itself',lambda *_:False)
+
+
 def _computer(tmp_path,monkeypatch,access):
     from tests.test_projects_read import Computer
+    _no_closing(monkeypatch)
     (tmp_path/'home').mkdir(exist_ok=True)
     monkeypatch.setenv("HOME",str(tmp_path/'home'))
     return Computer(access.root,tmp_path,monkeypatch,(tmp_path/'home').resolve())
@@ -987,6 +994,7 @@ def test_projects_read_caps_and_budget_reach_the_wire(setup_http,full_package,mo
 
 def test_state_carries_the_projects_change_beside_the_requests_waiting(setup_http,full_package,monkeypatch):
     from claudlobby import git_update
+    _no_closing(monkeypatch)
     app,*_=setup_http
     request=str(uuid4())
     with TestClient(app,base_url=HOST) as client:

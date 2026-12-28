@@ -13,7 +13,7 @@ import sys
 import pytest
 import yaml
 
-from tests import ci_shards, linux_choice, macos_choice
+from tests import ci_shards, linux_choice, macos_choice, test_sh_suites
 
 REPO = Path(__file__).resolve().parents[1]
 RULE = macos_choice._test_local()
@@ -125,7 +125,7 @@ def test_the_tests_of_one_document_run_when_it_changes():
 
 
 @pytest.mark.parametrize("path", [
-    "library/skills/bootstrap/SKILL.md", "library/mcp/README.md", "templates/claude.md.j2", "CLAUDE.md", "claudlobby/cli.py"])
+    "library/skills/bootstrap/SKILL.md", "library/connectors/README.md", "templates/claude.md.j2", "CLAUDE.md", "claudlobby/cli.py"])
 def test_a_text_the_product_reads_is_no_document(path):
     choice = linux_choice.choose(["README.md", path])
     assert choice["suite"] and choice["harness"] == [] and choice["tests"] == []
@@ -137,7 +137,7 @@ def test_a_text_the_product_reads_is_no_document(path):
     ('f"{root}/README.md"', {"README.md"}),
     ('ROOT / "README.md"', {"README.md"}),
     ('SAID = "see documentation/a.md."', {"documentation/a.md"}),
-    ('"library/mcp/README.md", "shared-documentation", "documentation-x"', set()),
+    ('"library/connectors/README.md", "shared-documentation", "documentation-x"', set()),
     ('"""documentation/a.md"""\n# documentation/b.md', set()),
 ])
 def test_what_code_names_as_a_document(code, named):
@@ -181,6 +181,58 @@ def test_another_files_slow_tests_stay_out(monkeypatch):
     monkeypatch.setattr(linux_choice, "_recorded", lambda: {"tests/test_team_run.py::test_a": 9, "tests/test_config.py::test_a": 1})
     choice = linux_choice.choose(["bin/changelog.py", "changelog.d/x.md"])
     assert choice["slow"] == [] == choice["everything_for"] and choice["machines"] == 1
+
+
+def _case(suite):
+    return f"tests/test_sh_suites.py::test_hermetic_bash_suite[{suite}]"
+
+
+@pytest.fixture
+def slow_suites(monkeypatch):
+    """Every shell suite is slow, by its case or by the test file that runs it."""
+    slow = [*map(_case, test_sh_suites.RUN_HERE), *(f"tests/{name}.py::test_a" for name in test_sh_suites.WRAPPED.values())]
+    monkeypatch.setattr(linux_choice, "_recorded", lambda: dict.fromkeys(slow, 9))
+
+
+@pytest.mark.parametrize("path,some,others", [
+    ("claudlobby/_runtime_scripts/keepalive.sh", {_case("test_supervisor_lifecycle.sh")}, {_case("test_bot_conf_get.sh"), "tests/test_boot_capture.py"}),
+    ("claudlobby/_runtime_scripts/tg-post.sh", {_case("test_tg_post.sh"), "tests/test_alert_recipient.py"}, {_case("test_alert_recipient.sh")}),
+    ("tests/fixtures/pane-states/predraw-empty.txt", {_case("test_pane_send_verified.sh")}, {_case("test_supervisor_lifecycle.sh")}),
+])
+def test_the_slow_shell_suites_that_name_a_changed_file_run(slow_suites, path, some, others):
+    found = _slow_of("bin/changelog.py", path)
+    assert some <= found and not others & found
+
+
+@pytest.mark.parametrize("suite", ["test_supervisor_lifecycle.sh", "test_idle_markers.sh"])  # a Python test names the first
+def test_a_changed_shell_suite_runs_itself_and_no_other(slow_suites, suite):
+    assert _slow_of("bin/changelog.py", f"tests/{suite}") == {_case(suite)}
+    assert _slow_of("bin/changelog.py", "tests/test_suite_that_is_gone.sh") == ["tests/test_suite_that_is_gone.sh"]  # everything runs
+
+
+def test_a_case_is_not_named_beside_its_whole_file(slow_suites):
+    found = _slow_of("tests/test_sh_suites.py", "claudlobby/_runtime_scripts/keepalive.sh")
+    assert "tests/test_sh_suites.py" in found and not [name for name in found if "::" in name]
+
+
+def test_a_change_that_no_shell_suite_names_takes_none(slow_suites):
+    assert _slow_of("bin/changelog.py", "claudlobby/team_choices.py") == set()
+
+
+def test_each_shell_suite_is_found_under_the_test_that_runs_it():
+    """The name of its case, or its own test file: as tests/test_sh_suites.py has them, or the choice names a test that isn't there."""
+    runs = {suite: f"tests/{test_sh_suites.WRAPPED[suite]}.py" if suite in test_sh_suites.WRAPPED else _case(suite)
+            for suite in test_sh_suites.SH_SUITES}
+    assert {suite: linux_choice._suites_of(f"tests/{suite}") & {runs[suite]} for suite in runs} == {suite: {name} for suite, name in runs.items()}
+    assert callable(test_sh_suites.test_hermetic_bash_suite) and not any(re.search(r"\s", name) for name in runs.values())
+
+
+def test_a_slow_shell_suite_counts_for_the_machines(monkeypatch):
+    monkeypatch.setattr(linux_choice, "_recorded", lambda: {_case("test_supervisor_lifecycle.sh"): 3600})
+    choice = linux_choice.choose(["bin/changelog.py", "claudlobby/_runtime_scripts/keepalive.sh"])
+    assert choice["machines"] == 2 and linux_choice.choose(["bin/changelog.py"])["machines"] == 1
+    said = " ".join(linux_choice.described(choice))
+    assert "the slower ones of 0 test files and 1 shell suite(s) that belong to this change" in said and _case("test_supervisor_lifecycle.sh") in said
 
 
 @pytest.mark.every_push(reason="it reads every test file, and a new one that forgets the name would be left out unseen")
@@ -259,6 +311,13 @@ def test_a_shard_leaves_out_the_slow_tests_of_other_files_by_their_exact_ids(sui
     assert [node.split("::")[1] for node in ids if "test_x" in node] == x
     assert len([node for node in ids if "test_y" in node]) == 8  # its slow ones too
     assert (suite / "left-out.txt").read_text().splitlines() == ["suite/test_x.py::test_slow", "suite/test_x.py::test_cases[1]"]
+
+
+def test_a_shard_keeps_a_single_slow_case_that_the_change_names(suite):
+    listed = _shard(suite, "--collect-only", "--verbosity=-1", slow_of="suite/test_y.py suite/test_x.py::test_cases[1]")
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    assert "suite/test_x.py::test_cases[1]" in ci_shards.collected_ids(listed.stdout)
+    assert (suite / "left-out.txt").read_text().splitlines() == ["suite/test_x.py::test_slow"]
 
 
 def test_the_shards_of_a_change_share_exactly_what_they_listed(suite):

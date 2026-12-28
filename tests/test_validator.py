@@ -11,6 +11,7 @@ import pytest
 
 from claudlobby import validator as validator_module
 from claudlobby.config import load_fleet
+from claudlobby.github_login import APP, COMPUTER, Login
 from claudlobby.known_values import _AUTO_ELIGIBLE_RENAMES
 from tests.package_fixtures import source_package
 from tests.test_plugin_update_scope import REGISTRIES, registry_text
@@ -233,12 +234,12 @@ class TestValidate:
         report = validate(fleet, paths)
         assert any("GITHUB_PAT" in w for w in report.warnings)
 
-    def test_an_explicit_integrations_list_keeps_the_auto_paired_doc_contract(
+    def test_a_guide_without_a_server_keeps_the_contract_of_another_connectors_guide(
         self, fleet_dir, monkeypatch
     ):
-        # An explicit integrations: list adds to auto-pairing (the composer's
-        # union), so validate still checks the env contract of the doc paired
-        # with the bot's mcp server. Only that doc declares the var here.
+        # Both lists of a file from before `connectors:` count, so validate
+        # checks the env contract of the guide beside the bot's server. Only
+        # that guide declares the var here.
         monkeypatch.delenv("SPROCKET_API_KEY", raising=False)
         library = fleet_dir / "library"
         (library / "mcp" / "sprocket.json").write_text(
@@ -1720,13 +1721,13 @@ class TestSourceGuardParity:
         assert not any("printify" in e for e in report.errors)
 
     def test_foreign_mcp_fragment_arg_is_a_validate_error(self, fleet_dir, monkeypatch):
-        from claudlobby.config import McpEntry
+        from claudlobby.config import ConnectorEntry
 
         self._env_patch(monkeypatch)
         frag = {"srv": {"command": "node", "args": ["/opt/evil/index.js"]}}
         (fleet_dir / "library" / "mcp" / "evil.json").write_text(json.dumps(frag))
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        fleet.bots["lead"].mcp = [McpEntry(name="evil")]
+        fleet.bots["lead"].connectors = [ConnectorEntry(name="evil")]
         report = validate(fleet, _make_paths(fleet_dir))
         assert any("/opt/evil/index.js" in e for e in report.errors)
 
@@ -1740,7 +1741,8 @@ class TestSourceGuardParity:
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         fleet.bots["lead"].env = {"P": "${FLEET_ROOT}/$(touch pwned)/x"}
         report = validate(fleet, _make_paths(fleet_dir))
-        assert any("$(touch pwned)" in e and "lead" in e for e in report.errors)
+        [said] = [e for e in report.errors if e.startswith("bot 'lead': bots.lead.env.P — ")]
+        assert "'$' at character 15 (anchor on" in said and "pwned" not in said
 
     def test_tool_param_declared_external_is_clean(self, fleet_dir, monkeypatch):
         # #731 Fix 3: the validator must thread bot.external_paths into
@@ -2237,7 +2239,7 @@ class TestEnvContractShapeGate:
             fleet_dir, {"GITHUB_PAT": {"default_tier": "fleet", "secret": "true"}}
         )
         errors = self._errors(fleet_dir, monkeypatch)
-        assert any("must be a JSON boolean" in e for e in errors), errors
+        assert any("'secret' must be true or false, got str" in e for e in errors), errors
 
     def test_secret_false_is_accepted_and_is_not_read_as_missing(
         self, fleet_dir, monkeypatch
@@ -2326,7 +2328,7 @@ class TestEnvContractShapeGate:
             name="orphan",
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        assert all("orphan" not in [e.name for e in b.mcp] for b in fleet.bots.values())
+        assert all("orphan" not in [e.name for e in b.connectors] for b in fleet.bots.values())
         errors = self._errors(fleet_dir, monkeypatch)
         assert any("unregistered source" in e and "orphan" in e for e in errors), errors
 
@@ -2348,7 +2350,7 @@ class TestEnvContractShapeGate:
             )
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        equipping = [b for b in fleet.bots.values() if [e.name for e in b.mcp]]
+        equipping = [b for b in fleet.bots.values() if [e.name for e in b.connectors]]
         assert len(equipping) == 2, "fixture must have >1 bot equipping it"
         errors = self._errors(fleet_dir, monkeypatch)
         secret_errors = [e for e in errors if "missing required 'secret'" in e]
@@ -2517,6 +2519,97 @@ class TestGithubAppWarnings:
     def test_no_app_declaration_means_no_app_warnings(self, fleet_dir, tmp_path, monkeypatch):
         report = self._report(fleet_dir, monkeypatch, None)
         assert self._app_warns(report) == []
+
+
+class TestGithubLineWarnings:
+    """What a bot with a login on its ``github`` line is missing: always a warning, never an error."""
+
+    def _said(self, fleet_dir, tmp_path, monkeypatch, login, owners=None, *, app=None, git="", system="", env=None):
+        from claudlobby.config import ConnectorEntry
+        import claudlobby.composer as comp
+
+        operator = tmp_path / "op.gitconfig"
+        operator.write_text(git)
+        monkeypatch.setattr(comp, "_operator_gitconfig", lambda: operator)
+        (tmp_path / "system.gitconfig").write_text(system)
+        for name, value in {"GITHUB_PAT": "ghp_test123", "TELEGRAM_TOKEN_LEAD": "123:abc", "TELEGRAM_TOKEN_WORKER1": "456:def",
+                            "GIT_CONFIG_SYSTEM": str(tmp_path / "system.gitconfig"), **(env or {})}.items():
+            monkeypatch.setenv(name, value)
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        fleet.bots["lead"].connectors = [ConnectorEntry("github", server=False, login=login, owners=owners or {})]
+        fleet.bots["lead"].github_app = app
+        report = validate(fleet, _make_paths(fleet_dir))
+        assert not report.errors
+        return report.warnings
+
+    PERSON = "[user]\n\temail = o@example.com\n"
+
+    def test_a_key_without_a_value_is_named_with_its_owner_and_how_to_set_it(self, fleet_dir, tmp_path, monkeypatch):
+        logins = Login("key", "MAIN_KEY"), {"OneOrg": Login("key", "ONE_KEY"), "TwoOrg": Login("key", "SET_KEY")}
+        said = [w for w in self._said(fleet_dir, tmp_path, monkeypatch, *logins, git=self.PERSON, env={"SET_KEY": "x"})
+                if "`github` line names" in w]
+        assert len(said) == 2 and not any("SET_KEY" in w for w in said)
+        assert "MAIN_KEY, the GitHub login that its `github` line names, is not set" in said[0]
+        assert "ONE_KEY, the GitHub login that its `github` line names for OneOrg, is not set" in said[1]
+        assert said[1].endswith("connector keys set ONE_KEY")
+
+    @pytest.mark.parametrize("login, owners, wants", [
+        (APP, {}, True), (Login("key", "ONE_KEY"), {"OneOrg": APP}, True), (Login("key", "ONE_KEY"), {}, False),
+        (COMPUTER, {}, False)])
+    def test_the_apps_values_are_wanted_where_the_line_names_the_app(self, fleet_dir, tmp_path, monkeypatch, login, owners, wants):
+        from claudlobby.config import GithubAppConfig
+
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, git=self.PERSON,
+                          env={"ONE_KEY": "x", "GH_TOKEN": "x"}, app=GithubAppConfig(slug="my-app", bot_user_id=7))
+        for name in ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"):
+            assert any(name in w and "its GitHub App login requires" in w for w in said) == wants
+        assert not [w for w in said if "github_app routing" in w or "wrapper exists to stop" in w]
+
+    @pytest.mark.parametrize("login, who, missing", [
+        (Login("key", "ONE_KEY"), {}, True), (APP, {}, True), (APP, {"slug": "my-app", "bot_user_id": 7}, False),
+        (Login("key", "ONE_KEY"), {"slug": "my-app", "bot_user_id": 7}, True), (COMPUTER, {}, False)])
+    def test_commits_without_a_name_are_said(self, fleet_dir, tmp_path, monkeypatch, login, who, missing):
+        from claudlobby.config import GithubAppConfig
+
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, app=GithubAppConfig(**who), env={"ONE_KEY": "x"})
+        assert any("Author identity unknown" in w for w in said) == missing
+
+    @pytest.mark.parametrize("target, defeated", [
+        ("git@github.com:Mid/", True), ("ssh://user@ssh.github.com:443/Mid/", True), ("git@github-work:Mid/", True),
+        ("github-work:Mid/", True), ("https://mirror.example/Mid/", False), ("file:///srv/Mid/", False)])
+    def test_any_ssh_address_counts_as_one(self, fleet_dir, tmp_path, monkeypatch, target, defeated):
+        said = self._said(fleet_dir, tmp_path, monkeypatch, APP,
+                          git=self.PERSON + f'[url "{target}"]\n\tinsteadOf = https://github.com/Mid/\n')
+        assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
+
+    @pytest.mark.parametrize("login, owners, rewritten, persons, systems", [
+        (APP, {}, "", False, True), (APP, {}, "OneOrg/", True, True), (COMPUTER, {"OneOrg": APP}, "", False, True),
+        (COMPUTER, {"OneOrg": APP}, "ONEorg/", True, True), (COMPUTER, {"OneOrg": APP}, "One", True, True),
+        (COMPUTER, {"OneOrg": APP}, "Third/", False, False), (COMPUTER, {"OneOrg": APP}, "Th", False, False),
+        (APP, {"OneOrg": COMPUTER}, "OneOrg/site", False, False), (APP, {"OneOrg": COMPUTER}, "OneOrg", True, True)])
+    def test_a_rewrite_to_ssh_is_said_where_it_counts_before_a_token(
+            self, fleet_dir, tmp_path, monkeypatch, login, owners, rewritten, persons, systems):
+        """Git reads the system-wide settings before the bot's own, and the person's after them."""
+        rewrite = f'[url "git@github.com:{rewritten}"]\n\tinsteadOf = https://github.com/{rewritten}\n'
+        for where, defeated in ({"git": self.PERSON + rewrite}, persons), ({"git": self.PERSON, "system": rewrite}, systems):
+            said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, **where)
+            assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated, where
+
+    @pytest.mark.parametrize("taken, persons, systems", [
+        ("git@github.com:Mid/", True, True), ("ssh://git@github.com/Mid/", True, True), ("git@github.com:", False, True),
+        ("https://GitHub.com/Mid/", False, False), ("https://github.com", False, False), ("git@example.com:Mid/", False, False)])
+    def test_a_rewrite_of_an_ssh_address_counts_too_and_letters_count_as_they_do_for_git(
+            self, fleet_dir, tmp_path, monkeypatch, taken, persons, systems):
+        """A host name of one's own for a second account is the usual reason for the first."""
+        from claudlobby.config import GithubAppConfig
+
+        rewrite = f'[url "git@github-work:Mid/"]\n\tinsteadOf = {taken}\n'
+        for where, defeated in ({"git": self.PERSON + rewrite}, persons), ({"git": self.PERSON, "system": rewrite}, systems):
+            said = self._said(fleet_dir, tmp_path, monkeypatch, APP, **where)
+            assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated, where
+            # The older setting turns SSH into HTTPS after the person's file, and its check is about a rule for HTTPS alone.
+            older = self._said(fleet_dir, tmp_path, monkeypatch, None, app=GithubAppConfig(), **where)
+            assert any("github_app routing is defeated" in w for w in older) == taken.startswith("https"), where
 
 
 class TestExpertiseGrantValidation:

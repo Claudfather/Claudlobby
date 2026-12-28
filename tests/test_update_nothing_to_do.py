@@ -221,6 +221,15 @@ def test_a_changed_team_file_is_something_to_do(case):
     assert _look(case) == f"The team {case.team} changed since the last update."
 
 
+def test_a_changed_setting_of_the_restart_notice_is_something_to_do(case, monkeypatch):
+    """No generated file has its unit, so only what the last update did about it can tell."""
+    last = read_update(case.installation)
+    assert last["restart_notice"]["on"] is True and _look(case) is None
+    monkeypatch.setattr(nothing_to_do, "read_update",
+                        lambda _installation: {**last, "restart_notice": {"on": False, "job": "off"}})
+    assert _look(case) == "The setting of update-restart-notice changed since the last update."
+
+
 def test_a_team_file_that_nobody_added_is_something_to_do(case):
     for path, content in _second(case).items():
         Path(path).parent.mkdir(parents=True)
@@ -242,6 +251,13 @@ def test_only_a_generated_file_changed_by_hand_is_something_to_do(case):
         assert _look(case) == f"An update would write {path} anew."
         path.write_bytes(content)
         path.chmod(mode)
+
+
+def test_a_bot_conf_that_is_gone_is_something_to_do(case):
+    """`host doctor` sends a bot with no bot.conf to `host update apply` (#944): the update must write it."""
+    path = case.folder(case.bots[0]) / "bot.conf"
+    path.unlink()
+    assert _look(case) == f"An update would write {path} anew."
 
 
 # The bots: what one reads only when it starts

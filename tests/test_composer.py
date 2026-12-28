@@ -18,7 +18,7 @@ import yaml
 from claudlobby.config import (
     BotConfig,
     FleetConfig,
-    McpEntry,
+    ConnectorEntry,
     TeamConfig,
     TelegramConfig,
     ToolPermissionsConfig,
@@ -1285,6 +1285,12 @@ class TestComposeBotConfSecretFiles:
         with pytest.raises(ValueError, match="shell identifier"):
             compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
 
+    def test_refused_variable_is_shown_by_its_plain_start(self, tmp_path):
+        bot = self._bot(secret_files={"MADE-UP name": "files/x.json"})
+        with pytest.raises(ValueError) as refused:
+            compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
+        assert str(refused.value) == "bot 'worker': secret_files key 'MADE-UP…' is not a valid shell identifier"
+
     def test_subpath_command_subst_rejected(self, tmp_path):
         """The secret-file path is anchored on FLEET_ROOT and emitted
         double-quoted, so a command substitution in the subpath would execute
@@ -1297,6 +1303,20 @@ class TestComposeBotConfSecretFiles:
         bot = self._bot(secret_files={"K": ".secrets/`id`.json"})
         with pytest.raises(ValueError, match="fleet-relative"):
             compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
+
+    @pytest.mark.parametrize("subpath, wrong", [
+        ("../made-up/x.json", "a '..' part"),
+        ("/made-up/x.json", "a '/' at the start"),
+        ("~/made-up/x.json", "a '~' at the start"),
+        ("files/$(made-up)", "'$' at character 7"),
+        ("files/made-up\n", "'\\n' at character 14"),
+    ])
+    def test_refused_subpath_is_named_by_its_variable_and_its_mistake(self, tmp_path, subpath, wrong):
+        bot = self._bot(secret_files={"K": subpath})
+        with pytest.raises(ValueError) as refused:
+            compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
+        said = f"bot 'worker': secret_files['K'] must be a fleet-relative path of plain path segments: {wrong} — "
+        assert str(refused.value).startswith(said) and "made-up" not in str(refused.value)
 
     def test_subpath_double_quote_rejected(self, tmp_path):
         bot = self._bot(secret_files={"K": '.secrets/a".json'})
@@ -1987,7 +2007,7 @@ class TestResolveMcpPermissions:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="github"), McpEntry(name="notion")],
+            connectors=[ConnectorEntry(name="github"), ConnectorEntry(name="notion")],
         )
         result = _resolve_mcp_permissions(bot, paths)
         # Wildcards emitted instead of per-tool entries
@@ -2017,7 +2037,7 @@ class TestResolveMcpPermissions:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="gws", instances=["personal", "work"])],
+            connectors=[ConnectorEntry(name="gws", instances=["personal", "work"])],
         )
         result = _resolve_mcp_permissions(bot, paths)
         assert "mcp__gws-personal__*" in result
@@ -2042,7 +2062,7 @@ class TestResolveMcpPermissions:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="custom")],
+            connectors=[ConnectorEntry(name="custom")],
         )
         result = _resolve_mcp_permissions(bot, paths)
         assert result == []
@@ -2063,7 +2083,7 @@ class TestResolveMcpPermissions:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="shopify")],
+            connectors=[ConnectorEntry(name="shopify")],
         )
         result = _resolve_mcp_permissions(bot, paths)
         assert result == []
@@ -2076,7 +2096,7 @@ class TestResolveMcpPermissions:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="nonexistent")],
+            connectors=[ConnectorEntry(name="nonexistent")],
         )
         result = _resolve_mcp_permissions(bot, paths)
         assert result == []
@@ -2136,7 +2156,7 @@ class TestMcpPermissionsInSettingsLocal:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="github")],
+            connectors=[ConnectorEntry(name="github")],
         )
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
         mcp = compose_mcp_json(bot, paths)
@@ -2164,7 +2184,7 @@ class TestMcpPermissionsInSettingsLocal:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="github")],
+            connectors=[ConnectorEntry(name="github")],
         )
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
         result = compose_settings_local(bot, fleet, paths)
@@ -2191,7 +2211,7 @@ class TestMcpPermissionsInSettingsLocal:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="notion")],
+            connectors=[ConnectorEntry(name="notion")],
             tool_permissions=ToolPermissionsConfig(allow=[], deny=[]),
         )
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
@@ -2214,7 +2234,7 @@ class TestMcpPermissionsInSettingsLocal:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="github")],
+            connectors=[ConnectorEntry(name="github")],
             tool_permissions=ToolPermissionsConfig(deny=["Write", "Edit"]),
         )
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
@@ -2242,7 +2262,7 @@ class TestMcpPermissionsInSettingsLocal:
             bot_id="worker",
             name="worker",
             expertise=["eng"],
-            mcp=[McpEntry(name="gws", instances=["personal", "work"])],
+            connectors=[ConnectorEntry(name="gws", instances=["personal", "work"])],
         )
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
         result = compose_settings_local(bot, fleet, paths)
@@ -2560,7 +2580,7 @@ class TestExpertisePermissionsInSettingsLocal:
             bot_id="w",
             name="w",
             expertise=["eng"],
-            mcp=[McpEntry(name="github")],
+            connectors=[ConnectorEntry(name="github")],
             skills=["commit"],
             telegram=TelegramConfig(handle="my_bot"),
         )
@@ -3873,6 +3893,11 @@ class TestComposeBotConfShellEscaping:
         with pytest.raises(ValueError, match="not a valid shell identifier"):
             self._compose(tmp_path, env={"FOO BAR": "x"})
 
+    def test_refused_env_variable_is_shown_by_its_plain_start(self, tmp_path):
+        with pytest.raises(ValueError) as refused:
+            self._compose(tmp_path, env={"MADE-UP name": "x"})
+        assert str(refused.value) == "bot 'worker': env key 'MADE-UP…' is not a valid shell identifier"
+
     def test_unsafe_bot_id_raises(self, tmp_path):
 
         with pytest.raises(ValueError, match="shell-unsafe"):
@@ -4192,67 +4217,26 @@ class TestComposeAutonomousRunner:
 
 
 class TestResolveEffectiveIntegrations:
-    """resolve_effective_integrations: explicit list unioned with auto-paired mcp names; auto-derived from MCP when empty."""
+    """The guides of a bot's connectors: each one that has a guide, with its server or without."""
 
-    def _paths_with_integrations(self, tmp_path: Path, names: list[str]) -> Paths:
+    @pytest.mark.parametrize("guides, listed, found", [
+        (["github", "neon"], [ConnectorEntry("github"), ConnectorEntry("neon", server=False)], ["github", "neon"]),
+        (["neon", "vercel", "github"], [ConnectorEntry("vercel", server=False), ConnectorEntry("github"),
+                                        ConnectorEntry("neon", server=False)], ["vercel", "github", "neon"]),
+        (["github"], [ConnectorEntry("github"), ConnectorEntry("slack")], ["github"]),
+        ([], [ConnectorEntry("github")], []),
+        (["github"], [], []),
+    ])
+    def test_every_connector_with_a_guide_in_the_order_of_the_list(self, tmp_path, guides, listed, found):
+        from claudlobby.composer import resolve_effective_integrations
+
         root = tmp_path / "claudlobby"
-        root.mkdir()
-        library = tmp_path / "package" / "library"
-        int_dir = library / "integrations"
-        int_dir.mkdir(parents=True)
-        for name in names:
-            (int_dir / f"{name}.md").write_text(f"# {name}\n")
-        return Paths(
-            root=root,
-            fleet_dir=root,
-            package=replace(git_package(root), library=library),
-        )
-
-    def test_explicit_integrations_union_mcp_paired(self, tmp_path):
-        """Explicit integrations are unioned with auto-paired mcp names, not replaced.
-
-        The old verbatim return would drop ``github`` here, stripping its grants.
-        """
-        from claudlobby.composer import resolve_effective_integrations
-
-        paths = self._paths_with_integrations(tmp_path, ["github", "neon"])
-        bot = BotConfig(
-            bot_id="w",
-            name="w",
-            expertise=["eng"],
-            integrations=["neon"],  # explicit; github implied by mcp
-            mcp=[McpEntry(name="github"), McpEntry(name="neon")],
-        )
-        # neon (explicit) first; github auto-paired and appended; neon not duplicated
-        assert resolve_effective_integrations(bot, paths) == ["neon", "github"]
-
-    def test_auto_derived_from_mcp_when_empty(self, tmp_path):
-        from claudlobby.composer import resolve_effective_integrations
-
-        # github has an integration doc; slack does not
-        paths = self._paths_with_integrations(tmp_path, ["github"])
-        bot = BotConfig(
-            bot_id="w",
-            name="w",
-            expertise=["eng"],
-            mcp=[McpEntry(name="github"), McpEntry(name="slack")],
-        )
-        result = resolve_effective_integrations(bot, paths)
-        assert result == ["github"]
-        assert "slack" not in result
-
-    def test_empty_when_no_mcp_has_integration_doc(self, tmp_path):
-        from claudlobby.composer import resolve_effective_integrations
-
-        # No integration docs exist at all
-        paths = self._paths_with_integrations(tmp_path, [])
-        bot = BotConfig(
-            bot_id="w",
-            name="w",
-            expertise=["eng"],
-            mcp=[McpEntry(name="github")],
-        )
-        assert resolve_effective_integrations(bot, paths) == []
+        for name in guides:
+            _write_integration(root, name)
+        paths = Paths(root=root, fleet_dir=root,
+                      package=replace(git_package(root), library=tmp_path / "package" / "library"))
+        bot = BotConfig(bot_id="w", name="w", expertise=["eng"], connectors=listed)
+        assert resolve_effective_integrations(bot, paths) == found
 
 
 class TestPermissionMode:
@@ -4382,114 +4366,16 @@ def _write_integration(
     (d / f"{name}.md").write_text("\n".join(fm) + f"\n# {name}\n\n{body}\n")
 
 
-class TestResolveEffectiveIntegrationsUnion:
-    """resolve_effective_integrations unions explicit integrations with auto-paired mcp names.
-
-    The pre-fix behavior returned bot.integrations verbatim, which stripped mcp-derived
-    grants the moment a bot set integrations: explicitly (the cycle-1 F2 blocker).
-    """
-
-    def _setup(self, tmp_path: Path, integration_names: list[str]) -> Paths:
-        root = tmp_path / "claudlobby"
-        (root / "runtime" / "bots").mkdir(parents=True)
-        package_root = tmp_path / "package"
-        for n in integration_names:
-            _write_integration(package_root, n)
-        return Paths(
-            root=root,
-            fleet_dir=root,
-            package=replace(git_package(root), library=package_root / "library"),
-        )
-
-    def test_explicit_integrations_union_auto_paired_mcp(self, tmp_path):
-        """A bot with explicit integrations AND an auto-pairable mcp gets BOTH."""
-        from claudlobby.composer import resolve_effective_integrations
-
-        paths = self._setup(tmp_path, ["neon", "github"])
-        bot = BotConfig(
-            bot_id="worker",
-            name="worker",
-            expertise=["eng"],
-            integrations=["neon"],
-            mcp=[McpEntry(name="github")],
-        )
-        eff = resolve_effective_integrations(bot, paths)
-        assert "neon" in eff  # explicit integration kept
-        assert "github" in eff  # auto-paired mcp unioned in (the fix)
-
-    def test_only_mcp_auto_pairs(self, tmp_path):
-        """No explicit integrations → auto-pair from mcp (unchanged behavior)."""
-        from claudlobby.composer import resolve_effective_integrations
-
-        paths = self._setup(tmp_path, ["github", "notion"])
-        bot = BotConfig(
-            bot_id="worker",
-            name="worker",
-            expertise=["eng"],
-            mcp=[McpEntry(name="github"), McpEntry(name="notion")],
-        )
-        assert sorted(resolve_effective_integrations(bot, paths)) == [
-            "github",
-            "notion",
-        ]
-
-    def test_dedup_when_explicit_and_mcp_paired(self, tmp_path):
-        """An integration both listed explicitly and mcp-paired appears once."""
-        from claudlobby.composer import resolve_effective_integrations
-
-        paths = self._setup(tmp_path, ["github"])
-        bot = BotConfig(
-            bot_id="worker",
-            name="worker",
-            expertise=["eng"],
-            integrations=["github"],
-            mcp=[McpEntry(name="github")],
-        )
-        assert resolve_effective_integrations(bot, paths) == ["github"]
-
-    def test_explicit_order_preserved_mcp_appended(self, tmp_path):
-        """Explicit integrations come first in order; mcp-paired names append after."""
-        from claudlobby.composer import resolve_effective_integrations
-
-        paths = self._setup(tmp_path, ["neon", "vercel", "github"])
-        bot = BotConfig(
-            bot_id="worker",
-            name="worker",
-            expertise=["eng"],
-            integrations=["neon", "vercel"],
-            mcp=[McpEntry(name="github")],
-        )
-        assert resolve_effective_integrations(bot, paths) == [
-            "neon",
-            "vercel",
-            "github",
-        ]
-
-    def test_mcp_without_integration_file_not_paired(self, tmp_path):
-        """An mcp entry with no integrations/<name>.md is not auto-paired."""
-        from claudlobby.composer import resolve_effective_integrations
-
-        paths = self._setup(tmp_path, ["neon"])  # no github integration file
-        bot = BotConfig(
-            bot_id="worker",
-            name="worker",
-            expertise=["eng"],
-            integrations=["neon"],
-            mcp=[McpEntry(name="github")],
-        )
-        assert resolve_effective_integrations(bot, paths) == ["neon"]
-
-
 class TestResolveIntegrationGrants:
     """_resolve_integration_grants resolves tool_grants across effective integrations.
 
     Three emergent shapes from one rule (a fragment-backed integration shares its
     name with its mcp server):
-      - fragment-backed with a matching bot.mcp entry → the ``mcp__<name>__``
+      - fragment-backed with its server → the ``mcp__<name>__``
         prefix is instance-expanded, reproducing _resolve_mcp_permissions output;
-      - fragment-backed equipped WITHOUT a matching mcp entry → grant emitted
-        literally (the default ``mcp__<name>__*``; validator warns);
-      - connector-backed (no matching mcp entry) → literal ``mcp__claude_ai_*``;
+      - fragment-backed with ``server: false`` → grant emitted
+        literally (the default ``mcp__<name>__*``);
+      - connector-backed (it has no server) → literal ``mcp__claude_ai_*``;
       - CLI-backed (no tool_grants) → nothing.
     """
 
@@ -4510,7 +4396,7 @@ class TestResolveIntegrationGrants:
 
         paths = self._setup(tmp_path, {"github": {"tool_grants": ["mcp__github__*"]}})
         bot = BotConfig(
-            bot_id="w", name="w", expertise=["eng"], mcp=[McpEntry(name="github")]
+            bot_id="w", name="w", expertise=["eng"], connectors=[ConnectorEntry(name="github")]
         )
         assert _resolve_integration_grants(bot, paths) == ["mcp__github__*"]
 
@@ -4523,7 +4409,7 @@ class TestResolveIntegrationGrants:
             bot_id="w",
             name="w",
             expertise=["eng"],
-            mcp=[McpEntry(name="gws", instances=["personal", "work"])],
+            connectors=[ConnectorEntry(name="gws", instances=["personal", "work"])],
         )
         assert _resolve_integration_grants(bot, paths) == [
             "mcp__gws-personal__*",
@@ -4531,7 +4417,7 @@ class TestResolveIntegrationGrants:
         ]
 
     def test_connector_grant_literal(self, tmp_path):
-        """A connector equipped via integrations: (no mcp entry) emits its grant literally."""
+        """A guide without a server emits its grant literally."""
         from claudlobby.composer import _resolve_integration_grants
 
         paths = self._setup(
@@ -4544,7 +4430,7 @@ class TestResolveIntegrationGrants:
             },
         )
         bot = BotConfig(
-            bot_id="w", name="w", expertise=["eng"], integrations=["gmail"], mcp=[]
+            bot_id="w", name="w", expertise=["eng"], connectors=[ConnectorEntry("gmail", server=False)]
         )
         assert _resolve_integration_grants(bot, paths) == ["mcp__claude_ai_Gmail__*"]
 
@@ -4554,17 +4440,17 @@ class TestResolveIntegrationGrants:
 
         paths = self._setup(tmp_path, {"neon": {"type_": "cli"}})
         bot = BotConfig(
-            bot_id="w", name="w", expertise=["eng"], integrations=["neon"], mcp=[]
+            bot_id="w", name="w", expertise=["eng"], connectors=[ConnectorEntry("neon", server=False)]
         )
         assert _resolve_integration_grants(bot, paths) == []
 
-    def test_fragment_backed_without_mcp_entry_emits_default(self, tmp_path):
-        """Fragment-backed integration equipped without a matching mcp entry → literal default."""
+    def test_fragment_backed_without_its_server_emits_default(self, tmp_path):
+        """``server: false`` on a service that has a server → literal default."""
         from claudlobby.composer import _resolve_integration_grants
 
         paths = self._setup(tmp_path, {"github": {"tool_grants": ["mcp__github__*"]}})
         bot = BotConfig(
-            bot_id="w", name="w", expertise=["eng"], integrations=["github"], mcp=[]
+            bot_id="w", name="w", expertise=["eng"], connectors=[ConnectorEntry("github", server=False)]
         )
         assert _resolve_integration_grants(bot, paths) == ["mcp__github__*"]
 
@@ -4608,13 +4494,13 @@ class TestGrantUnionInSettingsLocal:
         root = tmp_path / "claudlobby"
         (root / "runtime" / "bots").mkdir(parents=True)
         package_root = tmp_path / "package"
-        mcp_dir = package_root / "library" / "mcp"
+        mcp_dir = root / "library" / "mcp"
         mcp_dir.mkdir(parents=True)
         for name, content in fragments.items():
             (mcp_dir / f"{name}.json").write_text(json.dumps(content))
         for name, spec in integrations.items():
             _write_integration(
-                package_root,
+                root,
                 name,
                 tool_grants=spec.get("tool_grants"),
                 type_=spec.get("type_"),
@@ -4639,7 +4525,7 @@ class TestGrantUnionInSettingsLocal:
             tmp_path, self._GH_FRAGMENT, {"github": {"tool_grants": ["mcp__github__*"]}}
         )
         bot = BotConfig(
-            bot_id="w", name="w", expertise=["eng"], mcp=[McpEntry(name="github")]
+            bot_id="w", name="w", expertise=["eng"], connectors=[ConnectorEntry(name="github")]
         )
         fleet = FleetConfig(manager="w", name="t", service_prefix="p", bots={"w": bot})
         allow = compose_settings_local(bot, fleet, paths)["permissions"]["allow"]
@@ -4663,8 +4549,7 @@ class TestGrantUnionInSettingsLocal:
             bot_id="w",
             name="w",
             expertise=["eng"],
-            integrations=["gmail"],
-            mcp=[McpEntry(name="github")],
+            connectors=[ConnectorEntry(name="github"), ConnectorEntry("gmail", server=False)],
         )
         fleet = FleetConfig(manager="w", name="t", service_prefix="p", bots={"w": bot})
         allow = compose_settings_local(bot, fleet, paths)["permissions"]["allow"]
@@ -4674,12 +4559,12 @@ class TestGrantUnionInSettingsLocal:
     def test_compose_hard_fails_when_fragment_grant_uncovered(self, tmp_path):
         """A contract fragment with no paired integration tool_grants trips the gate end-to-end."""
 
-        from claudlobby.config import McpEntry
+        from claudlobby.config import ConnectorEntry
 
         # fragment has a live grant, but NO integration file carries covering tool_grants
         paths = self._setup(tmp_path, self._GH_FRAGMENT, {})
         bot = BotConfig(
-            bot_id="w", name="w", expertise=["eng"], mcp=[McpEntry(name="github")]
+            bot_id="w", name="w", expertise=["eng"], connectors=[ConnectorEntry(name="github")]
         )
         fleet = FleetConfig(manager="w", name="t", service_prefix="p", bots={"w": bot})
         with pytest.raises(ValueError, match="mcp__github__"):
@@ -4716,7 +4601,7 @@ class TestSourceGuardWiring:
         paths = _make_paths(fleet_dir)
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         bot = fleet.bots["lead"]
-        bot.mcp = [McpEntry(name="evil")]
+        bot.connectors = [ConnectorEntry(name="evil")]
         with pytest.raises(ValueError, match="/opt/evil/index.js"):
             compose_bot(bot, fleet, paths)
 
@@ -5474,8 +5359,9 @@ class TestFleetEnvStubDoesNotShadowUpstream:
         root = tmp_path / "claudlobby"
         (root / "library" / "expertise").mkdir(parents=True)
         (root / "library" / "expertise" / "eng.md").write_text("# Eng\n\nBuild.\n")
-        (root / "library" / "mcp").mkdir(parents=True)
-        (root / "library" / "mcp" / "github.json").write_text(
+        fleet_dir = root / "local" / "test-fleet"
+        (fleet_dir / "library" / "mcp").mkdir(parents=True)
+        (fleet_dir / "library" / "mcp" / "github.json").write_text(
             json.dumps(
                 {
                     "github": {"command": "gh", "args": ["mcp"]},
@@ -5496,8 +5382,6 @@ class TestFleetEnvStubDoesNotShadowUpstream:
                 }
             )
         )
-        fleet_dir = root / "local" / "test-fleet"
-        fleet_dir.mkdir(parents=True)
         (fleet_dir / "fleet.yaml").write_text(
             dedent("""\
             fleet:
@@ -6450,7 +6334,9 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
     assert "Bash(claudlobby assignment *)" not in allow
     # No deny shuts out subagents or the web any more; auto mode judges them.
     assert not {"Agent", "WebFetch", "WebSearch"} & set(deny)
-    assert not any(rule.startswith(("Bash(git push", "Bash(npm", "Bash(pip")) for rule in deny)
+    assert not any(rule.startswith(("Bash(npm", "Bash(pip")) for rule in deny)
+    # Of the pushes only those to main and forced ones are refused (no-push-main, no-destructive-git).
+    assert not {"Bash(git push)", "Bash(git push *)", "Bash(git *)"} & set(deny)
     # Git and GitHub calls go to auto mode's classifier: no broad git or gh allow. The
     # manager's system `status` skill grants only its read `Bash(gh pr list *)`.
     assert not any(rule.startswith(("Bash(git ", "Bash(git)")) for rule in allow)

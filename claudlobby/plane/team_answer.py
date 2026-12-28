@@ -2,7 +2,7 @@
 
 The computer run's answer intent (``host_owner_setup._answer_run``) answers one request per run. Its
 card is built here, only from this computer's own records: the permission, its task, the declared
-project and its git repository, and the reviewer's own report naming that exact commit. Nothing on
+project and its git repository, and a checker's own report naming that exact commit. Nothing on
 the card comes from the website; only the permission id and the decision do.
 
 - ``waiting`` lists what waits for an answer (the ``setup-requests`` read) and ``waiting_count`` is
@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from ..git_projects import (ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
+from .mission_read import with_names
 from .owner_access import AccessDenied
 
 #: The reason the decision records, for every answer given here.
@@ -36,7 +37,6 @@ CLI_LIMIT = 50
 #: The most of the reviewer's report a card carries.
 REVIEW_TEXT = 400
 _PERMISSION_ID = re.compile(r"perm_[0-9a-f]{32}")
-_REVIEWER = "reviewer"
 _NO_REVIEW = {"state": "none", "by": None, "verdict": None, "text": None, "at": None}
 
 
@@ -155,21 +155,19 @@ def _merge_parts(ctx, permission):
     return None if project is None else (project, parsed[1], parsed[2])
 
 
-def _review(ctx, task, commit):
-    """The reviewer's own report that names ``commit``, else none.
+def _review(ctx, task, commit, asker):
+    """A checker's own report that names ``commit``, else none.
 
-    Only the assignee that is the team's bot ``reviewer`` counts, on this task (``reviewer_report``).
+    Only a bot that checks the team's work (``checkers``) and was given this task counts, and never the one
+    that asks for the merge (``review_of``).
     """
-    from ..review_queries import reviewer_report
-    reviewer = ctx.bots.get(_REVIEWER)
-    if reviewer is None:
-        return dict(_NO_REVIEW)
-    found = reviewer_report(task, reviewer.uid, commit)
+    from ..review_queries import checkers, review_of
+    who = checkers({bot: config.role for bot, config in ctx.context.fleet.bots.items()}) - {asker}
+    found = review_of(task, {bot: ctx.bots[bot].uid for bot in who if bot in ctx.bots}, commit)
     if found is None:
         return dict(_NO_REVIEW)
-    event, summary, verdict = found
-    return {"state": "found", "by": _REVIEWER, "verdict": verdict, "text": summary[:REVIEW_TEXT],
-            "at": event.occurred_at}
+    bot, event, summary, verdict = found
+    return {"state": "found", "by": bot, "verdict": verdict, "text": summary[:REVIEW_TEXT], "at": event.occurred_at}
 
 
 class _Situation:
@@ -291,10 +289,12 @@ def _card(situation, expires_at):
             "task": {"id": task.task_id, "title": task.title}}
     if permission.scope.action == "merge":
         card.update(project=situation.project.name, branch=situation.branch, commit=situation.commit,
-                    review=_review(situation.ctx, task, situation.commit), copy=project_copy(situation.project))
+                    review=_review(situation.ctx, task, situation.commit, card["asked_by"]), copy=project_copy(situation.project))
     else:
         card["target"] = permission.scope.target
-    return card
+    shown = {card["asked_by"], (card.get("review") or {}).get("by")} - {None}
+    return with_names(card, situation.ctx.root, situation.ctx.context.paths.package.installation,
+                      [(situation.fleet, bot) for bot in shown])
 
 
 def _owner(access):

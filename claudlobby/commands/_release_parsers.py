@@ -215,6 +215,27 @@ def register_release_subparsers(sub, *, stdio_only=False):
     for route, action in ((write, "record"), (show, "show")):
         route.add_argument("--json", action="store_true", help="One schema-1 result object")
         route.set_defaults(func=lazy(".host_usage_reading"), public_command=f"host.usage-reading.{action}")
+    holding = hosts.add_parser("hold", help="Hold new heavy runs on this computer for a while, or lift the hold")
+    holds = holding.add_subparsers(dest="hold_command", required=True)
+    held = holds.add_parser(
+        "set", help="Stop new heavy runs until a time; runs under way finish",
+        description="Operator only. While the hold stands, no new heavy run starts that asks this computer's "
+                    "heavy-job slot: a bot with heavy_slot: true, and any `heavy-slot.py run`. A run under way "
+                    "finishes. The hold ends by itself, and a second `set` replaces it.")
+    held.add_argument("--reason", required=True, metavar="TEXT",
+                      help="Why, in one line. `heavy-slot.py status` shows it to you; a refusal does not carry it")
+    held.add_argument("--by", required=True, metavar="NAME", help="Who holds, recorded with the hold")
+    held.add_argument("--minutes", type=int, metavar="N", help="How long it stands, 1 to 1440 (default: 60)")
+    lifted = holds.add_parser("lift", help="Lift the host hold; a render hold is another thing")
+    lifted.add_argument("--by", required=True, metavar="NAME", help="Who lifts it, recorded")
+    for route, action in ((held, "set"), (lifted, "lift")):
+        route.add_argument("--json", action="store_true", help="One schema-1 result object")
+        route.set_defaults(func=lazy(".host_hold"), public_command=f"host.hold.{action}")
+    boots = hosts.add_parser("boots", help="Each start of this computer on record, and how the start before it ended",
+                             description="The hourly health check puts each start of this computer on record once. "
+                                         "This prints them, newest first. It changes nothing.")
+    boots.add_argument("--json", action="store_true", help="One schema-1 result object")
+    boots.set_defaults(func=lazy(".host_boots"), public_command="host.boots")
     cache = hosts.add_parser("cache", help="Prepare host-shared MCP package caches")
     caches = cache.add_subparsers(dest="cache_command", required=True)
     warm = caches.add_parser("warm", help="Pre-download npx and uvx packages used by the fleet")
@@ -229,6 +250,9 @@ def register_release_subparsers(sub, *, stdio_only=False):
         if action == "show":
             route.add_argument("name", help="Packaged host job name, e.g. plane-prune")
         route.set_defaults(func=_dispatch_host_job, public_command=f"host.job.{action}")
+    status = jobs.add_parser("status", help="Which timed jobs ran when planned, and which were missed")
+    status.add_argument("--json", action="store_true", help="One schema-1 result object")
+    status.set_defaults(func=_dispatch_host_job, public_command="host.job.status")
     run = jobs.add_parser("run", help="Request one selected, enabled host timer job")
     run.add_argument("name", help="Packaged host timer job name")
     run.add_argument("--json", action="store_true", help="One schema-1 result object")

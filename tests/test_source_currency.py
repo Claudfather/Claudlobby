@@ -15,9 +15,11 @@ blocker" reads exactly like a guard that is working.
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -333,6 +335,51 @@ class TestEditableEnumeration:
         assert (
             "pip" not in src.split("_editable_project_locations()")[1].split("\n}")[0]
         )
+
+    @pytest.mark.parametrize(
+        "asked, seen",
+        [
+            ("the computer's Python", True),
+            ("a venv that shares the computer's packages", True),
+            ("a venv of its own", False),
+        ],
+    )
+    def test_a_project_among_the_users_own_packages(self, tmp_path, asked, seen):
+        """Each Python names the projects a person installed from a folder into
+        their own packages, when it sees those packages at all."""
+        home, root = tmp_path / "home", tmp_path / "root"
+        python, script = "/usr/bin/python3", "_editable_project_locations"
+        if asked != "the computer's Python":
+            python = str(root / ".venv/bin/python")
+            shared = ["--system-site-packages"] if seen else []
+            subprocess.run(
+                [sys.executable, "-m", "venv", "--without-pip", *shared, str(root / ".venv")],
+                check=True,
+            )
+            script = "python3() { :; }; " + script  # only the venv's answers
+        env = _clean_env({"HOME": str(home)})
+        where = [python, "-c", "import site; print(site.getusersitepackages())"]
+        own = Path(subprocess.check_output(where, env=env, text=True).strip())
+        assert own.is_relative_to(home)
+
+        project, older = tmp_path / "project", tmp_path / "older"
+        record = own / "made_up-1.dist-info"
+        record.mkdir(parents=True)
+        (record / "METADATA").write_text("Metadata-Version: 2.1\nName: made-up\nVersion: 1\n")
+        (record / "direct_url.json").write_text(
+            json.dumps({"url": f"file://{project}", "dir_info": {"editable": True}})
+        )
+        # The older way: a line in a .pth file, and the project's own egg-info.
+        (older / "made_up_older.egg-info").mkdir(parents=True)
+        (older / "made_up_older.egg-info/PKG-INFO").write_text(
+            "Metadata-Version: 2.1\nName: made-up-older\nVersion: 1\n"
+        )
+        (older / "setup.py").write_text("")
+        (own / "easy-install.pth").write_text(f"{older}\n")
+
+        found = _sh(script, {"CLAUDLOBBY_ROOT": str(root), "HOME": str(home), "PLANE_EMIT_DISABLED": "1"})
+        both = {str(project), str(older)}
+        assert both & set(found.splitlines()) == (both if seen else set())
 
 
 class TestHermeticity:

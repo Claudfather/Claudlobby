@@ -475,6 +475,35 @@ def test_a_start_that_does_not_end_at_once_has_the_whole_teams_stop_after_it(pre
     assert press.run("stop")["state"] == "team_stopped" and press.channel.cards == []
 
 
+@pytest.fixture
+def ignored():
+    """This process as a program that a script began in the background: Ctrl-C does nothing to it."""
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    yield lambda: signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    signal.signal(signal.SIGINT, before)
+
+
+def test_a_stop_ends_a_start_that_was_begun_where_ctrl_c_is_ignored(press, starts, ignored):
+    press.run("stop")
+    assert press.run("start") == STARTING and ignored()
+    starts.says()
+    _half_up(press)
+    assert _said(press.run("stop")) == ALL_DOWN
+    assert team_running._starting(press.team.root) is None and ignored()
+
+
+def test_ctrl_c_is_ignored_again_when_the_start_could_not_be_begun(press, starts, monkeypatch, ignored):
+    seen = []
+
+    def fails(*_args, **_how):
+        seen.append(ignored())
+        raise OSError("private detail")
+    press.run("stop")
+    monkeypatch.setattr(team_running, "subprocess", SimpleNamespace(DEVNULL=subprocess.DEVNULL, Popen=fails))
+    press.refuses("not_handed_over", "start")
+    assert seen == [False] and ignored()
+
+
 def test_a_start_that_was_killed_is_over(press, starts):
     press.run("stop")
     press.run("start")

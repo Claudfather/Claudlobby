@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from claudlobby.bot_add import splice_bot
 from claudlobby.commands.setup import OPENING_RULE, _template_content
 from claudlobby.composer import WORKER_SUDO_DENY, _render_startup_prompt, compose_claude_md, compose_settings_local
 from claudlobby.config import load_fleet_snapshot
@@ -17,7 +18,7 @@ from claudlobby.paths import Paths
 from claudlobby.plane import starter_team, team_words
 from claudlobby.plane.starter_team import effective_parts
 from claudlobby.team_choices import ChoicesRefused
-from claudlobby.team_from_choices import ALSO, ROUTING, TEAMS, WITHOUT, _seats, _shipped, make
+from claudlobby.team_from_choices import ALSO, MARKS, ROUTING, TEAMS, WITHOUT, _seats, _shipped, make, one_more
 from claudlobby.validator import validate
 from tests.package_fixtures import git_package, source_package
 
@@ -190,6 +191,35 @@ def test_each_bot_as_a_member_as_the_lead_and_alone(made, mark):
     assert card["asks_first"] == ([] if chief else [
         *(["adding work to your project"] if changes else []), "deploying", "spending money", "deleting data",
         "sending a message to anyone outside the team"])
+
+
+@pytest.mark.parametrize("mark", sorted(MARKS))
+def test_a_bot_that_joins_later_is_the_one_it_would_have_been_from_the_start(made, mark):
+    """The team's file is the same to the last value, so everybody's instructions and rules are too."""
+    marks = ["cast.dee", "cast.ivo", "cast.rhea"]
+    whole = _choices([*marks, mark])
+    more = one_more({key: value for key, value in whole["bots"][-1].items() if key != "id"}, made.package)
+    before, after = made(_choices(marks))[0].content, made(whole)
+    team = after[1]
+    assert yaml.safe_load(splice_bot(before, "pat3", more.entry("pat0"))) == yaml.safe_load(after[0].content)
+    card, whole_card = more.card(team, "pat3", after[2]), after[0].card
+    assert card["bot"] == whole_card["bots"][-1] and (card["nobody_checks"], card["nobody_changes"]) == (False, False)
+    # It says of the bot what the card of a new team says of all of them, but for the first message that the lead sends.
+    alone = {"Change files in its own copy of the project, on branches of its own.": "Change files in their own copies of the project, on branches of their own.",
+             "Write to the others and hand work on.": "Write to each other and hand work on."}
+    can = [alone.get(line, line) for line in card["can"]]
+    assert can == [line for line in whole_card["can"] if line in can] and set(card["asks_first"]) <= set(whole_card["asks_first"])
+    changes = card["bot"]["does"] in ("changes", "notes")
+    assert ("adding work to your project" in card["asks_first"]) == changes == any("Change files" in line for line in can)
+
+
+def test_the_card_of_one_more_bot_says_what_nobody_does(made):
+    ivo, rhea = ({"from": mark, "name": "Pat", "voice": None, "model": "opus", "job": ""} for mark in ("cast.ivo", "cast.rhea"))
+    for marks, more, nobody in ((["cast.dee", "cast.sol", "cast.ivo"], ivo, (True, False)), (["cast.dee", "cast.sol", "cast.rhea"], rhea, (False, True)),
+                                (["cast.ivo", "cast.rhea", "cast.sol"], ivo, (False, True))):
+        _, team, paths = made(_choices(marks))
+        card = one_more(more, made.package).card(team, "pat2", paths)
+        assert (card["nobody_checks"], card["nobody_changes"]) == nobody, marks
 
 
 def test_the_words_a_person_typed_grant_nothing_and_arrive_exactly(made):

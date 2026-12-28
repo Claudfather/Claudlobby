@@ -88,6 +88,7 @@ from ..source_state import (
 from .ids import ID_PATTERNS
 from .daemon import probe_daemon, socket_path
 from .emit_api import CaptureConfigError, capture_mode, load_capture_config
+from .goals_read import goal_of, open_goals
 from .identity import provisional_actors
 from .ingest import CONSTRUCT_TABLES
 from .owner_access import AccessUnavailable
@@ -95,6 +96,7 @@ from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import crews, fleet_of, qualified, qualified_labels
+from .mission_read import NOT_TOLD, missions, team_checkers
 from .inventory import short_alias as _short
 from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
@@ -278,7 +280,7 @@ _QUERY_PROGRESS_STEPS = 10_000
 # a null statement is deliberately not an attribution to their internal SQL.
 _OVERVIEW_QUERY_PHASES = {
     "query_start": None, "overview": None, "capture_config": None,
-    "heartbeat": None, "bot_directories": None, "fleet_actors": None,
+    "heartbeat": None, "bot_directories": None, "fleet_actors": None, "missions": None,
     "reader_module": None, "fleets": None, "presence": None,
     "open_assignments": "OPEN_ASSIGNMENTS_AT_SQL", "task_summary": None,
     "newest_report": "_NEWEST_REPORT_SQL", "reports_since": "_REPORTS_SINCE_SQL",
@@ -904,12 +906,12 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         # SEMANTIC stamps from the one-definition constants (queries.py):
         # terminal = FIRST terminal event by ledger order (the monotone
         # reducer's rule — a late terminal never reopens/rewrites);
-        # delivered = any activation-class transmission on the thread.
+        # delivered = any activation-class transmission on the thread, or a message whose receipt says so.
         t["terminal"] = next(
             (e["event"] for e in t["task_events"]
              if e["event"] in _TERMINAL_SET), None)
         t["delivered"] = any(
-            x["activated"] for m in t["messages"] for x in m["tx"])
+            m["delivery"] == "delivered" or any(x["activated"] for x in m["tx"]) for m in t["messages"])
         # a thread with one cross-fleet message IS a cross-fleet thread —
         # the mark rides the thread, the names ride each message
         t["cross_fleet"] = any(m["cross_fleet"] for m in t["messages"])
@@ -1138,6 +1140,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         aliases.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN ("
             + ",".join("?" * len(batch)) + ")", batch).fetchall())
     result = {key: getattr(task, key) for key in _DETAIL_TASK_FIELDS}
+    result["goal"] = goal_of(conn, task.fleet_uid, task.workstream_id)
     result.update(fleet=fleet, created_by_alias=aliases.get(task.created_by_uid),
         resolved=not task.blockers,
         current_assignment=_detail_assignment(task.current_assignment, aliases) if task.current_assignment else None,
@@ -1217,7 +1220,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 return {"attention_count": 0, "overdue_count": 0, "truncated": False}
             return {"tasks": [], "attention_count": 0, "issues": [],
                     "issue_count": 0, "issue_limit": 50, "issue_scope": "fleet",
-                    "limit": 200, "truncated": False}
+                    "limit": 200, "truncated": False,
+                    **({"goals": [], "more_goals": False} if cursor is None else {})}
         try:
             candidates, next_cursor = (_candidate_page if _candidate_page is not None
                                        else task_board_candidates(conn, fleet_uid=selected_uid, cursor=cursor))
@@ -1387,6 +1391,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "issue_limit": 50, "issues_truncated": len(rendered_issues) > 50,
                 "issue_scope": "displayed_tasks" if candidates else "fleet",
                 "limit": 200, "truncated": truncated,
+                **(open_goals(conn, selected_uid) if selected_uid and cursor is None else {}),
                 "task_page": {"version": 1, "cursor": cursor, "next_cursor": next_cursor}}
     finally:
         if own_snapshot:
@@ -1499,12 +1504,12 @@ def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: 
 
 
 def _fetch_finished(conn: sqlite3.Connection, since: str | None, state: str, fleet: str | None = None,
-                    cursor: str | None = None) -> dict:
+                    cursor: str | None = None, *, checkers=dict) -> dict:
     """What one team or all of them finished at or after ``since``, newest first (``finished_tasks``)."""
     fleet = _fleet_scope(conn, fleet)
     fleets = {uid: alias for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL) if fleet is None or alias == fleet}
     try:
-        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor)
+        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor, checkers=checkers)
     except TaskQueryError as exc:
         raise TaskDetailError("invalid", str(exc)) from exc
     return {"finished": list(page.items), "since": since, "state": state, "more": page.next_cursor is not None,
@@ -1990,6 +1995,9 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       (provisional) part disclosed beside it, never absorbed.
     * `crew` — the bots on record now with their shown names, so a screen that has only the strip can
       name one. `bots` counts more: removed ones, and those only a message named.
+    * `mission`, `mission_more`, `takes_bot`, `settings_change`, `projects_change`, `bot_change` — the team's saved
+      mission, whether it takes one more bot, and where a change of the team, of a bot, of the team's projects or a bot that
+      joins stands (`mission_read.missions`); None where nobody can tell, never "" for that.
     * `presence` — `derive_presence` over the SAME scoped halves the
       presence panel uses; `live_poll` says whether the sampler answered.
     * `open` — the MATCHER's rule, `OPEN_ASSIGNMENTS_AT_SQL` per actor as
@@ -2046,6 +2054,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     pr = phase("reader_module", lambda: _plane_readers(paths))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
     crew = phase("fleets", lambda: crews(conn))
+    mission_of = phase("missions", lambda: missions(root, paths.package.installation))
     # Same admitted snapshot and canonical first pages; no cross-request cache.
     task_pages = phase("task_summary", lambda: task_board_candidate_pages(
         conn, fleet_uids=(f["uid"] for f in fl["fleets"])))
@@ -2138,6 +2147,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                 acked_by, acked_at = _short(ack["by"]), ack["acked_at"]
         rows.append({
             "alias": alias, "uid": f["uid"], "display_name": f["display_name"],
+            **mission_of.get(alias, NOT_TOLD),
             "crew": crew.get(alias, []), "bots": f["bots"], "provisional": f["provisional"],
             "presence": {"counts": presence_counts(verdicts),
                          "live_poll": live_poll},
@@ -2378,7 +2388,7 @@ async def _idle_tick(app, seconds: float) -> bool:
 def create_app(
     root: Path, sampler: PaneSampler | None = None, *,
     package: PackageResources | None = None,
-    admit_connection=None,
+    admit_connection=None, claude=None,
 ):
     if FastAPI is None:  # pragma: no cover
         raise RuntimeError(
@@ -2476,7 +2486,8 @@ def create_app(
     def finished(since: str | None = None, state: str = "completed", fleet: str | None = None,
                  cursor: str | None = None):
         """What the teams finished since the moment the caller names, all of them or one."""
-        return JSONResponse(envelope(lambda c: _fetch_finished(c, since, state, fleet, cursor), snapshot=True))
+        return JSONResponse(envelope(lambda c: _fetch_finished(
+            c, since, state, fleet, cursor, checkers=lambda: team_checkers(root, paths.package.installation)), snapshot=True))
 
     @app.get("/api/keys")
     def keys(fleet: str | None = None):
@@ -2621,9 +2632,13 @@ def create_app(
         live_poll = ("unavailable" if not sampler.available
                      else "degraded" if degraded else "ok")
         diagnostic = _OverviewQueryDiagnostic()
-        return JSONResponse(envelope(
+        answer = envelope(
             lambda c: _fetch_overview(c, paths, live, live_poll, diagnostic=diagnostic),
-            snapshot=True, diagnostic=diagnostic))
+            snapshot=True, diagnostic=diagnostic)
+        if answer["state"] == SOURCE_OK:
+            # How Claude is signed in here is no record of the plane's: the app's owner says it. None: it can't.
+            answer["data"]["host"]["claude"] = claude() if claude else None
+        return JSONResponse(answer)
 
     @app.get("/api/inventory")
     def inventory(fleet: str | None = None):

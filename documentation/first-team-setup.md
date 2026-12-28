@@ -241,8 +241,8 @@ the shared repository refuses every push to `main`, and no bot may change the
 shared repository by hand. These guard against mistakes, not against a bot
 working around them: all the bots run as one account on the computer. The bots
 start in auto mode with no `git` or `gh` allow rule, so the classifier judges
-each git call, and none of them may read or change the computer's GitHub
-sign-in. See [fleet.yaml `projects`](fleet-yaml-schema.md#fleetdefaultsprojects--botsnameprojects)
+each git call that no deny rule refuses, and none of them may read or change
+the computer's GitHub sign-in. See [fleet.yaml `projects`](fleet-yaml-schema.md#fleetdefaultsprojects--botsnameprojects)
 and [merging into a local git project](architecture/task-permissions.md#merging-into-a-local-git-project).
 
 ## Local project without a repository connection

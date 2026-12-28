@@ -37,6 +37,7 @@ from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from tests.plane_fixtures import F, _scene, plan_steps
+from tests.plane_setup import initialize_plane
 from tests.plane_fixtures import _env as plane_env
 from tests.test_plane_events_door import _drop_plane, _events_cmd, _land, _rows
 
@@ -411,3 +412,65 @@ def test_event_list_refuses_newer_plane_schema(scene, monkeypatch):
     with pytest.raises(CommandFailure) as failure:
         events.dispatch(args)
     assert failure.value.error.code == "downgrade"
+
+
+_ABOUT = "--bot matches the bot an event is about, not a bot it only names."
+_NO_SUCH_BOT = "No bot of that name in this fleet."
+
+
+def _said(root, *args) -> list[str]:
+    """The lines `event list` prints, without the closing coverage line."""
+    result = _events_cmd(root, *args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.rstrip("\n").splitlines()
+    assert lines[-1].startswith("coverage:"), lines
+    return lines[:-1]
+
+
+@pytest.mark.parametrize("args, looked, more", [
+    ((), "no --since", []),
+    (("--type", "bot_hold"), "--type bot_hold; no --since", []),
+    (("--source", "nobody", "--critical", "--since", "2099-01-01T00:00:00Z"),
+     "--source nobody; --critical; --since 2099-01-01T00:00:00Z", []),
+    (("--type", ""), "--type ; no --since", []),
+    (("--bot", "w1", "--type", "bot_hold"), "--bot w1; --type bot_hold; no --since", [_ABOUT]),
+    (("--bot", "W1", "--type", "bot_hold"), "--bot W1; --type bot_hold; no --since", [_ABOUT]),
+    (("--bot", "w9"), "--bot w9; no --since", [_ABOUT, _NO_SUCH_BOT]),
+    (("--bot", "fleet"), "--bot fleet; no --since", []),
+])
+def test_an_empty_event_list_says_what_it_looked_at(tmp_path, args, looked, more):
+    root, _paths, _, _ = _scene(tmp_path)
+    initialize_plane(root)
+
+    assert _said(root, *args) == ["No events found.", f"Looked at: fleet {F}; {looked}.", *more]
+
+
+def test_an_answer_with_events_prints_no_looked_at_line(scene):
+    root, _paths = scene
+
+    said = _said(root)
+
+    assert len(said) == 4 and not any(line.startswith(("Looked at:", "--bot")) for line in said)
+
+
+def test_a_manifest_that_cannot_be_read_makes_no_claim_about_the_bot(tmp_path):
+    root, paths, _, _ = _scene(tmp_path)
+    initialize_plane(root)
+    paths.fleet_yaml.write_text("fleet: [unclosed\n")
+
+    assert _said(root, "--bot", "w9") == [
+        "No events found.", f"Looked at: fleet {F}; --bot w9; no --since.", _ABOUT]
+
+
+def test_every_json_answer_names_the_fleet_and_the_filters(scene):
+    root, _paths = scene
+    none_asked = {"bot": None, "type": None, "source": None, "critical": False, "since": None}
+
+    full = json.loads(_events_cmd(root, "--json").stdout)["data"]
+    empty = json.loads(_events_cmd(root, "--json", "--bot", "w9", "--type", "bot_hold",
+                                   "--source", "pulse", "--critical", "--since", "24h").stdout)["data"]
+
+    assert full["items"] and full["fleet"] == F and full["filters"] == none_asked
+    assert empty["items"] == [] and empty["fleet"] == F
+    assert empty["filters"] == {"bot": "w9", "type": "bot_hold", "source": "pulse",
+                                "critical": True, "since": "24h"}

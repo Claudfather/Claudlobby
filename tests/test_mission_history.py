@@ -124,9 +124,9 @@ def test_a_member_can_go_back_to_none_or_to_several_paragraphs(team, target, sta
 def test_a_mission_may_have_any_signs(team, target, own_template):
     if own_template:
         _own_template(team)
-    text = "Meet people at Tea@Home"
-    shown = edit.preview_mission(resources.get_resources(), "sample", text, target=target)
-    assert (shown["new"], shown["changed"]) == (text, True)
+    for text in ("Meet people at Tea@Home", "^ Tea first", "``` tea"):
+        shown = edit.preview_mission(resources.get_resources(), "sample", text, target=target)
+        assert (shown["new"], shown["changed"]) == (text, True)
 
 
 def test_a_text_written_in_the_team_file_is_kept_and_shown_as_such(team):

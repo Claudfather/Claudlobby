@@ -151,7 +151,7 @@ for repo in "${WATCHED[@]}"; do
     # actionable when the operator knows an update was waiting.
     target=$(repo_currency_target "$repo")
 
-    if ! behind=$(git -C "$repo" rev-list --count "HEAD..$target" 2>>"$LOG"); then
+    if ! behind=$(trap - ERR; git -C "$repo" rev-list --count "HEAD..$target" 2>>"$LOG"); then
         log "[$name] SKIP — cannot compare against $target"
         emit_script_error "" "update-siblings.sh" 1 \
             "$name: cannot resolve $target — currency unknown, repo unwatched"

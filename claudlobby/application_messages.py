@@ -63,13 +63,16 @@ def _effect_failure(code, message, *, data, request_id, release_id):
                                                      "do not automatically resend.")
 
 
-def _sent(what: str, withheld: bool, reason: str | None, pressed: int = 0) -> str:
-    """How an answer without a receipt opens. A send that withheld its Enter typed the text and did
-    not submit it, for the transport's ``reason``; ``pressed`` counts the repair's Enters after it."""
-    if not withheld:
+def _sent(what: str, unconfirmed: bool, code: int | None, reason: str | None, pressed: int = 0) -> str:
+    """How an answer without a receipt opens. An ``unconfirmed`` send typed the text: with ``code`` 3 it withheld its
+    Enter, with 0 it pressed Enter and could not read the pane after it, for the transport's ``reason``; ``pressed``
+    counts the repair's Enters after it."""
+    if not unconfirmed:
         return f"{what} was submitted"
     if pressed:
         return f"{what} was typed, and Enter was pressed on a second look"
+    if code == 0:
+        return f"{what} was typed, but the send did not see it go in: {reason}"
     return f"{what} was typed, but the send did not submit it: {reason or 'Enter was not pressed'}"
 
 
@@ -120,6 +123,7 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
     from .assignment_delivery import deliver
     from .message_operations import read_recipient_box, repair_held_delivery
     from .message_queries import MessageQueryError, receipt
+    from .message_transport import typed_unconfirmed
     from .operation_context import OperationContextError, OperationContextUnavailableError
     from .plane.migrations import DowngradeError
     from .plane.schema_state import PendingMigrationError
@@ -142,11 +146,11 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
             **({} if result.replaces is None else {"replaces": result.replaces})}
     if result.delivery == "held":
         return waits_answer(route, data)
-    # rc 3 (#1236): the box never showed the payload and the transport
-    # withheld its Enter; the receipt wait and held-box repair decide (#2105).
-    withheld = result.delivery == "unknown" and result.native_returncode == 3
-    sent = _sent("assignment", withheld, result.reason)
-    if result.delivery != "submitted" and not withheld:
+    # The transport withheld its Enter (rc 3, #1236), or could not read the pane after it
+    # (rc 0): the receipt wait and held-box repair decide (#2105).
+    unconfirmed = typed_unconfirmed(result.delivery, result.native_returncode)
+    sent = _sent("assignment", unconfirmed, result.native_returncode, result.reason)
+    if result.delivery != "submitted" and not unconfirmed:
         code = "delivery_failed" if result.delivery == "failed" else "delivery_unknown"
         message = "assignment intent recorded; native delivery was not confirmed; inspect request"
         if result.delivery == "failed" and result.replaces is not None:
@@ -158,12 +162,13 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
                            wait=_RECEIPT_WAIT_S)
         repair, observed = repair_held_delivery(
             route, package, result.message_id, first=observed,
-            box_before=box_before,
+            # A repeat that sent nothing has no box "just before its send".
+            box_before=None if result.replayed else box_before,
             observe=lambda wait: receipt(ctx, result.message_id,
                                          destination=route.peer.alias, wait=wait))
         if repair is not None:
             data["enter_repair"] = repair.as_dict()
-            sent = _sent("assignment", withheld, result.reason, repair.pressed)
+            sent = _sent("assignment", unconfirmed, result.native_returncode, result.reason, repair.pressed)
     except (OperationContextUnavailableError, OperationContextError,
             MessageQueryError, PendingMigrationError, DowngradeError,
             OSError, sqlite3.Error) as exc:
@@ -224,6 +229,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     from .message_operations import (read_recipient_box, repair_held_delivery,
                                       send_message, send_unlinked_report)
     from .message_queries import MessageQueryError, receipt
+    from .message_transport import typed_unconfirmed
     from .operation_context import (OperationContextError, OperationContextUnavailableError,
                                      bind_task_context)
     from .plane.migrations import DowngradeError
@@ -288,11 +294,13 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     if outcome.code == WAITS:
         return waits_answer(route, data)
     # rc 3 (#1236): the box never showed the payload, so the transport
-    # withheld its Enter. The text can still land; the receipt wait and
-    # the held-box repair below decide (#2105).
-    withheld = outcome.delivery == "unknown" and getattr(outcome, "native_returncode", None) == 3
-    sent = _sent("message", withheld, outcome.transport_reason)
-    if outcome.delivery != "submitted" and not withheld:
+    # withheld its Enter. rc 0: nobody could read the pane after the Enter.
+    # The text can still land, or be in; the receipt wait and the held-box
+    # repair below decide (#2105).
+    native_code = getattr(outcome, "native_returncode", None)
+    unconfirmed = typed_unconfirmed(outcome.delivery, native_code)
+    sent = _sent("message", unconfirmed, native_code, outcome.transport_reason)
+    if outcome.delivery != "submitted" and not unconfirmed:
         code = "delivery_failed" if outcome.delivery == "failed" else "delivery_unknown"
         raise _effect_failure(code, "message transport was not confirmed; inspect the request",
                              data=data, request_id=request_id, release_id=release_id)
@@ -311,12 +319,13 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
             with phase("repair check"):
                 repair, observed = repair_held_delivery(
                     route, package, outcome.message_id, first=observed,
-                    box_before=box_before,
+                    # As in deliver_bound_assignment.
+                    box_before=None if outcome.replayed else box_before,
                     observe=lambda wait: receipt(ctx, outcome.message_id,
                                                  destination=route.peer.alias, wait=wait))
                 if repair is not None:
                     data["enter_repair"] = repair.as_dict()
-                    sent = _sent("message", withheld, outcome.transport_reason, repair.pressed)
+                    sent = _sent("message", unconfirmed, native_code, outcome.transport_reason, repair.pressed)
     except (OperationContextUnavailableError, OperationContextError,
             MessageQueryError, PendingMigrationError, DowngradeError,
             OSError, sqlite3.Error) as exc:

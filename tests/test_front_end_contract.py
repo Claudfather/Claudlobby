@@ -27,7 +27,7 @@ import pytest
 
 from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
 from claudlobby import git_update as updater, stop_request, task_operations as tasks, task_questions
-from claudlobby import task_permissions as permissions
+from claudlobby import task_permissions as permissions, workstream_operations
 from claudlobby.bot_operations import BotLifecycleError
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
@@ -40,7 +40,7 @@ from claudlobby.first_use import FirstUse
 from claudlobby.git_update import UpdateError
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
-from claudlobby.plane import (owner_answers, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
+from claudlobby.plane import (owner_answers, owner_key_window, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
                               team_projects, view)
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
@@ -54,6 +54,7 @@ from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
+from claudlobby.task_state import TASK_EMITTER
 from claudlobby.update_job import update_job_label
 from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
@@ -61,10 +62,11 @@ from tests import (test_host_install as host, test_host_start_again as again, te
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_key_problems as key_check, test_plane_problems_read as problem_rows,
                    test_projects_read as projects_read, test_team_answer as answer_run,
-                   test_team_projects as project_run, test_team_run as team_run, test_team_run_choices as by_choice,
+                   test_team_projects as project_run, test_team_run as team_run,
+                   test_team_run_choices as by_choice,
                    test_fleet_stop as fleet_stop, test_team_running as running_team,
                    test_team_start as team_start)
-from tests.connected_session import approve_signin
+from tests.connected_session import approve_signin, issue, session_headers
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
 from tests.package_fixtures import source_package
@@ -80,7 +82,10 @@ from tests.test_plane_workspace_assertion import profile  # noqa: F401
 from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
 from tests.test_setup_commands import team_setup  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
+from tests.test_team_bot import TEAM as SHOP, join, wanted  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
+from tests.test_team_run_choices import computer  # noqa: F401
+from tests.test_team_settings import press  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
 #: Midnight in Berlin before the samples' own moment; a plus sign has to be written as %2B in an address.
@@ -133,8 +138,8 @@ class Team:
                                           host, fleet_uid, actors["lead"], actors)
         self.bot = {bot: replace(lead, caller=actors[bot]) for bot in BOTS}
 
-    def emit(self, kind, source=None, **payload):
-        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": "sample", "fleet": self.name,
+    def emit(self, kind, source=None, emitter="sample", **payload):
+        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": emitter, "fleet": self.name,
                                           "occurred_at": self.moment.iso(), "payload": payload,
                                           **({"source_ref": source} if source else {})}])
         assert done.status in ("committed", "duplicate"), done  # duplicate: a scan that found this part unchanged
@@ -207,6 +212,8 @@ class Team:
         moment.ago(hours=27)
         act(tasks.complete, "engineer", done.assignment_id,
             ReportPayload("completed", summary="The welcome page is written and its test passes."))
+        self.emit("system", emitter=TASK_EMITTER, event="project_merged", subject_kind="actor", subject="bot:web-app/lead",
+                  data={"project": "first-project", "branch": "task/welcome-page", "task_id": done.task_id})
         self.message("bot:web-app/lead", PERSON, "The welcome page is ready.", reply_to=goal, sent=False)
         moment.ago(hours=26)
         late = self.task("overdue", "Shrink the photos", "engineer", expected_by=moment.iso(hours=2))
@@ -321,6 +328,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     (library / "expertise").mkdir(parents=True)
     (library / "expertise/project-team.md").write_text("# Project team\n")
 
+    claude = {"state": "not_linked", "can_replace": False}  # this world has no installation to ask
+    monkeypatch.setattr("claudlobby.plane.provider_signin.signin_told", lambda access, installation: dict(claude))
     new = computer("new")
     initialize_plane(new)
     ensure_host_uid(new / "state")
@@ -334,12 +343,19 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     monkeypatch.setattr(view, "probe_daemon", lambda _: True)
     quiet = computer("quiet")
     team = Team(quiet, moment)
+    monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
+        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes",
+                "settings_change": None, "projects_change": None, "bot_change": None}})
+    claude.update(state="linked", can_replace=True)
     moment.ago(minutes=5)
     team.scan(library)
     moment.at = NOW
     with connected(quiet, profile, PANES) as read:
         ask(read, "a-team-with-no-work-yet", "overview", *(name + here for name in (
             "channel", "tasks", "utilization", "presence")))
+        claude["state"] = "signed_out"
+        ask(read, "claude-refused-its-sign-in", "overview")
+        claude.update(state="linked", can_replace=False)  # a sign-in or an update is under way from here on
         made = [team.act(tasks.admit, "lead", title=f"Task {number + 1}", project_key="first-project").task_id for number in range(201)]
         first = read("tasks" + here)
         after = first.json()["data"]["task_page"]["next_cursor"]
@@ -444,7 +460,9 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         checked(shop, dead(bot="lead", level="host"), hours=1, minutes=55)
         checked(team, dead(bot="engineer", level="host"), dead(bot="lead", level="", key="SENTRY_AUTH_TOKEN", service="sentry",
                                                               result="missing"),
-                key(bot="reviewer", key="NOTION_TOKEN", service="notion", result="no_answer"), minutes=48)
+                key(bot="reviewer", key="NOTION_TOKEN", service="notion", result="no_answer"),
+                key(bot="lead", key="POSTHOG_API_KEY", service="posthog"),
+                key(bot="lead", key="NEWSLETTER_KEY", service="newsletter", result="unknown", checked=False), minutes=48)
         ask(read, "one-key-that-two-teams-use", "keys")
         ask(read, "one-team", "keys?fleet=shop")
         hourly["shop"] = False
@@ -503,6 +521,9 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.sample.{bot}\n")
         marks = busy / "local" / FLEET / "runtime/bots"
         (marks / "engineer/data/.turn-open").touch()
+        came = marks / "engineer/data/.turn-input"
+        came.touch()
+        os.utime(came, (NOW - 45, NOW - 45))
         ended = marks / "lead/data/.turn-ended"
         ended.touch()
         os.utime(ended, (NOW - 600, NOW - 600))
@@ -511,6 +532,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         (busy / "state").mkdir(exist_ok=True)
         # Its turn is over and a command it started runs on: a turn still open would come first.
         (marks / "engineer/data/.turn-open").unlink()
+        came.unlink()
         over = marks / "engineer/data/.turn-ended"
         over.touch()
         os.utime(over, (NOW - 60, NOW - 60))
@@ -540,6 +562,44 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         ask(read, "a-team-it-cannot-read-in-full", "waiting")
         db_file(busy).rename(busy / "moved.db")
         refuse("the-records-cannot-be-read", "tasks" + here)
+    team.conn.close()
+
+    goals = computer("goals")
+    team = Team(goals, moment)
+
+    def goal(title):
+        return workstream_operations.apply(team.bot["lead"], "open", {"title": title, "id": None, "project": "first-project",
+                                           "owner": None, "next": None}, request_id=str(uuid4())).workstream_ids[0]
+
+    def finish(name, words):
+        moment.at += 3600
+        team.act(tasks.accept, "engineer", team.ids[name + "_given"])
+        moment.at += 3600
+        team.act(tasks.complete, "engineer", team.ids[name + "_given"], ReportPayload("completed", summary=words))
+
+    def give(name, title, toward):
+        moment.at += 60
+        task = team.act(tasks.admit, "lead", title=title, project_key="first-project", workstream_id=toward).task_id
+        given = team.act(tasks.assign, "lead", task, bot_id="engineer")
+        team.ids.update({name: task, name + "_given": given.assignment_id})
+    moment.ago(days=2)
+    photos = goal("Photos that load at once")
+    give("small", "Shrink the photos", photos)
+    finish("small", "Every photo is under 200 KB.")
+    moment.ago(hours=9)
+    booking = goal("Customers book online")
+    give("form", "Write the booking form", booking)
+    give("text", "Confirm a booking by email", booking)
+    give("days", "List the days we are closed", booking)
+    finish("form", "The form takes a day, a time and a name.")
+    team.act(tasks.escalate, "lead", team.ids["days"], question="Are you closed on public holidays?")
+    moment.ago(hours=1)
+    goal("A page for each season")
+    moment.at = NOW
+    with connected(goals, profile, PANES) as read:
+        ask(read, "a-team-with-goals", "tasks" + here)
+        ask(read, "a-task-of-a-goal", f"tasks/{team.ids['form']}{here}")
+        ask(read, "a-task-of-a-closed-goal", f"tasks/{team.ids['small']}{here}")
     team.conn.close()
     return samples
 
@@ -626,6 +686,34 @@ def actions(connected_actions, monkeypatch):  # noqa: F811
             ask(kind, "delivered-receipt", "receipt", ready)
         other = {**row["target"], "task_id": "wi_" + "f" * 32}
         ask(kind, "no-such-task", "prepare", {**fresh(row), "target": other, "body": words})
+    return samples
+
+
+# --- a pass for the window that takes a key -----------------------------------------------------------------
+
+@pytest.fixture
+def key_window(connected_actions, monkeypatch):  # noqa: F811
+    samples, door = Samples(), connected_actions
+    samples.name("example", FLEET)
+
+    def ask(case, token=door[8], **row):
+        body = {"fleet": "example", "bot": None, "key": "LINEAR_API_KEY", **row}
+        answer = door.client.post(owner_key_window.PASS_PATH, json=body, headers=session_headers(token))
+        if answer.status_code == 200:
+            samples.say(answer.json()["pass"], "p" * 43)
+        samples.http("actions/key-window", case, answer, {"post": owner_key_window.PASS_PATH, "body": body})
+
+    ask("for-one-key-of-a-team")
+    ask("for-one-bot-alone", bot="lead")
+    ask("for-several-keys", key=None)
+    ask("a-field-too-many", computer="https://studio.example.ts.net")
+    ask("over-the-websites-page", token=issue(door.access, door.owner.principal, lent=True).token)
+    ask("no-session", token="none")
+    with monkeypatch.context() as broken:
+        def lost(*_, **__):
+            raise OSError("the disk went away")
+        broken.setattr(door.app.key_pass, "_source", lost)
+        ask("the-computer-can-not-say")
     return samples
 
 
@@ -1268,13 +1356,16 @@ def link_over_run(tmp_path, monkeypatch):  # noqa: F811
 @pytest.fixture
 def first_setup(owner_clock, tmp_path, monkeypatch):
     """The computer guide on a computer nobody has set up yet, from its first card to its last."""
+    from claudlobby.update_job import RESTART_NOTICE, RUN
     samples, website = Samples(), guide._WORKSPACE_ORIGINS
     computer = link_run.Computer(tmp_path, monkeypatch)
     case, home = computer.case, tmp_path / "home"
     # The user's own unit folder, which a new computer doesn't have yet.
     units = case.directory = case.native.directory = computer.profile.units = home / ".config/systemd/user"
     case.scope["directory"] = str(units)
-    samples.say(update_job_label(case.installation), update_job_label(SimpleNamespace(directory=INSTALLED)))
+    for word in (RUN, RESTART_NOTICE):
+        samples.say(update_job_label(case.installation, word),
+                    update_job_label(SimpleNamespace(directory=INSTALLED), word))
     samples.say(case.installation.directory, INSTALLED)
     samples.say(case.root.resolve(), DATA)
     samples.say(case.settings, str(computer.profile.policy))
@@ -1349,7 +1440,7 @@ def root(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
+def project(owner_clock, running, press, profile, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
     state = setup_reads(samples, running.access, profile)
@@ -1362,8 +1453,10 @@ def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
     run("the-last-one-stays", "remove_project", "first-project")
     run("said-no", "new_project", "notes", project_run.Channel(decline=True))
     run("a-new-project", "new_project", "notes")
+    told = {"changing": press.told()}
     state("a-project-change-runs")
     running.case.run_job()
+    told["done"] = press.told()
     state("a-project-change-finished")
     state("the-first-team-with-two-projects", "projects")
     run("added-already", "new_project", "notes")
@@ -1373,6 +1466,63 @@ def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
     run("taken-off", "remove_project", "notes")
     running.case.run_job()
     run("added-from-this-computer", "add_project", "notes")
+    press.waits_in_vain("web-app/engineer")
+    told["refused"] = press.told()
+    samples.add("runs/project", "what-the-overview-says", **told)
+    return samples
+
+
+@pytest.fixture
+def settings(owner_clock, press):
+    samples, job = Samples(), press.computer.case.run_job
+
+    def run(case, wanted, target="team", **how):
+        ran(samples, "settings", case, {"settings": {"fleet": FLEET, "target": target, "set": wanted}},
+            lambda: press.channel, lambda: press(wanted, target, **how))
+        return press.told()
+
+    words = {"mission": "Sell tea to people who like it."}
+    run("said-no", words, decline=True)
+    told = {"changing": run("a-teams-mission", words)}
+    run("a-change-already-runs", {"mission": "Sell coffee."})
+    job()
+    told["done"] = press.told()
+    run("the-same-words", words)
+    run("four-things-of-a-bot", {"mission": "Build what the lead asks for.", "name": "Zo\u00eb", "voice": "deadpan-wit",
+                                 "model": "haiku"}, "bot:engineer")
+    job()
+    run("a-name-another-has", {"name": "Reviewer"}, "bot:engineer")
+    run("a-name-that-reads-like-the-person", {"name": "You"}, "bot:engineer")
+    run("a-teams-name", {"name": "B\u00fcro am Markt"})
+    job()
+    run("two-paragraphs", {"mission": "Sell tea.\n\nSell coffee."})
+    run("could-not-start", {"voice": None}, "bot:engineer")
+    press.waits_in_vain("web-app/engineer")
+    told["refused"] = press.told()
+    samples.add("runs/settings", "what-the-overview-says", **told)
+    return samples
+
+
+@pytest.fixture
+def more_bot(owner_clock, join):  # noqa: F811
+    samples = Samples()
+
+    def run(case, name, mark="cast.sol", *, decline=False, **more):
+        ran(samples, "add-bot", case, {"add_bot": {"fleet": SHOP, "bot": wanted(name, mark, **more)}},
+            lambda: join.channel, lambda: join(name, mark, decline=decline, **more))
+        return join.told()
+
+    run("said-no", "Sol", decline=True)
+    told = {"changing": run("a-bot-joins", "Sol")}
+    run("one-joins-already", "Max")
+    join.work()
+    told["done"] = join.told()
+    run("a-name-another-has", "Sol")
+    run("a-name-that-reads-like-the-person", "You")
+    run("could-not-start", "Pat", "cast.nova", voice="deadpan-wit", model="opus", job="Water the plants.")
+    join.waits_in_vain(f"{SHOP}/zoe")
+    told["refused"] = join.told()
+    samples.add("runs/add-bot", "what-the-overview-says", **told)
     return samples
 
 
@@ -1617,8 +1767,8 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "answers", "question_answers", "run_team", "updates", "start_again")
+WORLDS = ("reads", "actions", "key_window", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
+          "settings", "more_bot", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

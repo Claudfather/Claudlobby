@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby import leave_alone
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
 
@@ -438,6 +439,38 @@ def test_a_bot_that_went_down_with_the_computer_is_put_back_and_runs(tmp_path, m
     store.record.update(phase="done", health_errors={}, maintenance=False, config_committed=True)
     services.retire_native_parking(store, store.record)
     assert list(parked.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("disposition", ["running", "stopped"])
+@pytest.mark.parametrize("cut_off", [False, True])
+def test_a_note_to_leave_a_bot_alone_ends_when_the_update_has_stopped_it(tmp_path, disposition, cut_off):
+    """If its start then fails before it has a session, keepalive has to bring it back, and does so only without a note.
+    A bot that the update found without a session keeps its note: the update does not start it either."""
+    row = _drifted_row(tmp_path, "enabled loaded active", bot_binding=[str(tmp_path), "example", str(tmp_path)],
+                       disposition=disposition)
+    store, native, key = Store(tmp_path, row), Native(), row["target"]
+    native.state, native.session = "enabled loaded active", "ready" if disposition == "running" else "dead"
+    (tmp_path / "data").mkdir()
+    leave_alone.leave(tmp_path, by="human:alex", reason="looking at it", seconds=3600)
+    if cut_off:
+        native.fail_pause = True
+        with pytest.raises(RuntimeError):
+            services.quiesce_consumer(store, key, native)
+        assert leave_alone.standing(tmp_path) is not None  # nothing says yet that its session is gone
+        native.state = "masked-runtime masked inactive"
+    services.quiesce_consumer(store, key, native)
+    assert store.record["consumers"][key]["stop"] == "done"
+    assert (leave_alone.standing(tmp_path) is None) == (disposition == "running")
+
+
+def test_a_note_that_can_not_be_removed_holds_no_update_up(tmp_path):
+    row = _drifted_row(tmp_path, "enabled loaded active", bot_binding=[str(tmp_path), "example", str(tmp_path)],
+                       disposition="running")
+    store, native = Store(tmp_path, row), Native()
+    native.state, native.session = "enabled loaded active", "ready"
+    (tmp_path / "data" / leave_alone.RECORD_NAME / "in-it").mkdir(parents=True)
+    services.quiesce_consumer(store, row["target"], native)
+    assert store.record["consumers"][row["target"]]["stop"] == "done"
 
 
 @pytest.mark.parametrize("now, step", [

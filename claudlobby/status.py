@@ -22,7 +22,7 @@ import platform
 import re
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,10 +30,12 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
-from . import first_use, stop_request
+from . import first_use, leave_alone, planned_restart, session_process, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_queries import read_instructions
+from .task_state import TaskSnapshot
 from .task_work_queries import CurrentWork, read_fleet_work
+from .turn_marks import RUNNING, last_turn, quiet_since, turn_marks
 from .uptime import _fmt_duration
 from .waiting_messages import message_ids
 
@@ -86,6 +88,10 @@ def _bold(t: str) -> str:
 # absence of one is the inverse of this bug.
 _SVC_UNDETERMINED = "undetermined"
 
+#: Of a bot whose look at tmux got no answer: `fleet status`, `bot status` and the brief's BOTS say it alike.
+SESSION_SILENT = "its session did not answer"
+_SILENT_NOTE = f"{SESSION_SILENT}, so whether it runs is not known"
+
 
 @dataclass(frozen=True)
 class OpenAssignment(CurrentWork):
@@ -96,7 +102,7 @@ class OpenAssignment(CurrentWork):
 @dataclass
 class BotStatus:
     name: str
-    state: str = "unknown"  # idle/working/blocked/signed_out/first_use/offline/unknown/stopped
+    state: str = "unknown"  # idle/working/blocked/signed_out/first_use/offline/unknown/stopped/restarting
     current_task: str | None = None
     # How many assignments are open: more than one means current_task is the
     # first by state, then latest transition, of several (#2179).
@@ -113,6 +119,8 @@ class BotStatus:
         return any(issue["blocking"] for issue in self.work_issues)
     # tmux
     tmux_alive: bool = False
+    #: The look at the session got no answer, so whether it is there is not known; tmux_alive stays False.
+    session_undetermined: bool = False
     # systemd/launchd
     service_active: bool = False
     # Defaults to the sentinel, not "": collect_fleet_status runs neither check
@@ -138,6 +146,12 @@ class BotStatus:
     # every-minute job, which would finish it, has stopped looking
     stopping: stop_request.StopRequest | str | None = None  # or stop_request.UNREADABLE
     stopping_nobody_looks: bool = False
+    # the note that nothing restarts or stops this bot for now (leave_alone.py)
+    left_alone: leave_alone.Note | None = None
+    # state "restarting": since when an update, which brings the bot back itself, has it on its list
+    restarting_since: str | None = None
+    # a turn that needs a look (#2206), None for every other: {"state", "since", "error"} (_turn)
+    turn: dict | None = None
     # state "signed_out": when Claude first refused this bot's sign-in
     signed_out_since: str | None = None
     # state "first_use": the screen of Claude's that its window waits at (first_use.py)
@@ -148,6 +162,8 @@ class BotStatus:
     # tokens None with its reason when the transcript cannot answer; model
     # (#2979) is the same call's, None with them
     context: dict | None = None
+    # the process of its session (#3262): how long it has run and the memory it holds; None without a session
+    process: session_process.SessionProcess | None = None
 
     @property
     def service_undetermined(self) -> bool:
@@ -214,8 +230,12 @@ def service_running(observed: tuple, live: bool) -> bool:
     return active or bool(enrolled and live and state == "inactive" and platform.system() == "Darwin")
 
 
-def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
+def _check_tmux_sessions(fleet, paths, bots=None, unanswered: set[str] | None = None,
+                         pids: dict[str, int | None] | None = None) -> set[str]:
     """Live bot session names across every per-bot tmux server.
+
+    A bot whose look got no answer is not among them either; ``unanswered`` takes its name.
+    ``pids`` takes the process of each live session, None where tmux names no single running one.
 
     Each bot runs its own server (``tmux -L <socket>``, socket == BOT_SERVICE),
     so a single global ``tmux ls`` is blind to every other socket. Query each
@@ -224,6 +244,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
     name resolves to the server start-bot.sh created it on.
     """
     alive: set[str] = set()
+    unanswered = set() if unanswered is None else unanswered
     for bot_id in (fleet.bots if bots is None else bots):
         environment = None
         try:
@@ -238,6 +259,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
                 )
         except (ValueError, OSError, RuntimeError) as exc:
             if paths.package.installation is not None:
+                unanswered.add(bot_id)
                 continue  # A missing committed target is not a guessed socket.
             if not isinstance(exc, ValueError):
                 raise
@@ -245,16 +267,22 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
             # set; fall back to the canonical service-name socket so one bad bot
             # doesn't blank the whole dashboard.
             socket = f"{fleet.service_prefix}.{bot_id}"
+        look = ["tmux", "-L", socket, "has-session", "-t", bot_id]
+        if pids is not None:  # the pane's process is the session's own (start-bot.sh), and the same call names it
+            look += [";", "list-panes", "-s", "-t", f"{bot_id}:", "-F", "#{pane_dead}:#{pane_pid}"]
         try:
             out = subprocess.run(
-                ["tmux", "-L", socket, "has-session", "-t", bot_id],
-                capture_output=True,
+                look,
+                capture_output=True, text=True, errors="replace",
                 timeout=5, **({"env": environment} if environment is not None else {}),
             )
             if out.returncode == 0:
                 alive.add(bot_id)
+                if pids is not None:
+                    only = re.fullmatch(r"0:([1-9][0-9]*)\n", out.stdout)
+                    pids[bot_id] = int(only[1]) if only else None
         except (FileNotFoundError, subprocess.TimeoutExpired):
-            continue
+            unanswered.add(bot_id)
     return alive
 
 
@@ -451,10 +479,13 @@ def _live_context(paths: Paths, fleet: FleetConfig, bot_id: str) -> dict:
 
 
 _FIRST_CALL_WINDOW = timedelta(days=7)
+# A verdict that stands is written again on every sweep, so one older than this is of a pulse
+# that has long stopped. It only bounds the read: the marks decide (turn_marks.quiet_since).
+_VERDICT_WINDOW = timedelta(days=1)
 
 
-def _newest_first_calls(rows: list[dict]) -> dict[str, dict]:
-    """The newest ``compaction_first_call`` row per bot, keyed by the bot's
+def _newest_by_bot(rows: list[dict]) -> dict[str, dict]:
+    """The newest of these event rows per bot, keyed by the bot's
     lower-cased name (a bot is matched case-insensitively, as its heartbeat is).
     Rows without a readable time are passed over."""
     newest: dict[str, tuple[datetime, dict]] = {}
@@ -500,17 +531,51 @@ def _recorded_stop(bot_dir: Path, installed: bool | None) -> tuple[str | None, d
     return (None, {}) if installed is None or record is None else ("stopped", record)
 
 
+def _pulse_verdicts(plane, only: str | None = None) -> dict[str, dict]:
+    """The data of the newest ``activity_stuck`` row per bot: the pulse writes one on each sweep
+    that finds a turn without a tool call for longer than its limit."""
+    since = (datetime.now(timezone.utc) - _VERDICT_WINDOW).isoformat()
+    rows = plane.pr.fleet_events(plane.conn, plane.fleet, since=since, bot=only, event_type="activity_stuck")
+    return {bot: row.get("data") or {} for bot, row in _newest_by_bot(rows).items()}
+
+
+def _turn(bs: BotStatus, bot_dir: Path, verdict: dict, now: datetime) -> dict | None:
+    """What a person should know of this bot's turn, None when there is nothing.
+
+    ``quiet``: in the middle of a turn without a tool call for too long, which the pulse alone
+    judges (``verdict``). ``failed``: its last turn ended on an error and nothing has come after it, the
+    pulse's question too (last_turn), and the newest look at its window is from after that end and shows none.
+    ``cut_off``: its session is gone, neither stopped on purpose nor for an update, and a turn was open.
+    ``since`` is null there: nobody saw when."""
+    if not bs.tmux_alive:
+        cut_off = bs.state not in {"stopped", "restarting"} and turn_marks(bot_dir)[0] == RUNNING
+        return {"state": "cut_off", "since": None, "error": None} if cut_off else None
+    if verdict and (since := quiet_since(bot_dir, verdict)) is not None:
+        return {"state": "quiet", "since": stop_request.iso(since * 10**9), "error": None}
+    ended = last_turn(bot_dir, now.timestamp()) if bs.pane_state != "BUSY" else None
+    if ended and ended[1] and bs.last_heartbeat and bs.last_heartbeat.timestamp() > ended[0]:
+        return {"state": "failed", "since": stop_request.iso(int(ended[0]) * 10**9), "error": ended[1]}
+    return None
+
+
 def collect_fleet_status(
     fleet: FleetConfig,
     paths: Paths,
     only: str | None = None,
+    tasks: TaskSnapshot | None = None,
+    processes: bool = True,
 ) -> list[BotStatus]:
     """Collect status for all bots in the fleet, or for the declared bot
     ``only``: its native tmux/service probes and its heartbeat alone, while
-    the Task snapshot stays fleet-wide so work facts read the same either way."""
-    from .utilization import compute_bot_utilization, fleet_heartbeat_series
+    the Task snapshot stays fleet-wide so work facts read the same either way.
+    ``tasks`` is that snapshot when the caller has read it already (the brief).
+    ``processes=False`` leaves out the look at the sessions' processes, for a reader that shows none of it."""
+    from .utilization import compute_bot_utilization, present_state_series
     bots = list(fleet.bots) if only is None else [only]
-    tmux_sessions = _check_tmux_sessions(fleet, paths, bots)
+    unanswered: set[str] = set()
+    pids: dict[str, int | None] | None = {} if processes else None
+    tmux_sessions = _check_tmux_sessions(fleet, paths, bots, unanswered, pids)
+    session_processes = session_process.read(pids, paths.lib) if pids else {}
     current_services = (_current_service_observations(fleet, paths, bots)
                         if paths.package.installation is not None else None)
     is_linux = platform.system() == "Linux"
@@ -519,8 +584,10 @@ def collect_fleet_status(
     # The plane, opened ONCE: the newest heartbeat per bot (heartbeat + pane
     # state) and the heartbeat series (utilization). Unreachable is not
     # empty — every bot then carries the reason and its columns say unknown.
+    newest: dict[str, dict] = {}
     heartbeats: dict[str, tuple[datetime, str]] = {}
     first_calls: dict[str, dict] = {}
+    verdicts: dict[str, dict] = {}
     series: dict[str, list[tuple[datetime, str]]] = {}
     from .brief import plane_session
     presence: dict = {}
@@ -534,12 +601,13 @@ def collect_fleet_status(
         try:
             newest = _newest_heartbeat_rows(plane.conn, plane.fleet, {b.lower() for b in bots})
             heartbeats = _latest_heartbeats(plane.conn, plane.fleet, newest)
-            series = fleet_heartbeat_series(plane.conn, plane.fleet, now, only)
+            series = present_state_series(plane.conn, plane.fleet, now, only)
             # #2206: the first call after each compaction, newest per bot, of the
             # last week: the context a compaction really left.
-            first_calls = _newest_first_calls(plane.pr.fleet_events(
+            first_calls = _newest_by_bot(plane.pr.fleet_events(
                 plane.conn, plane.fleet, since=(now - _FIRST_CALL_WINDOW).isoformat(),
                 event_type="compaction_first_call"))
+            verdicts = _pulse_verdicts(plane, only)
             live = {b: "up" if b in tmux_sessions else "down" for b in bots}
             presence = presence_by_alias(plane.fleet, newest, live, now)
             plane_fleet = plane.fleet
@@ -547,7 +615,7 @@ def collect_fleet_status(
             plane_unreachable = f"the plane could not answer: {exc}"
         try:
             work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
-                                   fleet=plane.fleet, bot_names=list(fleet.bots))
+                                   fleet=plane.fleet, bot_names=list(fleet.bots), snapshot=tasks)
             try:
                 instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
                     plane.conn, [task.current_assignment for task in work.tasks
@@ -584,6 +652,11 @@ def collect_fleet_status(
 
         # tmux
         bs.tmux_alive = bot_id in tmux_sessions
+        bs.session_undetermined = bot_id in unanswered
+        bs.process = (session_process.SessionProcess(reason=SESSION_SILENT)
+                      if processes and bs.session_undetermined else session_processes.get(bot_id))
+        key = bot_id.lower()
+        bs.process = _with_idle_cpu(bs.process, newest.get(key, {}).get("value"), heartbeats.get(key, (None,))[0], now)
 
         # service supervision — key off the BOT_SERVICE label the installer
         # names the unit after (com.<fleet>.<bot>), not the bare bot id.
@@ -591,6 +664,8 @@ def collect_fleet_status(
         if current_services is not None:
             bs.service_sub = current_services[bot_id][1]
             bs.service_active = service_running(current_services[bot_id], bs.tmux_alive)
+            if bs.session_undetermined and service_running(current_services[bot_id], True) != bs.service_active:
+                bs.service_sub = _SVC_UNDETERMINED  # it runs if the session does
         elif is_linux:
             bs.service_active, bs.service_sub = _check_systemd_service(bot_id, label)
         elif label:
@@ -634,7 +709,9 @@ def collect_fleet_status(
             if seen := first_use.waiting(Adapter(paths.package), bot_dir):
                 bs.state, bs.first_use = "first_use", seen
                 bs.first_use_do = seen.way_on(bot_id, fleet.name, bot_dir)
-        if not bs.tmux_alive:
+        if bs.session_undetermined:
+            bs.state = "unknown"
+        elif not bs.tmux_alive:
             if current_services is not None:
                 installed = current_services[bot_id][2]
             else:
@@ -647,11 +724,16 @@ def collect_fleet_status(
             bs.stopped_since, bs.stopped_by, bs.stop_reason = (
                 value if isinstance(value, str) else None
                 for value in (record.get("stopped_at"), record.get("by"), record.get("reason")))
+            if bs.state != "stopped" and (update := planned_restart.active(bot_dir, paths.root)):
+                bs.state, bs.restarting_since = "restarting", update.get("started_at")
+        if not bs.session_undetermined:  # a look that failed says nothing about the turn
+            bs.turn = _turn(bs, bot_dir, verdicts.get(bot_id.lower(), {}), now)
 
         if bs.state != "stopped":
             bs.stopping = stop_request.on_record(paths.root, bot_dir)
             bs.stopping_nobody_looks = (isinstance(bs.stopping, stop_request.StopRequest)
                                         and stop_request.nobody_looks(bot_dir, bs.stopping))
+        bs.left_alone = leave_alone.standing(bot_dir)  # of a stopped one too: `bot start` refuses for it
 
         results.append(bs)
 
@@ -663,9 +745,11 @@ def collect_fleet_status(
 
 def _health_indicator(bs: BotStatus) -> str:
     """Single-char health: o healthy, ~ stale, ! blocked, signed out of Claude or at its first-use screens, x down,
-    ? not known, - stopped on purpose (#2243)."""
-    if bs.state == "stopped":
+    ? not known, - down on purpose: stopped (#2243), or restarting for an update."""
+    if bs.state in {"stopped", "restarting"}:
         return _dim("-")
+    if bs.session_undetermined:
+        return _yellow("?")
     if not bs.tmux_alive:
         return _red("x")
     if not bs.service_active:
@@ -686,7 +770,7 @@ def _health_indicator(bs: BotStatus) -> str:
         ).total_seconds()
         if age > _HEARTBEAT_WARN_SECS:
             return _yellow("~")
-    if bs.state == "blocked":
+    if bs.state == "blocked" or bs.turn:
         return _yellow("!")
     return _green("o")
 
@@ -694,7 +778,7 @@ def _health_indicator(bs: BotStatus) -> str:
 def _state_display(bs: BotStatus) -> str:
     """Colorized state string."""
     s = bs.state
-    if s in {"idle", "stopped"}:
+    if s in {"idle", "stopped", "restarting"}:
         return _dim(s)
     if s == "working":
         return _green(s)
@@ -755,7 +839,7 @@ def _tmux_display(bs: BotStatus) -> str:
             # #996: a claude.ai usage limit stopped it; it waits for the reset.
             return _yellow("limit")
         return "up"
-    return _red("down")
+    return _yellow("?") if bs.session_undetermined else _red("down")
 
 
 def _truncate(text: str | None, width: int) -> str:
@@ -850,8 +934,11 @@ def switches_off_note(fleet_name: str, switch_states: list | None) -> str:
 
 def _context_display(bs: BotStatus) -> str:
     tokens = (bs.context or {}).get("tokens")
-    if tokens is None:
-        return "?"
+    return "?" if tokens is None else short_count(tokens)
+
+
+def short_count(tokens: int) -> str:
+    """``182k``: a number of tokens as the table and the brief's BOTS show it."""
     if tokens < 1000:
         return str(tokens)
     return f"{tokens / 1000:.0f}k" if tokens < 999_500 else f"{tokens / 1_000_000:.1f}M"
@@ -877,6 +964,68 @@ def _context_detail(context: dict | None) -> str:
                  f" -> {_count(first['post_tokens'])} (Claude Code's postTokens); its first call "
                  f"{_count(first['tokens'])} tokens at {first['at']}")
     return line
+
+
+def _age_display(bs: BotStatus) -> str:
+    """How long the process of its session has run."""
+    if bs.process is None:
+        return _dim("--")
+    return _yellow("?") if bs.process.age_secs is None else _fmt_duration(bs.process.age_secs)
+
+
+def _mebibytes(kib: int) -> str:
+    """A size as the swap alert writes it."""
+    return f"{(kib + 512) // 1024:,} MiB"
+
+
+def _memory_display(bs: BotStatus) -> str:
+    """What that process and all below it hold, swapped out or not."""
+    if bs.process is None:
+        return _dim("--")
+    if bs.process.resident_kib is None:
+        return _yellow("?")
+    return _mebibytes(bs.process.resident_kib + (bs.process.swapped_kib or 0))
+
+
+def _with_idle_cpu(process, value: str | None, at: datetime | None, now: datetime):
+    """The process with the idle CPU that its bot's newest heartbeat carries (#3262), if that is a reading of it."""
+    if process is None or process.age_secs is None or at is None:
+        return process
+    try:
+        said = json.loads(value)["idle_cpu"]
+        read = at - timedelta(seconds=int(said["age_s"]))
+        # a reading older than the process is of another one that had its number
+        if said["pid"] != process.pid or (now - read).total_seconds() > process.age_secs:
+            return process
+        return replace(process, idle_cpu_pct=float(said["pct"]), idle_cpu_at=read.isoformat())
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return process
+
+
+def _idle_cpu_display(bs: BotStatus) -> str:
+    """The share of one core that process takes while no turn runs."""
+    if bs.process is None:
+        return _dim("--")
+    return _yellow("?") if bs.process.idle_cpu_pct is None else f"{bs.process.idle_cpu_pct:.1f}%"
+
+
+def _idle_cpu_detail(process: session_process.SessionProcess, now: datetime) -> str:
+    if process.idle_cpu_pct is None:
+        return "not known (no reading of this process was found)"
+    ago = (now - datetime.fromisoformat(process.idle_cpu_at)).total_seconds()
+    return f"{process.idle_cpu_pct:.1f}% of one core, read {_fmt_duration(max(0, ago))} ago"
+
+
+def _process_detail(process: session_process.SessionProcess) -> str:
+    if process.age_secs is None:
+        return f"not known ({process.reason})"
+    age = f"up {_fmt_duration(process.age_secs)}"
+    if process.resident_kib is None:
+        return f"{age}, {process.reason}"
+    if process.swapped_kib is None:
+        return f"{age}, {_mebibytes(process.resident_kib)} of memory (what is swapped out is not known)"
+    return (f"{age}, {_mebibytes(process.resident_kib + process.swapped_kib)} of memory, "
+            f"{_mebibytes(process.swapped_kib)} of it swapped out")
 
 
 def format_table(statuses: list[BotStatus], fleet_name: str,
@@ -912,6 +1061,9 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         f"{'IDLE':<8}  "
         f"{'BUSY AGE':<8}  "
         f"{'CONTEXT':<7}  "
+        f"{'UP FOR':<7}  "
+        f"{'MEMORY':<9}  "
+        f"{'IDLE CPU':<8}  "
         f"ACTIVITY"
     )
     lines.append(_dim(hdr))
@@ -948,23 +1100,33 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
             f"{_pad(_idle_since_display(bs, now), 8)}  "
             f"{_pad(_busy_age_display(bs), 8)}  "
             f"{_pad(_context_display(bs), 7)}  "
+            f"{_pad(_age_display(bs), 7)}  "
+            f"{_pad(_memory_display(bs), 9)}  "
+            f"{_pad(_idle_cpu_display(bs), 8)}  "
             f"{activity_display}"
         )
         lines.append(row)
 
     waiting = [bs for bs in statuses if bs.stopping is not None]
-    if waiting:
+    turns = [bs for bs in statuses if bs.turn]
+    unseen = [bs for bs in statuses if bs.session_undetermined]
+    alone = [bs for bs in statuses if bs.left_alone]
+    if waiting or alone or turns or unseen:
         lines.append("")
     for bs in waiting:
         lines.append(f"  {bs.name}: {_stopping_note(bs)}"
                      + (f" {stop_request.NOBODY_LOOKS}" if bs.stopping_nobody_looks else ""))
+    lines += [f"  {bs.name}: " + bs.left_alone.line(
+        bs.name, gone=not bs.tmux_alive and not bs.session_undetermined) for bs in alone]
+    lines += [f"  {bs.name}: {_turn_note(bs.turn, now)}" for bs in turns]
+    lines += [f"  {bs.name}: {_SILENT_NOTE}" for bs in unseen]
 
     # Summary
     up_count = sum(1 for bs in statuses if bs.tmux_alive and bs.service_active)
     total = len(statuses)
     working = sum(1 for bs in statuses if bs.state == "working")
     blocked = sum(1 for bs in statuses if bs.state == "blocked")
-    undetermined = sum(1 for bs in statuses if bs.service_undetermined)
+    undetermined = sum(1 for bs in statuses if bs.service_undetermined or bs.session_undetermined)
 
     lines.append("")
     why = next((bs.plane_unreachable for bs in statuses if bs.plane_unreachable), "")
@@ -986,8 +1148,12 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         summary_parts.append(_yellow(f"{undetermined} undetermined"))
     if working:
         summary_parts.append(f"{working} working")
+    if quiet := sum(1 for bs in statuses if bs.turn and bs.turn["state"] == "quiet"):
+        summary_parts.append(_yellow(f"{quiet} quiet in the middle of a turn"))
     if blocked:
         summary_parts.append(_yellow(f"{blocked} blocked"))
+    if updating := sum(1 for bs in statuses if bs.state == "restarting"):
+        summary_parts.append(f"{updating} restarting for an update")
     refused = sum(1 for bs in statuses if bs.state == "signed_out")
     if refused:
         summary_parts.append(_red(f"{refused} signed out of Claude"))
@@ -1003,6 +1169,16 @@ def _stopped_note(bs: BotStatus) -> str:
     if bs.state != "stopped":
         return ""
     return f"stopped since {bs.stopped_since or 'unknown'} by {bs.stopped_by or 'unknown'}"
+
+
+def _turn_note(turn: dict, now: datetime) -> str:
+    """A turn that needs a look, in words."""
+    if turn["state"] == "cut_off":
+        return "its session ended in the middle of a turn"
+    ago = _fmt_duration(int((now - datetime.fromisoformat(turn["since"].replace("Z", "+00:00"))).total_seconds()))
+    if turn["state"] == "quiet":
+        return f"in the middle of a turn, with no tool call for {ago}"
+    return f"its last turn ended on an error ({turn['error']}) {ago} ago, and nothing has come after it"
 
 
 def _stopping_note(bs: BotStatus) -> str:
@@ -1024,12 +1200,22 @@ def format_bot_detail(bs: BotStatus) -> str:
     if bs.state == "stopped":
         lines.append(f"  Stopped:    {_stopped_note(bs)}"
                      + (f" ({bs.stop_reason})" if bs.stop_reason else ""))
+    if bs.state == "restarting":
+        lines.append(f"  Update:     restarting for one since {bs.restarting_since or 'unknown'}, and back on its own")
+    if bs.turn:
+        lines.append(f"  Turn:       {_turn_note(bs.turn, datetime.now(timezone.utc))}")
     if bs.stopping is not None:
         lines.append(f"  Stopping:   {_stopping_note(bs)}")
         if bs.stopping != stop_request.UNREADABLE:
             lines += [f"              {hint}" for hint in stop_request.waiting_hints(
                 bs.name, now=bs.stopping.mode == stop_request.NOW, waits_for=bs.stopping.waits_for,
                 nobody=bs.stopping_nobody_looks, begun=bs.stopping.begun)]
+    if bs.left_alone and bs.left_alone.by is None:
+        lines.append(f"  Left alone: {bs.left_alone.line(bs.name)}")
+    elif bs.left_alone:
+        lines += [f"  Left alone: until {bs.left_alone.end} (set {bs.left_alone.since} by {bs.left_alone.by}): "
+                  f"{bs.left_alone.reason}",
+                  f"              To take the note away, run bot leave-alone {bs.name} --end."]
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     if bs.first_use:
@@ -1038,7 +1224,8 @@ def format_bot_detail(bs: BotStatus) -> str:
     ended = bs.service_active and bs.service_sub == "inactive"
     lines.append(f"  Service:    {_service_display(bs)} "
                  f"({'its launcher has ended, the session goes on' if ended else bs.service_sub})")
-    lines.append(f"  Tmux:       {_tmux_display(bs)}")
+    lines.append(f"  Tmux:       {_tmux_display(bs)}"
+                 + (f" ({_SILENT_NOTE})" if bs.session_undetermined else ""))
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
                  + (f" (plane unreachable: {bs.plane_unreachable})" if bs.plane_unreachable else ""))
 
@@ -1047,6 +1234,9 @@ def format_bot_detail(bs: BotStatus) -> str:
     lines.append(f"  Idle since: {_idle_since_display(bs, now)}")
     lines.append(f"  Busy age:   {_busy_age_display(bs)}")
     lines.append(f"  Context:    {_context_detail(bs.context)}")
+    if bs.process is not None:
+        lines.append(f"  Process:    {_process_detail(bs.process)}")
+        lines.append(f"  Idle CPU:   {_idle_cpu_detail(bs.process, now)}")
 
     if bs.current_task:
         of = (f" (1 of {bs.open_assignments} open)"
@@ -1070,12 +1260,35 @@ def format_bot_detail(bs: BotStatus) -> str:
     return "\n".join(lines) + "\n"
 
 
+def stopping_facts(bs: BotStatus) -> dict:
+    """The stop on record, for the `--json` of `fleet status` and of the brief, under the names that `presence` has
+    for it. null for every other bot, and all but `stopping` when it is `unreadable`."""
+    stop = bs.stopping if isinstance(bs.stopping, stop_request.StopRequest) else None
+    return {
+        "stopping": "waiting" if stop else bs.stopping,
+        "stopping_since": stop and stop_request.iso(stop.requested_ns),
+        "stopping_by": stop and stop.by,
+        "stopping_now": stop and stop.mode == stop_request.NOW,
+        "stopping_waits_for": stop and stop.waits_for,
+        "stopping_waits_on": stop and stop.waits_on,
+        "stopping_looked_at": stop and stop_request.iso(stop.looked_ns),
+        "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
+        "stopping_begun": stop and stop.begun}
+
+
+def left_alone_facts(bs: BotStatus) -> dict:
+    """The note that nothing restarts or stops this bot, for the same two. null without one; its `state` is `set`, or
+    `unreadable` with only `until` known."""
+    note = bs.left_alone
+    return {"left_alone": note and {"state": "unreadable" if note.by is None else "set", **note.data(),
+                                    "set_at": note.since}}
+
+
 def format_json(statuses: list[BotStatus], fleet_name: str,
                 switch_states: list | None = None) -> str:
     """JSON output for scripting."""
     bots = []
     for bs in statuses:
-        stop = bs.stopping if isinstance(bs.stopping, stop_request.StopRequest) else None
         bots.append(
             {
                 "name": bs.name,
@@ -1088,6 +1301,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # service_active`, which is the same collapse this fixes.
                 "service_undetermined": bs.service_undetermined,
                 "tmux_alive": bs.tmux_alive,
+                # true: the look got no answer, so the false above is not a session that is gone
+                "session_undetermined": bs.session_undetermined,
                 "last_heartbeat": (
                     bs.last_heartbeat.isoformat() if bs.last_heartbeat else None
                 ),
@@ -1102,6 +1317,10 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # reason when the transcript cannot answer, never 0. Its model
                 # (#2979) is null with them.
                 "context": bs.context,
+                # The session's process, null without a session (#3262). What was not read is null with a
+                # reason, never 0; on a Mac nothing says what is swapped out. Its idle CPU is keepalive's last
+                # reading of this same process, with the time it was read.
+                "process": bs.process and asdict(bs.process),
                 "current_task": bs.current_task,
                 "open_assignments": bs.open_assignments,
                 "last_completed": bs.last_completed,
@@ -1115,16 +1334,12 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopped_since": bs.stopped_since,
                 "stopped_by": bs.stopped_by,
                 "stop_reason": bs.stop_reason,
-                # The stop that waits for its step to end, as `presence` names it;
-                # null for every other bot, and all but `stopping` when it is `unreadable`.
-                "stopping": "waiting" if stop else bs.stopping,
-                "stopping_since": stop and stop_request.iso(stop.requested_ns),
-                "stopping_by": stop and stop.by,
-                "stopping_now": stop and stop.mode == stop_request.NOW,
-                "stopping_waits_for": stop and stop.waits_for,
-                "stopping_waits_on": stop and stop.waits_on,
-                "stopping_looked_at": stop and stop_request.iso(stop.looked_ns),
-                "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
+                # null unless state is "restarting"
+                "restarting_since": bs.restarting_since,
+                # null unless the turn needs a look: `state` is "quiet", "failed" or "cut_off"
+                "turn": bs.turn,
+                **stopping_facts(bs),
+                **left_alone_facts(bs),
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
                 # null unless state is "first_use": the screen, and what to do

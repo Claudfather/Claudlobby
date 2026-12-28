@@ -654,8 +654,8 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     check_stop()
     stopped = fleet.exercise("servers")["servers"]
     assert stopped["worker"] is None
-    # Pulse the owner first in this fresh fixture. Both rosters share
-    # alert history by bot name, so no earlier alert may mask a push.
+    # Pulse the owner first in this fresh fixture. Both rosters send to one
+    # manager's pane, so its log must hold no alert of the other one yet.
     before = manager_receipts_after_control(fleet)
     # Keep the simulated sweeps within a few minutes of one another.
     # A multi-day gap between sweeps would also page for a silent watchdog.

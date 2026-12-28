@@ -32,6 +32,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-14T02:00:00.123456+00:00",
             "state": "completed",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -273,6 +274,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-15T03:00:00.123456+00:00",
             "state": "active",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -324,8 +326,8 @@
                 "limit": 100,
                 "truncated": false
               },
-              "instructions_state": "none",
-              "brief": null
+              "brief": null,
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -540,6 +542,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-14T12:00:00.123456+00:00",
             "state": "failed",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -755,6 +758,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-15T02:00:00.123456+00:00",
             "state": "blocked",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -806,8 +810,8 @@
                 "limit": 100,
                 "truncated": false
               },
-              "instructions_state": "none",
-              "brief": null
+              "brief": null,
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -1024,6 +1028,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-14T06:00:00.123456+00:00",
             "state": "active",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -1062,8 +1067,8 @@
                 "limit": 100,
                 "truncated": false
               },
-              "instructions_state": "none",
-              "brief": null
+              "brief": null,
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -1198,6 +1203,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-14T14:00:00.123456+00:00",
             "state": "cancelled",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -1307,6 +1313,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-15T06:00:00.123456+00:00",
             "state": "queued",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -1390,6 +1397,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-15T04:00:00.123456+00:00",
             "state": "assigned",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -1428,8 +1436,8 @@
                 "limit": 100,
                 "truncated": false
               },
-              "instructions_state": "none",
-              "brief": null
+              "brief": null,
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -1576,6 +1584,7 @@
             "created_by_uid": "actor_00000000000000000000000000000007",
             "occurred_at": "2027-01-15T05:00:00.123456+00:00",
             "state": "assigned",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -1600,8 +1609,8 @@
                 "limit": 100,
                 "truncated": false
               },
-              "instructions_state": "none",
-              "brief": null
+              "brief": null,
+              "instructions_state": "none"
             },
             "assignments": [
               {
@@ -1740,6 +1749,7 @@
             "created_by_uid": "actor_00000000000000000000000000000003",
             "occurred_at": "2027-01-15T08:03:00.123456+00:00",
             "state": "queued",
+            "goal": null,
             "fleet": "web-app",
             "created_by_alias": "bot:web-app/lead",
             "resolved": true,
@@ -1825,6 +1835,496 @@
               "unread": false
             },
             "report_threads": [],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "a-task-of-a-goal": {
+      "about": "A task that is part of a goal: `goal` has its id and title.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000070?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 18,
+          "last_ingest_at": "2027-01-15T07:00:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000070",
+            "fleet_uid": "fleet_00000000000000000000000000000063",
+            "title": "Write the booking form",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws-customers-book-online",
+            "created_by_uid": "actor_00000000000000000000000000000064",
+            "occurred_at": "2027-01-14T23:01:00.123456+00:00",
+            "state": "completed",
+            "goal": {
+              "id": "ws-customers-book-online",
+              "title": "Customers book online"
+            },
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": null,
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000071",
+                "task_id": "wi_00000000000000000000000000000070",
+                "assignee_uid": "actor_00000000000000000000000000000066",
+                "assigned_by_uid": "actor_00000000000000000000000000000064",
+                "expected_by": "2027-01-15T23:01:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-14T23:01:00.123456+00:00",
+                "state": "closed",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": {
+                  "event_id": "ev_00000000000000000000000000000072",
+                  "task_id": "wi_00000000000000000000000000000070",
+                  "assignment_id": "asg_00000000000000000000000000000071",
+                  "event": "completed",
+                  "actor_uid": "actor_00000000000000000000000000000066",
+                  "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                  "detail": "{\"summary\": \"The form takes a day, a time and a name.\", \"link_source\": \"named\", \"workstream_id\": \"ws-customers-book-online\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                },
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000076",
+                    "task_id": "wi_00000000000000000000000000000070",
+                    "assignment_id": "asg_00000000000000000000000000000071",
+                    "event": "accepted",
+                    "actor_uid": "actor_00000000000000000000000000000066",
+                    "occurred_at": "2027-01-15T00:03:00.123456+00:00",
+                    "detail": "{\"workstream_id\": \"ws-customers-book-online\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  },
+                  {
+                    "event_id": "ev_00000000000000000000000000000072",
+                    "task_id": "wi_00000000000000000000000000000070",
+                    "assignment_id": "asg_00000000000000000000000000000071",
+                    "event": "completed",
+                    "actor_uid": "actor_00000000000000000000000000000066",
+                    "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                    "detail": "{\"summary\": \"The form takes a day, a time and a name.\", \"link_source\": \"named\", \"workstream_id\": \"ws-customers-book-online\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  }
+                ],
+                "history_window": {
+                  "total": 2,
+                  "shown": 2,
+                  "limit": 100,
+                  "truncated": false
+                },
+                "brief": null
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000076",
+                "task_id": "wi_00000000000000000000000000000070",
+                "assignment_id": "asg_00000000000000000000000000000071",
+                "event": "accepted",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "occurred_at": "2027-01-15T00:03:00.123456+00:00",
+                "detail": "{\"workstream_id\": \"ws-customers-book-online\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              },
+              {
+                "event_id": "ev_00000000000000000000000000000072",
+                "task_id": "wi_00000000000000000000000000000070",
+                "assignment_id": "asg_00000000000000000000000000000071",
+                "event": "completed",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                "detail": "{\"summary\": \"The form takes a day, a time and a name.\", \"link_source\": \"named\", \"workstream_id\": \"ws-customers-book-online\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              }
+            ],
+            "terminal_event": {
+              "event_id": "ev_00000000000000000000000000000072",
+              "task_id": "wi_00000000000000000000000000000070",
+              "assignment_id": "asg_00000000000000000000000000000071",
+              "event": "completed",
+              "actor_uid": "actor_00000000000000000000000000000066",
+              "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+              "detail": "{\"summary\": \"The form takes a day, a time and a name.\", \"link_source\": \"named\", \"workstream_id\": \"ws-customers-book-online\"}",
+              "deadline": null,
+              "successor_id": null,
+              "actor_alias": "bot:web-app/engineer",
+              "actor_short": "engineer"
+            },
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 2,
+              "shown": 2,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
+            "report_threads": [
+              {
+                "key": "wi_00000000000000000000000000000070",
+                "work_item_id": "wi_00000000000000000000000000000070",
+                "messages": [
+                  {
+                    "ingest_seq": 15,
+                    "msg_id": "msg_00000000000000000000000000000077",
+                    "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                    "sender_alias": "bot:web-app/engineer",
+                    "recipient_alias": "bot:web-app/lead",
+                    "message_class": "report",
+                    "command_type": null,
+                    "privacy": "full",
+                    "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"completed\",\"summary\":\"The form takes a day, a time and a name.\",\"reason\":null,\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                    "body_bytes": 214,
+                    "truncated": 0,
+                    "work_item_id": "wi_00000000000000000000000000000070",
+                    "assignment_id": "asg_00000000000000000000000000000071",
+                    "reply_to_msg_id": null,
+                    "emitter": "claudlobby.tasks.v1",
+                    "recipient_fleet": "web-app",
+                    "sender_fleet": "web-app",
+                    "cross_fleet": false,
+                    "sender_short": "engineer",
+                    "recipient_short": "lead",
+                    "body_words": "The form takes a day, a time and a name.",
+                    "report": {
+                      "state": "captured",
+                      "status": "completed",
+                      "percent": null,
+                      "pr_url": null,
+                      "pr_role": null,
+                      "artifacts": [],
+                      "issues": [],
+                      "skill": null
+                    },
+                    "tx": [],
+                    "delivery": null,
+                    "delivery_state": null
+                  }
+                ],
+                "title": "Write the booking form",
+                "repo": null,
+                "task_link": {
+                  "task_id": "wi_00000000000000000000000000000070",
+                  "fleet": "web-app",
+                  "fleet_uid": "fleet_00000000000000000000000000000063",
+                  "host_uid": "host_00000000000000000000000000000078"
+                },
+                "task_events": [],
+                "terminal": null,
+                "delivered": false,
+                "cross_fleet": false,
+                "latest_seq": 15
+              }
+            ],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "a-task-of-a-closed-goal": {
+      "about": "The goal closed with its last task. The task still names it.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000073?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 18,
+          "last_ingest_at": "2027-01-15T07:00:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000073",
+            "fleet_uid": "fleet_00000000000000000000000000000063",
+            "title": "Shrink the photos",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws-photos-that-load-at-once",
+            "created_by_uid": "actor_00000000000000000000000000000064",
+            "occurred_at": "2027-01-13T08:01:00.123456+00:00",
+            "state": "completed",
+            "goal": {
+              "id": "ws-photos-that-load-at-once",
+              "title": "Photos that load at once"
+            },
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": null,
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000074",
+                "task_id": "wi_00000000000000000000000000000073",
+                "assignee_uid": "actor_00000000000000000000000000000066",
+                "assigned_by_uid": "actor_00000000000000000000000000000064",
+                "expected_by": "2027-01-14T08:01:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-13T08:01:00.123456+00:00",
+                "state": "closed",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": {
+                  "event_id": "ev_00000000000000000000000000000075",
+                  "task_id": "wi_00000000000000000000000000000073",
+                  "assignment_id": "asg_00000000000000000000000000000074",
+                  "event": "completed",
+                  "actor_uid": "actor_00000000000000000000000000000066",
+                  "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+                  "detail": "{\"summary\": \"Every photo is under 200 KB.\", \"link_source\": \"named\", \"workstream_id\": \"ws-photos-that-load-at-once\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                },
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000079",
+                    "task_id": "wi_00000000000000000000000000000073",
+                    "assignment_id": "asg_00000000000000000000000000000074",
+                    "event": "accepted",
+                    "actor_uid": "actor_00000000000000000000000000000066",
+                    "occurred_at": "2027-01-13T09:01:00.123456+00:00",
+                    "detail": "{\"workstream_id\": \"ws-photos-that-load-at-once\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  },
+                  {
+                    "event_id": "ev_00000000000000000000000000000075",
+                    "task_id": "wi_00000000000000000000000000000073",
+                    "assignment_id": "asg_00000000000000000000000000000074",
+                    "event": "completed",
+                    "actor_uid": "actor_00000000000000000000000000000066",
+                    "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+                    "detail": "{\"summary\": \"Every photo is under 200 KB.\", \"link_source\": \"named\", \"workstream_id\": \"ws-photos-that-load-at-once\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  }
+                ],
+                "history_window": {
+                  "total": 2,
+                  "shown": 2,
+                  "limit": 100,
+                  "truncated": false
+                },
+                "brief": null
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000079",
+                "task_id": "wi_00000000000000000000000000000073",
+                "assignment_id": "asg_00000000000000000000000000000074",
+                "event": "accepted",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "occurred_at": "2027-01-13T09:01:00.123456+00:00",
+                "detail": "{\"workstream_id\": \"ws-photos-that-load-at-once\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              },
+              {
+                "event_id": "ev_00000000000000000000000000000075",
+                "task_id": "wi_00000000000000000000000000000073",
+                "assignment_id": "asg_00000000000000000000000000000074",
+                "event": "completed",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+                "detail": "{\"summary\": \"Every photo is under 200 KB.\", \"link_source\": \"named\", \"workstream_id\": \"ws-photos-that-load-at-once\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              }
+            ],
+            "terminal_event": {
+              "event_id": "ev_00000000000000000000000000000075",
+              "task_id": "wi_00000000000000000000000000000073",
+              "assignment_id": "asg_00000000000000000000000000000074",
+              "event": "completed",
+              "actor_uid": "actor_00000000000000000000000000000066",
+              "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+              "detail": "{\"summary\": \"Every photo is under 200 KB.\", \"link_source\": \"named\", \"workstream_id\": \"ws-photos-that-load-at-once\"}",
+              "deadline": null,
+              "successor_id": null,
+              "actor_alias": "bot:web-app/engineer",
+              "actor_short": "engineer"
+            },
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 2,
+              "shown": 2,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
+            "report_threads": [
+              {
+                "key": "wi_00000000000000000000000000000073",
+                "work_item_id": "wi_00000000000000000000000000000073",
+                "messages": [
+                  {
+                    "ingest_seq": 5,
+                    "msg_id": "msg_00000000000000000000000000000080",
+                    "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+                    "sender_alias": "bot:web-app/engineer",
+                    "recipient_alias": "bot:web-app/lead",
+                    "message_class": "report",
+                    "command_type": null,
+                    "privacy": "full",
+                    "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"completed\",\"summary\":\"Every photo is under 200 KB.\",\"reason\":null,\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                    "body_bytes": 202,
+                    "truncated": 0,
+                    "work_item_id": "wi_00000000000000000000000000000073",
+                    "assignment_id": "asg_00000000000000000000000000000074",
+                    "reply_to_msg_id": null,
+                    "emitter": "claudlobby.tasks.v1",
+                    "recipient_fleet": "web-app",
+                    "sender_fleet": "web-app",
+                    "cross_fleet": false,
+                    "sender_short": "engineer",
+                    "recipient_short": "lead",
+                    "body_words": "Every photo is under 200 KB.",
+                    "report": {
+                      "state": "captured",
+                      "status": "completed",
+                      "percent": null,
+                      "pr_url": null,
+                      "pr_role": null,
+                      "artifacts": [],
+                      "issues": [],
+                      "skill": null
+                    },
+                    "tx": [],
+                    "delivery": null,
+                    "delivery_state": null
+                  }
+                ],
+                "title": "Shrink the photos",
+                "repo": null,
+                "task_link": {
+                  "task_id": "wi_00000000000000000000000000000073",
+                  "fleet": "web-app",
+                  "fleet_uid": "fleet_00000000000000000000000000000063",
+                  "host_uid": "host_00000000000000000000000000000078"
+                },
+                "task_events": [],
+                "terminal": null,
+                "delivered": false,
+                "cross_fleet": false,
+                "latest_seq": 5
+              }
+            ],
             "reports_window": {
               "limit": 8,
               "truncated": false

@@ -924,15 +924,13 @@ def bots_that_went_down(record, adapter):
 def past_finishing(record, adapter):
     """Whether this update no longer finishes by itself: the unit of a bot that it froze running, and that nobody
     stopped, is not as it was, as after a restart of the computer. A person could still end it with `continue`, but
-    until then no bot starts. Closed, it lets them start at once, and nobody has to be there."""
+    until then no bot starts. Closed, it lets them start at once, and nobody has to be there. Every such bot is asked
+    for, so that one that can't be read is never passed over."""
     from .stop_record import read_stop
-    for key, item in record["consumers"].items():
-        row = item["intent"]
-        if (row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
-                and read_stop(Path(row["bot_binding"][0])) is None
-                and not native_state_matches(row, _native(adapter, row, "svc_activation_snapshot", _file(row), key))):
-            return True
-    return False
+    return not all([native_state_matches(row, _native(adapter, row, "svc_activation_snapshot", _file(row), key))
+                    for key, row in ((key, item["intent"]) for key, item in record["consumers"].items())
+                    if row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                    and read_stop(Path(row["bot_binding"][0])) is None])
 
 
 def mark_session_gone(store, key, adapter):
@@ -956,6 +954,17 @@ def _stop_carried_out(adapter, row, key):
     return (read_stop(Path(row["bot_binding"][0])) is not None and not os.path.lexists(installed)
             and _native(adapter, row, "svc_inventory_state", installed, key)
             in {"not-found not-found inactive", "unchanged unloaded inactive"})
+
+
+def _end_note(bot_dir):
+    """End a note to leave this bot alone (`bot leave-alone`). The session that it protected is gone, and the restore
+    starts the bot. When that start fails before the bot has a new session, keepalive brings it back, which it would
+    not do while the note stands."""
+    from . import leave_alone
+    try:
+        leave_alone.end(bot_dir, by="update")
+    except leave_alone.LeaveAloneError:
+        pass  # it can't be removed, and then it ends with the bot's new session
 
 
 def quiesce_consumer(store, key, adapter):
@@ -1042,6 +1051,8 @@ def quiesce_consumer(store, key, adapter):
     observe_quiet(store, key, adapter)
     # observe_quiet reloads the same record; preserve its fresh receipt.
     record, progress, row = _row(store, key)
+    if row["bot_binding"] and row["disposition"] == "running":
+        _end_note(Path(row["bot_binding"][0]))
     progress["stop"] = "done"
     record_coverage(record, "quiet", key)
     store.save(record)

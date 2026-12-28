@@ -82,9 +82,7 @@ def estate(tmp_path: Path, monkeypatch):
     from claudlobby.paths import Paths
 
     root = tmp_path / "claudlobby"
-    (root / "library" / "integrations").mkdir(parents=True)
-    (root / "library" / "mcp").mkdir(parents=True)
-    (root / "library" / "integrations" / "acme.md").write_text(INTEGRATION)
+    (root / "library").mkdir(parents=True)
 
     # The REAL runtime resolver, because this module now answers through it.
     # A stub would let this suite certify a cascade the runtime does not have,
@@ -105,6 +103,8 @@ def estate(tmp_path: Path, monkeypatch):
     fleet_dir = root / "local" / "t"
     fleet_dir.mkdir(parents=True)
     (fleet_dir / "fleet.yaml").write_text(FLEET_YAML)
+    (fleet_dir / "library" / "integrations").mkdir(parents=True)
+    (fleet_dir / "library" / "integrations" / "acme.md").write_text(INTEGRATION)
 
     fleet, _ = load_fleet(fleet_dir / "fleet.yaml")
     package = replace(source_package(), library=root / "library", native=root / "lib")
@@ -118,22 +118,6 @@ def _write_env(path: Path, **vars_):
 
 def _shape(findings, n):
     return [f for f in findings if f.shape == n]
-
-
-class TestFrontmatter:
-    def test_parses_env_contract(self):
-        got = creds.parse_frontmatter_block(INTEGRATION, "env_contract")
-        assert "ACME_TOKEN" in got
-        assert got["ACME_TOKEN"]["default_tier"] == "fleet"
-
-    def test_absent_key_is_empty_not_error(self):
-        assert creds.parse_frontmatter_block(INTEGRATION, "consumer_contract") == {}
-
-    def test_malformed_frontmatter_is_empty_not_raise(self):
-        assert (
-            creds.parse_frontmatter_block("no frontmatter here", "env_contract") == {}
-        )
-        assert creds.parse_frontmatter_block("---\nunterminated", "env_contract") == {}
 
 
 class TestShapeOne:
@@ -266,20 +250,6 @@ class TestShapeThreeIsNeverSilent:
         _write_env(fleet_dir / ".env", ACME_TOKEN="x")
         findings, _ = creds.reconcile(paths, fleet)
         assert not creds.exits_nonzero(findings)
-
-    def test_published_contract_resolves_to_ok(self, estate):
-        root, fleet_dir, fleet, paths = estate
-        (root / "library" / "integrations" / "acme.md").write_text(
-            INTEGRATION.replace(
-                "---\n\n# Acme",
-                "consumer_contract:\n  ACME_TOKEN:\n    read_by: acme-cli\n---\n\n# Acme",
-            )
-        )
-        _write_env(fleet_dir / ".env", ACME_TOKEN="x")
-        findings, _ = creds.reconcile(paths, fleet)
-        row = _shape(findings, 3)[0]
-        assert row.verdict == "OK"
-        assert "ACME_TOKEN" in row.detail
 
     def test_a_failing_run_still_exits_nonzero(self, estate):
         _root, fleet_dir, fleet, paths = estate
@@ -888,6 +858,15 @@ class TestWhatTheGitRoutingReadsIsDeclared:
         assert "declared by mcp:github-app" in shape1["GITHUB_APP_INSTALLATION_ID"].detail
         assert "github-app" not in scope["mcp_equipped"], "no bot is equipped with the App fragment"
 
+    @pytest.mark.parametrize("listed,equipped", [("integrations: [acme, github-app]", []), ("mcp: [github-app]", ["github-app"])])
+    def test_a_bot_with_the_apps_guide_alone_is_not_equipped_with_its_server(self, estate, listed, equipped):
+        _root, fleet_dir, _fleet, _paths = estate
+        (fleet_dir / "fleet.yaml").write_text(
+            FLEET_YAML.replace("integrations: [acme]", listed) + "      github_app: {enabled: true}\n")
+        from claudlobby.config import load_fleet
+        fleet, _ = load_fleet(fleet_dir / "fleet.yaml")
+        assert creds.reconcile(estate[3], fleet)[1]["mcp_equipped"] == equipped
+
     def test_a_bot_whose_declarations_cannot_be_read_refuses_the_reconcile(
         self, estate, monkeypatch, capsys
     ):
@@ -912,7 +891,7 @@ class TestWhatTheGitRoutingReadsIsDeclared:
 def _with_tool(estate, extra: str = "", *, name: str = "bank", env: str = "[BANK_ACCESS_KEY]", secret: bool = True):
     """The estate's fleet, whose bot has a tool that lists `env` in its tool.yaml, and a connector that says whether
     its own value is a key: the key check takes only those that are."""
-    (estate[0] / "library/integrations/acme.md").write_text(INTEGRATION.replace(
+    (estate[1] / "library/integrations/acme.md").write_text(INTEGRATION.replace(
         "    default_tier: fleet\n", f"    default_tier: fleet\n    secret: {str(secret).lower()}\n"))
     folder = estate[1] / "library/tools" / name
     folder.mkdir(parents=True)
