@@ -871,10 +871,11 @@ bookkeeping surface to reconcile.
    `plane-readers.py`): not acknowledged, after the newest check-in, and only
    where this manager has recorded a receipt before. A report counts from 15
    minutes after it was recorded, since its receipt may still be on its way.
-   Such a report is a reason for a message also when no task is due. It is named
-   until a message that names it has arrived, by that message's own receipt:
-   again in the next round after a refused one, and after the repeat window, or
-   in any message that goes out before, after one that has no receipt.
+   Such a report is a reason for a message also when no task is due. It is named,
+   or past the fifth only counted, until a message that did so has arrived, by
+   that message's own receipt; after that it is neither. After a refused message
+   it comes again in the next round, and after one that has no receipt once the
+   repeat window has passed, or in any message that goes out before.
 6. **The open work by hand.** `claudlobby brief --bot <manager>` lists under
    `WORK` the fleet's open tasks (`fleet intake`; the text shows the oldest 10,
    `--json` all of them), with each assignment's ID, due time and attention

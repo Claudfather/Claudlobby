@@ -287,11 +287,12 @@ def _reports(conn: sqlite3.Connection, readers, *, root, fleet_uid: str, fleet: 
     """The reports to the manager that nothing shows it has seen (#2842), oldest first, and whether one of them is a
     reason to send a digest now. Which reports count is the check-in beat's own rule (`reports_without_receipt`).
 
-    Each is named until a digest that named it has arrived, by that digest's own receipt, so nothing else has to be
-    recorded. A digest names the reports from before its settling line, its time less `REPORT_SETTLES_S`; the next one
-    starts at that line, so a report that was too young for the one is named by the other. A digest that was refused
-    changes nothing. One that may have gone in, and has no receipt, holds its reports back for the repeat window; a
-    digest that goes out anyway names them too, or its own receipt would end their wait."""
+    Each is named, or past the fifth only counted, until a digest that did so has arrived, by that digest's own
+    receipt; after that it is neither, so nothing else has to be recorded. A digest takes the reports from before its
+    settling line, its time less `REPORT_SETTLES_S`; the next one starts at that line, so a report that was too young
+    for the one is in the other. A digest that was refused changes nothing. One that may have gone in, and has no
+    receipt, holds its reports back for the repeat window; a digest that goes out anyway takes them too, or its own
+    receipt would end their wait."""
     settles = timedelta(seconds=REPORT_SETTLES_S)
     arrived = maybe = None
     ends = {}
