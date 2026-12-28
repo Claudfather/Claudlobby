@@ -1132,7 +1132,7 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
 
 @pytest.mark.parametrize("drift", ["switch", "sibling", "publication", "enrollment", "order", "intent"])
 def test_software_publication_checks_even_without_a_review_hold(initial_store, monkeypatch, drift):
-    from claudlobby import config, config_evidence, git_update
+    from claudlobby import config, config_evidence, git_update, update_job
     from claudlobby.config_plan import ConfigPlanBuilder
 
     store = initial_store
@@ -1156,6 +1156,7 @@ def test_software_publication_checks_even_without_a_review_hold(initial_store, m
     monkeypatch.setattr(operation, "read_registry_identity_bindings", lambda *_a, **_k: None)
     monkeypatch.setattr(operation, "snapshot_from_plan", lambda *_a, **_k: candidate)
     monkeypatch.setattr(operation, "_check_connectors", lambda *_: None)
+    monkeypatch.setattr(update_job, "observe_restart_notice", lambda *_: False)
     monkeypatch.setattr(git_update, "_held_switch_moved", lambda *_: drift == "switch")
     rows = [{"target": key, "manager": "Linux", "installed": []} for key in ("b.service", "a.service")]
     if drift == "enrollment":
