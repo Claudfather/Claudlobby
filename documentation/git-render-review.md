@@ -21,7 +21,9 @@ claudlobby host update continue --expected-request UUID --decline REVIEW --json
 
 Approval waits for completion or an actionable stop. Exit 0 means applied or unchanged, 6 means held, declined, refused or incomplete, 7 means a conflicting request or review, 2 means invalid usage and 130 means interrupted. Inspect `outcome` and `next`. If you lose the reply, check `claudlobby host update status --progress`. Ctrl-C while watching leaves the worker running. Wait for a running worker. If `next` is `continue` or status calls for continuation, run `claudlobby host update continue --expected-request UUID` with the original request. This also finishes interrupted cleanup. Only after a stale proposal closes should you start a fresh review with `claudlobby config apply`.
 
-A scheduled job can finish during review without changing the approved command or enrollment. The updater checks the inputs again before stopping services. Once stops begin, later edits to fleet and project declarations, local library files, templates, voices, mission text and host job settings stay pending for the next review. The selected account, launch settings and generated files must still pass their live checks.
+A scheduled job can finish during review without changing the approved command or enrollment. The updater checks the inputs again before stopping services. Once stops begin, later edits to fleet and project declarations, copied local library files, templates, voices and host job settings stay pending for the next review. Workers read the mission charter from its original path. A change there can hold restoration on the original request, even inside the local library. The selected account, launch settings and generated files must still pass their live checks.
+
+A result of `health_issues` with `committed: true` means the settings were saved. Check the units in `outstanding`. If `next` is `repair`, fix the reported problem before continuing the original request. For a pending restart notice, `next` is `continue`. Neither case needs another settings publication.
 
 ## Enrollment and review
 

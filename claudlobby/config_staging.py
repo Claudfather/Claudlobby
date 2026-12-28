@@ -485,12 +485,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
     from .config_evidence import compare_settings, settings_proof
     if update_intent == "settings":
-        # The render owns the copied overlay and mission bytes. Later edits stay pending.
+        # Only copied overlay bytes may change. Workers read the charter by its original path.
         overlays = [d for c in contexts for d in
                     (c.paths.overlay_library, c.paths.legacy_overlay_voices, c.paths.overlay_templates)]
         authored = {path for path in builder.inputs if any(Path(path).is_relative_to(d) for d in overlays)}
-        authored.update(str(c.paths.fleet_config_dir / c.fleet.mission_file)
-                        for c in contexts if c.fleet.mission_file)
+        authored.difference_update(os.path.abspath(c.paths.fleet_config_dir / c.fleet.mission_file)
+                                   for c in contexts if c.fleet.mission_file)
         builder.effects["settings_sources"] = sorted(authored)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof

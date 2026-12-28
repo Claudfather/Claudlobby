@@ -998,7 +998,8 @@ def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monke
     assert manifest.read_bytes() == later
 
 
-def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, monkeypatch):
+@pytest.mark.parametrize("live_charter", [False, True])
+def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, monkeypatch, live_charter):
     from claudlobby.active_config import read_current_config
     from tests.test_update_addition import _boots_again, _computer
 
@@ -1012,6 +1013,13 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     local_rule.parent.mkdir(parents=True, exist_ok=True)
     local_rule.write_text("# Local rule\nApproved wording.\n")
     pending = manifest.read_bytes() + b"\n# approved settings\n"
+    if live_charter:
+        import yaml
+        charter = manifest.parent / "library/charter.md"
+        charter.write_text("# Charter\nReviewed mission.\n")
+        proposal = yaml.safe_load(pending)
+        proposal["fleet"].update(mission="Reviewed mission.", mission_file="library/charter.md")
+        pending = yaml.safe_dump(proposal).encode()
     manifest.write_bytes(pending)
     runs = list(case.dispatches)
     with pytest.raises(UpdateError, match="separate local operation"):
@@ -1041,9 +1049,21 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
         manifest.write_bytes(later)
         case.settings.write_bytes(next_host)
         local_rule.write_text("# Local rule\nLater wording.\n")
+        if live_charter:
+            charter.write_text("# Charter\nLater mission.\n")
         return publish(plan, store)
 
     monkeypatch.setattr(update_operation, "apply_publication", edit_after_stops)
+    if live_charter:
+        # Workers read this authored path, even when it is inside a copied overlay.
+        from claudlobby.config_plan import ConfigInputChanged
+        with pytest.raises(ConfigInputChanged, match="charter.md"):
+            case.run_job()
+        retained = read_update(case.installation)
+        assert retained["maintenance"] and retained["request_id"] == request
+        assert read_current_config(case.root, installation=case.installation) == original
+        assert "Later mission" in charter.read_text()
+        return
     assert git_update.healthy_done(case.run_job())
     current = read_current_config(case.root, installation=case.installation)
     assert current["revision"] == original["revision"]

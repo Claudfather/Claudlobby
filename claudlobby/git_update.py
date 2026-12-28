@@ -6318,7 +6318,7 @@ def _job_summary(installation, record, now):
     return summary or None
 
 
-def _read_progress(installation, expected, bind=None, *, browser=False):
+def _read_progress(installation, expected, bind=None, *, browser=False, settings=False):
     store = UpdateStore(installation)  # Never entered: no directories, locks, dispatch or attachment.
 
     def read():
@@ -6371,6 +6371,9 @@ def _read_progress(installation, expected, bind=None, *, browser=False):
         frame = progress_view(record, None, _point())
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
+    if settings and frame["state"] == "health_issues":
+        # Only verified committed results reach this state. Never include error text.
+        frame["outstanding"] = sorted(record["health_errors"]) or ["update-restart-notice"]
     return _browser_status_v2(record, frame) if browser else frame
 
 
@@ -6597,7 +6600,8 @@ def _follow_progress(installation, args, *, stay=False, final_only=False):
         while True:
             try:
                 with _progress_deadline():
-                    frame = _read_progress(installation, expected, bind)
+                    frame = _read_progress(installation, expected, bind, settings=True) if final_only else (
+                        _read_progress(installation, expected, bind))
             except NotContinuable:
                 frame = progress_view(None, None, _point())
                 frame.update(request_id=expected, state="request_changed", next="reconnect")
@@ -6613,6 +6617,7 @@ def _follow_progress(installation, args, *, stay=False, final_only=False):
             again = args.watch and (active or 0 < failures < (_STAY_LOOKS if stay else 3))
             change = _progress_change(frame)
             if final_only and not again:
+                args.final_frame = frame
                 said, code = _last_words(installation, frame, away)
                 if code and not args.json:
                     print(said, flush=True)
@@ -7124,9 +7129,16 @@ def _settings_cli(installation, argv, *, deciding):
         if not result.get("job"):
             raise UpdateError("inspect the original request")
         args.watch = True
+        args.final_frame = {}
         code = _follow_progress(installation, args, stay=True, final_only=True)
         if code == 0:
             return _settings_result(args, "applied", 0, "Settings applied. Software stayed at " + args.revision + ".")
+        final = args.final_frame
+        if code == 6 and final.get("state") == "health_issues":
+            return _settings_result(args, "health_issues", 6, "", next_step=final["next"],
+                                    committed=True, outstanding=final["outstanding"])
+        if code == 6 and final.get("next") == "continue":
+            return _settings_result(args, "incomplete", 6, "", next_step="continue")
         outcome = {7: "conflict", 130: "interrupted"}.get(code, "incomplete")
         return _settings_result(args, outcome, code, "Inspect claudlobby host update status --progress.",
                                 next_step="inspect")

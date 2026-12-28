@@ -65,7 +65,7 @@ def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere"), *,
     """What a person reads while the update goes through `frames`: (exit status, what is printed, what is on stderr)."""
     left = iter(frames)
 
-    def read(_installation, _expected, _bind):
+    def read(_installation, _expected, _bind, *, settings=False):
         frame = next(left)
         if isinstance(frame, BaseException):
             raise frame
@@ -263,24 +263,34 @@ def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monk
     assert (code, out) == (6, said + "\n")
 
 
-def test_settings_json_reports_a_closed_worker_request(tmp_path, monkeypatch, capsys):
-    def replaced(*args):
-        raise NotContinuable("the previous request is current again")
-
+@pytest.mark.parametrize("closed", [False, True])
+def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, closed):
+    record = None if closed else dict(_bad("health_issues"), update_intent="settings")
     monkeypatch.setattr(updater, "_generated_caller", lambda: False)
     monkeypatch.setattr(updater, "review_settings", lambda *a, **kw: {"target": "a" * 40})
     monkeypatch.setattr(updater, "apply_or_continue", lambda *a, **kw: {"job": True})
-    monkeypatch.setattr(updater, "_read_progress", replaced)
-    monkeypatch.setattr(updater, "read_update", lambda *_: None)
-    monkeypatch.setattr(updater, "UpdateStore", lambda *_: SimpleNamespace(state=tmp_path))
-    closed = tmp_path / "closed-updates" / f"{REQUEST}.json"
-    closed.parent.mkdir()
-    closed.write_text(json.dumps(dict(request_id=REQUEST, at=141, reason="Still at work.", update_intent="settings")))
+    monkeypatch.setattr(updater, "read_update", lambda *_: record)
+    monkeypatch.setattr(updater, "UpdateStore", lambda *_: SimpleNamespace(state=tmp_path, load=lambda: record))
+    monkeypatch.setattr(updater, "update_record_stamp", lambda *_: None)
+    monkeypatch.setattr(updater, "_status_now", lambda *_: {})
+    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    monkeypatch.setattr(updater, "_observe_progress", lambda store, rec: dict(
+        key=updater._observation_key(rec), state="inactive", deadline=57, repeated=True))
+    if closed:
+        path = tmp_path / "closed-updates" / f"{REQUEST}.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(request_id=REQUEST, at=141, reason="Still at work.", update_intent="settings")))
     args = ["--root", str(tmp_path), "host", "update", "continue", "--json",
             "--expected-request", REQUEST, "--approve", "b" * 64]
     assert updater._settings_cli(SimpleNamespace(data_root=tmp_path), args, deciding=True) == 6
     reply = json.loads(capsys.readouterr().out)
-    assert (reply["request_id"], reply["outcome"], reply["next"]) == (REQUEST, "stale", "review")
+    assert reply["request_id"] == REQUEST
+    if closed:
+        assert (reply["outcome"], reply["next"]) == ("stale", "review")
+    else:
+        assert (reply["outcome"], reply["next"]) == ("health_issues", "repair")
+        assert reply["committed"] is True and reply["outstanding"] == ["lead.service"]
+        assert "it does not start" not in json.dumps(reply)
 
 
 def test_an_update_that_closed_itself_exits_6_and_one_that_was_replaced_7(terminal, monkeypatch, capsys):
