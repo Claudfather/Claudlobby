@@ -33,18 +33,23 @@ def _retire_completed_render(store, adapter=None, *, require_basis=False):
     if (healthy_done(record) and not record.get("render_retirement")
             and (store.work / "render").exists() and adapter is not None):
         from .active_config import read_current_config
-        from .config_plan import read_rendered
+        from .config_plan import PlanError, read_rendered
         from .config_staging import _publication_basis
         from .update_job import observe_restart_notice
 
-        rendered = read_rendered(store.root, record["config_fingerprint"])
-        proof = rendered.effects.get("settings_proof")
-        previous_notice = record.get("restart_notice") or {}
-        if proof and all(proof.values()) and (require_basis or previous_notice.get("job") in {"off", "in place"}):
-            current = read_current_config(store.root, installation=store.installation)
-            enrolled = observe_restart_notice(store.installation, adapter, Path(record["native_install_directory"]))
-            record["retired_basis"] = _publication_basis(
-                store.installation, current, record, restart_notice_enrolled=enrolled)
+        try:
+            rendered = read_rendered(store.root, record["config_fingerprint"])
+            proof = rendered.effects.get("settings_proof")
+            previous_notice = record.get("restart_notice") or {}
+            if proof and all(proof.values()) and (require_basis or previous_notice.get("job") in {"off", "in place"}):
+                current = read_current_config(store.root, installation=store.installation)
+                enrolled = observe_restart_notice(store.installation, adapter, Path(record["native_install_directory"]))
+                record["retired_basis"] = _publication_basis(
+                    store.installation, current, record, restart_notice_enrolled=enrolled)
+        except (PlanError, UpdateError):
+            # Only a request that needs the proof stops for it. Any other update goes on without it.
+            if require_basis:
+                raise
     if require_basis:
         basis = record.get("retired_basis" if record.get("config_committed") else "publication_basis")
         if not basis:
