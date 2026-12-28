@@ -1701,11 +1701,14 @@ def _restored_start(installation, record, directory, environment):
     if plan["effects"]["restore_accounts"][str(directory)] != str(account):
         raise FencedError("selected account changed during restore")
     _check_restored_input(plan, account, "account settings")
-    charter = plan["effects"].get("restore_charters", {}).get(str(directory))
-    if charter is not None:
-        if environment.get("FLEET_MISSION_FILE") != charter:
+    # Older renders did not record charters. An empty selection in a new
+    # render means the bot must start without a mission file.
+    if "restore_charters" in plan["effects"]:
+        charter = plan["effects"]["restore_charters"].get(str(directory))
+        if (environment.get("FLEET_MISSION_FILE") or None) != charter:
             raise FencedError("selected charter changed during restore")
-        _check_restored_input(plan, Path(charter), "fleet charter")
+        if charter:
+            _check_restored_input(plan, Path(charter), "fleet charter")
 
     for output in record["candidate_config"]["owned_outputs"]:
         path, expected = Path(output["target"]), output["state"]

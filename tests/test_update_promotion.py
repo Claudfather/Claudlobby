@@ -957,7 +957,8 @@ def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, mo
     assert case.dispatches == before + [held["request_id"]]
 
 
-def test_config_apply_refuses_a_charter_directory_before_dispatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("selector", ["missions", "alias/../charter.md"])
+def test_config_apply_refuses_an_invalid_charter_before_dispatch(tmp_path, monkeypatch, selector):
     import yaml
     from claudlobby.config_plan import PlanError
 
@@ -965,9 +966,14 @@ def test_config_apply_refuses_a_charter_directory_before_dispatch(tmp_path, monk
     directory.rmdir()
     _recorded_source(case, tmp_path)
     manifest = case.root / "local/web-app/fleet.yaml"
-    (manifest.parent / "missions").mkdir()
+    missions = manifest.parent / "missions"
+    (missions / "nested").mkdir(parents=True)
+    if ".." in selector:
+        (manifest.parent / "alias").symlink_to(missions / "nested")
+        (manifest.parent / "charter.md").write_text("Lexical target")
+        (missions / "charter.md").write_text("Launch target")
     proposal = yaml.safe_load(manifest.read_bytes())
-    proposal["fleet"].update(mission="Reviewed mission.", mission_file="missions")
+    proposal["fleet"].update(mission="Reviewed mission.", mission_file=selector)
     proposal["fleet"]["bots"]["engineer"]["model"] = "haiku"
     manifest.write_text(yaml.safe_dump(proposal))
     before = list(case.dispatches)
@@ -1027,6 +1033,12 @@ def test_config_apply_recovers_a_saved_choice_before_dispatch(tmp_path, monkeypa
     else:
         assert not held.get("job_dispatch")
         assert held["phase"] == ("quiesce" if cut == "quiesce" else "prepare")
+        # A foreground caller can still be preparing this exact request.
+        with git_update.UpdateStore(case.installation):
+            _, active = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                          "--progress", "--expected-request", request)
+            assert active["next"] == "inspect" and not active["stopped"]
+            assert "stopped" not in git_update._status(case.installation, "status")
     code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
                                     "--progress", "--expected-request", request)
     assert code == 6 and frame["request_id"] == request and frame["next"] == "continue"

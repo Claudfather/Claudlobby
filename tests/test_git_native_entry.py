@@ -444,6 +444,7 @@ read -r finish
 
 @pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
                                  "pane", "other_account", "missing_env", "missing_conf", "missing_tier",
+                                 "no_charter", "charter_added", "pane_charter",
                                  "charter", "skill", "link", "mount", "nested", "flags", "alias", "plugins", "lost_plugin"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
@@ -474,10 +475,12 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     selected = default if cut == "other_account" else account
     charter = account.parent / "charter.md"
     charter.write_text("Reviewed mission.")
+    has_charter = cut not in {"no_charter", "charter_added", "pane_charter"}
     builder = ConfigPlanBuilder(installation.data_root, ("example",), effects={
         "restore_accounts": {str(directory): str(selected)},
-        "restore_charters": {str(directory): str(charter)}})
-    builder.input(charter)
+        "restore_charters": {str(directory): str(charter)} if has_charter else {}})
+    if has_charter:
+        builder.input(charter)
     builder.input(account)
     if cut == "other_account":
         builder.input(default)
@@ -523,8 +526,10 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     plugins = script[script.index('_plugin_failures=""'):script.index("# The last look at Claude")]
     command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))
     launch = script[script.index("# Startup may have waited"):script.index("# Spawn marker")]
-    if cut == "missing_tier":
+    if cut in {"missing_tier", "pane_charter"}:
         (directory / ".env").write_text("EXAMPLE=\n")
+    if cut == "charter_added":
+        (directory / ".env").write_text(f"FLEET_MISSION_FILE={charter}\n")
     if cut == "flags":
         (directory / ".env").write_text("CLAUDE_FLAGS=--unexpected\n")
     if cut in {"plugins", "lost_plugin"}:
@@ -534,13 +539,14 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
         (account.parent / "plugins").mkdir()
         (account.parent / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {
             "example@test": [{"scope": "user", "installPath": str(plugin.parent.parent)}]}}))
-    process = start(CLAUDE_CONFIG_DIR=str(account.parent), FLEET_MISSION_FILE=str(charter),
+    process = start(CLAUDE_CONFIG_DIR=str(account.parent), FLEET_MISSION_FILE=str(charter) if has_charter else "",
                     COMMON=str(scripts / "lib-common.sh"),
                     CUT=cut, body="\n".join(["""set -euo pipefail
 . "$COMMON"
 . "$LIB_DIR/runtime-admission.sh"
 bot_session_spawn() {
     if [ "$CUT" = pane ]; then export CLAUDE_CONFIG_DIR="$BOT_DIR/other"; fi
+    if [ "$CUT" = pane_charter ]; then echo FLEET_MISSION_FILE=other > "$BOT_DIR/.env"; fi
     if [ "$CUT" = missing_env ]; then rm "$BOT_ENV_FILE"; fi
     if [ "$CUT" = missing_tier ]; then rm "$BOT_DIR/.env"; fi
     if [ "$CUT" = missing_conf ]; then rm "$BOT_DIR/bot.conf"; fi
@@ -579,7 +585,7 @@ seed_claude_profile "$BOT_DIR"
             (account if cut == "account" else settings).write_bytes(other)
     output, errors = process.communicate("ready\n", timeout=10)
     assert not (directory / "plugin-call").exists()
-    if cut in {"verified", "absent", "linked", "leaf", "alias", "plugins"}:
+    if cut in {"verified", "absent", "linked", "leaf", "alias", "plugins", "no_charter"}:
         assert process.returncode == 0 and "--approved --name spawned" in output, errors
     else:
         assert process.returncode and "spawned" not in output and errors, (output, errors)

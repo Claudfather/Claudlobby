@@ -6338,6 +6338,17 @@ def _job_summary(installation, record, now):
     return summary or None
 
 
+def _settings_caller_may_be_active(installation, record, stamp):
+    """Before dispatch the foreground caller owns the update lock, not a native worker."""
+    if not record or record.get("update_intent") != "settings" or record.get("job_dispatch"):
+        return False
+    try:
+        with _inspection_lock(installation.data_root / "state/update.lock"):
+            return not stamp or stamp != update_record_stamp(installation)
+    except _READ_ERRORS:
+        return True
+
+
 def _read_progress(installation, expected, bind=None, *, browser=False, settings=False):
     store = UpdateStore(installation)  # Never entered: no directories, locks, dispatch or attachment.
 
@@ -6396,6 +6407,8 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
         frame["stopped"] = _closing_view(closing)["message"]
         if can_close:
             frame.update(state="interrupted", next="continue")
+    if frame["next"] == "continue" and _settings_caller_may_be_active(installation, record, stamp):
+        frame.update(state="unknown", next="inspect", stopped=None)
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
     if settings and frame["state"] == "health_issues":
@@ -6737,6 +6750,8 @@ def _status(installation, action):
         written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
     closing = closing_update(UpdateStore(installation), record)
     view = {**status_view(record, action=action, written_at=written_at, closing=closing), **_status_now(installation, record)}
+    if "stopped" in view and _settings_caller_may_be_active(installation, record, before):
+        del view["stopped"]
     # A closed update publishes nothing any more, and its render may be gone in part.
     if closing is not None:
         return view

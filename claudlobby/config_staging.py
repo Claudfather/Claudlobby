@@ -372,7 +372,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         for name, source in compose.manifest_inputs(context.fleet, paths).items():
             builder.input(source)
             if update_intent is not None and name == "mission_file":
-                # Match native launch, including a selected link's destination.
+                # A link followed by ".." can select a different file at launch
+                # than the normalized input path that publication rechecks.
+                if ".." in Path(fleet.mission_file).parts:
+                    raise PlanError("choose a fleet.mission_file inside the fleet without '..'")
                 node = builder.inputs[os.path.abspath(source)]["state"]["node"]
                 if node.get("content", node)["kind"] not in {"file", "absent"}:
                     raise PlanError("fleet.mission_file points to a directory. Choose a regular file.")
