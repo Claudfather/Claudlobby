@@ -12,6 +12,7 @@ never absorbs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -27,6 +28,7 @@ from .contracts import (
     Communication,
     ContractViolation,
     SystemEvent,
+    validate_request,
     TaskEvent,
     Transmission,
     WorkItem,
@@ -39,6 +41,7 @@ from .contracts import (
 )
 from .identity import lookup, resolve, resolve_fleet, resolve_party
 from .registries import METRIC_NAMES
+from .registries import CONSTRUCT_TABLES
 from .ids import mint_event_id
 from .registries import CONTENT_FIELDS, FIELD_POLICY, SYSTEM_EVENT_SEVERITY
 
@@ -55,18 +58,7 @@ class IngestResult:
     detail: str | None = None  # what a duplicate's comparison could not settle
 
 
-_CONSTRUCT_TABLE = {
-    "communication": "communications",
-    "work_item": "work_items",
-    "assignment": "assignments",
-    "workstream": "workstreams",
-    "registry_snapshot": "registry_snapshots",
-    "metric_sample": "metric_samples",
-}
-# Public alias: the trust surface derives its emitter-coverage roster from
-# this registry (a hand-list drifted at birth — #1393 gauntlet), and a
-# second consumer must not import a private name.
-CONSTRUCT_TABLES = _CONSTRUCT_TABLE
+_CONSTRUCT_TABLE = CONSTRUCT_TABLES
 
 # The wire->kind mapping lives in contracts.WIRE_TO_KIND (spec ruling #8),
 # imported above — F4 was a consumer missing it; a private copy here was the
@@ -659,7 +651,8 @@ def _verify_duplicates(conn, prepared, host_uid) -> list[IngestResult]:
     conflicts = []
     for at, env, payload, row in stored:
         event_id = results[at].event_id
-        differs, note = _compare(row, env.event_type, _replayed_row(conn, event_id, env, payload, host_uid))
+        differs, note = _compare(row, env.event_type, _replayed_row(
+            lambda kind, alias: lookup(conn, kind, alias), event_id, env, payload, host_uid))
         if differs:
             # Names only: what the refused event says goes into no answer and no log.
             conflicts.append({"loc": ("event_id",),
@@ -678,11 +671,11 @@ _NOT_COMPARED = frozenset((
     "severity", "detail", "detail_truncated", "privacy", "body_bytes", "truncated"))
 
 
-def _replayed_row(conn, event_id, env, payload, host_uid) -> dict:
+def _replayed_row(known, event_id, env, payload, host_uid) -> dict:
     """The row this event would become. Identities are read and never made: an alias that
-    nobody has recorded yet stands for itself, which no stored row holds."""
+    nobody has recorded yet, as far as `known` can say, stands for itself, which no stored row holds."""
     def entity(kind, alias):
-        return lookup(conn, kind, alias) or f"{kind} {alias}"
+        return known(kind, alias) or f"{kind} {alias}"
 
     row = _envelope(None, event_id, env, host_uid=host_uid, now=None,
                     fleet_uid=entity("fleet", env.fleet) if env.fleet else None)
@@ -699,6 +692,33 @@ def _replayed_row(conn, event_id, env, payload, host_uid) -> dict:
     return {**row, **_family_values(payload, lambda alias: entity("actor", alias), entity)[1]}
 
 
+def _said(family: str, row: dict) -> tuple[dict, dict | str]:
+    """What a row says of its event: the columns that count, and its details."""
+    columns = {column: value for column, value in row.items() if column not in _NOT_COMPARED}
+    if "body_sha256" in columns:
+        columns.pop("body", None)  # a message keeps the hash of its text
+    if family == "system" and (columns["source_ref"] or "").startswith("fleet-events:"):
+        columns["source_ref"] = "fleet-events:"  # the rest is a hash of the details
+    detail = row.get("detail")
+    return columns, (json.loads(detail) if detail and not row["detail_truncated"] else detail) or {}
+
+
+def said_key(requests: list[dict]) -> str:
+    """16 hex digits that name what a batch says: the same for two batches between which `_compare` would
+    find nothing. Where it could not tell, and for a request that is no valid event, two keys may differ."""
+    said = []
+    for request in requests:
+        try:
+            env, payload = validate_request(request)
+            row = _replayed_row(lambda kind, alias: None, env.event_id, env, payload, None)
+            columns, details = _said(env.event_type, row)
+            said.append([env.event_type, columns,
+                         None if env.event_type == "system" else json.dumps(details, sort_keys=True)])
+        except Exception:  # noqa: BLE001 - a batch that waits is kept whatever is wrong with it
+            said.append(request)
+    return hashlib.sha256(json.dumps(said, default=str).encode()).hexdigest()[:16]
+
+
 def _compare(kept, family: str, sent: dict) -> tuple[list[str], str | None]:
     """(names of the fields in which the two say something else, what the answer adds).
 
@@ -707,24 +727,15 @@ def _compare(kept, family: str, sent: dict) -> tuple[list[str], str | None]:
     neither can be compared, and the note names it."""
     texts = CONTENT_FIELDS.get(family, ())
     differs, unknown = set(), set()
-    for column, value in sent.items():
-        if column in _NOT_COMPARED or kept[column] == value:
+    (columns, details), (others, other) = (
+        _said(family, row) for row in ({column: kept[column] for column in sent}, sent))
+    for column, value in others.items():
+        if columns[column] == value:
             continue
-        if column == "body" and "body_sha256" in sent:
-            continue  # a message keeps the hash of its text, and `body_sha256` is compared
-        if column == "source_ref" and family == "system" and all(
-                (ref or "").startswith("fleet-events:") for ref in (kept[column], value)):
-            continue  # a hash of the details, which are looked at below
-        if column in texts and (kept[column] is None or value is None):
+        if column in texts and (columns[column] is None or value is None):
             unknown.add(column)
         else:
             differs.add("body" if column == "body_sha256" else re.sub("_(uid|alias)$", "", column))
-    if "detail" not in sent:
-        details = other = {}
-    else:
-        details, other = (
-            (json.loads(row["detail"]) if row["detail"] and not row["detail_truncated"] else row["detail"]) or {}
-            for row in (kept, sent))
     if family == "system":
         # Its data is what was read at one telling. Whoever tells of one occurrence twice under one ID, as the
         # start of a computer or a request asked again, may have read something else, and the first telling stays.

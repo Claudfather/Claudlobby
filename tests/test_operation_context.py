@@ -14,6 +14,7 @@ from claudlobby.operation_context import (
 )
 from claudlobby.active_config import context_from_plan
 from claudlobby.config_plan import ConfigPlanBuilder
+from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.task_operations import TaskConflictError, _identities, admit, assign
@@ -186,6 +187,26 @@ def test_cold_local_operator_is_committed_once_before_mutation_and_read_stays_pu
     read = resolve_task_context(root=root, fleet="target", operator_alias="human:123.user",
                                 package=source_package())
     assert read.caller == first.caller
+
+
+def test_one_persons_first_commands_for_two_teams_at_one_moment_are_both_recorded(estate, monkeypatch):
+    """Each of the two finds no record of the person yet, and each tells of its own team."""
+    root, conn, _ = estate
+    monkeypatch.setattr("claudlobby.operation_context.pwd.getpwuid",
+                        lambda uid: SimpleNamespace(pw_name="123.user"))
+    beside = []
+
+    def record(root_arg, batch, *, require_commit):
+        if not beside:
+            beside.append(None)
+            beside[0] = resolve_task_mutation_context(root=root, fleet="target", package=source_package())
+        return emit_batch(root_arg, batch, require_commit=require_commit)
+
+    monkeypatch.setattr("claudlobby.plane.emit_api.emit_batch", record)
+    here = resolve_task_mutation_context(root=root, fleet="origin", package=source_package())
+    assert here.caller == beside[0].caller and here.caller.alias == "human:123.user"
+    rows = conn.execute("SELECT subject_uid, fleet_uid FROM events WHERE event = 'operator_first_seen'").fetchall()
+    assert {row[0] for row in rows} == {here.caller.uid} and len({row[1] for row in rows}) == len(rows) == 2
 
 
 def test_cold_operator_refuses_uncommitted_recording_and_generated_bypass(estate, monkeypatch):

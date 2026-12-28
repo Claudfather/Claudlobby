@@ -1673,7 +1673,7 @@ _esc_task_page() { _reader_page task_escalated_reader "$1"; return "$_READER_PAG
 _esc_task_seen="$state_dir/${fleet}.escalated"
 _task_escalations() {
     [ -n "$_ESCALATION_CHAT_ID" ] || return 0
-    local _rc=0 _rows _rows_err _seen _eid _tid _by _at _q _msg _esc_rc _esc_err _why
+    local _rc=0 _rows _rows_err _seen _eid _tid _by _at _waits _q _msg _esc_rc _esc_err _why
     _rows=$(safe_mktemp)
     _rows_err=$(safe_mktemp)
     python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --escalated \
@@ -1693,9 +1693,12 @@ _task_escalations() {
     _seen=$(safe_mktemp)
     # Event IDs identify each raise, including queued tasks with no assignment.
     # TAB-separated by the door, exactly so a question with spaces survives.
-    while IFS="$(printf '\t')" read -r _eid _tid _by _at _q; do
+    while IFS="$(printf '\t')" read -r _eid _tid _by _at _waits _q; do
         [ -n "$_eid" ] || continue
         printf '%s\n' "$_eid" >> "$_seen"
+        # Answered or taken back: no page. Listed above all the same, so that one
+        # already paged stays marked while its end cannot be read.
+        [ "$_waits" = 0 ] && continue
         grep -qxF "$_eid" "$_esc_task_seen" 2>/dev/null && continue
         # The question is CONTENT: a metadata-mode capture legitimately strips
         # it, and saying so is the honest page -- an empty quote would read as
