@@ -147,8 +147,10 @@ def _end(window: _Window) -> CommandOutput:
         return CommandOutput(data, lines=("Nothing was changed." + (
             " The window ends 15 minutes after its last answer." if state["state"] == "forgotten" else ""),))
     new, old = ([one["name"] for one in keys if one["saved_already"] is is_old] for is_old in (False, True))
+    late = [*state["restarts"]["now"], *state["restarts"]["left_alone"]]
     return CommandOutput(data, lines=(
         *([f"{_names(new)} {_s(new, 'is', 'are')} saved for {_whose(window)}, in {window.path}."] if new else []),
         *([f"{_names(old)} {_s(old, 'was', 'were')} there already, in {window.path}."] if old else []),
         *(line for one in keys for line in _old_one(one["name"], one["keep_the_old_one"], one["not_looked_in"])),
+        *([f"{_names(late)} still {_s(late, 'runs', 'run')} without {_s(keys, 'it', 'at least one of them')}."] if late else []),
         f"How the bots stand: `{look}`"))

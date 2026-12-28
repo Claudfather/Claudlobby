@@ -111,7 +111,7 @@ def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
     monkeypatch.setenv("DISPLAY", ":0")  # which Linux asks for
     monkeypatch.setattr(connector_keys_window, "_LAST_LOOK_S", 0.2)
 
-    def run(does=None, *words, as_json: bool = False, **given):
+    def run(does=lambda _page: None, *words, as_json: bool = False, **given):
         monkeypatch.setattr(key_process, "_ENTRY", ENTRY.replace("{given!r}", repr(
             {"folder": str(tmp_path), "base": fake.base, **given})))
         shown, over, went_wrong = [], threading.Event(), []
@@ -129,15 +129,13 @@ def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
                     signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 
         thread = threading.Thread(target=person)
-        if does:
-            thread.start()
+        thread.start()
         try:
             status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "set", *(words or [KEY]), "--window",
                            *(["--json"] if as_json else [])])
         finally:
             over.set()
-            if does:
-                thread.join()
+            thread.join()
         if went_wrong:
             raise went_wrong[0]
         said = capsys.readouterr()
@@ -259,7 +257,7 @@ def no_window(window, monkeypatch):
 
     def run(*words, **more):
         monkeypatch.setattr(key_process, "KeyProcess", never)
-        status, out, shown, _page = window(None, *words, **more)
+        status, out, shown, _page = window(lambda _page: None, *words, **more)
         assert not window.opened.exists()
         return status, out, shown
     return run
@@ -373,10 +371,9 @@ def test_not_now_ends_it_and_changes_nothing(crew, window, fake):  # noqa: F811
 
 def test_ctrl_c_during_the_save_finishes_that_and_restarts_no_further_bot(crew, window, fake):  # noqa: F811
     crew.slow_restart.touch()
-    status, out, shown, _page = window(lambda page: (page.saves(NEW_KEY, fake, to="restarting"), _interrupt()), as_json=True)
+    status, out, shown, _page = window(lambda page: (page.saves(NEW_KEY, fake, to="restarting"), _interrupt()))
     assert status == 0 and "The save has begun, so it is finished first." in shown
-    [key] = json.loads(out)["data"]["keys"]
-    assert key["saved"] and sorted(bot["restarted"] for bot in key["bots"]) == [False, True]
+    assert out.startswith(f"{KEY} is saved for ") and f"\nwriter still runs without it.\nHow the bots stand: {LIST}\n" in out
     assert read(crew.level)[KEY] == NEW_KEY and _events(crew, "key_changed")
 
 
@@ -440,20 +437,22 @@ def test_a_process_that_dies_is_not_told_as_a_choice(crew, window, fake, monkeyp
     assert status == 6 and says in out and (LIST in out) == (during == "restarting")
 
 
-def test_the_end_says_for_each_key_whether_the_old_one_can_go():
+def test_the_end_says_whether_each_old_one_can_go_and_who_runs_without_a_new_one():
     # The page has it too, but it is gone once that is closed, and no command says it again later.
     def key(name: str, **more) -> dict:
         return {"name": name, "saved_already": False, "keep_the_old_one": None, "not_looked_in": [], "standing": [],
                 "gaps": [], **more}
 
     ended = SimpleNamespace(fleet=FLEET, bot=None, level="fleet", path="/made-up/.env", is_done=True, state={
-        "state": "saved", "keys": [key(KEY, keep_the_old_one=[]), key("ALSO_A_KEY", keep_the_old_one=["one", "two"]),
-                                   key("AN_ID"), key("THERE_ALREADY", saved_already=True)]})
+        "state": "saved", "restarts": {"now": ["writer"], "left_alone": ["tester"], "stopping": ["lead"], "not_running": []},
+        "keys": [key(KEY, keep_the_old_one=[]), key("ALSO_A_KEY", keep_the_old_one=["one", "two"]),
+                 key("AN_ID"), key("THERE_ALREADY", saved_already=True)]})
     lines = connector_keys_window._end(ended).lines
     assert "\n".join(lines) + "\n" == (
         f"{KEY}, ALSO_A_KEY and AN_ID are saved for {FLEET}, in /made-up/.env.\n"
         f"THERE_ALREADY was there already, in /made-up/.env.\n{NOWHERE}"
-        f"Keep the old ALSO_A_KEY valid at its provider:\n  - one.\n  - two.\nHow the bots stand: {LIST}\n")
+        f"Keep the old ALSO_A_KEY valid at its provider:\n  - one.\n  - two.\n"
+        f"writer and tester still run without at least one of them.\nHow the bots stand: {LIST}\n")
 
 
 def test_what_goes_wrong_after_the_save_does_not_unsay_it():

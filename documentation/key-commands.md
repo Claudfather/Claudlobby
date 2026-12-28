@@ -168,9 +168,9 @@ to restart the bots that still have the old one, and restart only those you name
   `connector keys set NAME --window` for one key, or without a name to paste several as YAML, TOML or `.env` lines. The page
   asks for the ten letters that the command shows. It is the same window that the website's app opens: it says where a key is
   sent for the test and which bots restart, and your yes there saves the keys and restarts those bots. Only this computer can
-  reach the page. The key goes from the page to the command, which saves it, and stands in no address. The command waits until
+  reach the page. The key goes from the page straight to the command, and stands in no address. The command waits until
   the window has ended: after the save, when you press Not now, with Ctrl-C, or 15 minutes after its last answer. A save that
-  has begun is finished. At the end the terminal says what was saved and whether an old key can go. Use it at the computer's own screen. When you are signed in from another computer, or on Linux where
+  has begun is finished. At the end the terminal says what was saved, whether an old key can go, and which bots still run without the new one. Use it at the computer's own screen. When you are signed in from another computer, or on Linux where
   there is no screen, the command says so and changes nothing. The window takes no key that is a file.
 - **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. For such a name,
   `--file PATH` takes the file itself: `set` tests it, saves a copy of it for this user only, under `state/keys/` in the

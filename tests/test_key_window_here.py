@@ -269,7 +269,8 @@ def test_it_is_served_on_this_computer_alone_and_only_as_long_as_the_command_wan
     assert "".join(capfd.readouterr()) == ""
 
 
-def test_a_request_that_goes_wrong_shows_nothing_on_the_terminal_and_the_next_one_is_answered(monkeypatch, capfd):
+def test_a_request_that_goes_wrong_shows_nothing_on_the_terminal_and_the_next_one_is_answered(
+        monkeypatch, capfd, caplog):
     process = Process(Path("/nowhere"))
     monkeypatch.setattr(process, "ask", lambda _step, **given: int(given["text"]))  # whose error has the text
     with served(process) as window:
@@ -283,7 +284,7 @@ def test_a_request_that_goes_wrong_shows_nothing_on_the_terminal_and_the_next_on
             assert answer.status == status and "a-key" not in said
             token = token or json.loads(said)["token"]
             connection.close()
-    assert "".join(capfd.readouterr()) == ""
+    assert "".join(capfd.readouterr()) == caplog.text == ""
 
 
 @pytest.mark.parametrize("why", ["no address", "no server"])

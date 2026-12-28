@@ -570,8 +570,10 @@ def test_a_request_for_the_state_waits_for_the_next_one_and_holds_nothing_meanwh
     assert [_answer(one) for one in asyncio.run(go())] == [{"state": "checked", "at": 2}] * 3
 
 
-def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monkeypatch):
-    monkeypatch.setattr(key_page, "WAIT_SECONDS", 0.2)
+@pytest.mark.parametrize("wait, whole", [(0.2, 15), (60, 1.5)], ids=["its own wait", "the time of a request"])
+def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monkeypatch, wait, whole):
+    monkeypatch.setattr(key_page, "WAIT_SECONDS", wait)
+    monkeypatch.setattr(keys.KeyWindowHTTP, "response_seconds", lambda *_a: whole)
     token, _process = service.begin()
     assert service.ask(token, "state", seen=1).json() == {"state": "started", "step": "open", "at": 1}
 
