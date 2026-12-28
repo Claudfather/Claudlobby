@@ -1069,7 +1069,8 @@ and its transcript stays on disk. The restart succeeds only once SessionStart
 has confirmed the new UUID. Every fresh UUID, this one included, first submits
 `SESSION_RESUME_COMMAND` when the handoff is under `RESUME_MAX_AGE_S` (86400 s)
 old, then the authored startup prompt. The handoff is the one the replaced
-session saved (the renewal records which session it replaced): its own
+session saved (the renewal records which session it replaced and passes over one
+that was given nothing): its own
 `R/sessions/<native session ID>/handoff.md` (R is the bot's `CLAUDNA_STATE_DIR`, `<bot dir>/data/claudna`) when it has one, else
 `.claude/session.md`. A self restart into a fresh
 session also requires a handoff under 300 s old, when it is requested and again
@@ -1086,8 +1087,20 @@ launchd job relaunching) is first stopped as `bot stop --now` stops it, without 
 record, so the command is `bot stop --now` then `bot start --fresh` in one; a unit left
 `failed` starts directly. A launchd job waiting to relaunch (`state = spawn
 scheduled`, no PID) reads `activating`, as systemd shows the same wait, and this
-update's parking recheck still refuses it outside a restore. Nothing starts a new
+update's parking recheck still refuses it outside a restore. Nothing replaces a
 conversation by itself; a person decides (#2713).
+
+A start can be cut off after Claude Code came up and before the start typed anything.
+That session holds no conversation: Claude Code writes the transcript with the first
+input. So the next start retains a new UUID as `--fresh` does and submits the resume
+command and the authored startup prompt, when three things hold: the file by which a
+start says that its input is not in yet is still there
+(`state/pane-send/<socket>--<session>.starting`), no input reached the bot since that
+start, and the receipt holds no checkpoint. Otherwise it refuses as above, also when
+that file did not reach the disk before a power cut. A session that was given anything
+is continued, and its startup prompt can be missing. A `CUT_OFF` line in `startup.log`
+names both cases. Two starts cut off in a row page once (`start_cut_off`), except while
+systemd retries them: `crash_loop` names that.
 
 Missing or invalid transcript/session evidence refuses before stopping a running
 bot. For a running pre-feature bot without a receipt, the same checkpoint owner

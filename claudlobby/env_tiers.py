@@ -137,7 +137,7 @@ def resolver_path(paths: Paths) -> Path:
 
 
 def read_tiers(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None
+    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
 ) -> list[EnvTier]:
     """The four tiers in runtime sourcing order, least specific first.
 
@@ -185,7 +185,7 @@ def read_tiers(
             capture_output=True,
             text=True,
             env=env,
-            timeout=_RESOLVER_TIMEOUT_S,
+            timeout=_RESOLVER_TIMEOUT_S if timeout is None else timeout,
             check=False,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -261,10 +261,12 @@ def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
 
 
 def resolve(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None
+    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
 ) -> dict[str, Resolution]:
-    """Every var the runtime would see for *bot_name*, and where it came from."""
-    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name))
+    """Every var the runtime would see for *bot_name*, and where it came from. *timeout* is the resolver's limit
+    in seconds, for a reader that cannot wait the usual one."""
+    limit = {} if timeout is None else {"timeout": timeout}
+    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name, **limit))
 
 
 #: The two parts of a bot in fleet.yaml that give it a value. They stand where
