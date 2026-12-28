@@ -192,7 +192,7 @@ An ordinary `host update apply` prepares and dispatches an update of a reviewed 
 
 ## The observable plane
 
-The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. Claudlobby answers reads of those records and serves no page: every screen belongs to the website, and its actions need an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
+The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. Claudlobby answers reads of those records and serves no page but the window that takes a key: every other screen belongs to the website, and its actions need an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
 
 The canonical `claudlobby task admit` and `task assign` commands record work. `assignment deliver` sends the committed assignment, and `assignment progress|block|return|complete|fail` records a linked worker report. `message send` and `fleet reports submit` handle ordinary and unlinked communication.
 

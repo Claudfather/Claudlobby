@@ -30,6 +30,7 @@ from . import connector_changes, connectors, pasted_keys
 from .command_result import CommandFailure
 from .connector_changes import KeyChange, KeyChanges, KeyFileChange, _set_change, begin_set, read_for
 from .credentials import shown_address, shown_ending
+from .key_listing import in_words
 
 #: What stands for a value that nobody typed yet, to work out where its key would go.
 _NOT_YET = "x"
@@ -101,7 +102,7 @@ class KeyWindow:
                 goes_to = _goes_to(missing, self._reading)
                 for change in missing:
                     change.value = ""
-            return {"state": "ready", "team": self.fleet, "bot": self.bot,
+            return {"state": "ready", "team": self.fleet, "bot": self.bot, "key": self.key,
                     "keys": [self._row(change, goes_to) | _before(change, self._reading) for change in offered]}
         return self._step(step, "closed")
 
@@ -353,10 +354,11 @@ class KeyWindow:
         about, theirs = _services(self._reading, change)
         # A team's own connector does not have to say which of its values is a key and which an address.
         shown = change.shown if change.is_open or change.chosen else shown_ending(change.value)
-        return {"name": change.name, "kind": "address" if change.is_address else change.what, "services": about,
-                "from_the_team": theirs, "bots": [*change.bots], "keep_their_own": [*change.own], "without_one": [*change.blank],
-                "hides": [*change.hides], "replaces": change.replaces, "goes_to": goes_to.get(change.name, [])} | (
-            {"shown": shown, "saved_already": change.kept} if change.value else {}) | (
+        return {"name": change.name, "kind": "address" if change.is_address else change.what, "is_open": change.is_open,
+                "services": about, "from_the_team": theirs, "bots": [*change.bots], "keep_their_own": [*change.own],
+                "without_one": [*change.blank], "hides": [*map(in_words, change.hides)], "replaces": change.replaces,
+                "goes_to": goes_to.get(change.name, [])} | (
+            {"shown": shown, "saved_already": change.kept, "is_found": bool(change.chosen)} if change.value else {}) | (
             {"line": self._line[change.name], "cut": change.name in self._cut} if change.name in self._line else {})
 
 

@@ -127,14 +127,22 @@ class Held:
 
     def go_through(self, step: str, **given) -> dict:
         assert self.process.ask(step, **given)
-        return self.process.wait(WAIT_S)
+        return self.settled()
+
+    def settled(self) -> dict:
+        _until(lambda: self.process._step is None, "the end of the step")
+        return self.state
+
+    @property
+    def state(self) -> dict:
+        return self.process.told()[1]
 
     def ended(self) -> dict:
         """What it came to, once it is gone."""
         _until(lambda: not self.process.is_running, "its end")
         with pytest.raises(ProcessLookupError):
             os.kill(self.pid, 0)
-        return self.process.state
+        return self.state
 
     @property
     def restarted(self) -> list[str]:
@@ -243,7 +251,7 @@ def test_after_a_save_it_ends_by_itself(start):
     held.go("write", "writer", "tester")
     assert held.go_through("save", number=1)["state"] == "saved"
     assert held.ended()["state"] == "saved"
-    assert not held.process.ask("check", number=1) and held.process.state["state"] == "saved"
+    assert not held.process.ask("check", number=1) and held.state["state"] == "saved"
 
 
 def test_a_key_that_nobody_saves_is_forgotten(start):
@@ -276,14 +284,31 @@ def test_it_takes_one_step_at_a_time_and_none_after_its_end(start):
     held = start()
     assert held.process.ask("enter", values={KEY: NEW_KEY}, shown=[])
     held.began("check")
-    assert held.process.state == {"state": "checking"}
+    _until(lambda: held.state == {"state": "checking"}, "that it checks")
     assert not held.process.ask("save", number=1)
     held.go("check")
-    assert held.process.wait(WAIT_S) == {"state": "checked"}
+    assert held.settled() == {"state": "checked"}
     held.process.end()
     assert not held.process.ask("check", number=1)
     held.ended()
     assert not held.process.ask("check", number=1)
+
+
+def test_each_state_has_a_number_of_its_own_so_that_a_page_misses_none(start):
+    held = start()
+    assert held.process.told() == (0, {})
+    held.process.ask("enter", values={KEY: NEW_KEY}, shown=[])
+    held.began("check")
+    _until(lambda: held.process.told() == (2, {"state": "checking"}), "that it checks")
+    held.go("check")
+    assert held.settled() == {"state": "checked"} and held.process.told()[0] == 3
+    held.go_through("check", number=1)
+    assert held.process.told()[0] == 5
+    held.process.ask("save", number=1)
+    held.began("write")
+    os.kill(held.pid, signal.SIGKILL)
+    held.ended()
+    assert held.process.told() == (7, {"state": "lost", "may_be_saved": True})
 
 
 # --- what it leaves nowhere -------------------------------------------------------------

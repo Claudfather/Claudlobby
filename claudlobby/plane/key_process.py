@@ -6,7 +6,7 @@ these for a window and hands the typed values on through a pipe. They end with i
 
     process = KeyProcess(root, fleet="crew", key="SENTRY_ACCESS_TOKEN")
     process.ask("enter", values={...}, shown=[...])         False while a step is under way, or once it is to end
-    process.state                                           for the page: how far that is, or what it came to
+    process.told()                                          for the page: how far that is, or what it came to
     process.end()
 
 Each line of the pipe is JSON. Nothing else leaves the process: from before the first of them its output and its errors go
@@ -49,42 +49,39 @@ class KeyProcess:
         source = Path(__file__).resolve().parents[2]
         self._process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ENTRY, str(source), str(root)], cwd="/",
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
-        self._changed = threading.Condition()
+        self._lock = threading.Lock()
         self._state: dict = {}
+        #: How many states there have been.
+        self._count = 0
         #: The step that is under way.
         self._step: str | None = None
         self._is_ending = self._has_ended = False
         threading.Thread(target=self._listen, name="key-process", daemon=True).start()
         self._send({"fleet": fleet, "bot": bot, "key": key})
 
-    @property
-    def state(self) -> dict:
-        with self._changed:
-            return self._state
+    def told(self) -> tuple[int, dict]:
+        """The state, and which one it is, so that who asks again knows whether there is a new one."""
+        with self._lock:
+            return self._count, self._state
 
     @property
     def is_running(self) -> bool:
-        with self._changed:
+        with self._lock:
             return not self._has_ended
 
     def ask(self, step: str, **given: Any) -> bool:
-        """Have it take a step, and say whether it does. What comes of it is in ``state``."""
-        with self._changed:
+        """Have it take a step, and say whether it does. ``told`` has what comes of it."""
+        with self._lock:
             if self._step or self._is_ending:
                 return False
-            self._step, self._state = step, {"state": "started", "step": step}
+            self._step = step
+            self._tell({"state": "started", "step": step})
         self._send({"step": step, **given})
         return True
 
-    def wait(self, seconds: float) -> dict:
-        """The state once no step is under way, or after ``seconds``."""
-        with self._changed:
-            self._changed.wait_for(lambda: self._step is None, seconds)
-            return self._state
-
     def end(self) -> None:
         """Have it end, since its window did: now, or once the save that is under way is through with its restarts."""
-        with self._changed:
+        with self._lock:
             self._is_ending = True
             if self._step == "save":
                 return
@@ -93,12 +90,15 @@ class KeyProcess:
     def stop(self) -> None:
         """Have it end, since the service does: now, or once a save that is under way has the file and its record. It hears
         the same when the service is gone."""
-        with self._changed:
+        with self._lock:
             self._is_ending = True
         try:
             self._process.stdin.close()
         except OSError:
             pass  # it has ended already, with something unread
+
+    def _tell(self, state: dict) -> None:
+        self._state, self._count = state, self._count + 1
 
     def _send(self, line: dict) -> None:
         try:
@@ -113,20 +113,18 @@ class KeyProcess:
                 if not line.endswith(b"\n"):
                     break  # it was killed while it said this
                 told = json.loads(line)
-                with self._changed:
-                    self._state = told["state"]
+                with self._lock:
+                    self._tell(told["state"])
                     if told["is_done"]:
                         self._step = None
                     is_over = self._is_ending and self._step is None
-                    self._changed.notify_all()
                 if is_over:
                     self.stop()
         self._process.wait()
-        with self._changed:
+        with self._lock:
             if self._step:
-                self._state = {"state": "lost", "may_be_saved": self._step == "save"}
+                self._tell({"state": "lost", "may_be_saved": self._step == "save"})
             self._step, self._is_ending, self._has_ended = None, True, True
-            self._changed.notify_all()
         self.stop()
 
 
