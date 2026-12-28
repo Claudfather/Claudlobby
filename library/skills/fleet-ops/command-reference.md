@@ -25,6 +25,10 @@ claudlobby --json assignment show ASSIGNMENT_ID
 claudlobby --json workstream list
 ```
 
+`claudlobby --json brief --start` makes the brief's reads, checks and refusals and gives an answer of limited size,
+for a session that has just started: whole counts, the most urgent rows, and beside each list that is cut
+the command that lists all of it. `--boot` and `--usage-since` do not go with it.
+
 On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
 workstream), and the text view groups the open tasks by workstream.

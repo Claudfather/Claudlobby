@@ -571,7 +571,7 @@ def _work_section(
 
 
 def _workstream_section(
-    fleet, paths: Paths, now: int, degraded: list[Degradation], plane=None, tasks=None
+    fleet, paths: Paths, now: int, degraded: list[Degradation], plane=None, tasks=None, whole=False
 ) -> dict:
     """Active workstreams with the stall flags the pulse consumer never shipped.
 
@@ -621,7 +621,7 @@ def _workstream_section(
     section = {"active": active, "stalled": stalled,
                "blocked": blocked_waits(workstreams, now)}
     for field, rows in list(section.items()):
-        if len(rows) > WORKSTREAM_ROW_LIMIT:
+        if len(rows) > WORKSTREAM_ROW_LIMIT and not whole:
             degraded.append(Degradation(
                 field=f"workstreams.{field}", mode="labeled", issue="#1053", count=len(rows),
                 reason=f"showing the oldest {WORKSTREAM_ROW_LIMIT} of {len(rows)} {field}"
@@ -632,7 +632,7 @@ def _workstream_section(
 
 def _reports_section(
     paths: Paths, bot_id: str, terminal: set[str], degraded: list[Degradation],
-    plane=None, *, manager: bool,
+    plane=None, *, manager: bool, whole: bool = False,
 ) -> dict:
     """Terminal reports newer than the viewer's newest ack — fleet-wide, on purpose.
 
@@ -704,12 +704,12 @@ def _reports_section(
                    " unacknowledged reports and lists none; list them with "
                    + REPORTS_LIST_COMMAND))
         return section
-    if len(unacked) > REPORT_ROW_LIMIT:
+    if len(unacked) > REPORT_ROW_LIMIT and not whole:
         degraded.append(Degradation(
             field="reports.unacked", mode="labeled", issue="#2159", count=len(unacked),
             reason=f"showing the oldest {REPORT_ROW_LIMIT} of {len(unacked)} unacknowledged"
                    " reports; list them all with " + REPORTS_LIST_COMMAND))
-    section["unacked"] = unacked[:REPORT_ROW_LIMIT]
+    section["unacked"] = unacked if whole else unacked[:REPORT_ROW_LIMIT]
     return section
 
 
@@ -758,7 +758,8 @@ def _computer_alerts(session, cutoff: str) -> dict:
 
 
 def _alerts_section(
-    paths: Paths, bot_id: str, now: int, degraded: list[Degradation], plane=None, *, team: bool = False
+    paths: Paths, bot_id: str, now: int, degraded: list[Degradation], plane=None, *, team: bool = False,
+    whole: bool = False
 ) -> dict:
     """This bot's own critical events within the lookback window, one entry for each problem.
 
@@ -809,11 +810,11 @@ def _alerts_section(
         if cut := sum(event["_truncated"] for event in events):
             label(f"{where}the details were cut in {cut} of these events, so they do not say what they are about; "
                   "each has an entry of its own", cut)
-        if len(problems) > ALERT_PROBLEM_LIMIT:
+        if len(problems) > ALERT_PROBLEM_LIMIT and not whole:
             label(f"{where}the {ALERT_PROBLEM_LIMIT} problems seen last of {len(problems)}; every event: {command}",
                   len(problems))
         return {"events": len(events), "problems": len(problems), "list_command": command,
-                "shown": problems[:ALERT_PROBLEM_LIMIT]}
+                "shown": problems if whole else problems[:ALERT_PROBLEM_LIMIT]}
 
     if starts_later:
         label(f"the record begins {began[:19]}, later than the {ALERT_WINDOW_H} h window; "
@@ -908,13 +909,14 @@ def _fleet_tasks(plane):
 
 
 def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
-                selected_identity: tuple[str, str] | None = None, bots: bool = False) -> dict:
+                selected_identity: tuple[str, str] | None = None, bots: bool = False, whole: bool = False) -> dict:
     """Compose the schema-3 brief document for one bot.
 
     ``now`` is injected rather than read here so the whole door is a pure
     function of (the plane, clock) and every section is testable without
     freezing time globally. ``bots`` is the one exception: a manager's brief then
     also looks at each bot's session and service, as `fleet status` does (BOTS).
+    ``whole`` serves every list uncut, for ``start_view``, which cuts them itself.
     """
     bot = fleet.bots[bot_id]
     degraded: list[Degradation] = []
@@ -952,11 +954,11 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                                       plane=plane, snapshot=snapshot),
                 "workstreams": _workstream_section(
                     fleet, paths, now, degraded, plane=plane,
-                    tasks=None if snapshot is None else snapshot.tasks),
+                    tasks=None if snapshot is None else snapshot.tasks, whole=whole),
                 "reports": _reports_section(paths, bot_id, terminal, degraded, plane=plane,
-                                            manager=_manages_fleet(fleet, bot_id)),
+                                            manager=_manages_fleet(fleet, bot_id), whole=whole),
                 "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane,
-                                          team=_manages_fleet(fleet, bot_id)),
+                                          team=_manages_fleet(fleet, bot_id), whole=whole),
                 "key_problems": _key_problems_section(fleet, bot_id, degraded, plane),
                 "usage_readings": _usage_readings_section(fleet, bot_id, now, degraded, plane),
             }
@@ -1445,8 +1447,8 @@ def boot_provenance(paths: Paths, now: int, *, fleet_name: str | None = None,
             "registry": {"present": True, "entries": entries}}
 
 
-def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
-    """At most three canonical tasks, with the most urgent observations first."""
+def _by_urgency(items: list) -> list:
+    """Canonical tasks with the most urgent observations first: orphaned, overdue, queued, the rest."""
     def priority(item: dict) -> int:
         if item["state"] == "queued":
             return 2
@@ -1456,7 +1458,12 @@ def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
             "past_due": 4, "not_due": 5,
         }.get(observation.get("status"), 3)
 
-    ordered = sorted(work["items"], key=lambda item: (priority(item), item["admitted_at"]))
+    return sorted(items, key=lambda item: (priority(item), item["admitted_at"]))
+
+
+def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
+    """At most three canonical tasks, with the most urgent observations first."""
+    ordered = _by_urgency(work["items"])
     lines = []
     for item in ordered[:BOOT_DETAIL_LIMIT]:
         assignment = item["assignment"]
@@ -1557,3 +1564,232 @@ def format_boot_brief(brief: dict, prov: dict, *, left_alone: str | None = None)
         detail.pop()
         dropped += 1
     return _render()
+
+
+# --- the answer of limited size for a fresh start (`brief --start`, #4140) ---------------
+
+START_ROWS = 10      # tasks, workstreams, bots
+START_SHORT = 5      # blocked waits with a note, reports, problems of one alert group, kinds of the
+                     # computer's alerts, key problems, project files, history issues
+START_IDS = 3        # open task IDs of one workstream
+START_CHARS = 200    # a task's title, a report's summary, the step that fixes a key problem, one problem's line
+START_TEXT = 80      # every other free text
+START_INBOX_COMMAND = "claudlobby --json fleet inbox"
+START_MISSION_NOTE = "The mission paragraphs are in this bot's CLAUDE.md."
+_FULL_BRIEF = "claudlobby --json brief"
+
+
+def _cut(text, limit: int = START_TEXT):
+    if not isinstance(text, str) or len(text) <= limit:
+        return text
+    return text[:limit - 1] + "…"
+
+
+def _part(rows: list, limit: int, command: str, row=lambda one: one) -> dict:
+    """The first ``limit`` rows, how many there are, and the command that lists them all."""
+    items = [row(one) for one in rows[:limit]]
+    return {"total": len(rows), "shown": len(items), "items": items, "list_command": command}
+
+
+def _start_task(item: dict) -> dict:
+    assignment, attention = item["assignment"] or {}, item["attention"]
+    return {"task_id": item["task_id"], "assignment_id": assignment.get("assignment_id"),
+            "workstream_id": item["workstream_id"], "state": item["state"], "deadline": item["deadline"],
+            "attention": None if attention is None else {"status": attention.get("status"),
+                                                         "reason": _cut(attention.get("reason"))},
+            "instructions_state": assignment.get("instructions_state"), "title": _cut(item["title"], START_CHARS)}
+
+
+def _start_group(group: dict) -> dict:
+    """One group of alerts: its counts, and a line for each of the problems seen last."""
+    part = _part(group["shown"], START_SHORT, group["list_command"], lambda one: _cut(_problem_line(one), START_CHARS))
+    return {**part, "total": group["problems"], "events": group["events"]}
+
+
+def start_view(brief: dict) -> dict:
+    """The full brief (built with ``whole=True``) as a fresh session reads it. A pure cut: nothing is read here.
+
+    Every list that is cut says how many there are and names the command that lists them all. A part that could
+    not be read is ``{}`` or None, with its entry in ``degraded``, never an empty list. The pause, ``degraded``,
+    the ID of every blocked wait and every bot left alone are never cut. No number is given for the questions
+    that wait for a person, because the full brief does not read them: the command is always named instead.
+    """
+    degraded = brief["degraded"]
+    unread = {entry["field"] for entry in degraded if entry["mode"] == "omitted"}
+    work, streams = brief.get("work") or {}, brief.get("workstreams") or {}
+    reports, alerts = brief.get("reports") or {}, brief.get("alerts") or {}
+    counts = dict.fromkeys(("open", "queued", "overdue", "orphaned", "blocked", "workstreams",
+                            "unread_reports", "alerts"))
+
+    tasks, shown_titles = {}, set()
+    if work:
+        items = work["items"]
+        statuses = [(item["attention"] or {}).get("status") for item in items]
+        counts.update(open=len(items), queued=sum(item["state"] == "queued" for item in items),
+                      overdue=statuses.count("overdue"), orphaned=statuses.count("orphaned"),
+                      blocked=sum(item["state"] == "blocked" for item in items))
+        command = "claudlobby --json task list" + ("" if work["scope"] == "fleet" else f" --bot {brief['bot']}")
+        ordered = _by_urgency(items)
+        shown_titles = {item["title"] for item in ordered[:START_ROWS]}
+        tasks = {"scope": work["scope"], **_part(ordered, START_ROWS, command, _start_task),
+                 "history_issues": _part(work["issues"], START_SHORT, command,
+                                         lambda one: {"code": one["code"], "task_id": one["task_id"]})}
+
+    def stream(entry: dict) -> dict:
+        open_tasks = entry["open_task_ids"]
+        row = {"id": entry["id"], "owner_bot": entry["owner_bot"], "next": _cut(entry["next"]),
+               "lease_expires_ts": entry["lease_expires_ts"], "stalled": entry["stalled"],
+               "lease_expired": entry["lease_expired"],
+               "open_tasks": {"total": len(open_tasks), "ids": open_tasks[:START_IDS]}}
+        if entry["title"] not in shown_titles:  # said once: a task's own workstream carries its title
+            row["title"] = _cut(entry["title"])
+        return row
+
+    workstreams, blocked_waits = {}, {}
+    if streams:
+        counts["workstreams"] = len(streams["active"])
+        first = sorted(streams["active"], key=lambda one: not (one["stalled"] or one["lease_expired"]))
+        workstreams = _part(first, START_ROWS, WORKSTREAMS_LIST_COMMAND, stream)
+        blocked_waits = {**_part(streams["blocked"], START_SHORT, WORKSTREAMS_LIST_COMMAND,
+                                 lambda one: {"id": one["id"], "owner_bot": one["owner_bot"],
+                                              "title": _cut(one["title"]), "blocked_at": one["blocked_at"],
+                                              "waiting_on": _cut(one["waiting_on"]), "note": _cut(one["note"])}),
+                         "ids": [one["id"] for one in streams["blocked"]]}
+
+    served_reports = {}
+    if reports:
+        counts["unread_reports"] = reports["count"]
+        served_reports = {"total": reports["count"], "cursor": reports["cursor"],
+                          "list_command": reports["list_command"]}
+        if "unacked" in reports:
+            rows = [{"ts": one["ts"], "bot": one["bot"], "status": one["status"], "task_id": one["task_id"],
+                     "summary": _cut(one["summary"], START_CHARS)} for one in reports["unacked"][:START_SHORT]]
+            served_reports.update(shown=len(rows), items=rows)
+
+    served_alerts = {}
+    if alerts and "alerts" not in unread:
+        served_alerts = {"window_hours": alerts["window_hours"], "own": _start_group(alerts)}
+        counts["alerts"] = alerts["events"]
+        if "team" in alerts:
+            kinds = alerts["computer"]["shown"]
+            served_alerts.update(team=_start_group(alerts["team"]), computer={
+                **alerts["computer"], "kinds": len(kinds), "shown": kinds[:START_SHORT]})
+            counts["alerts"] += alerts["team"]["events"] + alerts["computer"]["events"]
+
+    full_brief = f"{_FULL_BRIEF} --bot {brief['bot']}"  # without --bot it answers for whoever asks
+    problems = None if "key_problems" in unread else _part(
+        brief["key_problems"], START_SHORT, full_brief,
+        lambda one: {"key": _cut(one.get("label") or one.get("key")), "result": _cut(one.get("result")),
+                     "since": one.get("since"), "bots": _cut(", ".join(one.get("bots") or ())),
+                     "fix": _cut(one.get("fix"), START_CHARS)})
+
+    mission = brief["mission"]
+    projects = mission["projects"]
+    view = {
+        "schema": brief["schema"], "view": "start", "bot": brief["bot"], "fleet": brief["fleet"],
+        "pause": brief["pause"], "generated_at": brief["generated_at"], "counts": counts, "tasks": tasks,
+        "questions_waiting": {"counted": False, "list_command": START_INBOX_COMMAND},
+        "workstreams": workstreams, "blocked_waits": blocked_waits, "reports": served_reports,
+        "alerts": served_alerts, "key_problems": problems,
+        "usage_readings": None if "usage_readings" in unread else brief["usage_readings"],
+        "mission": {"note": START_MISSION_NOTE, "charter": mission["charter"] or "none",
+                    "projects": _part(projects, START_SHORT, full_brief) if projects else "none"},
+        "degraded": degraded,
+    }
+    if "bots" in brief:
+        view["bots"] = _start_bots(brief["bots"])
+    return view
+
+
+def _start_bots(section: dict) -> dict:
+    if not section:
+        return {}
+    rows = section["items"]
+    part = _part(rows, START_ROWS, "claudlobby --json fleet status",
+                 lambda row: {"bot": row["bot"], "group": row["group"], "state": row["state"], "open": row["open"]})
+    part["left_alone"] = [{"bot": row["bot"], "until": row["left_alone"]["until"], "by": row["left_alone"]["by"],
+                           "reason": _cut(row["left_alone"]["reason"])} for row in rows if row["left_alone"]]
+    return {"observed_at": section["observed_at"], **part}
+
+
+def format_start_brief(view: dict) -> str:
+    """The same cuts as plain text."""
+    def said(value) -> str:
+        return "unknown" if value is None else str(value)
+
+    def of(part: dict) -> str:
+        return f"{part.get('shown', 0)} of {part['total']} — all: {part['list_command']}"
+
+    out = [f"BRIEF (start) — {view['bot']} @ {view['fleet']}   {_short(view['generated_at'])}"]
+    if view["pause"]:
+        out.append(f"  {brief_pause_line(view['pause'])}")
+    out.extend(f"  {reading_line(reading)}" for reading in view["usage_readings"] or ())
+    out.append("  " + "  ".join(f"{name.replace('_', ' ')} {said(n)}" for name, n in view["counts"].items()))
+    out.append(f"  questions waiting for a person are not counted here: {view['questions_waiting']['list_command']}")
+
+    def section(title: str, part, lines) -> None:
+        if not part:
+            out.append(f"{title}: unavailable — see DEGRADED")
+            return
+        out.append(f"{title} ({of(part)})")
+        out.extend(lines(part))
+
+    section("TASKS", view["tasks"], lambda part: [
+        f"  {one['task_id']}  {one['state']}  "
+        f"{(one['attention'] or {}).get('status') or '-'}  due {_short(one['deadline'])}"
+        f"  instructions {one['instructions_state'] or '-'}"
+        f"  assignment {one['assignment_id'] or '-'}  {' '.join((one['title'] or '').split())}"
+        for one in part["items"]])
+    issues = (view["tasks"] or {}).get("history_issues")
+    if issues and issues["total"]:
+        out.append(f"HISTORY ISSUES ({of(issues)})")
+        out.extend(f"  {one['code']} task={one['task_id']}" for one in issues["items"])
+    section("WORKSTREAMS", view["workstreams"], lambda part: [
+        f"  {one['id']}  next: {one['next'] or '—'}  lease {_short(one['lease_expires_ts'])}"
+        + ("  STALLED" if one["stalled"] else "") + ("  LEASE EXPIRED" if one["lease_expired"] else "")
+        + f"  open tasks ({one['open_tasks']['total']}): {', '.join(one['open_tasks']['ids']) or '-'}"
+        + (f"  {one['title']}" if one.get("title") else "")
+        for one in part["items"]])
+    section("BLOCKED WAITS", view["blocked_waits"], lambda part: [
+        "  every one: " + (", ".join(part["ids"]) or "-"),
+        *(f"  {one['id']} waiting_on={one['waiting_on'] or 'unknown'} note={one['note'] or '—'}"
+          for one in part["items"])])
+    reports = view["reports"]
+    if not reports:
+        out.append("REPORTS: unavailable — see DEGRADED")
+    elif "items" not in reports:
+        out.append(f"REPORTS: {reports['total']} unread, not listed here — all: {reports['list_command']}")
+    else:
+        out.append(f"REPORTS unread ({of(reports)})")
+        out.extend(f"  {_short(one['ts'])}  {one['bot']}  {one['status']}  "
+                   f"{' '.join((one['summary'] or '').split())}" for one in reports["items"])
+    alerts = view["alerts"]
+    if not alerts:
+        out.append("ALERTS: unavailable — see DEGRADED")
+    else:
+        for name in ("own", "team"):
+            if group := alerts.get(name):
+                out.append(f"ALERTS {name}, last {alerts['window_hours']}h ({of(group)})")
+                out.extend(f"  {line}" for line in group["items"])
+        if computer := alerts.get("computer"):
+            out.extend(_computer_lines(computer, "none"))
+            if computer["kinds"] > len(computer["shown"]):
+                out.append(f"    ... the {len(computer['shown'])} seen last of {computer['kinds']} kinds")
+    section("KEY PROBLEMS", view["key_problems"], lambda part: [
+        f"  {one['key']}: {one['result']}; bots: {one['bots'] or '-'}; to fix: {one['fix'] or '-'}"
+        for one in part["items"]])
+    if "bots" in view:
+        section("BOTS", view["bots"], lambda part: [
+            *(f"  {one['bot']}  {one['state']}  open {said(one['open'])}" for one in part["items"]),
+            *(f"  left alone: {one['bot']} until {one['until']}" for one in part["left_alone"])])
+    mission = view["mission"]
+    out.append(f"MISSION: {mission['note']}  charter: {mission['charter']}")
+    if mission["projects"] == "none":
+        out.append("  project files: none")
+    else:
+        out.append(f"  project files ({of(mission['projects'])})")
+        out.extend(f"  project {one['project']}: {one['mission_file'] or one['directory']}"
+                   for one in mission["projects"]["items"])
+    for entry in view["degraded"]:
+        out.append(f"DEGRADED {entry['field']} {entry['mode']} {entry['issue']}  {entry['reason']}")
+    return "\n".join(out)
