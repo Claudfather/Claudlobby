@@ -78,6 +78,12 @@ class Terminal:
             mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
         termios.tcsetattr(self._stream, termios.TCSAFLUSH, mode)
 
+    def silence(self) -> None:
+        """Show nothing of what is typed from here on. `show` drops it, so that a key pasted into the wrong window ends up
+        nowhere, and not in the person's shell. A terminal that can't do that goes on as it is."""
+        with suppress(termios.error, OSError):
+            self._without(termios.ECHO)
+
     def _leave(self, number, _frame) -> None:
         self.show()
         raise SystemExit(128 + number)
@@ -163,10 +169,10 @@ def open_terminal(piped: bool = False):
 
 
 @contextmanager
-def _finishing():
+def _finishing(closed: Callable = lambda: None):
     """Go on when the terminal is closed, which would end the program: a key on its way into the file is
-    still recorded, and its bots are told."""
-    before = signal.signal(signal.SIGHUP, lambda *_: None)
+    still recorded, and its bots are told. ``closed`` is called then."""
+    before = signal.signal(signal.SIGHUP, lambda *_: closed())
     try:
         yield
     finally:

@@ -1,7 +1,7 @@
 """A fleet whose keys `connector keys` can change (#3401): real level files, the real level resolver
 and a real Plane under one temporary folder, with the fake provider of ``fake_provider`` in place of
 the real ones. Replaced: the applied configuration's scope and its admission, the native sessions with what
-each one's Claude has, the restart, and the carriers of messages. Every key is made up.
+each one's Claude has, the restart, and the carriers of messages. And no test opens a browser. Every key is made up.
 
 Run as a program, it runs one command line in this process, so a test can hold its terminal.
 """
@@ -111,6 +111,7 @@ class Crew:
         stand_in("claudlobby.key_problems._notify", lambda _c, _f, event, text: self.told.append((event, text)) or event)
         stand_in("claudlobby.commands.operator_context.require_operator_context", lambda *_a, **_k: None)
         stand_in("claudlobby.context.get_resources", lambda: self.paths.package)
+        patch("claudlobby.commands.connector_keys_window.OPENS", {})
         if not self.level.exists():
             self.level.write_text(BEFORE)
         for name in self.needs:
@@ -188,6 +189,9 @@ def scripted(answers, seen: list[str]):
 
         def show(self):
             """Everything typed here is shown."""
+
+        def silence(self):
+            seen.append("(what is typed from here on is not shown)")
 
         def hidden(self, prompt):
             seen.append(prompt)
