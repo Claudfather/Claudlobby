@@ -1,8 +1,9 @@
 """``connector keys set --window`` (#3404): what the terminal says, when the command ends, and what it says then.
 
 No browser opens. A program in place of ``open`` keeps the address that it was given, and ``Page`` asks from a thread what the
-page would ask, over the real address and with the code from the terminal. The command, its server and the process that has the
-typed keys are the real ones, on the test team of ``key_crew`` with its fake provider. Every key is made up.
+page would ask, over the real address and with the code from the terminal. The command and its server are the real ones. So is the
+program that has the typed keys, on the test team of ``key_crew`` with its fake provider, wherever a test looks at a file, at a
+save that is under way or at a program that cannot begin. Elsewhere a ``StandIn`` says what it would. Every key is made up.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -33,6 +35,73 @@ from tests.test_key_window import _host
 
 LIST = f"`claudlobby --fleet {FLEET} connector keys list`"
 NOTHING = "Nothing was changed."
+
+
+def _all_saved(*keys: dict, **more) -> dict:
+    return {"state": "saved", "is_saved": True, "keys": list(keys), "restarts": {"now": [], "left_alone": []}, **more}
+
+
+def _standing(bot: str, runs_with: str) -> dict:
+    return {"bot": bot, "reads": "fleet", "runs_with": runs_with, "may_use_the_old_one": runs_with == "old", "stopping": False,
+            "restarted": True, "problem": None}
+
+
+def _saved(name: str, **more) -> dict:
+    """What that has for one key."""
+    return {"name": name, "saved_already": False, "keep_the_old_one": None, "not_looked_in": [], "gaps": [], "standing": [
+        _standing(bot, has) for bot, has in more.pop("run", {}).items()], **more}
+
+
+class StandIn:
+    """In place of the program that ``KeyProcess`` starts, and that has the typed keys: it takes the same lines, and answers a
+    step with the states that ``answers`` has for it. ``test_key_process`` and ``test_key_window`` have what the real one does."""
+
+    def __init__(self):
+        self.answers = {"open": [{"state": "ready"}], "enter": [{"state": "checking"}, {"state": "checked", "number": 1}],
+                        "save": [{"state": "restarting", "is_saved": True}]}
+        self.began, self._said, self._saves = None, None, False
+
+    def begin(self, _program, *, cwd, stdin, stdout, start_new_session) -> StandIn:
+        assert (cwd, stdin, stdout, start_new_session) == ("/", subprocess.PIPE, subprocess.PIPE, True)
+        (asked, its), (ours, said) = os.pipe(), os.pipe()
+        self.stdin, self.stdout, self._said = open(its, "wb"), open(ours, "rb"), open(said, "wb")
+        threading.Thread(target=self._answer, args=(open(asked, "rb"),), daemon=True).start()
+        return self
+
+    def _answer(self, asked) -> None:
+        with asked:
+            self.began = json.loads(asked.readline())
+            for line in asked:
+                step = json.loads(line)["step"]
+                for state in self.answers.get(step, [{"state": "failed", "why": f"no answer to {step}"}]):
+                    self.says(state)
+        if not self._saves:  # which it would finish first
+            self.dies()
+
+    def says(self, state: dict) -> None:
+        self._saves = state["state"] == "restarting"
+        self._said.write(json.dumps({"state": state, "is_done": state["state"] not in ("checking", "restarting")}).encode() + b"\n")
+        self._said.flush()
+        if state["state"] in ("saved", "forgotten"):
+            self.dies()
+
+    def dies(self) -> None:
+        if self._said:
+            self._said.close()
+
+    def terminate(self) -> None:
+        """It hears the same from its end of the pipe, which is closed right after this."""
+
+    def wait(self) -> int:
+        return 0
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    program = StandIn()
+    monkeypatch.setattr(key_process, "subprocess", SimpleNamespace(Popen=program.begin, PIPE=subprocess.PIPE))
+    yield program
+    program.dies()
 
 
 class Page:
@@ -87,13 +156,16 @@ class Page:
             state = self.step("state", seen=self.at)
         return state
 
-    def saves(self, value: str, fake, *, to: str = "") -> dict:  # noqa: F811
-        """All that a person does for one key."""
+    def types(self, value: str, fake) -> dict:  # noqa: F811
         self.let_in()
         assert self.go("open")["state"] == "ready"
         checked = self.go("enter", values={KEY: value}, shown=[_host(fake)])
         assert checked["state"] == "checked", checked
-        return self.go("save", to=to, number=checked["number"])
+        return checked
+
+    def saves(self, value: str, fake, *, to: str = "") -> dict:  # noqa: F811
+        """All that a person does for one key."""
+        return self.go("save", to=to, number=self.types(value, fake)["number"])
 
 
 def _opens_with(monkeypatch, program: str) -> None:
@@ -161,10 +233,13 @@ def _close_the_terminal(page: Page) -> None:
 
 
 def test_a_key_goes_from_the_browser_to_the_file_and_stands_nowhere_else(crew, window, fake, tmp_path):  # noqa: F811
+    (tmp_path / "update").touch()  # with which the stand-in for the service's proof refuses each step
+
     def person(page: Page) -> None:
         page.until(window.opened.exists, "that a browser opens")
         assert [page.ask(path)[0] for path in (OPEN_PATH, "/key/window.js", "/key/window.css")] == [200] * 3
         assert page.saves(NEW_KEY, fake)["state"] == "saved"
+        assert next(one for one in page.seen if one["state"] == "ready")["key"] == KEY
 
     status, out, shown, page = window(person)
     assert (status, out.splitlines()) == (0, [
@@ -188,47 +263,53 @@ def test_a_key_goes_from_the_browser_to_the_file_and_stands_nowhere_else(crew, w
     assert has == {"key": [str(crew.level)], "code": ["terminal"], "token": []}
     with pytest.raises(ConnectionRefusedError):
         page.ask(OPEN_PATH)
+    # The command is admitted since its start, and an update waits for it: nothing that is typed is lost to one that begins.
+    assert not (tmp_path / "admitted").exists()
 
 
-def test_a_pasted_list_with_json(crew, window):  # noqa: F811
+def test_a_list_for_one_bot_with_json(crew, window, stand_in):  # noqa: F811
+    left = [{"name": "ANOTHER", "why": "made up"}, {"line": 3, "why": "made up"}]
+    stand_in.answers["save"] = [_all_saved(_saved(KEY, run={"writer": "new"}, keep_the_old_one=["one"]),
+                                           _saved("THERE_ALREADY", saved_already=True), left=left)]
+
     def person(page: Page) -> None:
         page.let_in()
-        assert page.go("open")["key"] is None
-        found = page.go("paste", text=f"{KEY}: {NEW_KEY}\nLINEAR_API_KEX: made-up")
-        page.go("save", number=page.go("check", number=found["number"])["number"])
+        page.go("save", number=1)
 
     status, out, _shown, _page = window(person, "--bot", "writer", as_json=True)
-    data = json.loads(out)["data"]
-    own = crew.paths.bot_runtime("writer") / ".env"
-    assert status == 0 and read(own)[KEY] == NEW_KEY and crew.level.read_text() == BEFORE
-    assert {name: data[name] for name in ("fleet", "level", "bot", "file", "left_out")} == {
-        "fleet": FLEET, "level": "bot", "bot": "writer", "file": str(own), "left_out": []}
-    [key] = data["keys"]
-    assert (key["key"], key["saved"], key["already_saved"]) == (KEY, True, False)
-    assert [(bot["bot"], bot["restarted"]) for bot in key["bots"]] == [("writer", True)] and key["keep_the_old_one"]
+    assert stand_in.began == {"is_admitted": True, "row": {"fleet": FLEET, "bot": "writer", "key": None}}
+    assert status == 0 and json.loads(out)["data"] == {
+        "fleet": FLEET, "level": "bot", "bot": "writer", "file": str(crew.paths.bot_runtime("writer") / ".env"),
+        "left_out": ["ANOTHER"], "keys": [
+            {"key": KEY, "saved": True, "already_saved": False, "bots": [_standing("writer", "new")],
+             "keep_the_old_one": ["one"], "not_looked_in": [], "gaps": []},
+            {"key": "THERE_ALREADY", "saved": False, "already_saved": True, "bots": [], "keep_the_old_one": None,
+             "not_looked_in": [], "gaps": []}]}
 
 
-def test_a_value_that_is_there_already_is_not_told_as_saved(crew, window, fake):  # noqa: F811
-    status, out, _shown, _page = window(lambda page: page.saves(OLD_KEY, fake))
-    assert (status, out.splitlines()[0]) == (0, f"{KEY} was there already, in {crew.level}.")
-    assert crew.level.read_text() == BEFORE
-
-
-@pytest.mark.parametrize("asks", [True, False])
-def test_the_page_can_ask_for_the_last_state_and_one_that_does_not_holds_nothing_up(  # noqa: PLR0913
-        crew, window, fake, monkeypatch, asks):  # noqa: F811
-    crew.slow_restart.touch()
-    monkeypatch.setattr(connector_keys_window, "_LAST_LOOK_S", 30 if asks else 0.2)
+def test_the_page_can_ask_for_the_last_state(window, stand_in, monkeypatch):
+    monkeypatch.setattr(connector_keys_window, "_LAST_LOOK_S", 30)
 
     def person(page: Page) -> None:
-        assert page.saves(NEW_KEY, fake, to="restarting")["state"] == "restarting"
-        if asks:
-            page.until(_is_the_process_gone, "the process's end")
-            time.sleep(0.3)
-            assert page.step("state", seen=page.at)["state"] == "saved"
+        page.let_in()
+        assert page.go("save", to="restarting", number=1)["state"] == "restarting"
+        stand_in.says(_all_saved(_saved(KEY)))
+        page.until(_is_the_process_gone, "the process's end")
+        time.sleep(0.3)
+        assert page.step("state", seen=page.at)["state"] == "saved"
 
     status, out, _shown, _page = window(person)
     assert status == 0 and " is saved for " in out
+
+
+def test_a_page_that_never_asks_again_holds_nothing_up(crew, window, fake):  # noqa: F811
+    crew.slow_restart.touch()
+    status, out, _shown, _page = window(lambda page: page.saves(NEW_KEY, fake, to="restarting"), KEY, "--bot", "writer",
+                                        as_json=True)
+    # The file that the command names is the one that the program wrote.
+    own, said = crew.paths.bot_runtime("writer") / ".env", json.loads(out)["data"]
+    assert (status, said["level"], said["file"], said["keys"][0]["saved"]) == (0, "bot", str(own), True)
+    assert read(own)[KEY] == NEW_KEY and crew.level.read_text() == BEFORE
 
 
 def _is_the_process_gone(at_most: float = 0) -> bool:
@@ -239,13 +320,14 @@ def _is_the_process_gone(at_most: float = 0) -> bool:
     return not runs
 
 
-def test_without_a_browser_the_address_on_the_terminal_does(window, monkeypatch, fake):  # noqa: F811
+def test_without_a_browser_the_address_on_the_terminal_does(window, stand_in, monkeypatch):
     _opens_with(monkeypatch, "/nowhere/open")
 
     def person(page: Page) -> None:
         page.until(lambda: any("at http" in line for line in page._shown), "the address")
         window.opened.write_text(next(line for line in page._shown if "at http" in line).partition(" at ")[2])
-        page.saves(NEW_KEY, fake)
+        page.let_in()
+        page.step("end")
 
     assert window(person)[0] == 0
 
@@ -338,7 +420,7 @@ def test_a_process_that_never_begins_is_said_too(window, monkeypatch):
     assert status == 4 and "the window cannot open: it stopped at once" in out and not window.opened.exists()
 
 
-def test_no_address_for_it_is_said(window, monkeypatch):
+def test_no_address_for_it_is_said(window, stand_in, monkeypatch):
     monkeypatch.setattr("uvicorn.Server.run", lambda *_a, **_k: None)
     status, out, _shown, _page = window()
     assert status == 6 and "no address could be opened" in out and "leave --window out" in out and _is_the_process_gone(10)
@@ -347,30 +429,34 @@ def test_no_address_for_it_is_said(window, monkeypatch):
 # --- its end ----------------------------------------------------------------------------------------
 
 
-def _up_to(where: str, page: Page, fake) -> None:  # noqa: F811
+def _up_to(where: str, page: Page) -> None:
     page.until(lambda: page._opened.exists() and page.address, "that a browser opens")
     if where != "the code":
         page.let_in()
         page.go("open")
-    if where == "checked":
-        page.go("enter", values={KEY: NEW_KEY}, shown=[_host(fake)])
+    if where in ("checking", "checked"):
+        page.go("enter", to=where, values={KEY: NEW_KEY}, shown=[])
+
+
+def test_a_key_that_was_typed_is_not_saved_by_ctrl_c(crew, window, fake):  # noqa: F811
+    status, out, _shown, _page = window(lambda page: (page.types(NEW_KEY, fake), _interrupt()))
+    assert status == 4 and "interrupted; nothing was changed" in out and _is_the_process_gone(10)
+    assert crew.level.read_text() == BEFORE and _events(crew, "key_changed") == []
+
+
+@pytest.mark.parametrize("where", ["the code", "ready", "checking"])
+def test_ctrl_c_ends_it_and_changes_nothing(window, stand_in, where):
     if where == "checking":
-        fake.on("GET", "/linear/viewer", fn=lambda _req: (time.sleep(1), (200, {}, {"ok": True}))[1])
-        page.go("enter", to="checking", values={KEY: NEW_KEY}, shown=[_host(fake)])
-
-
-@pytest.mark.parametrize("where", ["the code", "ready", "checking", "checked"])
-def test_ctrl_c_ends_it_and_changes_nothing(crew, window, fake, where):  # noqa: F811
-    status, out, _shown, page = window(lambda page: (_up_to(where, page, fake), _interrupt()))
-    assert status == 4 and "interrupted; nothing was changed" in out
-    assert crew.level.read_text() == BEFORE and _events(crew, "key_changed") == [] and _is_the_process_gone(10)
+        stand_in.answers["enter"].pop()
+    status, out, _shown, page = window(lambda page: (_up_to(where, page), _interrupt()))
+    assert status == 4 and "interrupted; nothing was changed" in out and _is_the_process_gone(10)
     with pytest.raises(ConnectionRefusedError):
         page.ask(OPEN_PATH)
 
 
-def test_not_now_ends_it_and_changes_nothing(crew, window, fake):  # noqa: F811
-    status, out, _shown, _page = window(lambda page: (_up_to("checked", page, fake), page.step("end")))
-    assert (status, out.strip()) == (0, NOTHING) and crew.level.read_text() == BEFORE
+def test_not_now_ends_it_and_changes_nothing(window, stand_in):
+    status, out, _shown, _page = window(lambda page: (_up_to("checked", page), page.step("end")))
+    assert (status, out.strip()) == (0, NOTHING)
 
 
 def test_ctrl_c_during_the_save_finishes_that_and_restarts_no_further_bot(crew, window, fake):  # noqa: F811
@@ -389,11 +475,10 @@ def test_a_save_that_has_begun_counts_as_a_change(state, is_done):
     assert connector_keys_window._Window.is_done.fget(SimpleNamespace(state=state)) is is_done
 
 
-def test_a_second_ctrl_c_does_not_say_that_nothing_changed(crew, window, fake):  # noqa: F811
-    crew.slow_restart.touch()
-
+def test_a_second_ctrl_c_does_not_say_that_nothing_changed(window, stand_in):
     def person(page: Page) -> None:
-        page.saves(NEW_KEY, fake, to="restarting")
+        page.let_in()
+        page.go("save", to="restarting", number=1)
         _interrupt()
         page.until(lambda: any("finished first" in line for line in page._shown), "that it hears of the first")
         _interrupt()
@@ -403,35 +488,34 @@ def test_a_second_ctrl_c_does_not_say_that_nothing_changed(crew, window, fake): 
     assert f"interrupted; what was done until then stands: {LIST} shows which keys are there" in out
 
 
-@pytest.mark.parametrize("during", ["ready", "restarting"])
-def test_a_closed_terminal_ends_it_and_a_save_goes_on_with_its_restarts(crew, window, fake, during):  # noqa: F811
-    crew.slow_restart.touch()
-
-    def person(page: Page) -> None:
-        if during == "ready":
-            _up_to("ready", page, fake)
-        else:
-            page.saves(NEW_KEY, fake, to="restarting")
-        _close_the_terminal(page)
-
+def test_a_closed_terminal_ends_it(window, stand_in):
     before = signal.getsignal(signal.SIGHUP)
-    status, out, _shown, _page = window(person, as_json=True)
-    assert signal.getsignal(signal.SIGHUP) == before
-    keys = json.loads(out)["data"].get("keys", [])
-    assert [bot["restarted"] for key in keys for bot in key["bots"]] == ([] if during == "ready" else [True, True])
-    assert read(crew.level)[KEY] == (OLD_KEY if during == "ready" else NEW_KEY)
+    status, out, _shown, _page = window(lambda page: (_up_to("ready", page), _close_the_terminal(page)))
+    assert status == 6 and "nothing was changed" in out and signal.getsignal(signal.SIGHUP) == before
 
 
-def test_a_window_that_nobody_uses_ends_by_itself(crew, window):  # noqa: F811
-    status, out, _shown, _page = window(forget=0.5)
+def test_a_save_goes_on_with_its_restarts_when_the_terminal_is_closed(crew, window, fake):  # noqa: F811
+    crew.slow_restart.touch()
+    before = signal.getsignal(signal.SIGHUP)
+    status, out, _shown, _page = window(lambda page: (page.saves(NEW_KEY, fake, to="restarting"), _close_the_terminal(page)),
+                                        as_json=True)
+    assert status == 0 and signal.getsignal(signal.SIGHUP) == before and read(crew.level)[KEY] == NEW_KEY
+    [key] = json.loads(out)["data"]["keys"]
+    assert (key["key"], key["saved"]) == (KEY, True) and [bot["restarted"] for bot in key["bots"]] == [True, True]
+
+
+def test_a_window_that_nobody_uses_ends_by_itself(window, stand_in):
+    status, out, _shown, _page = window(lambda page: (_up_to("the code", page), stand_in.says({"state": "forgotten"})))
     assert (status, out.strip()) == (0, f"{NOTHING} The window ends 15 minutes after its last answer.")
-    assert crew.level.read_text() == BEFORE
 
 
-@pytest.mark.parametrize("during, says", [
-    ("checking", "the window stopped before its end; nothing was changed"),
-    ("restarting", "the window stopped while it saved, so what you entered may be in ")])
-def test_a_process_that_dies_is_not_told_as_a_choice(crew, window, fake, monkeypatch, during, says):  # noqa: F811
+def test_a_program_that_dies_before_a_save_is_not_told_as_a_choice(window, stand_in):
+    stand_in.answers["enter"].pop()
+    status, out, _shown, _page = window(lambda page: (_up_to("checking", page), stand_in.dies()))
+    assert status == 6 and "the window stopped before its end; nothing was changed" in out and LIST not in out
+
+
+def test_one_that_dies_while_it_saves_may_have_saved(crew, window, fake, monkeypatch):  # noqa: F811
     crew.slow_restart.touch()
     made: list = []
     begin = key_process.KeyProcess.__init__
@@ -439,28 +523,21 @@ def test_a_process_that_dies_is_not_told_as_a_choice(crew, window, fake, monkeyp
         self, *given, **more))[1])
 
     def person(page: Page) -> None:
-        if during == "restarting":
-            page.saves(NEW_KEY, fake, to="restarting")
-        else:
-            _up_to(during, page, fake)
+        page.saves(NEW_KEY, fake, to="restarting")
         os.kill(made[0]._process.pid, signal.SIGKILL)
 
     status, out, _shown, _page = window(person)
-    assert status == 6 and says in out and (LIST in out) == (during == "restarting")
+    assert status == 6 and "the window stopped while it saved, so what you entered may be in " in out and LIST in out
 
 
 def test_the_end_says_whether_each_old_one_can_go_and_who_runs_without_a_new_one():
     # The page has it too, but it is gone once that is closed, and no command says it again later.
-    def key(name: str, **more) -> dict:
-        return {"name": name, "saved_already": False, "keep_the_old_one": None, "not_looked_in": [], "gaps": [], "standing": [
-            {"bot": bot, "runs_with": has} for bot, has in more.pop("run", {}).items()], **more}
-
     ended = SimpleNamespace(fleet=FLEET, bot=None, level="fleet", path="/made-up/.env", is_done=True, state={
         "state": "saved",
         "restarts": {"now": ["coder", "writer"], "left_alone": ["tester"], "stopping": ["lead"], "not_running": []},
-        "keys": [key(KEY, keep_the_old_one=[], run={"writer": "new", "tester": "none", "lead": "old"}),
-                 key("ALSO_A_KEY", keep_the_old_one=["one", "two"], run={"writer": "old", "coder": "not_known"}),
-                 key("AN_ID"), key("THERE_ALREADY", saved_already=True)]})
+        "keys": [_saved(KEY, keep_the_old_one=[], run={"writer": "new", "tester": "none", "lead": "old"}),
+                 _saved("ALSO_A_KEY", keep_the_old_one=["one", "two"], run={"writer": "old", "coder": "not_known"}),
+                 _saved("AN_ID"), _saved("THERE_ALREADY", saved_already=True)]})
     lines = connector_keys_window._end(ended).lines
     assert "\n".join(lines) + "\n" == (
         f"{KEY}, ALSO_A_KEY and AN_ID are saved for {FLEET}, in /made-up/.env.\n"
@@ -469,18 +546,15 @@ def test_the_end_says_whether_each_old_one_can_go_and_who_runs_without_a_new_one
         f"writer and tester still run without at least one of them.\nHow the bots stand: {LIST}\n")
 
 
+def test_where_all_was_there_already_nothing_is_said_to_be_saved():
+    ended = SimpleNamespace(fleet=FLEET, bot=None, level="fleet", path="/made-up/.env", is_done=True, state=_all_saved(
+        _saved(KEY, saved_already=True)))
+    assert connector_keys_window._end(ended).lines == (
+        f"{KEY} was there already, in /made-up/.env.", f"How the bots stand: {LIST}")
+
+
 def test_what_goes_wrong_after_the_save_does_not_unsay_it():
     ended = SimpleNamespace(fleet=FLEET, bot=None, level="fleet", path="/made-up/.env", is_done=True, state={
         "state": "failed", "why": "KeyError", "is_saved": True})
     with pytest.raises(CommandFailure, match="what you entered is saved in /made-up/.env, but then something went wrong: KeyError"):
         connector_keys_window._end(ended)
-
-
-# --- an update --------------------------------------------------------------------------------------
-
-
-def test_the_window_asks_for_no_admission_at_each_step(window, fake, tmp_path):  # noqa: F811
-    """The command has it since its start and an update waits for it. So nothing that is typed is lost to one that begins."""
-    (tmp_path / "update").touch()  # with which the stand-in for the service's proof refuses
-    assert window(lambda page: page.saves(NEW_KEY, fake))[0] == 0
-    assert not (tmp_path / "admitted").exists()
