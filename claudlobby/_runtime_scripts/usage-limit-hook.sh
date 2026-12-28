@@ -125,7 +125,7 @@ write(marker, "%d\n%s\n" % (int(time.time()), text))
 print("hit\t" + text)
 '
 
-result=$(printf '%s' "$PAYLOAD" | python3 -S -E -c "$PYPROG" "$MARKER" 2>/dev/null) || exit 0
+result=$(printf '%s' "$PAYLOAD" | python3 -I -S -c "$PYPROG" "$MARKER" 2>/dev/null) || exit 0
 case "$result" in hit$'\t'* | failed$'\t'*) ;; *) exit 0 ;; esac
 # The plane's record of the stop: a limit's stands beside the marker keepalive acts on.
 if [ "${PLANE_EMIT_DISABLED:-0}" != 1 ] && [ -n "${FLEET_NAME:-}" ]; then

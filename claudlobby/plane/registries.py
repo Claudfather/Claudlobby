@@ -161,6 +161,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # Raised through emit_failure_alert by start-bot.sh once per reason
     # (data/.launch-refused), naming the way out: `bot start BOT --fresh`.
     "native_launch_refused": "critical",
+    # A bot start that could not read the bot's screen, so it did not type its prompts and went on.
+    # Raised through emit_failure_alert by start-bot.sh once for the start (start_unread_alert),
+    # naming the prompts. Nothing sends them again: the remedy is a person looking at the pane.
+    "start_pane_unreadable": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.
@@ -248,8 +252,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "send_blind": "notice",
     "send_blind_recovered": "notice",
     # #1236: a send that was not submitted. The box never showed the typed
-    # payload, so the Enter was withheld (payload-not-shown), or it still showed
-    # it after the last Enter (payload-still-in-box). The text is in the box, or
+    # payload (payload-not-shown) or could not be read (recipient-unreadable), so
+    # the Enter was withheld, or it still showed the payload after the last Enter
+    # (payload-still-in-box). The text is in the box, or
     # may still land there, unsubmitted.
     "send_unsubmitted": "notice",
     # #2105: a CLI delivery the receiver had not submitted after the receipt wait,

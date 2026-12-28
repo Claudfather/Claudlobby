@@ -156,7 +156,8 @@ def test_a_count_in_the_answer_or_in_a_hint_is_no_background_command(look):
 def _send(tmp_path, *, accepted=""):
     return subprocess.run(
         ["/bin/bash", "-c", '. "$1/lib-common.sh"; pane_await_input_box() { printf reached; }; '
-         'pane_capture() { return 1; }; _pane_send_payload() { echo typed; return 1; }; '
+         'pane_capture() { printf "❯ \\n"; }; _pane_leave_mode() { :; }; '
+         '_pane_send_payload() { echo typed; return 1; }; '
          f'pane_send_verified {LABEL} worker hello', "send", str(NATIVE)],
         env=constructed_env(CLAUDLOBBY_ROOT=str(tmp_path),
                             PANE_SEND_ACCEPTED=accepted),

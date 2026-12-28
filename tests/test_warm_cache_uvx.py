@@ -41,8 +41,8 @@ NPX = {"command": "npx", "args": ["-y", NPXPKG]}
 PINNED = {"command": "npx", "args": ["-y", "demo-mcp@1.2.3"]}
 
 #: The downloads of GWS, GA4 and NPX: none names the command its server runs.
-GWS_DOWNLOAD = ["uvx", "--from", "workspace-mcp", "python", "-c", ""]
-GA4_DOWNLOAD = ["uvx", "--from", "google-analytics-mcp==2.8.1", "python", "-c", ""]
+GWS_DOWNLOAD = ["uvx", "--from", "workspace-mcp", "python", "-I", "-c", ""]
+GA4_DOWNLOAD = ["uvx", "--from", "google-analytics-mcp==2.8.1", "python", "-I", "-c", ""]
 NPX_DOWNLOAD = ["npx", "--yes", "--package", NPXPKG, "-c", "true"]
 
 
