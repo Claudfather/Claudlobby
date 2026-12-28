@@ -9,8 +9,7 @@ from __future__ import annotations
 from functools import partial
 
 from ..command_result import CommandOutput
-from .connector_keys import (_addresses, _also, _answers, _data, _names, _s, _several, _to_restart, _whose, at_a_terminal,
-                             finish, refuse_words)
+from .connector_keys import _addresses, _also, _answers, _data, _names, _s, _several, _whose, at_a_terminal, finish, refuse_words
 
 
 def remove(args) -> CommandOutput:
@@ -93,7 +92,7 @@ def _summary(changes, change) -> list[str]:
         told = sorted(told - {change.context.fleet.manager})
         lines.append(f"  Message    {_names(['the manager', 'the alert chat', *told])} are told of this key problem, unless "
                      "they were before")
-    running, alone, stopping, stopped = _to_restart(changes)
+    running, alone, stopping, stopped = changes.to_restart()
     keeps = [bot for bot in running if change.saw(bot).old_in]
     if keeps:
         lines.append(f"  Restart    {_names(keeps)} {_s(keeps, 'keeps', 'keep')} the old {change.what} until "

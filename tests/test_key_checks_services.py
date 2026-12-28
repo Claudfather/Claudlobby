@@ -417,6 +417,15 @@ def test_live_names_every_address_the_run_contacts(service, estate, fake, monkey
     assert "" not in named
 
 
+def test_the_page_that_says_whether_a_service_is_up_gets_no_key(estate, fake):  # noqa: F811
+    estate.add("manager", decl("RAILWAY_PERSONAL_TOKEN", "mcp/railway"),
+               levels={"RAILWAY_PERSONAL_TOKEN": (TOKEN, "fleet")})
+    fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
+    [target] = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=kc.load_table(LIBRARY),
+                             resolve=estate.resolve, gh=None).targets
+    assert (target.hosts, target.sent_to) == (("backboard.railway.app", "status.railway.com"), ("backboard.railway.app",))
+
+
 def test_an_address_that_is_empty_is_not_named():
     page = {"url": "", "component": "API"}
     assert kc._row_hosts({"request": "GET http://api.example/x", "status_page": page}, {}) == ("api.example",)
