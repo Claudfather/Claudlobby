@@ -1364,7 +1364,8 @@ class UpdateStore:
         self.save(record)
         return record
 
-    def finalize_prepare(self, *, config_fingerprint, scope, check_review_inputs=None, settings_review=None):
+    def finalize_prepare(self, *, config_fingerprint, scope, check_review_inputs=None, settings_review=None,
+                         review_activity=None):
         """Bind reviewed render/scope once; dependencies alone never authorize stop."""
         self._assert_locked()
         record = self.load()
@@ -1389,6 +1390,7 @@ class UpdateStore:
             record["service_order"] = list(scope)
             if intent == "settings" and settings_review is not None:
                 record["settings_review"] = settings_review
+                record["review_activity"] = review_activity
             effects = _review_effects(record, config_fingerprint, scope)
             if record.get("awaiting_review") and record.get("review_effects") != effects:
                 _decline_promotion(self, self.load())
@@ -7139,17 +7141,20 @@ def _settings_cli(installation, argv, *, deciding):
         return _settings_result(args, "interrupted", 130, "Inspect the original request with claudlobby host update status.",
                                 next_step="inspect")
     except (UpdateError, OSError, ValueError):
-        if args.revision and approve:
+        if args.revision and args.expected_request:
             with suppress(*_READ_ERRORS):
                 record = read_update(installation)
                 closed = _read_closed(installation.data_root / "state", args.expected_request)
+                current = record and record["request_id"] == args.expected_request
+                if closed and closed.get("update_intent") == "settings" and current:
+                    return _settings_result(args, "incomplete", 6, _closing_view(closed)["message"],
+                                            next_step="continue")
                 if (closed and closed.get("update_intent") == "settings" or
-                        record and record["request_id"] == args.expected_request and record.get("declined_render")
-                        and record["phase"] == "done"):
+                        current and record.get("declined_render") and record["phase"] == "done"):
                     return _settings_result(args, "stale", 6,
                         "Proposal closed. Settings remain pending. Review again with claudlobby config apply.",
                         next_step="review")
-                if record and record["request_id"] == args.expected_request and record.get("awaiting_review") and "promotion" in record:
+                if approve and current and record.get("awaiting_review") and "promotion" in record:
                     return _settings_result(args, "canary_required", 6,
                         "Verify the independent canary decision before continuing the original request.",
                         next_step="review_canary")

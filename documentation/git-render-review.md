@@ -19,7 +19,9 @@ claudlobby host update continue --expected-request UUID --approve REVIEW --json
 claudlobby host update continue --expected-request UUID --decline REVIEW --json
 ```
 
-Approval waits for completion or an actionable stop. Exit 0 means applied or unchanged, 6 means held, declined, refused or incomplete, 7 means a conflicting request or review, 2 means invalid usage and 130 means interrupted. Inspect `outcome` and `next`. If you lose the reply, check `claudlobby host update status --progress`. Ctrl-C while watching leaves the worker running. Wait for a running worker. When status calls for continuation, use `claudlobby host update continue --expected-request UUID` with the original request. If a stale proposal closed, start a fresh review with `claudlobby config apply`.
+Approval waits for completion or an actionable stop. Exit 0 means applied or unchanged, 6 means held, declined, refused or incomplete, 7 means a conflicting request or review, 2 means invalid usage and 130 means interrupted. Inspect `outcome` and `next`. If you lose the reply, check `claudlobby host update status --progress`. Ctrl-C while watching leaves the worker running. Wait for a running worker. If `next` is `continue` or status calls for continuation, run `claudlobby host update continue --expected-request UUID` with the original request. This also finishes interrupted cleanup. Only after a stale proposal closes should you start a fresh review with `claudlobby config apply`.
+
+A scheduled job can finish during review without changing the approved command or enrollment. The updater checks the inputs again before stopping services. Once stops begin, later edits to fleet and project declarations, local library files, templates, voices, mission text and host job settings stay pending for the next review. The selected account, launch settings and generated files must still pass their live checks.
 
 ## Enrollment and review
 

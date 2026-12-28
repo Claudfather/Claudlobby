@@ -505,19 +505,15 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True):
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
+        review = {}
         if typed and existing["update_intent"] == "settings":
-            # Bind the same command across the operator review and the idle wait.
-            for row in rows:
-                if row["manager"] == "Linux" and row["scheduled"]:
-                    row["properties"] = [(k, _scheduled_command(v) if k == "ExecStart" else v)
-                                         for k, v in row["properties"]]
+            review["review_activity"] = _review_schedules(existing, rows)
         scope = consumer_scope(rows)
         if typed and existing["update_intent"] == "software" and any(
                 row.get("kind") == "added" or row.get("switch") for row in rows):
             raise UpdateError("a software update cannot change native enrollment")
         if typed or existing and existing.get("awaiting_review"):
             # The held request already owns its target. Check the inputs again after the inventory.
-            review = {}
             if existing.get("update_intent") == "settings":
                 review["settings_review"] = _settings_review(existing, current, candidate, rendered, rows, adapter.package)
             record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
@@ -525,6 +521,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         else:
             record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
                                    scope=scope, request_id=request_id)
+        record.pop("review_activity", None)  # The verified observations now live in consumers.
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
                       sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows})
         store.save(record)
@@ -688,6 +685,26 @@ def _scheduled_command(value):
     return _LAST_RUN.sub(" ; [last invocation omitted] }", value)
 
 
+def _review_schedules(record, rows):
+    """Keep the first real observation across a review, as during the idle wait."""
+    activity = {}
+    previous = record.get("review_activity") or {}
+    for row in rows:
+        if not row["scheduled"] or not row.get("saved_native"):
+            continue  # New services have only absence evidence.
+        saved = previous.get(row["target"], row["saved_native"])
+        if not native_state_matches(dict(row, saved_native=saved), row["saved_native"]):
+            continue  # Enrollment drift must change the digest.
+        activity[row["target"]] = row["saved_native"] = saved
+        if row["manager"] == "Darwin":
+            row["restore_native"] = saved
+        row["properties"] = [
+            (key, saved.split()[2] if key == "ActiveState" else
+             _scheduled_command(value) if key == "ExecStart" and row["manager"] == "Linux" else value)
+            for key, value in row["properties"]]
+    return activity
+
+
 def _verify_native_scope(record, rows, refusal):
     # Scheduled one-shots can finish while legacy EX drains. Use exactly the
     # stop owner's state rule, then compare every other binding byte unchanged.
@@ -696,7 +713,8 @@ def _verify_native_scope(record, rows, refusal):
     rows = deepcopy(rows)
     for row in rows:
         original = record["consumers"].get(row["target"], {}).get("intent")
-        if original is not None and original.get("scheduled") and row.get("scheduled"):
+        if (original is not None and original.get("scheduled") and row.get("scheduled")
+                and original.get("saved_native") and row.get("saved_native")):
             if not native_state_matches(original, row["saved_native"]):
                 raise changed(refusal)
             row["saved_native"] = original["saved_native"]

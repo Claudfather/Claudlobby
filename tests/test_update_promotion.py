@@ -766,7 +766,10 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
         job = next(r for r in rows if r["scheduled"] and r["manager"] == "Linux")
         command = "{ path=/bin/job ; argv[]=/bin/job pulse ; ignore_errors=no"
         command += f" ; start_time=[09:00] ; stop_time=[09:01] ; pid={pid} ; code=exited ; status=0 }}"
-        job["properties"] = [p for p in job["properties"] if p[0] != "ExecStart"] + [("ExecStart", command)]
+        activity = "activating" if pid == 21 else "inactive"
+        job["saved_native"] = job["saved_native"].rsplit(" ", 1)[0] + " " + activity
+        job["properties"] = [p for p in job["properties"] if p[0] not in ("ExecStart", "ActiveState")]
+        job["properties"].extend([("ExecStart", command), ("ActiveState", activity)])
         return rows
 
     monkeypatch.setattr(update_operation, "freeze_service_intent", after_tick)
@@ -948,7 +951,8 @@ def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, mo
     assert case.dispatches == before + [held["request_id"]]
 
 
-def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monkeypatch, capsys, interrupted):
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     directory.rmdir()
     _recorded_source(case, tmp_path)
@@ -958,7 +962,18 @@ def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monke
     code, held = _settings_command(case, monkeypatch, capsys, "config", "apply")
     assert code == 6 and held["outcome"] == "review_needed"
     later = manifest.read_bytes() + b"\n# later\n"
-    manifest.write_bytes(later)
+    if interrupted:
+        # A late edit after saving pending dispatch is caught by the final check.
+        # Its closure receipt exists while the original request is still current.
+        submit = git_update._run_dispatched
+
+        def edit_before_submission(*args):
+            manifest.write_bytes(later)
+            return submit(*args)
+
+        monkeypatch.setattr(git_update, "_run_dispatched", edit_before_submission)
+    else:
+        manifest.write_bytes(later)
 
     # Match the installed application process boundary on a refused prepare stage.
     from claudlobby.config_plan import ConfigInputChanged
@@ -972,6 +987,11 @@ def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monke
     monkeypatch.setattr(git_update, "_application_stage", stage)
     code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
                                      "--expected-request", held["request_id"], "--approve", held["review"])
+    if interrupted:
+        assert (code, answer["outcome"], answer["next"]) == (6, "incomplete", "continue")
+        assert read_update(case.installation)["request_id"] == answer["request_id"] == held["request_id"]
+        code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
+                                        "--expected-request", held["request_id"])
     assert read_update(case.installation)["phase"] == "done"
     assert code == 6 and answer["outcome"] == "stale" and answer["next"] == "review"
     assert case.dispatches == before and not read_update(case.installation)["maintenance"]
@@ -988,6 +1008,9 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     _recorded_source(case, tmp_path)
     original = read_current_config(case.root, installation=case.installation)
     manifest = Path(original["fleets"]["web-app"]["manifest"])
+    local_rule = manifest.parent / "library/guardrails/local.md"
+    local_rule.parent.mkdir(parents=True, exist_ok=True)
+    local_rule.write_text("# Local rule\nApproved wording.\n")
     pending = manifest.read_bytes() + b"\n# approved settings\n"
     manifest.write_bytes(pending)
     runs = list(case.dispatches)
@@ -1017,6 +1040,7 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
         assert store.load()["maintenance"]
         manifest.write_bytes(later)
         case.settings.write_bytes(next_host)
+        local_rule.write_text("# Local rule\nLater wording.\n")
         return publish(plan, store)
 
     monkeypatch.setattr(update_operation, "apply_publication", edit_after_stops)
@@ -1025,6 +1049,7 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     assert current["revision"] == original["revision"]
     assert current["fleets"]["web-app"]["fleet"] == pending.decode()
     assert manifest.read_bytes() == later and case.settings.read_bytes() == next_host
+    assert "Later wording" in local_rule.read_text()
     assert read_update(case.installation)["restart_notice"]["on"] is True
 
 
