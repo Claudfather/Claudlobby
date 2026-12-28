@@ -122,7 +122,7 @@ LOGINS = [
     (f"{SAY} -R NoValue/repo", b"NO_VALUE_KEY has no value here"),
     (f"NO_TOKEN=1 {SAY} -R OneOrg/repo", b"mint failed"),
     (f"cd broken && {SAY}", b"it could not be told whose repository this is about"),
-    ("gh search issues --owner OneOrg,TwoOrg hi", b"it names several owners (OneOrg, TwoOrg)"),
+    ("gh search issues --owner OneOrg --repo TwoOrg/repo hi", b"it names several owners (OneOrg, TwoOrg)"),
 ]
 # Whose repository that bot's git asks about, and the login that it must have
 GIT = [("Other", "computer"), ("tWOoRG", "key"), ("NoValue", b"NO_VALUE_KEY has no value here")]

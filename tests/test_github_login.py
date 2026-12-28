@@ -521,6 +521,8 @@ CALLS = {
         "search prs --owner OneOrg --owner OneOrg fix",
         "search prs --owner OneOrg,oneorg fix",
         "search prs -R OneOrg/x fix",
+        "search prs --owner oneorg --repo OneOrg/x,OneOrg/y fix",
+        "pr list -R Two/x -R OneOrg/x",
         "project item-list 1 --owner OneOrg",
         "status --org OneOrg",
         "attestation verify f -o OneOrg",
@@ -598,9 +600,13 @@ def test_a_graphql_call_is_about_the_owner_it_names_or_the_repository_here(monke
 @pytest.mark.parametrize("call", [
     ["search", "prs", "--owner", "OneOrg,Two"],
     ["search", "prs", "--owner", "OneOrg", "--owner", "Two"],
+    ["search", "prs", "--repo", "OneOrg/x", "--repo", "Two/x"],
+    ["search", "prs", "--repo", "OneOrg/x,Two/x"],
+    ["search", "prs", "--owner", "OneOrg", "-R", "Two/x"],
     ["api", "graphql", "-f", 'query={a:repository(owner:"OneOrg",name:"x"){id} b:repository(owner:"Two",name:"y"){id}}'],
     ["api", "graphql", "-f", 'query=query($o:String!){organization(login:$o){id} user(login:"Two"){id}}', "-f", "o=OneOrg"],
-], ids=["one flag", "two flags", "two repositories", "two accounts"])
+], ids=["one flag", "two flags", "two repositories", "a list of them", "an owner and a repository", "two in a query",
+        "two accounts"])
 def test_a_call_about_several_owners_does_not_get_the_login_of_one(call):
     reader = load_lib_module("gh-command")
     with pytest.raises(SystemExit, match=r"it names several owners \((OneOrg, Two|Two, OneOrg)\).* Make one call for each"):

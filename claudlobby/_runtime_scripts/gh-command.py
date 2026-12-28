@@ -495,7 +495,10 @@ def _named_owner(command: Command) -> str | None:
         else:
             name = at["name"] or "" if at and at["kind"] in ("networks", "orgs", "repos", "users") else ""
         return None if name in ("{owner}", ":owner") else name
-    if named := [name for value in command.values("owner", "org") for name in value.split(",")]:
+    named = [name for value in command.values("owner", "org") for name in value.split(",")]
+    if command.group == "search":  # alone in taking more than one repository
+        named += [_owner_of(repo) for value in command.values("repo") for repo in value.split(",")]
+    if named:
         name = _the_one(named)
         return name if _OWNER.fullmatch(name) else ""
     words = [word for _, word in command.words]

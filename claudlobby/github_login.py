@@ -108,7 +108,7 @@ def any_case(owner: str) -> str:
 
 
 def _ways(host: str) -> tuple[str, ...]:
-    """The usual ways to write an address there, HTTPS first."""
+    """Ways to write an address there, HTTPS first."""
     return f"https://{host}/", f"git@{host}:", f"ssh://git@{host}/", f"ssh://git@{host}:22/", f"ssh://{host}/", f"{host}:"
 
 
