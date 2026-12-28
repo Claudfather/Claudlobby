@@ -224,13 +224,34 @@ def test_a_browser_may_send_the_app_s_request_and_no_other(service):
     {"Host": "another.example.test"}, {"Origin": None}, {"Origin": "null"}, {"Origin": ORIGIN}, {"Origin": HOST},
     {"Origin": ANOTHER}, {"Sec-Fetch-Mode": "cors"}, {"Sec-Fetch-Mode": "no-cors"}, {"Sec-Fetch-Dest": "iframe"},
     {"Sec-Fetch-Dest": "empty"},
-    {"Content-Type": "application/json"}, {"Cookie": "a=b"}, {"Authorization": "Bearer x"}, {"method": "GET"},
+    {"Content-Type": "application/json"}, {"Authorization": "Bearer x"}, {"method": "GET"},
     {"path": OPEN_PATH + "?pass=x"}], ids=str)
 def test_only_the_websites_own_page_opens_it_in_a_tab_of_its_own(service, change):
     """Whatever is refused before the pass is looked at does not spend it."""
     value = service.a_pass()
-    assert _is_closed(service.send(value, **change)) and service.windows._windows == {}
+    for more in ({}, {"Cookie": f"a=b; pass={value}"}):
+        assert _is_closed(service.send(value, **change, **more)) and service.windows._windows == {}
     service.open(value)
+
+
+@pytest.mark.parametrize("cookies", [[b"a=b"], [b"a=b", b"c=d"], ["name=J\u00f6rg".encode()], [b"pass=" + b"A" * 43]],
+                         ids=["one", "two headers", "not ASCII", "a pass"])
+def test_a_cookie_of_another_web_app_on_this_computer_changes_nothing(service, capsys, cookies):
+    """Cookies belong to a name, not to a port, and a browser sends them with the form whatever the website does."""
+    def sent(value: str):
+        return service.client.post(OPEN_PATH, content=f"pass={value}", headers=[
+            ("Origin", ISSUER), ("Content-Type", "application/x-www-form-urlencoded"), ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Dest", "document"), *(("Cookie", one) for one in cookies)])
+    value = service.a_pass()
+    answer, usual = sent(value), service.send(service.a_pass(bot="writer"))
+    assert (answer.status_code, answer.headers) == (200, usual.headers)
+    token = answer.text.partition('name="key-window" content="')[2].partition('"')[0]
+    assert answer.text == CLOSED_PAGE.replace('content=""', f'content="{token}"')
+    assert service.ask(token).json()["state"] == "started" and service.made[-1].row == ROW
+    assert "".join(capsys.readouterr()) == ""
+    for wrong in (value, "x"):  # spent, and none
+        assert _is_closed(sent(wrong))
+    assert "".join(capsys.readouterr()) == "key-window: open refused (AccessDenied)\n" * 2
 
 
 def test_a_browser_that_does_not_say_how_it_opens_is_let_through(service):
@@ -241,7 +262,7 @@ def test_a_browser_that_does_not_say_how_it_opens_is_let_through(service):
                                      "pass={}" + "A" * 50])
 def test_no_other_words_open_it(service, content):
     value = service.a_pass()
-    assert _is_closed(service.send("", content=content.format(value)))
+    assert _is_closed(service.send("", content=content.format(value), Cookie=f"pass={value}"))
 
 
 def test_a_pass_opens_one_window_once(service):

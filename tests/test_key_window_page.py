@@ -46,6 +46,8 @@ def shown(answers: list, *does: dict, token: str = TOKEN_OF_IT) -> tuple[list[di
     told = json.loads(done.stdout)
     for view in told["views"]:  # a value that is not there must not become a word
         assert not re.search(r"undefined|\bnull\b|NaN|\[object", "\n".join(view["text"])), view["text"]
+    # The door refuses cookies, and those of any other web app on the computer would come along.
+    assert {one.get("credentials") for one in told["asked"]} <= {"omit"}
     return told["views"], told["asked"]
 
 

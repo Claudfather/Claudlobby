@@ -235,12 +235,14 @@ class KeyWindowHTTP(_KeyDoor):
 
     async def _take(self, scope, receive):
         if (_header(scope, b"host") != self.authority or scope.get("query_string") or scope["method"] != "POST"
-                or _header(scope, b"cookie") is not None or _header(scope, b"authorization") is not None):
+                or _header(scope, b"authorization") is not None):
             raise AccessDenied("key_window_denied")
         return await (self._open if scope["path"] == OPEN_PATH else self._window)(scope, receive)
 
     async def _open(self, scope, receive):
-        """The website's own page opens a tab with a form. A frame can't, nor a program: a browser says of both what they are."""
+        """The website's own page opens a tab with a form. A frame can't, nor a program: a browser says of both what they are.
+
+        Cookies are left alone, unread: a browser sends those of any other web app on this computer along with the form."""
         if (_header(scope, b"origin") != self.config.issuer or _header(scope, b"sec-fetch-mode") not in (None, "navigate")
                 or _header(scope, b"sec-fetch-dest") not in (None, "document")
                 or _header(scope, b"content-type") != "application/x-www-form-urlencoded"):
@@ -254,7 +256,8 @@ class KeyWindowHTTP(_KeyDoor):
 
     async def _window(self, scope, receive):
         token = _header(scope, b"x-key-window") or ""
-        if _header(scope, b"origin") != "https://" + self.authority or not _is_json(scope):
+        if (_header(scope, b"origin") != "https://" + self.authority or _header(scope, b"cookie") is not None
+                or not _is_json(scope)):
             raise AccessDenied("key_window_denied")
         try:
             window = await self._blocking(self.windows.of, token, await self._whose(scope))
