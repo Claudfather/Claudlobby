@@ -10,6 +10,7 @@ import fcntl
 import json
 from pathlib import Path
 import re
+import subprocess
 
 import pytest
 
@@ -346,16 +347,6 @@ _HUNG_TASK = "INFO: task made-up:123 blocked for more than 122 seconds."
     # without the panic it can be one service's limit, or a request by hand
     ("Out of memory and no killable processes...", []),
     ("Kernel panic - not syncing: System is deadlocked on memory", ["out of memory"]),
-    (_STORAGE_ERROR, ["storage errors"]),
-    ("mmc0: Timeout waiting for hardware interrupt.", ["storage errors"]),
-    ("mmcblk0: error -110 transferring data", ["storage errors"]),
-    # lines of an ordinary start that name the card or its bus: none of them is an error of the storage
-    ("brcmfmac mmc1:0001:1: Direct firmware load for made-up.bin failed with error -2", []),
-    ("EXT4-fs (mmcblk0p2): mounted filesystem with ordered data mode. Opts: errors=remount-ro", []),
-    ("EXT4-fs (mmcblk0p2): error count since last fsck: 1", []),
-    ("EXT4-fs (mmcblk0p2): initial error at time 1: made-up", []),
-    ("EXT4-fs (mmcblk0p2): last error at time 1: made-up", []),
-    ("EXT4-fs error (device mmcblk0p2): made up", ["storage errors"]),
     (_HUNG_TASK, ["a hung task"]),
     ("INFO: task made-up:123 blocked in I/O wait for more than 122 seconds.", ["a hung task"]),
     # the line carries the process's name, which is not to be read as an error
@@ -367,6 +358,82 @@ _HUNG_TASK = "INFO: task made-up:123 blocked for more than 122 seconds."
 ])
 def test_a_line_of_the_kernel_is_named_in_the_words_of_the_list(message, said):
     assert shows(line(990, message)) == said
+
+
+_MMCBLK, _OTHER = "EXT4-fs (mmcblk0p2): ", "EXT4-fs (sda2): "
+_DELAYED = "Delayed block allocation failed for inode 12 at logical offset 0 with max blocks 1 with error 5"
+# The kernel's own messages, with made-up values. Each is a real error of a disk or a card.
+_ERRORS = (
+    _STORAGE_ERROR,
+    "critical medium error, dev sda, sector 8 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 2",
+    "mmc0: Timeout waiting for hardware interrupt.",
+    "mmcblk0: error -110 transferring data",
+    "mmcblk0: Card stuck in programming state!",
+    "mmc_host mmc1: Timeout sending command (cmd 0x202000 arg 0x0 status 0x80202000)",
+    "EXT4-fs error (device mmcblk0p2): made_up:12: comm made-up: made up",
+    _MMCBLK + _DELAYED, _OTHER + _DELAYED,
+    _MMCBLK + "error loading journal", _OTHER + "error loading journal",
+    "FAT-fs (mmcblk0p1): error, corrupted directory (invalid entries)",
+    "FAT-fs (sda1): error, corrupted directory (invalid entries)",
+    "BTRFS error (device sda1): bdev /dev/sda1 errs: wr 1, rd 0, flush 0, corrupt 0, gen 0",
+    "BTRFS critical (device sda1): corrupt leaf: made up",
+    "BTRFS: error (device sda1) in made_up:12: errno=-5 IO failure",
+    "BTRFS warning (device sda1): csum failed root 5 ino 257 off 0 csum 0x1a expected csum 0x2b mirror 1",
+    "BTRFS warning (device sda1): checksum verify failed on logical 8 mirror 1 wanted 0x1a found 0x2b level 0",
+)
+# None of these is an error of a disk or a card, though each names one or speaks of an error.
+_ORDINARY = (
+    "brcmfmac mmc1:0001:1: Direct firmware load for made-up.bin failed with error -2",
+    "mmc1: error -110 whilst initialising SDIO card",
+    "mmc0: unspecified timeout for CMD6 - use generic",
+    _MMCBLK + "mounted filesystem with ordered data mode. Opts: errors=remount-ro. Quota mode: none.",
+    _MMCBLK + "re-mounted. Opts: errors=remount-ro. Quota mode: none.",
+    "Kernel command line: root=/dev/mmcblk0p2 rootflags=errors=remount-ro",
+    'Unknown kernel command line parameters "made.up=/dev/mmcblk0p2 timeout=5", will be passed to user space.',
+    "FAT-fs (mmcblk0p1): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.",
+    "BTRFS info (device sda1): bdev /dev/sda1 errs: wr 0, rd 0, flush 0, corrupt 3, gen 0",
+    "operation not supported error, dev loop0, sector 0 op 0x9:(WRITE_ZEROES) flags 0x800 phys_seg 0 prio class 2",
+    "critical target error, dev sda, sector 8 op 0x3:(DISCARD) flags 0x800 phys_seg 1 prio class 2",
+)
+# Old errors that an ext4 file system tells of again and again until it is repaired: a reason for the check to
+# warn, but no sign of trouble in the minutes before a stop.
+_TOLD_AGAIN = tuple(disk + told for disk in (_MMCBLK, _OTHER) for told in (
+    "error count since last fsck: 1", "initial error at time 1: made_up:12", "last error at time 1: made_up:12",
+    "warning: mounting fs with errors, running e2fsck is recommended"))
+
+
+def _health_checks(name):
+    """One of the health check's two expressions, or its one about a hung task, as its script has it."""
+    script = Path(boot_record.__file__).parent / "_runtime_scripts" / "host-health-check.sh"
+    (expression,) = re.findall(rf"^{name}='([^']+)'$", script.read_text(encoding="utf-8"), re.MULTILINE)
+    return expression
+
+
+def _grep(expression, message):
+    ran = subprocess.run(["grep", "-iE", expression], input=f"Jul 24 10:00:00 host kernel: {message}\n",
+                         capture_output=True, text=True, check=False)
+    assert ran.returncode in (0, 1), ran.stderr
+    return ran.returncode == 0
+
+
+@pytest.mark.parametrize("message, warns, on_record", [
+    *((message, True, True) for message in _ERRORS),
+    *((message, False, False) for message in _ORDINARY),
+    *((message, True, False) for message in _TOLD_AGAIN),
+])
+def test_an_error_of_the_storage_is_told_from_an_ordinary_line_by_the_check_and_by_the_record(
+        message, warns, on_record):
+    assert (_grep(_health_checks("STORAGE_LINES"), message)
+            and not _grep(_health_checks("ORDINARY_LINES"), message)) is warns
+    assert shows(line(990, message)) == (["storage errors"] if on_record else [])
+
+
+def test_the_record_and_the_health_check_have_the_same_expressions():
+    # each has a copy, so that the warning needs nothing but its script
+    assert _health_checks("HUNG_LINES") == boot_record._HUNG
+    assert _health_checks("STORAGE_LINES") == boot_record._STORAGE
+    # the one difference: what a file system tells of again counts for the warning, not for the end of a boot
+    assert f'{_health_checks("ORDINARY_LINES")}|{boot_record._TOLD_AGAIN}' == boot_record._ORDINARY
 
 
 def test_all_that_the_log_shows_is_named_once_each_in_the_order_of_the_list():
@@ -406,14 +473,6 @@ def test_the_kernels_lines_are_asked_for_the_boot_before_and_no_more_than_the_la
                for argv in (end, kernel))
     assert "--lines=1" in end and "--lines=2000" in kernel
     assert "_TRANSPORT=kernel" in kernel and "SYSLOG_FACILITY=0" in kernel
-
-
-def test_the_patterns_are_the_health_checks_except_that_mmc_begins_the_message_in_the_record():
-    script = Path(boot_record.__file__).parent / "_runtime_scripts" / "host-health-check.sh"
-    (pattern,) = re.findall(r"grep -iE '([^']+)'", script.read_text(encoding="utf-8"))
-    ours = f"{boot_record._HUNG}|{boot_record._STORAGE}"
-    assert ours.count("|^mmc") == 1  # the one difference: the record keeps the word without its line
-    assert pattern == ours.replace("|^mmc", "|mmc")
 
 
 @pytest.mark.parametrize("answer, synced", [("yes\n", True), ("no\n", False), ("", None), (None, None)])
