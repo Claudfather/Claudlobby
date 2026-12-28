@@ -25,7 +25,7 @@ The [setup walkthrough](documentation/getting-started.md) prepares one managed G
 
 **After startup, enrolled jobs keep running.** `claudlobby/system.yaml` declares the defaults and `claudlobby host doctor --switches` exposes their state. Claude updates can update the user's shared CLI; plugin refreshes can affect shared plugin installs. The browser reaper targets verified automation leftovers. Sibling repository updates remain opt-in. The retired `pull-root` job is not installed by this release; an already-installed old puller must be held and retired through the reviewed conversion procedure. [Existing-host conversion runbook](documentation/existing-host-release-conversion.md).
 
-This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no page, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. Every screen belongs to the optional website. Sending messages, nudging tasks and submitting feedback from it require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
+This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no page, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. Every screen but the window that takes a key belongs to the optional website. Sending messages, nudging tasks and submitting feedback from it require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
 
 **Where secrets live**
 
