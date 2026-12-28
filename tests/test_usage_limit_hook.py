@@ -316,19 +316,21 @@ def test_it_is_composed_for_stopfailure_and_stop():
 
 @pytest.fixture
 def no_here_documents(tmp_path):
-    """Shell settings under which bash cannot make a here-document. One that needs a temporary file for it (3.2 to 5.0,
-    and a newer one told to act as 5.0) is given a folder that may be written but not entered."""
-    if os.geteuid() == 0:
-        pytest.skip("root enters any folder")
-    shut = tmp_path / "shut"
-    shut.mkdir()
-    shut.chmod(0o600)
-    env = {"TMPDIR": str(shut), "BASH_COMPAT": "50"}
-    tried = subprocess.run(["bash", "-c", "read -r _ <<A\nx\nA"], env={"PATH": "/usr/bin:/bin", **env},
-                           capture_output=True, timeout=30)
+    """Shell settings under which bash cannot make a here-document: no byte gets into a file, and BASH_COMPAT=5.0 makes
+    a here-document a temporary file, as in the bash 3.2 that macOS ships. The hook's Python is started with the limit
+    lifted, so that it can write its record."""
+    limit = tmp_path / "no-bytes"  # bash reads it before the script
+    limit.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    python = shutil.which("python3", path=_env(None)["PATH"])
+    shim = bindir / "python3"
+    shim.write_text(f'#!/bin/sh\nulimit -S -f "$(ulimit -H -f)"\nexec {shlex.quote(python)} "$@"\n')
+    shim.chmod(0o755)
+    env = {"PATH": f"{bindir}:{_env(None)['PATH']}", "BASH_ENV": str(limit), "BASH_COMPAT": "5.0"}
+    tried = subprocess.run(["bash", "-c", "read -r _ <<A\nx\nA"], env=env, capture_output=True, timeout=30)
     assert tried.returncode != 0, "this bash still makes a here-document, so the test would show nothing"
-    yield env
-    shut.chmod(0o700)
+    return env
 
 
 def test_a_limit_is_recorded_where_no_temporary_file_can_be_made(bot, no_here_documents):
