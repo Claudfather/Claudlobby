@@ -22,29 +22,11 @@ On `claudlobby --json task reviews OWNER/REPO --pr N`:
 
 It resolves each reviewer's latest verdict, not the globally latest verdict, and reports unknown attribution or an unanchored verdict explicitly.
 
-The fleet shares one GitHub identity, so every mechanical source of authorship collapses to the same login: the PR `author` field (18 of 18 recent PRs), the commit author and committer (12 of 12 merged commits, resolved from a host-global gitconfig — and rewritten by squash-merge anyway), and the branch name (18 of 18 encode an issue number, never a bot). There is no GitHub field to read, so the comparison this rung asks for is `x != x`.
+Where the bots share one GitHub login, every mechanical source of authorship on GitHub collapses to it: the PR `author` field (18 of 18 recent PRs), the commit author and committer (12 of 12 merged commits, resolved from a host-global gitconfig — and rewritten by squash-merge anyway), and the branch name (18 of 18 encode an issue number, never a bot). There is no GitHub field to read, so on GitHub the comparison this rung asks for is `x != x`.
 
-**The manager's own authorship needs no detector** — it knows what it wrote. The case this manual check exists for is the third-party one: bot A opens, bot A approves, the manager merges. Nothing visible to that manager distinguishes it from a clean peer review.
+The record of the bot's own `gh pr create` tells them apart. Each post a bot sends with `gh` is recorded with the bot and the link GitHub returned, and `task reviews` gives the bot whose record holds this PR's link as `opened_by`.
 
-On the first two of the three states rung 1 refuses, in the guardrail's order:
-
-Over the 21 PRs created in the current plane epoch, **4 (19%) have no citing report of any kind** — one of them merged.
-
-Historically, authorship depended on prose: **17 of 57 PR-citing task events (29%) carried an empty summary**, and restrictive capture could strip it.
-
-On the third, an author on another fleet:
-
-Measured with the retired report reader: the same PR returned 5 rows under `--fleet ai-platform` and **0 under `--fleet crog-eng-team`**.
-
-On what `fleet reports list` returns:
-
-The public result distinguishes a successful empty `data.items` page from a structured `unavailable` error.
-
-On reading `task reviews` for authorship:
-
-It fetches `number,title,reviews,comments,headRefOid` and the host's review-role report evidence; those identify review verdicts and observed reviewer actors, not the bot that opened the PR.
-
-Measured on a real self-review using the retired state reader: it reported `2 live verdict(s), 1/2 anchored, 0 stale, 0 blocking` even though the PR author had cleared their own work.
+**The case this rung exists for is the third-party one:** bot A opens, bot A approves, the manager merges. Nothing on GitHub distinguishes it from a clean peer review. Measured on a real self-review: the review read reported `2 live verdict(s), 1/2 anchored, 0 stale, 0 blocking` even though the PR author had cleared their own work.
 
 ## Rung 2
 
@@ -112,7 +94,7 @@ The flag needs the full 40-character oid and **fails closed** on anything else (
 
 ## Why --admin
 
-**Why --admin:** Same-identity fleets share one GitHub PAT. Branch protection's "required approvals" check counts only formal `APPROVE` state, which GitHub blocks for same-identity. `--admin` bypasses the branch protection gate — but the **real gate is the peer review verdict**, not GitHub's checkbox. And a verdict is only a gate once rung 1 has attributed it: the same bypass that makes `--admin` necessary is what makes a self-review invisible.
+**Why --admin:** The bots of such a fleet share one GitHub login. Branch protection's "required approvals" check counts only formal `APPROVE` state, which GitHub refuses from the login that opened the PR. `--admin` bypasses the branch protection gate — but the **real gate is the peer review verdict**, not GitHub's checkbox. And a verdict is only a gate once rung 1 has attributed it: the same bypass that makes `--admin` necessary is what makes a self-review invisible.
 
 ## The ruleset survey
 
