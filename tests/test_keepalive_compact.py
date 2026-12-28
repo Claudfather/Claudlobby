@@ -772,7 +772,7 @@ def test_a_fresh_session_gets_its_own_first_prompt_before_any_line(rig, then, ro
     assert _carry_rows(rig) == [row] and _lines(rig) == (row[0] == "sent")
 
 
-@pytest.mark.parametrize("then", ["its-first-prompt-is-in", "the-start-died"])
+@pytest.mark.parametrize("then", ["its-first-prompt-is-in", "the-start-died", "the-mark-is-over-an-hour-old"])
 def test_compact_waits_for_a_fresh_sessions_own_first_prompt(rig, then):
     """The same mark holds /compact back: the request stays, the slot is given back and one row says why."""
     mark = rig.tmp / "state/pane-send/com.k.b1--b1.starting"
@@ -788,12 +788,14 @@ def test_compact_waits_for_a_fresh_sessions_own_first_prompt(rig, then):
         died = subprocess.Popen(["true"])
         died.wait()
         mark.write_text(f"{died.pid}\n")
+    elif then == "the-mark-is-over-an-hour-old":   # and its process ID belongs to one that runs
+        os.utime(mark, (time.time() - 3660,) * 2)
     else:
         mark.unlink()
         (rig.transcripts / "s2.jsonl").write_text(json.dumps(
             {"type": "user", "entrypoint": "cli", "timestamp": _iso(time.time()), "message": {}}) + "\n")
     rig.tick()
-    if then == "the-start-died":
+    if then != "its-first-prompt-is-in":
         assert _sent(rig.keys()) == 1
     else:   # today's rule for a newer session ends the request
         assert _sent(rig.keys()) == 0 and not rig.pending()
