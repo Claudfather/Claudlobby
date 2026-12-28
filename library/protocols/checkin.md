@@ -36,7 +36,9 @@ nothing — it is in the plane. A justified post is fixed in shape: one status
 line, one ask with named options, one pointer (a plane URL or a PR). At most
 one post per check-in — qualifying items across every project coalesce into
 that one message, never one per project; held items wait for the next
-justified post. Never restate a project's tier — point to it.
+justified post. Never restate a project's tier — point to it. An ask about an
+open task is also recorded on that task with `task escalate`: that is what the
+operator sees without Telegram.
 
 For a dispatch decision, commit the decision through `checkin record` first
 (the command is in `/checkin`). The manager then admits new fleet-owned work
