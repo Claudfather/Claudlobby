@@ -4,6 +4,27 @@ This check binds a local operator decision to the update that will publish the f
 
 This mechanism assumes a trusted installation account. Private file modes cannot distinguish processes that share its user ID. Keep these decisions on a host where bot processes cannot write operator files. The operator and an independent reviewer must first verify the native canary results, the portable input set and any allowed host-local substitutions. The updater checks their local decision against its own frozen inputs. It cannot infer a successful trial or reviewer identity from a digest.
 
+## Publish settings on the installed version
+
+On the computer that owns the installation, run `claudlobby config apply` as the operator. It checks pending edits across that installation and leaves the software revision alone. It needs a compatible managed launcher and updater. Use the separate team and member commands for roster changes. An older `host update apply` can also change software.
+
+The command shows the request, installed revision, affected members, changed settings and service order before stopping anything. If everything matches, it exits successfully without a restart. For a proposal, run `claudlobby config diff FINGERPRINT` using the displayed render fingerprint. Compare the protected `state/config.json` with `state/update-work/render/render.json` and its sibling `files/` under the data root. Check the actual rules even when the counts match. Keep these files private. Answer yes only after reviewing that exact proposal. No or Return declines it and leaves the edits in place. End of input leaves the choice open. On an enrolled installation you also need the independent decision described below.
+
+The preview includes effective permission mode changes and any enrollment or removal of the restart notice job after restoration. A session must resume on its original account. If a member switches accounts or the account settings change, the command cannot verify that binding and policy. The command returns `account_review_required` and refuses approval. Decline that request, verify the account separately and restore the reviewed policy before trying again. If an output would change and its previous contents cannot be verified, `output_review_required` also blocks approval. Decline the request and verify the published copy before making a fresh proposal. A changed proposal that has already closed returns `stale` and asks for a new review.
+
+For scripts, `claudlobby config apply --json` returns one version 1 result. A pipe or `--json` never answers the prompt. For `review_needed`, inspect the protected changes using `render` as the fingerprint. Use `request_id` for UUID and `review` for REVIEW in **one** of these commands.
+
+```sh
+claudlobby host update continue --expected-request UUID --approve REVIEW --json
+claudlobby host update continue --expected-request UUID --decline REVIEW --json
+```
+
+Approval waits for completion or an actionable stop. Exit 0 means applied or unchanged, 6 means held, declined, refused or incomplete, 7 means a conflicting request or review, 2 means invalid usage and 130 means interrupted. Inspect `outcome` and `next`. If you lose the reply, use `claudlobby host update status --progress --expected-request UUID` with the original request. An earlier successful update can be current again. A closed proposal can appear as `refused` (exit 6) or `request_changed` (exit 7). In the latter case, look for the closure receipt in `stopped` before starting over. Ctrl-C while watching leaves the worker running. Wait for a running worker. If the settings command ended between reserving and submitting a job, progress checks the same worker twice before recommending continuation. If `next` is `continue` or status calls for continuation, run `claudlobby host update continue --expected-request UUID` with the original request. This also finishes interrupted cleanup. Only after a stale proposal closes should you start a fresh review with `claudlobby config apply`.
+
+A scheduled job can finish during review without changing the approved command or enrollment. The updater checks the inputs again before stopping services. Once stops begin, later edits to fleet and project declarations, copied local library files, templates, voices and host job settings stay pending for the next review. Workers read the mission charter from its original path. A change there can hold restoration on the original request, even inside the local library. The selected account, launch settings and generated files must still pass their live checks.
+
+Both `health_issues` and `incomplete` with `committed: true` mean the settings were saved. Restoration can stop before the first unit restarts. Check the units in `outstanding`. If `next` is `repair`, fix the reported problem before continuing the original request. For a pending restart notice, `next` is `continue`. Neither case needs another settings publication.
+
 ## Enrollment and review
 
 1. With no update pending, the operator creates a private directory at `state/canary-promotion` under the data root, mode `0700`. Keep it in place. Enrollment becomes permanent when the updater first records `promotion` in a prepared request. Check that field in `host update status --full` before relying on the hold. An enrolled computer with no team cannot add a first team through this flow. After enrollment, removing the directory leaves the next update waiting for approval. If an input changes and an untouched update closes, the updater keeps enrollment in `state/canary-promotion-required` before restoring the previous record. This file grants no approval. Existing installations without enrollment keep their usual flow.
@@ -34,7 +55,7 @@ On an enrolled installation a mission edit also goes through review. If the miss
 
 ## Approval for a separate software or settings change
 
-An update with `update_intent` in its full record has a narrower contract. A software change uses the last verified publication, including inherited settings. A settings change uses the installed revision and requires explicit confirmation. The existing canary requirement still applies in both cases. The public commands for choosing these operations are separate work.
+An update with `update_intent` in its full record has a narrower contract. A software change uses the last verified publication, including inherited settings. A settings change uses the installed revision and requires explicit confirmation. The existing canary requirement still applies in both cases. Use `config apply` for the settings change.
 
 For these requests only, compare the service order and effects with the reviewed plan. Include one more field in the approval object. Set `effects` to the exact `review_effects` digest from the held record. It binds the selection, source receipt, previous publication, render and ordered service effects, including parking. A decision for just the render cannot authorize this operation. A stale or withdrawn proposal needs fresh review. Keep the existing decision format for requests without `update_intent`.
 

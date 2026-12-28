@@ -61,11 +61,11 @@ def _at(phase, *done, field=None):
     return record
 
 
-def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere")):
+def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere"), *, final_json=False, settings=False):
     """What a person reads while the update goes through `frames`: (exit status, what is printed, what is on stderr)."""
     left = iter(frames)
 
-    def read(_installation, _expected, _bind):
+    def read(_installation, _expected, _bind, *, settings=False):
         frame = next(left)
         if isinstance(frame, BaseException):
             raise frame
@@ -75,7 +75,7 @@ def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere")):
     monkeypatch.setattr(updater, "_status_now", lambda *_args: {})
     monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: True)
     code = updater._follow_progress(SimpleNamespace(data_root=root), SimpleNamespace(
-        expected_request=REQUEST, watch=True, json=False), stay=True)
+        expected_request=REQUEST, watch=True, json=final_json), stay=True, final_only=final_json or settings)
     return code, *capsys.readouterr()
 
 
@@ -154,6 +154,12 @@ def test_a_good_end_that_was_seen_is_told_even_when_the_record_cannot_be_read_ag
     assert code == 0 and _lines(out)[-1].startswith("The update is done, and all that it had to start is running.")
 
 
+def test_settings_json_waits_without_printing_intermediate_frames(monkeypatch, capsys, terminal):
+    frames = [_frame(_progress_record()), _frame(_done(), "inactive")]
+    assert _follows(monkeypatch, capsys, frames, final_json=True) == (0, "", "")
+    assert terminal.waits == [2]
+
+
 def _bad(kind):
     """An update that ended badly, and the state that its frame has."""
     if kind == "health_issues":
@@ -168,6 +174,24 @@ def _bad(kind):
     record["job_dispatch"]["state"] = "finished"
     record["stage_error"] = {"stage": "quiesce", "detail": "the disk is full"}
     return record
+
+
+@pytest.mark.parametrize("kind", ["health_issues", "interrupted", "refused"])
+def test_settings_recovery_names_the_request_the_updater_accepts(terminal, monkeypatch, capsys, kind):
+    record = dict(_bad(kind), update_intent="settings")
+    command = f"{CONTINUE} --expected-request {record['request_id']}"
+    stopped = updater.stopped_view(record)
+    assert stopped["next"] == command
+    with pytest.raises(updater.NotContinuable):
+        updater._check_selection(record, None, None, None, continuing=True)
+    updater._check_selection(record, None, None, stopped["next"].split()[-1], continuing=True)
+    if kind == "health_issues":
+        assert command in stopped["message"]
+    frame = _frame(record, "inactive", repeated=True)
+    assert command in updater._progress_text(frame)
+    code, out, _ = _follows(monkeypatch, capsys, [frame], record, settings=True)
+    assert code == 6 and command in out
+    assert _follows(monkeypatch, capsys, [frame], record, final_json=True) == (6, "", "")
 
 
 @pytest.mark.parametrize("kind", ["health_issues", "refused", "interrupted"])
@@ -193,6 +217,8 @@ def test_a_run_that_left_no_reason_still_says_what_is_down_and_names_the_way_on(
     record["job_dispatch"]["state"] = "entered"
     frame = _frame(record, "inactive", repeated=True)
     assert (frame["state"], frame["stopped"]) == (kind, None)
+    lost = updater._ended_silently(dict(record, update_intent="settings"))
+    assert lost["next"] == f"{CONTINUE} --expected-request {record['request_id']}"
     code, out, _ = _follows(monkeypatch, capsys, [frame], record)
     assert code == 6 and out.count(CONTINUE) == 1
     if kind == "health_issues":
@@ -235,6 +261,46 @@ def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monk
     monkeypatch.setattr(updater, "stopped_view", lambda _: {"message": said, "next": "claudlobby host update apply"})
     code, out, _ = _follows(monkeypatch, capsys, [_frame(record, "inactive", repeated=True)], record)
     assert (code, out) == (6, said + "\n")
+
+
+@pytest.mark.parametrize("end", ["closed", "health_issues", "restore"])
+def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, end):
+    record = None if end == "closed" else dict(_bad(end), update_intent="settings")
+    if end == "restore":
+        record["phase"] = record["runner_progress"]["phase"] = "restore"
+        record["config_committed"] = True
+        record["stage_error"] = {"stage": "restore", "detail": "private charter changed"}
+        record["consumers"]["sample.timer"]["restore"] = "done"
+        record["consumers"]["sample.service"].update(restore="done", restore_error="private error")
+    monkeypatch.setattr(updater, "_generated_caller", lambda: False)
+    monkeypatch.setattr(updater, "review_settings", lambda *a, **kw: {"target": "a" * 40})
+    monkeypatch.setattr(updater, "apply_or_continue", lambda *a, **kw: {"job": True})
+    monkeypatch.setattr(updater, "read_update", lambda *_: record)
+    monkeypatch.setattr(updater, "UpdateStore", lambda *_: SimpleNamespace(state=tmp_path, load=lambda: record))
+    monkeypatch.setattr(updater, "update_record_stamp", lambda *_: None)
+    monkeypatch.setattr(updater, "_status_now", lambda *_: {})
+    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    monkeypatch.setattr(updater, "_observe_progress", lambda store, rec: dict(
+        key=updater._observation_key(rec), state="inactive", deadline=57, repeated=True))
+    if end == "closed":
+        path = tmp_path / "closed-updates" / f"{REQUEST}.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(request_id=REQUEST, at=141, reason="Still at work.", update_intent="settings")))
+    args = ["--root", str(tmp_path), "host", "update", "continue", "--json",
+            "--expected-request", REQUEST, "--approve", "b" * 64]
+    assert updater._settings_cli(SimpleNamespace(data_root=tmp_path), args, deciding=True) == 6
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["request_id"] == REQUEST
+    if end == "closed":
+        assert (reply["outcome"], reply["next"]) == ("stale", "review")
+    elif end == "restore":
+        assert (reply["outcome"], reply["next"]) == ("incomplete", "continue")
+        assert reply["committed"] is True and reply["outstanding"] == ["lead.service", "sample.service"]
+        assert "private" not in json.dumps(reply)
+    else:
+        assert (reply["outcome"], reply["next"]) == ("health_issues", "repair")
+        assert reply["committed"] is True and reply["outstanding"] == ["lead.service"]
+        assert "it does not start" not in json.dumps(reply)
 
 
 def test_an_update_that_closed_itself_exits_6_and_one_that_was_replaced_7(terminal, monkeypatch, capsys):
