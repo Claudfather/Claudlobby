@@ -186,8 +186,11 @@ def find_guide(paths: Paths, name: str) -> Guide | None:
 
 
 def of_origin(paths: Paths, origin: str) -> Server | Guide | None:
-    """What asks for a key whose ``RequiredVar.origin`` is ``mcp/NAME`` or ``integration/NAME``, or None."""
+    """What asks for a key whose ``RequiredVar.origin`` is ``mcp/NAME`` or ``integration/NAME``, or the login of a bot's
+    ``github`` line, or None."""
     kind, _, name = origin.partition("/")
+    if kind == "github_login":
+        return find_guide(paths, "github")
     return find_server(paths, name) if kind == "mcp" else find_guide(paths, name) if kind == "integration" else None
 
 

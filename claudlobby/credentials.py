@@ -63,7 +63,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import connectors
+from . import connectors, github_login
 from .dotenv import read as read_env_file
 
 
@@ -73,7 +73,7 @@ class Declaration:
 
     var: str
     source: str  # "railway", "github" ...
-    kind: str  # "integration" | "mcp" | "git_credentials" | "telegram" | "project" | "tool"
+    kind: str  # "integration" | "mcp" | "git_credentials" | "github_login" | "telegram" | "project" | "tool"
     equipped_by: list[str] = field(default_factory=list)
 
 
@@ -132,6 +132,9 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     - `git_credentials`: the variable holding each org's push token, labelled
       `git_credentials/<org>` (#2969). The composer registers these as well,
       and the bot's composed git config reads them at push time.
+    - the bot's `github` line: the saved keys that it names as logins,
+      labelled `github_login/<owner>`, or `github_login/*` for the usual one
+      (#3402). Where it names the App, that needs the three variables above.
     - `telegram.token_env`: the variable holding the bot's Telegram token,
       labelled `telegram/<bot>`, unless it names the channel plugin's own
       `TELEGRAM_BOT_TOKEN`, whose home is the channel's own `.env`; the
@@ -169,12 +172,14 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
         needed = list(required_vars(bot, paths))
     except Exception as exc:  # noqa: BLE001 - any failure leaves them unknown
         raise DeclarationsUnreadable(name, exc) from exc
-    if getattr(bot, "github_app", None):
+    if github_login.uses_app(bot):
         needed += [RequiredVar(var, "fleet", None, description, True, None, "mcp/github-app")
                    for var, description in GITHUB_APP_ENV_VARS.items()]
     for org, var in sorted((getattr(bot, "git_credentials", None) or {}).items()):
         needed.append(RequiredVar(var, "fleet", None, f"GitHub token for the {org} org (git push)",
                                   True, None, f"git_credentials/{org}"))
+    for owner, var in (line.keys if (line := github_login.named(bot)) else {}).items():
+        needed.append(RequiredVar(var, "fleet", None, github_login.key_for(owner), True, None, f"github_login/{owner}"))
     telegram = getattr(bot, "telegram", None)
     if telegram and telegram.token_env and not telegram.token_env_is_self_referential:
         needed.append(RequiredVar(telegram.token_env, "bot", None, "Telegram bot token",
@@ -311,14 +316,14 @@ def declared_for_fleet(fleet, paths) -> tuple[Declared, set[str]]:
         found.unread |= getattr(needs, "unread", {})
         for req in needs:
             # The walk labels its ORIGIN "integration/<name>", "mcp/<name>",
-            # "git_credentials/<org>", "telegram/<bot>", "project/<key>" and "tool/<name>". Split on that
+            # "git_credentials/<org>", "github_login/<owner>", "telegram/<bot>", "project/<key>" and "tool/<name>". Split on that
             # rather than testing membership in the equipped-integration set,
             # which silently mislabelled every integration var as mcp because
             # the prefixed string never matched a bare name. Read `.origin`,
             # never `.source` — since #1214 the latter is the resolver
             # descriptor and would partition to garbage.
             kind, _, short = req.origin.partition("/")
-            if kind not in ("integration", "mcp", "git_credentials", "telegram", "project", "tool"):
+            if kind not in ("integration", "mcp", "git_credentials", "github_login", "telegram", "project", "tool"):
                 kind, short = "mcp", req.origin
             # A tool can have the name of a connector, and is still another thing that needs it.
             key = (req.name, req.origin if kind == "tool" else short)

@@ -541,6 +541,8 @@ resolution.
 
 ### `fleet.defaults.git_credentials` / `bots.<name>.git_credentials`
 
+The bot's `github` line can name one login for `gh` and `git` alike instead: see [The GitHub login of a bot](#the-github-login-of-a-bot). This setting is about `git` alone, and works as before for a bot whose line names no login.
+
 Maps a **GitHub org** to the **name of the env var** holding that org's token. Declarable
 fleet-wide under `defaults:` and overridable per bot; the two are merged per-org (a bot adds an
 org without restating the fleet's).
@@ -574,6 +576,8 @@ from the process env at push time, so the composed file carries no secret. See t
 contract in [`environment-variables.md`](environment-variables.md).
 
 ### `fleet.defaults.github_app` / `bots.<name>.github_app`
+
+A bot whose `github` line names its login ([The GitHub login of a bot](#the-github-login-of-a-bot)) reads only `slug` and `bot_user_id` here, for its commits as the App. `orgs:` can't stand beside such a line. What follows is about a bot without one.
 
 GitHub App git-auth routing (App-auth P3, epic #1270 — dormant by default; declaring nothing
 composes nothing, byte-identical to before the feature existed). Declarable fleet-wide and
@@ -655,6 +659,31 @@ connectors:
 A bot has the team's connectors (`defaults.connectors`) and its own. When both name a service, the bot has its server if one of the two lines gives it, with the `instances:` of the team's line when that one does. `config validate` names a line that another one overrules (`connector-overruled`): accounts that the bot doesn't get, or `server: false` for a service whose server the bot gets from the team all the same. The order of a list means nothing. An entry that can't be read is refused, with its place in the list. When a service has a guide, its server never comes without it.
 
 **Several accounts of one service.** Each name in `instances:` gives one server in `.mcp.json`. For `notion: {instances: [default, work]}` they are `notion` and `notion-work`. Each has keys of its own: `default` keeps the service's prefix (`NOTION_TOKEN`), and `work` has `NOTION_WORK_` (`NOTION_WORK_TOKEN`). Set each in `.env`. The [Notion guide](integrations/notion-integration.md) shows a whole example.
+
+#### The GitHub login of a bot
+
+The `github` line can name the login that the bot's `gh` and `git` both use, and another one for some owners of repositories. Write one of these:
+
+```yaml
+connectors:
+  - github: {login: computer}             # this computer's own sign-in
+  - github: {login: app}                  # the team's GitHub App
+  - github: {login: {key: ACME_TOKEN}}    # one saved key, by its name
+  - github:                               # one login, and others for some owners
+      login: computer
+      owners: {OneOrg: app, OtherOrg: {key: OTHER_TOKEN}}
+```
+
+- **Only that login counts.** When it fails, `gh` and `git` stop there. No other login takes its place, and a `GH_TOKEN` or `GITHUB_TOKEN` that the bot also has is not used, unless the line names it. Only an address that stays SSH goes past it, see below.
+- **The team's line and the bot's.** A bot's line that names a login takes the place of the team's, whole. So write in it every owner who has another login. `- github` alone keeps the team's line. `login:` is needed in every such line: without it, nobody chose the login for the other owners.
+- **Which owner counts.** For `git` it is the owner in the address. For `gh` it is the owner that the call names, or that of the repository it runs in. A call about an account or a gist, or a search that names no owner, has the usual login. An owner inside a search text (`repo:OneOrg/site`) isn't seen, so add `--owner`. A command of your own (`gh alias`) counts as one about the repository it runs in. Capitals and small letters make no difference, as on GitHub. `git` refuses an address such as `Any/../OneOrg/site`, which hides whose repository it is about. A `gh api` call that names a repository by its number has the usual login, and one to GraphQL has that of its `owner` field, without one that of its `login` field, or else that of the repository it runs in. A search in the repositories of several owners doesn't run, nor does a query with several such fields that differ: make a call for each owner. A command that works on two repositories, such as `gh issue transfer`, still has one login.
+- **The App** keeps its facts where they are: `slug` and `bot_user_id` in `github_app:`, and the three `GITHUB_APP_*` values in `.env`. With both facts, commits have the App's email: every commit when `login: app` makes it the usual login, also for an owner with another login, and else those in the repositories of its owners.
+- **A key** is saved with `claudlobby --fleet TEAM connector keys set NAME`. The one of a single owner can't be called `GH_TOKEN` or `GITHUB_TOKEN`, which `gh` would use for every owner.
+- **SSH.** With `login: computer` and no other owners, `git` works as you have set it up on this computer, SSH included. An App or a key works over HTTPS alone. So with any other line, `git` reaches GitHub over HTTPS for every owner, and this computer's sign-in is then the one of `gh`. That holds for these SSH addresses too: `git@github.com:…`, `github.com:…`, `ssh://git@github.com/…`, `ssh://github.com/…`, `ssh://git@github.com:22/…`, the same five of `gist.github.com`, and an `ssh://` one with the user `git` at GitHub's other host, `ssh.github.com`, with port 443 or none. Any other stays SSH and signs in with your SSH key, such as one with a host name from your SSH settings (`git@github-work:OneOrg/site`), with capitals in the host's name, or with a short name that you gave GitHub in your git settings (`gh:OneOrg/site`). So does an HTTPS address that a git setting turns into SSH, when that setting is for one owner or repository, or stands in the system-wide settings and is for all of GitHub: `config validate` names such a setting.
+- **No GitHub server.** The bot gets the guide of `github` and not its MCP server, which would post with a login of its own.
+- **One place.** `git_credentials:`, `orgs:` of `github_app:` and the connector `github-app` name a login too. Beside such a line they are refused, also from `defaults:`, and the message says which.
+
+`connector keys list` shows the login of every bot. A change reaches a running bot at its next restart. One limit: with `login: computer` and no other owners, `git` still takes a `GH_TOKEN` that stands in a Claude settings file, so keep none there.
 
 **A fleet's own files.** A server or a guide of the fleet's own (`library/mcp/<name>.json`, `library/integrations/<name>.md` in its overlay) is listed by its name in the same way, and replaces the shipped half of that name. A guide in a folder is `dir/name`, and `dir/` stands for every guide in that folder.
 
@@ -1361,6 +1390,8 @@ rung reports the state of a checkout claudlobby does not own.
 - **Hard fail** — a leftover `runtime:` key (bot or `defaults:`) whose value is not the bot's `agent_cli` (warn, `retired-key`, when it matches)
 - **Warn** — bot references a `skill` / connector / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)
 - **Warn** — the fleet's own copy of a shared skill lacks entries of the shared skill's `tool_grants`, `ask_grants` or `deny_grants` (`skill-grants`). The copy replaces the shared skill whole, so its bots do not get them from the skill
+- **Hard fail** — a bot's `github` line names its login and another setting names one too, it names one for some owners alone, or the line can't be read. A token written there is refused, and the message doesn't repeat it
+- **Warn** — the GitHub login of a `github` line lacks its key or one of the App's three values, its commits would have no name and email, or a rule in this computer's git settings sends GitHub addresses to SSH, where no key or App can sign in
 - **Warn** — MCP fragment references an env var (`${FOO}`) that's not set in the current environment
 - **Warn** — `voice:` path doesn't resolve
 - **Warn** — `telegram.token_env` env var not set

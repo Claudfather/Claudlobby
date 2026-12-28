@@ -234,6 +234,7 @@ NOT_CHECKED = {  # (parser, mapping): the words the guide's "Not checked" senten
 REFUSED = {  # the parser refuses a key it does not know
     ("_coerce_bot_system_defaults", "raw"), ("_parse_isolation", "raw"), ("_parse_github_app", "raw"),
     ("_merge_github_app", "merged"), ("_parse_projects", "entry"), ("_parse_projects", "origin"), ("_connectors_of", "more"),
+    ("_github_line", "more"), ("_github_login", "raw"),
 }
 ELSEWHERE = {
     ("_connectors_of", "holder"),  # a bot or the defaults, which TIES has
