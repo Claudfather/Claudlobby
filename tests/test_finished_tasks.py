@@ -105,6 +105,47 @@ def test_a_row_has_the_bots_words_its_links_and_the_review_that_was_recorded(tea
     assert plain["links"] == {"pr_url": None, "pr_role": None, "artifacts": [], "issues": []}
 
 
+def test_the_review_is_that_of_the_teams_own_checkers_whatever_they_are_called(team, read, monkeypatch):
+    fleet = team.lead.context.fleet
+    names = ("prue", "rhea")
+    actors = {name: tasks.TaskActor(resolve_party(team.conn, f"bot:example/{name}", now=DAY, fleet_uid=team.lead.fleet_uid),
+                                    f"bot:example/{name}") for name in names}
+    team.lead = replace(team.lead, bots={**team.lead.bots, **actors}, context=replace(team.lead.context, fleet=replace(
+        fleet, bots={**fleet.bots, **{name: replace(fleet.bots["worker"], bot_id=name) for name in names}})))
+    task = tasks.admit(team.lead, str(uuid4()), title="Add the prices")
+    given = tasks.assign(team.lead, str(uuid4()), task.task_id, bot_id="prue")
+    for name, words in (("prue", f"CHANGES {COMMIT}"), ("rhea", f"APPROVE {COMMIT}")):
+        if name == "rhea":
+            given = tasks.reassign(team.lead, str(uuid4()), task.task_id, bot_id="rhea", reason="Look too.")
+        tasks.progress(replace(team.lead, caller=actors[name]), str(uuid4()), given.assignment_id,
+                       ReportPayload("progress", summary=words))
+    end(team, "", task=tasks.reassign(team.lead, str(uuid4()), task.task_id, bot_id="worker", reason="Put it in."))
+    assert read()["finished"][0]["review"] is None, "the settings can't be read: only a bot called reviewer is known"
+    known = {"example": {"rhea"}}
+    monkeypatch.setattr(view, "team_checkers", lambda root, installation: known)
+    review = read()["finished"][0]["review"]
+    assert (review["by_alias"], review["verdict"], review["commit"]) == ("bot:example/rhea", "approve", COMMIT)
+    known["example"] = {"prue", "rhea"}
+    review = read()["finished"][0]["review"]
+    assert (review["by_alias"], review["verdict"]) == ("bot:example/prue", "changes")
+
+
+def test_who_checks_a_teams_work_comes_from_the_committed_settings(monkeypatch, tmp_path):
+    from claudlobby import active_config
+    from claudlobby.config_plan import PlanError
+    from claudlobby.plane.mission_read import team_checkers
+    shop = "fleet:\n  bots:\n    kay:\n    prue:\n      role: reviewer\n    ivo:\n      role: engineer\n"
+    older = "fleet:\n  bots:\n    lead: {}\n    reviewer: {}\n"
+    monkeypatch.setattr(active_config, "read_current_config",
+                        lambda root, installation: {"fleets": {"shop": {"fleet": shop}, "older": {"fleet": older}}})
+    assert team_checkers(tmp_path, object()) == {"shop": {"prue"}, "older": {"reviewer"}}
+
+    def unreadable(root, installation):
+        raise PlanError("unreadable")
+    monkeypatch.setattr(active_config, "read_current_config", unreadable)
+    assert team_checkers(tmp_path, object()) == {} == team_checkers(tmp_path, None)
+
+
 def test_words_a_team_keeps_private_say_so_and_so_do_its_links(team, read):
     (team.lead.root / "state/plane/capture.json").write_text('{"*": "metadata"}')
     end(team, "Add the prices")

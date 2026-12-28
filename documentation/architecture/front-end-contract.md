@@ -220,7 +220,8 @@ not when that was recorded. A task ends once, so it is in the list once.
   in the last two means that no report can be shown, never that there were no links. A bot wrote them and any kind of address is
   possible: make a link only of one that starts with `https://`.
 - `review` has `by_alias`, `verdict` (`approve`, `changes` or `unclear`), `at` and the `commit` judged last. Only a review
-  by a bot called exactly `reviewer`, on this task, is found. So null never means that nobody checked: another bot may
+  by a bot that checks the team's work, on this task, is found: one with the role `reviewer`, or one called `reviewer`
+  that has no role of its own. So null never means that nobody checked: another bot may
   have, or the team keeps its words private. With null, say nothing. Nothing records which commit the task ended with, so
   say "checked by", never that the finished work is what was checked.
 - **Finished is what the bot says,** not that it is right or that it is live.
@@ -746,7 +747,7 @@ or are one look at something that moves. Every example file lists its own under 
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
 | a thread's task | Found by following replies back. |
 | busy percentages, `idle_since` | Added up from heartbeats. `idle_since` is null unless the last one was idle. |
-| `review.verdict` | Read off the first line of the reviewer's newest report that names this commit. |
+| `review.verdict` | Read off the first line of a checker's newest report that names this commit. Of several checkers the one that asks for changes goes first, else the newest. The bot that asks for the merge never counts. |
 | `copies` | A look at the bot's own folder, at that moment. |
 | `bots` counts | They include names nobody declared. |
 | `answerable` | Whether a card could be shown when asked, true or false. The answer run checks again. |
