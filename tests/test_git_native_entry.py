@@ -135,11 +135,12 @@ def test_keepalive_job_binds_the_admitted_roster(native, native_shell):
     assert refused.returncode == 6 and "roster" in refused.stderr and not refused.stdout
 
 
-def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path):
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path, scheduled):
     from claudlobby.installation import InstallationError, sweep_roster
 
     installation, _, snapshot, save, _, _ = native
-    roots = {"example": installation.data_root / "local/example", "other": tmp_path / "external"}
+    roots = {"example": installation.data_root / "local/example", "alpha": tmp_path / "external"}
     template = snapshot["units"].pop()
     snapshot["identities"] = {"fleets": {}}
     for fleet, root in roots.items():
@@ -161,6 +162,14 @@ def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path):
         snapshot["units"].append(dict(template, scope="bot", phase="bots", fleet=fleet, bot="worker",
             working_directory=str(directory), environment=env,
             admission=dict(template["admission"], unit=label, mode="exec", argv=list(argv), command=command)))
+        # A dormant external job and an enrollment on the other platform cannot report here.
+        command = [str(installation.cli), "--root", str(installation.data_root), "--fleet", fleet, "fleet", "pulse"]
+        label = f"{fleet}.fleet-pulse"
+        argv = wrap_unit_argv(env, unit=label, phase="producers", mode="oneshot", argv=command)
+        for platform in ("Darwin", "Linux"):
+            snapshot["units"].append(dict(template, scope="fleet", fleet=fleet, platform=platform, environment=env,
+                enroll=platform != template["platform"] or (scheduled and fleet == "example"),
+                admission=dict(template["admission"], unit=label, argv=list(argv), command=command)))
     save()
     for fleet, root in roots.items():
         pulse = sweep_roster(installation, snapshot).environment(fleet, str(root))
@@ -168,7 +177,9 @@ def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path):
         assert pulse == keepalive
         assert pulse["CLAUDLOBBY_SWEEP_BOTS"] == "worker"
         assert pulse["CLAUDLOBBY_SWEEP_GENERATION"] == snapshot["fingerprint"]
-    external = roots["other"]
+        assert pulse["CLAUDLOBBY_SWEEP_FIRST"] == ("example" if scheduled else "alpha")
+        assert "alpha.worker=alpha/worker" in pulse["CLAUDLOBBY_SWEEP_UNITS"].splitlines()
+    external = roots["alpha"]
     external.rename(tmp_path / "moved")
     external.symlink_to(tmp_path / "moved", target_is_directory=True)
     with pytest.raises(InstallationError, match="roster"):

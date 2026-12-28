@@ -1195,6 +1195,7 @@ class SweepRoster:
     generation: str
     teams: dict[str, tuple[Path, tuple[str, ...]]]
     owners: dict[str, str]
+    reporter: str | None = None
 
     def environment(self, fleet, root):
         if fleet not in self.teams or str(self.teams[fleet][0]) != root:
@@ -1202,7 +1203,7 @@ class SweepRoster:
         return {"CLAUDLOBBY_FLEET": fleet, "FLEET_NAME": fleet,
                 "CLAUDLOBBY_SWEEP_GENERATION": self.generation,
                 "CLAUDLOBBY_SWEEP_BOTS": "\n".join(self.teams[fleet][1]) or "-",
-                "CLAUDLOBBY_SWEEP_FIRST": min(self.teams),
+                "CLAUDLOBBY_SWEEP_FIRST": self.reporter or min(self.teams),
                 "CLAUDLOBBY_SWEEP_UNITS": "\n".join(f"{label}={owner}" for label, owner in self.owners.items())}
 
 
@@ -1298,10 +1299,17 @@ def sweep_roster(installation, snapshot, *, native_fleet=None):
                 if label in owners:
                     raise ValueError()
                 owners[label] = f"{fleet}/{bot}"
+        # Host events need a team whose pulse runs here. Keep one reporter
+        # for manual sweeps when no nonempty team has an enrolled pulse.
+        nonempty = {fleet for fleet, (_, bots) in teams.items() if bots}
+        scheduled = {row["fleet"] for row in snapshot["units"]
+                     if row["platform"] == host_platform and row["enroll"] is True
+                     and recovery_job(installation, row) == "fleet-pulse"}
+        reporter = min((scheduled & nonempty) or nonempty, default=None)
         generation = snapshot["fingerprint"]
         if _committed_snapshot(installation)["fingerprint"] != generation:
             raise ValueError()
-        return SweepRoster(generation, teams, owners)
+        return SweepRoster(generation, teams, owners, reporter)
     except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
         raise InstallationError("published supervision roster unavailable, ambiguous or changed") from exc
 
