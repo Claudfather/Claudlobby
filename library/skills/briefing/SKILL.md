@@ -51,7 +51,7 @@ Section vocabulary — what each renders (drawing from whichever equipped source
 
 ## Data sources
 
-Pull **only** the sources named in `BRIEFING_SOURCES`, and **only** those whose integration is actually equipped on this bot. Each source is an equipped integration / MCP server — e.g. `github`, `gmail`, `google-calendar`, `notion`, `slack` — named as it appears in the bot's `integrations`/`mcp` config. What each provides is self-evident from its name; the section vocabulary above defines how that data is grouped for display.
+Pull **only** the sources named in `BRIEFING_SOURCES`, and **only** those whose integration is actually equipped on this bot. Each source is an equipped integration / MCP server — e.g. `github`, `gmail`, `google-calendar`, `notion`, `slack` — named as it appears in the bot's `connectors:` list. What each provides is self-evident from its name; the section vocabulary above defines how that data is grouped for display.
 
 **Skip-if-absent.** If a listed source's integration isn't reachable on this bot (its MCP server isn't equipped), skip it silently in the body and name it in **one footer line**: `(skipped: <sources> — not equipped)`. Never fabricate a section for a source you couldn't reach.
 

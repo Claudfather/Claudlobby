@@ -23,13 +23,15 @@ from time import monotonic, time
 
 from . import dotenv, env_tiers
 from .composer import account_settings_path
-from .config import telegram_handle
+from .config import load_all_host_jobs, telegram_handle
 from .config_install import change_effect
 from .connector_changes import _LOOK_S, _channel_file, _settings_files
 from .directory import published_directory
 from .directory_observations import observe_sessions
+from .git_update import read_update
 from .paths import managed_settings_path
 from .published_state import _ALWAYS_DIFFER, ChangesNotLive, require_live
+from .update_job import RESTART_NOTICE_JOB, restart_notice_on
 
 #: What `start-bot.sh` writes into the bot's folder just before the session begins, which then reads its files anew.
 #: Only a start writes it, and only after the session before is gone. A stop removes it.
@@ -43,7 +45,7 @@ _START_S = 60
 def something_to_do(root) -> str | None:
     """What an update to the installed version would take in, as a sentence, or None when that is nothing."""
     directory = published_directory(root)
-    return _files(directory) or _bots(directory)
+    return _files(directory) or _restart_notice(directory) or _bots(directory)
 
 
 def _files(directory) -> str | None:
@@ -65,6 +67,22 @@ def _files(directory) -> str | None:
                 and change_effect(change) != "unchanged"):
             return f"An update would write {target} anew."
     return None
+
+
+def _restart_notice(directory) -> str | None:
+    """Whether the end of an update would put the notice of a restart in or take it away. Its unit is in no file that
+    an update renders, so the last update's record says what the setting was then, and whether that was done. A change
+    that was refused did nothing about it, and doesn't say how the update before it left the job."""
+    record = read_update(directory.package.installation) or {}
+    acted = record.get("restart_notice")
+    if acted is None:
+        return None
+    if acted["on"] != restart_notice_on(load_all_host_jobs()):
+        return f"The setting of {RESTART_NOTICE_JOB} changed since the last update."
+    if acted.get("job") in ("in place", "off") or record.get("mission_refused"):
+        return None
+    left_undone = f"put {RESTART_NOTICE_JOB} in" if acted["on"] else f"take {RESTART_NOTICE_JOB} away"
+    return f"The last update could not {left_undone}."
 
 
 def _bots(directory) -> str | None:
@@ -148,12 +166,12 @@ def _written_for(snapshot, folder) -> list[Path]:
 
 
 @cache
-def _claude(root, installation, library, given) -> Path | None:
+def _claude(root, installation, library, given, timeout: float = 30) -> Path | None:
     """The Claude Code that a start takes, by the one rule for it (``fleet_claude_path`` in ``lib-common.sh``)."""
     env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "CLAUDLOBBY_ROOT": str(root),
            "CLAUDLOBBY_INSTALLATION": str(installation), "CLAUDE_BIN": given}
     found = subprocess.run(["/bin/bash", "-c", '. "$1" >/dev/null 2>&1; fleet_claude_path', "-", str(library)],
-                           env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+                           env=env, capture_output=True, text=True, timeout=timeout).stdout.strip()
     return Path(found) if found and os.path.exists(found) else None
 
 

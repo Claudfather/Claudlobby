@@ -78,15 +78,35 @@ class Host:
                 conf += f"MANAGER_TMUX={manager[1]}\nMANAGER_TMUX_SOCKET={manager[0]}\n"
             (bot / "bot.conf").write_text(conf)
 
-    def sweep(self, fleet: str, **extra):
+    def launch(self, fleet: str, *, prepare=False, **extra):
         env = {"PATH": f"{self.bin}:/usr/local/bin:/usr/bin:/bin", "HOME": str(self.root / "home"),
                "LANG": "C.UTF-8", "CLAUDLOBBY_ROOT": str(self.root), "FLEET_NAME": fleet,
                "PLANE_EMIT_DISABLED": "0", "EMIT_CAPTURE": str(self.capture), "TG_CAPTURE": str(self.tg),
                "TMUX_TMPDIR": str(self.tmux), "BROWSER_SCAN_PROC": str(self.proc.root), **extra}
         (self.root / ".claudlobby-harness-root").write_text(str(self.root.resolve()))
-        result = subprocess.run([sys.executable, str(REPO / "harness/compose.py"), "--root", str(self.root),
-             "--fleet", fleet, "--pulse", "--native-dir", str(self.lib), "--record-plane"], env=env,
-                                capture_output=True, text=True, errors="replace", timeout=300)
+        command = [sys.executable, str(REPO / "harness/compose.py"), "--root", str(self.root),
+                   "--fleet", fleet, "--prepare-runtime" if prepare else "--pulse",
+                   "--native-dir", str(self.lib), "--record-plane"]
+        if hasattr(self, "published"):
+            command = [self.published, "--root", str(self.root), "--fleet", fleet, "fleet", "pulse"]
+        return subprocess.run(command, env=env, capture_output=True, text=True, errors="replace", timeout=300)
+
+    def prepare(self, fleet="F"):
+        result = self.launch(fleet, prepare=True)
+        assert result.returncode == 0, result.stderr
+        self.published = result.stdout.strip().splitlines()[-1]
+
+    def pending(self):
+        self.prepare()
+        self.fleet("A", "com.pending", ["pending"])
+        team = self.root / "local/G"
+        (team / "fleet.yaml").write_text("fleet:\n  name: G\n  bots:\n    pending:\n")
+        stale = team / "runtime/bots/zz"
+        stale.mkdir()
+        (stale / "bot.conf").write_text("BOT_SERVICE=com.u.g1\nMANAGER_TMUX=stale\nMANAGER_TMUX_SOCKET=stale\n")
+
+    def sweep(self, fleet: str, **extra):
+        result = self.launch(fleet, **extra)
         assert result.returncode == 0, result.stderr[-3000:]
         return result
 
@@ -173,6 +193,7 @@ def test_render_scopes_and_young_browsers_are_not_reported(host):
 def test_one_report_per_browser_on_a_host_of_two_fleets(host):
     host.fleet("F", "com.t", ["b1", "b2"])
     host.fleet("G", "com.u", ["g1", "g2"])
+    host.pending()
     _browser(host, 1000, _left_by(host, "com.u.g1.service"), f"{APP}/app-org.chromium.Chromium-1000.scope")
     host.proc.add(948, 1, "/usr/lib/systemd/systemd", "/user.slice/user-1000.slice/user@1000.service/init.scope")
     _browser(host, 2000, 948, "/user.slice/user-1000.slice/session-2.scope")

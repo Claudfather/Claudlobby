@@ -1039,7 +1039,7 @@ def equip_bot_with_mcp(fleet_dir: Path, fragments: dict[str, dict | None]) -> Pa
     before = fy.read_text()
     after = before.replace(
         "    lead:\n      expertise: [orchestration]\n",
-        f"    lead:\n      expertise: [orchestration]\n      mcp: [{', '.join(fragments)}]\n",
+        f"    lead:\n      expertise: [orchestration]\n      connectors: [{', '.join(fragments)}]\n",
     )
     assert after != before, (
         "MINIMAL_FLEET_YAML indentation changed — equip_bot_with_mcp no longer equips the bot"

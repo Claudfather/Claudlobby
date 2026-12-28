@@ -19,11 +19,12 @@ import pytest
 from claudlobby.config import (
     BotConfig,
     FleetConfig,
-    McpEntry,
+    ConnectorEntry,
     PluginsConfig,
     TelegramConfig,
     ToolPermissionsConfig,
 )
+from claudlobby.github_login import APP, COMPUTER, Login
 from claudlobby.freshbox import (
     Finding,
     _sourced_ask_rules,
@@ -225,7 +226,7 @@ def test_sourced_ask_rules_are_the_ask_lists_of_skills_and_integrations(tmp_path
         name="w",
         expertise=["eng"],
         skills=["probe"],
-        mcp=[McpEntry(name="ledger", instances=["prod"])],
+        connectors=[ConnectorEntry(name="ledger", instances=["prod"])],
     )
 
     asked = _sourced_ask_rules(bot, _fleet({"w": bot}, manager="w"), paths)
@@ -363,7 +364,7 @@ def test_rich_multisource_bot_audits_clean(tmp_path):
         bot_id="rich",
         name="rich",
         expertise=["eng"],
-        integrations=["github"],
+        connectors=[ConnectorEntry("github", server=False)],
         guardrails=["safe"],
         telegram=TelegramConfig(handle="rich_bot"),
     )
@@ -1232,6 +1233,25 @@ class TestGithubAppFreshbox:
         finds = self._audit(tmp_path, bot, monkeypatch, key_mode=0o600, operator=False)
         include = [f for f in finds if "does not exist" in f.detail and "include" in f.detail]
         assert include and all(f.severity == "fail" for f in include), finds
+
+
+    @pytest.mark.parametrize("login, owners, include, key, gh", [
+        (COMPUTER, {}, None, False, False),
+        (COMPUTER, {"OneOrg": APP}, "fail", True, True),
+        (APP, {"OneOrg": COMPUTER}, "warn", True, False),
+        (Login("key", "ONE_KEY"), {}, "fail", False, False),
+    ])
+    def test_a_github_line_says_what_the_bot_leans_on(self, tmp_path, monkeypatch, login, owners, include, key, gh):
+        """The App's facts can stand in ``defaults:`` for a bot whose line doesn't name the App."""
+        import claudlobby.composer as comp
+
+        monkeypatch.setattr(comp, "_resolve_gh_executable", lambda: "/usr/bin/gh")
+        bot = self._bot(tmp_path, slug="my-app", bot_user_id=7)
+        bot.connectors = [ConnectorEntry("github", server=False, login=login, owners=owners)]
+        finds = self._audit(tmp_path, bot, monkeypatch, key_mode=0o600, operator=False)
+        assert [f.severity for f in finds if "include" in f.detail and "does not exist" in f.detail] == [include] * bool(include)
+        assert any("App private key" in f.detail for f in finds) == key
+        assert any("/usr/bin/gh" in f.detail for f in finds) == gh
 
 
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — private selected root

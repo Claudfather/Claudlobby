@@ -149,6 +149,21 @@ def test_a_background_command_is_named_by_its_program_and_never_by_its_arguments
     assert look(_screen("⏵⏵ auto mode on · 2 background tasks")) == "background_command\t"
 
 
+MODE = "⏵⏵ auto mode on (shift+tab to cycle)"
+
+
+@pytest.mark.parametrize("footer, waits", [
+    (f"{MODE} · ← 1 agent", "none"), (f"{MODE} · ← 12 agents", "none"), (f"{MODE} · ← 99+ agents", "none"),
+    (f"{MODE} · ← 2 done", "none"),
+    (f"{MODE} · 1 agent", "background_command\t"),
+    (f"{MODE} · 1 shell · ← 1 agent", "background_command\t"),
+    (f"{MODE} · ← 1 agent · 1 shell", "background_command\t"),
+    (f"{MODE} · 2 agents · ← 2 agents", "background_command\t")])
+def test_other_sessions_that_wait_for_their_person_never_keep_a_stop_waiting(look, footer, waits):
+    """The item with the left arrow counts the background sessions of the whole login (Claude Code's page "agent view")."""
+    assert look(_screen(footer)) == waits
+
+
 def test_a_count_in_the_answer_or_in_a_hint_is_no_background_command(look):
     assert look("● 2 tasks are left.\n" + _screen("⏵⏵ auto mode on", box='❯ Try "run 3 tasks"')) == "none"
 
@@ -156,7 +171,8 @@ def test_a_count_in_the_answer_or_in_a_hint_is_no_background_command(look):
 def _send(tmp_path, *, accepted=""):
     return subprocess.run(
         ["/bin/bash", "-c", '. "$1/lib-common.sh"; pane_await_input_box() { printf reached; }; '
-         'pane_capture() { return 1; }; _pane_send_payload() { echo typed; return 1; }; '
+         'pane_capture() { printf "❯ \\n"; }; _pane_leave_mode() { :; }; '
+         '_pane_send_payload() { echo typed; return 1; }; '
          f'pane_send_verified {LABEL} worker hello', "send", str(NATIVE)],
         env=constructed_env(CLAUDLOBBY_ROOT=str(tmp_path),
                             PANE_SEND_ACCEPTED=accepted),

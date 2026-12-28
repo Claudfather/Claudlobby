@@ -377,7 +377,8 @@ def _scan():
 
 def _footprint(d: Path):
     """(proportional resident KiB, proportional swapped KiB) of one process:
-    smaps_rollup's Pss and SwapPss, else status's VmRSS and VmSwap, else (0, 0)."""
+    smaps_rollup's Pss and SwapPss, else status's VmRSS and VmSwap, else (0, 0).
+    `fleet status` counts a session's memory with it (claudlobby/session_process.py)."""
     for name, keys in (("smaps_rollup", ("Pss:", "SwapPss:")), ("status", ("VmRSS:", "VmSwap:"))):
         found = {}
         for line in (_scan()._read(d / name) or "").splitlines():

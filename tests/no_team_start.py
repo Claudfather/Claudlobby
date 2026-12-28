@@ -16,6 +16,7 @@ from contextlib import contextmanager, redirect_stderr, suppress
 from copy import copy, deepcopy
 from dataclasses import replace
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -69,12 +70,12 @@ def nobody_reads():
 
 
 def default_on_jobs() -> set[str]:
-    """Every host job the shipped system.yaml switches on."""
+    """Every host job the shipped system.yaml switches on, but the updater's own unit, which has no script."""
     jobs = yaml.safe_load((REPO / "claudlobby/system.yaml").read_text())["host"]["jobs"]
     return {
         name
         for name, item in jobs.items()
-        if (item or {}).get("enroll", True) is not False
+        if (item or {}).get("enroll", True) is not False and (item or {}).get("unit") != "updater"
     }
 
 
@@ -109,8 +110,24 @@ class Native:
         self.calls = []
 
     def read(self, function, *args):
-        assert function == "svc_inventory_catalog", function
-        return f"manager\tLinux\ndirectory\t{self.directory}\n"
+        if function == "svc_inventory_catalog":
+            return f"manager\tLinux\ndirectory\t{self.directory}\n"
+        # The end of an update looks at the notice of a restart that it has just put in, and at nothing else.
+        target = args[-1]
+        assert target.startswith("com.claudlobby.update.restart."), (function, target)
+        installation = self.package.installation
+        updater = str(installation.bin / "claudlobby-update")
+        argv = [updater, "_restart-notice"]
+        if function == "svc_inventory_state":
+            return self.state(self.directory / target, target)
+        if function == "svc_update_job_exec":
+            return json.dumps({"type": "a(sasbttttuii)", "data": [[updater, argv, False, 0, 0, 0, 0, 0, 0, 0]]})
+        assert function == "svc_inventory_properties", function
+        return "\n".join(f"{key}={value}" for key, value in {
+            "Id": target, "LoadState": "loaded", "ActiveState": "inactive", "UnitFileState": "enabled",
+            "FragmentPath": self.directory / target, "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "",
+            "TriggeredBy": "", "WorkingDirectory": installation.directory, "Environment": "",
+            "ExecStart": f"{{ path={updater} ; argv[]={' '.join(argv)} ; }}"}.items())
 
     def state(self, installed, target):
         if target in self.states:
@@ -136,6 +153,11 @@ class Native:
             if os.path.lexists(args[0]):
                 return SimpleNamespace(returncode=3, stdout="", stderr="still has a definition")
             self.states.pop(args[1], None)
+        elif function == "svc_restart_notice_enable_exact":
+            output = "enabled"
+        elif function == "svc_restart_notice_remove_exact":
+            Path(args[0]).unlink()
+            output = "removed"
         elif function in {"svc_inventory_state", "svc_activation_snapshot"}:
             output = self.state(args[0], args[1])
         elif function == "svc_activation_quiet":
@@ -421,6 +443,7 @@ class Case:
         initialization=None,
         convert_sealed=False,
         mission_owner=False,
+        require_basis=False,
     ):
         """One application stage, as update_entry.main runs it, in this process."""
         store._assert_locked()
@@ -429,9 +452,7 @@ class Case:
         record = store.load()
         self.trace.append(stage)
         if stage == "authorize":
-            pending = record is not None and (
-                record["phase"] != "done" or record.get("health_errors")
-            )
+            pending = updater._pending(record) and not updater._notice_incomplete(record)
             scope = (
                 initialization
                 if initialization is not None
@@ -446,6 +467,8 @@ class Case:
                 snapshot = read_current_config(
                     store.root, installation=self.installation, revision=revision
                 )
+                if updater._notice_incomplete(record):
+                    update_entry._verify_notice(store, record, snapshot)
                 authorized = {
                     "directory": snapshot["supervision"]["directory"],
                     "revision": snapshot["revision"],
@@ -456,7 +479,7 @@ class Case:
         elif stage == "retire-render" and record["phase"] == "quiesce":
             update_entry._retire_closed_update(store)
         elif stage == "retire-render":
-            update_entry._retire_completed_render(store)
+            update_entry._retire_completed_render(store, self.native, require_basis=require_basis)
         elif stage == "render":
             update_entry._render_candidate(
                 store, record, self.package(record["target"])
@@ -478,7 +501,10 @@ class Case:
                 initialize=record.get("initialization_scope") is not None,
             )
         elif stage == "check-inputs":
-            update_operation.look_again(store, self.native)
+            if record.get("update_intent"):
+                update_operation.verify_prepared_update(store, self.native)
+            else:
+                update_operation.look_again(store, self.native)
         elif stage == "quiesce":
             update_operation.quiesce_operation(store, self.native)
         elif stage == "quiet":
@@ -531,7 +557,9 @@ class Case:
                 _publish_missing(job.source, job.content)
                 _publish_missing(job.installed, job.content)
 
+        from claudlobby import update_job
         jobs = SimpleNamespace(
+            set_restart_notice=update_job.set_restart_notice,
             _definition=lambda *_args, **_kwargs: job,
             prepare_update_job=prepare,
             bind_update_job=lambda *_args: None,

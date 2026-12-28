@@ -181,6 +181,9 @@ still takes the full ID: copy it from the read's result before acting on it.
 it sent or received, including across fleets. An operator selects a fleet and
 sees messages recorded for it or involving one of its bots.
 
+`message show` tells the bot that sent a message, and an operator, the request ID
+it was sent with: `data.message.request_id`, null where none is recorded.
+
 ```bash
 # See who received task requests from the manager over the last 72 hours.
 claudlobby --fleet example --json message list --since 72h --from manager --kind task_request
@@ -349,7 +352,7 @@ Add `visual-crawl` to a designer/QA bot, then apply the reviewed configuration t
 
 ### Browser automation
 
-The skill needs a way to drive a browser. There is no service in `library/connectors/` for this — browser control comes from the separate `claude-in-chrome` MCP server/skill (or, as a fallback, Playwright/Puppeteer invoked via Bash). Wire that into the designer bot, not via the bot's `mcp:` list.
+The skill needs a way to drive a browser. There is no service in `library/connectors/` for this — browser control comes from the separate `claude-in-chrome` MCP server/skill (or, as a fallback, Playwright/Puppeteer invoked via Bash). Wire that into the designer bot, not via the bot's `connectors:` list.
 
 ### Scheduling
 

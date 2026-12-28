@@ -9,5 +9,6 @@ server:
       description: Port for Granola MCP remote proxy
       level: fleet
       secret: false
+      address: false
   tools:
     all: [get_meeting_transcript, get_meetings, list_meeting_folders, list_meetings, query_granola_meetings]

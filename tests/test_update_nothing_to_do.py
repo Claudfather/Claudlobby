@@ -221,6 +221,15 @@ def test_a_changed_team_file_is_something_to_do(case):
     assert _look(case) == f"The team {case.team} changed since the last update."
 
 
+def test_a_changed_setting_of_the_restart_notice_is_something_to_do(case, monkeypatch):
+    """No generated file has its unit, so only what the last update did about it can tell."""
+    last = read_update(case.installation)
+    assert last["restart_notice"]["on"] is True and _look(case) is None
+    monkeypatch.setattr(nothing_to_do, "read_update",
+                        lambda _installation: {**last, "restart_notice": {"on": False, "job": "off"}})
+    assert _look(case) == "The setting of update-restart-notice changed since the last update."
+
+
 def test_a_team_file_that_nobody_added_is_something_to_do(case):
     for path, content in _second(case).items():
         Path(path).parent.mkdir(parents=True)

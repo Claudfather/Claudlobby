@@ -116,7 +116,7 @@ def refused_native(estate, tmp_path):
         "  shift\n"
         "  case \"$1\" in\n"
         "    has-session) [ \"${REFUSE_NO_SESSION:-}\" != 1 ] ;;\n"
-        "    capture-pane) printf '> PREEXISTING Esc to cancel\n' ;;\n"
+        "    capture-pane) [ \"${REFUSE_NO_PANE:-}\" != 1 ] && printf '> PREEXISTING Esc to cancel\n' ;;\n"
         f"    send-keys) printf 'unexpected input\n' >> {shlex.quote(str(writes))} ;;\n"
         "  esac\n"
         "}\n")
@@ -126,13 +126,16 @@ def refused_native(estate, tmp_path):
 
 
 @pytest.mark.parametrize("durable", [False, True])
-@pytest.mark.parametrize("refusal", ["held", "no-session"])
-def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refused_native, durable, refusal):
+@pytest.mark.parametrize("refusal, stand_in, reason", [
+    ("held", "", "recipient input already held text; nothing was sent"),
+    ("no-session", "REFUSE_NO_SESSION=1", "native session precheck dropped the send"),
+    ("unreadable", "REFUSE_NO_PANE=1", "recipient pane could not be read; nothing was sent")])
+def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refused_native, durable, refusal, stand_in,
+                                                                   reason):
     _, _, conn = estate
     route, package, launches, writes = refused_native
-    if refusal == "no-session":
-        helper = package.native / "lib-common.sh"
-        helper.write_text("REFUSE_NO_SESSION=1\n" + helper.read_text())
+    helper = package.native / "lib-common.sh"
+    helper.write_text(f"{stand_in}\n" + helper.read_text())
     alerts = []
     def notify(*args, **kwargs):
         alerts.append(kwargs)
@@ -148,7 +151,7 @@ def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refus
     assert first.request_persisted and first.alert is None and alerts == []
     saved = _receipt(route, request_id)
     observation = saved.message_attempts[0].observation
-    assert observation.status == "failed"
+    assert (observation.status, observation.reason) == ("failed", reason)
     assert observation.native_returncode is observation.wire_sha256 is observation.wire_bytes is None
     assert saved.message_attempts[0].recording_status == "committed"
     assert _counts(conn) == (1, 1)
@@ -609,10 +612,11 @@ def test_same_uuid_refuses_changed_route_and_semantics_before_native_effect(esta
     with pytest.raises(ReceiptConflict):
         _call(route, package, request_id, body="Changed private body", transport=forbidden,
               require_durable_request=durable)
-    for changed in (replace(route, manager=route.peer),
-                    replace(route, peer_destination=replace(route.peer_destination, socket="other-socket"))):
-        with pytest.raises(ReceiptConflict):
-            _call(changed, package, request_id, transport=forbidden, require_durable_request=durable)
+    with pytest.raises(ReceiptConflict):
+        _call(replace(route, peer_destination=replace(route.peer_destination, socket="other-socket")), package, request_id,
+              transport=forbidden, require_durable_request=durable)
+    assert _call(replace(route, manager=route.peer), package, request_id, transport=forbidden,
+                 require_durable_request=durable).replayed, "another lead: the same message, and it isn't typed again"
     with pytest.raises(messages.MessageConflict):
         _call(replace(route, peer_destination=replace(route.peer_destination, fleet="other")),
               package, request_id, transport=forbidden, require_durable_request=durable)

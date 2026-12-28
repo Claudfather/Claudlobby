@@ -68,6 +68,31 @@ def with_names(card, root, installation, bots):
     return {**card, "names": {"teams": teams, "bots": named}} if teams or named else card
 
 
+@lru_cache(maxsize=64)
+def _checkers(content):
+    """``review_queries.checkers`` with the roles as the loaded configuration has them: the lead without one leads."""
+    import yaml
+    from ..config import _bot_role
+    from ..review_queries import checkers
+    team = (yaml.safe_load(content) or {}).get("fleet") or {}
+    return checkers({bot: _bot_role((item or {}).get("role"), bot=bot) or ("manager" if bot == team.get("manager") else None)
+                     for bot, item in (team.get("bots") or {}).items()})
+
+
+def team_checkers(root, installation):
+    """``{team: the bots that check its work}`` by the committed configuration; none when it can't be read."""
+    from ..active_config import read_current_config
+    from ..config_plan import PlanError
+    from yaml import YAMLError
+    if installation is None:
+        return {}
+    try:
+        fleets = read_current_config(root, installation=installation)["fleets"]
+        return {team: _checkers(item["fleet"]) for team, item in fleets.items()}
+    except (PlanError, YAMLError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def missions(root, installation):
     """``{team: ...}`` with the keys of ``NOT_TOLD``, for the overview read. Reads only.
 

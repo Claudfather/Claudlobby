@@ -771,6 +771,47 @@ def team_retained(access, conn):
     return retained.state != "absent" or retained.launch_id is not None
 
 
+def signin_state(access, installation, *, here):
+    """How Claude is signed in on this computer: ``state``, ``link`` and, only where they apply, ``signed_out_since`` and
+    ``can_replace``, as ``SetupEngine.state`` describes its ``provider`` part. ``here``: this is a computer the newer setup
+    started. Reads only; nothing of the sign-in itself, nor of whose it is."""
+    from ..claude_signin import computer_signed_out
+    from .owner_setup import _linux
+    from .sampler import discover_bot_dirs
+
+    root, link = access.root, "not_here"
+    if here and _linux():
+        try:
+            with access._connection() as conn:
+                if not team_retained(access, conn):
+                    link = "available"
+        except (AccessDenied, AccessUnavailable):
+            pass  # a team setup that cannot be read is not this road
+    state, since = saved_signin(root), {}
+    try:
+        refused = computer_signed_out(root, [path for _, _, path in discover_bot_dirs(root)]) if state == "linked" else None
+    except OSError:
+        refused = None  # a bot's folder that cannot be listed says nothing of the sign-in
+    if refused is not None:
+        state, since = "signed_out", {"signed_out_since": refused["since"]}
+    can_replace = link == "available" and replacement_ready(root, installation)
+    return {"state": state, **since, "link": link, **({"can_replace": True} if can_replace else {})}
+
+
+def signin_told(access, installation):
+    """``host.claude`` of the overview: the ``state`` and ``can_replace`` that the setup read tells, for a page whose
+    session may not ask that one. None when it can't be told."""
+    from .owner_source import STARTED, start_state
+
+    if installation is None:
+        return None
+    try:
+        found = signin_state(access, installation, here=start_state(access.root, installation) in STARTED)
+    except Exception:  # whatever is wrong with it, the rest of the overview still answers
+        return None
+    return {"state": found["state"], "can_replace": "can_replace" in found}
+
+
 def link_snapshot(approval):
     value = asdict(approval)
     for mark in _LINK_MARKS:

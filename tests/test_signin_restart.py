@@ -320,6 +320,8 @@ ENDED = ".signed-out .turn-ended"
     (FRAME, ".turn-ended", "unready"),  # not refused: only a bare prompt is idle, as before
     (FRAME.replace(FOOTER, "bypass permissions on · 1 shell · ↓ to manage"), ENDED, "unready"),
     (FRAME.replace(FOOTER, "bypass permissions on · ctrl+t to hide 2 agents"), ENDED, "unready"),
+    (FRAME.replace(FOOTER, FOOTER + " · ← 1 agent"), ENDED, "idle"),  # other sessions of the login
+    (FRAME.replace(FOOTER, FOOTER + " · 1 shell · ← 1 agent"), ENDED, "unready"),
     (FRAME.replace(HINT, "half a message"), ENDED, "unready"),
     (FRAME.replace("∷ Please", "✻ Baking… (3s)\n\n∷ Please"), ENDED, "unready"),
     (FRAME.replace("❯\u00a0" + HINT, ""), ENDED, "unready"),

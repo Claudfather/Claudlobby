@@ -25,7 +25,7 @@ from claudlobby.composer import (
     _resolve_mcp_permissions,
     compose_settings_local,
 )
-from claudlobby.config import BotConfig, FleetConfig, McpEntry
+from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
@@ -85,35 +85,33 @@ def _representative_bots() -> dict[str, BotConfig]:
             bot_id="auto-pair",
             name="auto-pair",
             expertise=["eng"],
-            mcp=[McpEntry(name="github"), McpEntry(name="notion")],
+            connectors=[ConnectorEntry(name="github"), ConnectorEntry(name="notion")],
         ),
         "multi-instance": BotConfig(
             bot_id="multi-instance",
             name="multi-instance",
             expertise=["eng"],
-            mcp=[McpEntry(name="gws", instances=["personal", "work"])],
+            connectors=[ConnectorEntry(name="gws", instances=["personal", "work"])],
         ),
-        # Explicit CLI integration + mcp servers: the pre-fix verbatim resolver
-        # returned [neon] and stripped github/notion grants. Union must cover them.
+        # A guide without a server beside two connectors with one: all three count.
         "strip-case": BotConfig(
             bot_id="strip-case",
             name="strip-case",
             expertise=["eng"],
-            integrations=["neon"],
-            mcp=[McpEntry(name="github"), McpEntry(name="notion")],
+            connectors=[ConnectorEntry("github"), ConnectorEntry("neon", server=False), ConnectorEntry("notion")],
         ),
         "connector-equipped": BotConfig(
             bot_id="connector-equipped",
             name="connector-equipped",
             expertise=["eng"],
-            integrations=["gmail", "google-calendar"],
-            mcp=[McpEntry(name="github")],
+            connectors=[ConnectorEntry("github"), ConnectorEntry("gmail", server=False),
+                        ConnectorEntry("google-calendar", server=False)],
         ),
         "empty-contract": BotConfig(
             bot_id="empty-contract",
             name="empty-contract",
             expertise=["eng"],
-            mcp=[McpEntry(name="shopify")],
+            connectors=[ConnectorEntry(name="shopify")],
         ),
     }
 
@@ -149,7 +147,7 @@ class TestGrantSupersetSweep:
 
     def test_strip_case_retains_mcp_grants_and_adds_connectors(self, tmp_path):
         paths, fleet, bots = self._paths_and_fleet(tmp_path)
-        # strip-case: github/notion grants survive despite explicit integrations:[neon]
+        # strip-case: github/notion grants survive beside a guide without a server
         allow = set(
             compose_settings_local(bots["strip-case"], fleet, paths)["permissions"][
                 "allow"
@@ -194,7 +192,7 @@ class TestGrantSupersetSweep:
             bot_id="folder-bot",
             name="folder-bot",
             expertise=["eng"],
-            integrations=["connectors/"],
+            connectors=[ConnectorEntry("connectors/")],
         )
         assert "mcp__claude_ai_Gmail__*" in set(_resolve_integration_grants(bot, paths))
 
@@ -221,7 +219,7 @@ class TestGrantSupersetGateHasTeeth:
         paths = Paths(root=root, fleet_dir=root,
                       package=replace(source_package(), library=root / "library"))
         bot = BotConfig(
-            bot_id="w", name="w", expertise=["eng"], mcp=[McpEntry(name="github")]
+            bot_id="w", name="w", expertise=["eng"], connectors=[ConnectorEntry(name="github")]
         )
         fleet = FleetConfig(
             name="t", service_prefix="p", manager="lead",
@@ -282,7 +280,7 @@ class TestDeprecatedFragmentSkipsTheGate:
         paths = self._paths(tmp_path, {"shop": self._frag("shop", deprecated=True)})
         bot = BotConfig(
             bot_id="w", name="w", expertise=["eng"],
-            mcp=[McpEntry(name="shop", instances=["default", "work"])],
+            connectors=[ConnectorEntry(name="shop", instances=["default", "work"])],
         )
         composed = sorted(p for p in self._compose(bot, paths) if p.startswith("mcp__shop"))
         assert composed == ["mcp__shop-work__get_item", "mcp__shop__get_item"]
@@ -296,7 +294,7 @@ class TestDeprecatedFragmentSkipsTheGate:
         })
         bot = BotConfig(
             bot_id="w", name="w", expertise=["eng"],
-            mcp=[McpEntry(name="shop"), McpEntry(name="stock")],
+            connectors=[ConnectorEntry(name="shop"), ConnectorEntry(name="stock")],
         )
         with pytest.raises(ValueError, match="mcp__stock__get_item") as raised:
             self._compose(bot, paths)

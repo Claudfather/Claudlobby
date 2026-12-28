@@ -10,7 +10,8 @@
     "answer.data.fleets[].bots": "Counts names seen in messages that no team file declares (`provisional`).",
     "answer.data.totals.working": "Worked out when asked, from the bot's last heartbeat, a look at its terminal and the computer's record of a stop. `signed_out` comes from what Claude answered the bot last; `stopped` was asked for and `down` was not; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.host.ingest_lag_state": "A threshold: over 120 seconds since the last record reads `warn`.",
-    "answer.data.host.wal_state": "A threshold: over 4 MiB reads `over`."
+    "answer.data.host.wal_state": "A threshold: over 4 MiB reads `over`.",
+    "answer.data.host.claude.state": "Worked out when asked, as `provider.state` in `setup/state`: from the line that is saved, and from what Claude answered the bots that use it last."
   },
   "cases": {
     "no-team-yet": {
@@ -44,7 +45,11 @@
             "ingest_lag_state": "none",
             "samples": null,
             "wal_state": null,
-            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "claude": {
+              "state": "not_linked",
+              "can_replace": false
+            }
           },
           "capture_config": "ok",
           "totals": {
@@ -155,7 +160,11 @@
             "ingest_lag_state": "warn",
             "samples": null,
             "wal_state": null,
-            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "claude": {
+              "state": "linked",
+              "can_replace": true
+            }
           },
           "capture_config": "ok",
           "totals": {
@@ -291,7 +300,11 @@
               }
             },
             "wal_state": "ok",
-            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "claude": {
+              "state": "linked",
+              "can_replace": false
+            }
           },
           "capture_config": "ok",
           "totals": {
@@ -301,6 +314,121 @@
             "working": 1,
             "attention": 4,
             "overdue": 1,
+            "live_poll": "ok",
+            "recorder_gaps": []
+          }
+        }
+      }
+    },
+    "claude-refused-its-sign-in": {
+      "about": "Claude refused the computer's sign-in, and a new one can take its place now.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/overview",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 7,
+          "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
+        },
+        "data": {
+          "fleets": [
+            {
+              "alias": "web-app",
+              "uid": "fleet_00000000000000000000000000000001",
+              "display_name": "Büro am Markt",
+              "mission": "Keep the shop's website up to date.",
+              "mission_more": false,
+              "takes_bot": "yes",
+              "takes_lead": "yes",
+              "settings_change": null,
+              "projects_change": null,
+              "bot_change": null,
+              "lead_change": null,
+              "crew": [
+                {
+                  "bot": "engineer",
+                  "display_name": "Zoë",
+                  "made_from": "cast.ivo"
+                },
+                {
+                  "bot": "lead",
+                  "display_name": null,
+                  "made_from": null
+                },
+                {
+                  "bot": "reviewer",
+                  "display_name": null,
+                  "made_from": null
+                }
+              ],
+              "bots": 3,
+              "provisional": 0,
+              "presence": {
+                "counts": {
+                  "working": 0,
+                  "idle": 0,
+                  "signed_out": 0,
+                  "stopped": 0,
+                  "down": 1,
+                  "stale": 0,
+                  "unknown": 2,
+                  "sampling": 0
+                },
+                "live_poll": "ok"
+              },
+              "open": 0,
+              "open_scope": "assigned_to_fleet_bots",
+              "attention": 0,
+              "overdue": 0,
+              "attention_scope": "owning_fleet_tasks",
+              "attention_truncated": false,
+              "attention_reason": null,
+              "orphaned": null,
+              "orphaned_reason": "no bot directories for this fleet under the view's root — orphan-ness compares a dispatch against the bot's .spawn",
+              "newest_report_at": null,
+              "reports_24h": 0,
+              "unacked": null,
+              "unacked_reason": "no ack recorded — `claudlobby fleet reports ack` has never run for this fleet; run `claudlobby --json fleet reports list --unacknowledged` to get ACK_CURSOR, then `claudlobby fleet reports ack --through ACK_CURSOR --request-id UUID`",
+              "acked_by": null,
+              "acked_at": null,
+              "last_activity_at": "2027-01-15T07:55:00.123456+00:00",
+              "last_comm_at": null,
+              "capture": "full"
+            }
+          ],
+          "default": "web-app",
+          "host": {
+            "ingest_socket_present": true,
+            "daemon_serving": true,
+            "spool_files": 0,
+            "spool_oldest_at": null,
+            "spool_state": "ok",
+            "quarantined": 0,
+            "quarantine_state": "ok",
+            "rows": null,
+            "rows_reason": "not_counted",
+            "last_ingest_at": "2027-01-15T07:55:00.123456+00:00",
+            "ingest_lag_s": 300.0,
+            "ingest_lag_state": "warn",
+            "samples": null,
+            "wal_state": null,
+            "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "claude": {
+              "state": "signed_out",
+              "can_replace": true
+            }
+          },
+          "capture_config": "ok",
+          "totals": {
+            "fleets": 1,
+            "bots": 3,
+            "provisional": 0,
+            "working": 0,
+            "attention": 0,
+            "overdue": 0,
             "live_poll": "ok",
             "recorder_gaps": []
           }

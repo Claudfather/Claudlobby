@@ -38,7 +38,7 @@ Note the resolved env var NAMES (strip `${...}`). Do not echo their values — t
 For each discovered instance (or the one specified in args), run one probe invocation, substituting only the env var *names* and the non-secret paths:
 
 ```bash
-python3 <<'EOF'
+python3 -I -B <<'EOF'
 import json, os, sys, urllib.parse, urllib.request
 
 creds_dir = os.environ["<CREDS_DIR_VAR>"]
@@ -143,7 +143,7 @@ Auth codes are single-use and expire in minutes. The exchange, atomic save, and 
 Getting the pasted URL into that heredoc without argv exposure: write it to `<bot dir>/data/.gws-callback-url` **using the Write tool** (never `echo "$URL" > file` — that puts the code on argv), then run the heredoc, which reads and deletes the file (the path is not a secret; its content is):
 
 ```bash
-python3 <<'EOF'
+python3 -I -B <<'EOF'
 import json, os, sys, tempfile, urllib.parse, urllib.request
 
 url_file = os.path.expanduser("<bot dir>/data/.gws-callback-url")

@@ -307,7 +307,7 @@ class ClaudeCode:
         self._unknown: list[str] = []
         self._shown: dict | None = None
 
-    def _program_of(self, name, bot, paths) -> tuple[str | None, bool]:
+    def program_of(self, name, bot, paths, timeout: float | None = None) -> tuple[str | None, bool]:
         """What a start of this bot gets as CLAUDE_BIN: ``(program, True)``,
         ``(None, True)`` when nothing names one, ``(None, False)`` when only its
         shell can read the value.
@@ -316,11 +316,13 @@ class ClaudeCode:
         ``.env`` levels after it, and only then settles its program. So a level
         that sets this name decides, with an empty value too. (The session gets
         the other order, but by then the program is chosen.)
+
+        ``timeout`` is the limit, in seconds, of the process that reads the levels.
         """
         from .env_tiers import IN_FLEET_YAML, with_fleet_yaml
         from .path_audit import _anchor_values, _resolve_anchor_tokens
 
-        levels = paths.env_resolved(name)
+        levels = paths.env_resolved(name, **({} if timeout is None else {"timeout": timeout}))
         found = levels.get("CLAUDE_BIN")
         if found is None:
             found = with_fleet_yaml(levels, name, bot, paths).get("CLAUDE_BIN")
@@ -352,7 +354,7 @@ class ClaudeCode:
                     continue
                 self.used = True  # a computer with no such bot gets no line
                 running, version = native_session.running_version((paths or self.paths).bot_runtime(name))
-                program, known = self._program_of(name, bot, paths or self.paths)
+                program, known = self.program_of(name, bot, paths or self.paths)
                 if known:
                     self._programs.setdefault(program, []).append(f"{fleet.name}/{name}")
                 else:

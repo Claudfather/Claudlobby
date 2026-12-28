@@ -111,7 +111,7 @@ class Surface:
     PER ENTRY, so a path inventory sees their defaults arrive; ``mcp`` and
     ``permissions`` write into a single always-present file, so a path-only
     inventory would report "no change" for a default that landed inside it —
-    silently blind for two of twelve, in exactly the direction that reads clean.
+    silently blind for two of eleven, in exactly the direction that reads clean.
     """
 
     section: str | None
@@ -140,13 +140,12 @@ SURFACES: dict[str, Surface] = {
         content_keys=(".claude/settings.local.json", "permissions.allow"),
     ),
     # WIRE
-    "mcp": Surface(
-        section=None,
+    "connectors": Surface(
+        section="Integrations",
         artifacts=(".mcp.json",),
         content_keys=(".mcp.json", "mcpServers"),
     ),
     "tools": Surface(section=None, artifacts=("tools/*",)),
-    "integrations": Surface(section="Integrations"),
     "resources": Surface(section="Resources"),
     "lessons": Surface(section="Lessons"),
 }
@@ -762,8 +761,8 @@ def build_arms(types: list[str]) -> list[Arm]:
 
     The two controls are not decoration. ``guardrails`` is the ONLY type with a
     populated default today, so it is the only arm that can demonstrate the
-    probe detects a working opt-out at all — without it, twelve no-ops read as
-    twelve findings instead of one finding plus a broken instrument. The bogus
+    probe detects a working opt-out at all — without it, eleven no-ops read as
+    eleven findings instead of one finding plus a broken instrument. The bogus
     key separates "this opt-out is unimplemented" from "unknown keys are
     rejected", which have opposite remedies.
     """
@@ -774,7 +773,7 @@ def build_arms(types: list[str]) -> list[Arm]:
     arms.append(Arm(label="control:unknown-key", system_defaults="not_a_type: false"))
     # Declaring a list must NOT suppress the default. Only a type with a
     # non-empty default can show this at compose time; the property is pinned
-    # for all twelve at the merge layer in tests/test_naked_bot_observe.py.
+    # for all eleven at the merge layer in tests/test_naked_bot_observe.py.
     arms.append(
         Arm(
             label="declared:guardrails",

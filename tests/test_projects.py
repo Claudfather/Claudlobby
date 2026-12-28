@@ -160,7 +160,7 @@ def test_project_team_composes_narrow_rules_identity_and_clone_list(tmp_path, bo
     origin = str(Path.home().resolve() / "claudfather-projects" / "first-project.git")
     assert bot.projects == (GitProject("first-project", local=origin),)
     assert bot.expertise == ["project-team"] + ["project-team-lead"] * (bot_id == "lead") and bot.permission_mode == "auto"
-    assert "worker-lifecycle" not in bot.protocols and not bot.mcp and not bot.channels
+    assert "worker-lifecycle" not in bot.protocols and not bot.connectors and not bot.channels
     settings = json.loads(files[".claude/settings.local.json"].content)
     allow, deny = settings["permissions"]["allow"], settings["permissions"]["deny"]
     assert not any(rule.startswith(("Bash(git", "Bash(gh")) and rule != "Bash(gh pr list *)" for rule in allow)

@@ -76,7 +76,7 @@ layer 2 into one all-tunnelling grant).
    POSTHOG_PROJECT_ID=12345
    ```
 
-5. **Wire the MCP** — add `posthog` to a bot's `mcp:` list, then the
+5. **Wire the MCP** — add `posthog` to a bot's `connectors:` list, then the
    operator applies the reviewed change with `claudlobby host update apply`
    (see *Equipping a bot*).
 6. **Verify it's connected *and* capturing.** These are two different questions —
@@ -174,12 +174,12 @@ Typical flow: `event-definitions-list` / `property-definitions` to find field na
 
 ## Equipping a bot
 
-In `fleet.yaml`, add the server to the bot's `mcp:` list:
+In `fleet.yaml`, add it to the bot's `connectors:` list:
 
 ```yaml
 bots:
   your-bot:
-    mcp: [github, shopify, google-analytics, posthog]
+    connectors: [github, shopify, google-analytics, posthog]
 ```
 
 Set the three fleet `.env` vars (gitignored — real values live only there):

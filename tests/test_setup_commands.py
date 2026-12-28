@@ -1057,7 +1057,7 @@ def test_local_template_is_repo_free_scoped_and_operational(tmp_path, monkeypatc
         assert "do not admit or seek tasks" in fleet.bots[name].startup_prompt
     for bot in fleet.bots.values():
         assert bot.mounts == {"project": str(project)}
-        assert not bot.mcp and not bot.channels and (bot.scope is None or not bot.scope.repos)
+        assert not bot.connectors and not bot.channels and (bot.scope is None or not bot.scope.repos)
         assert not bot.remote_control and not bot.dangerously_skip_permissions
         assert "Wait" in bot.startup_prompt
         assert "Read(./mounts/project/**)" in bot.tool_permissions.allow

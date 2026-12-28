@@ -20,7 +20,7 @@ from claudlobby.commands import library
 from claudlobby.commands.core import connector_packages
 from claudlobby.composer import (_resolve_integration_grants, _resolve_mcp_permissions, claude_md_items,
                                  collect_env_contracts, compose_mcp_json)
-from claudlobby.config import BotConfig, FleetConfig, McpEntry
+from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 from claudlobby.env_tiers import Resolution
 from claudlobby.mcp_grammar import grammar
 from claudlobby.mcp_resolve import required_vars
@@ -105,12 +105,14 @@ def _write(path: Path, content: str) -> Path:
     return path
 
 
-def bot(*mcp, **other) -> BotConfig:
-    return BotConfig(bot_id="worker", name="worker", expertise=["eng"], mcp=[McpEntry(name=n) for n in mcp], **other)
+def bot(*names, guides=(), **other) -> BotConfig:
+    """A bot with these connectors, and the ones of ``guides`` without their server."""
+    entries = [*map(ConnectorEntry, names), *(ConnectorEntry(name, server=False) for name in guides)]
+    return BotConfig(bot_id="worker", name="worker", expertise=["eng"], connectors=entries, **other)
 
 
-def fleet(*mcp, **other) -> FleetConfig:
-    return FleetConfig(manager="worker", name="t", service_prefix="com.example.t", bots={"worker": bot(*mcp, **other)})
+def fleet(*names, **other) -> FleetConfig:
+    return FleetConfig(manager="worker", name="t", service_prefix="com.example.t", bots={"worker": bot(*names, **other)})
 
 
 class TestAFolder:
@@ -142,8 +144,8 @@ class TestAFolder:
     def test_the_guide_alone_does_not_ask_for_the_servers_keys(self, paths):
         pack(paths, "acme")
         assert set(connectors.find_guide(paths, "acme").keys) == {"ACME_TOKEN"}
-        assert [var.name for var in required_vars(bot(integrations=["acme"]), paths)] == ["ACME_TOKEN"]
-        assert {var.name for var in collect_env_contracts(fleet(integrations=["acme"]), paths)} == {"ACME_TOKEN"}
+        assert [var.name for var in required_vars(bot(guides=["acme"]), paths)] == ["ACME_TOKEN"]
+        assert {var.name for var in collect_env_contracts(fleet(guides=["acme"]), paths)} == {"ACME_TOKEN"}
 
     def test_a_key_that_the_server_and_the_guide_share_is_one_record(self, paths):
         pack(paths, "acme")
@@ -165,12 +167,12 @@ class TestAFolder:
         pack(paths, "acme", f"title: Acme\nserver: {{command: acme, tools: {tools}}}\n")
         assert connectors.find_server(paths, "acme").read_only == read_only
         assert _resolve_mcp_permissions(bot("acme"), paths) == asks_nothing
-        assert _resolve_integration_grants(bot(integrations=["acme"]), paths) == guide_brings
+        assert _resolve_integration_grants(bot(guides=["acme"]), paths) == guide_brings
 
     def test_a_deprecated_servers_tools_go_only_to_a_bot_that_lists_it(self, paths):
         pack(paths, "acme", PACK.replace("  wrapper: wrap.py", "  deprecated: use acme2"))
         assert connectors.find_server(paths, "acme").deprecated == "use acme2"
-        assert _resolve_integration_grants(bot(integrations=["acme"]), paths) == []
+        assert _resolve_integration_grants(bot(guides=["acme"]), paths) == []
         assert _resolve_mcp_permissions(bot("acme"), paths) == ["mcp__acme__read"]
 
     def test_a_folder_without_a_server_and_one_with_nothing_but_a_title(self, paths):
@@ -197,19 +199,23 @@ class TestAFolder:
 class TestTheFormat:
     @pytest.mark.parametrize("old, new, says", [
         ("title: Acme", "", "it has no `title`"),
-        ("title: Acme", "title: 2026", "`title` holds 2026, which is not text"),
+        ("title: Acme", "title: 2026", "`title` holds a number, which is not text"),
         ("title: Acme", "title: Acme\ncolour: red", "`colour` is no field of a connector.yaml"),
         ("title: Acme", "title: Acme\n2: red", "`2` is no field"),
         ("    level: bot", "    levle: bot", "`keys.ACME_TOKEN.levle` is no field"),
         ("    level: bot", "    scope: instance", "`keys.ACME_TOKEN.scope` is no field"),
-        ("    secret: true", "    secret: yes please", "`keys.ACME_TOKEN.secret` holds 'yes please', which is not true or false"),
-        ("    read: 2026-01-01", "    read: in January", "`keys.ACME_TOKEN.read` holds 'in January', which is not a date"),
+        ("    secret: true", "    secret: yes please", "`keys.ACME_TOKEN.secret` holds a text, which is not true or false"),
+        ("    read: 2026-01-01", "    read: in January", "`keys.ACME_TOKEN.read` holds a text, which is not a date"),
         ("kind: http, ", "kind: http, sned: {}, ", "`keys.ACME_TOKEN.check.sned` is no field"),
-        ("  as_of: 2026-01-02", "  as_of: soon", "`server.as_of` holds 'soon', which is not a date"),
+        ("  as_of: 2026-01-02", "  as_of: soon", "`server.as_of` holds a text, which is not a date"),
         ("  wrapper: wrap.py", "  _wrapper: wrap.py", "`server._wrapper` is no field"),
-        ("acme-mcp@1.0.0]", "acme-mcp@1.0.0, 3]", "`server.args` holds 3, which is not text"),
+        ("  wrapper: wrap.py", "  MADE UP: wrap.py", "`server.MADE…` is no field of a connector.yaml"),
+        ("title: Acme", "title: Acme\nsk-made-up: red", "`…` is no field of a connector.yaml"),
+        ("title: Acme", "title: !!int Acme", "a value that does not fit its type, line 2, column 8"),
+        ("    read: 2026-01-01", "    read: 2026-13-45", "a date or a time that does not exist, line "),
+        ("acme-mcp@1.0.0]", "acme-mcp@1.0.0, 3]", "`server.args` holds a number, which is not text"),
         ("[-y, acme-mcp@1.0.0]", "-y acme-mcp@1.0.0", "`server.args` is not a list"),
-        ('HOST: "${ACME_HOST}"', "PORT: 8080", "`server.env.PORT` holds 8080, which is not text"),
+        ('HOST: "${ACME_HOST}"', "PORT: 8080", "`server.env.PORT` holds a number, which is not text"),
         ('HOST: "${ACME_HOST}"', "true: a", "`server.env.True` is no field"),
         ("ask: [write]", "write: [write]", "`server.tools.write` is no field"),
         ("ask: [write]", "all: [write]", "`server.tools` has `all` beside another list"),
@@ -225,6 +231,7 @@ class TestTheFormat:
 
     @pytest.mark.parametrize("old, new, says", [
         ("title: Acme", "title: Acme\ntitle: Other", "`title` is written a second time in line 3"),
+        ("title: Acme", "title: Acme\nMADE UP: a\nMADE UP: b", "`MADE…` is written a second time in line 4"),
         ("server:", "  ACME_TOKEN: {secret: false}\nserver:", "`ACME_TOKEN` is written a second time in line 11"),
         ("    secret: true", "    secret: true\n    secret: false", "`secret` is written a second time in line 8"),
     ])
@@ -236,7 +243,8 @@ class TestTheFormat:
             connectors.find_guide(paths, "acme").keys
 
     @pytest.mark.parametrize("text, says", [("[1]", "it is not a table"), ("", "it is not a table"),
-                                            ("title: [", "while parsing a flow node")])
+                                            ("title: [", "expected the node content, but found '<stream end>', line 1, column 9"),
+                                            ("title: a\nkeys: b: c", "mapping values are not allowed here, line 2, column 8")])
     def test_a_file_that_is_no_table(self, paths, text, says):
         path = pack(paths, "acme", text)
         with pytest.raises(ValueError, match=re.escape(f"cannot use {path}: {says}")):
@@ -321,6 +329,93 @@ class TestHowAKeyIsTested:
         assert [target.hosts for target in planned.targets if target.key == "ACME_TOKEN"] == [("acme.example.com",)]
 
 
+class TestWhichValuesAreAnAddress:
+    """``connectors.addresses``: where a service's keys are sent, by its own files."""
+
+    @staticmethod
+    def of(paths, request, *more, wire="command: npx") -> dict:
+        """What is said of ACME_HOST and ACME_PATH, with this request in the test of the key."""
+        text = PACK.replace("GET https://acme.example.com/me", request).replace("check: {", "check: {" + "".join(more))
+        pack(paths, "acme", text.replace("command: npx", wire).replace("    ACME_HOST: {", (
+            "    ACME_PATH: {description: The path, level: fleet, secret: false}\n    ACME_HOST: {")))
+        return connectors.addresses(paths, "acme")
+
+    def test_every_shipped_value_that_is_no_key_is_known_to_be_one_or_not(self):
+        """A new connector's too: `address` in its file says it where its server and its key's test do not."""
+        paths = Paths(root=SHIPPED.parent, fleet_dir=None, package=source_package())
+        said = {name: connectors.addresses(paths, name) for name in os.listdir(SHIPPED / "connectors") if "." not in name}
+        assert [(name, key) for name, its in said.items() for key, one in its.items() if not one.sure] == []
+        # And none that a file calls no address stands in the computer's part of one.
+        for name in said:
+            found = [one for one in (connectors.find_guide(paths, name), connectors.find_server(paths, name)) if one]
+            assert not {key for one in found for key, held in one.keys.items() if held.get("address") is False} & {*said[name]}
+        assert {key for its in said.values() for key in its} >= {
+            "HA_URL", "POSTHOG_HOST", "POSTHOG_BASE_URL", "GITGUARDIAN_API_URL", "SHOPIFY_STORE_DOMAIN", "SNOWFLAKE_ACCOUNT"}
+
+    @pytest.mark.parametrize("request_, usual", [
+        ("GET https://${ACME_HOST}/me", False), ("GET ${ACME_HOST}/me", False), ("GET https://${ACME_HOST}.example.com:8/", False),
+        ("GET ${ACME_HOST:-https://acme.example.com}/me", True), ("GET https://${ACME_HOST:-acme.example.com}/me?a=1", True)])
+    def test_a_value_in_the_computers_part_of_the_tests_request(self, paths, request_, usual):
+        said = self.of(paths, request_ + "${ACME_PATH}")
+        assert said == {"ACME_HOST": (True, usual)}  # and one behind it is none
+
+    def test_a_region_says_nothing_of_it(self, paths):
+        text = PACK.replace('request: "GET https://acme.example.com/me"', "request: {US: 'GET https://us.example.com/${ACME_HOST}'}")
+        pack(paths, "acme", text)
+        assert connectors.addresses(paths, "acme") == {}
+
+    @pytest.mark.parametrize("more", ["only: {ACME_HOST: [a.example.com]}, ",
+                                      "instead: {ACME_HOST: 'GET ${ACME_HOST}/me'}, "])
+    def test_a_value_that_a_test_takes_the_address_from(self, paths, more):
+        assert self.of(paths, "GET https://acme.example.com/${ACME_PATH}", more) == {"ACME_HOST": (True, True)}
+
+    @pytest.mark.parametrize("wire", ["url: 'https://${ACME_HOST}/mcp?of=${ACME_PATH}'",
+                                      "command: npx\n  # x"])
+    def test_a_value_in_the_servers_own_address(self, paths, wire):
+        if "url" in wire:
+            text = PACK[:PACK.index("server:")] + f"""server:
+  type: http
+  {wire}
+  keys: {{ACME_HOST: {{description: h, level: fleet, secret: false}}, ACME_PATH: {{description: p, level: fleet, secret: false}}}}
+"""
+        else:
+            text = PACK.replace("[-y, acme-mcp@1.0.0]", "[-y, acme-mcp@1.0.0, 'https://${ACME_HOST}/mcp?of=${ACME_PATH}']").replace(
+                "    ACME_HOST: {", "    ACME_PATH: {description: The path, level: fleet, secret: false}\n    ACME_HOST: {")
+        pack(paths, "acme", text)
+        assert connectors.addresses(paths, "acme") == {"ACME_HOST": (True, False)}
+
+    def test_what_no_address_has_is_not_known(self, paths):
+        """It may be one that the server's program puts together."""
+        assert self.of(paths, "GET https://acme.example.com/me") == {"ACME_HOST": (False, True), "ACME_PATH": (False, True)}
+
+    @pytest.mark.parametrize("told, said", [("true", {"ACME_HOST": (True, True)}), ("false", {})])
+    @pytest.mark.parametrize("request_", ["GET https://acme.example.com/me", "GET https://acme.example.com/${ACME_HOST}"])
+    def test_until_the_file_says_it(self, paths, told, said, request_):
+        text = PACK.replace("GET https://acme.example.com/me", request_)
+        pack(paths, "acme", text.replace("level: fleet, secret: false", f"level: fleet, secret: false, address: {told}"))
+        assert connectors.addresses(paths, "acme") == said
+
+    def test_a_fleets_own_files_say_it_too(self, paths):
+        contract = {"ACME_TOKEN": {"secret": True}, "ACME_HOST": {"secret": False}, "ACME_AT": {"secret": False},
+                    "ACME_TEAM": {"secret": False, "address": False}}
+        wire = {"type": "http", "url": "https://${ACME_AT}/mcp", "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}}
+        server(paths, "acme", {"_env_contract": contract, "acme": wire})
+        guide(paths, "acme", GUIDE.replace("secret: true}", "secret: true}\n  ACME_PLACE: {secret: false, address: true}"))
+        assert connectors.addresses(paths, "acme") == {
+            "ACME_AT": (True, False), "ACME_HOST": (False, True), "ACME_PLACE": (True, True)}
+
+    def test_a_key_is_none_even_as_an_address(self, paths):
+        """Such as a webhook's, which is not to be shown."""
+        text = PACK.replace("https://acme.example.com/me", "${ACME_TOKEN}/me")
+        pack(paths, "acme", text.replace("secret: false}", "secret: false, address: false}"))
+        assert connectors.addresses(paths, "acme") == {}
+
+    def test_a_broken_file_of_a_fleets_own_says_nothing(self, paths):
+        pack(paths, "acme")
+        server(paths, "acme", "{")
+        assert connectors.addresses(paths, "acme") == {}  # but what the other half and the key's test say
+
+
 class TestAFleetsOwnFile:
     def test_a_server(self, paths):
         path = server(paths, "acme")
@@ -373,6 +468,12 @@ class TestAFleetsOwnFile:
         assert (found.head, found.keys, found.tool_grants, found.requires) == ({}, {}, [], {})
 
 
+@pytest.mark.parametrize("name", sorted(path.parent.name for path in (SHIPPED / "connectors").glob("*/connector.yaml")))
+def test_a_shipped_service_has_a_name_that_a_person_would_say(tmp_path, name):
+    title = connectors.title(Paths(root=tmp_path, fleet_dir=None, package=source_package()), name)
+    assert title and not re.search(r"MCP|\(|\s$", title)
+
+
 class TestWhichFileIsFound:
     def test_a_fleets_own_file_replaces_one_half_and_not_the_other(self, paths):
         path = pack(paths, "acme")
@@ -402,8 +503,8 @@ class TestWhichFileIsFound:
         name = name.format(library=paths.base_library)
         assert connectors.find_server(paths, name) is connectors.find_guide(paths, name) is None
         monkeypatch.setattr(validator, "_validate_mcp_packages", lambda *a: None)
-        said = {kind for kind, _ in validator.validate(fleet(name, integrations=[name]), paths).categorized()}
-        assert {"mcp-missing", "integration-missing"} <= said
+        said = {kind for kind, _ in validator.validate(fleet(name), paths).categorized()}
+        assert "connector-missing" in said
 
     def test_the_entries_of_a_fleet_file(self, paths):
         pack(paths, "acme"), pack(paths, "care")
@@ -569,14 +670,14 @@ class TestWhatAReaderDoesWithABrokenFile:
     def test_a_guide_alone_composes_beside_a_server_that_does_not_parse(self, broken, caplog):
         header = "---\ntool_grants: [mcp__x__read]\n---\n"
         guide(broken, "text", header), guide(broken, "list", header)
-        assert _resolve_integration_grants(bot(integrations=["text"]), broken) == ["mcp__x__read"]
+        assert _resolve_integration_grants(bot(guides=["text"]), broken) == ["mcp__x__read"]
         assert "skipping MCP permissions" in caplog.text
         with pytest.raises(ValueError, match="mcp/list.json is not a mapping"):
-            _resolve_integration_grants(bot(integrations=["list"]), broken)
+            _resolve_integration_grants(bot(guides=["list"]), broken)
 
     def test_the_key_walk_leaves_out_only_what_does_not_parse(self, broken, caplog):
         guide(broken, "bad").write_bytes(b"\xff"), guide(broken, "odd", "---\nenv_contract: [x]\n---\n")
-        assert [var.origin for var in required_vars(bot("text", "acme", integrations=["bad", "odd"]), broken)] == [
+        assert [var.origin for var in required_vars(bot("text", "acme", guides=["bad", "odd"]), broken)] == [
             "mcp/acme"]
         assert "failed to parse" in caplog.text and "failed to parse frontmatter" in caplog.text
         with pytest.raises(ValueError, match="mcp/list.json is not a mapping"):
@@ -597,7 +698,7 @@ class TestWhatAReaderDoesWithABrokenFile:
     def test_doctor_names_it_and_goes_on(self, broken):
         report = doctor.DoctorReport()
         doctor.check_mcp_configs(fleet("text", "list", "ghost", "acme"), broken, report)
-        assert [(c.status, c.detail) for c in report.checks] == [("fail", "missing fragments: text, list, ghost")]
+        assert [(c.status, c.detail) for c in report.checks] == [("fail", "missing or unreadable connectors: text, list, ghost")]
 
     def test_the_package_walk_goes_on(self, broken):
         pack(broken, "folder", "[1]"), pack(broken, "care")
@@ -630,24 +731,24 @@ def test_validate_warns_once_of_a_fleets_own_connectors_folder(paths, monkeypatc
 
 def test_a_guide_that_two_entries_name_composes_once(paths):
     guide(paths, "mail/a"), guide(paths, "mail/b")
-    items = claude_md_items(bot(integrations=["mail/b", "mail/"]), paths, {}, protocol_names=[])["integrations"]
+    items = claude_md_items(bot(guides=["mail/b", "mail/"]), paths, {}, protocol_names=[])["integrations"]
     assert [item.source_path.stem for item in items] == ["b", "a"]
 
 
 def test_the_lists_a_person_sees(paths, monkeypatch):
     pack(paths, "acme"), pack(paths, "acme-b"), pack(paths, "care", "title: Care\n")
     server(paths, "acme"), server(paths, "mine"), guide(paths, "acme"), guide(paths, "mail/a")
-    rows = [tuple(row.values()) for row in library._list(paths).data["items"] if row["kind"] in ("integrations", "mcp")]
-    assert rows == [("integrations", "acme", "overlay"), ("integrations", "acme-b", "base"),
-                    ("integrations", "care", "base"), ("integrations", "mail/a", "overlay"),
-                    ("mcp", "acme", "base"), ("mcp", "acme-b", "base")]
+    rows = [tuple(row.values()) for row in library._list(paths).data["items"]
+            if row["kind"] in ("connectors", "integrations", "mcp")]
+    assert rows == [("connectors", "acme", "overlay"), ("connectors", "acme-b", "base"), ("connectors", "care", "base"),
+                    ("connectors", "mail/a", "overlay"), ("connectors", "mine", "overlay")]
 
     offered = {}
     monkeypatch.setattr(newbot, "_ask", lambda *a, default="bot", **kw: default)
     monkeypatch.setattr(newbot, "_ask_yn", lambda *a, **kw: False)
     monkeypatch.setattr(newbot, "_ask_pick", lambda title, options, **kw: offered.setdefault(title, options) and [])
     newbot.interactive_collect(paths)
-    assert offered["MCP servers:"] == ["acme", "acme-b"]
+    assert offered["Connectors:"] == ["acme", "acme-b", "care"]
 
 
 #: How code finds these files, or reads a part that only they have.

@@ -117,6 +117,18 @@ def test_render_rejects_bad_tool_wiring_without_output(render_case):
     assert not paths.bot_runtime(bot.bot_id).exists()
 
 
+def test_a_path_in_rendered_wiring_is_named_by_its_place(render_case):
+    bot, fleet, paths = render_case
+    template = paths.root / "library/tools/render-tool/render-tool.sh.j2"
+    template.write_text("#!/bin/sh\necho /foreign/runtime/bots/worker/run=not-to-be-repeated\n")
+    with pytest.raises(ValueError) as refused:
+        render_bot_files(bot, fleet, paths, boot_delay_s=0, cascade={})
+    said = str(refused.value)
+    assert said.startswith("bot 'worker': improper absolute fleet path(s) in rendered wiring:\n")
+    assert "  tools/render-tool.sh: /foreign/runtime/bots/worker/run…\n      absolute fleet path that does not" in said
+    assert "not-to-be-repeated" not in said
+
+
 def test_mount_resolution_is_read_only_and_linker_uses_its_skip_rules(tmp_path):
     directory = tmp_path / "bot"
     mounts = directory / "mounts"

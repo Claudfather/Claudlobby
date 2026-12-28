@@ -75,7 +75,8 @@ Read the `Test` line first:
 
 Save keys that belong together, such as a client's ID and its secret, in one command: `connector keys set ID_NAME
 SECRET_NAME`. For a single key, a password manager's command can give the value instead of you: pipe its output in and add
-`--stdin`.
+`--stdin`. If you sit at the computer itself, `--window` opens a page in its browser that takes the key instead of the terminal.
+That page restarts the bots as well, so go on with step 5.
 
 ### 4. Restart the bots
 
@@ -242,9 +243,10 @@ restored backup can't be started yet either, so the team is set up as a new one,
 3. **See what is missing:** `claudlobby --fleet TEAM connector keys list`. A key without a value says `Not set`, with the
    command that sets it. The sign-ins of Claude and GitHub come last, each with the command that signs in.
 4. **Put the files with keys back:** each one that a `_PATH` key or `secret_files:` names, and [a GitHub App's private
-   key](github-app-setup.md#step-3--private-key--config-on-the-host). Then restart the bots that use them. `list` does not
+   key](github-app-setup.md#the-older-way-host-github-app-setup) that `host github-app setup` was given. Then restart the bots that use them. `list` does not
    say when such a file is gone, nor that this restart is needed.
-5. **Enter each key again** with `connector keys set`. You can name several at once. If you no longer have a value, make a
+5. **Enter each key again** with `connector keys set`. You can name several at once. For a GitHub App,
+   `connector link github --existing` asks for its ID and its key file and gets the rest from GitHub. If you no longer have a value, make a
    new key at the provider. The command doesn't know the old one here and says nothing about it: delete it when nothing
    else uses it.
 6. **Test them all:** `claudlobby --fleet TEAM connector keys test`. It exits with 4 while one fails or is missing. A 0

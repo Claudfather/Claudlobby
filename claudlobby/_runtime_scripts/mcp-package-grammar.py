@@ -160,7 +160,7 @@ def download_argv(command: str, spec: str, dated=()) -> list[str]:
     """
     if command == "npx":
         return ["npx", *dated, "--yes", "--package", spec, "-c", "true"]
-    return ["uvx", *dated, "--from", spec, "python", "-c", ""]
+    return ["uvx", *dated, "--from", spec, "python", "-I", "-c", ""]
 
 
 def normalize_pypi_name(name: str) -> str:

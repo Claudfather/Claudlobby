@@ -227,7 +227,7 @@ def test_offline_operator_checks_both_fleets_in_one_publication(two_fleet, monke
     route = resolve_message_route("other/worker", package=package)
     binding = replace(route.receipt_binding(), caller_alias="human:operator", caller_fleet_uid=None)
     view = SimpleNamespace(route=binding, host_uid=route.host_uid, fleet_uid=route.selected_fleet_uid,
-                           recipient_uid=route.peer.uid)
+                           recipient_uid=route.peer.uid, operation="message.send")
     for key in ("BOT_ID", "FLEET_ROOT", "BOT_DIR"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(context, "get_resources", lambda: package)

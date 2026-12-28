@@ -84,7 +84,7 @@ class TestToolsListParsing:
             _parse_tools_list({"deny": ["Write"]}, where="t")
 
     def test_multi_key_dict_entry_raises(self):
-        with pytest.raises(ValueError, match="unrecognized"):
+        with pytest.raises(ValueError, match="no usable form"):
             _parse_tools_list([{"a": {}, "b": {}}], where="t")
 
     def test_non_mapping_config_raises(self):
