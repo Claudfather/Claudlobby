@@ -577,6 +577,7 @@ DOES_NOT_ASK = {  # why, and the places
     "the canary's own bots": [f"canary.py: {name}" for name in ("_start", "_stop_recorder", "_stop_worker_server")],
     "a timed job, no bot": [
         "host_job_operations.py: _request_job", "job_operations.py: _stop_pinned", "git_update.py: _run_dispatched",
+        "git_update.py: _continue_notice",
         *(f"standalone/update_job.py: {name}" for name in ("prepare_update_job", "set_restart_notice", "run_update_job"))],
     "it names a stop or a start and does neither": ["_runtime_scripts/fleet-memory-check.sh: (top)"],
     "a script that a person runs": ["_runtime_scripts/spin-up-bot.sh: _spin_up_bot",
