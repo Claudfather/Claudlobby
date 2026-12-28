@@ -93,7 +93,7 @@ storage_report() {
     since_args=(-k --no-pager)
     if [ -n "$SINCE" ]; then since_args+=(--since "$SINCE"); else since_args+=(-b 0); fi
     hits=$(trap - ERR; journalctl "${since_args[@]}" 2>/dev/null \
-        | grep -iE 'blocked for more than [0-9]+ seconds|__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state|EXT4-fs error|I/O error' \
+        | grep -iE 'blocked( in I/O wait)? for more than [0-9]+ seconds|__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state|EXT4-fs error|I/O error' \
         | tail -8) || true
     if [ -z "$hits" ]; then return 0; fi
     cnt=$(printf '%s\n' "$hits" | grep -c . || true)
