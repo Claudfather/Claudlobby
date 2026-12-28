@@ -11,6 +11,7 @@ import pytest
 
 from claudlobby import validator as validator_module
 from claudlobby.config import load_fleet
+from claudlobby.github_login import APP, COMPUTER, Login
 from claudlobby.known_values import _AUTO_ELIGIBLE_RENAMES
 from tests.package_fixtures import source_package
 from tests.test_plugin_update_scope import REGISTRIES, registry_text
@@ -2518,6 +2519,66 @@ class TestGithubAppWarnings:
     def test_no_app_declaration_means_no_app_warnings(self, fleet_dir, tmp_path, monkeypatch):
         report = self._report(fleet_dir, monkeypatch, None)
         assert self._app_warns(report) == []
+
+
+class TestGithubLineWarnings:
+    """What a bot with a login on its ``github`` line is missing: always a warning, never an error."""
+
+    def _said(self, fleet_dir, tmp_path, monkeypatch, login, owners=None, *, app=None, git="", env=None):
+        from claudlobby.config import ConnectorEntry
+        import claudlobby.composer as comp
+
+        operator = tmp_path / "op.gitconfig"
+        operator.write_text(git)
+        monkeypatch.setattr(comp, "_operator_gitconfig", lambda: operator)
+        for name, value in {"GITHUB_PAT": "ghp_test123", "TELEGRAM_TOKEN_LEAD": "123:abc", "TELEGRAM_TOKEN_WORKER1": "456:def",
+                            **(env or {})}.items():
+            monkeypatch.setenv(name, value)
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        fleet.bots["lead"].connectors = [ConnectorEntry("github", server=False, login=login, owners=owners or {})]
+        fleet.bots["lead"].github_app = app
+        report = validate(fleet, _make_paths(fleet_dir))
+        assert not report.errors
+        return report.warnings
+
+    PERSON = "[user]\n\temail = o@example.com\n"
+
+    def test_a_key_without_a_value_is_named_with_its_owner_and_how_to_set_it(self, fleet_dir, tmp_path, monkeypatch):
+        logins = Login("key", "MAIN_KEY"), {"OneOrg": Login("key", "ONE_KEY"), "TwoOrg": Login("key", "SET_KEY")}
+        said = [w for w in self._said(fleet_dir, tmp_path, monkeypatch, *logins, git=self.PERSON, env={"SET_KEY": "x"})
+                if "`github` line names" in w]
+        assert len(said) == 2 and not any("SET_KEY" in w for w in said)
+        assert "MAIN_KEY, the GitHub login that its `github` line names, is not set" in said[0]
+        assert "ONE_KEY, the GitHub login that its `github` line names for OneOrg, is not set" in said[1]
+        assert said[1].endswith("connector keys set ONE_KEY")
+
+    @pytest.mark.parametrize("login, owners, wants", [
+        (APP, {}, True), (Login("key", "ONE_KEY"), {"OneOrg": APP}, True), (Login("key", "ONE_KEY"), {}, False),
+        (COMPUTER, {}, False)])
+    def test_the_apps_values_are_wanted_where_the_line_names_the_app(self, fleet_dir, tmp_path, monkeypatch, login, owners, wants):
+        from claudlobby.config import GithubAppConfig
+
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, git=self.PERSON, env={"ONE_KEY": "x"},
+                          app=GithubAppConfig(slug="my-app", bot_user_id=7))
+        for name in ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"):
+            assert any(name in w and "its GitHub App login requires" in w for w in said) == wants
+        assert not [w for w in said if "github_app routing" in w or "wrapper exists to stop" in w]
+
+    @pytest.mark.parametrize("login, who, missing", [
+        (Login("key", "ONE_KEY"), {}, True), (APP, {}, True), (APP, {"slug": "my-app", "bot_user_id": 7}, False),
+        (Login("key", "ONE_KEY"), {"slug": "my-app", "bot_user_id": 7}, True), (COMPUTER, {}, False)])
+    def test_commits_without_a_name_are_said(self, fleet_dir, tmp_path, monkeypatch, login, who, missing):
+        from claudlobby.config import GithubAppConfig
+
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, app=GithubAppConfig(**who), env={"ONE_KEY": "x"})
+        assert any("Author identity unknown" in w for w in said) == missing
+
+    @pytest.mark.parametrize("login, owners, defeated", [
+        (COMPUTER, {"OneOrg": APP}, True), (Login("key", "ONE_KEY"), {}, True), (COMPUTER, {}, False)])
+    def test_a_rewrite_to_ssh_is_said_where_a_token_signs_in(self, fleet_dir, tmp_path, monkeypatch, login, owners, defeated):
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, env={"ONE_KEY": "x"},
+                          git=self.PERSON + '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n')
+        assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
 
 
 class TestExpertiseGrantValidation:

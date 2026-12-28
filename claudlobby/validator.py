@@ -22,7 +22,7 @@ import yaml
 
 log = logging.getLogger(__name__)
 
-from . import claudron_compat, connectors, dotenv, tool_resolve
+from . import claudron_compat, connectors, dotenv, github_login, tool_resolve
 from .claudron_compat import CLAUDRON_INTEGRATION_URL, MigrationReader
 from .config import (
     _RETIRED_BOT_KEYS,
@@ -704,9 +704,7 @@ def _validate_bots(
     # and only when some bot actually declares git_credentials.
     git_identity_problem = (
         _operator_git_identity_problem()
-        if any(
-            b.git_credentials or b.github_app for b in fleet.bots.values()
-        )
+        if any(not github_login.of_git(b).plain for b in fleet.bots.values())
         else None
     )
     # D6 (App-auth P3): an operator ~/.gitconfig carrying an ssh-FORCING
@@ -717,7 +715,7 @@ def _validate_bots(
     # place the failure points back to its cause. Probed once per run.
     reverse_insteadof_problem = (
         _operator_reverse_insteadof()
-        if any(b.github_app for b in fleet.bots.values())
+        if any(b.github_app or github_login.named(b) and not github_login.of_git(b).plain for b in fleet.bots.values())
         else None
     )
     # Vault resolution is a full walk-up + scan per call, and `claudron_vault_path`
@@ -1309,20 +1307,43 @@ def _validate_bots(
                 bot_name,
             )
 
+        # The login that a `github` line names (#3402). It never gives way to another one, so what is missing
+        # stops the bot's `gh` and `git` there. Nothing here stops the bot.
+        line, app = github_login.named(bot), bot.github_app
+        for owner, env_name in (line.keys if line else {}).items():
+            if not _env_has_value(effective_env, env_name):
+                report.warn(
+                    "env-unset",
+                    f"bot '{bot_name}': {env_name}, the GitHub login that its `github` line names"
+                    f"{'' if owner == '*' else f' for {owner}'}, is not set in any tier of .env. `gh` and `git` refuse "
+                    f"there until it is, and use no other login. A person sets it with: "
+                    f"claudlobby --fleet {fleet.name} connector keys set {env_name}",
+                    key=env_name,
+                )
+        if line and not line.plain:
+            has_identity = bot.projects or line.usual == github_login.APP and app and app.composes_identity
+            if git_identity_problem and not has_identity:
+                shared.add("git-identity", "commits have this computer's git identity for want of another, but "
+                           f"{git_identity_problem}, so they fail 'Author identity unknown'", bot_name)
+            if reverse_insteadof_problem:
+                shared.add("git-rewrite", "the GitHub login of a `github` line is defeated by this computer's git "
+                           f"settings: {reverse_insteadof_problem}. That sends git to SSH, which no key or App can sign in "
+                           "to. Remove it, or have it leave out github.com", bot_name)
+
         # GitHub App routing (App-auth P3 #1273) — all warn, never fail.
-        app = bot.github_app
-        if app:
+        if github_login.uses_app(bot):
             for var_name in GITHUB_APP_ENV_VARS:
                 if not _env_has_value(effective_env, var_name):
                     report.warn(
                         "env-unset",
-                        f"bot '{bot_name}': github_app routing requires {var_name}, "
-                        f"not set in any tier of .env — the composed helper will "
+                        f"bot '{bot_name}': {'github_app routing' if line is None else 'its GitHub App login'} "
+                        f"requires {var_name}, not set in any tier of .env — the composed helper will "
                         f"fail loudly (quit=1) at the first git auth; set it, or "
                         f"run claudlobby host github-app setup (its config-file fallback "
                         f"covers operator shells only, never bot sessions)",
                         key=var_name,
                     )
+        if app:
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (
                     ("slug", "bot_user_id") if app.slug else ("bot_user_id", "slug")
@@ -1334,6 +1355,7 @@ def _validate_bots(
                     f"commits will carry the operator identity (get both from "
                     f"claudlobby host github-app setup output)"
                 )
+        if app and line is None:
             if git_identity_problem and not app.composes_identity:
                 shared.add(
                     "git-identity",

@@ -1,0 +1,3 @@
+### Added — one GitHub login for a bot's `gh` and `git` (#3402)
+
+The `github` line of `connectors:` can name whose login a bot has: `login: computer` for this computer's own sign-in, `login: app` for the team's GitHub App, or `login: {key: NAME}` for a saved key, with other logins for some owners of repositories under `owners:`. `gh` and `git` both use it and no other: when it fails, they stop and say which login it was. `connector keys list` shows the GitHub login of every bot, by the older settings too, and `config validate` says what a named login is missing. Without `login:` in the line nothing changes: `github_app:` and `git_credentials:` work as before.

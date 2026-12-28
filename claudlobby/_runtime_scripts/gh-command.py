@@ -5,7 +5,9 @@ Two programs need the same answer about a ``gh`` command: ``public-write-guard.p
 which reads what a write would publish before the shell runs it, and
 ``claudlobby/github_signature.py``, which signs the post the wrapper is about to
 send. A second reader would let a body one of them sees pass the other unseen, so
-both load this file. It is the standard library only, imports nothing from
+both load this file. The gh of a bot with more than one GitHub login asks it whose
+login a call should have: ``gh-command.py owner <arguments>`` prints the owner in small
+letters, or an empty line. It is the standard library only, imports nothing from
 claudlobby, and runs nothing but ``git`` (to name a checkout's repository).
 
 What it answers, from the arguments alone:
@@ -14,7 +16,8 @@ What it answers, from the arguments alone:
     ``-bx``, ``-b=x`` and ``-eb x``;
   - ``Command.body()``: the text, the file or the standard input a body comes from;
   - ``Command.fields()``: the fields of ``gh api``;
-  - ``Command.post_url()`` and ``repository()``: which post, and which repository.
+  - ``Command.post_url()`` and ``repository()``: which post, and which repository;
+  - ``owner()``: whose login the call should have.
 
 The flag table is each verb's own ``--help`` (gh 2.101.0): only the flags that take
 a value are listed, since any other is a switch. A flag gh gained later reads as a
@@ -23,8 +26,10 @@ switch, so its separate value reads as a word, never as a body.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import sys
 from typing import Callable, NamedTuple
 
 GIT_TIMEOUT_S = 10
@@ -81,11 +86,39 @@ _VALUES = {
         "add-topic default-branch d:description h:homepage remove-topic squash-merge-commit-message"
         " visibility"
     ),
+    ("repo", "clone"): "u:upstream-remote-name",
+    ("repo", "fork"): "fork-name org remote-name",
+    ("repo", "sync"): "b:branch s:source",
+    ("repo", "view"): "b:branch q:jq json t:template",
     ("api", ""): (
         "cache F:field H:header hostname input q:jq X:method p:preview f:raw-field t:template"
     ),
 }
 _ALIASES = {"new": "create", "ls": "list"}
+# group -> its flag that names an owner
+_OWNER_FLAG = {
+    "attestation": "o:owner",
+    "codespace": "o:org",
+    "extension": "owner",
+    "project": "owner",
+    "ruleset": "o:org",
+    "search": "owner",
+    "secret": "o:org",
+    "skill": "owner",
+    "status": "o:org",
+    "variable": "o:org",
+}
+# group -> its verbs whose word is a repository. A bare name is one of the account's own.
+_REPOSITORY_WORD = {
+    "extension": {"install"},
+    "repo": {"archive", "clone", "create", "delete", "edit", "fork", "set-default", "sync", "unarchive", "view"},
+    "skill": {"install", "preview"},
+}
+# the groups that are about an account or this computer, wherever they run
+_NO_REPOSITORY = frozenset(
+    "alias auth codespace completion config copilot extension gist gpg-key licenses org preview project search skill"
+    " ssh-key status".split()
+)
 
 _GITHUB_URL = re.compile(
     r"(?:^|[/@.])github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$"
@@ -97,6 +130,11 @@ _POST_URL = re.compile(
     r"(?i:https?)://(?P<host>[^/\s]+)/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
     r"/(?:issues|pull)/\d+(?:[/?#]\S*)?"
 )
+
+
+_API_PATH = re.compile(r"(?:https://api\.github\.com)?/?(?P<kind>[^/\s?]+)(?:/(?P<name>[^/\s?]+))?")
+_ANY_URL = re.compile(r"(?i:https?)://(?:[^/\s]*\x40)?(?i:(?:www\.)?github\.com)(?::\d+)?/(?P<owner>[A-Za-z0-9_.-]+)/\S+")
+_OWNER = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _table(spec: str) -> tuple[dict[str, str], set[str]]:
@@ -117,7 +155,7 @@ def _value_flags(group: str, verb: str) -> tuple[dict[str, str], set[str]]:
     if spec is None:
         spec = " ".join(s for (g, _), s in _VALUES.items() if g == group)
     if group not in ("api", "gist"):
-        spec += " R:repo"
+        spec += f" R:repo {_OWNER_FLAG.get(group, '')}"
     return _table(spec)
 
 
@@ -350,6 +388,13 @@ def checkout_repo(here: str) -> tuple[str, str]:
     return ("", "")
 
 
+def _taken(here: str | None, env_repo: str | None) -> tuple[str, str] | None:
+    """The repository gh takes when the command names none."""
+    if env_repo:
+        return parse_repo(env_repo)
+    return None if here is None else checkout_repo(here)
+
+
 def repository(
     command: Command,
     here: str | None,
@@ -360,18 +405,12 @@ def repository(
     """``(owner, repo)`` the command writes to, ``("", "")`` for somewhere that is not
     github.com, None when the command does not say. ``expand`` and ``read`` turn a word
     still in shell form into its value; an argument gh itself receives needs neither."""
-
-    def default():
-        if env_repo:
-            return parse_repo(env_repo)
-        return None if here is None else checkout_repo(here)
-
     if command.group == "api":
         m = _API_REPO.match(command.endpoint())
         if not m:
             return None
         if "{" in m.group("owner") + m.group("repo"):  # {owner}/{repo}: the current repository
-            return default()
+            return _taken(here, env_repo)
         return (m.group("owner"), m.group("repo"))
     at = command.post_url(read)
     if at:  # gh writes where the URL points, whatever directory it runs in and whatever -R says
@@ -384,4 +423,58 @@ def repository(
     flag = command.values("repo")
     if flag:
         return parse_repo(expand(flag[-1]))
-    return default()
+    return _taken(here, env_repo)
+
+
+# --- whose login ------------------------------------------------------------------------
+
+
+def _query_owner(command: Command) -> str | None:
+    """The owner that a GraphQL query names, itself or through one of its variables."""
+    fields = {f.key: f.value for f in command.fields()}
+    for argument in ("owner", "login"):
+        for variable, name in re.findall(rf'\b{argument}\s*:\s*(?:\$(\w+)|"([^"]*)")', fields.get("query", "")):
+            if name or fields.get(variable):
+                return name or fields[variable]
+    return fields.get("owner")  # the query is in a file
+
+
+def _named_owner(command: Command) -> str | None:
+    """The owner that a call names. "" when it names somebody or something else, or is about an account; None when it
+    leaves the repository to gh."""
+    if command.group == "api":
+        at = _API_PATH.match(command.endpoint())
+        if at and at["kind"] == "graphql":
+            name = _query_owner(command)
+        else:
+            name = at["name"] or "" if at and at["kind"] in ("networks", "orgs", "repos", "users") else ""
+        return None if name in ("{owner}", ":owner") else name
+    if named := command.values("owner", "org"):
+        return named[-1] if _OWNER.fullmatch(named[-1]) else ""
+    words = [word for _, word in command.words]
+    if command.group in ("agent-task", "discussion", "issue", "pr"):
+        for word in words:
+            if at := _ANY_URL.fullmatch(word):
+                return at["owner"]
+    if repo := command.values("repo"):
+        return (parse_repo(repo[-1]) or ("",))[0]
+    if words and command.verb in _REPOSITORY_WORD.get(command.group, ()):
+        return next((repo[0] for repo in map(parse_repo, words) if repo), "")
+    if command.group == "repo" and command.verb == "list":
+        return words[0] if words else ""
+    return "" if command.group in _NO_REPOSITORY else None
+
+
+def owner(command: Command, here: str | None, env_repo: str | None) -> str:
+    """The owner whose login a call should have, or "" for the bot's usual one.
+
+    It is the owner that the call names, or else that of the repository gh takes where it runs. A GraphQL call that names
+    none counts as one about that repository, since it may name a comment or a review by its ID alone."""
+    name = _named_owner(command)
+    return (_taken(here, env_repo) or ("",))[0] if name is None else name
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] != ["owner"]:
+        sys.exit("Usage: gh-command.py owner <gh arguments...>")
+    print(owner(read(sys.argv[2:]), os.getcwd(), os.environ.get("GH_REPO")).lower())
