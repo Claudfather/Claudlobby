@@ -111,7 +111,8 @@ class Crew:
         stand_in("claudlobby.key_problems._notify", lambda _c, _f, event, text: self.told.append((event, text)) or event)
         stand_in("claudlobby.commands.operator_context.require_operator_context", lambda *_a, **_k: None)
         stand_in("claudlobby.context.get_resources", lambda: self.paths.package)
-        patch("claudlobby.commands.connector_keys_window.OPENS", {})
+        for one in ("MAC_OPENS", "LINUX_OPENS"):  # no browser opens on the screen of whoever runs the tests
+            patch(f"claudlobby.commands.connector_keys_window.{one}", "/nowhere/open")
         if not self.level.exists():
             self.level.write_text(BEFORE)
         for name in self.needs:

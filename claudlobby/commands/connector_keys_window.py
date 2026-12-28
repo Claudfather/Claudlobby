@@ -19,7 +19,8 @@ from ..command_result import CommandFailure, CommandOutput
 from .connector_keys import _finishing, _names, _old_one, _s, _whose, at_a_terminal
 
 #: What opens an address in the person's own browser, and what says on Linux that there is a screen for one.
-OPENS = {"darwin": ("/usr/bin/open",), "linux": ("xdg-open",)}
+MAC_OPENS = "/usr/bin/open"
+LINUX_OPENS = "xdg-open"
 _SCREENS = ("DISPLAY", "WAYLAND_DISPLAY")
 #: How long the page has to ask for the last state, once there is one.
 _LAST_LOOK_S = 3
@@ -101,9 +102,12 @@ def _refusal(state: dict) -> CommandFailure:
 
 def _open(address: str) -> None:
     """Open the browser. Where that fails, the address on the terminal has to do."""
-    with suppress(OSError, KeyError):
-        subprocess.Popen([*OPENS[sys.platform], address], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+    command = [LINUX_OPENS, address]
+    if sys.platform == "darwin":
+        command = [MAC_OPENS, address]
+    with suppress(OSError):
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
 
 
 def _wait(terminal, window: _Window) -> None:

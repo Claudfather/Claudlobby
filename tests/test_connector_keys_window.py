@@ -96,6 +96,10 @@ class Page:
         return self.go("save", to=to, number=checked["number"])
 
 
+def _opens_with(monkeypatch, program: str) -> None:
+    monkeypatch.setattr(connector_keys_window, "MAC_OPENS" if sys.platform == "darwin" else "LINUX_OPENS", program)
+
+
 @pytest.fixture
 def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
     """Run the command while ``does`` is what the person does in the browser: its status, its output, what the terminal
@@ -105,7 +109,7 @@ def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
     opened, program = tmp_path / "opened", tmp_path / "browser"
     program.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{opened}'\n")
     program.chmod(0o755)
-    monkeypatch.setattr(connector_keys_window, "OPENS", {sys.platform: (str(program),)})
+    _opens_with(monkeypatch, str(program))
     for name in ("SSH_CONNECTION", "SSH_TTY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DISPLAY", ":0")  # which Linux asks for
@@ -236,7 +240,7 @@ def _is_the_process_gone(at_most: float = 0) -> bool:
 
 
 def test_without_a_browser_the_address_on_the_terminal_does(window, monkeypatch, fake):  # noqa: F811
-    monkeypatch.setattr(connector_keys_window, "OPENS", {sys.platform: ("/nowhere/open",)})
+    _opens_with(monkeypatch, "/nowhere/open")
 
     def person(page: Page) -> None:
         page.until(lambda: any("at http" in line for line in page._shown), "the address")
