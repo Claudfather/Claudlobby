@@ -2558,8 +2558,8 @@ class TestGithubLineWarnings:
     def test_the_apps_values_are_wanted_where_the_line_names_the_app(self, fleet_dir, tmp_path, monkeypatch, login, owners, wants):
         from claudlobby.config import GithubAppConfig
 
-        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, git=self.PERSON, env={"ONE_KEY": "x"},
-                          app=GithubAppConfig(slug="my-app", bot_user_id=7))
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, git=self.PERSON,
+                          env={"ONE_KEY": "x", "GH_TOKEN": "x"}, app=GithubAppConfig(slug="my-app", bot_user_id=7))
         for name in ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"):
             assert any(name in w and "its GitHub App login requires" in w for w in said) == wants
         assert not [w for w in said if "github_app routing" in w or "wrapper exists to stop" in w]
@@ -2573,11 +2573,21 @@ class TestGithubLineWarnings:
         said = self._said(fleet_dir, tmp_path, monkeypatch, login, app=GithubAppConfig(**who), env={"ONE_KEY": "x"})
         assert any("Author identity unknown" in w for w in said) == missing
 
-    @pytest.mark.parametrize("login, owners, defeated", [
-        (COMPUTER, {"OneOrg": APP}, True), (Login("key", "ONE_KEY"), {}, True), (COMPUTER, {}, False)])
-    def test_a_rewrite_to_ssh_is_said_where_a_token_signs_in(self, fleet_dir, tmp_path, monkeypatch, login, owners, defeated):
-        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, env={"ONE_KEY": "x"},
-                          git=self.PERSON + '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n')
+    @pytest.mark.parametrize("target, defeated", [
+        ("git@github.com:Mid/", True), ("ssh://user@ssh.github.com:443/Mid/", True), ("git@github-work:Mid/", True),
+        ("github-work:Mid/", True), ("https://mirror.example/Mid/", False), ("file:///srv/Mid/", False)])
+    def test_any_ssh_address_counts_as_one(self, fleet_dir, tmp_path, monkeypatch, target, defeated):
+        said = self._said(fleet_dir, tmp_path, monkeypatch, APP,
+                          git=self.PERSON + f'[url "{target}"]\n\tinsteadOf = https://github.com/Mid/\n')
+        assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
+
+    @pytest.mark.parametrize("login, owners, rewritten, defeated", [
+        (APP, {}, "", False), (COMPUTER, {"OneOrg": APP}, "OneOrg/", False), (APP, {"OneOrg": COMPUTER}, "OneOrg/site", False),
+        (APP, {}, "OneOrg/", True), (COMPUTER, {"OneOrg": APP}, "OneOrg/site", True), (COMPUTER, {"OneOrg": APP}, "Third/", False)])
+    def test_a_rewrite_to_ssh_is_said_where_it_counts_before_a_token(
+            self, fleet_dir, tmp_path, monkeypatch, login, owners, rewritten, defeated):
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners,
+                          git=self.PERSON + f'[url "git@github.com:{rewritten}"]\n\tinsteadOf = https://github.com/{rewritten}\n')
         assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
 
 

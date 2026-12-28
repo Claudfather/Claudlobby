@@ -676,10 +676,10 @@ connectors:
 
 - **Only that login counts.** When it fails, `gh` and `git` stop there and say which one it was. No other login takes its place, and a `GH_TOKEN` or `GITHUB_TOKEN` that the bot also has is not used, unless the line names it.
 - **The team's line and the bot's.** The bot's comes first, for the login and for each owner. `- github` alone keeps the team's login. A line with `owners:` alone adds to it, or to this computer's sign-in when no line names one.
-- **Which owner counts.** For `git` it is the owner in the address. For `gh` it is the owner that the call names, or that of the repository it runs in. A call about an account or a search that names no owner has the usual login. An owner inside a search text (`repo:OneOrg/site`) isn't seen, so add `--owner`. Write each owner as GitHub does, since `git` tells capitals from small letters.
-- **The App** keeps its facts where they are: `slug` and `bot_user_id` in `github_app:`, and the three `GITHUB_APP_*` values in `.env`. With both facts, commits have the App's email wherever the line names the App.
+- **Which owner counts.** For `git` it is the owner in the address. For `gh` it is the owner that the call names, or that of the repository it runs in. A call about an account or a gist, or a search that names no owner, has the usual login. An owner inside a search text (`repo:OneOrg/site`) isn't seen, so add `--owner`. A command of your own (`gh alias`) counts as one about the repository it runs in. Write each owner as GitHub does, since `git` tells capitals from small letters.
+- **The App** keeps its facts where they are: `slug` and `bot_user_id` in `github_app:`, and the three `GITHUB_APP_*` values in `.env`. With both facts, commits have the App's email: every commit when `login: app` makes it the usual login, also for an owner with another login, and else those in the repositories of its owners.
 - **A key** is saved with `claudlobby --fleet TEAM connector keys set NAME`. The one of a single owner can't be called `GH_TOKEN` or `GITHUB_TOKEN`, which `gh` would use for every owner.
-- **SSH.** An App or a key works over HTTPS alone, so where one is the login, `git` turns an SSH address into HTTPS. This computer's sign-in keeps SSH.
+- **SSH.** An App or a key works over HTTPS alone, so where one is the login, `git` reaches GitHub over HTTPS, also where your own git settings turn HTTPS into SSH. It does so for the SSH addresses that GitHub gives: `git@github.com:…`, `ssh://git@github.com/…`, and the latter at `ssh.github.com:443`. Any other SSH address, such as one with a host name from your SSH settings (`git@github-work:OneOrg/site`), stays as it is and signs in with your SSH key. So does an address that your git settings turn into SSH for a single owner or repository. This computer's sign-in keeps SSH.
 - **No GitHub server.** The bot gets the guide of `github` and not its MCP server, which would post with a login of its own.
 - **One place.** `git_credentials:`, `orgs:` of `github_app:` and the connector `github-app` name a login too. Beside such a line they are refused, also from `defaults:`, and the message says which.
 
@@ -1390,7 +1390,7 @@ rung reports the state of a checkout claudlobby does not own.
 - **Warn** — bot references a `skill` / connector / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)
 - **Warn** — the fleet's own copy of a shared skill lacks entries of the shared skill's `tool_grants`, `ask_grants` or `deny_grants` (`skill-grants`). The copy replaces the shared skill whole, so its bots do not get them from the skill
 - **Hard fail** — a bot's `github` line names its login and another setting names one too, or the line can't be read. A token written there is refused, and the message doesn't repeat it
-- **Warn** — the GitHub login of a `github` line lacks its key or one of the App's three values, its commits would have no name and email, or this computer's git settings send GitHub addresses to SSH, where no key or App can sign in
+- **Warn** — the GitHub login of a `github` line lacks its key or one of the App's three values, its commits would have no name and email, or a rule in this computer's git settings sends the addresses of a single owner or repository to SSH, where no key or App can sign in
 - **Warn** — MCP fragment references an env var (`${FOO}`) that's not set in the current environment
 - **Warn** — `voice:` path doesn't resolve
 - **Warn** — `telegram.token_env` env var not set

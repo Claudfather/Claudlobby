@@ -3,7 +3,7 @@
 A bot reaches GitHub through ``gh`` and ``git``. The ``github`` line of its ``connectors:`` can name one login for
 both, and others for some owners. Without that the older settings count, ``github_app:`` and ``git_credentials:``,
 which can give the two different ones. Whatever composes, checks or shows a login asks here, and for the line it is
-also here that both are told their login (``git_part``, ``gh_part``).
+also here that both are told their login (``git_addresses``, ``git_part``, ``gh_part``).
 
 A login never stands in for another. When one fails, the command fails and says which.
 """
@@ -97,15 +97,42 @@ def _missing(key: str, owner: str, fleet: str) -> str:
                        f"A person sets it with: claudlobby --fleet {shlex.quote(fleet)} connector keys set {key}")
 
 
+def _ways(host: str) -> tuple[str, ...]:
+    """The ways to write an address there, HTTPS first."""
+    return f"https://{host}/", f"git@{host}:", f"ssh://git@{host}/"
+
+
+#: The last is GitHub's own for a network that lets nothing but port 443 out.
+GITHUB = (*_ways("github.com"), _ways("ssh.github.com:443")[-1])
+_GIST = _ways("gist.github.com")
+
+
+def git_addresses(logins: Logins) -> str:
+    """The part of a bot's gitconfig that says how GitHub is reached. A token works over HTTPS alone, so where one signs in,
+    every address becomes HTTPS. For an owner with this computer's sign-in beside another usual login it stays as it is.
+
+    It stands before the person's own config, which can turn HTTPS into SSH, and the person's key would sign in there. Git
+    takes the longest prefix that fits, and of two that are as long the first.
+    """
+    def rewrite(target: str, addresses) -> str:
+        return f'\n[url "{target}"]\n' + "".join(
+            f"\t{setting} = {address}\n" for address in addresses for setting in ("insteadOf", "pushInsteadOf"))
+
+    out = "".join(rewrite(ways[0], ways) for ways in (GITHUB, _GIST) if logins.usual != COMPUTER)
+    for owner, login in logins.apart.items():
+        ways = [f"{way}{owner}/" for way in GITHUB]
+        out += "".join(rewrite(way, [way]) for way in ways) if login == COMPUTER else rewrite(ways[0], ways)
+    return out
+
+
 def git_part(logins: Logins, fleet: str, *, app_helper: str, gh: str | None) -> str:
-    """The part of a bot's gitconfig that signs in to github.com, to stand after the person's own config.
+    """The part of a bot's gitconfig that signs in to GitHub, to stand after the person's own config.
 
     Git asks its helpers in the order they are written, and an empty one takes away those before it. So the section of each
     owner, and that of a usual login other than this computer's, begins with an empty one: no other login answers there.
 
     This computer's sign-in, when it is the usual one, is whatever the person's git has, SSH included, and ``gh`` last. For
-    an owner beside another usual login it is that of ``gh``, or SSH where the address says so. A token works over HTTPS
-    alone, so for the others an SSH address is turned into HTTPS. Git takes the longest prefix that fits.
+    an owner beside another usual login it is that of ``gh``, or SSH where the address says so.
     """
     def helper(owner: str, login: Login) -> str:
         if login == APP:
@@ -119,24 +146,15 @@ def git_part(logins: Logins, fleet: str, *, app_helper: str, gh: str | None) -> 
                   "esac; }; f")
         return '"!' + script.replace("\\", r"\\").replace('"', r'\"') + '"'
 
-    def section(owner: str, login: Login) -> str:
-        return f'\n[credential "https://github.com{owner and f"/{owner}"}"]\n\thelper =\n\thelper = {helper(owner, login)}\n'
+    def section(address: str, owner: str, login: Login) -> str:
+        return f'\n[credential "https://{address}{owner}"]\n\thelper =\n\thelper = {helper(owner, login)}\n'
 
-    def rewrite(target: str, *addresses: str) -> str:
-        return f'\n[url "{target}"]\n' + "".join(f"\tinsteadOf = {address}\n" for address in addresses)
-
-    out = section("", logins.usual) if logins.usual != COMPUTER else (
-        f'\n# After what this computer has for git already.\n[credential "https://github.com"]\n\thelper = {helper("", COMPUTER)}\n'
-        if gh else "")
-    out += "".join(section(owner, login) for owner, login in logins.apart.items())
-    for owner, login in (("", logins.usual), *logins.apart.items()):
-        prefix = owner and f"{owner}/"
-        ssh = f"git@github.com:{prefix}", f"ssh://git@github.com/{prefix}"
-        if login != COMPUTER:
-            out += rewrite(f"https://github.com/{prefix}", *ssh)
-        elif owner:
-            out += "".join(rewrite(address, address) for address in ssh)
-    return out
+    if logins.usual != COMPUTER:
+        out = section("github.com", "", logins.usual) + section("gist.github.com", "", logins.usual)
+    else:
+        out = (f'\n# After what this computer has for git already.\n[credential "https://github.com"]\n'
+               f'\thelper = {helper("", COMPUTER)}\n' if gh else "")
+    return out + "".join(section("github.com/", owner, login) for owner, login in logins.apart.items())
 
 
 #: Mints a token for one call, or ends it: gh's own sign-in would be another identity.

@@ -27,6 +27,7 @@ switch, so its separate value reads as a word, never as a body.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -88,8 +89,13 @@ _VALUES = {
     ),
     ("repo", "clone"): "u:upstream-remote-name",
     ("repo", "fork"): "fork-name org remote-name",
-    ("repo", "sync"): "b:branch s:source",
     ("repo", "view"): "b:branch q:jq json t:template",
+    ("repo", "list"): "q:jq json l:language L:limit t:template topic visibility",
+    ("discussion", "comment"): "b:body F:body-file",
+    ("discussion", "create"): "b:body F:body-file c:category l:label t:title",
+    ("discussion", "edit"): "add-label b:body F:body-file c:category remove-label t:title",
+    ("extension", "install"): "pin",
+    ("skill", "install"): "agent dir pin scope",
     ("api", ""): (
         "cache F:field H:header hostname input q:jq X:method p:preview f:raw-field t:template"
     ),
@@ -108,7 +114,7 @@ _OWNER_FLAG = {
     "status": "o:org",
     "variable": "o:org",
 }
-# group -> its verbs whose word is a repository. A bare name is one of the account's own.
+# group -> its verbs whose first word is a repository. A bare name is one of the account's own.
 _REPOSITORY_WORD = {
     "extension": {"install"},
     "repo": {"archive", "clone", "create", "delete", "edit", "fork", "set-default", "sync", "unarchive", "view"},
@@ -133,8 +139,14 @@ _POST_URL = re.compile(
 
 
 _API_PATH = re.compile(r"(?:https://api\.github\.com)?/?(?P<kind>[^/\s?]+)(?:/(?P<name>[^/\s?]+))?")
-_ANY_URL = re.compile(r"(?i:https?)://(?:[^/\s]*\x40)?(?i:(?:www\.)?github\.com)(?::\d+)?/(?P<owner>[A-Za-z0-9_.-]+)/\S+")
 _OWNER = re.compile(r"[A-Za-z0-9_-]+")
+# a repository or something in it: by URL, or as host:owner/name, host/owner/name or owner/name
+_OWNED = (
+    re.compile(r"(?i:[a-z+]+)://(?:[^/\s]*\x40)?[^/\s:\x40]+(?::\d+)?/(?P<owner>[A-Za-z0-9_-]+)/\S+"),
+    re.compile(r"(?:(?:[^/\s]*\x40)?[^/\s:\x40]+(?::/?|/))?(?P<owner>[A-Za-z0-9_-]+)/[^/\s]+/?"),
+)
+# the remotes gh takes before others
+_REMOTES = ("upstream", "github", "origin")
 
 
 def _table(spec: str) -> tuple[dict[str, str], set[str]]:
@@ -380,19 +392,12 @@ def checkout_repo(here: str) -> tuple[str, str]:
         for ln in (base.stdout.splitlines() if base and base.returncode == 0 else [])
         if ln.endswith(" base")
     ]
-    order = marked + [n for n in ("upstream", "github", "origin") if n in names] + names
+    order = marked + [n for n in _REMOTES if n in names] + names
     for name in dict.fromkeys(order):
         repo = remote_repo(here, name)
         if repo != ("", ""):
             return repo
     return ("", "")
-
-
-def _taken(here: str | None, env_repo: str | None) -> tuple[str, str] | None:
-    """The repository gh takes when the command names none."""
-    if env_repo:
-        return parse_repo(env_repo)
-    return None if here is None else checkout_repo(here)
 
 
 def repository(
@@ -405,12 +410,18 @@ def repository(
     """``(owner, repo)`` the command writes to, ``("", "")`` for somewhere that is not
     github.com, None when the command does not say. ``expand`` and ``read`` turn a word
     still in shell form into its value; an argument gh itself receives needs neither."""
+
+    def default():
+        if env_repo:
+            return parse_repo(env_repo)
+        return None if here is None else checkout_repo(here)
+
     if command.group == "api":
         m = _API_REPO.match(command.endpoint())
         if not m:
             return None
         if "{" in m.group("owner") + m.group("repo"):  # {owner}/{repo}: the current repository
-            return _taken(here, env_repo)
+            return default()
         return (m.group("owner"), m.group("repo"))
     at = command.post_url(read)
     if at:  # gh writes where the URL points, whatever directory it runs in and whatever -R says
@@ -423,10 +434,41 @@ def repository(
     flag = command.values("repo")
     if flag:
         return parse_repo(expand(flag[-1]))
-    return _taken(here, env_repo)
+    return default()
 
 
 # --- whose login ------------------------------------------------------------------------
+
+
+def _owner_of(text: str) -> str:
+    """The owner in the name or address of a repository, or "". The host doesn't matter: it can be a name from the
+    person's SSH settings, and gh sends no login for github.com to another one."""
+    at = next(filter(None, (form.fullmatch(text) for form in _OWNED)), None)
+    return at["owner"] if at else ""
+
+
+def _owner_here(here: str, env_repo: str | None) -> str:
+    """The owner of the repository gh takes when a call names none, or "" where there is none."""
+    if env_repo:
+        return _owner_of(env_repo)
+    remotes, marks = git(here, "remote", "-v"), git(here, "config", "--get-regexp", r"^remote\..*\.gh-resolved$")
+    if remotes is None or marks is None:
+        sys.exit(f"git didn't say which repository this is: it isn't there, or took over {GIT_TIMEOUT_S} seconds")
+    if remotes.returncode and any((folder / ".git").exists() for folder in (Path(here), *Path(here).parents)):
+        sys.exit(f"git didn't say which repository this is: {remotes.stderr.strip()}")
+    marked = dict(line[len("remote.") :].partition(".gh-resolved")[::2] for line in marks.stdout.splitlines())
+    found = {}
+    for line in remotes.stdout.splitlines():
+        name, _, address = line.partition("\t")
+        address = address.partition(" ")[0]
+        if ":" in address and (its := _owner_of(address)):
+            # gh leaves out a remote elsewhere, then takes a marked one (`gh repo set-default`), then the first
+            place = _REMOTES.index(name) if name in _REMOTES else len(_REMOTES)
+            found.setdefault(name, (("github.com" not in address.lower(), name not in marked, place), its))
+    if not found:
+        return ""
+    name = min(found, key=lambda name: found[name][0])
+    return _owner_of(marked.get(name, "").strip()) or found[name][1]  # the mark is "base", or another repository
 
 
 def _query_owner(command: Command) -> str | None:
@@ -442,6 +484,8 @@ def _query_owner(command: Command) -> str | None:
 def _named_owner(command: Command) -> str | None:
     """The owner that a call names. "" when it names somebody or something else, or is about an account; None when it
     leaves the repository to gh."""
+    if command.group in ("", "help", "version") or command.has("help", "-h"):
+        return ""
     if command.group == "api":
         at = _API_PATH.match(command.endpoint())
         if at and at["kind"] == "graphql":
@@ -449,29 +493,29 @@ def _named_owner(command: Command) -> str | None:
         else:
             name = at["name"] or "" if at and at["kind"] in ("networks", "orgs", "repos", "users") else ""
         return None if name in ("{owner}", ":owner") else name
-    if named := command.values("owner", "org"):
-        return named[-1] if _OWNER.fullmatch(named[-1]) else ""
+    if named := set(command.values("owner", "org")):
+        return next(iter(named)) if len(named) == 1 and _OWNER.fullmatch(*named) else ""
     words = [word for _, word in command.words]
-    if command.group in ("agent-task", "discussion", "issue", "pr"):
+    if command.group in ("agent-task", "discussion", "issue", "pr") and command.verb != "create":
         for word in words:
-            if at := _ANY_URL.fullmatch(word):
-                return at["owner"]
+            if "://" in word and (name := _owner_of(word)):
+                return name
     if repo := command.values("repo"):
-        return (parse_repo(repo[-1]) or ("",))[0]
+        return _owner_of(repo[-1])
     if words and command.verb in _REPOSITORY_WORD.get(command.group, ()):
-        return next((repo[0] for repo in map(parse_repo, words) if repo), "")
+        return _owner_of(words[0])
     if command.group == "repo" and command.verb == "list":
         return words[0] if words else ""
     return "" if command.group in _NO_REPOSITORY else None
 
 
-def owner(command: Command, here: str | None, env_repo: str | None) -> str:
+def owner(command: Command, here: str, env_repo: str | None) -> str:
     """The owner whose login a call should have, or "" for the bot's usual one.
 
     It is the owner that the call names, or else that of the repository gh takes where it runs. A GraphQL call that names
     none counts as one about that repository, since it may name a comment or a review by its ID alone."""
     name = _named_owner(command)
-    return (_taken(here, env_repo) or ("",))[0] if name is None else name
+    return _owner_here(here, env_repo) if name is None else name
 
 
 if __name__ == "__main__":

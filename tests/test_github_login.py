@@ -19,12 +19,13 @@ import yaml
 from claudlobby import composer
 from claudlobby.config import load_fleet
 from claudlobby.connectors import of_origin, title
-from claudlobby.credentials import declared_by_bot
+from claudlobby.credentials import declared_by_bot, declared_for_fleet
 from claudlobby.github_login import APP, COMPUTER, Login, Logins, named, of_gh, of_git
 from tests.conftest import _write_exec, load_lib_module, make_paths
 
 NATIVE = Path(__file__).parents[1] / "claudlobby" / "_runtime_scripts"
 MAIN, OTHER = {"key": "MAIN_KEY"}, {"key": "OTHER_KEY"}
+PORT_443, GIST = "ssh://git@" + "ssh.github.com:443/", "git@" + "gist.github.com:"
 KEYS = ("MAIN_KEY", "OTHER_KEY", "GH_TOKEN", "GITHUB_TOKEN")
 WHO, APPS = {"slug": "my-app", "bot_user_id": 123}, "123+my-app[bot]@users.noreply.github.com"
 
@@ -48,7 +49,7 @@ def _fleet(root: Path, bot: dict, defaults: dict, team: str = "crew"):
 class Signs:
     """A bot whose files are composed from ``bot`` and ``defaults``, and what its ``gh`` and ``git`` sign in with."""
 
-    def __init__(self, root: Path, monkeypatch, bot: dict, defaults: dict, team: str):
+    def __init__(self, root: Path, monkeypatch, bot: dict, defaults: dict, team: str, persons: str | None):
         root.mkdir()
         fleet, paths = _fleet(root, bot, defaults, team), make_paths(root)
         self.home, self.bot_dir = root / "home", paths.bot_runtime("writer")
@@ -57,11 +58,13 @@ class Signs:
             folder.mkdir(parents=True)
         _write_exec(real / "gh", _GH)
         _write_exec(native / "mint-github-token.sh", "#!/bin/bash\necho app\n")
-        _write_exec(native / "git-credential-github-app", "#!/bin/bash\nprintf 'username=x\\npassword=app\\n'\n")
+        _write_exec(native / "git-credential-github-app",
+                    "#!/bin/bash\ngrep -qx host=github.com && printf 'username=x\\npassword=app\\n'\n")
+        _write_exec(real / "ask", "#!/bin/bash\necho asked\n")
         (native / "gh-command.py").symlink_to(NATIVE / "gh-command.py")
         person = self.home / "person.gitconfig"
         person.write_text("[user]\n\tname = Person\n\temail = person@example.com\n"
-                          "[credential]\n\thelper = !gh auth git-credential\n")
+                          + (f"[credential]\n\thelper = !{real}/gh auth git-credential\n" if persons is None else persons))
         monkeypatch.setattr(composer, "_resolve_gh_executable", lambda: str(real / "gh"))
         monkeypatch.setattr(composer, "_operator_gitconfig", lambda: person)
         self.bot = fleet.bots["writer"]
@@ -78,7 +81,7 @@ class Signs:
         self.env = {
             **{name: name for name in KEYS}, "HOME": str(self.home), "BOT_DIR": str(self.bot_dir),
             "CLAUDLOBBY_NATIVE_DIR": str(native), "PATH": f"{real}:/usr/bin:/bin:/usr/sbin:/sbin", "GIT_CONFIG_SYSTEM": "/dev/null",
-            "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": str(person)}
+            "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": str(real / "ask"), "GIT_CONFIG_GLOBAL": str(person)}
 
     def run(self, command: str, stdin: str = "", cwd: Path | None = None) -> subprocess.CompletedProcess:
         """``command`` in the bot's shell, as it is after a start: the keys' files first, then ``bot.conf``."""
@@ -89,20 +92,23 @@ class Signs:
     def gh(self, owner: str) -> str:
         return self.run(f"gh pr list -R {owner}/site").stdout.strip()
 
-    def git(self, owner: str) -> str:
-        """The password that git has for a repository, as it would for a push."""
-        out = self.run("git credential fill", f"protocol=https\nhost=github.com\npath={owner}/site.git\n\n").stdout
+    def git(self, owner: str, host: str = "github.com") -> str:
+        """The password that git has for a repository, as it would for a push. Without one it asks."""
+        out = self.run("git credential fill", f"protocol=https\nhost={host}\npath={owner}/site.git\n\n").stdout
         return "".join(line.partition("=")[2] for line in out.splitlines() if line.startswith("password="))
 
-    def address(self, url: str) -> str:
-        return self.run(f"git ls-remote --get-url {url}").stdout.strip()
+    def addresses(self, url: str) -> set[str]:
+        """Where git goes for a remote with this address: to fetch and to push."""
+        said = self.run(f"rm -rf at && git init -q at && git -C at remote add origin {url} && git -C at remote -v").stdout
+        return {line.split()[1] for line in said.splitlines()}
 
 
 @pytest.fixture
 def signs(tmp_path, monkeypatch):
-    def compose(bot: dict | None = None, *, defaults: dict | None = None, line=None, team: str = "crew") -> Signs:
+    def compose(bot: dict | None = None, *, defaults: dict | None = None, line=None, team: str = "crew",
+                persons: str | None = None) -> Signs:
         given = {**(bot or {}), **({"connectors": [{"github": line}]} if line is not None else {})}
-        return Signs(tmp_path / f"at-{len(list(tmp_path.iterdir()))}", monkeypatch, given, defaults or {}, team)
+        return Signs(tmp_path / f"at-{len(list(tmp_path.iterdir()))}", monkeypatch, given, defaults or {}, team, persons)
     return compose
 
 
@@ -137,17 +143,37 @@ def test_gh_and_git_sign_in_with_the_login_that_the_line_names(signs, line, want
         owner: (login, login) for owner, login in wants.items()}
 
 
+@pytest.mark.parametrize("persons", ["", """
+[url "git@github.com:"]
+	insteadOf = https://github.com/
+	pushInsteadOf = https://github.com/
+"""], ids=["plain", "a person who takes SSH for HTTPS"])
 @pytest.mark.parametrize("line, wants", LINES.values(), ids=LINES)
-def test_an_ssh_address_becomes_https_where_a_token_signs_in(signs, line, wants):
-    bot = signs(line=line)
+def test_an_address_becomes_https_where_a_token_signs_in(signs, line, wants, persons):
+    bot = signs(line=line, persons=persons)
+    ways = "https://github.com/", "git@github.com:", "ssh://git@github.com/", PORT_443
     for owner, login in wants.items():
-        for ssh in (f"git@github.com:{owner}/site.git", f"ssh://git@github.com/{owner}/site.git"):
-            assert bot.address(ssh) == (ssh if login == "computer" else f"https://github.com/{owner}/site.git")
+        for way in ways[1:] if login == "computer" else ways:
+            assert bot.addresses(f"{way}{owner}/x") == {f"{way if login == 'computer' else ways[0]}{owner}/x"}
 
 
-def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs):
-    bot = signs(line={"login": "computer"})
+@pytest.mark.parametrize("line, wants", [({"login": MAIN}, "MAIN_KEY"), ({"login": "app"}, "asked"),
+                                         ({"login": "computer", "owners": {"OneOrg": MAIN}}, "computer")])
+def test_a_gist_has_the_usual_login_or_none(signs, line, wants):
+    bot = signs(line=line)
+    assert bot.git("someone", "gist.github.com") == wants
+    assert bot.addresses(f"{GIST}abc.git") == {f"{GIST if wants == 'computer' else 'https://gist.github.com/'}abc.git"}
+
+
+@pytest.mark.parametrize("line", [{"login": "computer"}, {"login": "computer", "owners": {"OneOrg": "computer"}}])
+def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs, line):
+    bot = signs(line=line)
     assert bot.gitconfig is None and "GIT_CONFIG_GLOBAL" not in bot.conf
+
+
+def test_gh_signs_in_for_git_where_the_person_has_nothing_else(signs):
+    bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}}, persons="")
+    assert (bot.git("Any"), bot.git("OneOrg")) == ("computer", "app")
 
 
 def test_a_line_without_a_login_changes_nothing(signs):
@@ -163,6 +189,24 @@ def test_gh_takes_the_owner_of_the_checkout_that_it_runs_in(signs):
     assert bot.run("gh pr list", cwd=here).stdout.strip() == "app"
     assert bot.run("gh pr list -R Third/site", cwd=here).stdout.strip() == "computer"
     assert bot.run("GH_REPO=OneOrg/site gh run list").stdout.strip() == "app"
+
+
+def test_the_owner_of_a_checkout_is_not_guessed_where_git_does_not_answer(monkeypatch):
+    reader = load_lib_module("gh-command")
+    monkeypatch.setattr(reader, "git", lambda *args: None)
+    with pytest.raises(SystemExit, match="git didn't say which repository this is"):
+        reader.owner(reader.read(["pr", "list"]), "/any", None)
+    assert reader.owner(reader.read(["pr", "list", "-R", "OneOrg/x"]), "/any", None) == "OneOrg"
+
+
+def test_the_owner_of_a_checkout_that_git_cannot_read_is_not_guessed(tmp_path):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    (tmp_path / ".git" / "config").write_text("[broken")
+    (tmp_path / "deeper").mkdir()
+    reader = load_lib_module("gh-command")
+    for here in (tmp_path, tmp_path / "deeper"):
+        with pytest.raises(SystemExit, match="git didn't say which repository this is: .*config"):
+            reader.owner(reader.read(["api", "graphql"]), str(here), None)
 
 
 # --- a login that fails is never replaced --------------------------------------
@@ -224,6 +268,8 @@ def test_a_commit_has_the_apps_name_where_the_app_signs_in(signs, line, projects
         here = bot.home / owner
         bot.run(f"git init -q {here} && git -C {here} remote add origin git@github.com:{owner}/site.git")
         assert bot.run("git config user.email", cwd=here).stdout.strip() == email
+        bot.run(f"git -C {here} remote set-url origin {PORT_443}{owner}/site.git")
+        assert bot.run("git config user.email", cwd=here).stdout.strip() == email
 
 
 # --- how the line is read --------------------------------------------------------
@@ -252,8 +298,8 @@ def test_a_line_with_a_login_brings_no_github_server(tmp_path):
 @pytest.mark.parametrize("line", [
     {"login": "App"}, {"login": None}, {"login": {"key": "not a name"}}, {"login": {"key": "KEY", "more": 1}}, {"login": ["app"]},
     {"login": "app", "server": True}, {"login": "app", "instances": ["work"]}, {"owners": {}}, {"owners": ["OneOrg"]},
-    {"owners": {"One/Org": "app"}}, {"owners": {'x"': "app"}}, {"owners": {"-x": "app"}}, {"owners": {3: "app"}}, {"owners": {"One\n": "app"}},
-    {"owners": {"OneOrg": "computer", "oneorg": "app"}},
+    {"owners": {"One/Org": "app"}}, {"owners": {'x"': "app"}}, {"owners": {"-x": "app"}}, {"owners": {3: "app"}},
+    {"owners": {"One\n": "app"}}, {"owners": {"OneOrg": "computer", "oneorg": "app"}},
     {"owners": {"OneOrg": {"key": "GH_TOKEN"}}}, {"owners": {"OneOrg": {"key": "GITHUB_TOKEN"}}},
 ])
 def test_a_line_that_cannot_be_meant_so_is_refused(tmp_path, line):
@@ -302,6 +348,8 @@ def test_a_key_that_the_line_names_has_its_place_and_its_service(tmp_path):
     assert {(var.name, var.description, var.default_tier) for var in composer.collect_env_contracts(fleet, paths)} >= {
         ("OTHER_KEY", "GitHub login of the bot", "fleet"), ("MAIN_KEY", "GitHub login of the bot for OneOrg", "fleet")}
     assert title(paths, of_origin(paths, "github_login/OneOrg").name) == "GitHub"
+    assert {(one.var, one.kind, one.source) for one in declared_for_fleet(fleet, paths)[0]} >= {
+        ("MAIN_KEY", "github_login", "OneOrg"), ("OTHER_KEY", "github_login", "*")}
 
 
 # --- what the older settings say ---------------------------------------------------
@@ -326,17 +374,16 @@ def test_what_the_older_settings_say_is_what_the_bot_signs_in_with(signs, settin
 
 # --- whose repository a gh call is about ----------------------------------------------
 
-HERE = ("HereOrg", "site")
-
-
 CALLS = {
     "HereOrg": [
         "pr list",
         "co 5",
         "run list",
         "discussion list",
-        "",
         "pr comment 3 -b https://github.com/OneOrg/x/pull/3",
+        "discussion comment -b https://github.com/OneOrg/x/pull/3 3",
+        "agent-task create https://github.com/OneOrg/x/issues/3",
+        "pr checkout OneOrg/x",
         "variable set URL --body https://github.com/OneOrg/x",
         "repo view",
         "repo deploy-key add keys/id.pub",
@@ -352,6 +399,13 @@ CALLS = {
         "discussion comment https://github.com/OneOrg/x/discussions/3",
         "repo view OneOrg/x",
         "repo view -b a/b OneOrg/x",
+        "repo view -t a/b OneOrg/x",
+        "pr view -R ssh://git@github.com:22/OneOrg/x 3",
+        "pr view -R git@my-github:OneOrg/x.git 3",
+        "pr view -R github.com/OneOrg/x 3",
+        "repo clone ssh://user@ssh.github.com:443/OneOrg/x.git",
+        "repo clone https://github.com:443/OneOrg/x/",
+        "repo clone https://github.com/OneOrg/x/blob/main/README.md",
         "repo clone OneOrg/x a/b -- --depth 1",
         "repo clone https://github.com/OneOrg/x.git",
         "repo clone git@github.com:OneOrg/x.git",
@@ -359,18 +413,24 @@ CALLS = {
         "repo fork Two/x --org OneOrg",
         "repo fork --remote-name a/b OneOrg/x",
         "repo sync --source Two/x OneOrg/x",
+        "repo sync -s Two/x -b a/b OneOrg/x",
         "repo list OneOrg",
+        "repo list -L 5 OneOrg",
+        "repo list --topic a/b --source OneOrg",
         "repo clone -u a/b OneOrg/x",
         "secret set KEY --org OneOrg --body x",
         "secret set KEY -oOneOrg",
         "variable list -o OneOrg",
         "search prs --owner OneOrg fix",
+        "search prs --owner OneOrg --owner OneOrg fix",
         "search prs -R OneOrg/x fix",
         "project item-list 1 --owner OneOrg",
         "status --org OneOrg",
         "attestation verify f -o OneOrg",
         "skill install OneOrg/x name",
+        "skill install --dir a/b OneOrg/x name",
         "extension install OneOrg/gh-x",
+        "extension install --pin a/b OneOrg/gh-x",
         "release download v1 -R OneOrg/x -O a/b",
         "api repos/OneOrg/x/pulls",
         "api /orgs/OneOrg/repos?per_page=9",
@@ -382,9 +442,17 @@ CALLS = {
         "repo view mine",
         "repo create new",
         "repo list",
+        "repo clone mine OneOrg/x",
         "search prs --owner OneOrg,Two fix",
+        "search prs --owner OneOrg --owner Two fix",
         "search prs fix",
         "project item-list 1 --owner @me",
+        "",
+        "--version",
+        "version",
+        "help pr",
+        "pr list --help",
+        "run list -h",
         "auth status",
         "auth git-credential get",
         "gist create f",
@@ -398,7 +466,7 @@ CALLS = {
 @pytest.mark.parametrize("args, whose", [(args, whose) for whose, calls in CALLS.items() for args in calls])
 def test_the_owner_of_a_call_is_the_one_it_is_about(monkeypatch, args, whose):
     reader = load_lib_module("gh-command")
-    monkeypatch.setattr(reader, "checkout_repo", lambda here: HERE)
+    monkeypatch.setattr(reader, "_owner_here", lambda here, env_repo: "HereOrg")
     assert reader.owner(reader.read(args.split()), "/any", None) == whose
 
 
@@ -413,7 +481,7 @@ def test_the_owner_of_a_call_is_the_one_it_is_about(monkeypatch, args, whose):
 ])
 def test_a_graphql_call_is_about_the_owner_it_names_or_the_repository_here(monkeypatch, fields, whose):
     reader = load_lib_module("gh-command")
-    monkeypatch.setattr(reader, "checkout_repo", lambda here: HERE)
+    monkeypatch.setattr(reader, "_owner_here", lambda here, env_repo: "HereOrg")
     args = ["api", "graphql", *(word for field in fields for word in ("-f", field))]
     assert reader.owner(reader.read(args), "/any", None) == whose
 
@@ -422,3 +490,33 @@ def test_outside_a_checkout_a_call_is_about_no_owner(tmp_path):
     reader = load_lib_module("gh-command")
     assert reader.owner(reader.read(["pr", "list"]), str(tmp_path), None) == ""
     assert reader.owner(reader.read(["pr", "list"]), str(tmp_path), "OneOrg/x") == "OneOrg"
+
+
+@pytest.mark.parametrize("remotes, whose", [
+    ({"origin": "https://github.com/OneOrg/x.git"}, "OneOrg"),
+    ({"origin": "https://user@github.com:443/OneOrg/x"}, "OneOrg"),
+    ({"origin": "git@github.com:OneOrg/x.git"}, "OneOrg"),
+    ({"origin": "GIT@GITHUB.COM:OneOrg/x"}, "OneOrg"),
+    ({"origin": "git@github.com:/OneOrg/x"}, "OneOrg"),
+    ({"origin": "ssh://git@github.com:22/OneOrg/x"}, "OneOrg"),
+    ({"origin": "ssh://user@ssh.github.com:443/OneOrg/x.git/"}, "OneOrg"),
+    ({"origin": "github.com-work:OneOrg/x.git"}, "OneOrg"),
+    ({"origin": "work:OneOrg/x.git"}, "OneOrg"),
+    ({"aaa": "git@github.com:Another/x", "origin": "git@github.com:OneOrg/x"}, "OneOrg"),
+    ({"bbb": "git@github.com:Another/x", "aaa": "git@github.com:OneOrg/x"}, "OneOrg"),
+    ({"origin": "git@github.com:Another/x", "github": "git@github.com:OneOrg/x"}, "OneOrg"),
+    ({"github": "git@github.com:Another/x", "upstream": "git@github.com:OneOrg/x"}, "OneOrg"),
+    ({"upstream": "https://git.example/Another/x", "origin": "git@github.com:OneOrg/x"}, "OneOrg"),
+    ({"upstream": "git@github.com:Another/x", "origin": "git@github.com:OneOrg/x", "mark origin": "base"}, "OneOrg"),
+    ({"upstream": "git@github.com:Another/x", "mark upstream": "OneOrg/x"}, "OneOrg"),
+    ({"origin": "/srv/OneOrg/x.git"}, ""),
+    ({"origin": "../OneOrg/x"}, ""),
+    ({"origin": "file:///OneOrg/x.git"}, ""),
+    ({}, ""),
+])
+def test_a_checkout_is_the_owners_whose_repository_gh_takes_there(tmp_path, remotes, whose):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    for name, value in remotes.items():
+        key = f"remote.{name.removeprefix('mark ')}.gh-resolved" if name.startswith("mark ") else f"remote.{name}.url"
+        subprocess.run(["git", "-C", tmp_path, "config", key, value], check=True)
+    assert load_lib_module("gh-command")._owner_here(str(tmp_path), None) == whose
