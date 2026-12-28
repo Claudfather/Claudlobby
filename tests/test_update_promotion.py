@@ -1470,6 +1470,7 @@ def test_declined_settings_carry_only_the_previous_publication_into_software(tmp
 
 def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, monkeypatch, capsys):
     import re
+    from uuid import uuid4
     import yaml
     from claudlobby.active_config import read_current_config
     from tests.test_package_resources import _run
@@ -1548,7 +1549,7 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
 
     def replaced(installation, dispatch, request):
         original = submit(installation, dispatch, request)["update"]
-        replacement = dict(original, request_id="6c1d3609-9822-430e-a9a8-97d87d94b65f")
+        replacement = dict(original, request_id=str(uuid4()))
         patch.setattr(git_update, "read_update", lambda *_a, **_k: replacement)
         git_update._require_expected_request(replacement, request)
 
