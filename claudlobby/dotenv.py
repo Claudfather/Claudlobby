@@ -486,6 +486,14 @@ def _begins(name: str) -> re.Pattern[str]:
     return re.compile(rf"\s*(?:export\s+)?{name}\s*=")
 
 
+def assignment_names(path: Path) -> set[str]:
+    """Names only, by the same rule that recognizes a key for removal."""
+    if not path.is_file():
+        return set()
+    begins = _begins(r"([A-Za-z_][A-Za-z0-9_]*)")
+    return {match[1] for line in _present(path).decode("utf-8").split("\n") if (match := begins.match(line))}
+
+
 def lines_for(path: Path, name: str) -> list[str]:
     """The lines of ``path`` for ``name``, without their ends: those that ``remove_key`` takes out when it refuses none."""
     begins = _begins(name)

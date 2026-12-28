@@ -13,6 +13,14 @@ load_bot_conf "$BOT_DIR"
 # shellcheck source=runtime-admission.sh
 . "$LIB_DIR/runtime-admission.sh"
 native_admission start-bot
+# Restore uses the approved launch selectors. Credentials still come from live tiers.
+_sb_restore_account=""
+if [ "${_NATIVE_ADMISSION_MODE:-}" = restore ]; then
+    _sb_restore_account="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+fi
+readonly _sb_restore_account
+readonly _sb_restore_plugins="${FLEET_PLUGINS_REQUIRED:-}"
+readonly _sb_launch_flags="${CLAUDE_FLAGS:-}"
 install_error_trap "$BOT_DIR"
 
 # Why this start happened (start_cause_take, lib-common.sh), recorded as
@@ -115,6 +123,12 @@ export HOME="$HOME"
 
 # 3-tier env sourcing: global -> fleet -> bot (later tiers override)
 source_env_tiered
+if [ -n "${_sb_restore_account:-}" ] && {
+    [ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" != "$_sb_restore_account" ] || [ "${CLAUDE_FLAGS:-}" != "$_sb_launch_flags" ]
+}; then
+    echo "start-bot: launch settings changed during restore" >&2
+    exit 7
+fi
 
 # Resolve the Telegram token from the env-var name declared in fleet.yaml.
 # NEVER export an empty TELEGRAM_BOT_TOKEN: the telegram channel plugin server
@@ -163,16 +177,11 @@ seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_pro
 # Clone each declared project this bot has no copy of into projects/<name>,
 # before the MCP pre-trust below so a new copy is seeded too. An existing copy is
 # never touched; a copy that cannot be made is recorded, and the bot still starts.
-clone_project_copies "$BOT_DIR" || true
+if [ -z "${_sb_restore_account:-}" ]; then
+    clone_project_copies "$BOT_DIR" || true
+    seed_all_checkouts "$BOT_DIR" || true
+fi
 # --- end project copies --------------------------------------------------------
-
-# --- Pre-trust MCP servers in this bot dev checkouts -------------------------
-# Seed each projects/ checkout with this bot composed MCP allowlist so a `claude`
-# session rooted there boots clean instead of stalling on the MCP-server-trust
-# prompt (see seed_all_checkouts). Re-seeds each start to track allowlist
-# changes. Idempotent, fail-closed; never blocks boot.
-seed_all_checkouts "$BOT_DIR" || true
-# --- end MCP checkout pre-trust ----------------------------------------------
 
 # Tmux session name: use the bot directory slug (always lowercase) rather
 # than BOT_NAME (display name, potentially mixed-case from fleet.yaml).
@@ -310,7 +319,8 @@ chmod 600 "$BOT_ENV_FILE"
 # above; one that outlived the last session has only what it was started with.
 while IFS= read -r _sb_env_tier; do
     [ -n "$_sb_env_tier" ] || continue
-    printf 'set -a\n. %q\nset +a\n' "$_sb_env_tier" >> "$BOT_ENV_FILE"
+    # Restore cannot fall back to another tier when a selected file fails.
+    printf 'set -a\n. %q%s\nset +a\n' "$_sb_env_tier" "${_sb_restore_account:+ || exit 7}" >> "$BOT_ENV_FILE"
 done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
 
 # Source bot.conf — the SSOT for all compositor-generated config.
@@ -318,8 +328,13 @@ done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
 # This replaces the old per-var cherry-pick block — every var in bot.conf
 # automatically propagates to the tmux session.
 printf 'set -a\n' >> "$BOT_ENV_FILE"
-printf '. %q\n' "$BOT_DIR/bot.conf" >> "$BOT_ENV_FILE"
+printf '. %q || exit 7\n' "$BOT_DIR/bot.conf" >> "$BOT_ENV_FILE"
 printf 'set +a\n' >> "$BOT_ENV_FILE"
+if [ -n "${_sb_restore_account:-}" ]; then
+    printf '[ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" = %q ] || { echo "start-bot: account settings changed during restore" >&2; exit 7; }\n' \
+        "$_sb_restore_account" >> "$BOT_ENV_FILE"
+    printf 'unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL\n' >> "$BOT_ENV_FILE"
+fi
 
 # Resolve the Telegram token via the indirection var set in bot.conf. .env tiers
 # provide the actual secret; TELEGRAM_TOKEN_ENV_NAME names it. Three correctness
@@ -357,6 +372,7 @@ if [ -n "${TELEGRAM_TOKEN_ENV_NAME:-}" ]; then
 fi
 unset _tg_log
 [ -z "${TELEGRAM_BOT_TOKEN:-}" ] && unset TELEGRAM_BOT_TOKEN
+:
 TGTOKEOF
 
 # The launched binary comes from fleet_claude_bin (lib-common): CLAUDE_BIN when
@@ -369,11 +385,8 @@ TGTOKEOF
 # above discards any harness-prepended stub dir, so this seam is the only way
 # to drive that block hermetically (without it, tests can only skip the block
 # via an empty FLEET_PLUGINS_REQUIRED).
-# Sequence with ';' not '&&': the env file ends with a conditional Telegram-token
-# export that returns nonzero when no token is configured. A '&&' would skip exec
-# on that benign nonzero — the pane process exits, the tmux session dies, and a
-# token-less bot lands in a keepalive restart loop. Masked when a prior tmux
-# server already exported the token into the new pane; bites on a fresh server.
+# The final : above makes either token state successful. A missing environment
+# file or bot.conf must stop the pane before it can launch on inherited settings.
 CLAUDE="$(fleet_claude_bin)"
 # CLAUDE_FLAGS is composed into every bot.conf; the :- guard keeps a minimal or
 # hand-written conf that omits it from aborting boot under `set -u`.
@@ -398,7 +411,7 @@ CLAUDE="$(fleet_claude_bin)"
 # honours it run true instead of a browser; without it, xdg-open with no display
 # falls back to a console browser. Before the env file, so a bot that declares
 # DISPLAY, WAYLAND_DISPLAY or BROWSER in its own fleet.yaml env still gets them.
-CLAUDE_CMD="unset DISPLAY; export WAYLAND_DISPLAY= BROWSER=true; . '$BOT_ENV_FILE'; if [ \"\${FLEET_PLUGIN_STARTUP_POLICY:-manage}\" = verify-existing ]; then unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL; fi; unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ID; exec $CLAUDE ${CLAUDE_FLAGS:-} --name \"$SESSION_NAME\""
+CLAUDE_CMD="unset DISPLAY; export WAYLAND_DISPLAY= BROWSER=true; if ! . '$BOT_ENV_FILE'; then exit 7; fi; if [ \"\${FLEET_PLUGIN_STARTUP_POLICY:-manage}\" = verify-existing ]; then unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL; fi; unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ID; exec $CLAUDE ${CLAUDE_FLAGS:-} --name \"$SESSION_NAME\""
 
 # Update third-party plugins before launch. Handles cold start (fresh
 # host with no plugins installed) through full lifecycle: register
@@ -411,7 +424,7 @@ CLAUDE_CMD="unset DISPLAY; export WAYLAND_DISPLAY= BROWSER=true; . '$BOT_ENV_FIL
 # and surfaced as a fleet event when it did not land, never swallowed, and
 # a failed update is raised once the bot is up (at the end of this script).
 _plugin_failures=""
-if [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 2>&1 && [ -n "${FLEET_PLUGINS_REQUIRED:-}" ]; then
+if [ -z "${_sb_restore_account:-}" ] && [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 2>&1 && [ -n "${FLEET_PLUGINS_REQUIRED:-}" ]; then
     LOG="$BOT_DIR/logs/startup.log"
     setup_log_dir "$LOG"
 
@@ -462,6 +475,12 @@ fi
 # The last look at Claude's own files, minutes after the first at times.
 seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
+# Startup may have waited on the boot lock and plugins since admission.
+if [ -n "${_sb_restore_account:-}" ]; then
+    plugin_verify_required "$_NATIVE_ADMISSION_PYTHON" "$_sb_restore_plugins" "$BOT_DIR" || exit 3
+    native_admission start-bot recheck
+    [ "$_NATIVE_ADMISSION_MODE" = restore ] || { echo "start-bot: restore approval unavailable" >&2; exit 7; }
+fi
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse

@@ -87,6 +87,8 @@ claudlobby host boots  # each start of this computer on record, and whether an o
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
 claudlobby host usage-reading show  # the readings that stand now, with their age
+claudlobby host hold set --reason "release night" --by NAME [--minutes N]  # your own shell only: no new heavy run asks the slot and starts until it ends (60 minutes unless named)
+claudlobby host hold lift --by NAME  # ends the host hold early; a render hold is another thing
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
