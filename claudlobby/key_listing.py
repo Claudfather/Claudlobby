@@ -25,6 +25,7 @@ from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look
                                 in_settings, lines_giving, refuse_another_teams_bot, restart_command, what_it_has)
 from .credentials import declared_and_resolved, unset
 from .env_tiers import IN_FLEET_YAML, place
+from .github_login import APP, GH_VARIABLES, Login, Logins, named, of_gh, of_git
 from .key_checks import (SIGN_IN, TOOL_FILE, Answer, _bot_value, channel_token, plan_fleet, runs_without_token,
                          without_value)
 from .key_problems import RecordUnusable, group_results, last_run
@@ -145,11 +146,23 @@ class SignIn:
     refused: dict[str, Refusal] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class OnGithub:
+    """What one bot signs in to GitHub with."""
+
+    bot: str
+    gh: Logins
+    git: Logins
+    #: That of each GitHub server it has, which is a login beside the two.
+    servers: tuple[Login, ...]
+
+
 @dataclass
 class Listing:
     fleet: str
     rows: list[Row]
     sign_ins: list[SignIn]
+    github: list[OnGithub]
     #: What cannot be listed: each tool that cannot be read, by its bot, with why.
     unread: dict[tuple[str, str], str]
     #: Why the last answers cannot be read, or None.
@@ -231,7 +244,8 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
         if row.source.set is not False:
             row.test = _last_test(row.key, row.users, row.source.level, declared, plan, last, unrecorded)
     signed = [*_github(plan, bots, stopping, last, unrecorded), *signed]
-    return Listing(config.name, sorted(rows.values(), key=_order), signed, unread, unrecorded, config.manager,
+    github = [_on_github(context, plan, one, *declared[one], stops_at) for one in bots]
+    return Listing(config.name, sorted(rows.values(), key=_order), signed, github, unread, unrecorded, config.manager,
                    origin.bot_id if origin is not None else None)
 
 
@@ -280,7 +294,8 @@ def _used_for(name: str, needs, targets) -> set[str]:
 def _label(origin: str) -> str:
     kind, _, what = origin.partition("/")
     return {"telegram": "Telegram", "tool": f"the tool {what}", "project": f"project {what}",
-            "git_credentials": f"git pushes to {what}"}.get(kind, what)
+            "git_credentials": f"git pushes to {what}",
+            "github_login": "GitHub" + ("" if what == "*" else f" for {what}")}.get(kind, what)
 
 
 def _runs_with(had: dict[str, str], row: Row | SignIn, before) -> str | None:
@@ -340,6 +355,23 @@ def _github(plan, bots, stopping, last, unrecorded) -> list[SignIn]:
              if target.key == SIGN_IN and target.bot in bots]
     return [SignIn("github", Source("computer"), "", "gh auth login", users=users,
                    test=_last_test(SIGN_IN, users, "computer", None, plan, last, unrecorded))] if users else []
+
+
+def _on_github(context, plan, bot: str, needs, values, stops_at) -> OnGithub:
+    """What ``bot`` signs in to GitHub with. Without a login in its ``github`` line, ``gh`` takes one of its variables first."""
+    settings = context.fleet.bots[bot]
+    gh, servers = of_gh(settings), []
+    for name in GH_VARIABLES if named(settings) is None else ():
+        at = _source(context, plan, bot, name, values, stops_at)
+        if at.set is not False or at.skipped:
+            gh = Logins(Login("key", name))
+            break
+    for entry in settings.connectors:
+        if entry.server and entry.name == "github":
+            servers += [Login("key", need.name) for need in needs if need.origin == "mcp/github"]
+        elif entry.server and entry.name == "github-app":
+            servers.append(APP)
+    return OnGithub(bot, gh, of_git(settings), tuple(servers))
 
 
 def _refusal(user: User, since: str | None, newest: bool, saved) -> Refusal:

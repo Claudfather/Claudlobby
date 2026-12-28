@@ -25,8 +25,9 @@ import pytest
 
 from claudlobby import key_checks as kc
 from claudlobby import composer, tool_resolve
-from claudlobby.config import (BotConfig, FleetConfig, FleetPulseConfig, GitProject,
+from claudlobby.config import (BotConfig, ConnectorEntry, FleetConfig, FleetPulseConfig, GitProject,
                                GithubAppConfig, TelegramConfig)
+from claudlobby.github_login import APP, COMPUTER, Login
 from tests.fixtures.fake_provider import LIBRARY, Estate, Fake, decl, endpoints, fake, table  # noqa: F401
 from tests.conftest import make_paths
 
@@ -320,6 +321,16 @@ class TestGithubToken:
         answer = one(estate.check(), "ACME_PUSH_TOKEN")
         assert (answer.result, answer.service) == ("works", "git_credentials/acme")
 
+    def test_a_key_that_the_github_line_names_is_checked_as_a_github_token(self, estate, fake):
+        fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
+        estate.add("manager", decl("ONE_KEY", "github_login/OneOrg"), decl("GITHUB_PAT", "github_login/*"),
+                   levels={"ONE_KEY": (PAT, "fleet"), "GITHUB_PAT": ("", "fleet"), "GITHUB_TOKEN": (PAT, "fleet")})
+        found = estate.check()
+        assert [(one(found, key).result, one(found, key).service) for key in ("ONE_KEY", "GITHUB_PAT")] == [
+            ("works", "github"), ("missing", "github")]
+        # There is no server here that could read another name.
+        assert one(found, "GITHUB_PAT").detail == "the fleet level sets GITHUB_PAT empty"
+
     def test_bots_that_share_a_value_share_one_request(self, estate, fake):
         fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
         for name in ("manager", "worker", "writer"):
@@ -536,6 +547,18 @@ class TestGhSignIn:
                    github_app=GithubAppConfig())
         assert not [r for r in estate.check(gh=gh_stub(tmp_path, out=PAT)).results
                     if r.key == kc.SIGN_IN]
+
+    @pytest.mark.parametrize("login, owners, checked", [
+        (COMPUTER, {}, True), (APP, {"OneOrg": COMPUTER}, True), (APP, {}, False),
+        (Login("key", "ONE_KEY"), {"OneOrg": APP}, False)])
+    def test_a_github_line_says_whether_a_bot_uses_the_sign_in(self, estate, fake, tmp_path, login, owners, checked):
+        fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
+        line = ConnectorEntry("github", server=False, login=login, owners=owners)
+        estate.add("manager").add("worker", projects=[GitProject("site", github="acme/site")])
+        for bot in estate.bots.values():
+            bot.connectors = [line]
+        found = [(r.bot, r.result) for r in estate.check(gh=gh_stub(tmp_path, out=PAT)).results if r.key == kc.SIGN_IN]
+        assert found == ([("manager", "works"), ("worker", "works")] if checked else [])
 
     def test_only_the_computers_sign_in_is_sent(self, estate, fake, tmp_path, monkeypatch):
         """#1377, for `host credentials check` and `host doctor --live` alike: a token
@@ -1074,6 +1097,8 @@ ROSTERS = {
     "github_app only": {"manager": {"github_app": True}},
     "github_app and the App connector": {"manager": {"github_app": True, "connectors": ["github-app"]}},
     "git_credentials only": {"manager": {"git_credentials": {"Acme-Org": "ACME_PUSH_TOKEN"}}},
+    "a github line": {"manager": {"line": (APP, {"OneOrg": Login("key", "ONE_KEY"), "TwoOrg": COMPUTER})},
+                      "worker": {"line": (Login("key", "MAIN_KEY"), {})}},
     "telegram token only": {"manager": {}, "worker": {"telegram": ("w_bot", "WORKER_TG_TOKEN")}},
     "all of them": {
         "manager": {"github_app": True, "connectors": ["github"],
@@ -1090,13 +1115,15 @@ def test_the_key_check_and_the_reconcile_read_one_walk(fake, library_paths, rost
     roster the check tests exactly the keys the reconcile counts, each for
     the bots that declare it. Here no level sets any, so each is missing and
     nothing is sent."""
-    from claudlobby.config import ConnectorEntry
     from claudlobby.credentials import declared_for_fleet
 
     def equipment(spec):
         out = {"channels": []}
         if "connectors" in spec:
             out["connectors"] = [ConnectorEntry(name) for name in spec["connectors"]]
+        if "line" in spec:
+            login, owners = spec["line"]
+            out["connectors"] = [ConnectorEntry("github", server=False, login=login, owners=owners)]
         if spec.get("github_app"):
             out["github_app"] = GithubAppConfig()
         if "git_credentials" in spec:

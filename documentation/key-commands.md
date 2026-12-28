@@ -296,6 +296,11 @@ Two bots for which it differs have a block each. It says:
   command. A bot that is stopped, is stopping or could not be seen is named as that. Where one of two keys is enough, a bot
   that has the other one is said not to need this one.
 
+- **How the bots sign in to GitHub.** Whose login their `gh` and `git` have: this computer's sign-in, the team's GitHub App
+  or a key by its name, and where an owner of repositories has another one, that too. A GitHub server is a login beside
+  the two and is named with its own. Bots with the same logins share a line. "What this computer has for it" is said of
+  `git` where the settings leave it to the computer, which may use a key for SSH.
+
 The sign-ins of GitHub and Claude come last, with the command or the step that signs in again. When Claude refused a bot,
 the block says whether it was this sign-in, the one that the bot started with, or not known: then it names the file that
 was saved since. When the refused session was not seen, a `.env` that was deleted since it started goes unnoticed.
@@ -356,6 +361,7 @@ With `--json`, `connector keys list` puts these in `data`. No field has a value,
 | `keys[].bots[]` | `bot`; `runs_with`: `current`, `another`, `none`, `not_running` or `not_known`, as always for `channel` and `settings`; `stopping`; `restart`, the command that gives it the value, or null; `instead`, the key that it has in the place of this one, or null |
 | `sign_ins[]` | `service` (`github` or `claude`), `level` (`computer` or `account`, or the place of the variable in `key`), `file`, `problem` and `test` as for a key, `to_sign_in`, and `bots` as for a key but for `instead`. For a sign-in that is no variable `runs_with` is null, or `another` when Claude's session has a variable that it signs in with before the account; `restart` is null then too, because whether the account is signed in is not known |
 | `sign_ins[].refused[]` | Each `bot` that Claude refused, `since` when, or null, and which `sign_in` that was: the `current` one, `another` or `not_known`. For `not_known`, `saved` is the newest file saved since that session started, or null when its start is not known |
+| `github_logins[]` | For each `bot` its `gh` and `git`, each with `login` (`computer`, `app` or `key`), `key`, the name of that key or null, and `owners`, the same two for each owner with another login; and `servers`, the login of each GitHub server it has |
 | `unread[]` | Each `bot` and `tool` whose keys are not listed, because the tool cannot be read, and the `problem` |
 | `record_unusable` | Why the last tests cannot be read, or null |
 
