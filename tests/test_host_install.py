@@ -694,14 +694,15 @@ def test_status_after_a_launch_reads_the_updater_job_definition_as_in_use(tmp_pa
     assert snapshot(home) == before
 
 
-def test_status_after_an_update_that_put_in_the_notice_of_a_restart_is_still_in_use(tmp_path, local_install_source):
+def test_status_after_an_update_that_put_in_the_notice_of_a_restart_is_still_in_use(
+        tmp_path, local_install_source, monkeypatch):
     """Published copies of this script know one job beside the two programs, so the update keeps its other job's file
     in the service manager's folder alone."""
     from tests.test_restart_notice_setting import Computer
     home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     add_update_job(family)
-    computer = Computer(tmp_path, _installation(home))
+    computer = Computer(tmp_path, monkeypatch, _installation(home))
     assert computer.set(True) == "in place" and computer.job.installed.is_file()
     before = snapshot(home)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")

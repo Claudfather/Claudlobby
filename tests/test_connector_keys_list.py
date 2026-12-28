@@ -226,7 +226,7 @@ def test_an_empty_line_of_a_bots_own_hides_the_teams_value(crew, listed, place):
     block = listed("--bot", "writer", as_json=False)[KEY]
     assert "  Not set    an empty line in " in block and " hides the value of the team. Delete that line" in block
     assert block.splitlines()[1].endswith(". writer reads that value when it next starts")
-    assert ("claudlobby host update apply" in block) == (place == "env") and SET not in block
+    assert ("claudlobby config apply" in block) == (place == "env") and SET not in block
 
 
 def test_an_empty_line_of_a_bots_own_that_hides_nothing(crew, listed):  # noqa: F811
@@ -766,11 +766,11 @@ def test_a_bot_is_told_that_a_person_runs_what_is_refused_for_a_bot(crew, keys, 
     assert f"  Restart    writer runs with another value: {restart}\n" in text
     assert f"  Restart    writer runs with another sign-in. Once this account is signed in: {restart}\n" in text
     assert "to set it: a person runs `claudlobby --fleet crew connector keys set ACME_TOKEN`\n" in text
-    assert "Delete that line, which a person applies with `claudlobby host update apply`. tester" in text
+    assert "Delete that line, which a person applies with `claudlobby config apply`. tester" in text
     assert "  Sign in    a person runs `gh auth login`" in text
     assert "  Sign in    a person runs `env -u CLAUDE_CONFIG_DIR claude auth login`" in text
     assert "  Sign in    a person does this: run `claude setup-token`" in text
-    refused = [line for line in text.splitlines() if re.search("keys set|update apply|auth login|setup-token", line)]
+    refused = [line for line in text.splitlines() if re.search("keys set|config apply|auth login|setup-token", line)]
     assert len(refused) == 5 and all("a person" in line for line in refused)
 
 
@@ -1117,7 +1117,7 @@ def test_an_empty_sign_in_that_a_bots_shell_does_not_reach_leaves_the_next_one(s
 
 def test_a_sign_in_in_fleet_yaml_has_to_be_applied(crew, listed):  # noqa: F811
     crew.fleet.bots["writer"].env["CLAUDE_CODE_OAUTH_TOKEN"] = "made-up-sign-in"
-    assert "and apply that with `claudlobby host update apply`" in _claude(listed, "--bot", "writer")[-1]
+    assert "and apply that with `claudlobby config apply`" in _claude(listed, "--bot", "writer")[-1]
 
 
 def test_the_setup_page_is_named_only_where_it_can_sign_in(crew, monkeypatch):  # noqa: F811

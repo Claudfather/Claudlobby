@@ -433,6 +433,21 @@ class TestValidate:
         assert any("both allow and deny" in w for w in report.warnings)
 
 
+def test_a_fleet_that_still_lists_the_removed_review_protocol_is_told_the_command(fleet_dir, monkeypatch):
+    """A warning, and its bots still compose (#2188)."""
+    from claudlobby.composer import compose_claude_md
+    yaml = fleet_dir / "fleet.yaml"
+    before = _validate_with_real_resolver(fleet_dir, monkeypatch)[0]
+    yaml.write_text(yaml.read_text().replace(
+        "expertise: [software-engineering]", "expertise: [software-engineering]\n      protocols: [same-identity-fallback]"))
+    fleet, paths = load_fleet(yaml)[0], _make_paths(fleet_dir)
+    report = validate(fleet, paths)
+    [said] = [w for w in report.warnings if "same-identity-fallback" in w]
+    assert "section will be skipped" in said and "`claudlobby task review`" in said
+    assert report.errors == before.errors
+    assert "Build things." in compose_claude_md(fleet.bots["worker-1"], fleet, paths)
+
+
 class TestPluginValidation:
     """_validate_fleet warns about missing plugins and validates format."""
 
@@ -2042,7 +2057,7 @@ class TestManagerCheckinUnarmedLeafWarning:
             "defaults: { jobs: { manager-checkin: { enroll: true } } }"
             in matches[0]
         )
-        assert "`claudlobby host update apply`." in matches[0] and "host activate" not in matches[0]
+        assert "`claudlobby config apply`." in matches[0] and "host activate" not in matches[0]
 
     def test_leaf_manager_and_armed_stays_silent(self, fleet_dir, monkeypatch):
         fleet, paths = self._load(fleet_dir, monkeypatch)
@@ -3129,7 +3144,7 @@ class TestGoalBindingAndIgnitionNameEachOther:
     ):
         ignition = self._ignition(self._report(fleet_dir, monkeypatch))
         assert ignition.index("co-requisite") < ignition.index("Cheapest to arm:")
-        assert ignition.rstrip().endswith("claudlobby host update apply"), ignition
+        assert ignition.rstrip().endswith("claudlobby config apply"), ignition
 
 
 class TestTheValidatorFixtureRefusesDeadWiring:

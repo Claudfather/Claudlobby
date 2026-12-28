@@ -458,6 +458,8 @@ def _migration_status(args, root: Path) -> CommandOutput:
 
 
 def dispatch(args) -> CommandOutput:
+    if args.public_command == "config.apply":
+        raise CommandFailure("conflict", "config apply requires the local managed launcher and a compatible updater")
     if args.public_command == "config.diff" and args.fingerprint is None:
         return _config_current_drift(args)
     root = _host_root(args)

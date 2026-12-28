@@ -659,8 +659,481 @@ def test_software_preparation_refusal_then_notice_only_recovery(tmp_path, monkey
     assert read_update(case.installation) == done and case.dispatches == runs + [request]
 
 
-def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, monkeypatch):
+def _settings_command(case, monkeypatch, capsys, *argv):
+    from claudlobby.standalone import installation
+    args = ["--root", str(case.root), *argv, "--json"]
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "__file__", str(case.installation.bin / "claudlobby-update"))
+        assert installation._update_route(args)
+        code = git_update._entry(args)
+    line = capsys.readouterr().out
+    assert len(line.splitlines()) == 1
+    return code, json.loads(line)
+
+
+def test_config_apply_reviews_the_frozen_edits_and_declines_only_that_request(tmp_path, monkeypatch, capsys):
+    import yaml
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    # A host override can share the basename of the separate account policy.
+    case.settings = case.settings.rename(case.settings.with_name("settings.json"))
+    monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(case.settings))
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    runs = list(case.dispatches)
+    original = read_update(case.installation)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    proposal = yaml.safe_load(manifest.read_bytes())
+    bots = proposal["fleet"]["bots"]
+    bots["engineer"]["model"] = "haiku"
+    bots["lead"]["guardrails"] = ["verify-rollout"]
+    bots["lead"]["env"] = {"EXAMPLE_PRIVATE": "private-value"}
+    bots["engineer"]["permission_mode"] = "plan"
+    case.settings.write_text(case.settings.read_text() + "    update-restart-notice:\n      enroll: false\n")
+    edits = yaml.safe_dump(proposal).encode()
+    manifest.write_bytes(edits)
+
+    def run(*args):
+        return _settings_command(case, monkeypatch, capsys, *args)
+
+    code, review = run("config", "apply")
+    assert code == 6 and review["outcome"] == "review_needed"
+    assert review["revision"] == original["target"] and review["result_version"] == 1
+    assert "private-value" not in json.dumps(review)
+    assert "EXAMPLE_PRIVATE" not in json.dumps(review)
+    assert dict(fleet="web-app", bot="engineer", setting="permission_mode",
+                before="auto", after="plan") in review["changes"]
+    assert review["restart_notice"] == dict(before=True, after=False, after_restore="remove")
+    git_update._show_settings(read_update(case.installation), review)
+    text = capsys.readouterr().out
+    assert "permission_mode  auto -> plan" in text
+    assert "update-restart-notice  enrolled -> off" in text and "remove after restore" in text
+    assert any(c["setting"] == "model" and c["after"] == "haiku" for c in review["changes"])
+    assert any(c["setting"] == "guardrails" for c in review["changes"])
+    assert dict(fleet="web-app", bot="lead", setting="private") in review["changes"]
+    assert review["services"] and review["render"] and review["review"]
+    held = read_update(case.installation)
+    assert not held["maintenance"] and case.dispatches == runs
+    assert run("config", "apply") == (code, review)
+    cmd = ("host", "update", "continue", "--expected-request")
+    assert run(*cmd, original["request_id"], "--approve", review["review"])[0] == 7
+    assert run(*cmd, review["request_id"], "--decline", "0" * 64)[0] == 7
+    assert read_update(case.installation) == held
+    code, result = run(*cmd, review["request_id"], "--decline", review["review"])
+    assert code == 6 and result["outcome"] == "declined"
+    assert read_update(case.installation)["declined_render"] == review["render"]
+    assert manifest.read_bytes() == edits and case.dispatches == runs
+
+    # The same restart list cannot authorize a new permission.
+    bots["engineer"]["tool_permissions"]["allow"].append("Read(./notes/**)")
+    manifest.write_text(yaml.safe_dump(proposal))
+    code, changed = run("config", "apply")
+    assert code == 6 and changed["services"] == review["services"]
+    assert changed["review"] != review["review"] and changed["render"] != review["render"]
+    assert any(c["setting"] == "allow" and c["after"] == c["before"] + 1 for c in changed["changes"])
+    assert "notes/" not in json.dumps(changed)
+    assert run(*cmd, changed["request_id"], "--approve", review["review"])[0] == 7
+    assert case.dispatches == runs
+
+
+@pytest.mark.parametrize("cut", ["close_untouched_update", "_put_back_replaced"])
+def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch, capsys, cut):
+    import yaml
     from claudlobby.active_config import read_current_config
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    previous = read_current_config(case.root, installation=case.installation)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    proposal = yaml.safe_load(manifest.read_bytes())
+    proposal["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    proposal["fleet"]["bots"]["lead"]["extra_flags"] = ["--verbose"]
+    manifest.write_text(yaml.safe_dump(proposal))
+    runs = list(case.dispatches)
+    case.trace.clear()
+    monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *_: pytest.fail("settings fetched software"))
+    # The same timer can finish a run while a person reads the preview.
+    from claudlobby import update_operation
+    inventory = update_operation.freeze_service_intent
+    pid = 21
+
+    def after_tick(*args, **kwargs):
+        rows = inventory(*args, **kwargs)
+        job = next(r for r in rows if r["scheduled"] and r["manager"] == "Linux")
+        command = "{ path=/bin/job ; argv[]=/bin/job pulse ; ignore_errors=no"
+        command += f" ; start_time=[09:00] ; stop_time=[09:01] ; pid={pid} ; code=exited ; status=0 }}"
+        activity = "activating" if pid == 21 else "inactive"
+        job["saved_native"] = job["saved_native"].rsplit(" ", 1)[0] + " " + activity
+        job["properties"] = [p for p in job["properties"] if p[0] not in ("ExecStart", "ActiveState")]
+        job["properties"].extend([("ExecStart", command), ("ActiveState", activity)])
+        return rows
+
+    monkeypatch.setattr(update_operation, "freeze_service_intent", after_tick)
+    def run(*args):
+        return _settings_command(case, monkeypatch, capsys, *args)
+
+    code, review = run("config", "apply")
+    assert code == 6 and review["outcome"] == "review_needed"
+    request = review["request_id"]
+    assert case.dispatches == runs
+    pid = 22
+    # Lose the terminal after dispatch. Observe the same request through its real publication.
+    def disconnect(_installation, args, **kwargs):
+        assert args.expected_request == request
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_follow_progress", disconnect)
+        code, answer = run("host", "update", "continue", "--expected-request", request, "--approve", review["review"])
+    assert code == 130 and answer["request_id"] == request and answer["next"] == "inspect"
+    assert case.dispatches == runs + [request] and "connectors" not in case.trace
+    assert git_update.healthy_done(case.run_job())
+    current = read_current_config(case.root, installation=case.installation)
+    assert current["revision"] == previous["revision"]
+    assert current["fleets"]["web-app"]["fleet"] == manifest.read_text()
+    record = read_update(case.installation)
+    assert record["request_id"] == request
+    # Interrupt a new no-op while closing it. The retained predecessor is not this reply.
+    with monkeypatch.context() as patch:
+        def interrupt(*_args):
+            raise KeyboardInterrupt
+        patch.setattr(git_update, cut, interrupt)
+        code, interrupted = run("config", "apply")
+    closing = read_update(case.installation)["request_id"]
+    assert code == 130 and interrupted["request_id"] == closing and closing != request
+    assert interrupted["revision"] == previous["revision"] and interrupted["next"] == "inspect"
+    receipt = git_update._read_closed(case.root / "state", closing)
+    code, frame = run("host", "update", "status", "--progress", "--expected-request", closing)
+    assert code == 6 and frame["request_id"] == closing
+    assert (frame["state"], frame["next"]) == ("interrupted", "continue")
+    assert frame["stopped"] == git_update._closing_view(receipt)["message"]
+    assert "--expected-request " + closing in frame["stopped"]
+    code, closed = run("host", "update", "continue", "--expected-request", closing)
+    assert code == 6 and closed["request_id"] == closing and closed["next"] == "review"
+    assert read_update(case.installation)["request_id"] == request
+
+    # Legacy no-op after a settings publication must retain the host update envelope.
+    monkeypatch.setattr(git_update, "apply_or_continue", lambda *a, **kw: dict(
+        update=record, dispatch="nothing_to_do", message="Already current."))
+    code, result = run("host", "update", "apply")
+    assert code == 0 and result["dispatch"] == "nothing_to_do" and result["message"] == "Already current."
+    assert result["update"]["request_id"] == request and "candidate_config" not in result["update"]
+
+
+def test_config_apply_leaves_current_settings_and_sessions_alone(tmp_path, monkeypatch, capsys):
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    runs, before = list(case.dispatches), read_update(case.installation)
+    case.trace.clear()
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 0 and answer["outcome"] == "unchanged"
+    assert case.dispatches == runs and "connectors" not in case.trace
+    assert read_update(case.installation)["request_id"] == before["request_id"]
+
+    # A terminal can disappear after saving the empty review but before closing it.
+    with pytest.raises(UpdateError, match="settings review"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    held = read_update(case.installation)
+    code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
+                                     "--expected-request", held["request_id"], "--approve", held["review_effects"])
+    assert code == 6 and answer["outcome"] == "stale" and answer["next"] == "review"
+    assert read_update(case.installation)["request_id"] == before["request_id"] and case.dispatches == runs
+
+    with pytest.raises(UpdateError, match="settings review"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    manifest = case.root / "local/web-app/fleet.yaml"
+    manifest.write_bytes(manifest.read_bytes() + b"\n# later\n")
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "review_needed"
+    assert case.dispatches == runs
+
+
+def test_config_apply_holds_swapped_native_accounts(tmp_path, monkeypatch, capsys):
+    import yaml
+    from tests.test_update_addition import _computer, _start, _team
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    (path, raw), = _team(case).items()
+    document = yaml.safe_load(raw)
+    fleet = document["fleet"]
+    other = tmp_path / "home/other"
+    other.mkdir()
+    fleet["accounts"]["other"] = str(other)
+    fleet["bots"]["engineer"]["account"] = "other"
+    _start(case, files={path: yaml.safe_dump(document).encode()})
+    assert git_update.healthy_done(case.run_job())
+    _recorded_source(case, tmp_path)
+    before = list(case.dispatches)
+    accounts = fleet["accounts"]
+    accounts["default"], accounts["other"] = accounts["other"], accounts["default"]
+    Path(path).write_text(yaml.safe_dump(document))
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "account_review_required"
+    assert answer["next"] == "decline" and case.dispatches == before
+    assert not read_update(case.installation)["maintenance"]
+
+
+def test_config_apply_cannot_review_a_changed_rule_without_the_published_text(tmp_path, monkeypatch, capsys):
+    import yaml
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    runs = list(case.dispatches)
+    team = case.root / "local/web-app"
+    manifest = team / "fleet.yaml"
+    proposal = yaml.safe_load(manifest.read_bytes())
+    proposal["fleet"]["bots"]["lead"]["guardrails"] = ["verify-rollout"]
+    manifest.write_text(yaml.safe_dump(proposal))
+    (team / "runtime/bots/lead/CLAUDE.md").rename(tmp_path / "missing-policy")
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "output_review_required"
+    assert answer["next"] == "decline" and "CLAUDE.md" not in json.dumps(answer)
+    cmd = ("host", "update", "continue", "--expected-request", answer["request_id"])
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--approve", answer["review"])[0] == 6
+    assert "settings_confirmation" not in read_update(case.installation)
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--decline", answer["review"])[1]["outcome"] == "declined"
+    assert case.dispatches == runs
+
+
+def test_config_apply_holds_unreviewable_account_changes(tmp_path, monkeypatch, capsys):
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    runs = list(case.dispatches)
+    policy = tmp_path / "home/account/settings.json"
+    policy.write_text('{"permissions":{"deny":["Read(./private-data/**)"]}}')
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "account_review_required"
+    assert answer["next"] == "decline" and "private-data" not in json.dumps(answer)
+    cmd = ("host", "update", "continue", "--expected-request", answer["request_id"])
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--approve", answer["review"])[0] == 6
+    assert "settings_confirmation" not in read_update(case.installation)
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--decline", answer["review"])[1]["outcome"] == "declined"
+    assert case.dispatches == runs and "private-data" in policy.read_text()
+
+
+def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, monkeypatch, capsys):
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    manifest.write_bytes(manifest.read_bytes() + b"\n# private note\n")
+    before = list(case.dispatches)
+    command = ["--root", str(case.root), "config", "apply"]
+    monkeypatch.setattr(git_update, "__file__", str(case.installation.bin / "claudlobby-update"))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    def eof(_prompt):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", eof)
+    assert git_update._entry(command) == 6
+    held = read_update(case.installation)
+    assert "private note" not in capsys.readouterr().out
+    assert held["awaiting_review"] and not held.get("settings_confirmation")
+    assert git_update.stopped_view(held)["next"] == "claudlobby config apply"
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    assert git_update._entry(command) == 6
+    assert case.dispatches == before
+    assert git_update.stopped_view(read_update(case.installation))["next"].endswith(held["request_id"])
+    _review(directory, held, effects=held["review_effects"])
+    code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
+                                     "--expected-request", held["request_id"])
+    assert code == 0 and answer["request_id"] == held["request_id"] and "private note" not in json.dumps(answer)
+    assert case.dispatches == before + [held["request_id"]]
+
+
+@pytest.mark.parametrize("selector", ["missions", "alias/../charter.md"])
+def test_config_apply_refuses_an_invalid_charter_before_dispatch(tmp_path, monkeypatch, selector):
+    import yaml
+    from claudlobby.config_plan import PlanError
+
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    directory.rmdir()
+    _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    missions = manifest.parent / "missions"
+    (missions / "nested").mkdir(parents=True)
+    if ".." in selector:
+        (manifest.parent / "alias").symlink_to(missions / "nested")
+        (manifest.parent / "charter.md").write_text("Lexical target")
+        (missions / "charter.md").write_text("Launch target")
+    proposal = yaml.safe_load(manifest.read_bytes())
+    proposal["fleet"].update(mission="Reviewed mission.", mission_file=selector)
+    proposal["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    manifest.write_text(yaml.safe_dump(proposal))
+    before = list(case.dispatches)
+    with pytest.raises(PlanError, match="mission_file"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    assert case.dispatches == before and not read_update(case.installation)["maintenance"]
+
+
+@pytest.mark.parametrize("cut", ["decline", "retired", "confirmed", "quiesce", "reserved"])
+def test_config_apply_recovers_a_saved_choice_before_dispatch(tmp_path, monkeypatch, capsys, cut):
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    directory.rmdir()
+    _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    edits = manifest.read_bytes() + b"\n# proposal\n"
+    manifest.write_bytes(edits)
+    runs = list(case.dispatches)
+    code, review = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and review["outcome"] == "review_needed"
+    request = review["request_id"]
+    command = ("host", "update", "continue", "--expected-request", request)
+    approve = cut in {"confirmed", "quiesce", "reserved"}
+    stage = {"decline": "_finish_refusal", "retired": "_retire_candidate_render",
+             "confirmed": "apply_or_continue", "quiesce": "_check_dispatch_decision",
+             "reserved": "_run_dispatched"}[cut]
+    original = getattr(git_update, stage)
+
+    def interrupt(*args, **kwargs):
+        if cut == "retired":
+            original(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, stage, interrupt)
+        code, answer = _settings_command(case, monkeypatch, capsys, *command,
+                                         "--approve" if approve else "--decline", review["review"])
+    assert code == 130 and answer["request_id"] == request and case.dispatches == runs
+    held = read_update(case.installation)
+    assert not held["maintenance"]
+    if cut == "reserved":
+        assert held["job_dispatch"]["state"] == "pending"
+        # Exercise the real reader through a changing observation, then a stable one.
+        states = iter(["inactive", "running", "inactive", "inactive"])
+
+        def support(store, *, deadline=None):
+            jobs, installation, adapter = case._jobs(store)
+            if deadline is not None:
+                jobs.observe_update_job = lambda *a, **kw: {
+                    "target": held["updater_job"]["target"], "state": next(states)}
+            return jobs, installation, adapter
+
+        monkeypatch.setattr(git_update, "_retained_job", support)
+        monkeypatch.setattr(git_update, "_authorize_retained_operator", lambda *a, **kw: None)
+        _, changing = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                       "--progress", "--expected-request", request)
+        assert changing["state"] == "unknown" and changing["next"] == "inspect"
+    else:
+        assert not held.get("job_dispatch")
+        assert held["phase"] == ("quiesce" if cut == "quiesce" else "prepare")
+        # A foreground caller can still be preparing this exact request.
+        with git_update.UpdateStore(case.installation):
+            _, active = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                          "--progress", "--expected-request", request)
+            assert active["next"] == "inspect" and not active["stopped"]
+            assert "stopped" not in git_update._status(case.installation, "status")
+    code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                    "--progress", "--expected-request", request)
+    assert code == 6 and frame["request_id"] == request and frame["next"] == "continue"
+    if cut == "reserved":
+        assert frame["worker"] == "inactive" and next(states, None) is None
+    else:
+        assert git_update.stopped_view(held)["next"] == "claudlobby " + " ".join(command)
+    code, result = _settings_command(case, monkeypatch, capsys, *command)
+    assert code == (0 if approve else 6) and result["request_id"] == request
+    assert case.dispatches == runs + ([request] if approve else [])
+    if not approve:
+        assert result["outcome"] == "declined" and result["next"] == "review"
+        assert read_update(case.installation)["phase"] == "done"
+    assert manifest.read_bytes() == edits
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monkeypatch, capsys, interrupted):
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    directory.rmdir()
+    _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    manifest.write_bytes(manifest.read_bytes() + b"\n# proposal\n")
+    before = list(case.dispatches)
+    code, held = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and held["outcome"] == "review_needed"
+    later = manifest.read_bytes() + b"\n# later\n"
+    if interrupted:
+        # A late edit after saving pending dispatch is caught by the final check.
+        # Its closure receipt exists while the original request is still current.
+        submit = git_update._run_dispatched
+
+        def edit_before_submission(*args):
+            manifest.write_bytes(later)
+            return submit(*args)
+
+        monkeypatch.setattr(git_update, "_run_dispatched", edit_before_submission)
+    else:
+        manifest.write_bytes(later)
+
+    # Match the installed application process boundary on a refused prepare stage.
+    from claudlobby.config_plan import ConfigInputChanged
+
+    def stage(*args, **kwargs):
+        try:
+            return case.stage(*args, **kwargs)
+        except ConfigInputChanged as exc:
+            raise UpdateError(str(exc)) from exc
+
+    monkeypatch.setattr(git_update, "_application_stage", stage)
+    code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
+                                     "--expected-request", held["request_id"], "--approve", held["review"])
+    if interrupted:
+        assert (code, answer["outcome"], answer["next"]) == (6, "incomplete", "continue")
+        assert read_update(case.installation)["request_id"] == answer["request_id"] == held["request_id"]
+        # Lose the late refusal reply after the attempt was reserved. A live
+        # worker still takes precedence over a receipt for the same request.
+        for worker, action in (("running", "wait"), ("inactive", "continue")):
+            with monkeypatch.context() as patch:
+                patch.setattr(git_update, "_observe_progress", lambda store, rec: dict(
+                    key=git_update._observation_key(rec), state=worker, deadline=git_update.time.monotonic() + 1))
+                code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                               "--progress", "--expected-request", held["request_id"])
+            assert frame["next"] == action and frame["request_id"] == held["request_id"]
+        assert code == 6 and frame["state"] == "interrupted" and held["request_id"] in frame["stopped"]
+        code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
+                                        "--expected-request", held["request_id"])
+    assert read_update(case.installation)["phase"] == "done"
+    assert code == 6 and answer["outcome"] == "stale" and answer["next"] == "review"
+    assert case.dispatches == before and not read_update(case.installation)["maintenance"]
+    assert manifest.read_bytes() == later
+
+    # A lost reply must be recoverable even if a healthy predecessor is current again.
+    request = held["request_id"]
+    code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                    "--progress", "--expected-request", request)
+    assert frame["request_id"] == request
+    if interrupted:
+        assert read_update(case.installation)["request_id"] != request
+        assert code == 7 and frame["state"] == "request_changed" and "was closed" in frame["stopped"]
+    else:
+        assert code == 6 and frame["state"] == "refused" and frame["next"] == "review"
+    argv = ["--root", str(case.root), "host", "update", "continue",
+            "--expected-request", request, "--approve", held["review"]]
+    assert git_update._settings_cli(case.installation, argv, deciding=True) == 7
+    assert f"host update status --progress --expected-request {request}" in capsys.readouterr().out
+    assert case.dispatches == before
+
+
+@pytest.mark.parametrize("live_charter", [None, "library/charter.md", "fleet.yaml"])
+def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, monkeypatch, live_charter):
+    import yaml
+    from claudlobby.active_config import read_current_config
+    from claudlobby.config_plan import ConfigInputChanged
     from tests.test_update_addition import _boots_again, _computer
 
     case = _computer(tmp_path, monkeypatch, owner="on")
@@ -669,7 +1142,31 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     _recorded_source(case, tmp_path)
     original = read_current_config(case.root, installation=case.installation)
     manifest = Path(original["fleets"]["web-app"]["manifest"])
-    pending = manifest.read_bytes() + b"\n# approved settings\n"
+    local_rule = manifest.parent / "library/guardrails/local.md"
+    local_rule.parent.mkdir(parents=True, exist_ok=True)
+    local_rule.write_text("# Local rule\nApproved wording.\n")
+    proposal = yaml.safe_load(manifest.read_bytes())
+    voice = manifest.parent / "custom.md"
+    voice.write_text("## Voice: Example\nReviewed voice.\n")
+    proposal["fleet"]["bots"]["engineer"]["voice"] = voice.name
+    if not live_charter:
+        # A linked skill's nested links are recorded outside the overlay.
+        skill = tmp_path / "notes"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: notes\n---\n# Notes\n")
+        helper = skill / "helper.md"
+        helper.write_text("Reviewed helper.")
+        (skill / "alias.md").symlink_to(helper.name)
+        link = manifest.parent / "library/skills/notes"
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(skill)
+        proposal["fleet"]["bots"]["engineer"]["skills"] = ["notes"]
+    if live_charter:
+        charter = manifest.parent / live_charter
+        if charter != manifest:
+            charter.write_text("# Charter\nReviewed mission.\n")
+        proposal["fleet"].update(mission="Reviewed mission.", mission_file=live_charter)
+    pending = yaml.safe_dump(proposal).encode()
     manifest.write_bytes(pending)
     runs = list(case.dispatches)
     with pytest.raises(UpdateError, match="separate local operation"):
@@ -686,17 +1183,73 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     git_update.review_settings(case.installation, request, held["review_effects"], approve=True)
     git_update.apply_or_continue(case.installation, expected_request_id=request)
     assert case.dispatches == runs + [request]
+
+    # A later edit after services have stopped belongs to the next review.
+    from claudlobby import update_operation
+    publish = update_operation.apply_publication
+    later = pending + b"\n# next proposal\n"
+
+    next_host = case.settings.read_bytes() + b"    update-restart-notice:\n      enroll: false\n"
+
+    if live_charter == "fleet.yaml":
+        # A live charter still needs the final check even when its declaration was copied.
+        record_changes = update_operation._record_changed_teams
+
+        def edit_after_launch(store, record, current):
+            record_changes(store, record, current)
+            manifest.write_bytes(later)
+
+        monkeypatch.setattr(update_operation, "_record_changed_teams", edit_after_launch)
+        with pytest.raises(ConfigInputChanged, match="fleet.yaml"):
+            case.run_job()
+        retained = read_update(case.installation)
+        assert retained["phase"] == "restore" and retained["config_committed"]
+        assert retained["request_id"] == request and manifest.read_bytes() == later
+        return
+
+    def edit_after_stops(plan, store):
+        assert store.load()["maintenance"]
+        manifest.write_bytes(later)
+        case.settings.write_bytes(next_host)
+        local_rule.write_text("# Local rule\nLater wording.\n")
+        if not live_charter:
+            helper.write_text("Later helper.")
+            voice.write_text("## Voice: Example\nLater voice.\n")
+        if live_charter:
+            assert set(plan.effects["restore_charters"].values()) == {str(charter)}
+            charter.write_text("# Charter\nLater mission.\n")
+        return publish(plan, store)
+
+    monkeypatch.setattr(update_operation, "apply_publication", edit_after_stops)
+    if live_charter:
+        # Workers read this authored path, even when it is inside a copied overlay.
+        with pytest.raises(ConfigInputChanged, match="charter.md"):
+            case.run_job()
+        retained = read_update(case.installation)
+        assert retained["maintenance"] and retained["request_id"] == request
+        assert read_current_config(case.root, installation=case.installation) == original
+        assert "Later mission" in charter.read_text()
+        return
     assert git_update.healthy_done(case.run_job())
     current = read_current_config(case.root, installation=case.installation)
     assert current["revision"] == original["revision"]
     assert current["fleets"]["web-app"]["fleet"] == pending.decode()
-    assert manifest.read_bytes() == pending
+    assert manifest.read_bytes() == later and case.settings.read_bytes() == next_host
+    assert "Later wording" in local_rule.read_text()
+    assert "Later voice" in voice.read_text()
+    assert helper.read_text() == "Later helper."
+    assert (manifest.parent / "runtime/bots/engineer/.claude/skills/notes/alias.md").read_text() == "Reviewed helper."
+    instructions = (manifest.parent / "runtime/bots/engineer/CLAUDE.md").read_text()
+    assert "Reviewed voice" in instructions and "Later voice" not in instructions
+    assert read_update(case.installation)["restart_notice"]["on"] is True
 
 
 def test_late_canary_enrollment_sticks_to_confirmed_settings(tmp_path, monkeypatch):
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     directory.rmdir()
     _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    manifest.write_bytes(manifest.read_bytes() + b"\n# pending change before enrollment\n")
     runs = list(case.dispatches)
     with pytest.raises(UpdateError, match="settings review"):
         git_update.apply_or_continue(case.installation, update_intent="settings")

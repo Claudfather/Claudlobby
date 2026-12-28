@@ -10,6 +10,7 @@ A match says nothing about the remaining settings.
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -343,7 +344,7 @@ def _launch_digest(contexts, content):
     launches = {}
     for context in contexts:
         for name, bot in context.fleet.bots.items():
-            if (bot.agent_cli != "claude" or bot.extra_flags or "CLAUDE_FLAGS" in bot.env
+            if (bot.agent_cli != "claude" or bot.extra_flags not in ([], ["--verbose"]) or "CLAUDE_FLAGS" in bot.env
                     or "CLAUDE_FLAGS" in bot.secret_files
                     or bot.model and (bot.model == "default" or not is_known_model(bot.model))
                     or bot.effort and bot.effort not in KNOWN_EFFORTS
@@ -367,6 +368,22 @@ def _launch_digest(contexts, content):
                 bot.agent_cli, flags, bot.account, bot.permissions, asdict(bot.tool_permissions),
                 sorted(bot.env), bot.secret_files, bot.credential_sources, bot.git_credentials]
     return _digest(_json(launches))
+
+
+def account_settings_digest(rendered, package):
+    """Bind each bot to its selected account and frozen policy, including older renders."""
+    from .active_config import context_from_plan
+    from .composer import account_settings_path
+
+    accounts = {}
+    for fleet in rendered.fleets:
+        context = context_from_plan(rendered, fleet, package=package)
+        for name, bot in context.fleet.bots.items():
+            path = os.path.abspath(account_settings_path(bot, context.fleet, context.paths))
+            if path not in rendered.inputs:
+                raise PlanError("the selected account policy is not in the render")
+            accounts[f"{fleet}/{name}"] = [path, rendered.inputs[path]]
+    return _digest(_json(accounts))
 
 
 def _input_digest(builder, package, declarations):

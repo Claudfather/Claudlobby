@@ -31,10 +31,14 @@ Coverage always counts the whole selected roster.
 
 ## Command reference
 
+See [how to review and publish settings](git-render-review.md#publish-settings-on-the-installed-version) for the protected comparison, scripted decisions and recovery.
+
 ```bash
 # Composition
 claudlobby config validate  # check fleet.yaml against library
 claudlobby config diff [<FINGERPRINT>]  # current rendered drift, or the pending render
+claudlobby config apply [--json]  # review local settings on the installed version
+claudlobby host update continue --expected-request UUID (--approve REVIEW|--decline REVIEW)  # decide one held settings review
 claudlobby host update plan FULL_COMMIT [--inputs published|authored] [--json]  # read-only forecast
 claudlobby host update apply [FULL_COMMIT]  # fetch the trusted source and apply one host update
 claudlobby host update status  # phase, target, the original operation; progress and health errors as counts

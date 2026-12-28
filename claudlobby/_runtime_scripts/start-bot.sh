@@ -355,6 +355,8 @@ printf 'set +a\n' >> "$BOT_ENV_FILE"
 if [ -n "${_sb_restore_account:-}" ]; then
     printf '[ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" = %q ] || { echo "start-bot: account settings changed during restore" >&2; exit 7; }\n' \
         "$_sb_restore_account" >> "$BOT_ENV_FILE"
+    printf '[ "${FLEET_MISSION_FILE:-}" = %q ] || { echo "start-bot: selected charter changed during restore" >&2; exit 7; }\n' \
+        "${FLEET_MISSION_FILE:-}" >> "$BOT_ENV_FILE"
     printf 'unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL\n' >> "$BOT_ENV_FILE"
 fi
 

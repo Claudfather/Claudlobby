@@ -943,6 +943,52 @@ DELIVERY_SQL = (
 )
 
 
+# The recipient a report was addressed to, and when it was recorded.
+_REPORT_RECIPIENT_SQL = "SELECT recipient_alias, occurred_at FROM communications WHERE msg_id = ?"
+
+
+def reports_without_receipt(conn: sqlite3.Connection, fleet: str, bot: str, *, since: Optional[str] = None,
+                            before: Optional[str] = None) -> tuple[list[tuple[str, str]], int]:
+    """The reports to manager *bot* that nothing shows it has seen (#2842), oldest first: the message ID and the
+    recorded instant of each. THE one rule of the check-in beat that comes early (`plane-lookup.py --checkin-early`)
+    and of the digest of `task recheck`. A worker's report reaches its manager by one send, made right after the
+    report is recorded, and nothing sends it again when that send is refused. A report counts when all of these hold:
+
+    - *bot* has not acknowledged it: it is past its newest `reports_acked` and is terminal or has no known status
+      (`unacked_rows`, the rule the brief's list and the overview card share; a progress note never counts).
+    - It was addressed to *bot*.
+    - It occurred after *bot*'s newest `checkin_triggered`. The beat stamps that row once it has sent `/checkin`, and
+      the check-in then reads the unacknowledged reports, so it has shown every report from before the stamp.
+    - Its notice has no receipt on the plane (`DELIVERY_SQL`, the stdlib twin of the delivery read the message doors
+      use), and *bot* has recorded a receipt before (`RECEIPT_HISTORY_SQL`). When it never has, a missing receipt
+      proves nothing: such reports are not listed, and the second value counts them.
+
+    `since` and `before` narrow this to reports from the one instant on and from before the other. This reads
+    committed rows only: a receipt still queued for ingest is the caller's to rule out."""
+    newest = fleet_events(conn, fleet, bot=bot, event_type="checkin_triggered", descending=True, limit=1)
+    entry = bot_entry(conn, fleet, bot)
+    if entry is None:
+        return [], 0      # no identity for the bot, so nothing was addressed to it
+    ack = newest_ack(conn, entry["uids"])
+    acked = ack["seq"] if ack else None
+    starts = [at for at in (newest[0]["_occurred_at"] if newest else None, since_form(since)) if at]
+    before = since_form(before)
+    want = f"bot:{fleet}/{bot}".lower()
+    mine = {}
+    for row in unacked_rows(report_rows(conn, fleet, since=max(starts, default=None), since_seq=acked), acked):
+        msg = row["plane_msg_id"]
+        to = conn.execute(_REPORT_RECIPIENT_SQL, (msg,)).fetchone() if msg else None
+        if to and (to[0] or "").lower() == want and (before is None or to[1] < before):
+            mine[msg] = to[1]
+    if not mine:
+        return [], 0
+    marks = ",".join("?" * len(mine))
+    received = {r[0]: r[4] for r in conn.execute(DELIVERY_SQL.format(ph=marks), list(mine))}
+    missing = [m for m in mine if received.get(m) is None]
+    shown = [(m, mine[m]) for m in missing if conn.execute(RECEIPT_HISTORY_SQL, (m,)).fetchone()[0]]
+    return shown, len(missing) - len(shown)
+
+
 TASK_TEXTS_SQL = (
     "SELECT a.source_ref, w.title FROM assignments a"
     " JOIN work_items w ON w.work_item_id = a.work_item_id"

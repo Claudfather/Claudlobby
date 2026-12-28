@@ -5752,6 +5752,9 @@ fresh_handoff_verdict() {
 # The handoff is the one the session this fresh one replaced saved (#2924):
 # handoff_files names that session's own file when it has one, else
 # .claude/session.md, which is also the file read with no session ID.
+# A handoff that is too old, or that no command can read, is a resume_skipped
+# event with the reason (#1638). No handoff records nothing: a new bot has none,
+# and `none` also stands for a file with no time to judge it by.
 # Exact continuation already holds the conversation and sends nothing. Success
 # is submission evidence only, never a completed resume.
 fresh_session_resume() {
@@ -5768,6 +5771,10 @@ fresh_session_resume() {
     if [ "$_FRESH_HANDOFF" = too_old ]; then
         printf '%s RESUME SKIP — fresh session; handoff older than %ss, starting clean\n' \
             "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
+        # 10#: a limit may be written with leading zeros, and JSON takes none.
+        emit_fleet_event resume_skipped startup \
+            "{\"reason\":\"too_old\",\"handoff\":\"$handoff\",\"age_s\":$_FRESH_HANDOFF_AGE,\"limit_s\":$((10#$_FRESH_HANDOFF_LIMIT))}" \
+            || true
         return 0
     fi
     if [ "$_FRESH_HANDOFF" = no_command ]; then

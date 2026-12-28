@@ -83,10 +83,11 @@ def test_nobody_starts_it_by_hand(tmp_path):
 
 
 class Computer:
-    """A Linux user manager. The verbs are supervisor.sh's own, with a made-up `systemctl` under them, and a look
-    answers what follows from the files."""
+    """A Linux user manager using the systemd adapter and a simulated systemctl on either OS."""
 
-    def __init__(self, root, installation=None):
+    def __init__(self, root, monkeypatch, installation=None):
+        from claudlobby.standalone.supervisor_systemd import Systemd
+        monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
         self.installation, self.units = installation or _source_installation(root), root / "units"
         self.updater = self.installation.bin / "claudlobby-update"
         if installation is None:
@@ -161,9 +162,7 @@ class Computer:
 
 @pytest.fixture
 def computer(tmp_path, monkeypatch):
-    from claudlobby.standalone.supervisor_systemd import Systemd
-    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
-    return Computer(tmp_path)
+    return Computer(tmp_path, monkeypatch)
 
 
 def test_on_puts_the_unit_in_for_the_next_start_of_the_computer(computer):
