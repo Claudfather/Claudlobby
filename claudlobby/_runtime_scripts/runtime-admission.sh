@@ -24,6 +24,7 @@ native_admission() {
     local git_rc
     # During restore only, the launcher returns the approved checkout allowlist.
     if _NATIVE_ADMISSION_MCP=$(
+        trap - ERR
         export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
         exec "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-shell acquire \
             9 "$$" "$operation" "$BOT_DIR" "${BOT_SERVICE:-}" "${FLEET_NAME:-}" "$LIB_DIR"
