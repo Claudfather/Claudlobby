@@ -414,19 +414,32 @@ def test_a_review_on_an_assignment_ends_it_and_task_reviews_reads_the_same_verdi
     assert (again["posted_now"], again["reported_now"]) == (False, False) and len(whole.github.sent) == 1
 
 
+def _reviewed_task(whole):
+    """The task of the assignment, and the bot that ended it."""
+    task_id = whole.run("assignment", "show", whole.assignment)["data"]["assignment"]["task_id"]
+    with ro(whole.root) as conn:
+        [(uid, fleet_uid)] = conn.execute("SELECT actor_uid, fleet_uid FROM events WHERE event = 'completed'").fetchall()
+        return show_task(conn, task_id, fleet_uid=fleet_uid), uid
+
+
 @pytest.mark.parametrize("verdict, reads", [("--approve", "approve"), ("--request-changes", "changes")])
 def test_an_approval_card_and_the_finished_list_read_the_commands_own_report(whole, verdict, reads):
     """Both go by the opening of a report by one of the team's checkers, whatever that bot is called."""
     whole.run(*_argv(whole.github, "--assignment", whole.assignment, verdict=verdict, commit=HEAD.upper()))
-    task_id = whole.run("assignment", "show", whole.assignment)["data"]["assignment"]["task_id"]
-    with ro(whole.root) as conn:
-        [(uid, fleet_uid)] = conn.execute("SELECT actor_uid, fleet_uid FROM events WHERE event = 'completed'").fetchall()
-        task = show_task(conn, task_id, fleet_uid=fleet_uid)
+    task, uid = _reviewed_task(whole)
     bot, _event, _words, said = review_queries.review_of(task, {"worker": uid}, HEAD)
     newest = review_queries.newest_review(task, {"worker": uid})
     assert (bot, said) == (newest["by"], newest["verdict"]) == ("worker", reads) and newest["commit"] == HEAD
     assert review_queries.review_of(task, {"worker": uid}, OLD) is None  # a newer commit, which nobody reviewed yet
     assert review_queries.review_of(task, {}, HEAD) is None  # the bot is no checker of its team
+
+
+def test_a_checker_that_ends_its_work_in_other_words_keeps_its_verdict(whole):
+    for verb, words in ("progress", f"APPROVE {HEAD} reads well"), ("complete", f"Done, {HEAD} is reviewed"):
+        whole.run("assignment", verb, whole.assignment, "--summary", words, "--request-id", str(uuid4()))
+    task, uid = _reviewed_task(whole)
+    assert review_queries.review_of(task, {"worker": uid}, HEAD)[3] == "approve"
+    assert review_queries.newest_review(task, {"worker": uid})["verdict"] == "approve"
 
 
 def test_a_review_without_an_assignment_reports_to_the_manager(whole, monkeypatch):

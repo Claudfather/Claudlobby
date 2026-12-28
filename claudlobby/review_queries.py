@@ -512,7 +512,11 @@ def load_review_rows(conn: sqlite3.Connection, since: int) -> list[dict]:
 
 
 def _reviewer_reports(task: Task, reviewer_uid: str) -> list[tuple[TaskEvent, str]]:
-    """The reviewer's own reports on work it was given in this task, oldest first, as (event, words)."""
+    """The reviewer's own reports on work it was given in this task, oldest first, as (event, words).
+
+    ``task review`` can end the reviewer's assignment with its verdict. One that ends it in other words, such as
+    "done", says nothing about the commit and leaves the verdict before it standing.
+    """
     owned = {a.assignment_id for a in task.assignments if a.assignee_uid == reviewer_uid}
     events = {event.event_id: event for event in task.history}
     for assignment in task.assignments:
@@ -529,7 +533,7 @@ def _reviewer_reports(task: Task, reviewer_uid: str) -> list[tuple[TaskEvent, st
             summary = json.loads(event.detail or "")["summary"]
         except (ValueError, KeyError, TypeError):
             continue
-        if isinstance(summary, str):
+        if isinstance(summary, str) and (event.event == "progress" or _JUDGED.match(summary)):
             reports.append((event, summary))
     return reports
 
