@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "bd8300dbc6c000440241151a79f5a2531dbe00fdd9282bbfbc1522fa0e9bef30",
+      "instruction_sha256": "974df8c887f4b237e4600e7f6b5a8e3f82002681765f5f216dbc87c6f3e8c06f",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,9 +79,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "98a8f1b8afb8a8c37e65667cd04c15452ae1f13d6ac3879ce4f17e7e3f5206be",
+            "SKILL.md": "27b660462832319873dd275629f5dd4f12b1f44764fbe9cb70ba7235773e5cf1",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ffc801675a8675e4a31933eb9e24951838cacac419959f3ed7465bca5bf475e1",
+            "command-reference.md": "356218ee015873af9ff443f9d37049782bd6d0677914e7f03eb0c34d1ca715c1",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "ba9f5bd283db36d5faa65fb1a85a84b0d20e92dcc9e01996a1c982e0f4b18a87",
@@ -411,7 +411,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "c2b004c899a704162544d44a9e6b2b4ee0ee902af8e907ccb3a7a6d7018ee535",
+      "instruction_sha256": "74fb92d2d449a8099bb62f39c8e1aeaddb51708127b295007ff32438b3b9c23f",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -446,9 +446,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "98a8f1b8afb8a8c37e65667cd04c15452ae1f13d6ac3879ce4f17e7e3f5206be",
+            "SKILL.md": "27b660462832319873dd275629f5dd4f12b1f44764fbe9cb70ba7235773e5cf1",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ffc801675a8675e4a31933eb9e24951838cacac419959f3ed7465bca5bf475e1",
+            "command-reference.md": "356218ee015873af9ff443f9d37049782bd6d0677914e7f03eb0c34d1ca715c1",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "ba9f5bd283db36d5faa65fb1a85a84b0d20e92dcc9e01996a1c982e0f4b18a87",

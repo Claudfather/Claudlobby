@@ -224,9 +224,12 @@ def test_the_report_names_the_review_and_goes_where_the_bot_said(team, more, com
     assert data["review_url"] == _review_url(1) and data["report_id"].startswith("msg_")
 
 
-def test_only_a_named_assignment_can_be_ended(team):
-    error = team.review("--ends-task", expected=2)["error"]
-    assert error["code"] == "invalid_argument" and "--ends-task needs --assignment" in error["message"]
+@pytest.mark.parametrize("more, says", [
+    (("--ends-task",), "--ends-task needs --assignment"),
+    (("--assignment", ""), "needs the full assignment ID"), (("--assignment", ASG[:12]), "needs the full assignment ID")])
+def test_an_assignment_that_is_missing_or_not_named_in_full_is_refused_first(team, more, says):
+    error = team.review(*more, expected=2)["error"]
+    assert error["code"] == "invalid_argument" and says in error["message"]
     assert team.untouched() and not team.github.calls
 
 
@@ -434,6 +437,15 @@ def test_a_review_on_an_assignment_leaves_it_open_unless_it_ends_the_task(whole,
     for same in given, _argv(whole.github, "--assignment", whole.assignment, *more):  # this request again, and a new one
         again = whole.run(*same)["data"]
         assert (again["posted_now"], again["reported_now"], again["report_id"]) == (False, False, out["data"]["report_id"])
+    assert len(whole.github.sent) == len(whole.pane.sends) == 1
+
+
+def test_one_request_id_for_leaving_the_task_open_and_then_ending_it_ends_nothing(whole):
+    given = _argv(whole.github, "--assignment", whole.assignment)
+    whole.run(*given)
+    error = whole.run(*given, "--ends-task", expected=4)["error"]
+    assert "its report was not filed" in error["message"] and "a new --request-id" in error["hint"]
+    assert whole.run("assignment", "show", whole.assignment)["data"]["assignment"]["state"] == "active"
     assert len(whole.github.sent) == len(whole.pane.sends) == 1
 
 

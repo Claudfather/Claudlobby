@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from ..activation_state import ActivationError
 from ..command_result import CommandFailure, CommandOutput
+from ..plane.ids import ID_PATTERNS
 from ..request_ids import canonical_request_id
 
 _AGAIN = "Run the same command again: it finds what is already done and does only the rest."
@@ -300,6 +301,8 @@ def _review(args) -> CommandOutput:
     _repository(args)
     if not re.fullmatch(r"[0-9a-fA-F]{40}", args.commit):
         raise CommandFailure("invalid_argument", "--commit needs the full commit ID, 40 characters")
+    if args.assignment is not None and not re.fullmatch(ID_PATTERNS["assignment"], args.assignment):
+        raise CommandFailure("invalid_argument", "--assignment needs the full assignment ID: asg_ and 32 characters")
     if args.ends_task and not args.assignment:
         raise CommandFailure("invalid_argument", "--ends-task needs --assignment, the assignment whose task this review ends")
     data = {"repo": args.repo, "pr": args.pr, "commit": args.commit.lower(),
