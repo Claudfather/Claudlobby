@@ -106,6 +106,7 @@ claudlobby event list --all-fleets  # every fleet's events, newest first, each w
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
+claudlobby message send --to BOT --to BOT --text TEXT --request-id UUID  # bots only: the same text to up to 10 bots of one team, a message of its own for each
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
@@ -321,6 +322,16 @@ screen cannot be read, or whose session is down, is tried again once a minute fo
 `state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
 other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
 nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.
+
+A bot may give `message send` more than one `--to`, up to 10, for bots of one team. A name without a team belongs to the
+sender's own team. All names are checked before the first send: with one that is wrong, named twice or of another team, nobody
+gets the message. Then each bot gets an ordinary message of its own, one after the other, and one that can't take it does not
+stop the others. In the answer, `data.recipients` has the request ID, the message ID and the `delivery` of each, and
+`data.counts` how many stand how. `request show` with the UUID of the command shows the same later. The exit is 0 when every
+message is received or held. After 90 seconds no further send begins: those left read `not_started`, with exit 8 unless another
+message failed or is unknown (5) or a recording is missing (11). The same command with the same request UUID goes on with those
+that were never tried, with `--retry-uncertain` it also tries those whose send failed, and nobody gets the message twice.
+With `--when-idle` each message waits for its own bot.
 
 `assignment deliver ASSIGNMENT_ID --when-idle [MINUTES]` lets the instructions of an assignment wait in the same way, in one
 line with the messages for that bot. They go in only while the assignment is still that bot's. So the wait also ends when the
