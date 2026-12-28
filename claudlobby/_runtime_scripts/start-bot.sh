@@ -230,7 +230,10 @@ CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-promp
 # prompt, once Telegram is up. Until both are in, this file has the message door and
 # keepalive's /compact and its line after a compaction wait, for as long as the process it names is running
 # (turn_marks.py, still_starting).
+# Every start that gets that far removes it. Found here, it is from a start that was cut off.
 _starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
+_cut_off=""
+if [ -e "$_starting" ]; then _cut_off=1; fi
 [ "$_native_mode" = resume ] ||
     { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null || true
 
@@ -493,6 +496,12 @@ emit_fleet_event "bot_session_started" "startup" \
 LOG="$BOT_DIR/logs/startup.log"
 setup_log_dir "$LOG"
 echo "$(ts_iso) SUBREAPER ${BOT_SUBREAPER_REPORT:-}" >> "$LOG"
+if [ -n "$_cut_off" ]; then
+    case "$_native_mode" in
+        fresh) echo "$(ts_iso) CUT_OFF — the start before this one was cut off; this one begins a session and gives it its first input" >> "$LOG" ;;
+        *) echo "$(ts_iso) CUT_OFF — the start before this one was cut off after something went in; this one continues that session, and its startup prompt may be missing" >> "$LOG" ;;
+    esac
+fi
 _rc_timeout_s="${RC_READY_TIMEOUT_S:-90}"
 # Coerce a non-numeric/empty override to the default: a bad value would crash
 # start-bot under `set -u` ($(( abc * 2 )) → "abc: unbound variable"), crash-
