@@ -197,6 +197,34 @@ def test_host_plan_probes_shared_vault_once_and_refreshes_next_request(staging_c
         assert all(argv[-1] == str(vault) for argv in calls)
 
 
+@pytest.mark.parametrize("change", ["account", "missing", "installed"])
+def test_restore_requires_the_selected_account_and_installed_plugins(staging_case, change):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    text = manifest.read_text().replace("  manager:", "  plugins: {include_defaults: false, additional: [example@test]}\n  manager:")
+    if change == "account":
+        text = text.replace("additional: [example@test]", "additional: []").replace(
+            "    primary-manager:", "    primary-manager:\n      env: {CLAUDE_CONFIG_DIR: other}")
+    else:
+        folder = Path.home() / ".claude"
+        location = folder / "example"
+        _write(folder / "plugins/installed_plugins.json", json.dumps({"plugins": {
+            "example@test": [{"scope": "user", "installPath": str(location)}]}}))
+        if change == "installed":
+            _write(location / ".claude-plugin/plugin.json", '{"name": "example"}')
+    manifest.write_text(text)
+
+    def render():
+        return config_staging.render_git_configuration([case.paths], revision=case.package.source_revision,
+                                                       update_intent="settings")
+
+    if change == "installed":
+        assert render().effects["update_intent"] == "settings"
+    else:
+        with pytest.raises(PlanError, match="CLAUDE_CONFIG_DIR" if change == "account" else "plugin"):
+            render()
+
+
 def test_selected_account_plugins_are_frozen_as_plan_input(staging_case):
     account = Path.home() / ".claude" / "settings.json"
     _write(account, json.dumps({"enabledPlugins": {"telegram@claude-plugins-official": True}}))

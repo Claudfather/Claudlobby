@@ -19,6 +19,7 @@ if [ "${_NATIVE_ADMISSION_MODE:-}" = restore ]; then
     _sb_restore_account="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 fi
 readonly _sb_restore_account
+readonly _sb_restore_plugins="${FLEET_PLUGINS_REQUIRED:-}"
 readonly _sb_launch_flags="${CLAUDE_FLAGS:-}"
 install_error_trap "$BOT_DIR"
 
@@ -318,7 +319,8 @@ chmod 600 "$BOT_ENV_FILE"
 # above; one that outlived the last session has only what it was started with.
 while IFS= read -r _sb_env_tier; do
     [ -n "$_sb_env_tier" ] || continue
-    printf 'set -a\n. %q\nset +a\n' "$_sb_env_tier" >> "$BOT_ENV_FILE"
+    # Restore cannot fall back to another tier when a selected file fails.
+    printf 'set -a\n. %q%s\nset +a\n' "$_sb_env_tier" "${_sb_restore_account:+ || exit 7}" >> "$BOT_ENV_FILE"
 done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
 
 # Source bot.conf — the SSOT for all compositor-generated config.
@@ -475,6 +477,7 @@ seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_pro
 
 # Startup may have waited on the boot lock and plugins since admission.
 if [ -n "${_sb_restore_account:-}" ]; then
+    plugin_verify_required "$_NATIVE_ADMISSION_PYTHON" "$_sb_restore_plugins" "$BOT_DIR" || exit 3
     native_admission start-bot recheck
     [ "$_NATIVE_ADMISSION_MODE" = restore ] || { echo "start-bot: restore approval unavailable" >&2; exit 7; }
 fi

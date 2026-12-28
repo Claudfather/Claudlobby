@@ -443,7 +443,8 @@ read -r finish
 
 
 @pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
-                                 "pane", "other_account", "missing_env", "missing_conf", "flags", "alias", "plugins"])
+                                 "pane", "other_account", "missing_env", "missing_conf", "missing_tier",
+                                 "skill", "link", "flags", "alias", "plugins", "lost_plugin"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
 
@@ -483,6 +484,16 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     settings.chmod(0o600)
     snapshot["owned_outputs"].append({"target": str(settings), "state": {
         "kind": "file", "mode": 0o600, "sha256": hashlib.sha256(settings.read_bytes()).hexdigest()}})
+    skill = settings.parent / "skills/example/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"approved")
+    link_path = directory / "document"
+    link_path.symlink_to(skill)
+    snapshot["owned_outputs"].extend([
+        {"target": str(skill.parent), "state": {"kind": "tree", "mode": skill.parent.stat().st_mode & 0o777,
+         "files": {skill.name: {"sha256": hashlib.sha256(skill.read_bytes()).hexdigest(),
+                                 "mode": skill.stat().st_mode & 0o777}}}},
+        {"target": str(link_path), "state": {"kind": "symlink", "target": str(skill)}}])
     save()
     (installation.data_root / "state/update.json").write_text(json.dumps({
         "schema": 1, "maintenance": False, "phase": "restore", "update_intent": "software",
@@ -500,8 +511,17 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     plugins = script[script.index('_plugin_failures=""'):script.index("# The last look at Claude")]
     command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))
     launch = script[script.index("# Startup may have waited"):script.index("# Spawn marker")]
+    if cut == "missing_tier":
+        (directory / ".env").write_text("EXAMPLE=\n")
     if cut == "flags":
         (directory / ".env").write_text("CLAUDE_FLAGS=--unexpected\n")
+    if cut in {"plugins", "lost_plugin"}:
+        plugin = account.parent / "example/.claude-plugin/plugin.json"
+        plugin.parent.mkdir(parents=True)
+        plugin.write_text('{"name":"example"}')
+        (account.parent / "plugins").mkdir()
+        (account.parent / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {
+            "example@test": [{"scope": "user", "installPath": str(plugin.parent.parent)}]}}))
     process = start(CLAUDE_CONFIG_DIR=str(account.parent), COMMON=str(scripts / "lib-common.sh"),
                     CUT=cut, body="\n".join(["""set -euo pipefail
 . "$COMMON"
@@ -509,12 +529,13 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
 bot_session_spawn() {
     if [ "$CUT" = pane ]; then export CLAUDE_CONFIG_DIR="$BOT_DIR/other"; fi
     if [ "$CUT" = missing_env ]; then rm "$BOT_ENV_FILE"; fi
+    if [ "$CUT" = missing_tier ]; then rm "$BOT_DIR/.env"; fi
     if [ "$CUT" = missing_conf ]; then rm "$BOT_DIR/bot.conf"; fi
     /bin/bash -c "$3"
 }
 plugin_ensure() { touch "$BOT_DIR/plugin-call"; }
 _sb_plugin_startup_policy=manage
-if [ "$CUT" = plugins ]; then FLEET_PLUGINS_REQUIRED=example@test; fi
+if [ "$CUT" = plugins ] || [ "$CUT" = lost_plugin ]; then FLEET_PLUGINS_REQUIRED=example@test; fi
 CLAUDE=/bin/echo SESSION_NAME=spawned TMUX_SOCKET=s TMUX_SESSION=example CLAUDE_FLAGS=--approved
 """, admission, tiers, 'seed_claude_profile "$BOT_DIR"', pane, command, plugins, """
 touch "$CLAUDLOBBY_ROOT/acquired"
@@ -529,6 +550,13 @@ seed_claude_profile "$BOT_DIR"
             (replacement / account.name).write_bytes(b"{}")
             link.unlink()
             link.symlink_to(replacement)
+        elif cut == "lost_plugin":
+            plugin.unlink()
+        elif cut == "skill":
+            skill.write_bytes(b"changed")
+        elif cut == "link":
+            link_path.unlink()
+            link_path.symlink_to(settings)
         elif cut in {"account", "during"}:
             (account if cut == "account" else settings).write_bytes(other)
     output, errors = process.communicate("ready\n", timeout=10)

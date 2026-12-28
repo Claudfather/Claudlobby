@@ -1684,8 +1684,41 @@ def _restored_start(installation, record, directory, environment):
 
     for output in record["candidate_config"]["owned_outputs"]:
         path, expected = Path(output["target"]), output["state"]
-        if expected["kind"] == "file" and path.is_relative_to(directory):
+        if not path.is_relative_to(directory):
+            continue
+        _path(path.parent)
+        kind = expected["kind"]
+        if kind == "file":
             _check_restored_file(path, expected, "bot settings")
+        elif kind == "tree":
+            _check_restored_tree(path, expected)
+        elif kind == "directory":
+            # An ensured folder may contain mutable bot data.
+            if not _path(path).is_dir() or stat.S_IMODE(path.stat().st_mode) != expected["mode"]:
+                raise FencedError("bot folder changed during restore")
+        elif kind == "symlink":
+            if not path.is_symlink() or os.readlink(path) != expected["target"]:
+                raise FencedError("bot link changed during restore")
+        elif kind != "absent" or path.is_symlink() or path.exists():
+            raise FencedError("bot settings changed during restore")
+
+
+def _check_restored_tree(root, expected):
+    """An owned tree has exactly the staged files and their parent folders."""
+    folders = {root: set()}
+    for name, entry in expected["files"].items():
+        path = root / name
+        if not path.is_relative_to(root) or ".." in Path(name).parts or path == root:
+            raise FencedError("invalid bot tree during restore")
+        _check_restored_file(path, {"kind": "file", **entry}, "bot settings")
+        while path != root:
+            folders.setdefault(path.parent, set()).add(path.name)
+            path = path.parent
+    for folder, entries in folders.items():
+        mode = expected["mode"] if folder == root else 0o755
+        if (not _path(folder).is_dir() or stat.S_IMODE(folder.stat().st_mode) != mode
+                or {child.name for child in folder.iterdir()} != entries):
+            raise FencedError("bot tree changed during restore")
 
 
 def _check_maintenance(installation: Installation, *, native=False) -> dict | None:

@@ -27,7 +27,7 @@ from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, unnamed_team_files
 from .resources import selected_cli
-from .runtime_admission import RESIDENT_UNIT_PHASES
+from .runtime_admission import RESIDENT_UNIT_PHASES, verify_required_plugins
 from .validator import validate
 
 
@@ -369,7 +369,16 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         for bot in context.fleet.bots.values():
             account = compose.account_settings_path(bot, context.fleet, paths)
             builder.input(account)
-            accounts[str(paths.bot_runtime(bot.bot_id))] = str(account)
+            if update_intent is not None:
+                directory = paths.bot_runtime(bot.bot_id)
+                if "CLAUDE_CONFIG_DIR" in bot.env or "CLAUDE_CONFIG_DIR" in bot.secret_files:
+                    raise PlanError("set the bot account through accounts instead of overriding CLAUDE_CONFIG_DIR")
+                accounts[str(directory)] = str(account)
+                try:
+                    verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
+                except ValueError as exc:
+                    raise PlanError(f"{fleet.name}/{bot.bot_id}: {exc}. Provision the required plugins "
+                                    "before updating") from exc
             if bot.voice and (voice := paths.find_voice_file(bot.voice)):
                 builder.input(voice)
         # Before the checks, which read these files too and would refuse in other words.
