@@ -114,30 +114,6 @@ def test_the_ledger_is_never_touched(tmp_path):
     assert led_after == 2
 
 
-def test_a_backfilled_row_is_kept_by_ingestion_not_occurrence(tmp_path):
-    """Aging is by ingested_at, never occurred_at: a sample with an ANCIENT
-    occurred_at but a recent ingested_at (a backfill / RTC-skewed carrier)
-    stays — it is in the join window from when we LEARNED it. Deleting by
-    occurred_at would silently drop live data."""
-    root = _root(tmp_path)
-    _sample(root)
-    db = connect(db_path(root))
-    try:
-        # ancient occurrence, fresh ingestion
-        db.execute("UPDATE metric_samples SET occurred_at = ?, ingested_at = ?",
-                   ((NOW - timedelta(days=400)).isoformat(),
-                    (NOW - timedelta(days=1)).isoformat()))
-    finally:
-        db.close()
-    conn = connect(db_path(root))
-    try:
-        res = prune_metric_samples(conn, now=NOW)
-    finally:
-        conn.close()
-    assert res.deleted == 0                   # kept: learned yesterday
-    assert _counts(root)[0] == 1
-
-
 def test_dry_run_reports_without_deleting(tmp_path):
     root = _root(tmp_path)
     _sample(root)
@@ -192,6 +168,25 @@ def test_only_the_rows_before_the_first_young_one_are_looked_at(tmp_path, dry_ru
     assert left == ([1, 2, 3, 4] if dry_run else []) + [5, 6, 7, 8]
     assert len(asked.plans) == (1 if dry_run else 2)
     assert all("SEARCH metric_samples" in plan and "ingest_seq<?" in plan for plan in asked.plans), asked.plans
+
+
+def test_a_young_row_before_the_place_found_is_kept(tmp_path):
+    """Aging is by ingested_at, never occurred_at. A clock that went back leaves
+    young rows before the place where the search stops. They stay, and so does
+    one with an ANCIENT occurred_at (a backfill / RTC-skewed carrier): it is in
+    the join window from when we LEARNED it."""
+    root = _root(tmp_path)
+    _stamp(root, [50, 10, 45, 40, 35, 20, 5])
+    conn = connect(db_path(root))
+    try:
+        conn.execute("UPDATE metric_samples SET occurred_at = ? WHERE ingest_seq = 2",
+                     ((NOW - timedelta(days=400)).isoformat(),))
+        res = prune_metric_samples(conn, now=NOW)
+        left = [row[0] for row in conn.execute("SELECT ingest_seq FROM metric_samples ORDER BY ingest_seq")]
+    finally:
+        conn.close()
+    assert left == [2, 6, 7]
+    assert (res.candidates, res.deleted) == (4, 4)
 
 
 def test_an_old_time_behind_a_young_row_waits_for_its_place(tmp_path):

@@ -258,9 +258,10 @@ def prune_metric_samples(conn, *, now=None, days: int = DEFAULT_RETENTION_DAYS,
     to real UTC) so the whole thing is deterministic under test. Returns
     the count acted on; a dry run reports candidates without deleting.
 
-    Only the rows before the first one that is young enough are looked at
-    (first_ledger_row). An old time behind it comes from a clock that was
-    wrong; such a row goes once the rows around it are old.
+    Only the rows before the place that first_ledger_row finds are looked at.
+    While the recorded times grow, that is the first row that is young enough.
+    Where a clock was wrong, an old row can lie behind that place. It waits for
+    a later run, at the latest for one that finds every row before it old too.
     """
     if now is None:
         now = datetime.now(timezone.utc)
