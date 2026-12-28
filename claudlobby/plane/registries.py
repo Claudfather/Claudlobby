@@ -506,6 +506,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # Each start of the computer, with how the boot before it ended (host_boot_record, #1644, #995). An event of
     # no team. Kept for good: one row a boot.
     "host_rebooted": "notice",
+    # The operator holds new heavy runs, or lifts the hold (`host hold`, #2160). Events of no team, kept for good.
+    "host_hold_set": "notice",
+    "host_hold_lifted": "notice",
 }
 
 # ---------------------------------------------------------------------------
