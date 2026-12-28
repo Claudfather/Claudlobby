@@ -19,7 +19,8 @@ from typing import Any, Callable, TextIO
 import yaml
 
 from . import defaults as _defaults
-
+from . import github_login
+from .github_login import GH_VARIABLES, Login
 from .known_values import (
     AUTO_COMPACT_WINDOW_MAX,
     AUTO_COMPACT_WINDOW_MIN,
@@ -799,11 +800,15 @@ class ConnectorEntry:
       - ``posthog``: its server and its guide, whichever of the two it has
       - ``gws: {instances: [personal, work]}``: a server for each instance, and the guide
       - ``notion: {server: false}``: the guide alone
+      - ``github: {login: app, owners: {OneOrg: computer}}``: the login for ``gh`` and ``git``, without a server
     """
 
     name: str
     instances: list[str] = field(default_factory=lambda: ["default"])
     server: bool = True
+    #: Of ``github`` alone, as are ``owners``.
+    login: Login | None = None
+    owners: dict[str, Login] = field(default_factory=dict)
 
     def instance_prefix(self, instance: str) -> str:
         """Env var prefix for an instance. E.g., gws/personal → GWS_PERSONAL_."""
@@ -1467,13 +1472,50 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
     for number, item in enumerate(raw or [], 1):
         name, more = next(iter(item.items())) if isinstance(item, dict) and len(item) == 1 else (item, None)
         more = {} if more is None else more
+        if name == "github" and isinstance(more, dict) and set(more) - {"instances", "server"}:
+            entries.append(_github_line(more, where=f"{where}: entry {number} of `connectors:`"))
+            continue
         if not (isinstance(name, str) and name.strip() and isinstance(more, dict) and set(more) <= {"instances", "server"}
                 and type(more.get("server", True)) is bool and _instance_names(more.get("instances", []))
                 and not ("instances" in more and more.get("server") is False)):
             raise ValueError(f"{where}: entry {number} of `connectors:` can't be read. Write `posthog`, or "
                              "`gws: {instances: [work]}` for its accounts, or `notion: {server: false}` for the guide alone")
         entries.append(ConnectorEntry(name, list(more.get("instances", ["default"])), more.get("server", True)))
+    if len([entry for entry in entries if entry.login]) > 1:
+        raise ValueError(f"{where}: two lines of `connectors:` name a GitHub login. Write one `github` line")
     return entries
+
+
+def _github_line(more: dict, *, where: str) -> ConnectorEntry:
+    """A ``github`` line that names whose login the bot has. Neither message says what stands there: it can be a key."""
+    owners = more.get("owners", {})
+    if ("login" not in more or not set(more) <= {"login", "owners"} or not isinstance(owners, dict)
+            or not all(isinstance(one, str) for one in owners)):
+        raise ValueError(f"{where} can't be read. Write `github: {{login: app}}`, or with other logins for some owners "
+                         "`github: {login: computer, owners: {OneOrg: app}}`. `login:` always stands there: it is the login "
+                         "for every other owner, and none is taken that nobody chose")
+    read = {}
+    for number, (owner, login) in enumerate(owners.items(), 1):
+        _check_org_name(owner, where=where, field=f"owner {number}")
+        read[owner] = _github_login(login, where=f"{where}: the login of owner {number}")
+        if read[owner].key in GH_VARIABLES:
+            raise ValueError(f"{where}: {read[owner].key} can't be the login of one owner, since `gh` would use it for all. "
+                             "Save that key under another name")
+    if len({owner.lower() for owner in read}) < len(read):
+        raise ValueError(f"{where} names an owner twice, since GitHub makes no difference between capitals and small letters")
+    return ConnectorEntry("github", server=False, owners=read,
+                          login=_github_login(more["login"], where=f"{where}: `login`"))
+
+
+def _github_login(raw: Any, *, where: str) -> Login:
+    if raw in ("computer", "app"):
+        return Login(raw)
+    key = raw.get("key") if isinstance(raw, dict) and len(raw) == 1 else None
+    # A token is a valid name too, and would then stand in a file that others can read.
+    if isinstance(key, str) and SHELL_IDENT_RE.match(key) and not _GITHUB_TOKEN_RE.match(key):
+        return Login("key", key)
+    raise ValueError(f"{where} must be `computer`, `app` or `{{key: NAME}}`, where NAME is the name of a saved key and never "
+                     "the key itself")
 
 
 def _instance_names(raw: Any) -> bool:
@@ -1482,11 +1524,16 @@ def _instance_names(raw: Any) -> bool:
 
 def _merge_connectors(*lists: list[ConnectorEntry]) -> list[ConnectorEntry]:
     """One entry a connector, in the order of the names, so the order of a list means nothing. It has its server when
-    one of its entries has, with the instances of the first that does."""
-    merged: dict[str, ConnectorEntry] = {}
-    for entry in chain.from_iterable(lists):
+    one of its entries has, with the instances of the first that does.
+
+    A ``github`` line with a login brings no server, since that would be a second login. The bot's takes the place of the
+    team's, whole, so either says by itself what every owner has."""
+    entries, merged = list(chain.from_iterable(lists)), {}
+    for entry in entries:
         if entry.name not in merged or entry.server and not merged[entry.name].server:
             merged[entry.name] = entry
+    if lines := [entry for entry in entries if entry.login]:
+        merged["github"] = lines[-1]
     return sorted(merged.values(), key=lambda entry: entry.name)
 
 
@@ -1500,6 +1547,11 @@ def overruled_connectors(fleet: dict) -> list[str]:
         for holder, listed, beside in ((defaults, team, [team]), (bot or {}, own, [team, own])):
             counts = {entry.name: entry for entry in _merge_connectors(*beside)}
             for entry in listed:
+                if counts[entry.name].login:
+                    if entry.server and "connectors" not in holder:
+                        lines.append(f"bot '{name}': connector '{entry.name}' has no server in spite of `mcp:`, since a line that "
+                                     "names a GitHub login brings none. Take it off that list")
+                    continue
                 has = counts[entry.name].instances
                 missing = [instance for instance in entry.instances if instance not in has]
                 if entry.server and missing and entry.instances != ["default"]:
@@ -1655,9 +1707,10 @@ def _coerce_scope(raw: dict | None) -> ScopeConfig | None:
     )
 
 
-# GitHub's documented token prefixes. A token is a valid shell identifier, so
-# this is the only way to tell a pasted secret from an env var name.
-_GITHUB_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
+# GitHub's documented token prefixes, and the 40 hex digits of a token from
+# before them. A token can be a valid shell identifier, so this is the only way
+# to tell a pasted secret from an env var name.
+_GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_|github_pat_|[0-9a-f]{40}\Z", re.IGNORECASE)
 
 # GitHub org/user login charset (GitHub's own rule: alphanumerics and single
 # hyphens, no leading/trailing/double hyphen). An org name is interpolated
@@ -1665,7 +1718,7 @@ _GITHUB_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
 # so an unvalidated value (a quote, a newline, a `#`) is a config-injection
 # sink — the ceiling is a composed core.sshCommand, i.e. RCE at the next git
 # call. The `/`-only rejection both git-routing parsers had cannot catch it.
-_GITHUB_ORG_RE = re.compile(r"^[A-Za-z0-9](?:-?[A-Za-z0-9])*$")
+_GITHUB_ORG_RE = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*\Z")
 
 
 def _check_org_name(org: str, *, where: str, field: str) -> None:
@@ -1751,7 +1804,7 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
         # pass as a "name" and then be interpolated verbatim into the composed,
         # world-readable .gitconfig. Refuse the known GitHub token prefixes —
         # the one place a leak could be introduced by a plausible typo.
-        if env_name.lower().startswith(_GITHUB_TOKEN_PREFIXES):
+        if _GITHUB_TOKEN_RE.match(env_name):
             raise ValueError(
                 f"{where}: git_credentials['{shown_key(org)}'] looks like a TOKEN VALUE, not "
                 f"an env var name. Put the value in .env and name the var here"
@@ -1784,6 +1837,20 @@ def _check_token_env(raw: object, *, where: str) -> None:
             f"underscore; not starting with a digit, e.g. TELEGRAM_TOKEN_MYBOT), not "
             f"the token itself"
         )
+
+
+def _one_github_login(bot: BotConfig) -> BotConfig:
+    """``bot``, refused when its ``github`` line names its login and another setting names one too."""
+    if github_login.named(bot) is None:
+        return bot
+    second = [what for what, there in (
+        ("`git_credentials:`", bot.git_credentials), ("`orgs:` of `github_app:`", bot.github_app and bot.github_app.orgs),
+        ("the connector `github-app`", any(entry.name == "github-app" and entry.server for entry in bot.connectors)),
+    ) if there]
+    if second:
+        raise ValueError(f"bot '{bot.bot_id}': its `github` line names its GitHub login, so {' and '.join(second)} can't name "
+                         "another one, here or in `defaults:`. Write each owner under `owners:` of that line, and remove the rest")
+    return bot
 
 
 _GITHUB_APP_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -2573,7 +2640,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         return inherited
 
     own_connectors = _connectors_of(raw, where=f"bot '{name}'")
-    return BotConfig(
+    return _one_github_login(BotConfig(
         bot_id=name,
         name=raw.get("name", name),
         expertise=_merge_lists(
@@ -2738,7 +2805,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         isolation=_parse_isolation(
             defaults.get("isolation"), raw.get("isolation"), name
         ),
-    )
+    ))
 
 
 _SYSTEM_DEFAULTS_KEYS = frozenset({

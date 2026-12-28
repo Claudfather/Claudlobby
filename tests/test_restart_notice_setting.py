@@ -6,6 +6,7 @@ import json
 import os
 import plistlib
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from claudlobby.standalone import update_job
 from claudlobby.standalone.supervisor import ExecStart, JobEffect, PropertyRead, SupervisorRefused, UnitState
 from claudlobby.__main__ import main
 from claudlobby.config import load_all_host_jobs, load_host_jobs
+from claudlobby.config_plan import PlanError
 from claudlobby.git_update import UpdateError
 from claudlobby.paths import Paths
 from claudlobby.supervision_inventory import Adapter
@@ -462,42 +464,93 @@ def test_an_update_that_left_a_unit_down_leaves_the_notice_as_it_was(tmp_path, m
     assert record["health_errors"] == {} and notice.exists() is then
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_a_run_that_is_cut_off_before_the_notice(tmp_path, monkeypatch, legacy):
-    """Old records retry on the next update. New ones keep the request until the job is confirmed."""
-    case, notice, request = _set_up(tmp_path, monkeypatch)
-    if legacy:
+@pytest.mark.parametrize("marked", [False, True], ids=["as written now", "marked for its own recovery"])
+@pytest.mark.parametrize("how, said", [("cut", "the update was cut off before that"), ("failed", "the system gave no answer")])
+def test_a_notice_that_failed_is_a_remark_and_the_next_update_tries_again(tmp_path, monkeypatch, how, said, marked):
+    """An ordinary update is finished without it, also one whose record an earlier version ``marked``."""
+    case, notice, _request = _set_up(tmp_path, monkeypatch)
+    if marked:
         path = case.root / "state/update.json"
-        old = json.loads(path.read_bytes())
-        del old["notice_recovery"]
-        path.write_text(json.dumps(old))
+        path.write_text(json.dumps({**json.loads(path.read_bytes()), "notice_recovery": True}))
+    else:
+        assert "notice_recovery" not in updater.read_update(case.installation)
 
     class Cut(BaseException):
         pass
 
-    def cut(*_args, **_options):
-        raise Cut
+    def fails(*_args, **_options):
+        raise Cut if how == "cut" else UpdateError(said)
     with monkeypatch.context() as patch:
-        patch.setattr(update_job, "set_restart_notice", cut)
-        with pytest.raises(Cut):
+        patch.setattr(update_job, "set_restart_notice", fails)
+        with pytest.raises(Cut) if how == "cut" else nullcontext():
             case.run_job()
     record = updater.read_update(case.installation)
-    if not legacy:
-        assert not updater.healthy_done(record) and not notice.exists()
-        assert "notice is incomplete" in updater._restart_notice_failed(record)
-        with pytest.raises(updater.UpdateError, match="original request"):
-            updater.apply_or_continue(case.installation, target=case.add_target())
-        assert updater.read_update(case.installation) == record
-        done = updater.apply_or_continue(case.installation, expected_request_id=request)["update"]
-        assert updater.healthy_done(done) and notice.is_file() and done["request_id"] == request
-        return
     assert updater.healthy_done(record) and not notice.exists()
-    assert updater._restart_notice_failed(record).endswith(
-        "could not be put in: the update was cut off before that. The next update tries again.")
+    remark = updater._restart_notice_failed(record)
+    assert f"could not be put in: {said}" in remark and remark.endswith(". The next update tries again.")
     assert _left_to_do(case.installation) == f"The last update could not put {JOB} in."
+    assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
     updater.apply_or_continue(case.installation, target=case.add_target())
     assert case.run_job()["restart_notice"]["job"] == "in place" and notice.is_file()
     assert _left_to_do(case.installation) is None
+
+
+def _unreadable_once(monkeypatch):
+    """The next look at the notice's job fails. The one after it answers."""
+    observe, left = update_job._observe, ["updater native state changed during observation"]
+
+    def once(job, *args, **options):
+        if job.word == update_job.RESTART_NOTICE and left:
+            raise UpdateError(left.pop())
+        return observe(job, *args, **options)
+    monkeypatch.setattr(update_job, "_observe", once)
+
+
+@pytest.mark.parametrize("how", ["one look at its job fails", "its unit was changed by hand"])
+def test_an_update_starts_although_the_last_ones_notice_cannot_be_verified(tmp_path, monkeypatch, how):
+    """An ordinary update doesn't need the proof of what the last one published."""
+    case, notice, _request = _set_up(tmp_path, monkeypatch)
+    last = case.run_job()
+    assert updater.healthy_done(last) and last["restart_notice"]["job"] == "in place"
+    target = case.add_target()
+    changed = how == "its unit was changed by hand"
+    if changed:
+        notice.write_bytes(notice.read_bytes() + b"# by hand\n")
+    else:
+        _unreadable_once(monkeypatch)
+    updater.apply_or_continue(case.installation, target=target)
+    request = updater.read_update(case.installation)["request_id"]
+    replaced = json.loads(updater.replaced_record(updater.UpdateStore(case.installation), request).read_bytes())
+    assert replaced["request_id"] == last["request_id"] and updater.healthy_done(replaced)
+    assert "stage_error" not in replaced and "retired_basis" not in replaced
+    done = case.run_job()
+    assert done["request_id"] == request and done["target"] == target and updater.healthy_done(done)
+    assert (done["restart_notice"]["job"] == "in place") is not changed
+    if changed:
+        assert "differs from the fixed installation job" in updater._restart_notice_failed(done)
+        assert notice.read_bytes().endswith(b"# by hand\n"), "it is left as it is"
+
+
+def test_a_request_that_needs_the_proof_is_refused_without_it(tmp_path, monkeypatch):
+    case, _notice, _request = _set_up(tmp_path, monkeypatch)
+    last = case.run_job()
+    _unreadable_once(monkeypatch)
+    with updater.UpdateStore(case.installation) as store:
+        with pytest.raises(UpdateError, match="changed during observation"):
+            update_entry._retire_completed_render(store, case.native, require_basis=True)
+        assert store.load() == last and (store.work / "render").is_dir()
+        update_entry._retire_completed_render(store, case.native, require_basis=True)
+        assert store.load()["retired_basis"]["request_id"] == last["request_id"]
+
+
+def test_a_render_that_cannot_be_retired_still_stops_the_next_update(tmp_path, monkeypatch):
+    case, _notice, _request = _set_up(tmp_path, monkeypatch)
+    last = case.run_job()
+    with updater.UpdateStore(case.installation) as store:
+        (store.work / "render/render.json").write_text("{}")
+        with pytest.raises(PlanError, match="pending render"):
+            update_entry._retire_completed_render(store, case.native)
+        assert store.load() == last and (store.work / "render").is_dir()
 
 
 def _left_to_do(installation):

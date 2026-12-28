@@ -229,7 +229,7 @@ _DELIVERY_MATCH = (
     " AND c.command_type = 'task' AND c.recipient_uid = a.assignee_uid"
     " AND c.fleet_uid = a.fleet_uid AND c.host_uid = a.host_uid")
 _DELIVERY_MSG = (
-    "COALESCE(a.dispatch_msg_id, (SELECT c.msg_id FROM communications c"
+    "COALESCE(a.dispatch_msg_id, (SELECT c.msg_id FROM communications c INDEXED BY idx_intents_work_item"
     " WHERE" + _DELIVERY_MATCH + " ORDER BY c.ingest_seq DESC LIMIT 1))")
 _TX_EXISTS = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
               f" AND e.msg_id = {_DELIVERY_MSG} AND e.event <> 'received')")

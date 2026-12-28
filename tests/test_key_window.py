@@ -89,6 +89,12 @@ def test_the_page_says_what_the_key_is_for_and_where_it_goes(crew, page, fake): 
     assert (key["kind"], key["has_one"], key["now"], key["replaces"]) == ("key", True, "", True) and fake.seen == []
 
 
+def test_the_page_names_a_github_login_by_its_service(crew, page):  # noqa: F811
+    crew.needs["writer"] = [decl(KEY, "github_login/OneOrg")]
+    [key] = page(key=KEY, bot="writer").open()["keys"]
+    assert [service["title"] for service in key["services"]] == ["GitHub"]
+
+
 def test_a_key_is_checked_saved_and_its_bots_restarted(crew, page, fake):  # noqa: F811
     window, samples = page(key=KEY), _samples(crew)
     checked = window.enter({KEY: NEW_KEY}, shown=[_host(fake)])
