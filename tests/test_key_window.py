@@ -107,6 +107,7 @@ def test_a_key_is_checked_saved_and_its_bots_restarted(crew, page, fake):  # noq
     assert key["old"] == ["ending in 0001"] and [why.split(" ")[0] for why in key["keep_the_old_one"]] == ["lead"]
     assert fake.count("/linear/viewer") == 1 and _samples(crew) == samples + 2
     assert window.steps == ["checking", "checked", "saving", "restarting", "restarting", "saved"]
+    assert [one["is_saved"] for one in window.told] == [False, False, False, True, True, True]
     # A second press only shows how it stands.
     assert window.save(checked["number"]) == saved and crew.restarts == ["tester", "writer"]
 
