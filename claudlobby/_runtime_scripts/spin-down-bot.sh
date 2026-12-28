@@ -143,7 +143,7 @@ if [ -n "$RETIRED_SERVICE" ]; then
     # spin-down leg remove a new occupant of its label.
     _unit="$RETIRED_SERVICE.service"
     [ "$_OS" = Darwin ] && _unit="$RETIRED_SERVICE.plist"
-    _catalog="$(svc_inventory_catalog)" || { echo 'native catalog unavailable' >&2; exit 3; }
+    _catalog="$(trap - ERR; svc_inventory_catalog)" || { echo 'native catalog unavailable' >&2; exit 3; }
     while IFS= read -r _row; do
         case "$_row" in
             "installed"$'\t'"$_unit"|"loaded"$'\t'"$_unit") echo 'retired service is enrolled' >&2; exit 3 ;;
@@ -157,7 +157,7 @@ if [ -n "$RETIRED_SERVICE" ]; then
         [ ! -e "$HOME/Library/LaunchAgents/$_unit" ] && [ ! -L "$HOME/Library/LaunchAgents/$_unit" ] || { echo 'retired service is installed' >&2; exit 3; }
         # A Background operator's current catalog sees user/, not gui/.
         # Check the selected GUI domain too before claiming de-enrollment.
-        _gui_catalog="$(svc_inventory_gui_list)" || { echo 'GUI native catalog unavailable' >&2; exit 3; }
+        _gui_catalog="$(trap - ERR; svc_inventory_gui_list)" || { echo 'GUI native catalog unavailable' >&2; exit 3; }
         while read -r _pid _status _label _extra; do
             [ "${_label:-}" != "$RETIRED_SERVICE" ] || { echo 'retired service is loaded in GUI domain' >&2; exit 3; }
         done <<< "$_gui_catalog"
@@ -194,19 +194,19 @@ purge_projects_safe() {
         repo="$(dirname "$git_entry")"
         # A read that takes no lock (#3276): a plain `status` creates .git/index.lock
         # on every run, so a refused purge still wrote in the repo it kept.
-        status=$(git --no-optional-locks -C "$repo" status --porcelain --untracked-files=all) || {
+        status=$(trap - ERR; git --no-optional-locks -C "$repo" status --porcelain --untracked-files=all) || {
             echo "spin-down-bot: purge refused: cannot inspect $repo" >&2; return 3;
         }
         [ -z "$status" ] || { echo "spin-down-bot: purge refused: dirty $repo" >&2; return 3; }
-        stashes=$(git -C "$repo" stash list) || {
+        stashes=$(trap - ERR; git -C "$repo" stash list) || {
             echo "spin-down-bot: purge refused: cannot inspect stashes in $repo" >&2; return 3;
         }
         [ -z "$stashes" ] || { echo "spin-down-bot: purge refused: stashes in $repo" >&2; return 3; }
-        ahead=$(git -C "$repo" rev-list --count --all HEAD --not --remotes) || {
+        ahead=$(trap - ERR; git -C "$repo" rev-list --count --all HEAD --not --remotes) || {
             echo "spin-down-bot: purge refused: cannot inspect local commits in $repo" >&2; return 3;
         }
         [ "$ahead" -eq 0 ] || { echo "spin-down-bot: purge refused: unpushed commits in $repo" >&2; return 3; }
-        worktrees=$(git -C "$repo" worktree list --porcelain) || {
+        worktrees=$(trap - ERR; git -C "$repo" worktree list --porcelain) || {
             echo "spin-down-bot: purge refused: cannot inspect worktrees in $repo" >&2; return 3;
         }
         [ "$(printf '%s\n' "$worktrees" | grep -c '^worktree ' || true)" -eq 1 ] || {

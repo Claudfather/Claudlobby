@@ -16,12 +16,12 @@ from unittest.mock import patch
 import pytest
 
 import claudlobby.status as status_mod
-from claudlobby import stop_request, task_state
-from claudlobby.brief import TEXT_ROW_LIMIT, build_brief, format_brief
+from claudlobby import leave_alone, stop_request, task_state
+from claudlobby.brief import TEXT_ROW_LIMIT, build_brief, format_boot_brief, format_brief
 from claudlobby.config import BotConfig, FleetConfig
 from claudlobby.first_use import FirstUse
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.status import BotStatus, OpenAssignment, collect_fleet_status, format_json
+from claudlobby.status import BotStatus, OpenAssignment, collect_fleet_status, format_json, format_table
 from tests.plane_fixtures import _live_dispatch
 from tests.test_activity_stuck_no_turn import _age
 from tests.test_status import _land_heartbeats, mock_fleet, mock_paths, no_color  # noqa: F401
@@ -84,7 +84,7 @@ def test_the_section_reads_as_a_manager_needs_it():
         "task": {"task_id": "wi_engineer0", "title": "Fix the export"}, "context_tokens": 310_000,
         "stopping": None, "stopping_since": None, "stopping_by": None, "stopping_now": None,
         "stopping_waits_for": None, "stopping_waits_on": None, "stopping_looked_at": None,
-        "stopping_nobody_looks": None, "stopping_begun": None, "unreadable": {}}
+        "stopping_nobody_looks": None, "stopping_begun": None, "left_alone": None, "unreadable": {}}
 
 
 #: What one bot is, the group it stands in and what its line says. In the order of the section.
@@ -221,7 +221,7 @@ class Computer:
             return REAL_RUN(command, **kwargs)
         if self.tmux:
             raise self.tmux
-        return subprocess.CompletedProcess(command, 0 if command[-1] in self.up else 1)
+        return subprocess.CompletedProcess(command, 0 if command[command.index("-t") + 1] in self.up else 1, "")
 
     def look(self, read):
         with (patch("claudlobby.status.platform.system", return_value="Linux"),
@@ -350,6 +350,92 @@ def test_a_stop_that_cannot_be_read_needs_a_person(computer):
     row, first, line = _alice(computer)
     assert (row["group"], first) == ("needs_a_person", "BOTS (2): 1 down, 1 working")
     assert line.startswith("  alice  down, last seen ") and "; a stop is on record but can't be read" in line
+
+
+# --- a bot with a note to leave it alone (#4075) ----------------------------------------
+
+
+def _note(end, by="operator", reason="I compare two ways to do this"):
+    return leave_alone.Note(until=int(end.timestamp()), by=by, reason=reason, set_at=int(NOW.timestamp()))
+
+
+def test_a_note_to_leave_a_bot_alone_stands_in_its_line_and_moves_nobody():
+    rows, lines = _team(
+        _bot("lead", "working", busy_age_secs=60),
+        _bot("alex", "idle", "Fix the export", idle_since=NOW - 40 * MIN, left_alone=_note(NOW + 6 * HOUR)),
+        _bot("bo", "down", last_heartbeat=NOW - 2 * HOUR, left_alone=_note(NOW + HOUR, "bot:acme/lead", "A look.")),
+        _bot("kit", "idle", idle_since=NOW - 5 * MIN, left_alone=leave_alone.Note(int((NOW + HOUR).timestamp()))))
+    assert lines == [
+        "BOTS (4): 1 down, 1 idle with open work, 1 idle, 1 working; left alone: bo, alex, kit",
+        "  bo    down, last seen 2h00m ago; left alone until 2026-05-04T13:00:00Z (set by bot:acme/lead): A look. Its "
+        "session is gone, and keepalive does not bring it back before then; nothing open; context 40k",
+        "  alex  idle 40m with open work; left alone until 2026-05-04T18:00:00Z (set by operator): I compare two ways "
+        "to do this; 1 open: Fix the export; context 40k",
+        "  kit   idle 5m, nothing open; a note to leave it alone is on record but can't be read; it counts until "
+        "2026-05-04T13:00:00Z; context 40k",
+        "  lead  working 1m; nothing open; context 40k"]
+    assert rows[1]["left_alone"] == {"state": "set", "until": "2026-05-04T18:00:00Z", "by": "operator",
+                                     "reason": "I compare two ways to do this", "set_at": _z(NOW)}
+    assert rows[2]["left_alone"] == {"state": "unreadable", "until": "2026-05-04T13:00:00Z", "by": None,
+                                     "reason": None, "set_at": None}
+
+
+def test_a_bot_whose_line_is_cut_is_still_named_as_left_alone():
+    crew = [_bot(f"b{n:02}", "idle", idle_since=NOW) for n in range(TEXT_ROW_LIMIT + 2)]
+    crew[-1].left_alone = _note(NOW + HOUR)
+    first, *shown = _team(*crew)[1]
+    assert first == f"BOTS ({TEXT_ROW_LIMIT + 2}): {TEXT_ROW_LIMIT + 2} idle; left alone: {crew[-1].name}"
+    assert not any(line.startswith(f"  {crew[-1].name} ") for line in shown)
+
+
+def test_the_brief_and_fleet_status_say_the_same_of_a_note(computer):
+    note = leave_alone.leave(computer.data.parent, by="operator", reason="a look " * 20, seconds=3600)
+    brief = computer.brief()
+    found = computer.look(lambda: collect_fleet_status(computer.fleet, computer.paths))
+    said, = (bot for bot in json.loads(format_json(found, "test-fleet"))["bots"] if bot["name"] == "alice")
+    assert computer.rows(brief)["alice"]["left_alone"] == said["left_alone"] != None  # noqa: E711
+    words = note.line("alice")
+    assert f"; {words}; " in format_brief(brief)
+    assert f"  alice: {words}\n" in format_table(found, "test-fleet")
+
+
+def _at_start(computer, viewer="bob"):
+    from claudlobby.brief_bots import left_alone_at_start
+
+    return left_alone_at_start(computer.fleet, computer.paths, viewer, computer.now)
+
+
+def test_the_short_brief_at_a_start_names_them_for_the_manager(computer, monkeypatch):
+    assert _at_start(computer) is None
+    computer.now = int(NOW.timestamp())
+    monkeypatch.setattr(leave_alone.time, "time", lambda: computer.now)
+    leave_alone.leave(computer.data.parent, by="operator", reason="a look", seconds=6 * 3600)
+    assert _at_start(computer) == "left alone: alice until 18:00 UTC"
+    assert _at_start(computer, "alice") is None, "a worker is told of nobody"
+    leave_alone.leave(computer.data.parent, by="operator", reason="a look", seconds=12 * 3600)
+    assert _at_start(computer) == "left alone: alice until 2026-05-05 00:00 UTC", "the end is not today"
+    (computer.data / ".leave-alone").write_text("half a li")
+    assert _at_start(computer).startswith("left alone: alice until ")
+    assert _at_start(computer).endswith(" UTC (its note can't be read)")
+    leave_alone.end(computer.data.parent, by="operator")
+    assert _at_start(computer) is None
+
+
+def test_the_short_brief_at_a_start_names_three_and_counts_the_others(computer):
+    names = ["ann", "ben", "cat", "dan", "eve"]
+    computer.fleet.bots.update({name: BotConfig(bot_id=name, name=name, expertise=["eng"]) for name in names})
+    for name in names:
+        (computer.paths.bot_runtime(name) / "data").mkdir(parents=True)
+        leave_alone.leave(computer.paths.bot_runtime(name), by="operator", reason="a look", seconds=60)
+    said = _at_start(computer)
+    assert [name for name in names if f"{name} until " in said] == names[:3] and said.endswith(", +2 more")
+
+
+def test_the_line_at_a_start_stands_under_the_header_and_changes_nothing_else(computer):
+    brief = computer.brief(bots=False)
+    boot = format_boot_brief(brief, {}, left_alone="left alone: alice until 18:00 UTC").splitlines()
+    assert boot[1] == "left alone: alice until 18:00 UTC"
+    assert boot[:1] + boot[2:] == format_boot_brief(brief, {}).splitlines()
 
 
 def test_only_the_full_brief_of_a_manager_has_the_section(computer):

@@ -1,0 +1,3 @@
+### Added — your own computer serves the window in which you type a key (#3404)
+
+A key goes from your browser straight to your computer: no page of the website can read it. The computer now serves the window for it, at its private address, for one key or for several that you paste as YAML, TOML or `.env` lines. It says which team or bot a key is for, where it is sent for the test and which bots restart, and it never shows a key again. Only the website's app can open it, over a session of a device in your own Tailscale, with a pass that works once and for two minutes. The website doesn't have the button for it yet, so for now `claudlobby connector keys set` stays the way to change a key. The read `keys` says for which keys the window opens (`help.window`).

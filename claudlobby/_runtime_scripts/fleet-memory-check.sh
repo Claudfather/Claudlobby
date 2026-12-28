@@ -130,7 +130,7 @@ per_bot_summary() {
         bot_socket=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null || true)
         # Find the tmux pane PID for this session, then sum child tree RSS
         local pane_pid rss_kb=0
-        pane_pid=$(bot_tmux "$bot_socket" list-panes -t "$bot_name" -F '#{pane_pid}' 2>/dev/null | head -1) || true
+        pane_pid=$(trap - ERR; bot_tmux "$bot_socket" list-panes -t "$bot_name" -F '#{pane_pid}' 2>/dev/null | head -1) || true
         if [ -n "$pane_pid" ]; then
             # Sum the pane process and its direct children (portable helper; the
             # GNU-only `ps --ppid` this replaces silently reported 0 on macOS).

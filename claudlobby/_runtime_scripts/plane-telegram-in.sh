@@ -164,7 +164,7 @@ if not events:
 print(json.dumps({"events": events}, ensure_ascii=False))
 PYEOF
 
-# One python3 (-S -E, the plane-emit.sh spawn discipline: 45ms -> 12ms
+# One python3 (-I -S, the plane-emit.sh spawn discipline: 45ms -> 12ms
 # measured there on a Pi) parses the hook JSON from STDIN, walks EVERY
 # channel tag, and builds the batch — msg ids minted per message inside
 # (multi-tag needs one each). Stdout is captured for the pipe only; empty
@@ -174,7 +174,7 @@ PYEOF
 # python stderr flows through (the unmatched-source disclosure rides it);
 # an uncaught traceback lands in the hook log and the rc gate below still
 # discloses the drop
-BATCH="$(printf '%s' "$PAYLOAD" | python3 -S -E -c "$PYPROG" "$FLEET_NAME" "$BOT_ID")"
+BATCH="$(printf '%s' "$PAYLOAD" | python3 -I -S -c "$PYPROG" "$FLEET_NAME" "$BOT_ID")"
 if [ $? -ne 0 ]; then
   echo "plane-telegram-in: parser failed (payload ${#PAYLOAD}B) — message not recorded" >&2
   exit 0

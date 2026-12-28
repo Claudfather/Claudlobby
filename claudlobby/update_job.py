@@ -1,9 +1,11 @@
-"""Fixed installation-owned native job for the independent updater.
+"""Fixed installation-owned native jobs of the independent updater: its own, and the notice of a restart.
 
 Outer callers validate operator authority and prepare the current UpdateStore
 operation first. Dispatch must run after releasing its process/runtime locks.
-This job executes only the installed independent updater's private ``_run``
-route; it neither imports mutable source nor joins the fleet consumer roster.
+Each job executes only the installed independent updater, with its one private
+word; it neither imports mutable source nor joins the fleet consumer roster.
+``RUN`` goes on with an update and starts only on request. ``RESTART_NOTICE``
+starts with the computer, tells people that an update was cut off, and ends.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
 import tempfile
 
 from .git_update import UpdateError, _sync, read_update
@@ -23,13 +26,21 @@ from .supervision_inventory import (
 )
 
 
+RUN, RESTART_NOTICE = "_run", "_restart-notice"
+#: The name of each job, up to the digest of its installation. supervisor.sh knows the same two.
+_LABELS = {RUN: "com.claudlobby.update.", RESTART_NOTICE: "com.claudlobby.update.restart."}
+#: The name of the second one among the computer's jobs, where a person switches it off.
+RESTART_NOTICE_JOB = "update-restart-notice"
+
+
 @dataclass(frozen=True)
 class UpdateJob:
     manager: str
     target: str
-    source: Path
+    source: Path | None  # the copy beside the updater's program: the updater's own job has one, the notice has none
     installed: Path
     content: bytes
+    word: str = RUN
 
 
 def _plain(path):
@@ -39,13 +50,16 @@ def _plain(path):
     return path
 
 
-def update_job_label(installation):
+def update_job_label(installation, word=RUN):
     """One deterministic name codec; a label alone never proves ownership."""
-    return "com.claudlobby.update." + hashlib.sha256(str(installation.directory).encode()).hexdigest()[:16]
+    return _LABELS[word] + hashlib.sha256(str(installation.directory).encode()).hexdigest()[:16]
 
 
-def update_job_definition(installation, *, manager, domain, install_directory, native_target=None):
-    """Deterministic definition, independent of active_config and Git revision."""
+def update_job_definition(installation, *, manager, domain, install_directory, native_target=None, word=RUN):
+    """Deterministic definition, independent of active_config and Git revision.
+
+    The content of either job never changes between versions: an installed one must match it exactly, and
+    the check that refuses another content runs in every update."""
     current = read_installation(installation.directory)
     if (current.directory, current.data_root) != (installation.directory, installation.data_root):
         raise UpdateError("updater job installation record differs")
@@ -58,7 +72,7 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
     executable = _plain(installation.bin / "claudlobby-update")
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise UpdateError("independent installed updater is unavailable")
-    label = update_job_label(installation)
+    label, at_start = update_job_label(installation, word), word == RESTART_NOTICE
     if native_target is not None:
         allowed = ({label + ".service"} if manager == "Linux" else
                    {f"gui/{os.getuid()}/{label}", f"user/{os.getuid()}/{label}"} if manager == "Darwin" else set())
@@ -68,7 +82,7 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
             domain = native_target.rsplit("/", 1)[0]
     # The private route derives data_root from installation.json. No mutable
     # runtime arguments, environment, source paths or per-operation unit name.
-    argv = [str(executable), "_run"]
+    argv = [str(executable), word]
     if manager == "Linux":
         name, target = label + ".service", label + ".service"
         directory = str(installation.directory)
@@ -80,29 +94,36 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
         working_directory = directory.replace("%", "%%")
         if directory[-1].isspace() or directory.endswith("\\"):
             working_directory += "/"
-        content = ("[Unit]\nDescription=Claudlobby independent update\n[Service]\nType=exec\n"
+        said = "notice of a restart during an update" if at_start else "independent update"
+        content = (f"[Unit]\nDescription=Claudlobby {said}\n[Service]\nType=exec\n"
                    + "WorkingDirectory=" + working_directory + "\n"
                    + "ExecStart=" + unit_systemd_command(argv) + "\n"
-                   + "Restart=no\nKillMode=control-group\nTimeoutStopSec=30\n").encode()
+                   + "Restart=no\nKillMode=control-group\nTimeoutStopSec=30\n"
+                   + ("[Install]\nWantedBy=default.target\n" if at_start else "")).encode()
     elif manager == "Darwin":
         if domain not in {f"gui/{os.getuid()}", f"user/{os.getuid()}"}:
             raise UpdateError("updater job launchd domain differs from current user")
         name, target = label + ".plist", domain + "/" + label
         content = plistlib.dumps({"Label": label, "ProgramArguments": argv,
-            "WorkingDirectory": str(installation.directory), "RunAtLoad": False, "KeepAlive": False}, sort_keys=True)
+            "WorkingDirectory": str(installation.directory), "RunAtLoad": at_start, "KeepAlive": False}, sort_keys=True)
     else:
         raise UpdateError("unsupported updater native manager")
-    return UpdateJob(manager, target, installation.bin / name, installed_directory / name, content)
+    # Published installers know one job file beside the two programs, and refuse an installation with a second one.
+    source = None if at_start else installation.bin / name
+    return UpdateJob(manager, target, source, installed_directory / name, content, word)
 
 
-def _definition(installation, adapter, install_directory, *, native_target=None, parse_catalog=_catalog):
+def _definition(installation, adapter, install_directory, *, native_target=None, parse_catalog=_catalog, word=RUN):
     manager, domain, directories, names, loaded = parse_catalog(adapter.read("svc_inventory_catalog"))
     if Path(install_directory) not in directories:
         raise UpdateError("updater native directory is absent from the observed search path")
     job = update_job_definition(installation, manager=manager, domain=domain, install_directory=install_directory,
-                                native_target=native_target)
-    if not job.installed.exists() and job.installed.name in loaded:
-        raise UpdateError("loaded updater name has no owned installed definition")
+                                native_target=native_target, word=word)
+    if not job.installed.exists():
+        if job.installed.name in loaded:
+            raise UpdateError("loaded updater name has no owned installed definition")
+        if word == RESTART_NOTICE and job.installed.name in names:
+            raise UpdateError("restart notice is listed without its installed definition")
     if manager == "Darwin":
         disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
         if disabled.get(job.installed.stem) == "disabled":
@@ -142,7 +163,7 @@ def _publish_missing(path, content):
         temporary.unlink(missing_ok=True)
 
 
-def _check_linux_exec(text, executable):
+def _check_linux_exec(text, executable, word=RUN):
     """Validate typed ExecStart, preserving actual argument boundaries.
 
     systemctl show joins argv with spaces, so that projection cannot establish
@@ -166,7 +187,7 @@ def _check_linux_exec(text, executable):
             raise ValueError()
         command = payload["data"][0]
         if (type(command) is not list or len(command) != 10
-                or command[0] != str(executable) or command[1] != [str(executable), "_run"]
+                or command[0] != str(executable) or command[1] != [str(executable), word]
                 or command[2] is not False
                 or any(type(value) is not int or not 0 <= value < 2**64 for value in command[3:7])
                 or type(command[7]) is not int or not 0 <= command[7] < 2**32
@@ -177,12 +198,14 @@ def _check_linux_exec(text, executable):
 
 
 def _observe(job, installation, adapter, *, observed_properties=None, after_launch=False):
-    _check_file(job.source, job.content)
+    if job.source is not None:
+        _check_file(job.source, job.content)
     _check_file(job.installed, job.content)
     props = _properties(adapter.read("svc_inventory_properties", job.target)) if job.manager == "Linux" else None
     if props is not None and props["LoadState"] == "not-found":
         if (props["Id"] != job.target or props["ActiveState"] != "inactive" or props["FragmentPath"]
-                or props["DropInPaths"] or props["WorkingDirectory"] or props["Environment"] or props["ExecStart"]):
+                or props["DropInPaths"] or props["WorkingDirectory"] or props["Environment"] or props["ExecStart"]
+                or job.word == RESTART_NOTICE and (props["UnitFileState"] or props["Triggers"] or props["TriggeredBy"])):
             raise UpdateError("absent updater native binding is unknown")
         return "unloaded"
     if observed_properties is None:
@@ -210,7 +233,7 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
         }):
             raise UpdateError("updater native state changed during observation")
         _check_linux_exec(adapter.read("svc_update_job_exec", job.installed, job.target),
-                          installation.bin / "claudlobby-update")
+                          installation.bin / "claudlobby-update", job.word)
         if moved:
             # Recheck the same binding once. Require agreement and no regression.
             settled = _observe(job, installation, adapter)
@@ -223,12 +246,18 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
             _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target) if state[1] == "loaded" else {})
         bound = _darwin_binding(job.installed.name, job.content, str(job.installed),
             str(installation.directory), {}, props, state[1] == "loaded", disabled)
-        if bound["EnabledState"] != "enabled" or bound["ActiveState"] != state[2]:
+        if state[0] != "unchanged" or bound["EnabledState"] != "enabled" or bound["ActiveState"] != state[2]:
             raise UpdateError("updater launchd state or disabling differs")
     if state[1] == "unloaded" and state[2] == "inactive":
         return "unloaded"
     if state[1] != "loaded" or state[2] not in {"active", "activating", "inactive", "failed"}:
         raise UpdateError("updater native state is unknown")
+    if job.word == RESTART_NOTICE and job.manager == "Linux":
+        # A cut after publishing the unit may leave an exact, loaded job disabled at boot.
+        if props["UnitFileState"] != state[0] or state[0] not in {"enabled", "disabled"}:
+            raise UpdateError("restart notice enablement is unknown or changed during observation")
+        if state[0] == "disabled":
+            return "disabled"
     return {"active": "running", "activating": "starting", "inactive": "inactive", "failed": "failed"}[state[2]]
 
 
@@ -259,6 +288,62 @@ def prepare_update_job(installation, adapter, install_directory):
     if outcome not in {"enrolled", "already-enrolled", "already-running"}:
         raise UpdateError("updater enrollment was not acknowledged")
     return {"target": job.target, "state": _observe(job, installation, adapter)}
+
+
+def restart_notice_on(jobs):
+    """Whether the settings of this computer's jobs have the notice of a restart on."""
+    job = jobs.get(RESTART_NOTICE_JOB)
+    return job is not None and job.get("enroll", True) is not False
+
+
+def _restart_notice(installation, adapter, install_directory):
+    try:
+        job = _definition(installation, adapter, install_directory, word=RESTART_NOTICE)
+        if not job.installed.exists() and not job.installed.is_symlink():
+            expected = "not-found not-found inactive" if job.manager == "Linux" else "unchanged unloaded inactive"
+            if adapter.read("svc_inventory_state", job.installed, job.target).strip() != expected:
+                raise UpdateError("restart notice absence is unverified")
+            return job, False
+        state = _observe(job, installation, adapter)
+        return job, None if state in {"disabled", "unloaded"} else True
+    except UpdateError:
+        raise
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise UpdateError("restart notice enrollment could not be verified") from exc
+
+
+def observe_restart_notice(installation, adapter, install_directory) -> bool | None:
+    """True for enrolled, False for absent, None for an exact file still disabled or unloaded.
+
+    Unknown ownership or native state raises UpdateError and never authorizes a change.
+    """
+    return _restart_notice(installation, adapter, install_directory)[1]
+
+
+def set_restart_notice(installation, adapter, install_directory, *, on, preserve=False):
+    """Put the notice of a restart in, or take it away, and say which. A second call changes nothing.
+
+    Linux enables it at boot. A new launchd registration runs once at load.
+    Only the exact file and native binding of this job may be removed."""
+    if type(on) is not bool:
+        raise UpdateError("restart notice choice is unknown")
+    job, observed = _restart_notice(installation, adapter, install_directory)
+    result = "in place" if on else "off"
+    if observed is on:
+        return result
+    if preserve:
+        raise UpdateError("restart notice enrollment changed during the software update")
+    if on:
+        _publish_missing(job.installed, job.content)
+        if _native(adapter, "svc_restart_notice_enable_exact", job) != "enabled":
+            raise UpdateError("the notice of a restart was not acknowledged")
+    else:
+        _check_file(job.installed, job.content)
+        if _native(adapter, "svc_restart_notice_remove_exact", job) != "removed":
+            raise UpdateError("the notice of a restart was not taken away")
+    if _restart_notice(installation, adapter, install_directory) != (job, on):
+        raise UpdateError("restart notice did not reach the requested state")
+    return result
 
 
 def run_update_job(installation, adapter, install_directory, *, native_target=None):

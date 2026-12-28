@@ -10,8 +10,9 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from . import leave_alone
 from .plain_words import visible
-from .status import SESSION_SILENT, BotStatus, short_count, stopping_facts
+from .status import SESSION_SILENT, BotStatus, left_alone_facts, short_count, stopping_facts
 from .stop_request import UNREADABLE, stopping_when
 from .uptime import _fmt_duration
 
@@ -19,6 +20,9 @@ from .uptime import _fmt_duration
 GROUPS = ("needs_a_person", "unknown", "waiting", "idle_with_work", "idle", "working", "away")
 _ISSUE = "#1361"
 _NO_PLANE = "the plane could not be read"
+_GONE = "its session is gone"
+#: How many bots with a note the short brief at a start names.
+_NAMED_AT_START = 3
 #: How many characters of a reason a line shows; ``--json`` has it whole.
 _REASON_WIDTH = 60
 #: Reasons of a bot that has not worked yet. Its context is not known, and that is no fault of a source.
@@ -74,9 +78,9 @@ def _why_unknown(bs: BotStatus, now: datetime) -> str | None:
     if bs.state not in {"unknown", "stale"} or _waits_at_its_window(bs):
         return None
     if bs.plane_unreachable:
-        return _NO_PLANE if bs.tmux_alive else f"its session is gone and {_NO_PLANE}"
+        return _NO_PLANE if bs.tmux_alive else f"{_GONE} and {_NO_PLANE}"
     if not bs.tmux_alive:
-        return "its session is gone and nobody can tell whether it was stopped on purpose"
+        return f"{_GONE} and nobody can tell whether it was stopped on purpose"
     if bs.last_heartbeat is None:
         return "no heartbeat on record"
     if bs.state == "stale":
@@ -98,7 +102,7 @@ def _row(bs: BotStatus, now: datetime) -> dict:
         "open": bs.open_assignments,
         "task": {"task_id": first.task_id, "title": first.title} if first and bs.open_assignments else None,
         "context_tokens": context.get("tokens"),
-        **stopping_facts(bs),
+        **stopping_facts(bs), **left_alone_facts(bs),
         "unreadable": {field: why for field, why in unread.items() if why}}
 
 
@@ -115,7 +119,7 @@ def bots_section(fleet, paths, viewer: str, degraded: list, *, tasks=None) -> di
     from .status import collect_fleet_status
 
     try:
-        statuses = collect_fleet_status(fleet, paths, tasks=tasks)
+        statuses = collect_fleet_status(fleet, paths, tasks=tasks, processes=False)
     except Exception as exc:  # noqa: BLE001 - named in the brief, whose other sections stand
         degraded.append(Degradation(field="bots", mode="omitted", issue=_ISSUE,
                                     reason=f"how the team stands could not be read: {exc or type(exc).__name__}"))
@@ -199,10 +203,19 @@ def _stop(row: dict) -> str:
     return said + (", but nothing on this computer is finishing this stop" if row["stopping_nobody_looks"] else "")
 
 
+def _left_alone(row: dict) -> str:
+    """The note to leave it alone, in the words of ``fleet status``."""
+    gone = row["state"] == "down" or (row["unreadable"].get("state") or "").startswith(_GONE)
+    note = {key: row["left_alone"][key] for key in ("until", "by", "reason")}
+    return leave_alone.said(**note, gone=gone).removesuffix(".")  # the line goes on
+
+
 def _line(row: dict, width: int) -> str:
     from .brief import _row_text
 
     unread, said = row["unreadable"], [_stands(row)]
+    if row["left_alone"]:
+        said.append(_left_alone(row))
     if row["stopping"]:
         said.append(_stop(row))
     if row["open"] is None:
@@ -222,6 +235,8 @@ def bot_lines(section: dict, limit: int, mark: str = "") -> list[str]:
         return [f"BOTS{mark}", "  (unavailable — see DEGRADED)"]
     rows = section["items"]
     counts = ", ".join(f"{number} {kind}" for kind, number in Counter(map(_kind, rows)).items())
+    if alone := [row["bot"] for row in rows if row["left_alone"]]:
+        counts += f"; left alone: {', '.join(alone)}"  # all of them, also those whose line is cut
     shown = rows[:limit]
     width = max(len(row["bot"]) for row in shown)
     lines = [f"BOTS ({len(rows)}): {counts}{mark}", *(_line(row, width) for row in shown)]
@@ -229,3 +244,26 @@ def bot_lines(section: dict, limit: int, mark: str = "") -> list[str]:
         lines.append(f"    ... showing {len(shown)} of {len(rows)}, those that need a person first "
                      "— full list in --json")
     return lines
+
+
+# --- the short brief at a start ---------------------------------------------------------
+
+
+def left_alone_at_start(fleet, paths, viewer: str, now: int) -> str | None:
+    """The one line of a manager's short brief: which bots of its team have a note to leave them alone, and until
+    when. None for anybody else and without a note. It costs a look at one small file for each bot."""
+    from .brief import _manages_fleet
+
+    if not _manages_fleet(fleet, viewer):
+        return None
+    notes = [(bot, note) for bot in fleet.bots if (note := leave_alone.standing(paths.bot_runtime(bot), now=now))]
+    if not notes:
+        return None
+    today, said = datetime.fromtimestamp(now, timezone.utc).date(), []
+    for bot, note in notes[:_NAMED_AT_START]:
+        end = datetime.fromtimestamp(note.until, timezone.utc)
+        said.append(f"{bot} until {end:{'%H:%M' if end.date() == today else '%Y-%m-%d %H:%M'}} UTC"
+                    + (" (its note can't be read)" if note.by is None else ""))
+    if more := len(notes) - len(said):
+        said.append(f"+{more} more")
+    return f"left alone: {', '.join(said)}"

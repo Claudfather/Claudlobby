@@ -63,17 +63,20 @@ class AssignmentDeliveryResult:
 
 
 def _scope(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
-           body: MessageBody) -> None:
+           body: MessageBody, waiting: bool = False) -> None:
+    """``waiting``: the request's own record says that the caller led the team when it gave these instructions, and
+    ``deliver`` checks that. Another bot may lead by now."""
     if (not isinstance(ctx, TaskOperationContext) or not isinstance(route, MessageRoute)
             or not isinstance(body, MessageBody) or package != route.selected.paths.package
             or package != ctx.context.paths.package):
         raise TaskConflictError("frozen task context, route, package and body are required")
     manager_id = ctx.context.fleet.manager
+    giver = route.origin.bot_id if waiting and route.origin is not None else manager_id
     # Human provenance does not authorize a send. The route owner currently
     # resolves generated bots only; a future operator route needs its own proof.
-    if (ctx.caller != ctx.bots.get(manager_id)
-            or route.origin.bot_id != manager_id or route.caller != ctx.caller
-            or ctx.caller.alias != f"bot:{ctx.context.fleet.name}/{manager_id}"):
+    if (ctx.caller != ctx.bots.get(giver)
+            or route.origin.bot_id != giver or route.caller != ctx.caller
+            or ctx.caller.alias != f"bot:{ctx.context.fleet.name}/{giver}"):
         raise TaskConflictError("assignment delivery requires the generated fleet manager")
     peer_name = route.peer.alias.rsplit("/", 1)[-1]
     if (route.selected.paths.root != ctx.root or route.origin.paths.root != ctx.root
@@ -83,7 +86,7 @@ def _scope(ctx: TaskOperationContext, route: MessageRoute, package: PackageResou
             or route.peer_context.fleet.name != ctx.context.fleet.name
             or route.host_uid != ctx.host_uid or route.selected_fleet_uid != ctx.fleet_uid
             or route.caller_fleet_uid != ctx.fleet_uid or route.peer_fleet_uid != ctx.fleet_uid
-            or route.manager != ctx.caller or ctx.bots.get(peer_name) != route.peer
+            or route.manager != ctx.bots.get(manager_id) or ctx.bots.get(peer_name) != route.peer
             or route.peer.alias != f"bot:{ctx.context.fleet.name}/{peer_name}"
             or route.peer_destination.root != ctx.root
             or route.peer_destination.fleet != ctx.context.fleet.name
@@ -187,7 +190,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
     attempt that may have typed the text, and raises NoLongerWanted when they must not go in any more
     (no_longer_wanted). ``ended`` types nothing and records a failed attempt with this reason.
     """
-    _scope(ctx, route, package, body)
+    _scope(ctx, route, package, body, waiting)
     modes = _load_capture_config(ctx.root)
     semantic = semantic_digest({"assignment_id": assignment_id,
                                 "body": body.text.encode("utf-8")})
@@ -200,8 +203,10 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                     or old.host_uid != ctx.host_uid or old.fleet_uid != ctx.fleet_uid
                     or old.caller_uid != ctx.caller.uid or old.recipient_uid != route.peer.uid
                     or old.assignment_id != assignment_id or old.semantic_sha256 != semantic
-                    or not same_native_route(old.route, route.receipt_binding())):
+                    or not same_native_route(old.route, route.receipt_binding(), old.operation)):
                 raise ReceiptConflict("request UUID already has different assignment delivery semantics")
+        if waiting and (previous is None or previous.intent.route.manager_uid != ctx.caller.uid):
+            raise TaskConflictError("waiting instructions come from the bot that led the team when it gave them")
         # The copies that wait, before anything is read from the record.
         still_wait, replaces = waiting_messages.message_ids(ctx.root), None
         waits = keep is not None if previous is None else not waiting and previous.intent.message_id in still_wait

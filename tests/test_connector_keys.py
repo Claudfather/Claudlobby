@@ -29,7 +29,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import connector_changes, key_problems
+from claudlobby import connector_changes, key_problems, leave_alone
 from claudlobby.commands import connector_keys
 from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.config import FleetPulseConfig
@@ -1326,6 +1326,26 @@ def test_a_stopping_bot_that_had_no_key_is_not_said_to_have_an_old_one(crew, set
     assert f"runs without {KEY}, and is stopping" in _line(out, "tester") and "old key" not in out
 
 
+def test_a_bot_that_is_left_alone_keeps_the_old_key_for_now_and_is_not_offered_a_restart(crew, set_key):
+    note = leave_alone.leave(crew.paths.bot_runtime("tester"), by="operator", reason="a look", seconds=3600)
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and "Restart lead and writer now?" in shown and crew.restarts == ["lead", "writer"]
+    assert "  Left alone tester is left alone for now and reads a changed key at its next restart after that" in shown
+    assert _line(out, "tester").strip() == (
+        f"tester runs with the old key, and is left alone until {note.end}. It reads the new key at its next restart after "
+        f"that: claudlobby --fleet {FLEET} bot restart tester")
+    assert out.splitlines()[-1] == f"Keep the old {KEY} valid at its provider: tester runs with it."
+
+
+def test_a_bot_left_alone_after_the_offer_is_not_restarted_on_that_yes(crew, set_key):
+    def noted():
+        leave_alone.leave(crew.paths.bot_runtime("tester"), by="operator", reason="a look", seconds=3600)
+        return "yes"
+    _status, out, shown = set_key(NEW_KEY, "yes", noted)
+    assert "Restart lead, tester and writer now?" in shown and crew.restarts == ["lead", "writer"]
+    assert "is left alone until" in _line(out, "tester")
+
+
 def test_a_stop_taken_back_before_the_offer_leaves_a_bot_that_is_offered_a_restart(crew, set_key):
     """It never went down, so it still has the old key."""
     crew.stop("tester")
@@ -1670,6 +1690,25 @@ def test_the_value_is_read_as_it_is_typed_and_never_shown(person, typed, value):
     person.terminal.show()
     assert termios.tcgetattr(person.mine) == person.before
     assert [signal.getsignal(one) for one in connector_keys._ENDS] == meant
+
+
+def test_what_is_typed_while_a_window_is_open_is_not_shown_and_reaches_no_shell(person):
+    """A key that somebody pastes into the terminal by mistake."""
+    meant = [signal.getsignal(one) for one in connector_keys._ENDS]
+    person.terminal.silence()
+    assert person.off() == {"ECHO"}  # so Ctrl-C ends it, as ever
+    os.write(person.mine, b"made-up-key\n")
+    typed = person.terminal._stream.fileno()
+    assert select.select([typed], [], [], 5)[0]
+    person.terminal.show()
+    assert select.select([typed, person.mine], [], [], 0.2)[0] == []
+    assert termios.tcgetattr(person.mine) == person.before
+    assert [signal.getsignal(one) for one in connector_keys._ENDS] == meant
+
+
+def test_a_terminal_that_cannot_be_silenced_stops_nothing(monkeypatch):
+    with open(os.devnull, "r+") as nothing:
+        connector_keys.Terminal(nothing).silence()
 
 
 def test_ctrl_c_ends_it_where_a_value_is_typed_too(person):

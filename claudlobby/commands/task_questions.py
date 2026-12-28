@@ -55,7 +55,8 @@ def _words(args):
     try:
         return answer_words(_body(args).text)
     except CommandFailure as exc:
-        raise CommandFailure(exc.code, "The file can't be read, is empty, or is too long for an answer.") from exc
+        raise CommandFailure(exc.error.code, "The file given with --file is missing, is empty, is not UTF-8 text, "
+                             "or is too long for an answer.") from exc
 
 
 def tick(args) -> int:

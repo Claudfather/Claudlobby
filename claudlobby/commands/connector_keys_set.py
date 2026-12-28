@@ -1,4 +1,5 @@
-"""`connector keys set`: keys for a team, or for one bot, at a person's terminal (#3401).
+"""`connector keys set`: keys for a team, or for one bot, at a person's terminal (#3401), or with `--window` in a page of
+this computer's own browser (`connector_keys_window`).
 
 The operation is `connector_changes`, and the terminal, the restarts and how each bot stands afterwards are those of
 `connector_keys`. Each value is typed there without being shown. That of one key can come from standard input or from a
@@ -15,7 +16,7 @@ from pathlib import Path
 import sys
 
 from ..command_result import CommandFailure, CommandOutput
-from .connector_keys import (_also, _answers, _data, _left, _names, _s, _several, _to_restart, _whose, at_a_terminal, finish,
+from .connector_keys import (_addresses, _also, _answers, _data, _left, _names, _s, _several, _whose, at_a_terminal, finish,
                              refuse_words)
 
 
@@ -27,6 +28,15 @@ def ask_and_save(args) -> CommandOutput:
            f"{KEY_TYPED}")
     if any(one.startswith("-") or "=" in one for one in names):
         refuse_words(args, names, "names of keys, and only --bot, --stdin, --file and --json besides", why)
+    if args.window:
+        if read or len(names) > 1:
+            refuse_words(args, (), "one key's name or none with --window, and only --bot and --json besides",
+                         "with a name the page asks for that key, and without one it takes a list of them")
+        from .connector_keys_window import ask_in_a_window
+
+        return ask_in_a_window(args, names)
+    if not names:
+        refuse_words(args, (), "the name of each key, or --window to paste several in your browser", KEY_TYPED)
     if read and (len(names) > 1 or args.stdin and args.file is not None):
         refuse_words(args, (), "one key's name with --stdin or --file, and one of those two", KEY_TYPED)
     return at_a_terminal(args, partial(begin_set, names=names), partial(_save, read=read, file=args.file), piped=args.stdin,
@@ -38,7 +48,7 @@ def _reader(args):
     return _from_stdin if args.stdin else partial(_from_file, args.file) if args.file is not None else None
 
 
-def _from_stdin(terminal, name: str) -> str:
+def _from_stdin(terminal, change) -> str:
     from ..connector_changes import _LONGEST
 
     if sys.stdin is None or sys.stdin.isatty():
@@ -51,18 +61,18 @@ def _from_stdin(terminal, name: str) -> str:
         text = sys.stdin.buffer.read(_LONGEST).decode(errors="replace")
     except OSError as exc:
         raise _unreadable("standard input", exc) from exc
-    return _one_value(name, text, "standard input", "the text on standard input")
+    return _one_value(change, text, "standard input", "the text on standard input")
 
 
-def _from_file(path: str, _terminal, name: str) -> str:
+def _from_file(path: str, _terminal, change) -> str:
     """The path is not repeated: it can be a key, typed where the path goes."""
     from ..connector_changes import _LONGEST
 
-    if name.endswith("_PATH"):
+    if change.name.endswith("_PATH"):
         raise CommandFailure(
-            "invalid_argument", f"{name} is the path of something that is no key, and --file gives what a file has in it; "
+            "invalid_argument", f"{change.name} is the path of something that is no key, and --file gives what a file has in it; "
                                 "nothing was changed", hint="leave --file out, and type the whole path that the bots are to use")
-    return _one_value(name, _read(path, _LONGEST)[1].decode(errors="replace"), "the file", "the text in the file")
+    return _one_value(change, _read(path, _LONGEST)[1].decode(errors="replace"), "the file", "the text in the file")
 
 
 def _read(path: str, *longest: int) -> tuple[Path, bytes]:
@@ -90,26 +100,22 @@ def _unreadable(what: str, exc: OSError | ValueError) -> CommandFailure:
                                          "nothing was changed")
 
 
-def _one_value(name: str, text: str, where: str, what: str) -> str:
+def _one_value(change, text: str, where: str, what: str) -> str:
     """``text`` without the line break that ends it, which most commands and editors put there. Nothing else is taken away."""
-    from ..connector_changes import why_again
-
     value = text[:-2] if text.endswith("\r\n") else text.removesuffix("\n")
     if not value:
         raise CommandFailure("invalid_argument", f"{where} has no value in it; nothing was changed")
-    if why := why_again(name, value):
+    if why := change.why_again(value):
         raise CommandFailure("invalid_argument", f"{what} {why}; nothing was changed",
                              hint="one line break at the end is left out, and nothing else is changed")
     return value
 
 
-def _typed(terminal, name: str, or_enter: str) -> str:
-    """What a person types for ``name``, asked again until it can be saved, or "" for none."""
-    from ..connector_changes import why_again
-
+def _typed(terminal, change, or_enter: str) -> str:
+    """What a person types for ``change``, asked again until it can be saved, or "" for none."""
     prompt = "  New value, not shown as you type: "
     value = terminal.hidden(prompt)
-    while why := why_again(name, value):
+    while why := change.why_again(value):
         terminal.say(f"  What you typed {why}. It was not tested.", f"  Type or paste it again, or press Enter to {or_enter}.")
         value = terminal.hidden(prompt)
     return value
@@ -135,8 +141,8 @@ def _save(terminal, changes, read, file: str | None) -> CommandOutput:
         if file is not None and isinstance(change, KeyFileChange):
             _take_the_file(change, file)
             continue
-        value = read(terminal, change.name) if read else _typed(
-            terminal, change.name, "change nothing" if len(asked) == 1 else "leave it as it is")
+        value = read(terminal, change) if read else _typed(
+            terminal, change, "change nothing" if len(asked) == 1 else "leave it as it is")
         if value:
             change.take(value)
         else:
@@ -146,25 +152,29 @@ def _save(terminal, changes, read, file: str | None) -> CommandOutput:
     while lacks := changes.lacks():
         for change, key in lacks:
             terminal.say(*_before(change), f"  Needed     {key} cannot be tested without it, and it has no value here")
-            if value := _typed(terminal, change.name, "go on without it"):
+            if value := _typed(terminal, change, "go on without it"):
                 changes.add(change, value)
             else:
                 changes.drop(change)
-    terminal.say(f"  Asking {_s(changes.keys, 'its provider', 'the providers')}...")
-    changes.test()
+    changes.test(asking=lambda: terminal.say(f"  Asking {_s(changes.keys, 'its provider', 'the providers')}..."))
     if _choose(terminal, changes):
         changes.test()
-    terminal.say(*_summary(changes))
+    done = save_on_a_yes(terminal, changes, data)
+    if file is not None and (changes.is_done or changes.kept) and not asked[0].is_read:
+        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {asked[0].what} in it."))
+    return done
+
+
+def save_on_a_yes(terminal, changes, data, summary: list[str] | None = None) -> CommandOutput:
+    """Show what is to be saved, ask once for all of it, and go on to the restarts. ``data`` gives what `--json` says."""
+    terminal.say(*(_summary(changes) if summary is None else summary))
     new = [one for one in changes.keys if not one.kept]
     if not new:
         terminal.say(_s(changes.keys, "That is the value already saved there, so there is nothing to save.",
                         "Those are the values already saved there, so there is nothing to save."))
     elif terminal.ask(f"Save {_s(new, 'it', 'them')}? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data(), lines=("Nothing was changed.",))
-    done = finish(terminal, changes, "saved", changes.save, data)
-    if file is not None and not asked[0].is_read:
-        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {asked[0].what} in it."))
-    return done
+    return finish(terminal, changes, "saved", changes.save, data)
 
 
 def _choose(terminal, changes) -> bool:
@@ -199,15 +209,19 @@ def _summary(changes) -> list[str]:
     what = "key" if any(one.is_key for one in changes.keys) else "value"
     lines = [line for one in changes.keys for line in ("", *_one_key(one))]
     lines += ["", *_several("Left", _left(changes, now=True))] * bool(changes.left)
-    running, stopping, stopped = _to_restart(changes)
-    if (len(changes.keys) > 1 or changes.left) and (running or stopping or stopped):
+    running, alone, stopping, stopped = changes.to_restart()
+    if (len(changes.keys) > 1 or changes.left) and (changes.elsewhere or running or alone or stopping or stopped):
         lines.append("")
+    lines += _addresses(changes)
     if running and changes.kept:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'was', 'were')} not seen to run with "
                      f"{_s(changes.keys, 'it', 'them')}: a restart is offered next")
     elif running:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} a changed {what} only at a "
                      "restart, offered after the save")
+    if alone:
+        lines.append(f"  Left alone {_names(alone)} {_s(alone, 'is', 'are')} left alone for now and "
+                     f"{_s(alone, 'reads', 'read')} a changed {what} at {_s(alone, 'its', 'their')} next restart after that")
     if stopping:
         lines.append(f"  Stopping   {_names(stopping)} {_s(stopping, 'reads', 'read')} a changed {what} at the next "
                      "start after the stop")

@@ -47,7 +47,7 @@ def _selected_package_module(name: str):
     import importlib
     import sys
 
-    if name not in {"report_payload", "task_queries", "task_state"}:
+    if name not in {"report_payload", "task_queries", "task_questions", "task_state"}:
         raise PlaneUnreachable("unsupported native package reader")
     native = os.path.dirname(os.path.realpath(__file__))
     if (os.path.basename(native) != "_runtime_scripts"
@@ -1280,6 +1280,7 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
 # as `? IS NULL OR …`, no index serves it, and every row of the fleet is read.
 # The filters ride in the SQL: brief asks for one bot's day.
 FLEET_UID_SQL = "SELECT uid FROM identity_registry WHERE kind = 'fleet' AND alias = ? LIMIT 1"
+RECORDED_FLEETS_SQL = "SELECT alias FROM identity_registry WHERE kind = 'fleet' AND alias <> '_host'"
 FLEET_EVENTS_PREFIX = "fleet-events:"
 FLEET_EVENTS_SQL = (
     "SELECT e.occurred_at, e.event, e.severity, e.subject_kind, e.subject_alias,"
@@ -1415,6 +1416,25 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
     return rows
 
 
+def recorded_fleets(conn: sqlite3.Connection) -> list[str]:
+    """Every fleet the record holds, with or without a folder here; not the computer's own ``_host``."""
+    return [alias for alias, in conn.execute(RECORDED_FLEETS_SQL)]
+
+
+def every_fleet_events(conn: sqlite3.Connection, *, limit: int, **filters) -> list[dict]:
+    """``fleet_events`` over every recorded fleet, newest first, each row with its ``_fleet``.
+
+    One query for each fleet, so each keeps the fleet index and stops at ``limit``. The pages are merged on
+    (occurred_at, ingest_seq): ``ingest_seq`` is one sequence for the whole record, so one cursor serves all."""
+    rows = []
+    for fleet in recorded_fleets(conn):
+        for row in fleet_events(conn, fleet, descending=True, limit=limit, **filters):
+            row["_fleet"] = fleet
+            rows.append(row)
+    rows.sort(key=lambda row: (row["_occurred_at"], row["_ingest_seq"]), reverse=True)
+    return rows[:limit]
+
+
 def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str], *,
                event_type: Optional[str] = None) -> dict[tuple[str, str], str]:
     """{(bot, type): latest_instant} for every bot carrying a CRITICAL fleet
@@ -1430,23 +1450,37 @@ def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str]
 
 
 # --- the OPEN escalations of a fleet ------------------------------------------
-def escalated_rows(conn: sqlite3.Connection, fleet: str) -> list[dict]:
-    """Canonical open raises, including queued work with no assignment yet.
+def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[dict]:
+    """Canonical open raises, including queued work with no assignment yet, each
+    with whether it still ``waits`` for a person.
 
-    The Task reducer and query own lifecycle and escalation selection. A
-    blocking reducer issue is unavailable evidence, never an empty page.
+    The Task reducer and query own lifecycle and escalation selection, and
+    ``task_questions`` owns whether a question was answered or taken back: the
+    inbox's own decision. A raise whose end cannot be read waits. Ended ones are
+    listed too, so that the pulse keeps the marks of those it has paged. Only the
+    tasks that were ever raised are read: a blocking reducer issue in one of them
+    is unavailable evidence, never an empty page, and one in any other task has
+    no say here, except a task move that cannot be read.
     """
     uid = fleet_uid(conn, fleet)
+    states = _selected_package_module("task_state")
     queries = _selected_package_module("task_queries")
+    waiting = set()
     try:
-        page = queries.list_task_escalations(conn, fleet_uid=uid)
+        snapshot = states.read_raised_tasks(conn, fleet_uid=uid)
+        page = queries.task_escalations_from_snapshot(snapshot)
+        if any(issue.blocking for issue in page.issues):
+            raise PlaneUnreachable("task escalation state has unresolved blocking history")
+        if page.items:  # a fleet with nothing raised loads and reads no more
+            questions = _selected_package_module("task_questions")
+            found, _unread = questions.waiting_questions(conn, snapshot, root=os.path.realpath(root))
+            waiting = {item.event_id for item in found}
     except ValueError as exc:
         raise PlaneUnreachable(f"task escalation state unreadable: {exc}") from exc
-    if any(issue.blocking for issue in page.issues):
-        raise PlaneUnreachable("task escalation state has unresolved blocking history")
     return [{"event_id": item.event_id, "assignment_id": item.assignment_id,
              "task_id": item.task_id, "by": item.by or "-",
-             "occurred_at": item.occurred_at, "question": item.question or ""}
+             "occurred_at": item.occurred_at, "question": item.question or "",
+             "waits": item.event_id in waiting}
             for item in page.items]
 
 

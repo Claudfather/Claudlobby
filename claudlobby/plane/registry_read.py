@@ -25,6 +25,7 @@ from .queries import (
     REG_CURRENT_SQL,
     REG_HISTORY_SQL,
     REG_INVALID_TOMBSTONES_SQL,
+    reg_current_types_sql,
 )
 
 
@@ -57,14 +58,20 @@ def _read_scope(entity_type: str, alias: str, fleet_name: str) -> bool:
     return _in_scope(entity_type, alias, fleet_name, set())
 
 
-def current_entities(conn, *, entity_type: str | None = None,
+def current_entities(conn, *, entity_type: str | tuple[str, ...] | None = None,
                      fleet: str | None = None) -> list[dict]:
-    """Current registry state (F11-valid, tombstone-aware). ``fleet``
+    """Current registry state (F11-valid, tombstone-aware). Select one type
+    or a tuple of types. None selects all types, () selects none. ``fleet``
     filters through the emitter's own scope rules; host/vault rows are
     host-global and included for any fleet, matching scan scope."""
-    rows = [_parse(r) for r in _q(conn, REG_CURRENT_SQL)]
-    if entity_type is not None:
-        rows = [r for r in rows if r["entity_type"] == entity_type]
+    if entity_type is None:
+        current = _q(conn, REG_CURRENT_SQL)
+    else:
+        types = (entity_type,) if isinstance(entity_type, str) else entity_type
+        if not types:
+            return []
+        current = _q(conn, reg_current_types_sql(len(types)), types)
+    rows = [_parse(r) for r in current]
     if fleet is not None:
         rows = [r for r in rows
                 if _read_scope(r["entity_type"], r["entity_alias"], fleet)]

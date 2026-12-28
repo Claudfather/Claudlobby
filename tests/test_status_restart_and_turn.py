@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import planned_restart
+from claudlobby import leave_alone, planned_restart
 from claudlobby.brief import plane_session
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.fleet_events import fleet_event_request
@@ -120,6 +120,16 @@ def test_restarting_ends_with_the_session_back_or_the_update_over(team):
     assert team.alice(up=False)[1]["state"] == "down", "the update is over and it is not back"
     team.updating(now=team.now - planned_restart.MAX_AGE_S - MIN)
     assert team.alice(up=False)[1]["state"] == "down", "no update takes that long"
+
+
+def test_a_note_to_leave_the_bot_alone_is_shown_while_it_stands(team):
+    assert team.alice()[1]["left_alone"] is None
+    note = leave_alone.leave(team.folder, by="operator", reason="a look", seconds=HOUR)
+    _bot, row, table = team.alice(up=False)
+    assert (row["left_alone"]["until"], row["left_alone"]["reason"]) == (note.end, "a look")
+    assert f"alice: left alone until {note.end} (set by operator): a look. Its session is gone" in table
+    leave_alone.end(team.folder, by="operator")
+    assert team.alice()[1]["left_alone"] is None
 
 
 def test_a_bot_stopped_on_purpose_stays_stopped_in_an_update(team):

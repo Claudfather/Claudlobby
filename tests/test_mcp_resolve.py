@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from textwrap import dedent
 
-from claudlobby.config import McpEntry, load_fleet
+from claudlobby.config import ConnectorEntry, load_fleet
 from claudlobby.mcp_resolve import (
     canonical_var_name,
     iter_operator_contract_vars,
@@ -25,29 +25,29 @@ from claudlobby.paths import Paths
 class TestCanonicalVarName:
     def test_shared_scope_unchanged(self):
         contract = {"TOKEN": {"scope": "shared", "tier": "fleet"}}
-        entry = McpEntry(name="github")
+        entry = ConnectorEntry(name="github")
         assert canonical_var_name("TOKEN", contract, entry, "default") == "TOKEN"
 
     def test_instance_scope_gets_prefix(self):
         contract = {"TOKEN": {"scope": "instance", "tier": "bot"}}
-        entry = McpEntry(name="notion", instances=["work", "personal"])
+        entry = ConnectorEntry(name="notion", instances=["work", "personal"])
         assert (
             canonical_var_name("TOKEN", contract, entry, "work") == "NOTION_WORK_TOKEN"
         )
 
     def test_instance_scope_default_instance(self):
         contract = {"TOKEN": {"scope": "instance", "tier": "bot"}}
-        entry = McpEntry(name="notion", instances=["default"])
+        entry = ConnectorEntry(name="notion", instances=["default"])
         assert canonical_var_name("TOKEN", contract, entry, "default") == "NOTION_TOKEN"
 
     def test_unknown_var_treated_as_shared(self):
         contract = {}
-        entry = McpEntry(name="github")
+        entry = ConnectorEntry(name="github")
         assert canonical_var_name("MYSTERY", contract, entry, "default") == "MYSTERY"
 
     def test_dash_in_name_becomes_underscore(self):
         contract = {"API_KEY": {"scope": "instance", "tier": "fleet"}}
-        entry = McpEntry(name="my-server", instances=["prod"])
+        entry = ConnectorEntry(name="my-server", instances=["prod"])
         assert (
             canonical_var_name("API_KEY", contract, entry, "prod")
             == "MY_SERVER_PROD_API_KEY"
@@ -57,12 +57,12 @@ class TestCanonicalVarName:
 class TestResolvePlaceholders:
     def test_string_shared(self):
         contract = {"PAT": {"scope": "shared"}}
-        entry = McpEntry(name="github")
+        entry = ConnectorEntry(name="github")
         assert resolve_placeholders("${PAT}", contract, entry, "default") == "${PAT}"
 
     def test_string_instance(self):
         contract = {"TOKEN": {"scope": "instance"}}
-        entry = McpEntry(name="notion", instances=["work"])
+        entry = ConnectorEntry(name="notion", instances=["work"])
         assert (
             resolve_placeholders("Bearer ${TOKEN}", contract, entry, "work")
             == "Bearer ${NOTION_WORK_TOKEN}"
@@ -70,7 +70,7 @@ class TestResolvePlaceholders:
 
     def test_dict(self):
         contract = {"TOKEN": {"scope": "instance"}}
-        entry = McpEntry(name="notion", instances=["work"])
+        entry = ConnectorEntry(name="notion", instances=["work"])
         val = {"Authorization": "Bearer ${TOKEN}", "X-Custom": "static"}
         result = resolve_placeholders(val, contract, entry, "work")
         assert result == {
@@ -80,20 +80,20 @@ class TestResolvePlaceholders:
 
     def test_list(self):
         contract = {"URL": {"scope": "instance"}}
-        entry = McpEntry(name="svc", instances=["prod"])
+        entry = ConnectorEntry(name="svc", instances=["prod"])
         result = resolve_placeholders(["--url", "${URL}"], contract, entry, "prod")
         assert result == ["--url", "${SVC_PROD_URL}"]
 
     def test_nested(self):
         contract = {"KEY": {"scope": "instance"}}
-        entry = McpEntry(name="svc", instances=["dev"])
+        entry = ConnectorEntry(name="svc", instances=["dev"])
         val = [{"headers": {"X-Key": "${KEY}"}}, "plain"]
         result = resolve_placeholders(val, contract, entry, "dev")
         assert result == [{"headers": {"X-Key": "${SVC_DEV_KEY}"}}, "plain"]
 
     def test_non_string_passthrough(self):
         contract = {}
-        entry = McpEntry(name="x")
+        entry = ConnectorEntry(name="x")
         assert resolve_placeholders(42, contract, entry, "default") == 42
         assert resolve_placeholders(True, contract, entry, "default") is True
 
@@ -105,7 +105,7 @@ class TestResolvePlaceholders:
         with a long path suffix as a single args-array element."""
         from claudlobby.path_audit import COMPOSER_PROVIDED_PATH_ANCHORS
 
-        entry = McpEntry(name="printify")
+        entry = ConnectorEntry(name="printify")
         args = ["${FLEET_ROOT}/runtime/bots/worker/data/printify-mcp/dist/index.js"]
         assert resolve_placeholders(args, {}, entry, "default") == args
         for anchor in COMPOSER_PROVIDED_PATH_ANCHORS:
@@ -223,7 +223,7 @@ class TestRoundTrip:
         # --- Composer side: resolve the same fragment ---
         frag = json.loads((root / "library" / "mcp" / "notion.json").read_text())
         contract = frag.get("_env_contract", {})
-        entry = bot.mcp[0]
+        entry = bot.connectors[0]
 
         # Collect the canonical var names the composer produces per instance
         import re as _re
@@ -254,7 +254,7 @@ class TestSecretAndSourceFields:
     """
 
     def _walk(self, contract: dict, *, instances: list[str] | None = None):
-        entry = McpEntry(name="acme", instances=instances or ["default"])
+        entry = ConnectorEntry(name="acme", instances=instances or ["default"])
         return list(iter_operator_contract_vars(contract, entry))
 
     def test_both_fields_are_carried_through_the_walk(self):

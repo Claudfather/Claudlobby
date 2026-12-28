@@ -1,0 +1,3 @@
+### Changed — a repeated request that sends nothing presses Enter only on its own message ID
+
+A message, a report or an assignment delivery that is run again under its request ID, without `--retry-uncertain`, sends nothing. When no receipt came it may still press the Enter that its text in the recipient's box waits for. It now does so only on text that carries its own message ID. A collapsed block shows no ID, and of a text taller than the window only the end is in view: both stay in the box, the answer names them (`chip-unproven`, `tail-unproven` under `enter_repair`), and the delivery reads as not confirmed. A first send and an allowed retry are as before.

@@ -3670,9 +3670,16 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ("github_pat_" + "x" * 30, "[redacted]"),
     ("xoxb-0000000000-xxxxxxxxxxxx", "[redacted]"),
     ("sk-" + "x" * 30, "[redacted]"),
+    ("key sk-" + "x" * 30, "key [redacted]"),
+    ('key "sk-' + "x" * 30 + '"', 'key "[redacted]"'),
+    ("key=sk-" + "x" * 30, "key=[redacted]"),
+    ("key:sk-" + "x" * 30, "key:[redacted]"),
+    ("GET /v1/keys/sk-" + "x" * 30, "GET /v1/keys/[redacted]"),
     ("AKIA" + "X" * 16, "[redacted]"),
     ("key Q2xhdWRsb2JieUV4YW1wbGVLZXkx ok", "key [redacted] ok"),
     # what a notice needs, which no credential shape takes
+    ("?? notes/fix-disk-alert-on-a-full-disk.md", None),
+    ("?? task-list-for-the-next-week.md", None),
     ("commit b486af4a7f9eb656c772083457f3a407d2b992e0", None),
     ("request 00000000-0000-4000-8000-000000000001", None),
     ("sha256 " + "4e5a6562" * 8, None),
@@ -4132,6 +4139,22 @@ def test_failure_before_retirement_never_records_a_successor(update, rollover, m
         assert retained == {**done, "stage_error": retained["stage_error"]}
     assert updater.apply_or_continue(installation) == {"dispatch": "nothing_pending", "update": retained}
     assert path_state(rendered.directory) == original
+
+
+def test_failed_publication_proof_leaves_the_predecessor_healthy(update, rollover, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, _, _, _ = update
+    rendered, done, saves = rollover
+    with UpdateStore(installation) as store:
+        with monkeypatch.context() as patch:
+            patch.setattr(updater, "_run_stage", lambda *args, **kwargs:
+                          subprocess.CompletedProcess([], 1, "", "notice observation unavailable"))
+            with pytest.raises(UpdateError, match="notice observation unavailable"):
+                updater._application_stage(store, "retire-render", require_basis=True)
+        assert store.load() == done and not saves and rendered.directory.exists()
+        updater._application_stage(store, "retire-render", require_basis=True)
+        assert updater.healthy_done(store.load()) and not rendered.directory.exists()
 
 
 @pytest.mark.parametrize("lost_reply", [False, True], ids=["before-save", "lost-reply"])

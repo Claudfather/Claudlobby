@@ -1,6 +1,6 @@
 """#1168 Phase 1 — the junk-drawer guard, live before there is a junk drawer.
 
-Twelve default lists become a junk drawer unless "empty, and here is why" is a
+Eleven default lists become a junk drawer unless "empty, and here is why" is a
 first-class answer. The registry makes that answer DATA, and this file is what
 makes it enforced: a thirteenth entity type added to `library/` without a
 disposition fails here rather than being silently absent.
@@ -77,12 +77,7 @@ def _library_entity_types() -> set[str]:
     Read rather than restated: a hardcoded list here would be a third source of
     the same fact, and would keep passing on the day someone adds a directory.
     """
-    # A service's folder holds its server and its guide, which a fleet lists apart (#3402).
-    held = {"connectors": ("mcp", "integrations")}
-    return {
-        etype for d in LIBRARY.iterdir() if d.is_dir() and not d.name.startswith(".")
-        for etype in held.get(d.name, (d.name,))
-    } - set(NON_ENTITY_FOLDERS)
+    return {d.name for d in LIBRARY.iterdir() if d.is_dir() and not d.name.startswith(".")} - set(NON_ENTITY_FOLDERS)
 
 
 class TestCompleteness:
@@ -109,7 +104,7 @@ class TestCompleteness:
     def test_every_disposition_states_a_reason(self):
         # An empty default is a valid answer; an unexplained one is not. This is
         # the difference between "nothing clears the bar" and "nobody looked",
-        # which is precisely what makes twelve lists a junk drawer.
+        # which is precisely what makes eleven lists a junk drawer.
         missing = [t for t, d in REGISTRY.items() if not d.reason.strip()]
         assert not missing, f"no reason given for: {missing}"
 
@@ -380,7 +375,7 @@ class TestScopeBoundary:
         )
 
     def test_every_registered_entry_resolves_to_a_library_file(self):
-        # Asserted for ALL twelve types, not just the one this phase touched: a
+        # Asserted for ALL eleven types, not just the one this phase touched: a
         # registry entry naming a file that does not exist fails at compose time
         # on a real fleet, and only for the fleets that did not opt out.
         #

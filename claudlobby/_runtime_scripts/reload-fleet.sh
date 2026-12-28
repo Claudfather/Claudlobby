@@ -6,8 +6,9 @@
 #      host plugin cache (~/.claude/plugins/cache, shared fleet-wide). Each
 #      update names the user scope (#3088).
 #   2. drop data/.reload-pending on every selected RUNNING bot. keepalive.sh performs the
-#      actual /reload-plugins + /reload-skills at each bot's next idle tick — a
-#      single, idle-gated activation path (fork F2(b) in the update-lifecycle plan).
+#      actual /reload-plugins + /reload-skills at each bot's next idle tick at a
+#      bare prompt — a single, idle-gated activation path (fork F2(b) in the
+#      update-lifecycle plan).
 #
 # The public fleet reload command supplies the roster and plugin scope from
 # the active sealed plan. Authored config and native enrollment are never changed.

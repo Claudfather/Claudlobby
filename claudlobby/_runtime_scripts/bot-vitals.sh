@@ -71,7 +71,7 @@ bot="${BOT_ID:-unknown}"
 # this script printed straight into fleet-<day>.jsonl before, so its rows were
 # invisible to `claudlobby event list` from the flip on). The payload reaches
 # python on stdin, never inside its source, so payload text cannot inject code.
-python3 -c "
+python3 -I -B -c "
 import json, sys
 
 try:

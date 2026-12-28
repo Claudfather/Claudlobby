@@ -12,10 +12,12 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from tests.conftest import TG_STUB, _scrubbed_env, _write_exec, read_fleet_events
+from tests.conftest import TG_STUB, _scrubbed_env, _write_exec, constructed_env, read_fleet_events
 from tests.fixtures.current_runtime import current_runtime  # noqa: F401
 from tests.test_git_update import OTHER_SOURCES, OWN_SOURCES
 from tests.test_maintenance_jobs import _native_fixture
@@ -322,7 +324,7 @@ class TestASiblingCheckout:
     same org that Python lists as an editable install: the org match, the
     top-level resolution and the notice are the real code."""
 
-    def _sibling(self, h, tmp_path, monkeypatch, *, behind):
+    def _sibling(self, h, tmp_path, *, behind):
         """A checkout in `tmp_path` that is installed as editable, in the organization of the root."""
         forge = "https://github.com/testorg"
         # The org is read from each checkout's raw origin URL (repo_remote_org), so both
@@ -339,18 +341,27 @@ class TestASiblingCheckout:
         _git(sibling, "config", f"url.{origin}.insteadOf", f"{forge}/sibling.git")
         for i in range(behind):
             _commit(origin, f"sibling-ahead-{i}")
-        dist = tmp_path / "site" / "sibling-0.0.0.dist-info"
-        dist.mkdir(parents=True)
+        # Installed into the root's own Python, the first one that the script asks.
+        python = os.path.join(h.root, ".venv", "bin", "python")
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", os.path.join(h.root, ".venv")], check=True)
+        packages = subprocess.check_output(
+            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
+        dist = Path(packages) / "sibling-0.0.0.dist-info"
+        dist.mkdir()
         (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: sibling\nVersion: 0.0.0\n")
         (dist / "direct_url.json").write_text(
             json.dumps({"url": f"file://{sibling}", "dir_info": {"editable": True}}))
-        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
-            [str(tmp_path / "site"), *filter(None, [os.environ.get("PYTHONPATH")])]))
+        # The script's own search, before `_ONLY_INSIDE` drops what lies outside the test's folder:
+        # a sibling that it does not name would make both tests below say nothing.
+        listed = subprocess.run(
+            ["bash", "-c", f'. "{h.native}/lib-common.sh" && _every_editable_project_locations'],
+            env=constructed_env(CLAUDLOBBY_ROOT=h.root), check=True, capture_output=True, text=True)
+        assert str(sibling) in listed.stdout.splitlines(), listed.stdout + listed.stderr
         return sibling
 
-    def test_a_stale_sibling_is_told_to_pull_itself(self, tmp_path, monkeypatch, *, scratch_plane_env):
+    def test_a_stale_sibling_is_told_to_pull_itself(self, tmp_path, *, scratch_plane_env):
         h = Harness(tmp_path, behind=0, scratch_plane_env=scratch_plane_env)
-        sibling = self._sibling(h, tmp_path, monkeypatch, behind=2)
+        sibling = self._sibling(h, tmp_path, behind=2)
         r = h.run()
         assert r.returncode == 0, r.stderr
         (msg,) = h.messages()  # the root is in sync, so the one notice is the sibling's
@@ -359,11 +370,11 @@ class TestASiblingCheckout:
                 "pull --ff-only") in msg, msg
 
     def test_a_checkout_outside_the_tests_folder_is_never_looked_at(
-            self, tmp_path, tmp_path_factory, monkeypatch, *, scratch_plane_env):
+            self, tmp_path, tmp_path_factory, *, scratch_plane_env):
         """The guard on these tests themselves (`_ONLY_INSIDE`): the script would fetch in a real Claudlobby checkout
         and send a notice about it, as it did on GitHub's Macs (#3831)."""
         h = Harness(tmp_path, behind=0, scratch_plane_env=scratch_plane_env)
-        outside = self._sibling(h, tmp_path_factory.mktemp("outside"), monkeypatch, behind=2)
+        outside = self._sibling(h, tmp_path_factory.mktemp("outside"), behind=2)
         before = _git(outside, "rev-parse", "origin/main")
         r = h.run()
         assert r.returncode == 0, r.stderr

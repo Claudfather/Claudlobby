@@ -135,6 +135,9 @@ def register_subparsers(sub, argv=()) -> None:
     pb.add_argument("--startup-wait", type=int, metavar="SECONDS",
                     help="Wait 1–300 seconds for this selected late startup to become active; "
                          "read the brief once afterward (not available with --boot)")
+    pb.add_argument("--start", action="store_true",
+                    help="An answer of limited size for a fresh session: whole counts, the most urgent rows, and "
+                         "the command for each list that is cut (not with --boot or --usage-since)")
     pb.add_argument(
         "--boot",
         action="store_true",

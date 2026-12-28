@@ -45,7 +45,8 @@
               ],
               "help": {
                 "code": "change_shared_file",
-                "command": null
+                "command": null,
+                "window": null
               },
               "state": "works",
               "checked_at": "2027-01-15T05:00:00+00:00"
@@ -110,7 +111,8 @@
               ],
               "help": {
                 "code": "change_shared_file",
-                "command": null
+                "command": null,
+                "window": null
               }
             },
             {
@@ -132,7 +134,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN"
+                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "SENTRY_AUTH_TOKEN"
+                }
               }
             }
           ],
@@ -154,7 +161,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set NEWSLETTER_KEY"
+                "command": "claudlobby --fleet web-app connector keys set NEWSLETTER_KEY",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "NEWSLETTER_KEY"
+                }
               },
               "state": "not_tested",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -175,7 +187,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set NOTION_TOKEN"
+                "command": "claudlobby --fleet web-app connector keys set NOTION_TOKEN",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "NOTION_TOKEN"
+                }
               },
               "state": "no_answer",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -196,7 +213,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set POSTHOG_API_KEY"
+                "command": "claudlobby --fleet web-app connector keys set POSTHOG_API_KEY",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "POSTHOG_API_KEY"
+                }
               },
               "state": "works",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -255,7 +277,8 @@
               ],
               "help": {
                 "code": "change_shared_file",
-                "command": null
+                "command": null,
+                "window": null
               }
             }
           ],
@@ -314,7 +337,8 @@
               ],
               "help": {
                 "code": "change_shared_file",
-                "command": null
+                "command": null,
+                "window": null
               }
             },
             {
@@ -336,7 +360,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN"
+                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "SENTRY_AUTH_TOKEN"
+                }
               }
             }
           ],
@@ -358,7 +387,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set NEWSLETTER_KEY"
+                "command": "claudlobby --fleet web-app connector keys set NEWSLETTER_KEY",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "NEWSLETTER_KEY"
+                }
               },
               "state": "not_tested",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -379,7 +413,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set NOTION_TOKEN"
+                "command": "claudlobby --fleet web-app connector keys set NOTION_TOKEN",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "NOTION_TOKEN"
+                }
               },
               "state": "no_answer",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -400,7 +439,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set POSTHOG_API_KEY"
+                "command": "claudlobby --fleet web-app connector keys set POSTHOG_API_KEY",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "POSTHOG_API_KEY"
+                }
               },
               "state": "works",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -465,7 +509,8 @@
               ],
               "help": {
                 "code": "change_shared_file",
-                "command": null
+                "command": null,
+                "window": null
               }
             },
             {
@@ -487,7 +532,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN"
+                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "SENTRY_AUTH_TOKEN"
+                }
               }
             }
           ],
@@ -509,7 +559,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set NEWSLETTER_KEY"
+                "command": "claudlobby --fleet web-app connector keys set NEWSLETTER_KEY",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "NEWSLETTER_KEY"
+                }
               },
               "state": "not_tested",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -530,7 +585,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set NOTION_TOKEN"
+                "command": "claudlobby --fleet web-app connector keys set NOTION_TOKEN",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "NOTION_TOKEN"
+                }
               },
               "state": "no_answer",
               "checked_at": "2027-01-15T07:12:00+00:00"
@@ -551,7 +611,12 @@
               ],
               "help": {
                 "code": "set_key",
-                "command": "claudlobby --fleet web-app connector keys set POSTHOG_API_KEY"
+                "command": "claudlobby --fleet web-app connector keys set POSTHOG_API_KEY",
+                "window": {
+                  "fleet": "web-app",
+                  "bot": null,
+                  "key": "POSTHOG_API_KEY"
+                }
               },
               "state": "works",
               "checked_at": "2027-01-15T07:12:00+00:00"

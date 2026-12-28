@@ -18,6 +18,7 @@ import stat
 import sys
 import tempfile
 
+from .installation import mount_destination
 from .runtime_versions import CONFIG_PLAN_VERSION
 
 # Pin each ancestor without requiring permission to list it.
@@ -59,6 +60,13 @@ def _digest(value: bytes) -> str:
 def _absolute(path: Path) -> Path:
     # Preserve the spelling so a changed parent symlink is visible in state.
     return Path(os.path.abspath(path))
+
+
+def check_launch_overrides(values):
+    """A restore has one approved account, command and plugin selection."""
+    for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_FLAGS", "FLEET_PLUGINS_REQUIRED", "FLEET_PLUGIN_STARTUP_POLICY"):
+        if key in values:
+            raise ConfigInputChanged(f"remove the {key} override before updating and use the fleet settings")
 
 
 @dataclass(frozen=True)
@@ -215,6 +223,16 @@ class _FrozenConfiguration:
         while node["kind"] == "symlink":
             node = node["content"]
         digest = item["sha256"]
+        if isinstance(self, RenderedConfiguration) and "published_review" in self.effects:
+            # The disk state is a freshness witness, never the source of these bytes.
+            # Only the declarations of this verified publication may use retained blobs.
+            sources = self.effects["fleet_sources"]
+            if (self.effects["published_review"]["settings"]["declarations"] != _digest(_json(sources))
+                    or not any(item in pair.values() for pair in sources.values())
+                    or recorded["state"]["resolved"] != str(path)
+                    or "authored_edit" in self.effects or any(row.target == str(path) for row in self.changes)):
+                raise PlanError("unbound or writable published declaration")
+            return path, None if digest is None and not required else self.blob(digest)
         if isinstance(self, RenderedConfiguration) and self.effects.get("authored_edit") == str(path):
             change = next((change for change in self.changes if change.target == str(path)), None)
             if (change is None or change.before != recorded["state"]
@@ -242,6 +260,18 @@ class _FrozenConfiguration:
                 continue
             if not same_input(path_state(Path(path), source=recorded["follow_links"]), recorded["state"]):
                 raise ConfigInputChanged(f"configuration input changed: {path}", path)
+        for level in self.effects.get("restore_levels", ()):
+            from .dotenv import assignment_names
+
+            try:
+                check_launch_overrides(assignment_names(Path(level)))
+            except (OSError, UnicodeError) as exc:
+                raise ConfigInputChanged("cannot verify launch overrides in an environment file", level) from exc
+        for source, destination in self.effects.get("mount_sources", {}).items():
+            if destination is None and self.effects.get("update_intent"):
+                raise ConfigInputChanged("cannot verify mount destination before updating", source)
+            if mount_destination(Path(source)) != destination:
+                raise ConfigInputChanged("mount destination changed", source)
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
                 raise ConfigInputChanged(f"generated destination changed: {change.target}", change.target)
@@ -340,7 +370,7 @@ class ConfigPlanBuilder:
         self.input(path, capture=capture)
         return capture.files[""]
 
-    def input_snapshot(self, path: Path) -> tuple[bytes | None, str | None]:
+    def input_snapshot(self, path: Path, *, retain: bool = True) -> tuple[bytes | None, str | None]:
         """Retain and return the exact authored bytes used by staged rendering.
 
         Its fingerprint remains a freshness gate before publication; its frozen
@@ -358,6 +388,19 @@ class ConfigPlanBuilder:
         digest = _digest(content)
         if digest != recorded["sha256"]:
             raise ConfigInputChanged(f"configuration input changed while freezing: {path}")
+        if retain:
+            self.contents[digest] = content
+        return content, digest
+
+    def published_input(self, path: Path, text: str | None) -> tuple[bytes | None, str | None]:
+        """Keep a published source separate from the observation of any pending edit."""
+        state = self.inputs[str(path)]["state"]
+        if state["resolved"] != str(path) or state["node"]["kind"] not in {"file", "absent"}:
+            raise PlanError("published declaration path changed")
+        if text is None:
+            return None, None
+        content = text.encode()
+        digest = _digest(content)
         self.contents[digest] = content
         return content, digest
 
@@ -401,6 +444,13 @@ class ConfigPlanBuilder:
 
     def symlink(self, target: Path, source: Path) -> None:
         self._add(target, {"kind": "symlink", "target": str(_absolute(source))})
+
+    def mount(self, target: Path, source: Path) -> None:
+        source = _absolute(source)
+        self.symlink(target, source)
+        sources = self.effects.setdefault("mount_sources", {})
+        if str(source) not in sources:
+            sources[str(source)] = mount_destination(source)
 
     def tree(self, target: Path, files: dict[str, tuple[bytes, int]]) -> None:
         """Replace one compositor-owned tree, including removing stale entries.
