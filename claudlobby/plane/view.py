@@ -906,12 +906,12 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         # SEMANTIC stamps from the one-definition constants (queries.py):
         # terminal = FIRST terminal event by ledger order (the monotone
         # reducer's rule — a late terminal never reopens/rewrites);
-        # delivered = any activation-class transmission on the thread.
+        # delivered = any activation-class transmission on the thread, or a message whose receipt says so.
         t["terminal"] = next(
             (e["event"] for e in t["task_events"]
              if e["event"] in _TERMINAL_SET), None)
         t["delivered"] = any(
-            x["activated"] for m in t["messages"] for x in m["tx"])
+            m["delivery"] == "delivered" or any(x["activated"] for x in m["tx"]) for m in t["messages"])
         # a thread with one cross-fleet message IS a cross-fleet thread —
         # the mark rides the thread, the names ride each message
         t["cross_fleet"] = any(m["cross_fleet"] for m in t["messages"])

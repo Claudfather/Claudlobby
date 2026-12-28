@@ -8,7 +8,7 @@ import re
 import sqlite3
 
 from .plane.ids import ID_PATTERNS, mint_msg_id
-from .plane.queries import ESCALATION_IGNORED
+from .plane.queries import DELIVERY_STATUS_SQL, ESCALATION_IGNORED
 from .request_facts import reconcile_facts
 from .request_queries import RequestQueryError, read_request
 from .request_receipts import MessageRouteBinding, ReceiptConflict, locked_request, semantic_digest
@@ -228,7 +228,13 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
                         receipts[request_id] = "unknown"
                     else:
                         observation = prior.transmissions[-1].transport
-                        receipts[request_id] = observation.status if observation else "unknown"
+                        status = observation.status if observation else "unknown"
+                        if status == "unknown" and prior.message_id is not None:
+                            # Nobody saw this digest go in: its receipt tells, where there is one.
+                            told = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (prior.message_id,)).fetchone()
+                            if told is not None and told[3] == "delivered":
+                                status = "submitted"
+                        receipts[request_id] = status
                 except RequestQueryError:
                     receipts[request_id] = "unknown"
             status = receipts[request_id]

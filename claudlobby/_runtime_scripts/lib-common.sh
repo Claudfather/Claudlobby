@@ -3944,9 +3944,9 @@ _pane_leave_mode() {
 # _pane_await_payload_shown <socket> <session> <text> <box> <repair>
 # The gate between the keystrokes and the Enter (#1236): poll until the input
 # box shows the END of the payload (pane_shows_payload_end). rc 0 = shown, so
-# the Enter may go; rc 1 = not shown within the budget, or the pane could not
-# be read, so the Enter must be withheld. An empty box shows nothing: neither
-# its hint nor the lines under it count (_pane_box_is_empty).
+# the Enter may go; rc 1 = not shown within the budget, rc 2 = the pane could
+# not be read, and for both the Enter must be withheld. An empty box shows
+# nothing: neither its hint nor the lines under it count (_pane_box_is_empty).
 #
 # Why the Enter waits. A TUI that has not yet read the keystrokes reads them and
 # the Enter in ONE read, and Claude Code keeps that CR in the box as an invisible
@@ -3983,7 +3983,7 @@ _pane_await_payload_shown() {
     while [ "$tick" -lt "$ticks" ]; do
         [ "$tick" -eq 0 ] || sleep "$_PANE_VERIFY_POLL_S"
         tick=$((tick + 1))
-        pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 1
+        pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 2
         # No box at all (a blank pane has not drawn yet): nothing to rule on,
         # keep waiting. Blankness by builtin first, as pane_await_input_box
         # does, so a pre-draw wait pays for its capture alone.
@@ -4201,19 +4201,25 @@ pane_send_key() {
 #
 # Returns 0 once the payload was submitted (seen in the box, then gone; or sent
 # with the verify off), 1 when a keystroke could not be sent, and 3 when it was
-# not submitted (#1236): the box never showed the payload, so the Enter was
-# withheld, or it still held the payload after the last Enter. A 3 is not a
+# not submitted (#1236): the box never showed the payload, or could not be read,
+# so the Enter was withheld, or it still held the payload after the last Enter.
+# When the pane cannot be read after an Enter, nobody knows whether it took the
+# text: 0 as well, since a 3 would have some callers send it again, and a
+# pane_send: stderr line says so. A 3 is not a
 # failure to deliver: the text is in the box, or may still arrive there, typed
 # and unsubmitted. A caller under set -e must handle it, since nothing a send
 # leaves behind is a crash. Returns 4 when a fresh capture under the send lock
 # proves the input box already holds text: no new payload or Enter is sent, and
-# the existing input is left untouched. Unreadable captures are not held proof.
-# It returns 4 too, typing nothing, when that capture shows a menu
-# (pane_is_menu), which would read the keystrokes as choices, or one of Claude's
-# first-use screens (pane_first_use), which reads an Enter the same way. With
+# the existing input is left untouched. It returns 4 too, typing nothing, when
+# that capture shows a menu (pane_is_menu), which would read the keystrokes as
+# choices, or one of Claude's first-use screens (pane_first_use), which reads an
+# Enter the same way; and when the capture, or the look at the pane's mode after
+# it, failed twice, one tick apart, since nobody knows then what the keystrokes
+# would meet. A capture of a blank screen is no failure. With
 # PANE_SEND_IDLE_ONLY=1, for a sender that types only into an idle pane, it
-# returns 4 as well when that capture shows a running turn (pane_is_busy) or
-# could not be read. Each refusal names itself on a pane_send: stderr line.
+# returns 4 as well when that capture shows a running turn (pane_is_busy). Each
+# refusal names itself on a pane_send: stderr line, and in _PANE_SEND_WHY, which
+# every other end leaves empty.
 #
 # The keystrokes go out as N chunks of at most PANE_SEND_CHUNK_BYTES, not as one
 # send-keys — see _pane_send_payload and the knobs above for the measurement
@@ -4236,8 +4242,49 @@ pane_send_verified() {
     # #2036: the WHOLE send, from the wait for a box to the last verify tick and
     # any repair, holds the recipient's send lock, so no other sender's
     # keystrokes can land between our chunks, or between them and our Enter.
+    local rc=0
+    _PANE_SEND_WHY=""
     _pane_with_send_lock payload "${PANE_SEND_LOCK_WAIT_S:-}" "$socket" "$session" \
-        _pane_send_verified_locked "$socket" "$session" "$text" || return $?
+        _pane_send_numbered "$socket" "$session" "$text" || rc=$?
+    if [ "$rc" -ge 100 ] && [ -n "${_PANE_SEND_REFUSALS[$((rc - 100))]:-}" ]; then
+        _PANE_SEND_WHY="${_PANE_SEND_REFUSALS[$((rc - 100))]}" rc=4
+    fi
+    return "$rc"
+}
+
+# Why a send typed nothing (rc 4), for its caller, which need not look again. The
+# send runs in the lock's subshell, and only a number leaves that one: there a 4
+# becomes 100 and the reason's place in this list.
+_PANE_SEND_WHY=""
+_PANE_SEND_REFUSALS=(recipient-stopping recipient-unreadable recipient-busy recipient-first-use recipient-input-held recipient-menu-open recipient-copy-mode recipient-mode-not-left)
+_pane_send_numbered() {
+    local rc=0 place
+    _pane_send_verified_locked "$@" || rc=$?
+    [ "$rc" -eq 4 ] || return "$rc"
+    for place in "${!_PANE_SEND_REFUSALS[@]}"; do
+        [ "${_PANE_SEND_REFUSALS[$place]}" != "$_PANE_SEND_WHY" ] || return $((100 + place))
+    done
+    return 4
+}
+
+# _pane_send_refuse <session> <reason>: says and records why the send types
+# nothing. An idle-only sender's own request records a pane that was busy or could
+# not be read, so that is no send_miss.
+_pane_send_refuse() {
+    _PANE_SEND_WHY="$2"
+    case "${PANE_SEND_IDLE_ONLY:-}:$2" in
+        1:recipient-busy|1:recipient-unreadable) ;;
+        *) emit_fleet_event send_miss dispatch \
+               "$(printf '{"session":"%s","reason":"%s"}' "$(json_escape "$1")" "$2")" ;;
+    esac
+    printf 'pane_send: %s; no payload or Enter was sent\n' "$2" >&2
+}
+
+# _pane_send_not_entered <session> <reason>: the payload is typed, and no Enter follows.
+_pane_send_not_entered() {
+    emit_fleet_event send_unsubmitted dispatch \
+        "$(printf '{"session":"%s","reason":"%s"}' "$(json_escape "$1")" "$2")"
+    printf 'pane_send: %s; payload typed, Enter not pressed\n' "$2" >&2
 }
 
 # stop_is_waiting <socket>
@@ -4301,10 +4348,7 @@ _pane_send_verified_locked() {
     # after it is on record, so no send slips in behind that look. PANE_SEND_ACCEPTED=1
     # is for a message the bot was already owed (message_transport.send).
     if [ "${PANE_SEND_ACCEPTED:-}" != 1 ] && stop_is_waiting "$socket"; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"recipient-stopping"}' \
-                "$(json_escape "$session")")"
-        printf 'pane_send: recipient-stopping; no payload or Enter was sent\n' >&2
+        _pane_send_refuse "$session" recipient-stopping
         return 4
     fi
 
@@ -4325,65 +4369,55 @@ _pane_send_verified_locked() {
     # A previous send may have typed text but withheld its Enter. Appending a
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
-    local before captured=0
-    if before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
-        captured=1
+    # A look that fails is taken once more, a tick later. When that one fails too,
+    # text or a menu may be there unseen, so nothing is typed, whoever sends.
+    local before
+    if ! before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
+        sleep "$_PANE_VERIFY_POLL_S"
+        if ! before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
+            _pane_send_refuse "$session" recipient-unreadable
+            return 4
+        fi
     fi
     # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
     # the first keystroke. The sender looked before it waited for a compaction
     # and for this lock, and a turn can start in those waits, as when the
     # previous holder's Enter starts one. Busy is asked first, as that look
-    # asks it. Not a send_miss: the sender's request records why it sent
-    # nothing. A turn that starts while the payload is typed is not caught.
-    if [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ]; then
-        if [ "$captured" = 0 ]; then
-            printf 'pane_send: recipient-unreadable; no payload or Enter was sent\n' >&2
-            return 4
-        fi
-        if pane_is_busy "$before"; then
-            printf 'pane_send: recipient-busy; no payload or Enter was sent\n' >&2
-            return 4
-        fi
+    # asks it. A turn that starts while the payload is typed is not caught.
+    if [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ] && pane_is_busy "$before"; then
+        _pane_send_refuse "$session" recipient-busy
+        return 4
     fi
     # Before the two below: the text style reads as held text, the security notes as neither.
     if pane_first_use "$before" >/dev/null; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"recipient-first-use"}' \
-                "$(json_escape "$session")")"
-        printf 'pane_send: recipient-first-use; no payload or Enter was sent\n' >&2
+        _pane_send_refuse "$session" recipient-first-use
         return 4
     fi
-    if [ "$captured" = 1 ] && { pane_is_held "$before" || pane_box_end_held "$before"; }; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"recipient-input-held"}' \
-                "$(json_escape "$session")")"
-        printf 'pane_send: recipient-input-held; no payload or Enter was sent\n' >&2
+    if pane_is_held "$before" || pane_box_end_held "$before"; then
+        _pane_send_refuse "$session" recipient-input-held
         return 4
     fi
     # A menu takes typed keys as choices (pane_is_menu), so nothing goes into
     # one: not the payload, whose digits or line feed could choose an option by
     # its position, and not an Enter.
     if pane_is_menu "$before"; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"recipient-menu-open"}' \
-                "$(json_escape "$session")")"
-        printf 'pane_send: recipient-menu-open; no payload or Enter was sent\n' >&2
+        _pane_send_refuse "$session" recipient-menu-open
         return 4
     fi
     # #3301: a pane in a tmux mode (copy mode) takes the payload as key bindings.
     # Left first when no client is attached; with one attached, or when the mode
-    # stays, nothing is typed. An unreadable look is refused only where an
-    # unreadable capture is (idle-only), as above.
+    # stays, nothing is typed. A look that fails is taken once more and then
+    # refused, as the capture above.
     local mode_rc=0 mode_why
     mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
-    if [ "$mode_rc" -eq 4 ]; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"%s"}' \
-                "$(json_escape "$session")" "$mode_why")"
-        printf 'pane_send: %s; no payload or Enter was sent\n' "$mode_why" >&2
-        return 4
-    elif [ "$mode_rc" -ne 0 ] && [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ]; then
-        printf 'pane_send: recipient-unreadable; no payload or Enter was sent\n' >&2
+    if [ "$mode_rc" -eq 1 ]; then
+        sleep "$_PANE_VERIFY_POLL_S"
+        mode_rc=0
+        mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
+    fi
+    if [ "$mode_rc" -ne 0 ]; then
+        [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
+        _pane_send_refuse "$session" "$mode_why"
         return 4
     fi
 
@@ -4393,7 +4427,7 @@ _pane_send_verified_locked() {
         mkdir -p "$PANE_VERIFY_TRACE" 2>/dev/null || true
         printf '%s' "$probe" > "$PANE_VERIFY_TRACE/payload" 2>/dev/null || true
     fi
-    local tick=0 pane repair=1
+    local tick=0 pane repair=1 shown=0 unread=0
     local ticks="${PANE_SEND_VERIFY_TICKS:-$_PANE_SEND_VERIFY_TICKS_DEFAULT}"
     case "$ticks" in ''|*[!0-9]*) ticks=$_PANE_SEND_VERIFY_TICKS_DEFAULT ;; esac
     ticks=$((10#$ticks))
@@ -4409,7 +4443,11 @@ _pane_send_verified_locked() {
     # whoever presses the Enter. Withheld otherwise, never sent blind, since a
     # blind Enter is read with the unread text and becomes the hold. Recorded
     # apart from send_miss: the keystrokes were sent, and may still land.
-    if ! _pane_await_payload_shown "$socket" "$session" "$text" "$box" "$repair"; then
+    _pane_await_payload_shown "$socket" "$session" "$text" "$box" "$repair" || shown=$?
+    if [ "$shown" -eq 2 ]; then
+        _pane_send_not_entered "$session" recipient-unreadable
+        return 3
+    elif [ "$shown" -ne 0 ]; then
         emit_fleet_event send_unsubmitted dispatch \
             "$(printf '{"session":"%s","reason":"payload-not-shown","box":"%s"}' \
                 "$(json_escape "$session")" "$box")"
@@ -4421,10 +4459,7 @@ _pane_send_verified_locked() {
     mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
     if [ "$mode_rc" -ne 0 ]; then
         [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
-        emit_fleet_event send_unsubmitted dispatch \
-            "$(printf '{"session":"%s","reason":"%s"}' \
-                "$(json_escape "$session")" "$mode_why")"
-        printf 'pane_send: %s; payload typed, Enter not pressed\n' "$mode_why" >&2
+        _pane_send_not_entered "$session" "$mode_why"
         return 3
     fi
     bot_tmux "$socket" send-keys -t "$session" Enter || return 1
@@ -4437,7 +4472,9 @@ _pane_send_verified_locked() {
         while [ "$tick" -lt "$limit" ]; do
             sleep "$_PANE_VERIFY_POLL_S"
             tick=$((tick + 1))
-            pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 0
+            # A look that fails is no answer, so the next tick looks again.
+            pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || { unread=1; continue; }
+            unread=0
             # #1236: record the tick before deciding, so the tracer sits outside
             # the decision entirely and cannot contribute to it.
             # The knob is tested at the CALL SITE, not only inside the tracer, and
@@ -4461,6 +4498,10 @@ _pane_send_verified_locked() {
             # TUI's "Press up to edit queued messages" hint.
             pane_holds_unsubmitted "$pane" "$probe" || return 0
         done
+        if [ "$unread" = 1 ]; then
+            printf 'pane_send: %s could not be read after the Enter, so whether it took the text is not known\n' "$session" >&2
+            return 0
+        fi
         [ "$enters" -lt "$tries" ] || break
         # Still in the box after a whole window: that Enter did not submit it.
         # Press another, then give it a window of its own.
@@ -4474,10 +4515,7 @@ _pane_send_verified_locked() {
         mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
         if [ "$mode_rc" -ne 0 ]; then
             [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
-            emit_fleet_event send_unsubmitted dispatch \
-                "$(printf '{"session":"%s","reason":"%s"}' \
-                    "$(json_escape "$session")" "$mode_why")"
-            printf 'pane_send: %s; payload typed, Enter not pressed\n' "$mode_why" >&2
+            _pane_send_not_entered "$session" "$mode_why"
             return 3
         fi
         enters=$((enters + 1))
@@ -4636,7 +4674,8 @@ END {
 # however it is drawn, and a menu option stays as it is. tmux does not repeat an
 # attribute at the start of a line, so the state runs on through the frame. A
 # code the awk does not know, or any failure, gives the plain capture:
-# pane_is_held then goes by the words it lists.
+# pane_is_held then goes by the words it lists. That is still a good look at the
+# pane: the rc is not 0 only when the plain capture fails too.
 pane_capture() {
     local socket="$1" target="$2" frame
     shift 2
@@ -5743,17 +5782,58 @@ fresh_session_resume() {
     _startup_send "$bot_dir" "$socket" "$session" "$log" "$ticks" resume RESUME "$command"
 }
 
+# _startup_send <bot_dir> <socket> <session> <log> <ticks> <kind> <label> <text>
+# One of a start's two prompts. A send that can't read the screen types nothing, so the start may look again: once a
+# second, _START_LOOKS times at most, and at a good look it sends again. After that it gives up: the log says NOT SENT,
+# the start goes on as it does for a box with text, and start_unread_alert tells the lead. The other prompt is then
+# tried once, with no second wait. A session that is gone ends the start.
+_START_LOOKS=10
+_START_UNREAD=""
 _startup_send() {
     local bot_dir="$1" socket="$2" session="$3" log="$4" ticks="$5" kind="$6" label="$7" text="$8"
-    local started rc=0 note
+    local started rc=0 note looks=0 gone=0 prompt="its startup prompt"
     started="$(inject_stamp "$bot_dir" "$kind" sending)"
     PANE_READY_TICKS="$ticks" pane_send_verified "$socket" "$session" "$text" || rc=$?
+    while [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-unreadable ] && [ -z "$_START_UNREAD" ] &&
+        [ "$looks" -lt "$_START_LOOKS" ] && [ "$gone" -lt 2 ]; do
+        sleep 1
+        looks=$((looks + 1))
+        # The two looks that a send takes before its first key.
+        if pane_capture "$socket" "$session" >/dev/null 2>&1 &&
+            bot_tmux "$socket" display-message -p -t "$session" '#{pane_in_mode}' >/dev/null 2>&1; then
+            rc=0 gone=0
+            PANE_READY_TICKS="$ticks" pane_send_verified "$socket" "$session" "$text" || rc=$?
+        elif check_tmux_session "$session" "$socket"; then
+            gone=0
+        else
+            gone=$((gone + 1))
+        fi
+    done
     inject_stamp "$bot_dir" "$kind" done "$rc" "$started" >/dev/null
-    if [ "$rc" -eq 4 ] && note=$(trap - ERR; first_use_note "$socket" "$session"); then
+    if [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-first-use ] &&
+        note=$(trap - ERR; first_use_note "$socket" "$session"); then
         printf '%s %s — NOT SENT: %s\n' "$(ts_iso)" "$label" "$note" >> "$log"
         return 0
     fi
+    if [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-unreadable ]; then
+        if ! check_tmux_session "$session" "$socket"; then
+            printf '%s %s — NOT SENT: the session is gone, so the start ends\n' "$(ts_iso)" "$label" >> "$log"
+            return 1
+        fi
+        printf '%s %s — NOT SENT: the screen could not be read; nothing was typed\n' "$(ts_iso)" "$label" >> "$log"
+        [ "$kind" != resume ] || prompt="its resume command"
+        _START_UNREAD="${_START_UNREAD:+$_START_UNREAD or }$prompt"
+        return 0
+    fi
     boot_send_settled "$label" "$rc" "$log"
+}
+
+# start_unread_alert <bot_dir>
+# One FLEET ALERT for a start that gave up on a screen it could not read, naming each prompt it did not send.
+start_unread_alert() {
+    [ -n "$_START_UNREAD" ] || return 0
+    emit_failure_alert "$(dirname "$1")" "start_pane_unreadable" \
+        "${BOT_ID:-${1##*/}} was started, but its screen could not be read, so the start did not send $_START_UNREAD. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty prompt, write to the bot."
 }
 
 # Only a genuinely new native session receives the authored startup prompt.
