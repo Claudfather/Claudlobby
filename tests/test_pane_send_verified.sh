@@ -905,6 +905,15 @@ assert_eq "no read before the Enter: no Enter (rc 3)" "0 3" "$(enters) ${r#* }"
 r=$(run_send_rc "$cmd" "$HINT" "$TMPD/cmd-typed.txt" "$TMPD/no-such-frame.txt")
 assert_eq "no read after the Enter: one Enter (rc 0)" "1 0" "$(enters) ${r#* }"
 
+# (g) A wrap can put a prompt sign and a quoted hint at the start of a row. That
+# row is indented, so it is a row of the message and not the box's own line.
+for sign in '>' '❯'; do
+    wrapped="the note on this page still says $sign Try \"fix the short tests\""
+    typed_rows "$TMPD/wrapped-hint.txt" "the note on this page still says" "$sign Try \"fix the short tests\""
+    r=$(run_send_rc "$wrapped" "$HINT" "$TMPD/wrapped-hint.txt" "$TMPD/wrapped-hint.txt" "$CLEAN")
+    assert_eq "a message that wraps before '$sign Try \"': Enter, again while it stays, submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+done
+
 echo "=== pane_send_verified: the poll gives a slow render time to settle ==="
 
 # Two ticks: still stuck on the first capture, cleared by the second. The old

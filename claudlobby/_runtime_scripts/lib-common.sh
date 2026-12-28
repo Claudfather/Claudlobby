@@ -3717,13 +3717,15 @@ _pane_shows_paste() {
 #
 # The box's rule starts in column 0 and the rows typed into a box are indented,
 # so a payload that begins with a blank line, or a rule of its own, is no empty
-# box. A payload that itself begins with Try " looks like a hint here, so for it
+# box. A region that begins with an indented row begins inside a payload, where a
+# wrap put the prompt sign, so it is never an empty box (as _held_box_region reads
+# it). A payload that itself begins with Try " looks like a hint here, so for it
 # only a bare box is empty, and the rest is compared as any text is. No fork:
 # this runs on every look of every send.
 _pane_box_is_empty() {
     local text="${1%%$'\n'*}"
     text="${text//$'\302\240'/ }"
-    text="${text#"${text%%[![:space:]]*}"}"
+    case "$text" in [[:space:]]*) return 1 ;; esac
     case "$text" in '❯'*) text="${text#❯}" ;; *) text="${text#>}" ;; esac
     text="${text#"${text%%[![:space:]]*}"}"
     case "$text" in
