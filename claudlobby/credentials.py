@@ -111,6 +111,15 @@ class Declared(list):
         self.unread: dict[str, str] = {}
 
 
+def needed_by_the_app() -> list:
+    """The values that signing in to GitHub as the team's App takes."""
+    from .config import GITHUB_APP_ENV_VARS
+    from .mcp_resolve import RequiredVar
+
+    return [RequiredVar(var, "fleet", None, description, True, None, "mcp/github-app")
+            for var, description in GITHUB_APP_ENV_VARS.items()]
+
+
 def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     """The credentials one bot declares, each labelled with the surface declaring it.
 
@@ -162,7 +171,7 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     no word said. A tool that cannot be read is in ``unread`` instead, for each
     reader to say so and go on with every other key.
     """
-    from .config import GITHUB_APP_ENV_VARS, TELEGRAM_PLUGIN_TOKEN_VAR, shares_repo
+    from .config import TELEGRAM_PLUGIN_TOKEN_VAR, shares_repo
     from .dotenv import name_refusal
     from .known_values import SHELL_IDENT_RE
     from .mcp_resolve import RequiredVar, required_vars
@@ -173,8 +182,7 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     except Exception as exc:  # noqa: BLE001 - any failure leaves them unknown
         raise DeclarationsUnreadable(name, exc) from exc
     if github_login.uses_app(bot):
-        needed += [RequiredVar(var, "fleet", None, description, True, None, "mcp/github-app")
-                   for var, description in GITHUB_APP_ENV_VARS.items()]
+        needed += needed_by_the_app()
     for org, var in sorted((getattr(bot, "git_credentials", None) or {}).items()):
         needed.append(RequiredVar(var, "fleet", None, f"GitHub token for the {org} org (git push)",
                                   True, None, f"git_credentials/{org}"))

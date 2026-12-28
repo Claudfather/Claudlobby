@@ -17,6 +17,8 @@ import shlex
 GH_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN")
 #: What GitHub wants beside a token. It ignores the name.
 TOKEN_USER = "x-access-token"
+#: For the scripts that get an App's token: the bot's own three values count, and no App that was set up on this computer.
+_ITS_OWN_APP = "CLAUDLOBBY_GITHUB_APP_CONF=/dev/null"
 
 
 @dataclass(frozen=True)
@@ -149,7 +151,7 @@ def git_part(logins: Logins, fleet: str, *, app_helper: str, gh: str | None) -> 
 
     def answer(owner: str, login: Login) -> str:
         if login == APP:
-            return f'{shlex.quote(app_helper)} "$1"'
+            return f'{_ITS_OWN_APP} {shlex.quote(app_helper)} "$1"'
         if login == COMPUTER and gh:
             return f'env -u GH_TOKEN -u GITHUB_TOKEN {shlex.quote(gh)} auth git-credential "$1"'
         if login == COMPUTER:
@@ -176,8 +178,9 @@ def git_part(logins: Logins, fleet: str, *, app_helper: str, gh: str | None) -> 
     return section("github.com", logins.apart) + section("gist.github.com", {})
 
 
-#: Mints a token for one call, or ends it: gh's own sign-in would be another identity.
-MINT = """if ! GH_TOKEN="$("$CLAUDLOBBY_NATIVE_DIR/mint-github-token.sh")"; then
+def mint(settings: str = "") -> str:
+    """Mints a token for one call, or ends it: gh's own sign-in would be another identity. ``settings`` go to the script."""
+    return f"""if ! GH_TOKEN="$({settings}"$CLAUDLOBBY_NATIVE_DIR/mint-github-token.sh")"; then
     printf 'gh (App wrapper): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
     exit 1
 fi
@@ -190,7 +193,7 @@ def gh_part(logins: Logins, fleet: str) -> str:
     that makes a difference, and a call for which it can't be told doesn't run."""
     def use(owner: str, login: Login) -> str:
         if login == APP:
-            return MINT
+            return mint(f"{_ITS_OWN_APP} ")
         if login == COMPUTER:
             return "unset GH_TOKEN GITHUB_TOKEN\n"
         return (f'if [ -z "${{{login.key}:-}}" ]; then\n'

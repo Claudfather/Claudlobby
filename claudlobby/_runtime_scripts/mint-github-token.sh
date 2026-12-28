@@ -9,7 +9,8 @@
 # the OS keychain), so a fill-based mint SUCCEEDS with the operator identity
 # mislabeled as an App token. Helper-direct is the only shape that survives
 # every context (bot, operator shell); the helper's own config-file
-# fallback (~/.config/claudlobby/github-app.conf) covers hosts with no env.
+# fallback (~/.config/claudlobby/github-app.conf) covers hosts with no env,
+# and is off for a bot whose `github` line names its login (#3403).
 #
 # Usage:
 #   token=$(claudlobby/_runtime_scripts/mint-github-token.sh) || exit 1
@@ -30,7 +31,7 @@ else
 fi
 
 if [ -z "$token" ]; then
-    printf 'mint-github-token: no token from git-credential-github-app — see its stderr above; claudlobby/_runtime_scripts/setup-github-app.sh validates the credentials end to end\n' >&2
+    printf 'mint-github-token: no token from git-credential-github-app — see its stderr above\n' >&2
     exit 1
 fi
 

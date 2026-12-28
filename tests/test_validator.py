@@ -2562,7 +2562,8 @@ class TestGithubLineWarnings:
         said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, git=self.PERSON,
                           env={"ONE_KEY": "x", "GH_TOKEN": "x"}, app=GithubAppConfig(slug="my-app", bot_user_id=7))
         for name in ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"):
-            assert any(name in w and "its GitHub App login requires" in w for w in said) == wants
+            assert any(name in w and "its GitHub App login requires" in w and "connector link github --existing" in w
+                       for w in said) == wants
         assert not [w for w in said if "github_app routing" in w or "wrapper exists to stop" in w]
 
     @pytest.mark.parametrize("login, who, missing", [

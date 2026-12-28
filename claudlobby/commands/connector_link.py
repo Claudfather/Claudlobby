@@ -1,0 +1,209 @@
+"""`connector link github --existing`: give a team the GitHub App that somebody made for it (#3403).
+
+It asks for the App's number and its key file. GitHub says the rest (``github_app``), one yes saves it (``github_link``), and
+the terminal, the save and the restarts are those of `connector keys set`. Enter keeps what is saved already, so the same
+command goes on with a link that broke off, takes a new key, and says how the App stands now.
+"""
+
+from __future__ import annotations
+
+from contextlib import suppress
+from dataclasses import replace
+from pathlib import Path
+import shlex
+
+from ..command_result import CommandFailure, CommandOutput
+from .connector_keys import _also, _data, _names, _s, at_a_terminal
+from .connector_keys_set import _read, save_on_a_yes
+
+_SHOWN = 10
+
+
+def link(args) -> CommandOutput:
+    from ..github_link import begin_link
+
+    if not args.existing:
+        raise CommandFailure("invalid_argument", "this command can't make an App at GitHub yet; nothing was changed", hint=(
+            "make one by documentation/runbooks/github-app-setup.md, then run it again with --existing"))
+    return at_a_terminal(args, begin_link, _link, again="run the command again to see how the App stands")
+
+
+def _link(terminal, changes) -> CommandOutput:
+    from ..github_app import NotTold, look_up, reach
+    from ..github_link import saved, users
+
+    number, installation, key = changes.keys
+    fleet, session, before = changes.context.fleet, number.provider, saved(changes)
+    terminal.say(f"The GitHub App of {fleet.name}")
+    app_id = _number(terminal, before.number)
+    file, content = _key(terminal, before.key) if app_id else (None, b"")
+    if not content:
+        return CommandOutput(_data(changes, "saved") | {"app": None}, lines=("Nothing was typed, so nothing was changed.",))
+    text = content.decode(errors="replace")
+    terminal.say("  Asking GitHub...")
+    try:
+        app = look_up(session, app_id, text)
+        _refuse_a_second_one(app, users(changes))
+        there = _installation(terminal, app, before.installation)
+        reached = reach(session, app, there, text) if there else None
+    except NotTold as exc:
+        raise CommandFailure("conflict", f"{exc}; nothing was changed", hint=exc.hint) from exc
+    number.take(app_id)
+    if file is None:
+        key.take(before.key)
+    else:
+        key.take_copy(file, content)
+    if there:
+        installation.take(there.number)
+    else:
+        changes.drop(installation, f"the App is {_nowhere(app)}")
+    changes.test()
+    terminal.say(*_app(fleet, app, there, reached), *dict.fromkeys(line for one in changes.keys for line in _also(one)))
+    more = {"app": {
+        "id": int(app.number), "name": app.name, "owner": app.owner, "account": there and there.account,
+        "bot_user_id": reached and reached.user, "repositories": [*reached.repositories] if reached else [],
+        "lacks": there.lacks if there else []}}
+    done = save_on_a_yes(terminal, changes, lambda *given: _data(changes, "saved", *given) | more,
+                         _saves(changes, app) if all(one.ahead for one in changes.keys) else None)
+    if not (changes.is_done or changes.kept):
+        return done
+    left = () if file is None else ("The file that you gave still has the key in it.",)
+    return replace(done, lines=(*done.lines, *left, "", *_next(changes, app, reached, users(changes))))
+
+
+def _number(terminal, saved: str | None) -> str | None:
+    saved = saved if saved and _is_a_number(saved) else None
+    prompt = f"  App ID{f' (Enter for {saved}, which is saved here)' if saved else ''}: "
+    terminal.say("  The App ID is the number at the top of the App's page at GitHub, not the Client ID below it.")
+    while typed := terminal.ask(prompt, ends=True):
+        if _is_a_number(typed):
+            return typed
+        terminal.say("  That is no App ID: one has only digits.")
+    return saved
+
+
+def _is_a_number(text: str) -> bool:
+    return text.isascii() and text.isdecimal()
+
+
+def _key(terminal, saved: str | None) -> tuple[Path | None, bytes]:
+    """The key file that a person names, and what is in it. No file stands for the one that is ``saved``."""
+    terminal.say("  Its key is the .pem file that GitHub downloads when you press \"Generate a private key\" on that page.")
+    prompt = f"  Path of that file{' (Enter for the one that is saved here)' if saved else ''}: "
+    while typed := terminal.ask(prompt, ends=True):
+        terminal.silence()  # the rest of a key that was pasted here goes nowhere
+        if typed.startswith("-----"):
+            terminal.say("  That is what is in the file. Type where the file is.")
+            continue
+        try:
+            file, content = _read(_as_dropped(typed))
+        except CommandFailure as exc:
+            terminal.say(f"  {str(exc).partition(';')[0].capitalize()}.")
+            continue
+        if content.strip():
+            return file, content
+        terminal.say("  The file has nothing in it.")
+    return None, _read(saved)[1] if saved else b""
+
+
+def _as_dropped(typed: str) -> str:
+    """The path as it is, when a terminal wrote a dropped file's with quotes or backslashes."""
+    with suppress(ValueError):
+        if len(words := shlex.split(typed)) == 1:
+            return words[0]
+    return typed
+
+
+def _refuse_a_second_one(app, used: dict) -> None:
+    """Bots that commit as one App and sign in as another would write under the wrong name."""
+    others: dict[str, list[str]] = {}
+    for bot, its in used.items():
+        if its.name and its.name != app.name and its.number != app.number:  # with the number, it got another name at GitHub
+            others.setdefault(its.name, []).append(bot)
+    if others:
+        said = "; ".join(f"{_names(bots)} {_s(bots, 'uses', 'use')} the App {name}" for name, bots in others.items())
+        raise CommandFailure("conflict", f"this is the App {app.name}, and by fleet.yaml {said}; nothing was changed", hint=(
+            "a team has one App. To change to this one, first take the other out of fleet.yaml, `github_app:` and each login "
+            "that is `app`, and apply that. Then run the command again"))
+
+
+def _installation(terminal, app, before: str | None):
+    """The account to use the App on: the one that was used before, else the only one, else the one that a person picks."""
+    can = [one for one in app.installations if not one.suspended]
+    if len(can) < 2 or (here := next((one for one in can if one.number == before), None)):
+        return can[0] if len(can) == 1 else here if can else None
+    terminal.say(f"  {app.name} is on several accounts:", *(f"  {at:>3}  {one.account}" for at, one in enumerate(can, 1)))
+    while answer := terminal.ask("  Type the number of the one that this team works on, or press Enter to stop: ", ends=True):
+        if _is_a_number(answer) and 0 < int(answer) <= len(can):
+            return can[int(answer) - 1]
+        terminal.say(f"  That is no number from 1 to {len(can)}.")
+    raise CommandFailure("conflict", "no account was chosen; nothing was changed")
+
+
+def _nowhere(app) -> str:
+    return f"suspended on {_names(one.account for one in app.installations)}" if app.installations else "on no account yet"
+
+
+def _app(fleet, app, there, reached) -> list[str]:
+    from ..github_link import not_reached
+
+    lines = ["", f"  App        {app.name}, number {app.number}, of {app.owner}"]
+    if not there:
+        return [*lines, f"  Reaches    nothing: it is {_nowhere(app)}"]
+    names, more = reached.repositories, len(reached.repositories) - _SHOWN
+    lines.append(f"  Reaches    {len(names)} {_s(names, 'repository', 'repositories')} of {there.account}" + (
+        f": {', '.join(names[:_SHOWN])}{f' and {more} more' if more > 0 else ''}" if names else ""))
+    if missing := not_reached(fleet, names):
+        lines.append(f"  Not in it  {_names(missing)}, which {fleet.name} works on. Add {_s(missing, 'it', 'them')} to the App at "
+                     "GitHub if its bots are to push there")
+    lines += [f"  {'' if at else 'Lacks':<9}  {what}" for at, what in enumerate(there.lacks)]
+    if there.lacks:
+        lines.append(f"             Add {_s(there.lacks, 'it', 'them')} on the App's page, then approve that for {there.account}")
+    return lines
+
+
+def _saves(changes, app) -> list[str]:
+    """What there is to say yes to while no bot uses the App: the three values are one thing then."""
+    from ..github_link import INSTALLATION, KEY, NUMBER
+    from ..key_listing import in_words
+
+    new = {one.name: one for one in changes.keys if not one.kept}
+    if not new:
+        return [""]
+    words = {NUMBER: "its number", INSTALLATION: "its place there", KEY: "where a copy of its key is"}
+    old = [one for one in new.values() if one.replaces]
+    lines = [f"  Saves      {_names(words[name] for name in words if name in new)}, in {changes.path}"
+             + (f", in place of the {_s(old, 'value', 'values')} there" if old else "")]
+    if KEY in new and (folder := new[KEY].copies_to):
+        lines.append(f"  Copies     the key to {folder}, for your user only")
+    if hides := {tier: None for one in new.values() for tier in one.hides}:
+        lines.append(f"  Hides      the App of {_names(map(in_words, hides))}, for this team alone")
+    return [*lines, ""]
+
+
+def _next(changes, app, reached, used: dict) -> list[str]:
+    """What a person does next, after everything here is saved."""
+    from ..reference_hints import APPLY_SETTINGS
+
+    fleet = changes.context.fleet.name
+    if not reached:
+        return [f"{app.name} can reach nothing yet. Choose its repositories at {app.install_page}, then run this command again."
+                if not app.installations else
+                f"{app.name} is suspended. Lift that at GitHub, then run this command again."]
+    facts = ["    github_app:", f"      slug: {app.name}", f"      bot_user_id: {reached.user}"]
+    lack = [bot for bot, its in used.items() if (its.name, its.account) != (app.name, reached.user)]
+    if used and not lack:
+        return [f"{_names(used)} {_s(used, 'uses', 'use')} {app.name}."]
+    what = (f"{_names(lack)} {_s(lack, 'signs', 'sign')} in as {app.name}. For {_s(lack, 'its', 'their')} commits fleet.yaml "
+            "doesn't have the name and the number that GitHub has." if used else f"{app.name} is linked. No bot uses it yet.")
+    return [what, f"Add this to {changes.context.paths.fleet_yaml} and run `{APPLY_SETTINGS}`:", "", "fleet:", "  defaults:",
+            *([] if used else ["    connectors:", "      - github: {login: app}"]), *facts, "",
+            *([] if used else [f"The bots of {fleet} then use it, but for one whose own lines name another login. To give it to "
+                               "some of them alone, put `connectors:` under those bots.",
+                               "If `gh` is signed in on this computer too, that stays. The bots' own `gh` and `git` then don't "
+                               "use it, but a program that a bot runs in another way can. `gh auth logout` ends it for everyone "
+                               "who uses this account."])]
+
+
+def dispatch(args) -> CommandOutput:
+    return link(args)

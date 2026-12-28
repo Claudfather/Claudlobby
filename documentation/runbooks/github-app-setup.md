@@ -45,6 +45,9 @@ Go to `https://github.com/organizations/<org>/settings/apps/new` and set:
 | Contents | Read and write | push branches, read files |
 | Pull requests | Read and write | open PRs, comment, review |
 | Issues | Read and write | file and update issues |
+| Commit statuses | Read and write | show a team's review on a pull request |
+| Checks | Read-only | see whether the checks passed |
+| Actions | Read-only | read why one failed |
 | Metadata | Read-only | mandatory, auto-selected |
 
 Grant nothing else unless a fleet workflow needs it. Then:
@@ -55,12 +58,10 @@ Grant nothing else unless a fleet workflow needs it. Then:
    read this key once it is on the host, so install the App only where the fleet should work.
 2. **Install the App** on the target org (App settings → Install App → pick repos or *All
    repositories* per your policy). Installing does not change the Installation ID later.
-3. **Record three values** — you will hand them to the setup script:
+3. **Keep two things** for Step 3:
    - **App ID** — the numeric value at the top of the App settings page (NOT the Client ID
      `Iv23li…` below it).
-   - **Installation ID** — `https://github.com/organizations/<org>/settings/installations`
-     → **Configure** next to the App → the URL ends in `/installations/<INSTALLATION_ID>`.
-   - the **private-key `.pem`** path once it is on the host (Step 3).
+   - the **private-key `.pem`**, copied to the host.
 
 ## Step 2 — branch protection on bot-accessible repos
 
@@ -80,9 +81,34 @@ and adjust:
   must, but keeping `<slug>[bot]` out of bypass is the whole point — the bot is then subject
   to every rule even while humans can override.
 
-## Step 3 — private key + config on the host
+## Step 3 — link the App to a team
 
-Copy the `.pem` to the host, tighten it, and run the setup command. Its packaged script writes NO git
+Run this in a terminal on the host, at a team that was started before:
+
+```bash
+claudlobby --fleet TEAM connector link github --existing
+```
+
+It asks for the App ID and for the path of the `.pem`, and GitHub says the rest. Before it saves anything it shows the
+App's name, the repositories that it reaches, those of the team's projects that it doesn't reach, and each permission of
+Step 1 that it lacks. On your `yes` it saves the three `GITHUB_APP_*` values in the team's `.env`, and a copy of the key for
+your user only. The file that you named stays where it is. At the end it says what to add to `fleet.yaml`, with this App's
+own name and number (Step 4). No bot uses the App before that.
+
+- **Run it again at any time.** Enter keeps what is saved. So the same command goes on once an App that was on no account is
+  installed, takes a new key, and shows how the App stands now.
+- **One App for a team.** When the App is on several accounts, you pick one. A team whose bots sign in as another App is
+  refused. Another team of this installation can have an App of its own.
+- **When GitHub refuses,** nothing is saved. The command gives the fingerprint of the key in your file, to compare with those
+  on the App's page, or says by how much this computer's clock is off.
+
+### The older way: `host github-app setup`
+
+Use it before the team's first start, or for a team with [the older settings](#the-older-settings). It also needs the
+**Installation ID**: `https://github.com/organizations/<org>/settings/installations` → **Configure** next to the App → the URL
+ends in `/installations/<INSTALLATION_ID>`.
+
+Tighten the `.pem` and run the setup command. Its packaged script writes NO git
 config and installs nothing on your PATH (the compositor owns per-bot git routing) — it
 **validates the credentials end to end through the real mint path**, writes the operator
 config file, and prints the exact fleet values to wire.
@@ -107,6 +133,27 @@ bot commit identity. On a 401 it prints a troubleshooting tree (wrong key vs wro
 revoked key vs clock skew) with a key-fingerprint recipe.
 
 ## Step 4 — wire the fleet
+
+Add the lines that Step 3 ends with to `fleet.yaml`:
+
+```yaml
+fleet:
+  defaults:
+    connectors:
+      - github: {login: app}
+    github_app:
+      slug: my-fleet-bot
+      bot_user_id: 12345678      # the number of the App's bot account, not the App ID
+```
+
+The `gh` and `git` of the team's bots then sign in as the App and as nobody else, unless a bot's own line names another
+login: [The GitHub login of a bot](../fleet-yaml-schema.md#the-github-login-of-a-bot). Apply it with `claudlobby host update
+apply` from an operator shell. A running bot has it from its next restart.
+
+### The older settings
+
+`github_app:` without a `github` line that names a login. `git` and `gh` then follow rules of their own, which the next section
+describes.
 
 1. **Fleet `.env`** (`local/<fleet>/.env`) — names are the contract, values stay out of git:
 
@@ -135,7 +182,7 @@ revoked key vs clock skew) with a key-fingerprint recipe.
 
 ## Choosing the identity: App, operator, or both
 
-`github_app:` is the whole switch, and `orgs:` decides **where** the App identity applies.
+For a bot with [the older settings](#the-older-settings), `github_app:` is the whole switch, and `orgs:` decides **where** the App identity applies.
 Three shapes, from the schema reference
 ([`fleet-yaml-schema.md`](../fleet-yaml-schema.md#fleetdefaultsgithub_app--botsnamegithub_app)):
 
@@ -190,7 +237,8 @@ The credential **values** (`GITHUB_APP_*`, Step 4) live in the fleet `.env`. The
 the host tier (`~/.env`) so several fleets on one box reuse one App's key. Nothing stores an
 App token, so a fleet or a bot with all three of its own App values gets only its own App's
 tokens. Set all three: a value missing from a bot's environment is read from the host's config
-file, which holds whichever App setup last wrote. The daily credential check reads the host,
+file, which holds whichever App `host github-app setup` last wrote. Not so for a bot whose `github` line names its login: there
+the missing value is named, and what needs the App stops. The daily credential check reads the host,
 root and fleet tiers, not a bot's own values. There is **no single host-level `github_app:`** that flips every fleet on — each
 `fleet.yaml` declares its own.
 
@@ -260,7 +308,7 @@ leak). GitHub supports **overlapping keys**, so there is no downtime:
 2. Copy it to the host and run `claudlobby --fleet FLEET connector keys set GITHUB_APP_PRIVATE_KEY_PATH
    --file NEW.pem`. It tests the key with GitHub, saves a copy for the bots on your `yes`, and offers
    the restarts. Do this for each fleet that uses the App.
-3. Re-run `claudlobby host github-app setup` as in Step 3 of this page, with the path of the copy, which
+3. If you used [the older way](#the-older-way-host-github-app-setup) in Step 3, run it again, with the path of the copy, which
    the command names once it is saved, as `--private-key`: so the setup config file names the new key too.
 4. **Delete the OLD key** in App settings once every reason to keep it in the command's last lines is done
    ([how to read them](replace-a-key.md#5-read-whether-the-old-key-can-go)). Then delete the old files.
@@ -269,6 +317,8 @@ To revoke access entirely, uninstall the App from the org (immediate) or delete 
 
 ## Common issues
 
+- **`gh` or `git` of a bot says that it "has no value for GITHUB_APP_…"** — the team's `.env` lacks that value. Run
+  `connector link github --existing` (Step 3), then restart the bot.
 - **`host github-app setup` 401 "A JSON web token could not be decoded"** — the `.pem` belongs
   to a different App than `--app-id`, `--app-id` is wrong (Client ID or Installation ID
   supplied instead), the key was revoked, or the clock is skewed. The script prints the full
@@ -285,6 +335,7 @@ To revoke access entirely, uninstall the App from the org (immediate) or delete 
 
 | File | Role |
 |---|---|
+| `claudlobby --fleet TEAM connector link github --existing` | gives a team an App that exists: asks GitHub about it, saves its three values and a copy of its key, and says the `fleet.yaml` lines |
 | `claudlobby host github-app setup` | one-time validation + config write + prints fleet values via packaged native script |
 | `claudlobby/_runtime_scripts/git-credential-github-app` | the git credential helper (mints the token) |
 | `claudlobby host github-app token` | prints a token for deliberate per-call `gh` use via the private mint helper |

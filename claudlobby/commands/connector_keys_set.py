@@ -159,17 +159,22 @@ def _save(terminal, changes, read, file: str | None) -> CommandOutput:
     changes.test(asking=lambda: terminal.say(f"  Asking {_s(changes.keys, 'its provider', 'the providers')}..."))
     if _choose(terminal, changes):
         changes.test()
-    terminal.say(*_summary(changes))
+    done = save_on_a_yes(terminal, changes, data)
+    if file is not None and (changes.is_done or changes.kept) and not asked[0].is_read:
+        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {asked[0].what} in it."))
+    return done
+
+
+def save_on_a_yes(terminal, changes, data, summary: list[str] | None = None) -> CommandOutput:
+    """Show what is to be saved, ask once for all of it, and go on to the restarts. ``data`` gives what `--json` says."""
+    terminal.say(*(_summary(changes) if summary is None else summary))
     new = [one for one in changes.keys if not one.kept]
     if not new:
         terminal.say(_s(changes.keys, "That is the value already saved there, so there is nothing to save.",
                         "Those are the values already saved there, so there is nothing to save."))
     elif terminal.ask(f"Save {_s(new, 'it', 'them')}? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data(), lines=("Nothing was changed.",))
-    done = finish(terminal, changes, "saved", changes.save, data)
-    if file is not None and not asked[0].is_read:
-        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {asked[0].what} in it."))
-    return done
+    return finish(terminal, changes, "saved", changes.save, data)
 
 
 def _choose(terminal, changes) -> bool:
