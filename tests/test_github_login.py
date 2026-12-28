@@ -523,7 +523,7 @@ CALLS = {
         "search prs --owner OneOrg --owner OneOrg fix",
         "search prs --owner OneOrg,oneorg fix",
         "search prs -R OneOrg/x fix",
-        "search prs --owner oneorg --repo OneOrg/x,OneOrg/y fix",
+        "search prs --owner OneOrg --repo oneorg/x,OneOrg/y fix",
         "pr list -R Two/x -R OneOrg/x",
         "project item-list 1 --owner OneOrg",
         "status --org OneOrg",
