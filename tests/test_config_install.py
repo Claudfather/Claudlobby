@@ -483,3 +483,59 @@ def test_mission_publication_resumes_after_displacing_the_reviewed_source(missio
     assert manifest.read_bytes() == b"new authored mission\n"
     assert manifest.stat().st_mode & 0o777 == 0o600
     assert instructions.read_bytes() == b"new instructions\n"
+
+
+@pytest.mark.parametrize("cut", ["new", "before", "after", "linked"])
+def test_shared_publication_never_overwrites_a_competing_access_save(tmp_path, monkeypatch, cut):
+    from tests.test_update_operation import Store
+
+    root = tmp_path.resolve()
+    access = root / "channel/access.json"
+    access.parent.mkdir()
+    if cut != "new":
+        _file(access, b"old", 0o600)
+    builder = ConfigPlanBuilder(root, effects={
+        "update_intent": "settings", "fleet_sources": {}, "bot_paths": {"team/bot": ["bot", str(access)]}})
+    builder.input(access)
+    builder.file(access, b"approved", mode=0o600)
+    plan = builder.freeze("b" * 40)
+    store = Store({"phase": "publish", "maintenance": True, "update_intent": "settings",
+                   "config_fingerprint": plan.fingerprint, "target": plan.revision})
+    store.root, store.work = root, plan.directory.parent
+    install.prepare_publication(plan, store)
+    move, link = install._replace, install.os.link
+
+    def competing_move(source, target):
+        if source == access and cut == "before":
+            access.write_bytes(b"competing")
+        move(source, target)
+        if source == access and cut == "after":
+            access.write_bytes(b"competing")
+
+    def competing_link(source, target, **kwargs):
+        if cut == "new":
+            access.write_bytes(b"competing")
+        link(source, target, **kwargs)
+        if cut == "linked":
+            raise InterruptedError("after exclusive install")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(install, "_replace", competing_move)
+        patch.setattr(install.os, "link", competing_link)
+        if cut == "linked":
+            with pytest.raises(InterruptedError):
+                install.apply_publication(plan, store)
+        else:
+            with pytest.raises(install.ConfigInstallError, match="channel access changed"):
+                install.apply_publication(plan, store)
+            assert access.read_bytes() == b"competing"
+            assert store.load()["publication"]["status"] == "applying"
+            return
+    assert access.read_bytes() == b"approved"
+    interrupted = store.load()
+    store.record["publication"]["rows"][0]["work"]["desired"] = {"kind": "absent"}
+    with pytest.raises(install.ConfigInstallError, match="replacement differs"):
+        install.apply_publication(plan, store)
+    store.save(interrupted)
+    assert install.apply_publication(plan, store) == "applied"
+    install.verify_publication(plan, store, applied=True)
