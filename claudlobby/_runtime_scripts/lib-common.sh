@@ -49,6 +49,8 @@ set -euo pipefail
 # Guard against double-sourcing
 [ -n "${_LIB_COMMON_LOADED:-}" ] && return 0
 _LIB_COMMON_LOADED=1
+# Set inside an admitted sweep only, never by an inherited environment.
+_published_alert_members=""
 
 # --- Resolved context --------------------------------------------------------
 # Loading pure helpers (JSON escaping, process inspection, supervisor state)
@@ -2628,6 +2630,11 @@ resolve_peer_socket() {
     if [ -n "$explicit" ]; then
         printf '%s' "$explicit"
         return 0
+    fi
+    if [ -n "$_published_alert_members" ]; then
+        bot_in_fleet "$session" "$_published_alert_members" || return 1
+        tmux_socket_for_bot "$bots_dir/$session"
+        return
     fi
     tmux_socket_for_session "$session" "$bots_dir" 2>/dev/null || true
 }
@@ -7555,7 +7562,9 @@ _emit_fleet_signal() {
         _mgr_origin="local"
     fi
     _mgr_declared="${CLAUDLOBBY_ALERT_MANAGER:-}"
-    if [ -z "$mgr_bot" ] && [ -n "$_mgr_declared" ]; then
+    if [ -n "$_published_alert_members" ]; then
+        _mgr_origin="local"
+    elif [ -z "$mgr_bot" ] && [ -n "$_mgr_declared" ]; then
         mgr_bot=$(bot_dir_for_id "$_mgr_declared" || true)
         if [ -n "$mgr_bot" ]; then
             _mgr_origin="declared"
@@ -7567,14 +7576,15 @@ _emit_fleet_signal() {
             _mgr_origin="declared-unresolved"
         fi
     fi
-    if [ -z "$mgr_bot" ]; then
+    if [ -z "$mgr_bot" ] && [ -z "$_published_alert_members" ]; then
         mgr_bot=$(first_bot_with_conf_any_fleet "$bots_dir" MANAGER_TMUX || true)
     fi
-    mgr=$(bot_conf_get "$mgr_bot" MANAGER_TMUX "")
+    mgr=""
+    [ -z "$mgr_bot" ] || mgr=$(bot_conf_get "$mgr_bot" MANAGER_TMUX "")
     _disclose_alert_recipient "$bots_dir" "$mgr_bot" "$mgr" "$_mgr_origin" "$_mgr_declared"
     if [ -n "$mgr" ]; then
         mgr_socket=$(resolve_peer_socket "$(bot_conf_get "$mgr_bot" MANAGER_TMUX_SOCKET "")" "$mgr" "$(dirname "$mgr_bot")")
-        if check_tmux_session "$mgr" "$mgr_socket"; then
+        if { [ -z "$_published_alert_members" ] || [ -n "$mgr_socket" ]; } && check_tmux_session "$mgr" "$mgr_socket"; then
             if bot_tmux_send "$mgr_socket" "$mgr" "$tmux_prefix $event_type: $reason"; then
                 _sig_tmux_ok=1
             fi
@@ -7747,10 +7757,12 @@ bot_conf_get_path() {
 # fallback. Reading multiple keys from the returned dir keeps them consistent
 # (all drawn from the same bot).
 first_bot_with_conf() {
-    local bots_dir="$1" key="$2" d
+    local bots_dir="$1" key="$2" d name
     [ -d "$bots_dir" ] || return 1
     for d in "$bots_dir"/*/; do
         [ -d "$d" ] || continue
+        name="${d%/}"
+        bot_in_fleet "${name##*/}" "$_published_alert_members" || continue
         if [ -n "$(bot_conf_get "$d" "$key" "")" ]; then
             printf '%s' "$d"
             return 0
@@ -7863,6 +7875,10 @@ bot_dir_for_id() {
 # Outputs via globals (bash 3.2 has no namerefs; mirrors detect_os).
 resolve_alert_target() {
     local bots_dir="${1:-}" scan_scope="${2:-any}" roster="${3:-}" _bot _scan_roster
+    if [ -n "$_published_alert_members" ]; then
+        scan_scope=fleet
+        roster="$_published_alert_members"
+    fi
     _alert_chat_id=""
     _alert_state_dir=""
     _alert_target_src=""
@@ -7912,6 +7928,11 @@ resolve_alert_target() {
         [ "$(dirname "$_bot")" != "${bots_dir%/}" ] || _scan_roster="$roster"
         if _bot_with_own_chat "$(dirname "$_bot")" "$_alert_chat_id" "$_scan_roster"; then
             _bot="$_alert_sender"
+        elif [ -n "$_published_alert_members" ]; then
+            _alert_chat_id=""
+            _alert_refusal="no published channel bot can send to this fleet chat"
+            _alert_target_src="refused"
+            return 0
         fi
         _alert_state_dir=$(bot_conf_get_path "$_bot" TELEGRAM_STATE_DIR "")
         _alert_sender_source "scan:" "$_bot"
@@ -7928,6 +7949,7 @@ _bot_dirs_by_name() {
     [ -n "$bots_dir" ] && [ -d "$bots_dir" ] || return 0
     for d in "$bots_dir"/*/; do
         d="${d%/}"
+        bot_in_fleet "${d##*/}" "$_published_alert_members" || continue
         if [ -f "$d/bot.conf" ]; then printf '%s\n' "$d"; fi
     done | LC_ALL=C sort
 }

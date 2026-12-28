@@ -22,26 +22,8 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _claudlobby_require_pulse_runtime "$LIB_DIR" "${1:-}" || exit $?
 
 fleet="${1:?Usage: fleet-pulse.sh <fleet-name>}"
-# The fleet is this sweep's carrier for every door it runs (emit_fleet_event
-# anchors on it): the timer unit stamps CLAUDLOBBY_FLEET, a hand run does not.
-export CLAUDLOBBY_FLEET="${CLAUDLOBBY_FLEET:-$fleet}"
-
-BOTS_DIR=$(resolve_bots_dir "$fleet")
-if [ ! -d "$BOTS_DIR" ]; then
-    echo "fleet-pulse: bots directory not found: $BOTS_DIR" >&2
-    exit 1
-fi
-# Fleet overlay dir (flat local/<fleet> byte-identically, or nested
-# local/<system>/<fleet>) — the home for fleet.yaml and the fleet state below.
-fleet_dir=$(resolve_fleet_dir "$fleet") || fleet_dir="$CLAUDLOBBY_ROOT/local/$fleet"
-
-# fleet.yaml is authoritative for which bots this fleet owns. Filter the
-# runtime-dir glob through it so stale/cross-fleet residue dirs (e.g. a bot
-# moved to another fleet, leaving its old runtime dir behind) are never
-# health-checked — that mismatch produced false service_down + pane_stuck.
-# Empty list (no/unreadable fleet.yaml, e.g. root-mode) → bot_in_fleet returns
-# "declared" for every dir, so the sweep falls back to scanning all of them.
-declared_bots=$(parse_fleet_bots "$fleet_dir/fleet.yaml")
+_claudlobby_sweep_scope "$LIB_DIR" "$fleet" || exit $?
+fleet_dir="$FLEET_ROOT"
 
 install_error_trap ""
 
@@ -122,6 +104,7 @@ _manager_target() {
     # manager's own socket, the check below would hit the default socket and
     # always pass post-migration — silently killing pulse alerts.
     mgr_socket=$(resolve_peer_socket "$(bot_conf_get "$bot_dir" MANAGER_TMUX_SOCKET "")" "$mgr" "$(dirname "$bot_dir")")
+    [ -n "$mgr_socket" ] || return 1
     printf '%s|%s' "$mgr_socket" "$mgr"
 }
 
@@ -139,7 +122,7 @@ _mgr_token_key=""; _mgr_token_val=""
 _resolve_manager_token() {
     local target mgr_socket mgr
     _mgr_token=""
-    target=$(_manager_target "$1") || return 0
+    target=$(trap - ERR; _manager_target "$1") || return 0
     [ -n "$target" ] || return 0
     # Memoized on the resolved target: a fleet shares one manager, so the round
     # trip is paid once per sweep, not once per bot on every healthy fleet.
@@ -197,9 +180,10 @@ _held_push_floor_holds() {
 # manager configured returns 0: there is nobody to send to. With nobody there
 # _NOTICE_LOST is 1, so the notice does not count (episode_open).
 notify_manager() {
+    _claudlobby_sweep_current
     local bot_dir="$1" msg="$2" target="" mgr="" mgr_socket="" rc=0 floor marker pane box_ticks
     _NOTICE_LOST=1
-    target=$(_manager_target "$bot_dir") || return 0
+    target=$(trap - ERR; _manager_target "$bot_dir") || return 0
     [ -n "$target" ] || return 0
     mgr_socket="${target%%|*}"; mgr="${target##*|}"
     check_tmux_session "$mgr" "$mgr_socket" || return 4
@@ -384,6 +368,7 @@ fi
 _READER_PAGE_FAILED=0
 _READER_PAGE_RC=0
 _reader_page() {  # _reader_page <tag> <message>
+    _claudlobby_sweep_current
     local _tag="$1" _rc=0
     TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" TELEGRAM_STATE_DIR="${_ESCALATION_STATE_DIR:-}" \
         TELEGRAM_BOT_TOKEN="${_ESCALATION_TOKEN:-}" \
@@ -528,7 +513,7 @@ for folder in sys.argv[2:]:
     said = last_turn(folder, time.time())
     if said:
         print("%s\t%d\t%s" % (os.path.basename(folder.rstrip("/")), *said))'
-_last_turns=$(trap - ERR; python3 -I -S -c "$_LAST_TURNS" "$LIB_DIR/lib-common.sh" "$BOTS_DIR"/*/) || {
+_last_turns=$(trap - ERR; python3 -I -S -c "$_LAST_TURNS" "$LIB_DIR/lib-common.sh" "${sweep_dirs[@]}") || {
     echo "fleet-pulse: cannot read how the bots' last turns ended; no failed turn is judged this sweep" >&2
     _last_turns=""
 }
@@ -710,6 +695,7 @@ _wip_payload() {   # <state_dir> <fleet>.<bot> <repo_name> <porcelain-text>
 # escalation must not page a peer fleet's channel, and an empty result keeps the
 # loud no-receiver warning below.
 # Resolved before the bot loop: an alert about the fleet manager pages this pair (#997).
+_claudlobby_sweep_current
 resolve_alert_target "$BOTS_DIR" fleet   # sets the _alert_* pair and its token (sourced lib-common)
 # shellcheck disable=SC2154
 _ESCALATION_CHAT_ID="$_alert_chat_id"
@@ -829,10 +815,10 @@ _held_by_update() {
 }
 
 # --- Iterate all bots ---
-for bot_dir in "$BOTS_DIR"/*/; do
+for bot_dir in "${sweep_dirs[@]}"; do
     [ -d "$bot_dir" ] || continue
     bot_id=$(basename "$bot_dir")
-    bot_in_fleet "$bot_id" "$declared_bots" || continue   # skip undeclared (stale/cross-fleet) dirs
+    _claudlobby_sweep_current
     # An update stopping this bot to bring it back is not an outage: nothing to judge or push.
     if bot_planned_restart "$bot_dir"; then
         echo "fleet-pulse: $bot_id: restarting for an update; back on its own" >&2
@@ -852,7 +838,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # Resolve the bot's private tmux socket the same way keepalive/start-bot do
     # (TMUX_SOCKET, else BOT_SERVICE) so session liveness is checked on the right
     # server. In production this equals BOT_SERVICE; the indirection also lets the
-    # validate-bot-change harness (empty BOT_SERVICE) resolve its fallback socket.
+    # validate-bot-change harness name a private socket without a service.
     _member_observed=1
     _bot_socket=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null) || _member_observed=0
 
@@ -1750,10 +1736,8 @@ _task_escalations || true
 # --- The host's first fleet by name --------------------------------------------
 # What belongs to the host rather than to a fleet (a browser no bot started, a
 # host unit) is reported by one sweep a host, so N fleets never report it N
-# times: the sweep of the host's first fleet by name, else this one.
-_HOST_FIRST_FLEET=""
-IFS="$(printf '\t')" read -r _HOST_FIRST_FLEET _ < <(discover_fleet_manifests 2>/dev/null | LC_ALL=C sort) || true
-[ -n "$_HOST_FIRST_FLEET" ] || _HOST_FIRST_FLEET="$fleet"
+# times. The admitted publication supplies the first team in byte order.
+_HOST_FIRST_FLEET="$CLAUDLOBBY_SWEEP_FIRST"
 
 # --- Browsers outside a render scope (#2332) ----------------------------------
 # A browser that a bot session opened on the host's desktop (a login CLI, an
@@ -1778,18 +1762,12 @@ _BROWSER_AGE_S=900
 _browser_seen="$state_dir/${fleet}.browsers"
 _BROWSER_SUMMARY=""
 _browsers_outside_render() {
-    local _units=() _f _fpath _bd _b _label _rows _seen _key _rc
+    local _units=() _pair _rows _seen _key _rc
     local _pid _start _age _procs _pss _owner _unit _name _obot _bot_dir _who _data _msg
-    while IFS="$(printf '\t')" read -r _f _fpath; do
-        [ -n "$_f" ] || continue
-        _bd=$(resolve_bots_dir "$_f" 2>/dev/null || true)
-        [ -d "$_bd" ] || continue
-        for _b in "$_bd"/*/; do
-            [ -f "$_b/bot.conf" ] || continue
-            _label=$(bot_conf_get "$_b" BOT_SERVICE "")
-            [ -n "$_label" ] && _units+=(--unit "$_label=$_f/$(basename "$_b")")
-        done
-    done < <(discover_fleet_manifests 2>/dev/null | LC_ALL=C sort)
+    _claudlobby_sweep_current
+    while IFS= read -r _pair; do
+        [ -z "$_pair" ] || _units+=(--unit "$_pair")
+    done <<< "$CLAUDLOBBY_SWEEP_UNITS"
     _rows=$(safe_mktemp)
     if ! python3 "$LIB_DIR/browser-scan.py" --pattern "$BROWSER_EXE_PATTERN" --min-age "$_BROWSER_AGE_S" \
             ${_units[@]+"${_units[@]}"} > "$_rows"; then
@@ -1797,13 +1775,15 @@ _browsers_outside_render() {
         echo "fleet-pulse: browser-scan.py failed; browsers not judged this sweep and no key touched" >&2
         return 0
     fi
+    _claudlobby_sweep_current
     _seen=$(safe_mktemp)
     while IFS="$(printf '\t')" read -r _pid _start _age _procs _pss _owner _unit _name; do
         case "$_pid$_start$_age$_procs$_pss" in ''|*[!0-9]*) continue ;; esac
         case "$_owner" in
-            "$fleet"/*) _obot="${_owner#*/}"; _bot_dir="$BOTS_DIR/$_obot"; _who="$_obot's session started it" ;;
+            "$fleet"/*) _obot="${_owner#*/}"; bot_in_fleet "$_obot" "$_sweep_members" || continue
+                       _bot_dir="$BOTS_DIR/$_obot"; _who="$_obot's session started it" ;;
             -) [ "$fleet" = "$_HOST_FIRST_FLEET" ] || continue
-               _obot=""; _bot_dir="${_current_bot_dir:-}"; _who="no bot started it" ;;
+               _obot=""; _bot_dir="${sweep_dirs[0]}"; _who="no bot started it" ;;
             *) continue ;;
         esac
         _key="$_pid-$_start"
@@ -1822,8 +1802,10 @@ _browsers_outside_render() {
         _msg="browser_outside_render — $_name pid $_pid has run $(( _age / 60 )) min outside a render scope ($_procs processes, $_pss MiB); $_who (cgroup $_unit). The pulse never stops it: find what opened it and close it there, never by name."
         _rc=0
         notify_manager "$_bot_dir" "$_msg" || _rc=$?
+        _claudlobby_sweep_current
         [ "$_rc" -eq 0 ] && printf '%s\n' "$_key" >> "$_browser_seen"
     done < "$_rows"
+    _claudlobby_sweep_current
     _seen_keep "$_browser_seen" "$_seen"
     return 0
 }
@@ -1863,7 +1845,7 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
                 # type inside the window
                 while read -r _bid _btype _latest_ts; do
                     [ "$_btype" = "$_crit_type" ] || continue
-                    bot_in_fleet "$_bid" "$declared_bots" || continue
+                    bot_in_fleet "$_bid" "$_sweep_members" || continue
                     ! _held_by_update "$_bid" || continue
                     _affected_bots="$_affected_bots $_bid"
                     _affected_count=$((_affected_count + 1))
@@ -1995,6 +1977,7 @@ _failed_units() {
         rm -f "$_json" "$_err" "$_rows"
         return 0
     fi
+    _claudlobby_sweep_current
     debounce_clear "$state_dir" "$fleet" failed_units_reader_refused
     _now=$(safe_mktemp); _host_now=$(safe_mktemp)
     while IFS="$(printf '\t')" read -r _unit _scope _ufleet _surface _state _tmpl _detail _data; do
@@ -2009,6 +1992,7 @@ _failed_units() {
         printf '%s\n' "$_unit" >> "$_listed"
         [ "$_state" = failed ] || continue
         _UNITS_SUMMARY="$_UNITS_SUMMARY $_unit ($_scope, $_surface $_detail);"
+        _claudlobby_sweep_current
         if ! grep -qxF "$_unit" "$_seen" 2>/dev/null; then
             if [ "$_scope" = host ]; then
                 # With no fleet, emit_fleet_event anchors on the host itself.
@@ -2036,6 +2020,7 @@ _failed_units() {
                     "$(json_escape "$_unit")" "$_READER_PAGE_RC")" "" fleet
         fi
     done < "$_rows"
+    _claudlobby_sweep_current
     _seen_keep "$_units_seen" "$_now"
     _seen_keep "$_units_paged" "$_now"
     if [ "$fleet" = "$_HOST_FIRST_FLEET" ]; then _seen_keep "$_host_units_seen" "$_host_now"; fi
@@ -2051,10 +2036,9 @@ _summary_tmp=$(safe_mktemp)
     printf "Fleet pulse: %s — %s\n" "$fleet" "$ts"
     printf "%-12s %-8s %-18s %s\n" "BOT" "SESSION" "SERVICE" "ALERTS"
     printf "%-12s %-8s %-18s %s\n" "---" "-------" "-------" "------"
-    for _s_bot_dir in "$BOTS_DIR"/*/; do
+    for _s_bot_dir in "${sweep_dirs[@]}"; do
         [ -d "$_s_bot_dir" ] || continue
         _s_bid=$(basename "$_s_bot_dir")
-        bot_in_fleet "$_s_bid" "$declared_bots" || continue
         if bot_planned_restart "$_s_bot_dir"; then
             printf "%-12s %-8s %-18s %s\n" "$_s_bid" "restart" "restarting" "restarting for an update; back on its own"
             continue
@@ -2145,6 +2129,7 @@ _summary_tmp=$(safe_mktemp)
 } > "$_summary_tmp" && mv "$_summary_tmp" "$_summary_file"
 _events_reader_guard || true
 
+_claudlobby_sweep_current
 cat "$_summary_file"
 
 if [ "$_overdue_reader_rc" -eq 0 ] && [ "$_EVENTS_SOURCE" = plane ]; then

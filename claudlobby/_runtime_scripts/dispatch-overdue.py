@@ -315,7 +315,14 @@ def _classify_all(
     spawn_cache: dict[str, int | None] = {}
     with _session(plane, fleet, root) as p:
         out: dict[str, list[tuple[int, int, int, str, str, str]]] = {}
+        # A previously registered actor may still have a folder. Only the
+        # admitted pulse may narrow this scan, before even reading .spawn.
+        published = None
+        if os.environ.get("CLAUDLOBBY_PRIVATE_PULSE_RUNTIME") == "1" and os.environ.get("CLAUDLOBBY_SWEEP_GENERATION"):
+            published = set(os.environ["CLAUDLOBBY_SWEEP_BOTS"].splitlines())
         for bot, entry in sorted(p.roster.items()):
+            if published is not None and bot not in published:
+                continue
             for da, exp, elapsed, tid, asg, verdict in p.pr.past_due_rows(
                     p.conn, p.fleet, bot, now=now, max_age=max_age, progress_grace=grace, entry=entry):
                 # Orphan split (#835). Only a row with a legacy id can orphan: an
