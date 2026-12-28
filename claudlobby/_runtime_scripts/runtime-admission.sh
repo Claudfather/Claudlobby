@@ -22,8 +22,8 @@ native_admission() {
         exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock" || return 7
     fi
     local git_rc
-    # During restore only, the launcher returns the approved checkout allowlist.
-    if _NATIVE_ADMISSION_MCP=$(
+    # Only the installed launcher decides whether this is a restore.
+    if _NATIVE_ADMISSION_MODE=$(
         trap - ERR
         export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
         exec "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-shell acquire \

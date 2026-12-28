@@ -1393,8 +1393,8 @@ def _native_shell(installation, arguments, environment):
             if python.parent.resolve() != python.parent or not python.is_file() or not os.access(python, os.X_OK):
                 raise InstallationError("recorded runtime Python is unavailable")
             if operation == "start-bot" and _restoring_settings(update):
-                allow = _restored_start(installation, update, directory, environment)
-                print(json.dumps(allow, separators=(",", ":")))
+                _restored_start(installation, update, directory, environment)
+                print("restore")
             return 0
         except BaseException:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1662,13 +1662,16 @@ def _restoring_settings(record):
 
 
 def _restored_start(installation, record, directory, environment):
-    """Recheck the selected account and return only the checkout grants from verified bytes."""
+    """Verify the specific bot's selected account and published files before launch."""
     render = installation.data_root / "state/update-work/render/render.json"
     raw = _path(render).read_bytes()
     if hashlib.sha256(raw).hexdigest() != record["config_fingerprint"]:
         raise FencedError("cannot verify the approved settings during restore")
     account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
-    policy = json.loads(raw)["inputs"][str(account)]["state"]
+    plan = json.loads(raw)
+    if plan["effects"]["restore_accounts"][str(directory)] != str(account):
+        raise FencedError("selected account changed during restore")
+    policy = plan["inputs"][str(account)]["state"]
     resolved = account.resolve()
     expected = policy["node"]
     target = os.readlink(account) if account.is_symlink() else None
@@ -1679,16 +1682,10 @@ def _restored_start(installation, record, directory, environment):
     if expected["kind"] != "absent" or resolved.exists() or resolved.is_symlink():
         _check_restored_file(resolved, expected, "account settings")
 
-    allow = None
     for output in record["candidate_config"]["owned_outputs"]:
         path, expected = Path(output["target"]), output["state"]
         if expected["kind"] == "file" and path.is_relative_to(directory):
-            content = _check_restored_file(path, expected, "bot settings")
-            if path == directory / ".claude/settings.local.json":
-                allow = json.loads(content).get("enabledMcpjsonServers", [])
-    if not isinstance(allow, list):
-        raise FencedError("cannot verify checkout permissions during restore")
-    return allow
+            _check_restored_file(path, expected, "bot settings")
 
 
 def _check_maintenance(installation: Installation, *, native=False) -> dict | None:

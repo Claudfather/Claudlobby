@@ -257,9 +257,7 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
     builder = ConfigPlanBuilder(installation.data_root, effects={})
     _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
                           validation_warning=validation_warning, declaration_edit=declaration_edit,
-                          published_review=published_review)
-    if update_intent is not None:
-        builder.effects["update_intent"] = update_intent
+                          published_review=published_review, update_intent=update_intent)
     return builder.freeze(revision)
 
 
@@ -297,7 +295,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
 
 
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
-                          published_review=None):
+                          published_review=None, update_intent=None):
     """Render the managed Git candidate using final runtime paths."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
@@ -330,6 +328,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     contexts = []
     guard_manifests = []
     source_digests = {}
+    accounts = {}
     levels, tier_order = {}, {}
 
     def resolve(paths, name=None, bots=()):
@@ -368,7 +367,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         if not (paths.overlay_templates / "claude.md.j2").is_file():
             builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
-            builder.input(compose.account_settings_path(bot, context.fleet, paths))
+            account = compose.account_settings_path(bot, context.fleet, paths)
+            builder.input(account)
+            accounts[str(paths.bot_runtime(bot.bot_id))] = str(account)
             if bot.voice and (voice := paths.find_voice_file(bot.voice)):
                 builder.input(voice)
         # Before the checks, which read these files too and would refuse in other words.
@@ -414,6 +415,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         # renders again for a change before its approval, and publishes what was approved after it.
         "switches": {"host": switches.pop(None), "fleets": switches},
     }
+    if update_intent is not None:
+        builder.effects.update(update_intent=update_intent, restore_accounts=accounts)
     committed_trees = {}
     if edited_path is not None:
         builder.effects["authored_edit"] = str(edited_path)

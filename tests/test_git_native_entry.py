@@ -442,7 +442,8 @@ read -r finish
     return installation, directory, environment, start
 
 
-@pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget", "pane"])
+@pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
+                                 "pane", "other_account", "missing_env", "missing_conf", "flags", "alias", "plugins"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
 
@@ -459,15 +460,23 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     if cut == "leaf":
         account.rename(account.with_suffix(".linked"))
         account.symlink_to("settings.linked")
-    builder = ConfigPlanBuilder(installation.data_root, ("example",), effects={})
-    builder.input(account)
-    rendered = builder.freeze(snapshot["revision"])
     checkout = directory / "projects/example"
     (checkout / ".git").mkdir(parents=True)
     trust = checkout / ".claude/settings.local.json"
     trust.parent.mkdir()
     original = b'{"enabledMcpjsonServers":["prior"]}'
     trust.write_bytes(original)
+    if cut == "alias":
+        account.unlink()
+        account.symlink_to(trust)
+    default = Path.home() / ".claude/settings.json"
+    selected = default if cut == "other_account" else account
+    builder = ConfigPlanBuilder(installation.data_root, ("example",),
+                                effects={"restore_accounts": {str(directory): str(selected)}})
+    builder.input(account)
+    if cut == "other_account":
+        builder.input(default)
+    rendered = builder.freeze(snapshot["revision"])
     settings = directory / ".claude/settings.local.json"
     settings.parent.mkdir()
     settings.write_bytes(b'{"enabledMcpjsonServers":["reviewed"]}')
@@ -486,24 +495,33 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     scripts = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
     script = (scripts / "start-bot.sh").read_text()
     admission = script[script.index("native_admission start-bot"):script.index("install_error_trap")]
-    pane = script[script.index("BOT_ENV_FILE="):script.index("# Resolve the Telegram token via")]
+    tiers = script[script.index("\nsource_env_tiered\n"):script.index("# Resolve the Telegram token from")]
+    pane = script[script.index("BOT_ENV_FILE="):script.index("\nTGTOKEOF") + len("\nTGTOKEOF")]
+    plugins = script[script.index('_plugin_failures=""'):script.index("# The last look at Claude")]
     command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))
     launch = script[script.index("# Startup may have waited"):script.index("# Spawn marker")]
+    if cut == "flags":
+        (directory / ".env").write_text("CLAUDE_FLAGS=--unexpected\n")
     process = start(CLAUDE_CONFIG_DIR=str(account.parent), COMMON=str(scripts / "lib-common.sh"),
                     CUT=cut, body="\n".join(["""set -euo pipefail
 . "$COMMON"
 . "$LIB_DIR/runtime-admission.sh"
 bot_session_spawn() {
     if [ "$CUT" = pane ]; then export CLAUDE_CONFIG_DIR="$BOT_DIR/other"; fi
+    if [ "$CUT" = missing_env ]; then rm "$BOT_ENV_FILE"; fi
+    if [ "$CUT" = missing_conf ]; then rm "$BOT_DIR/bot.conf"; fi
     /bin/bash -c "$3"
 }
-CLAUDE=/bin/echo SESSION_NAME=spawned TMUX_SOCKET=s TMUX_SESSION=example
-""", admission, 'seed_claude_profile "$BOT_DIR"', pane, command, """
+plugin_ensure() { touch "$BOT_DIR/plugin-call"; }
+_sb_plugin_startup_policy=manage
+if [ "$CUT" = plugins ]; then FLEET_PLUGINS_REQUIRED=example@test; fi
+CLAUDE=/bin/echo SESSION_NAME=spawned TMUX_SOCKET=s TMUX_SESSION=example CLAUDE_FLAGS=--approved
+""", admission, tiers, 'seed_claude_profile "$BOT_DIR"', pane, command, plugins, """
 touch "$CLAUDLOBBY_ROOT/acquired"
 read -r proceed
 seed_claude_profile "$BOT_DIR"
 """, launch]))
-    if cut != "before":
+    if cut not in {"before", "other_account", "flags"}:
         _await_native_shell(process, installation.data_root / "acquired")
         if cut == "retarget":
             replacement = link.with_name("other-account")
@@ -514,19 +532,20 @@ seed_claude_profile "$BOT_DIR"
         elif cut in {"account", "during"}:
             (account if cut == "account" else settings).write_bytes(other)
     output, errors = process.communicate("ready\n", timeout=10)
-    if cut in {"verified", "absent", "linked", "leaf"}:
-        assert (not account.exists() if cut == "absent" else account.read_bytes() == b"{}")
-        assert process.returncode == 0 and "spawned" in output, errors
-        assert json.loads(trust.read_bytes())["enabledMcpjsonServers"] == ["reviewed"]
+    assert not (directory / "plugin-call").exists()
+    if cut in {"verified", "absent", "linked", "leaf", "alias", "plugins"}:
+        assert process.returncode == 0 and "--approved --name spawned" in output, errors
     else:
-        assert trust.read_bytes() == original
-        assert process.returncode and "spawned" not in output and "settings changed" in errors, (output, errors)
-        if cut == "pane":
-            assert account.read_bytes() == b"{}"
-        elif cut == "retarget":
-            assert account.read_bytes() == b"{}" and link.resolve() == replacement
-        else:
-            assert (account if cut == "account" else settings).read_bytes() == other
+        assert process.returncode and "spawned" not in output and errors, (output, errors)
+    assert trust.read_bytes() == original
+    if cut == "absent":
+        assert not account.exists()
+    elif cut != "alias":
+        assert account.read_bytes() == (other if cut == "account" else b"{}")
+    if cut == "retarget":
+        assert link.resolve() == replacement
+    if cut in {"before", "during"}:
+        assert settings.read_bytes() == other
 
 
 def _await_native_shell(process, marker):

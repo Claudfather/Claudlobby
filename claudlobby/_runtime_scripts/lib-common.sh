@@ -946,19 +946,17 @@ seed_checkout_mcp_trust() {
     fi
 }
 
-# seed_all_checkouts <bot_dir> [verified_allowlist_json]
+# seed_all_checkouts <bot_dir>
 # Seed every projects/ checkout under a bot home with the bot composed MCP-trust
 # allowlist (see seed_checkout_mcp_trust). Reads the allowlist once. No-ops
 # cleanly when the bot has no projects/ dir, no checkouts, or nothing to trust.
 seed_all_checkouts() {
-    local bot_dir="$1" repo allowlist="${2:-}"
+    local bot_dir="$1" repo allowlist
     [ -d "$bot_dir/projects" ] || return 0
     # Bash 3.2 can fire the inherited ERR trap inside a substitution even
     # though the assignment is guarded. A missing allowlist is an expected
     # verdict, so guard the helper at the point where it returns that verdict.
-    if [ -z "$allowlist" ]; then
-        allowlist="$(_home_mcp_allowlist "$bot_dir" || true)"
-    fi
+    allowlist="$(_home_mcp_allowlist "$bot_dir" || true)"
     [ -n "$allowlist" ] || return 0
     for repo in "$bot_dir"/projects/*/; do
         [ -d "$repo/.git" ] || continue
@@ -8657,8 +8655,9 @@ seed_account_onboarding() {
 # in Claude's own files. Never fatal: a start that could enter nothing says so on
 # stderr and goes on.
 seed_claude_profile() {
-    # A restore must leave the approved account settings (even absence) intact.
-    if [ -z "${_sb_restore_account:-}" ]; then seed_permission_consent; fi
+    # A restore resumes an established session without modifying its account.
+    [ -z "${_sb_restore_account:-}" ] || return 0
+    seed_permission_consent
     seed_workspace_trust "$1"
     seed_account_onboarding
 }
