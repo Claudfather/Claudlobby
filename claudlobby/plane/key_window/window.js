@@ -68,8 +68,9 @@ const whose = () => page.bot ? `${page.bot} alone, in ${page.team}` : page.team;
 
 const UNDER_WAY = new Set(["started", "checking", "saving", "restarting"]);
 
+/** It takes along nothing that another web app on this computer has left in the browser: the door refuses a request with that. */
 async function post(body, more = {}) {
-  const answer = await fetch("/key/window", {method: "POST", cache: "no-store", body: JSON.stringify(body),
+  const answer = await fetch("/key/window", {method: "POST", cache: "no-store", credentials: "omit", body: JSON.stringify(body),
     headers: {"Content-Type": "application/json", "X-Key-Window": token}, ...more});
   if (answer.status === 403) return {state: "ended"};
   if (answer.status === 400) return {state: "unopened"};
