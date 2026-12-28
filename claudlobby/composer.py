@@ -830,7 +830,8 @@ def _compose_login_gitconfig(bot: BotConfig, paths: Paths, logins: github_login.
         return out + "\n# App commit identity, AFTER the operator include, so these keys win.\n" + _gh_app_user_block(bot)
     if bot.projects:
         out += _project_identity_block(bot, fleet_name)
-    return out + "".join(_app_identity_includes(owner, github_login.GITHUB) for owner in (_app_owners(bot) if app else ()))
+    return out + "".join(_app_identity_includes(name, github_login.GITHUB)
+                         for owner in (_app_owners(bot) if app else ()) for name in github_login.spelt(owner))
 
 
 def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None = None) -> str | None:

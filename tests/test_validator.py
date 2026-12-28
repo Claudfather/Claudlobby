@@ -2524,15 +2524,16 @@ class TestGithubAppWarnings:
 class TestGithubLineWarnings:
     """What a bot with a login on its ``github`` line is missing: always a warning, never an error."""
 
-    def _said(self, fleet_dir, tmp_path, monkeypatch, login, owners=None, *, app=None, git="", env=None):
+    def _said(self, fleet_dir, tmp_path, monkeypatch, login, owners=None, *, app=None, git="", system="", env=None):
         from claudlobby.config import ConnectorEntry
         import claudlobby.composer as comp
 
         operator = tmp_path / "op.gitconfig"
         operator.write_text(git)
         monkeypatch.setattr(comp, "_operator_gitconfig", lambda: operator)
+        (tmp_path / "system.gitconfig").write_text(system)
         for name, value in {"GITHUB_PAT": "ghp_test123", "TELEGRAM_TOKEN_LEAD": "123:abc", "TELEGRAM_TOKEN_WORKER1": "456:def",
-                            **(env or {})}.items():
+                            "GIT_CONFIG_SYSTEM": str(tmp_path / "system.gitconfig"), **(env or {})}.items():
             monkeypatch.setenv(name, value)
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         fleet.bots["lead"].connectors = [ConnectorEntry("github", server=False, login=login, owners=owners or {})]
@@ -2581,14 +2582,18 @@ class TestGithubLineWarnings:
                           git=self.PERSON + f'[url "{target}"]\n\tinsteadOf = https://github.com/Mid/\n')
         assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
 
-    @pytest.mark.parametrize("login, owners, rewritten, defeated", [
-        (APP, {}, "", False), (COMPUTER, {"OneOrg": APP}, "OneOrg/", False), (APP, {"OneOrg": COMPUTER}, "OneOrg/site", False),
-        (APP, {}, "OneOrg/", True), (COMPUTER, {"OneOrg": APP}, "OneOrg/site", True), (COMPUTER, {"OneOrg": APP}, "Third/", False)])
+    @pytest.mark.parametrize("login, owners, rewritten, persons, systems", [
+        (APP, {}, "", False, True), (COMPUTER, {"OneOrg": APP}, "OneOrg/", False, True),
+        (COMPUTER, {"OneOrg": APP}, "", False, False), (COMPUTER, {"OneOrg": APP}, "oneorg/x", True, True),
+        (APP, {"OneOrg": COMPUTER}, "OneOrg/site", False, False), (APP, {}, "OneOrg/", True, True),
+        (COMPUTER, {"OneOrg": APP}, "OneOrg/site", True, True), (COMPUTER, {"OneOrg": APP}, "Third/", False, False)])
     def test_a_rewrite_to_ssh_is_said_where_it_counts_before_a_token(
-            self, fleet_dir, tmp_path, monkeypatch, login, owners, rewritten, defeated):
-        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners,
-                          git=self.PERSON + f'[url "git@github.com:{rewritten}"]\n\tinsteadOf = https://github.com/{rewritten}\n')
-        assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
+            self, fleet_dir, tmp_path, monkeypatch, login, owners, rewritten, persons, systems):
+        """Git reads the system-wide settings before the bot's own, and the person's after them."""
+        rewrite = f'[url "git@github.com:{rewritten}"]\n\tinsteadOf = https://github.com/{rewritten}\n'
+        for where, defeated in ({"git": self.PERSON + rewrite}, persons), ({"git": self.PERSON, "system": rewrite}, systems):
+            said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, **where)
+            assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated, where
 
 
 class TestExpertiseGrantValidation:

@@ -806,7 +806,7 @@ class ConnectorEntry:
     name: str
     instances: list[str] = field(default_factory=lambda: ["default"])
     server: bool = True
-    #: Of ``github`` alone. A line can name only ``owners``: then ``login`` is None, and the team's counts.
+    #: Of ``github`` alone, as are ``owners``.
     login: Login | None = None
     owners: dict[str, Login] = field(default_factory=dict)
 
@@ -1481,7 +1481,7 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
             raise ValueError(f"{where}: entry {number} of `connectors:` can't be read. Write `posthog`, or "
                              "`gws: {instances: [work]}` for its accounts, or `notion: {server: false}` for the guide alone")
         entries.append(ConnectorEntry(name, list(more.get("instances", ["default"])), more.get("server", True)))
-    if len([entry for entry in entries if entry.login or entry.owners]) > 1:
+    if len([entry for entry in entries if entry.login]) > 1:
         raise ValueError(f"{where}: two lines of `connectors:` name a GitHub login. Write one `github` line")
     return entries
 
@@ -1489,10 +1489,11 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
 def _github_line(more: dict, *, where: str) -> ConnectorEntry:
     """A ``github`` line that names whose login the bot has. Neither message says what stands there: it can be a key."""
     owners = more.get("owners", {})
-    if (not set(more) <= {"login", "owners"} or not isinstance(owners, dict) or not (owners or "login" in more)
+    if ("login" not in more or not set(more) <= {"login", "owners"} or not isinstance(owners, dict)
             or not all(isinstance(one, str) for one in owners)):
         raise ValueError(f"{where} can't be read. Write `github: {{login: app}}`, or with other logins for some owners "
-                         "`github: {login: computer, owners: {OneOrg: app}}`")
+                         "`github: {login: computer, owners: {OneOrg: app}}`. `login:` always stands there: it is the login "
+                         "for every other owner, and none is taken that nobody chose")
     read = {}
     for number, (owner, login) in enumerate(owners.items(), 1):
         _check_org_name(owner, where=where, field=f"owner {number}")
@@ -1503,7 +1504,7 @@ def _github_line(more: dict, *, where: str) -> ConnectorEntry:
     if len({owner.lower() for owner in read}) < len(read):
         raise ValueError(f"{where} names an owner twice, since GitHub makes no difference between capitals and small letters")
     return ConnectorEntry("github", server=False, owners=read,
-                          login=_github_login(more["login"], where=f"{where}: `login`") if "login" in more else None)
+                          login=_github_login(more["login"], where=f"{where}: `login`"))
 
 
 def _github_login(raw: Any, *, where: str) -> Login:
@@ -1511,7 +1512,7 @@ def _github_login(raw: Any, *, where: str) -> Login:
         return Login(raw)
     key = raw.get("key") if isinstance(raw, dict) and len(raw) == 1 else None
     # A token is a valid name too, and would then stand in a file that others can read.
-    if isinstance(key, str) and SHELL_IDENT_RE.match(key) and not key.lower().startswith(_GITHUB_TOKEN_PREFIXES):
+    if isinstance(key, str) and SHELL_IDENT_RE.match(key) and not _GITHUB_TOKEN_RE.match(key):
         return Login("key", key)
     raise ValueError(f"{where} must be `computer`, `app` or `{{key: NAME}}`, where NAME is the name of a saved key and never "
                      "the key itself")
@@ -1525,16 +1526,14 @@ def _merge_connectors(*lists: list[ConnectorEntry]) -> list[ConnectorEntry]:
     """One entry a connector, in the order of the names, so the order of a list means nothing. It has its server when
     one of its entries has, with the instances of the first that does.
 
-    A ``github`` line with a login brings no server, since that would be a second login. The last login counts, the bot's
-    before the team's, and so for each owner."""
+    A ``github`` line with a login brings no server, since that would be a second login. The bot's takes the place of the
+    team's, whole, so either says by itself what every owner has."""
     entries, merged = list(chain.from_iterable(lists)), {}
     for entry in entries:
         if entry.name not in merged or entry.server and not merged[entry.name].server:
             merged[entry.name] = entry
-    if lines := [entry for entry in entries if entry.login or entry.owners]:
-        owners = {owner.lower(): (owner, login) for entry in lines for owner, login in entry.owners.items()}
-        merged["github"] = ConnectorEntry("github", server=False, owners=dict(owners.values()),
-                                          login=next((entry.login for entry in reversed(lines) if entry.login), None))
+    if lines := [entry for entry in entries if entry.login]:
+        merged["github"] = lines[-1]
     return sorted(merged.values(), key=lambda entry: entry.name)
 
 
@@ -1705,9 +1704,10 @@ def _coerce_scope(raw: dict | None) -> ScopeConfig | None:
     )
 
 
-# GitHub's documented token prefixes. A token is a valid shell identifier, so
-# this is the only way to tell a pasted secret from an env var name.
-_GITHUB_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
+# GitHub's documented token prefixes, and the 40 hex digits of a token from
+# before them. A token can be a valid shell identifier, so this is the only way
+# to tell a pasted secret from an env var name.
+_GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_|github_pat_|[0-9a-f]{40}\Z", re.IGNORECASE)
 
 # GitHub org/user login charset (GitHub's own rule: alphanumerics and single
 # hyphens, no leading/trailing/double hyphen). An org name is interpolated
@@ -1801,7 +1801,7 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
         # pass as a "name" and then be interpolated verbatim into the composed,
         # world-readable .gitconfig. Refuse the known GitHub token prefixes —
         # the one place a leak could be introduced by a plausible typo.
-        if env_name.lower().startswith(_GITHUB_TOKEN_PREFIXES):
+        if _GITHUB_TOKEN_RE.match(env_name):
             raise ValueError(
                 f"{where}: git_credentials['{shown_key(org)}'] looks like a TOKEN VALUE, not "
                 f"an env var name. Put the value in .env and name the var here"
@@ -1837,12 +1837,7 @@ def _check_token_env(raw: object, *, where: str) -> None:
 
 
 def _one_github_login(bot: BotConfig) -> BotConfig:
-    """``bot``, refused when its ``github`` line names its login and another setting names one too, or when it names one
-    for some owners alone: any other login for the rest would be a guess, and could reach more than the bot had."""
-    if any(entry.owners and not entry.login for entry in bot.connectors):
-        raise ValueError(f"bot '{bot.bot_id}': its `github` line names a login for some owners and none for the rest. Write "
-                         "`login:` beside `owners:`, there or in `defaults:`, with `app` for the team's GitHub App or "
-                         "`computer` for this computer's own sign-in")
+    """``bot``, refused when its ``github`` line names its login and another setting names one too."""
     if github_login.named(bot) is None:
         return bot
     second = [what for what, there in (

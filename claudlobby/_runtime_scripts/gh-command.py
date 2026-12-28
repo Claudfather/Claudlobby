@@ -88,7 +88,7 @@ _VALUES = {
         " visibility"
     ),
     ("repo", "clone"): "u:upstream-remote-name",
-    ("repo", "fork"): "fork-name org remote-name",
+    ("repo", "fork"): "fork-name remote-name",
     ("repo", "view"): "b:branch q:jq json t:template",
     ("repo", "list"): "q:jq json l:language L:limit t:template topic visibility",
     ("discussion", "comment"): "b:body F:body-file",
@@ -101,19 +101,6 @@ _VALUES = {
     ),
 }
 _ALIASES = {"new": "create", "ls": "list"}
-# group -> its flag that names an owner
-_OWNER_FLAG = {
-    "attestation": "o:owner",
-    "codespace": "o:org",
-    "extension": "owner",
-    "project": "owner",
-    "ruleset": "o:org",
-    "search": "owner",
-    "secret": "o:org",
-    "skill": "owner",
-    "status": "o:org",
-    "variable": "o:org",
-}
 # group -> its verbs whose first word is a repository. A bare name is one of the account's own.
 _REPOSITORY_WORD = {
     "extension": {"install"},
@@ -167,7 +154,9 @@ def _value_flags(group: str, verb: str) -> tuple[dict[str, str], set[str]]:
     if spec is None:
         spec = " ".join(s for (g, _), s in _VALUES.items() if g == group)
     if group not in ("api", "gist"):
-        spec += f" R:repo {_OWNER_FLAG.get(group, '')}"
+        # In all of gh these name a repository and its owner, but for the -o of `repo read-file`, which is a file. So a
+        # command that isn't in the table is still about the owner it names.
+        spec += " R:repo owner " + ("org" if group == "repo" else "o:org")
     return _table(spec)
 
 
@@ -448,7 +437,11 @@ def _owner_of(text: str) -> str:
 
 
 def _owner_here(here: str, env_repo: str | None) -> str:
-    """The owner of the repository gh takes when a call names none, or "" where there is none."""
+    """The owner of the repository gh takes when a call names none, or "" where there is none.
+
+    ``checkout_repo`` names the repository of a write for the guard and the signer, by the addresses of github.com alone,
+    and "" where it can't. Here an SSH name such as ``github.com-work`` counts too, since gh asks ssh what it stands for,
+    and a git that doesn't answer ends the call."""
     if env_repo:
         return _owner_of(env_repo)
     remotes, marks = git(here, "remote", "-v"), git(here, "config", "--get-regexp", r"^remote\..*\.gh-resolved$")

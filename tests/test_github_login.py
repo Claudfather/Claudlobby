@@ -23,8 +23,8 @@ from claudlobby import composer
 from claudlobby.config import load_fleet
 from claudlobby.connectors import of_origin, title
 from claudlobby.credentials import declared_by_bot, declared_for_fleet
-from claudlobby.github_login import APP, COMPUTER, Login, Logins, named, of_gh, of_git
-from tests.conftest import _write_exec, load_lib_module, make_paths
+from claudlobby.github_login import APP, COMPUTER, Login, Logins, git_part, named, of_gh, of_git
+from tests.conftest import _write_exec, git_isolation_env, load_lib_module, make_paths
 
 NATIVE = Path(__file__).parents[1] / "claudlobby" / "_runtime_scripts"
 MAIN, OTHER = {"key": "MAIN_KEY"}, {"key": "OTHER_KEY"}
@@ -99,10 +99,10 @@ class Signs:
             if text is not None:
                 (self.bot_dir / name).write_text(text)
         (self.bot_dir / "tools" / "gh").chmod(0o755)
-        self.env = {
+        self.env = git_isolation_env(self.person, {
             **{name: name for name in KEYS}, "HOME": str(self.home), "BOT_DIR": str(self.bot_dir),
-            "CLAUDLOBBY_NATIVE_DIR": str(native), "PATH": f"{real}:/usr/bin:/bin:/usr/sbin:/sbin", "GIT_CONFIG_SYSTEM": "/dev/null",
-            "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": str(real / "ask"), "GIT_CONFIG_GLOBAL": str(self.person)}
+            "CLAUDLOBBY_NATIVE_DIR": str(native), "PATH": f"{real}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "GIT_ASKPASS": str(real / "ask")})
 
     def run(self, command: str, stdin: str = "", cwd: Path | None = None) -> subprocess.CompletedProcess:
         """``command`` in the bot's shell, as it is after a start: the keys' files first, then ``bot.conf``."""
@@ -169,7 +169,9 @@ LINES = {
 @pytest.mark.parametrize("line, wants", LINES.values(), ids=LINES)
 def test_gh_and_git_sign_in_with_the_login_that_the_line_names(signs, line, wants):
     bot = signs(line=line)
+    wants = wants | {owner.lower(): wants[owner] for owner in line.get("owners", {})}  # one owner, written in two ways
     assert (bot.gh(*wants), bot.git(*wants)) == (wants, wants)
+    assert "# call has the login that the bot's settings name, and no other." in (bot.bot_dir / "tools" / "gh").read_text()
     # A gist has the usual login, or none: an App has no gists.
     usual = wants["Any"]
     assert bot.git("someone", host="gist.github.com") == {"someone": "asked" if usual == "app" else usual}
@@ -255,6 +257,15 @@ def test_an_app_that_gives_no_token_stops_both_and_so_does_a_call_whose_owner_ca
     assert ran.returncode == 1 and not ran.stdout and "it could not be told whose repository this is about" in ran.stderr
 
 
+def test_an_owner_with_this_computers_login_where_no_gh_is_says_so(tmp_path):
+    (tmp_path / "config").write_text(git_part(Logins(APP, {"OneOrg": COMPUTER}), "crew", app_helper="", gh=None))
+    ran = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\npath=OneOrg/site.git\n\n",
+                         env=git_isolation_env(tmp_path / "config", GIT_ASKPASS="/bin/echo"), capture_output=True, text=True)
+    assert ran.returncode and not ran.stdout  # and nobody is asked for a password instead
+    assert ("This computer had no gh when this bot was set up, and its sign-in is the GitHub login of this bot for OneOrg. "
+            "A person installs gh, then updates the team") in ran.stderr
+
+
 def test_git_names_the_key_that_github_refused(signs):
     bot = signs(line={"login": "computer", "owners": {"OneOrg": MAIN}})
     refused = "protocol=https\nhost=github.com\npath=OneOrg/site.git\nusername=x-access-token\npassword=MAIN_KEY\n\n"
@@ -275,7 +286,8 @@ def test_git_names_the_key_that_github_refused(signs):
 def test_a_commit_has_the_apps_name_where_the_app_signs_in(signs, line, projects, ours, theirs):
     project = {"projects": [{"name": "site", "origin": {"github": "OneOrg/site"}}]} if projects else {}
     bot = signs({"github_app": WHO, **project}, line=line)
-    wants = {f"{way}{owner}/site.git": email for owner, email in (("OneOrg", ours), ("Third", theirs)) for way in SSH[::2]}
+    wants = {f"{way}{owner}/site.git": email for owner, email in (("OneOrg", ours), ("oneorg", ours), ("Third", theirs))
+             for way in SSH[::2]}
     said = bot.run("git init -q at && cd at && cp .git/config ../plain\n" + "".join(
         f"cp ../plain .git/config && printf '[remote \"origin\"]\\n\\turl = {address}\\n' >> .git/config && git config user.email\n"
         for address in wants)).stdout
@@ -289,24 +301,19 @@ def _line(**more) -> dict:
     return {"connectors": [{"github": more}]}
 
 
-def test_a_bots_own_line_counts_before_the_teams(tmp_path):
-    team = _line(login="app", owners={"OneOrg": MAIN, "Kept": "computer"})
-    assert named(_read(tmp_path, {}, team)) == Logins(APP, {"OneOrg": Login("key", "MAIN_KEY"), "Kept": COMPUTER})
+def test_a_bots_own_line_takes_the_place_of_the_teams(tmp_path):
+    team = _line(login="app", owners={"OneOrg": MAIN, "TwoOrg": "computer"})
+    teams = Logins(APP, {"OneOrg": Login("key", "MAIN_KEY"), "TwoOrg": COMPUTER})
+    assert named(_read(tmp_path, {}, team)) == named(_read(tmp_path, {"connectors": ["github"]}, team)) == teams
     own = named(_read(tmp_path, _line(login=OTHER, owners={"oneorg": "app"}), team))
-    assert own == Logins(Login("key", "OTHER_KEY"), {"oneorg": APP, "Kept": COMPUTER})
-    # Only what the line says itself is another: a login is never widened by a line that names none.
-    assert named(_read(tmp_path, _line(owners={"New": MAIN}), team)).usual == APP
-    assert named(_read(tmp_path, {"connectors": ["github"]}, team)).usual == APP
+    assert own == Logins(Login("key", "OTHER_KEY"), {"oneorg": APP})
 
 
 def test_a_login_for_some_owners_alone_is_refused(tmp_path):
     """A team whose GitHub App was the login for everything would have this computer's sign-in, and nobody told."""
     some = _line(owners={"New": "computer"})
-    for bot, team in ((some, {}), (some, {"github_app": WHO}), ({**some, "github_app": WHO}, {}), ({}, some),
-                      ({**some, "env": {"GH_TOKEN": "x"}}, {}), (some, {"connectors": ["github"]}),
-                      ({"connectors": ["github"]}, some), ({"github_app": WHO}, some)):
-        assert "`github` line names a login for some owners and none for the rest" in _refusal(tmp_path, bot, team)
-    assert named(_read(tmp_path, _line(login="app"), some)) == Logins(APP, {"New": COMPUTER})
+    for bot, team in (some, {}), (some, {"github_app": WHO}), (some, _line(login="app")), ({}, some), ({"github_app": WHO}, some):
+        assert "`login:` always stands there" in _refusal(tmp_path, bot, team)
 
 
 def test_a_line_with_a_login_brings_no_github_server(tmp_path):
@@ -337,20 +344,21 @@ def test_a_mistyped_key_is_refused_with_how_the_line_is_written(tmp_path):
     said = [(line, _refusal(tmp_path, _line(**line)), right) for line, right in (
         ({"logn": "app"}, "Write `github: {login: app}`"), ({"owner": {"OneOrg": "app"}}, "Write `github: {login: app}`"),
         ({"login": "app", "owner": {"OneOrg": "app"}}, "Write `github: {login: app}`"),
-        ({"login": {"ky": "MAIN_KEY"}}, "`{key: NAME}`"), ({"owners": {"OneOrg": {"ky": "MAIN_KEY"}}}, "`{key: NAME}`"))]
+        ({"login": {"ky": "MAIN_KEY"}}, "`{key: NAME}`"),
+        ({"login": "app", "owners": {"OneOrg": {"ky": "MAIN_KEY"}}}, "`{key: NAME}`"))]
     assert [(line, its) for line, its, right in said if right not in its] == []
 
 
 def test_a_token_in_the_line_is_refused_and_not_repeated(tmp_path):
     said = [(token, _refusal(tmp_path, _line(**line)))
-            for token in ("ghp_madeupmadeup0001", "github_pat_madeup0002", "gho_madeup0003")
+            for token in ("ghp_madeupmadeup0001", "github_pat_madeup0002", "gho_madeup0003", "bad0" * 10)
             for line in ({"login": {"key": token}}, {"login": "app", "owners": {"OneOrg": {"key": token}}})]
-    assert [(token, its) for token, its in said if "never the key itself" not in its or "madeup" in its] == []
+    assert [(token, its) for token, its in said if "never the key itself" not in its or token in its] == []
 
 
 def test_two_lines_that_name_a_login_are_refused(tmp_path):
     with pytest.raises(ValueError, match="two lines of `connectors:` name a GitHub login"):
-        _read(tmp_path, {"connectors": [{"github": {"login": "app"}}, {"github": {"owners": {"OneOrg": "computer"}}}]})
+        _read(tmp_path, {"connectors": [{"github": {"login": "app"}}, {"github": {"login": "computer"}}]})
 
 
 def test_an_older_setting_beside_the_line_is_refused(tmp_path):
@@ -387,9 +395,9 @@ def _all(usual: str, **owners: str) -> dict[str, str]:
     return {"Any": usual, "OneOrg": usual, "TwoOrg": usual, **owners}
 
 
-# Each older setting, what gh and git sign in with by it, the line in its place, and what both sign in with by that. The line
-# has the login that git had, and "asked" says that something is another one afterwards: gh's login, or a GitHub server that
-# posted with its own.
+# Each older setting, what gh and git sign in with by it, the line in its place (#3402, step 24), and what both sign in with by
+# that. The bot has repositories of OneOrg and TwoOrg. "asked" says that something is another one afterwards: a login, or a
+# GitHub server that posted with its own.
 OLDER = {
     "nothing": ({}, _all("computer"), _all("computer"), {"login": "computer"}, _all("computer"), ""),
     "the guide alone": ({"integrations": ["github"]}, _all("computer"), _all("computer"), {"login": "computer"},
@@ -406,10 +414,10 @@ OLDER = {
                               {"login": "computer"}, _all("computer"), ""),
     "the app and the server": ({"github_app": WHO, "mcp": ["github"]}, _all("app"), _all("app"), {"login": "app"}, _all("app"),
                                "asked"),
-    "the app's server alone": ({"mcp": ["github-app"]}, _all("computer"), _all("computer"), {"login": "computer"},
-                               _all("computer"), "asked"),
+    "the app's server alone": ({"mcp": ["github-app"]}, _all("computer"), _all("computer"), {"login": "app"}, _all("app"),
+                               "asked"),
     "the app for some": ({"github_app": {**WHO, "orgs": ["OneOrg"]}}, _all("app"), _all("computer", OneOrg="app"),
-                         {"login": "computer", "owners": {"OneOrg": "app"}}, _all("computer", OneOrg="app"), "asked"),
+                         {"login": "app", "owners": {"TwoOrg": "computer"}}, _all("app", TwoOrg="computer"), "asked"),
     "a key for some": ({"git_credentials": {"OneOrg": "MAIN_KEY"}}, _all("computer"), _all("computer", OneOrg="MAIN_KEY"),
                        {"login": "computer", "owners": {"OneOrg": MAIN}}, _all("computer", OneOrg="MAIN_KEY"), "asked"),
     "the app, and a key for some": (
@@ -417,8 +425,8 @@ OLDER = {
         {"login": "app", "owners": {"OneOrg": MAIN}}, _all("app", OneOrg="MAIN_KEY"), "asked"),
     "the app and a key, each for some": (
         {"github_app": {**WHO, "orgs": ["OneOrg", "TwoOrg"]}, "git_credentials": {"OneOrg": "MAIN_KEY"}}, _all("app"),
-        _all("computer", OneOrg="MAIN_KEY", TwoOrg="app"), {"login": "computer", "owners": {"OneOrg": MAIN, "TwoOrg": "app"}},
-        _all("computer", OneOrg="MAIN_KEY", TwoOrg="app"), "asked"),
+        _all("computer", OneOrg="MAIN_KEY", TwoOrg="app"), {"login": "app", "owners": {"OneOrg": MAIN}},
+        _all("app", OneOrg="MAIN_KEY"), "asked"),
 }
 
 
@@ -435,8 +443,8 @@ def test_what_an_older_setting_signs_in_with_and_what_the_line_in_its_place_does
         assert (told(of_gh(bot.bot)), told(of_git(bot.bot))) == (gh, git)
     # What the line gives is what gh and git do: see the test of the line itself.
     after = _read(tmp_path, _line(**line))
-    assert told(named(after)) == wants == git and not any(entry.server for entry in after.connectors)
-    assert (gh != wants or any(entry.server for entry in bot.bot.connectors)) == (asked == "asked")
+    assert told(named(after)) == wants and not any(entry.server for entry in after.connectors)
+    assert ((gh, git) != (wants, wants) or any(entry.server for entry in bot.bot.connectors)) == (asked == "asked")
 
 
 # --- whose repository a gh call is about ----------------------------------------------
@@ -454,6 +462,8 @@ CALLS = {
         "variable set URL --body https://github.com/OneOrg/x",
         "repo view",
         "repo deploy-key add keys/id.pub",
+        "repo read-file README.md -o OneOrg",
+        "not-known-yet list",
         "api repos/{owner}/{repo}/pulls",
         "api repos/:owner/:repo/pulls",
     ],
@@ -504,6 +514,9 @@ CALLS = {
         "api users/OneOrg",
         "api https://api.github.com/repos/OneOrg/x",
         "api -X POST repos/OneOrg/x/issues -f owner=Two",
+        "not-known-yet list --org OneOrg",
+        "not-known-yet new --owner=OneOrg x",
+        "not-known-yet view -R OneOrg/x 3",
     ],
     "": [
         "repo view mine",

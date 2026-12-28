@@ -5,7 +5,7 @@ both, and others for some owners. Without that the older settings count, ``githu
 which can give the two different ones. Whatever composes, checks or shows a login asks here, and for the line it is
 also here that both are told their login (``git_addresses``, ``git_part``, ``gh_part``).
 
-A login never stands in for another. When one fails, the command fails and says which.
+A login never stands in for another. When one fails, the command fails.
 """
 
 from __future__ import annotations
@@ -97,6 +97,12 @@ def _missing(key: str, owner: str, fleet: str) -> str:
                        f"A person sets it with: claudlobby --fleet {shlex.quote(fleet)} connector keys set {key}")
 
 
+def spelt(owner: str) -> tuple[str, ...]:
+    """How git is told an owner: as the settings write the name, and in small letters. GitHub and gh take capitals and small
+    letters for the same, git doesn't."""
+    return tuple(dict.fromkeys((owner, owner.lower())))
+
+
 def _ways(host: str) -> tuple[str, ...]:
     """The ways to write an address there, HTTPS first."""
     return f"https://{host}/", f"git@{host}:", f"ssh://git@{host}/"
@@ -112,7 +118,8 @@ def git_addresses(logins: Logins) -> str:
     every address becomes HTTPS. For an owner with this computer's sign-in beside another usual login it stays as it is.
 
     It stands before the person's own config, which can turn HTTPS into SSH, and the person's key would sign in there. Git
-    takes the longest prefix that fits, and of two that are as long the first.
+    takes the longest prefix that fits, and of two that are as long the first. The computer's system-wide config comes before
+    this one, so ``config validate`` names such a line there, and a longer one anywhere.
     """
     def rewrite(target: str, addresses) -> str:
         return f'\n[url "{target}"]\n' + "".join(
@@ -120,8 +127,9 @@ def git_addresses(logins: Logins) -> str:
 
     out = "".join(rewrite(ways[0], ways) for ways in (GITHUB, _GIST) if logins.usual != COMPUTER)
     for owner, login in logins.apart.items():
-        ways = [f"{way}{owner}/" for way in GITHUB]
-        out += "".join(rewrite(way, [way]) for way in ways) if login == COMPUTER else rewrite(ways[0], ways)
+        for name in spelt(owner):
+            ways = [f"{way}{name}/" for way in GITHUB]
+            out += "".join(rewrite(way, [way]) for way in ways) if login == COMPUTER else rewrite(ways[0], ways)
     return out
 
 
@@ -137,24 +145,30 @@ def git_part(logins: Logins, fleet: str, *, app_helper: str, gh: str | None) -> 
     def helper(owner: str, login: Login) -> str:
         if login == APP:
             return app_helper
+        if login == COMPUTER and gh:
+            return f"!env -u GH_TOKEN -u GITHUB_TOKEN {gh} auth git-credential"
         if login == COMPUTER:
-            return f"!env -u GH_TOKEN -u GITHUB_TOKEN {gh} auth git-credential" if gh else ""
-        script = (f'f() {{ case "$1" in get) if [ -n "${login.key}" ]; then echo username={TOKEN_USER}; '
-                  f'echo "password=${login.key}"; '
-                  f"else echo quit=1; echo {_missing(login.key, owner, fleet)} >&2; fi ;; "
-                  f"erase) echo 'GitHub refused {login.key}, the login of this bot{f' for {owner}' if owner else ''}' >&2 ;; "
-                  "esac; }; f")
+            no_gh = shlex.quote(f"This computer had no gh when this bot was set up, and its sign-in is the GitHub login of "
+                                f"this bot for {owner}. A person installs gh, then updates the team")
+            script = f'f() {{ if [ "$1" = get ]; then echo quit=1; echo {no_gh} >&2; fi; }}; f'
+        else:
+            script = (f'f() {{ case "$1" in get) if [ -n "${login.key}" ]; then echo username={TOKEN_USER}; '
+                      f'echo "password=${login.key}"; '
+                      f"else echo quit=1; echo {_missing(login.key, owner, fleet)} >&2; fi ;; "
+                      f"erase) echo 'GitHub refused {login.key}, the login of this bot{f' for {owner}' if owner else ''}' >&2 ;; "
+                      "esac; }; f")
         return '"!' + script.replace("\\", r"\\").replace('"', r'\"') + '"'
 
     def section(address: str, owner: str, login: Login) -> str:
-        return f'\n[credential "https://{address}{owner}"]\n\thelper =\n\thelper = {helper(owner, login)}\n'
+        return f'\n[credential "https://{address}"]\n\thelper =\n\thelper = {helper(owner, login)}\n'
 
     if logins.usual != COMPUTER:
         out = section("github.com", "", logins.usual) + section("gist.github.com", "", logins.usual)
     else:
         out = (f'\n# After what this computer has for git already.\n[credential "https://github.com"]\n'
                f'\thelper = {helper("", COMPUTER)}\n' if gh else "")
-    return out + "".join(section("github.com/", owner, login) for owner, login in logins.apart.items())
+    return out + "".join(section(f"github.com/{name}", owner, login)
+                         for owner, login in logins.apart.items() for name in spelt(owner))
 
 
 #: Mints a token for one call, or ends it: gh's own sign-in would be another identity.
