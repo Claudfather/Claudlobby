@@ -500,7 +500,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         overlays = [d for c in contexts for d in
                     (c.paths.overlay_library, c.paths.legacy_overlay_voices, c.paths.overlay_templates)]
         authored = {path for path in builder.inputs if any(Path(path).is_relative_to(d) for d in overlays)}
-        builder.effects["settings_sources"] = sorted(authored | copied_voices)
+        nested = {link for root in authored for link in builder.asset_links.get(root, ())}
+        builder.effects["settings_sources"] = sorted(authored | nested | copied_voices)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
     if published is not None:

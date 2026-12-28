@@ -1136,6 +1136,18 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     voice = manifest.parent / "custom.md"
     voice.write_text("## Voice: Example\nReviewed voice.\n")
     proposal["fleet"]["bots"]["engineer"]["voice"] = voice.name
+    if not live_charter:
+        # A linked skill's nested links are recorded outside the overlay.
+        skill = tmp_path / "notes"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: notes\n---\n# Notes\n")
+        helper = skill / "helper.md"
+        helper.write_text("Reviewed helper.")
+        (skill / "alias.md").symlink_to(helper.name)
+        link = manifest.parent / "library/skills/notes"
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(skill)
+        proposal["fleet"]["bots"]["engineer"]["skills"] = ["notes"]
     if live_charter:
         charter = manifest.parent / live_charter
         if charter != manifest:
@@ -1188,6 +1200,7 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
         case.settings.write_bytes(next_host)
         local_rule.write_text("# Local rule\nLater wording.\n")
         if not live_charter:
+            helper.write_text("Later helper.")
             voice.write_text("## Voice: Example\nLater voice.\n")
         if live_charter:
             assert set(plan.effects["restore_charters"].values()) == {str(charter)}
@@ -1211,6 +1224,8 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     assert manifest.read_bytes() == later and case.settings.read_bytes() == next_host
     assert "Later wording" in local_rule.read_text()
     assert "Later voice" in voice.read_text()
+    assert helper.read_text() == "Later helper."
+    assert (manifest.parent / "runtime/bots/engineer/.claude/skills/notes/alias.md").read_text() == "Reviewed helper."
     instructions = (manifest.parent / "runtime/bots/engineer/CLAUDE.md").read_text()
     assert "Reviewed voice" in instructions and "Later voice" not in instructions
     assert read_update(case.installation)["restart_notice"]["on"] is True

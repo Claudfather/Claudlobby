@@ -342,6 +342,7 @@ class ConfigPlanBuilder:
         self.fleets = tuple(sorted(fleets))
         self.effects = effects
         self.inputs: dict[str, dict] = {}
+        self.asset_links: dict[str, set[str]] = {}
         self.changes: dict[str, ConfigChange] = {}
         self.contents: dict[str, bytes] = {}
 
@@ -363,6 +364,8 @@ class ConfigPlanBuilder:
         """Use the same walk for the fingerprint and files, retaining logical link names."""
         capture = _AssetCapture(directory=True)
         self.input(path, capture=capture)
+        # Preserve the selecting directory even when a link was read outside it.
+        self.asset_links[str(_absolute(path))] = {str(link) for link, _ in capture.links}
         return capture.files
 
     def input_asset(self, path: Path) -> InputAsset:
