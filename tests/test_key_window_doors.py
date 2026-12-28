@@ -35,7 +35,7 @@ from tests.fixtures.fake_provider import fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY, OLD_KEY
 from tests.package_fixtures import source_package
 from tests.test_connector_keys import crew  # noqa: F401 - a fixture
-from tests.test_key_process import _until, start  # noqa: F401 - a fixture
+from tests.test_key_process import WAIT_S, _until, start  # noqa: F401 - a fixture
 from tests.test_plane_two_fleets import _seed
 
 ROW = {"fleet": FLEET, "bot": None, "key": KEY}
@@ -536,8 +536,8 @@ def _answer(messages: list[dict]) -> dict:
 def test_a_request_for_the_state_waits_for_the_next_one_and_holds_nothing_meanwhile(service, monkeypatch):
     """No place of the app's other requests, no look at whom Tailscale names, and none of the service's worker threads."""
     held = [service.begin(bot=bot) for bot in ("a", "b", "c")]
-    window, looks, jobs = service.app.key_window, [], []
-    verify, blocking = window.verify_principal, type(window)._blocking
+    window, looks, jobs, told = service.app.key_window, [], [], []
+    verify, blocking, tell = window.verify_principal, type(window)._blocking, Process.told
 
     async def looked(scope):
         looks.append("begins")
@@ -555,17 +555,29 @@ def test_a_request_for_the_state_waits_for_the_next_one_and_holds_nothing_meanwh
 
     monkeypatch.setattr(window, "verify_principal", looked)
     monkeypatch.setattr(type(window), "_blocking", counted)
+    monkeypatch.setattr(Process, "told", lambda self: told.append(self) or tell(self))
+    # On a slow computer, too, none of the three gives up while the test waits for the others.
+    monkeypatch.setattr(key_page, "WAIT_SECONDS", 3 * WAIT_S)
+    monkeypatch.setattr(keys.KeyWindowHTTP, "response_seconds", lambda *_a: 3 * WAIT_S)
 
     async def go():
         waiting = [asyncio.create_task(_raw(service, WINDOW_PATH, {"step": "state", "seen": 1}, Origin=HOST,
                                             **{"X-Key-Window": token})) for token, _process in held]
-        await asyncio.sleep(0.5)
-        assert not any(one.done() for one in waiting)
-        assert all(one.count("begins") == one.count("ends") for one in (looks, jobs)) and len(looks) == 6
-        assert [len(door._workers) for door in (service.app.connected_reads, service.app.connected_actions, window)] == [0, 0, 3]
-        for _token, process in held:
-            process.say({"state": "checked"})
-        return await asyncio.wait_for(asyncio.gather(*waiting), 2)
+
+        def all_wait_or_one_is_done() -> bool:
+            """A request asks its process again only while it waits."""
+            return any(one.done() for one in waiting) or all(told.count(process) > 1 for _token, process in held)
+
+        try:
+            await asyncio.to_thread(_until, all_wait_or_one_is_done, "three requests that wait")
+            assert not any(one.done() for one in waiting)
+            assert all(one.count("begins") == one.count("ends") for one in (looks, jobs)) and len(looks) == 6
+            doors = service.app.connected_reads, service.app.connected_actions, window
+            assert [len(door._workers) for door in doors] == [0, 0, 3]
+        finally:
+            for _token, process in held:
+                process.say({"state": "checked"})
+        return await asyncio.wait_for(asyncio.gather(*waiting), WAIT_S)
 
     assert [_answer(one) for one in asyncio.run(go())] == [{"state": "checked", "at": 2}] * 3
 
