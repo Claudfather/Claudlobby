@@ -403,4 +403,3 @@ def test_the_page_writes_text_only_keeps_nothing_and_asks_no_other_address():
     assert re.findall(r'(?:src|href)="([^"]+)"', html) == ["/key/window.css", "/key/window.js"]
     assert not re.search(r"<style|<script(?! src)|\son\w+=|style=", html) and html.count("@TOKEN@") == 1
     assert "url(" not in (FOLDER / "window.css").read_text() and "@import" not in (FOLDER / "window.css").read_text()
-
