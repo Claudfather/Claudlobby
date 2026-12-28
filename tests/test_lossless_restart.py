@@ -208,6 +208,39 @@ emit_fleet_event() { :; }
         judged = handoff_file.session_owned(bot, replaced) if named else bot / ".claude/session.md"
         assert [fields["handoff"] for _, fields in events] == ([] if sent else [str(judged)])
 
+    @pytest.mark.parametrize("saved", [True, False], ids=["session-md", "no-session-md"])
+    def test_a_start_that_was_not_told_which_handoff_to_judge_says_so_in_its_log(self, tmp_path, saved):
+        """It judges .claude/session.md then. The event names that file for a session without one of its own too, and
+        with no file there is no event, so only the log tells."""
+        bot, account, cli = tmp_path / "bot", tmp_path / "account", tmp_path / "cli"
+        (bot / ".claude").mkdir(parents=True)
+        (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
+        cli.write_text("#!/bin/sh\necho 'why there is no answer' >&2\nexit 3\n")
+        cli.chmod(0o755)
+        checkpoint = bot / ".claude/session.md"
+        if saved:
+            checkpoint.write_text(f"---\nlast_updated: {_iso(datetime.now(timezone.utc))}\n---\ncontext\n")
+        command = "/claudna:session resume --auto"
+        payloads, text, events = _startup_block(tmp_path, bot, account, mode="fresh", command=command, cli=cli)
+        assert (payloads, events) == (([command] if saved else []) + ["set +H; Authored startup."], [])
+        assert text.splitlines()[:2] == [
+            "why there is no answer",
+            f"handoff_files: no answer from _handoff-files resume; reading {checkpoint} alone"]
+
+    @pytest.mark.parametrize("age, command, reason", [
+        pytest.param(timedelta(days=2), "/claudna:session resume --auto", "too_old", id="too-old"),
+        pytest.param(timedelta(0), '/ab"sent:session', 'provider-absent:ab"sent', id="no-command"),
+    ])
+    def test_a_quote_or_a_backslash_in_what_an_event_names_does_not_spoil_it(self, tmp_path, age, command, reason):
+        bot, account = tmp_path / 'a "quoted" and back\\slashed folder' / "bot", tmp_path / "account"
+        (bot / ".claude").mkdir(parents=True)
+        (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
+        checkpoint = bot / ".claude/session.md"
+        checkpoint.write_text(f"---\nlast_updated: {_iso(datetime.now(timezone.utc) - age)}\n---\ncontext\n")
+        _, _, events = _startup_block(tmp_path, bot, account, mode="fresh", command=command)
+        assert [(kind, fields["reason"], fields["handoff"]) for kind, fields in events] == [
+            ("resume_skipped", reason, str(checkpoint))]
+
     def test_a_handoff_that_is_too_old_is_on_the_record_with_its_age_and_the_limit(self, tmp_path, scratch_plane_env):
         """#1638: a manager reads there why a bot started with nothing. The limit is the one in force, whichever way
         its number was written."""
