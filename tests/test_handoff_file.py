@@ -36,6 +36,13 @@ def _launch(bot: Path) -> str:
     return sid
 
 
+def _took_input(bot: Path) -> None:
+    """What Claude Code leaves once its session had a first input: the transcript."""
+    transcript = Path(native_session.read(bot)["transcript"])
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text("{}\n")
+
+
 def _save(path: Path, moment: datetime | None = None) -> Path:
     moment = moment or datetime.now(timezone.utc)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,9 +283,55 @@ def test_a_renewal_records_the_session_whose_handoff_the_fresh_one_resumes_from(
     assert handoff_file.resume(bot, second) == legacy  # the replaced session saved no file of its own
     own = _save(handoff_file.session_owned(bot, first))
     assert handoff_file.resume(bot, second) == own
+    _took_input(bot)
     third = native_session.renew(bot, "com.example.worker", bot / "tmp", account)["session_id"]
     assert native_session.predecessor(bot, third) == second
     assert handoff_file.resume(bot, second) == legacy  # a later renewal replaced the record
+
+
+def test_a_renewal_passes_over_a_session_that_took_no_input(tmp_path):
+    """Claude Code writes the transcript with the first input, so a session without one saved no
+    handoff. However many of them follow each other, the last handoff is still the one that is read."""
+    bot = _bot(tmp_path)
+    account = bot.parent / "account"
+    own = _save(handoff_file.session_owned(bot, _launch(bot)))
+    _took_input(bot)
+    for _ in range(3):
+        sid = native_session.renew(bot, "com.example.worker", bot / "tmp", account)["session_id"]
+        assert handoff_file.resume(bot, sid) == own
+    _took_input(bot)
+    legacy = _save(handoff_file.legacy(bot))
+    sid = native_session.renew(bot, "com.example.worker", bot / "tmp", account)["session_id"]
+    assert handoff_file.resume(bot, sid) == legacy  # this one replaced a session that was used
+
+
+def test_a_start_that_was_cut_off_does_not_lose_the_last_handoff(tmp_path):
+    """However often the start is cut off before its first input, and whether the next one comes
+    by itself or by `--fresh`, the new session reads the handoff of the last one that was used."""
+    bot = _bot(tmp_path)
+    label, tmpdir, account = "com.example.worker", bot / "tmp", bot.parent / "account"
+    own = _save(handoff_file.session_owned(bot, _launch(bot)))
+    _took_input(bot)
+    mark = tmp_path / "mark"
+    mark.touch()
+    seen = {native_session.renew(bot, label, tmpdir, account)["session_id"]}
+    for again in ("by itself", "--fresh", "by itself", "--fresh"):
+        value = native_session.read(bot)
+        native_session._write(bot, {**value, "process": "1700000000:4242", "pending": False}, expected=value)
+        if again == "--fresh":
+            native_session.renew(bot, label, tmpdir, account)
+        mode, sid = native_session.launch(bot, label, tmpdir, account, starting=mark)
+        assert mode == "fresh" and sid not in seen
+        assert handoff_file.resume(bot, sid) == own
+        seen.add(sid)
+
+
+def test_a_malformed_renewal_record_does_not_stop_a_renewal(tmp_path):
+    bot = _bot(tmp_path)
+    first = _launch(bot)
+    (bot / "data" / native_session.PREDECESSOR).write_bytes(b"{not json\n")
+    sid = native_session.renew(bot, "com.example.worker", bot / "tmp", bot.parent / "account")["session_id"]
+    assert native_session.predecessor(bot, sid) == first
 
 
 def test_a_renewal_with_no_receipt_records_nothing(tmp_path):

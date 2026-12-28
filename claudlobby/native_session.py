@@ -433,20 +433,57 @@ def renew(bot_dir, label, tmpdir, account):
     receipt is replaced only if it is still the one read here. The identity it
     replaces is recorded first (`predecessor`), so the fresh session's resume
     reads the handoff that session saved; a record whose new identity never
-    became current names no launch (#2924).
+    became current names no launch (#2924). A session without a transcript took
+    no input and saved no handoff, so the one it replaced is named again.
     """
     current = read(bot_dir)
     value = _new_session(bot_dir, label, tmpdir, account)
     if current is not None:
+        replaced = current["session_id"]
+        try:
+            if not _written(current):
+                replaced = predecessor(bot_dir, replaced) or replaced
+        except (NativeSessionError, OSError):
+            pass  # A record that cannot be read names nobody, and is replaced here.
         _replace(_path(bot_dir).with_name(PREDECESSOR),
-                 {"schema": 1, "session_id": value["session_id"], "predecessor": current["session_id"]},
+                 {"schema": 1, "session_id": value["session_id"], "predecessor": replaced},
                  ".native-session-predecessor-")
     _write(bot_dir, value, expected=current)
     return value
 
 
-def launch(bot_dir, label, tmpdir, account):
+def _cut_off(value, bot_dir, starting):
+    """Whether the start of this session ended before any input went in.
+
+    Claude Code writes the transcript with the first input, so a session that came up and was
+    given nothing has a recorded process and no transcript. start-bot.sh leaves *starting* from
+    before a new session exists until its own first input is in. The file counts by being
+    there: a power cut can leave it empty.
+    """
+    if value["process"] is None or value["checkpoint"] is not None or _written(value):
+        return False
+    try:
+        began = os.lstat(starting).st_mtime_ns
+    except FileNotFoundError:
+        return False
+    try:
+        return os.lstat(Path(bot_dir) / "data/.turn-input").st_mtime_ns <= began
+    except FileNotFoundError:
+        return True
+
+
+def launch(bot_dir, label, tmpdir, account, *, starting=None):
+    """Choose what a start begins with: ("fresh" or "resume", session ID).
+
+    *starting* is the file by which a fresh start says that its own first input is not in yet.
+    A session whose start was cut off there has nothing to continue, and Claude Code may
+    refuse its ID, so a new one takes its place, as with `--fresh`.
+    """
     value = read(bot_dir)
+    if value is not None:
+        _binding(value, bot_dir, label, tmpdir, account)
+        if starting is not None and _cut_off(value, bot_dir, starting):
+            value = renew(bot_dir, label, tmpdir, account)
     original = value
     if value is None:
         if (Path(bot_dir) / "data/.spawn").exists():
@@ -454,7 +491,6 @@ def launch(bot_dir, label, tmpdir, account):
         value = _new_session(bot_dir, label, tmpdir, account)
         mode = "fresh"
     else:
-        _binding(value, bot_dir, label, tmpdir, account)
         if value["process"] is None and not _written(value):
             mode = "fresh"  # Retry a launch that never reached SessionStart: it wrote no transcript.
         else:
@@ -612,7 +648,9 @@ def entry(args):
                 raise NativeSessionError("native SessionStart process changed before readiness")
         else:
             require_provider(context)
-            mode, sid = launch(bot_dir, args.label, Path(args.tmpdir), account)
+            # The name start-bot.sh gives the file: the bot's socket and its terminal session.
+            starting = root / "state/pane-send" / f"{args.label}--{bot_dir.name}.starting"
+            mode, sid = launch(bot_dir, args.label, Path(args.tmpdir), account, starting=starting)
             print(mode + "\t" + sid)
         return 0
     except NativeSessionPending as exc:
