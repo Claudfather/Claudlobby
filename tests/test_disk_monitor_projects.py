@@ -79,7 +79,8 @@ def test_old_checkouts_are_listed_oldest_first_with_their_size_and_age(tmp_path,
     lines, _ = report(root)
     assert re.fullmatch(r"\S+ PROJECTS, measured \d{4}-\d\d-\d\d\. Listed: checkouts whose HEAD has not moved for "
                         r"30 days or more, oldest first\. The age is when HEAD last moved there, not when somebody "
-                        r"last worked in it\.", lines[0]), lines
+                        r"last worked in it\. Before one is removed, look there for work that is not committed or "
+                        r"not pushed\.", lines[0]), lines
     assert re.fullmatch(rf"  tbot/projects: {SIZE}", lines[1]), lines
     assert re.fullmatch(rf"    tree-100: {SIZE}, HEAD unmoved for 100 days", lines[2]), lines
     assert _unsized(lines[2:]) == ["    tree-100: HEAD unmoved for 100 days",
@@ -100,22 +101,32 @@ def test_the_age_is_the_time_in_the_line_and_not_the_files(one_bot, report):
     assert _unsized(lines[2:]) == ["    new-file: HEAD unmoved for 200 days"]
 
 
+def test_an_emptied_log_is_listed_first(one_bot, report):
+    root, projects = one_bot
+    _checkout(projects / "older", _head_line(400))
+    _checkout(projects / "quiet", "")                   # git has emptied it
+    lines, done = report(root)
+    assert _unsized(lines[2:]) == ["    quiet: no entry left in its HEAD log",
+                                   "    older: HEAD unmoved for 400 days"], done.stderr
+
+
 @pytest.mark.parametrize("log", [
-    "",                                                                                 # git has emptied it
     "words of an invented message\n",
     f"{'0' * 40} {'1' * 40} {WHO} soon +0000\t{SAID}\n",
     f"{'0' * 40} {'1' * 40} {WHO} 1700000000\n",                                     # no time zone after it
     f"{'0' * 40} {'1' * 40} {WHO} {'9' * 30} +0000\t{SAID}\n",
-    _head_line(2) + "words of an invented message\n",                                   # only the newest line counts
+    _head_line(2) + "words of an invented message\n",                                  # only the newest line counts
     "invented " * 20000,
-], ids=["emptied", "words", "no-number", "cut", "too-long-a-number", "broken-newest", "no-line-end"])
-def test_a_log_that_gives_no_time_is_listed_first_and_nothing_of_it_is_printed(one_bot, report, log):
+], ids=["words", "no-number", "cut", "too-long-a-number", "broken-newest", "no-line-end"])
+def test_a_newest_line_that_gives_no_time_leaves_the_age_unknown_and_is_not_printed(one_bot, report, log):
+    """Such a line may be the last move of HEAD, cut short: the checkout may have been in use today."""
     root, projects = one_bot
     _checkout(projects / "older", _head_line(400))
     _checkout(projects / "quiet", log)
     lines, done = report(root)
-    assert _unsized(lines[2:]) == ["    quiet: no entry left in its HEAD log that gives a time",
-                                   "    older: HEAD unmoved for 400 days"], done.stderr
+    assert _unsized(lines[2:]) == [
+        "    older: HEAD unmoved for 400 days",
+        "    no HEAD log that says when HEAD last moved, so age unknown: quiet"], done.stderr
     said = "\n".join(lines) + done.stdout + done.stderr + (root / KEPT_FILE).read_text()
     for word in ("Nobody", "nobody@", "invented"):
         assert word not in said, said
@@ -154,8 +165,8 @@ def test_the_age_survives_gits_housekeeping(tmp_path, one_bot, report):
     made("kept", 40)
     made("emptied", 200)
     lines, _ = report(root)
-    assert _unsized(lines[2:4]) == ["    clone-emptied: no entry left in its HEAD log that gives a time",
-                                    "    tree-emptied: no entry left in its HEAD log that gives a time"], lines
+    assert _unsized(lines[2:4]) == ["    clone-emptied: no entry left in its HEAD log",
+                                    "    tree-emptied: no entry left in its HEAD log"], lines
     assert sorted(_unsized(lines[4:])) == ["    clone-kept: HEAD unmoved for 40 days",
                                            "    tree-kept: HEAD unmoved for 40 days"], lines
 
@@ -170,7 +181,7 @@ def test_a_checkout_without_a_head_log_is_named_with_an_unknown_age(tmp_path, on
     (projects / "a-pipe").mkdir()
     os.mkfifo(projects / "a-pipe" / ".git")            # never opened: it would wait for a writer for ever
     lines, done = report(root)
-    assert lines[2:] == ["    no HEAD log that can be read, so age unknown: a-pipe, no-gitdir, no-log, "
+    assert lines[2:] == ["    no HEAD log that says when HEAD last moved, so age unknown: a-pipe, no-gitdir, no-log, "
                          "points-nowhere"], done.stderr
     assert "invented" not in "\n".join(lines) + done.stderr
 
@@ -195,7 +206,7 @@ def test_a_long_list_is_cut_and_says_its_whole_number(one_bot, report):
     assert _unsized(lines[2:]) == (
         [f"    old-{days}: HEAD unmoved for {days} days" for days in range(43, 33, -1)]
         + ["    and 3 more, 13 in all",
-           "    no HEAD log that can be read, so age unknown: "
+           "    no HEAD log that says when HEAD last moved, so age unknown: "
            + ", ".join(f"no-log-{number}" for number in range(11, 21)) + " and 2 more, 12 in all"])
 
 
@@ -312,10 +323,12 @@ def test_it_runs_no_git_command_changes_nothing_and_measures_under_nice(tmp_path
     assert (bindir / "niced").read_text() == f"du -h -d1 {projects}\n"
 
 
-def test_a_kept_file_that_cannot_be_written_fails_the_job_after_the_report(one_bot, report, *, scratch_plane_env):
+@pytest.mark.parametrize("taken", [KEPT_FILE, f"{KEPT_FILE}.new"], ids=["the-file", "the-temporary-file"])
+def test_a_kept_file_that_cannot_be_written_fails_the_job_after_the_report(
+        one_bot, report, taken, *, scratch_plane_env):
     root, projects = one_bot
     _checkout(projects / "first", _head_line(45))
-    (root / KEPT_FILE).mkdir(parents=True)              # a folder has its name
+    (root / taken).mkdir(parents=True)                  # a folder has its name
     lines, _ = report(root, ends=1, serve=True)
     assert _unsized(lines[2:]) == ["    first: HEAD unmoved for 45 days"]
     _one_script_error(root, "disk-monitor.sh", f"could not write {root / KEPT_FILE}")

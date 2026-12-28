@@ -150,8 +150,8 @@ size_of() {
     printf '%s' "${size:-unknown}"
 }
 
-# When HEAD of the checkout in folder $1 last moved, in the seconds its HEAD log gives. "none": the log gives no
-# time (git has emptied it, or its newest line is no log line). Nothing: there is no log to read.
+# When HEAD of the checkout in folder $1 last moved, in the seconds its HEAD log gives. "none": git has emptied the
+# log. Nothing: there is no log to read, or its newest line gives no time, so nobody knows when HEAD moved.
 head_moved() {
     local folder="$1" git_dir="$1/.git" said log
     if [ -f "$git_dir" ]; then      # a work tree: this file names the folder that holds its log
@@ -165,7 +165,7 @@ head_moved() {
     tail -c 65536 "$log" 2>/dev/null | tail -n 1 | LC_ALL=C awk '
         { sub(/\t.*/, ""); n = split($0, word, " ")
           if (n > 3 && word[n] ~ /^[+-][0-9]+$/ && word[n-1] ~ /^[0-9]+$/ && length(word[n-1]) <= 12) at = word[n-1] }
-        END { print (at == "" ? "none" : at) }'
+        END { if (at != "") print at; else if (NR == 0) print "none" }'
 }
 
 # Add to PART what there is to say on one bot's projects/ folder.
@@ -194,7 +194,7 @@ measure_projects() {
                 [ "$count" -gt "$SHOWN" ] || unknown="${unknown:+$unknown, }$name"
                 ;;
             none)   # listed first
-                rows="$rows"$'0\t'"    $name: $(size_of "$sizes" "$checkout"), no entry left in its HEAD log that gives a time$NL"
+                rows="$rows"$'0\t'"    $name: $(size_of "$sizes" "$checkout"), no entry left in its HEAD log$NL"
                 ;;
             *)
                 days=$(( (now - 10#$moved) / 86400 ))
@@ -211,7 +211,7 @@ measure_projects() {
     fi
     if [ "$count" -gt 0 ]; then
         [ "$count" -le "$SHOWN" ] || unknown="$unknown and $((count - SHOWN)) more, $count in all"
-        part_line "    no HEAD log that can be read, so age unknown: $unknown"
+        part_line "    no HEAD log that says when HEAD last moved, so age unknown: $unknown"
     fi
 }
 
@@ -238,13 +238,13 @@ else
         # Whole or not at all, also on a full disk.
         if ! { [ ! -d "$KEPT" ] && printf '%s %s\n%s' "$NOW" "$DAY" "$PART" >"$KEPT.new" \
                 && mv -f "$KEPT.new" "$KEPT"; } 2>/dev/null; then
-            rm -f "$KEPT.new"
+            rm -f "$KEPT.new" || true      # a folder can have the name: the report still comes
             KEPT_LOST=1
         fi
     fi
 fi
 if [ -n "$PART" ]; then
-    log_line "$TS PROJECTS, measured $DAY. Listed: checkouts whose HEAD has not moved for $OLD_AFTER_DAYS days or more, oldest first. The age is when HEAD last moved there, not when somebody last worked in it."
+    log_line "$TS PROJECTS, measured $DAY. Listed: checkouts whose HEAD has not moved for $OLD_AFTER_DAYS days or more, oldest first. The age is when HEAD last moved there, not when somebody last worked in it. Before one is removed, look there for work that is not committed or not pushed."
     log_line "${PART%$NL}"
 fi
 
