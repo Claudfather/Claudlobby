@@ -324,6 +324,14 @@ def test_a_line_that_cannot_be_meant_so_is_refused(tmp_path):
     assert [(line, its) for line, its in said if "bot 'writer': entry 1 of `connectors:`" not in its] == []
 
 
+def test_a_mistyped_key_is_refused_with_how_the_line_is_written(tmp_path):
+    said = [(line, _refusal(tmp_path, _line(**line)), right) for line, right in (
+        ({"logn": "app"}, "Write `github: {login: app}`"), ({"owner": {"OneOrg": "app"}}, "Write `github: {login: app}`"),
+        ({"login": "app", "owner": {"OneOrg": "app"}}, "Write `github: {login: app}`"),
+        ({"login": {"ky": "MAIN_KEY"}}, "`{key: NAME}`"), ({"owners": {"OneOrg": {"ky": "MAIN_KEY"}}}, "`{key: NAME}`"))]
+    assert [(line, its) for line, its, right in said if right not in its] == []
+
+
 def test_a_token_in_the_line_is_refused_and_not_repeated(tmp_path):
     said = [(token, _refusal(tmp_path, _line(**line)))
             for token in ("ghp_madeupmadeup0001", "github_pat_madeup0002", "gho_madeup0003")

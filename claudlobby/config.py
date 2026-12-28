@@ -19,7 +19,8 @@ from typing import Any, Callable, TextIO
 import yaml
 
 from . import defaults as _defaults
-from .github_login import COMPUTER, GH_VARIABLES, Login, named
+from . import github_login
+from .github_login import COMPUTER, GH_VARIABLES, Login
 from .known_values import (
     AUTO_COMPACT_WINDOW_MAX,
     AUTO_COMPACT_WINDOW_MIN,
@@ -1471,7 +1472,7 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
     for number, item in enumerate(raw or [], 1):
         name, more = next(iter(item.items())) if isinstance(item, dict) and len(item) == 1 else (item, None)
         more = {} if more is None else more
-        if name == "github" and isinstance(more, dict) and {"login", "owners"} & set(more):
+        if name == "github" and isinstance(more, dict) and set(more) - {"instances", "server"}:
             entries.append(_github_line(more, where=f"{where}: entry {number} of `connectors:`"))
             continue
         if not (isinstance(name, str) and name.strip() and isinstance(more, dict) and set(more) <= {"instances", "server"}
@@ -1837,7 +1838,7 @@ def _check_token_env(raw: object, *, where: str) -> None:
 
 def _one_github_login(bot: BotConfig) -> BotConfig:
     """``bot``, refused when its ``github`` line names its login and another setting names one too."""
-    if named(bot) is None:
+    if github_login.named(bot) is None:
         return bot
     second = [what for what, there in (
         ("`git_credentials:`", bot.git_credentials), ("`orgs:` of `github_app:`", bot.github_app and bot.github_app.orgs),
