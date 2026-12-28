@@ -505,6 +505,12 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True):
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
+        if typed and existing["update_intent"] == "settings":
+            # Bind the same command across the operator review and the idle wait.
+            for row in rows:
+                if row["manager"] == "Linux" and row["scheduled"]:
+                    row["properties"] = [(k, _scheduled_command(v) if k == "ExecStart" else v)
+                                         for k, v in row["properties"]]
         scope = consumer_scope(rows)
         if typed and existing["update_intent"] == "software" and any(
                 row.get("kind") == "added" or row.get("switch") for row in rows):
@@ -678,9 +684,8 @@ _LAST_RUN = re.compile(
     r" ; start_time=\[[^\]\n]*\] ; stop_time=\[[^\]\n]*\] ; pid=\d+ ; code=[\w()]+ ; status=[\w/+-]+ \}\Z")
 
 
-def _same_scheduled_command(before, after):
-    first, last = _LAST_RUN.search(before), _LAST_RUN.search(after)
-    return first is not None and last is not None and before[:first.start()] == after[:last.start()]
+def _scheduled_command(value):
+    return _LAST_RUN.sub(" ; [last invocation omitted] }", value)
 
 
 def _verify_native_scope(record, rows, refusal):
@@ -701,7 +706,7 @@ def _verify_native_scope(record, rows, refusal):
             for index, (key, value) in enumerate(row["properties"]):
                 if key == "ActiveState" or (
                         key == "ExecStart" and row.get("manager") == "Linux" and "update_intent" in record
-                        and _same_scheduled_command(previous.get(key, ""), value)):
+                        and key in previous and _scheduled_command(previous[key]) == _scheduled_command(value)):
                     row["properties"][index] = (key, previous[key])
     rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
     if consumer_scope(rows) != record["scope"] or (

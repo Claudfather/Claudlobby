@@ -756,6 +756,20 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     runs = list(case.dispatches)
     case.trace.clear()
     monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *_: pytest.fail("settings fetched software"))
+    # The same timer can finish a run while a person reads the preview.
+    from claudlobby import update_operation
+    inventory = update_operation.freeze_service_intent
+    pid = 21
+
+    def after_tick(*args, **kwargs):
+        rows = inventory(*args, **kwargs)
+        job = next(r for r in rows if r["scheduled"] and r["manager"] == "Linux")
+        command = "{ path=/bin/job ; argv[]=/bin/job pulse ; ignore_errors=no"
+        command += f" ; start_time=[09:00] ; stop_time=[09:01] ; pid={pid} ; code=exited ; status=0 }}"
+        job["properties"] = [p for p in job["properties"] if p[0] != "ExecStart"] + [("ExecStart", command)]
+        return rows
+
+    monkeypatch.setattr(update_operation, "freeze_service_intent", after_tick)
     def run(*args):
         return _settings_command(case, monkeypatch, capsys, *args)
 
@@ -763,6 +777,7 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     assert code == 6 and review["outcome"] == "review_needed"
     request = review["request_id"]
     assert case.dispatches == runs
+    pid = 22
     # Lose the terminal after dispatch. Observe the same request through its real publication.
     def disconnect(_installation, args, **kwargs):
         assert args.expected_request == request
@@ -996,9 +1011,12 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     publish = update_operation.apply_publication
     later = pending + b"\n# next proposal\n"
 
+    next_host = case.settings.read_bytes() + b"    update-restart-notice:\n      enroll: false\n"
+
     def edit_after_stops(plan, store):
         assert store.load()["maintenance"]
         manifest.write_bytes(later)
+        case.settings.write_bytes(next_host)
         return publish(plan, store)
 
     monkeypatch.setattr(update_operation, "apply_publication", edit_after_stops)
@@ -1006,7 +1024,8 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     current = read_current_config(case.root, installation=case.installation)
     assert current["revision"] == original["revision"]
     assert current["fleets"]["web-app"]["fleet"] == pending.decode()
-    assert manifest.read_bytes() == later
+    assert manifest.read_bytes() == later and case.settings.read_bytes() == next_host
+    assert read_update(case.installation)["restart_notice"]["on"] is True
 
 
 def test_late_canary_enrollment_sticks_to_confirmed_settings(tmp_path, monkeypatch):

@@ -263,6 +263,26 @@ def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monk
     assert (code, out) == (6, said + "\n")
 
 
+def test_settings_json_reports_a_closed_worker_request(tmp_path, monkeypatch, capsys):
+    def replaced(*args):
+        raise NotContinuable("the previous request is current again")
+
+    monkeypatch.setattr(updater, "_generated_caller", lambda: False)
+    monkeypatch.setattr(updater, "review_settings", lambda *a, **kw: {"target": "a" * 40})
+    monkeypatch.setattr(updater, "apply_or_continue", lambda *a, **kw: {"job": True})
+    monkeypatch.setattr(updater, "_read_progress", replaced)
+    monkeypatch.setattr(updater, "read_update", lambda *_: None)
+    monkeypatch.setattr(updater, "UpdateStore", lambda *_: SimpleNamespace(state=tmp_path))
+    closed = tmp_path / "closed-updates" / f"{REQUEST}.json"
+    closed.parent.mkdir()
+    closed.write_text(json.dumps(dict(request_id=REQUEST, at=141, reason="Still at work.", update_intent="settings")))
+    args = ["--root", str(tmp_path), "host", "update", "continue", "--json",
+            "--expected-request", REQUEST, "--approve", "b" * 64]
+    assert updater._settings_cli(SimpleNamespace(data_root=tmp_path), args, deciding=True) == 6
+    reply = json.loads(capsys.readouterr().out)
+    assert (reply["request_id"], reply["outcome"], reply["next"]) == (REQUEST, "stale", "review")
+
+
 def test_an_update_that_closed_itself_exits_6_and_one_that_was_replaced_7(terminal, monkeypatch, capsys):
     said = f"Update {REQUEST} was closed: studio/lead was still at work."
     monkeypatch.setattr(updater, "_no_longer_current", lambda *_args: said)

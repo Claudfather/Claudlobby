@@ -557,6 +557,11 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
         # _verify_prepared_update binds the declarations. Later edits stay pending.
         omit = set(shared)
         omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
+        # Host jobs (including restart notice) were rendered from the same snapshot.
+        # A selected account policy is always live, even if paths overlap.
+        if plan.effects["update_intent"] == "settings" and (policy := plan.effects.get("host_policy_path")):
+            omit.add(policy)
+        omit.difference_update(plan.effects.get("restore_accounts", {}).values())
         replace(plan, inputs={key: row for key, row in plan.inputs.items() if key not in omit},
                 changes=()).check_inputs()
     return directory, journal, persist

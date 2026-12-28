@@ -6614,6 +6614,8 @@ def _follow_progress(installation, args, *, stay=False, final_only=False):
                 said, code = _last_words(installation, frame, away)
                 if code and not args.json:
                     print(said, flush=True)
+                if state == "request_changed" and frame["stopped"]:
+                    raise SettingsDeclined(said)  # Exact closure receipt, not the restored predecessor.
                 return code
             if args.json:
                 if not final_only:
