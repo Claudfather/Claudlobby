@@ -1232,7 +1232,7 @@ svc_activation_stop_private_server() (
                 # Same named-socket proof as activation quiescence: lstat must
                 # prove absence, or an owned socket must refuse a bounded
                 # connection. Never unlink it or infer a host-wide quiet state.
-                "${CLAUDLOBBY_NATIVE_PYTHON-python3}" - "$tmpdir/tmux-$(id -u)/$expected" <<'PY'
+                "${CLAUDLOBBY_NATIVE_PYTHON-python3}" -I -B - "$tmpdir/tmux-$(id -u)/$expected" <<'PY'
 import os
 import socket
 import stat
