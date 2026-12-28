@@ -82,8 +82,15 @@ records: it sends nothing and changes nothing on the computer. It is kept for go
 
 - **`before it`** says how the start before this one ended: `clean` means only that an orderly shutdown had begun, `not
   clean` that the journal of that start shows none, and `not known` that the log gave no answer. The first start on record
-  reads `not known`. No cause is given. A restart of the services alone (a soft reboot), or a shutdown that was
+  reads `not known`. A restart of the services alone (a soft reboot), or a shutdown that was
   only announced, writes the same message, so a power cut later in that start reads `clean`.
+- **What the log shows before the end** is added to a `not clean` on Linux: `out of memory`, `storage errors`, `a hung
+  task`, each one it shows, in that order. Only the kernel's own lines count, from the last ten minutes of that start's
+  journal (of them at most the last 2000). It is what the log shows, not a proof of the cause, and it names no program,
+  device or file. Nothing is added where the log shows none of them: a power cut leaves no such line, and a computer
+  whose storage fails may not get the line written. `--json` has the words as `log_shows_before_end`, `[]` when the
+  lines were read and show none. A row without it was not asked about (a clean or unknown end, a Mac, a row recorded
+  before this) or the journal did not answer.
 - **`last wrote`** is the time of the last line the system journal holds of that start (`journal`). Where the journal gives
   none it is the last pass of the health check (`health check`), so the computer ran at least until then. The time can come
   from a start whose clock was never confirmed, and is then only as good as that clock.
@@ -214,7 +221,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `send_miss` | dispatch | A cross-socket tmux send (dispatch, cross-bot nudge) found no live session on the resolved socket — logged breadcrumb, not escalated |
 | `job_reenroll_deferred` | notice | Historical notice from the retired fleet setup path: a launchd job could not apply its changed plist while it was running its own enrollment. Kept readable for older Plane records; the Git updater owns enrollment now. |
 | `key_changed` | connector-keys | `claudlobby connector keys` (`claudlobby/connector_changes.py`, #3401): a key was saved or removed through it. Data: `key`, `level` (`fleet` or `bot`), `bot` when it is one bot's own, `action` (`set` or `removed`) and `by` (`terminal`, or `window` for the key window); never the value, its length, its last characters or a hash of it. Kept for good, as the record of when each key changed. If the Plane is down the key is changed all the same, and the command says what was not recorded |
-| `host_rebooted` | host-health-check | One start of this computer, recorded once (`claudlobby host boots`, #1644, #995). It belongs to no team. Data: `boot_id`, `started_at`, `clock`, `before_boot_id`, `ended`, `last_wrote`, `last_wrote_by`, `boots_between`. Never pruned |
+| `host_rebooted` | host-health-check | One start of this computer, recorded once (`claudlobby host boots`, #1644, #995). It belongs to no team. Data: `boot_id`, `started_at`, `clock`, `before_boot_id`, `ended`, `last_wrote`, `last_wrote_by`, `boots_between`, and `log_shows_before_end` where the kernel's lines were read. Never pruned |
 | `usage_reading` | usage-reading | `claudlobby host usage-reading record` (`claudlobby/usage_reading.py`, #2461): a person wrote down how much of the week's limit is used. Its time is the time of the reading. Data: `used_percent`, `source` (where it was read, in that person's words), `read_at`, `resets_at` or null, `login` (a label of their own) or null, `written_at` (one that is later than the clock gets no figure) and `by` (`operator`). For each login the reading written last stands. It goes into the record at once or not at all, never into the queue. It belongs to no team, so a team's `event list` does not show it: `claudlobby host usage-reading show` and every manager's full `brief` do. Kept for good |
 | `connector_key_empty` | connector-launch | A bot started an MCP server with a key the server reads but may not need empty (#3399): a fleet's own server, or a shipped one's non-secret key. The server starts. Data: `server`, `empty` (names only), `fix` |
 | `connector_npx_fallback` | connector-launch | A bot started an npx MCP server through npx, so an `npm exec` process stays resident beside it, instead of from its pinned copy (#3399). Data: `server`, `package`, `reason`, `fix`, and `as_of` when the fragment is dated (npx then resolves as of that date). `not installed` is fixed by `claudlobby host cache warm`, which the daily `connector-copies` job also runs |
