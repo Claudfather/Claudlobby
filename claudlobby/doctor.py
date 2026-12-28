@@ -1269,11 +1269,44 @@ def _why_uncounted(root: Path) -> tuple[str, bool]:
             f" Then a bot reports it, and a person goes back to a branch with `{at} switch BRANCH`"), True
 
 
+def _last_sync(root: Path) -> tuple[str, bool]:
+    """How the last try to sync this vault ended, and whether it reported a problem.
+
+    `claudron sync` notes each try in `.claudron/sync.json`: its time, `ok` or `refused`, and the time of the
+    last `ok`. It notes `refused` whenever it had a problem to report, also when the notes went through, so
+    the line says no more than that. `claudron sync --check` tells neither the last try nor the reason.
+    """
+    from .uptime import _fmt_duration
+
+    def ago(stamp: str) -> str:
+        return _fmt_duration(max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds()))
+
+    try:
+        record = json.loads((root / ".claudron" / "sync.json").read_text(encoding="utf-8"))
+        state, tried = record["last_state"], ago(record["last_attempt_at"])
+        worked = ago(record["last_ok_at"]) if "last_ok_at" in record else None
+    except (FileNotFoundError, NotADirectoryError):
+        return "no sync is on record here", False
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        state = None
+    if state == "ok":
+        return f"the last sync was recorded as ok {tried} ago", False
+    if state != "refused":
+        return "the record of the last sync cannot be read", False
+    return (f"the last try to sync the notes reported a problem {tried} ago, "
+            + (f"the last recorded as ok was {worked} ago" if worked else "and none is recorded as ok")), True
+
+
 def _loop_evidence(vault: str) -> tuple[str, str]:
     """Loop-execution evidence for one vault: is a wired loop actually running?
 
-    Two independent signals, neither of which needs the network:
+    Three independent signals, none of which needs the network:
 
+    * **the last sync** — what the engine noted of it (`_last_sync`). It comes
+      first. A problem warns, with the command that tries again, where the
+      branch has an upstream. Elsewhere `_why_uncounted` says why and sets the
+      level: off its branch the way back, and without an upstream no warning,
+      since notes kept on one computer have none.
     * **git** — SessionEnd pushes. Commits piling up unpushed is the silent
       push-loss symptom the program's risk table names; a stale HEAD is a loop
       that stopped capturing.
@@ -1292,6 +1325,7 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
     if rc != 0:
         bits.append("not a git repo — no sync evidence")
     else:
+        last_sync, trouble = _last_sync(root)
         rc, out = _run(["git", "-C", str(root), "log", "-1", "--format=%cI"], 5.0)
         bits.append(
             f"last commit {out.strip()}"
@@ -1309,6 +1343,11 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
             degraded = True
         else:
             bits.append("in sync with upstream")
+        if trouble and rc == 0:
+            degraded = True
+            last_sync += (f" — `{shlex.join(['claudron', 'sync', '--vault', str(root)])}` tries again,"
+                          " which commits and pushes, and names what is still wrong")
+        bits.insert(0, last_sync)
 
     log_path = root / ".claudron" / "hooks.log"
     if not log_path.is_file():
