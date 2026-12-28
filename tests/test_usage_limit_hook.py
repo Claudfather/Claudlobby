@@ -41,14 +41,14 @@ def _env(bot: Path | None) -> dict[str, str]:
 
 
 def _run(
-    bot: Path | None, payload: str, script: Path = HOOK
+    bot: Path | None, payload: str, script: Path = HOOK, **env: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(script)],
         input=payload,
         capture_output=True,
         text=True,
-        env=_env(bot),
+        env={**_env(bot), **env},
         timeout=30,
     )
 
@@ -309,3 +309,43 @@ def test_it_is_composed_for_stopfailure_and_stop():
             event,
             commands,
         )
+
+
+# --- with no room for a temporary file ------------------------------------------------
+
+
+@pytest.fixture
+def no_here_documents(tmp_path):
+    """Shell settings under which bash cannot make a here-document. One that needs a temporary file for it (3.2 to 5.0,
+    and a newer one told to act as 5.0) is given a folder that may be written but not entered."""
+    if os.geteuid() == 0:
+        pytest.skip("root enters any folder")
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    shut.chmod(0o600)
+    env = {"TMPDIR": str(shut), "BASH_COMPAT": "50"}
+    tried = subprocess.run(["bash", "-c", "read -r _ <<A\nx\nA"], env={"PATH": "/usr/bin:/bin", **env},
+                           capture_output=True, timeout=30)
+    assert tried.returncode != 0, "this bash still makes a here-document, so the test would show nothing"
+    yield env
+    shut.chmod(0o700)
+
+
+def test_a_limit_is_recorded_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    done = _run(bot, LIMIT, **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert _record(bot) == LINE
+
+
+def test_a_refused_sign_in_is_recorded_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    done = _run(bot, _payload("StopFailure", error="authentication_failed"), **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert (bot / "data/.signed-out").is_file()
+
+
+def test_a_newer_turn_clears_the_record_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    _earlier_stop(bot)
+    _prompt(bot)
+    done = _run(bot, STOP, **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert not (bot / "data/.usage-limit").exists()
