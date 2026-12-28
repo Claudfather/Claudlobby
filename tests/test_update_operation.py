@@ -1190,7 +1190,7 @@ def test_software_publication_checks_even_without_a_review_hold(initial_store, m
     store.record = {"phase": "prepare", "target": rendered.revision, "request_id": "request", "finalized": False,
                     "before": basis["revision"], "publication_basis": basis, "update_intent": "software",
                     "source_receipt": "a" * 64}
-    monkeypatch.setattr(git_update, "_source_receipt", lambda _: "a" * 64)
+    monkeypatch.setattr(git_update, "_source_receipt", lambda _, *, expected: "a" * 64)
     previous = {"fingerprint": "previous", "revision": basis["revision"], "units": [], "identities": None,
                 "fleets": {}, "owned_outputs": [], "supervision": placement}
     candidate = dict(previous, revision=rendered.revision, fingerprint="candidate")

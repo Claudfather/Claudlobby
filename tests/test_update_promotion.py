@@ -753,7 +753,7 @@ def test_a_withdrawn_choice_cannot_return_before_dispatch(tmp_path, monkeypatch,
     assert read_update(case.installation)["request_id"] != request and case.dispatches == runs
 
 
-@pytest.mark.parametrize("cut", ["pending", "worker", "scope", "waiting", "receipt", "source", "delayed"])
+@pytest.mark.parametrize("cut", ["pending", "worker", "scope", "waiting", "receipt", "source", "delayed", "idle", "lock"])
 def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatch, cut):
     from claudlobby import update_operation
 
@@ -791,6 +791,8 @@ def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatc
             before = receipt.read_bytes()
             receipt.unlink()
             with pytest.raises(UpdateError, match="receipt"):
+                git_update._run_dispatched(*saved)
+            with pytest.raises(UpdateError, match="receipt"):
                 resume()
             assert case.dispatches == runs
             receipt.write_bytes(before)
@@ -799,15 +801,17 @@ def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatc
             resume()
         with pytest.raises(UpdateError, match="closed|dispatch"):
             git_update._run_dispatched(*saved)
-    elif cut in {"waiting", "source"}:
+    elif cut in {"waiting", "source", "lock"}:
         resume()
         runs.append(request)
-        path = (case.installation.directory / "preparation.json" if cut == "source"
+        path = (case.installation.directory / "preparation.json" if cut != "waiting"
                 else Path(read_update(case.installation)["candidate_config"]["fleets"]["web-app"]["manifest"]))
         before = path.read_bytes()
 
         def edit_during_wait(*_):
-            if cut == "source":
+            if cut == "lock":
+                path.write_text(json.dumps(dict(json.loads(before), lock_sha256="0" * 64)))
+            elif cut == "source":
                 path.write_text(json.dumps(dict(json.loads(before), ref="some-other-ref")))
             else:
                 path.write_bytes(before + b"\n# edited during the idle wait\n")
@@ -818,11 +822,20 @@ def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatc
             with pytest.raises(ValueError, match="changed|differs"):
                 case.run_job()
         path.write_bytes(before)
-    elif cut == "worker":
+    elif cut in {"worker", "idle"}:
         resume()
-        _decline(directory, held)
-        with pytest.raises(UpdateError, match="declined"):
-            case.run_job()
+
+        def first_look(*args, **kwargs):
+            _decline(directory, held)
+            return []  # no sleep, but the first native idle scan took time
+
+        with monkeypatch.context() as patch:
+            if cut == "idle":
+                patch.setattr(update_operation, "_at_work", first_look)
+            else:
+                _decline(directory, held)
+            with pytest.raises(UpdateError, match="declined"):
+                case.run_job()
         runs.append(request)
     else:
         freeze = update_operation.freeze_service_intent

@@ -431,12 +431,18 @@ def _newest_tested(installation, before, ref, tip, named):
     return before
 
 
-def _source_receipt(installation):
+class SourceChanged(UpdateError):
+    """A different receipt was observed, as distinct from a receipt we could not read."""
+
+
+def _source_receipt(installation, *, expected=None):
     """A selection must stay on the source and lock this installation reviewed."""
     receipt = prepared_source(installation)
-    before = _head(installation)
-    _verify_origin(installation, receipt, before)
-    return _digest(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode())
+    digest = _digest(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode())
+    if expected is not None and digest != expected:
+        raise SourceChanged("installation source changed since review")
+    _verify_origin(installation, receipt, _head(installation))
+    return digest
 
 
 def _verify_origin(installation, receipt, before):
@@ -1364,8 +1370,12 @@ class UpdateStore:
         if intent:
             if record.get("candidate_render") != config_fingerprint or check_review_inputs is None:
                 raise UpdateError("the selected update needs a fresh check of the retained render")
-            if _source_receipt(self.installation) != record["source_receipt"]:
-                raise UpdateError("installation source changed during preparation")
+            try:
+                _source_receipt(self.installation, expected=record["source_receipt"])
+            except SourceChanged:
+                if record.get("awaiting_review"):
+                    _decline_promotion(self, record)
+                raise
             record["service_order"] = list(scope)
             effects = _review_effects(record, config_fingerprint, scope)
             if record.get("awaiting_review") and record.get("review_effects") != effects:
@@ -4481,6 +4491,7 @@ def _run_dispatched(installation, dispatch, dispatched_request_id):
             if closing_update(store, record) or record.get("job_dispatch") != {"state": "pending", "attempt": attempt}:
                 raise UpdateError("update dispatch is no longer pending")
             if untouched_update(record):
+                _application_stage(store, "check-inputs")
                 _check_dispatch_decision(store, record)
         outcome = jobs.run_update_job(independent, adapter, directory, native_target=native_target)
     latest = read_update(installation)

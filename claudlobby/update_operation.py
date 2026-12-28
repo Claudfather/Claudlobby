@@ -32,7 +32,7 @@ from .config_install import (prepare_publication, apply_publication, check_publi
                              PublicationConflict, verify_authored_publication, verify_publication)
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
+from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
                          record_coverage, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
                          waited_words)
@@ -625,7 +625,7 @@ def verify_prepared_update(store, adapter):
     """Recheck the frozen choice before dispatch and again after the common idle wait."""
     try:
         _verify_prepared_update(store, adapter)
-    except (ConfigInputChanged, UnitDriftError, PublicationConflict):
+    except (ConfigInputChanged, UnitDriftError, PublicationConflict, SourceChanged):
         from .git_update import _note_closing
         record = store.load()
         if record.get("update_intent") and untouched_update(record, dispatched="job_dispatch" in record):
@@ -660,8 +660,7 @@ def _verify_prepared_update(store, adapter):
             raise ConfigInputChanged("restart notice enrollment changed since review")
         # A pending launch or idle wait can outlast the original source receipt.
         from .git_update import _source_receipt
-        if _source_receipt(store.installation) != record["source_receipt"]:
-            raise ConfigInputChanged("installation source changed since approval")
+        _source_receipt(store.installation, expected=record["source_receipt"])
         _check_declarations(store, rendered)
         rendered.check_inputs()
         if untouched_update(record):
@@ -1132,7 +1131,9 @@ def _quiesce(store, adapter):
         # An observed change permanently invalidates this approval, even if
         # the original bytes are put back before the next continuation.
         verify_prepared_update(store, adapter)
-        if not stops_begun(record) and _wait_for_all(store, adapter):
+        if not stops_begun(record):
+            _wait_for_all(store, adapter)
+            # The first look probes every bot, even when none was busy.
             verify_prepared_update(store, adapter)
     elif not stops_begun(record):
         # A first install has no bot to wait for, and a conversion's bots still run the older version.
