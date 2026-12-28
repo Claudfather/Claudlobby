@@ -297,7 +297,16 @@ def test_a_bots_own_line_counts_before_the_teams(tmp_path):
     # Only what the line says itself is another: a login is never widened by a line that names none.
     assert named(_read(tmp_path, _line(owners={"New": MAIN}), team)).usual == APP
     assert named(_read(tmp_path, {"connectors": ["github"]}, team)).usual == APP
-    assert named(_read(tmp_path, _line(owners={"New": MAIN}), {})).usual == COMPUTER
+
+
+def test_a_login_for_some_owners_alone_is_refused(tmp_path):
+    """A team whose GitHub App was the login for everything would have this computer's sign-in, and nobody told."""
+    some = _line(owners={"New": "computer"})
+    for bot, team in ((some, {}), (some, {"github_app": WHO}), ({**some, "github_app": WHO}, {}), ({}, some),
+                      ({**some, "env": {"GH_TOKEN": "x"}}, {}), (some, {"connectors": ["github"]}),
+                      ({"connectors": ["github"]}, some), ({"github_app": WHO}, some)):
+        assert "`github` line names a login for some owners and none for the rest" in _refusal(tmp_path, bot, team)
+    assert named(_read(tmp_path, _line(login="app"), some)) == Logins(APP, {"New": COMPUTER})
 
 
 def test_a_line_with_a_login_brings_no_github_server(tmp_path):
@@ -374,21 +383,60 @@ def test_a_key_that_the_line_names_has_its_place_and_its_service(tmp_path):
 # --- what the older settings say ---------------------------------------------------
 
 
-@pytest.mark.parametrize("settings, gh, git", [
-    ({}, Logins(COMPUTER), Logins(COMPUTER)),
-    ({"github_app": WHO}, Logins(APP), Logins(APP)),
-    ({"github_app": {**WHO, "orgs": ["OneOrg"]}}, Logins(APP), Logins(COMPUTER, {"OneOrg": APP})),
-    ({"git_credentials": {"OneOrg": "MAIN_KEY"}}, Logins(COMPUTER), Logins(COMPUTER, {"OneOrg": Login("key", "MAIN_KEY")})),
-    ({"git_credentials": {"OneOrg": "MAIN_KEY"}, "github_app": {**WHO, "orgs": ["OneOrg", "TwoOrg"]}}, Logins(APP),
-     Logins(COMPUTER, {"OneOrg": Login("key", "MAIN_KEY"), "TwoOrg": APP})),
-])
-def test_what_the_older_settings_say_is_what_the_bot_signs_in_with(signs, settings, gh, git):
+def _all(usual: str, **owners: str) -> dict[str, str]:
+    return {"Any": usual, "OneOrg": usual, "TwoOrg": usual, **owners}
+
+
+# Each older setting, what gh and git sign in with by it, the line in its place, and what both sign in with by that. The line
+# has the login that git had, and "asked" says that something is another one afterwards: gh's login, or a GitHub server that
+# posted with its own.
+OLDER = {
+    "nothing": ({}, _all("computer"), _all("computer"), {"login": "computer"}, _all("computer"), ""),
+    "the guide alone": ({"integrations": ["github"]}, _all("computer"), _all("computer"), {"login": "computer"},
+                        _all("computer"), ""),
+    "the server": ({"mcp": ["github"]}, _all("computer"), _all("computer"), {"login": "computer"}, _all("computer"), "asked"),
+    "the server, on the one list": ({"connectors": ["github"]}, _all("computer"), _all("computer"), {"login": "computer"},
+                                    _all("computer"), "asked"),
+    "gh's own variable": ({"env": {"GH_TOKEN": "GH_TOKEN"}}, _all("GH_TOKEN"), _all("GH_TOKEN"), {"login": {"key": "GH_TOKEN"}},
+                          _all("GH_TOKEN"), ""),
+    "the app": ({"github_app": WHO}, _all("app"), _all("app"), {"login": "app"}, _all("app"), ""),
+    "the app beside gh's own variable": ({"github_app": WHO, "env": {"GH_TOKEN": "GH_TOKEN"}}, _all("GH_TOKEN"), _all("app"),
+                                         {"login": "app"}, _all("app"), "asked"),
+    "the app, switched off": ({"github_app": {**WHO, "enabled": False}}, _all("computer"), _all("computer"),
+                              {"login": "computer"}, _all("computer"), ""),
+    "the app and the server": ({"github_app": WHO, "mcp": ["github"]}, _all("app"), _all("app"), {"login": "app"}, _all("app"),
+                               "asked"),
+    "the app's server alone": ({"mcp": ["github-app"]}, _all("computer"), _all("computer"), {"login": "computer"},
+                               _all("computer"), "asked"),
+    "the app for some": ({"github_app": {**WHO, "orgs": ["OneOrg"]}}, _all("app"), _all("computer", OneOrg="app"),
+                         {"login": "computer", "owners": {"OneOrg": "app"}}, _all("computer", OneOrg="app"), "asked"),
+    "a key for some": ({"git_credentials": {"OneOrg": "MAIN_KEY"}}, _all("computer"), _all("computer", OneOrg="MAIN_KEY"),
+                       {"login": "computer", "owners": {"OneOrg": MAIN}}, _all("computer", OneOrg="MAIN_KEY"), "asked"),
+    "the app, and a key for some": (
+        {"github_app": WHO, "git_credentials": {"OneOrg": "MAIN_KEY"}}, _all("app"), _all("app", OneOrg="MAIN_KEY"),
+        {"login": "app", "owners": {"OneOrg": MAIN}}, _all("app", OneOrg="MAIN_KEY"), "asked"),
+    "the app and a key, each for some": (
+        {"github_app": {**WHO, "orgs": ["OneOrg", "TwoOrg"]}, "git_credentials": {"OneOrg": "MAIN_KEY"}}, _all("app"),
+        _all("computer", OneOrg="MAIN_KEY", TwoOrg="app"), {"login": "computer", "owners": {"OneOrg": MAIN, "TwoOrg": "app"}},
+        _all("computer", OneOrg="MAIN_KEY", TwoOrg="app"), "asked"),
+}
+
+
+@pytest.mark.parametrize("settings, gh, git, line, wants, asked", OLDER.values(), ids=OLDER)
+def test_what_an_older_setting_signs_in_with_and_what_the_line_in_its_place_does(
+        signs, tmp_path, settings, gh, git, line, wants, asked):
+    def told(logins: Logins) -> dict[str, str]:
+        return {owner: login.key or login.kind for owner in gh for login in (logins.apart.get(owner, logins.usual),)}
+
     bot = signs(settings)
-    assert (of_gh(bot.bot), of_git(bot.bot)) == (gh, git)
-    bot.env |= {"GH_TOKEN": "", "GITHUB_TOKEN": ""}  # which come first by these settings
-    for its, asked in ((gh, bot.gh), (git, bot.git)):
-        wants = {owner: login.key or login.kind for owner, login in {"Any": its.usual, **its.apart}.items()}
-        assert asked(*wants) == wants
+    bot.env |= {"GH_TOKEN": "", "GITHUB_TOKEN": ""}  # so that only the settings give one
+    assert (bot.gh(*gh), bot.git(*git)) == (gh, git)
+    if "env" not in settings:  # whose value can come from a file, which the rule doesn't read
+        assert (told(of_gh(bot.bot)), told(of_git(bot.bot))) == (gh, git)
+    # What the line gives is what gh and git do: see the test of the line itself.
+    after = _read(tmp_path, _line(**line))
+    assert told(named(after)) == wants == git and not any(entry.server for entry in after.connectors)
+    assert (gh != wants or any(entry.server for entry in bot.bot.connectors)) == (asked == "asked")
 
 
 # --- whose repository a gh call is about ----------------------------------------------

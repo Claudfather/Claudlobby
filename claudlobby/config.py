@@ -20,7 +20,7 @@ import yaml
 
 from . import defaults as _defaults
 from . import github_login
-from .github_login import COMPUTER, GH_VARIABLES, Login
+from .github_login import GH_VARIABLES, Login
 from .known_values import (
     AUTO_COMPACT_WINDOW_MAX,
     AUTO_COMPACT_WINDOW_MIN,
@@ -1534,7 +1534,7 @@ def _merge_connectors(*lists: list[ConnectorEntry]) -> list[ConnectorEntry]:
     if lines := [entry for entry in entries if entry.login or entry.owners]:
         owners = {owner.lower(): (owner, login) for entry in lines for owner, login in entry.owners.items()}
         merged["github"] = ConnectorEntry("github", server=False, owners=dict(owners.values()),
-                                          login=next((entry.login for entry in reversed(lines) if entry.login), COMPUTER))
+                                          login=next((entry.login for entry in reversed(lines) if entry.login), None))
     return sorted(merged.values(), key=lambda entry: entry.name)
 
 
@@ -1837,7 +1837,12 @@ def _check_token_env(raw: object, *, where: str) -> None:
 
 
 def _one_github_login(bot: BotConfig) -> BotConfig:
-    """``bot``, refused when its ``github`` line names its login and another setting names one too."""
+    """``bot``, refused when its ``github`` line names its login and another setting names one too, or when it names one
+    for some owners alone: any other login for the rest would be a guess, and could reach more than the bot had."""
+    if any(entry.owners and not entry.login for entry in bot.connectors):
+        raise ValueError(f"bot '{bot.bot_id}': its `github` line names a login for some owners and none for the rest. Write "
+                         "`login:` beside `owners:`, there or in `defaults:`, with `app` for the team's GitHub App or "
+                         "`computer` for this computer's own sign-in")
     if github_login.named(bot) is None:
         return bot
     second = [what for what, there in (
