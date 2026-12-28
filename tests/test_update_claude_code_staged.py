@@ -546,14 +546,14 @@ def test_a_prune_that_cannot_read_its_inputs_deletes_nothing(tmp_path, arm, *, s
         (fake / "4242" / "exe").symlink_to(os.path.realpath(running / EXE_REL))
     proc = tmp_path / "no-such-proc" if arm == "absent" else fake
     if arm == "reader-crashes":
-        # Crash the planner (it reads its program from stdin: `python3 -`) and
+        # Crash the planner (it reads its program from stdin: `python3 -I -B -`) and
         # nothing else. A python3 broken host-wide takes the plane down with it,
         # since the emit shim finalizes every batch through python3, and then
         # the log line is the only record left. Should the planner's invocation
         # ever change, this stops biting and the arm goes RED (the stale version
         # is deleted), never quietly green.
         _write_exec(h.home / ".local" / "bin" / "python3",
-                    f'#!/bin/sh\n[ "$1" = - ] && exit 1\nexec {shutil.which("python3")} "$@"\n')
+                    f'#!/bin/sh\ncase "$*" in "-I -B - "*) exit 1 ;; esac\nexec {shutil.which("python3")} "$@"\n')
     previous = h.versions / ".previous"
     try:
         if arm == "unlistable":

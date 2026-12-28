@@ -172,9 +172,9 @@ os.unlink = unlink
 """
     python = shutil.which("python3", path="/usr/bin:/bin")
     stub.parent.mkdir()
-    # The hook runs `python3 -S -E -c PROGRAM RECORD`: the same, with the hold before it.
+    # The hook runs `python3 -I -S -c PROGRAM RECORD`: the same, with the hold before it.
     stub.write_text(
-        f'#!/bin/bash\nexec {python} -S -E -c {shlex.quote(hold)}"$4" "$5"\n'
+        f'#!/bin/bash\nexec {python} -I -S -c {shlex.quote(hold)}"$4" "$5"\n'
     )
     stub.chmod(0o755)
     env = {**_env(bot), "PATH": f"{stub.parent}:/usr/bin:/bin"}
