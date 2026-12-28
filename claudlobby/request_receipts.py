@@ -216,7 +216,7 @@ _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
              "notification": {"prepared", "unknown", "received", "submitted", "failed"}}
 # This operation codec supports task/message facts and report acknowledgements.
 # These are wire event_type / ingest_ledger.family values, never SQL table names;
-# physical storage mapping remains owned by ingest.CONSTRUCT_TABLES.
+# physical storage mapping remains owned by registries.CONSTRUCT_TABLES.
 FACT_FAMILIES = frozenset({"communication", "transmission", "work_item", "assignment", "task", "system", "workstream", "workstream_event"})
 _NATIVE_STAGES = {
     "message.send": "delivery", "message.reply": "delivery",
