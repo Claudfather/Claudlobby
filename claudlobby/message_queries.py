@@ -166,16 +166,16 @@ class QueuedProof:
 _PAGE_DEADLINE_REACHED = QueuedProof("unavailable", "the page's receipt-check deadline was reached")
 
 
-def _queued_proof(value, message_id) -> bool:
+def _queued_proof(value, message_id, states=_SUBMISSION_PROOF) -> bool:
     if isinstance(value, list):
-        return any(_queued_proof(item, message_id) for item in value)
+        return any(_queued_proof(item, message_id, states) for item in value)
     if not isinstance(value, dict):
         return False
     payload = value.get("payload")
     if (value.get("event_type") == "transmission" and isinstance(payload, dict)
-            and payload.get("msg_id") == message_id and payload.get("state") in _SUBMISSION_PROOF):
+            and payload.get("msg_id") == message_id and payload.get("state") in states):
         return True
-    return any(_queued_proof(item, message_id) for item in value.values())
+    return any(_queued_proof(item, message_id, states) for item in value.values())
 
 
 def _queued_bytes(path: Path, limit: int) -> bytes | None:
@@ -221,7 +221,8 @@ def pending_transmission_proof(root: Path, message_id: str, *,
 
 
 def queued_transmission_proof(root: Path, message_id: str, *, written_after: float | None = None,
-                              probe_timeout: float = 0.5, deadline: float | None = None) -> QueuedProof:
+                              probe_timeout: float = 0.5, deadline: float | None = None,
+                              states: frozenset[str] = _SUBMISSION_PROOF) -> QueuedProof:
     """Submission/receiver proof for one message still awaiting Plane ingest.
 
     Bounded and read-only over the existing staged and spool queues: it never
@@ -248,6 +249,9 @@ def queued_transmission_proof(root: Path, message_id: str, *, written_after: flo
 
     A list page shares one monotonic deadline across its queue reads and
     daemon probes. An unfinished check leaves the receipt unavailable.
+
+    `states` names what counts as proof: either one, unless the caller asks for
+    the receiver's alone.
     """
     if deadline is not None and time.monotonic() >= deadline:
         return _PAGE_DEADLINE_REACHED
@@ -286,7 +290,7 @@ def queued_transmission_proof(root: Path, message_id: str, *, written_after: flo
                                               f" {_PENDING_BYTES} bytes a receipt check reads")
         try:
             value = json.loads(data)
-            found = needle in data and _queued_proof(value, message_id)
+            found = needle in data and _queued_proof(value, message_id, states)
         except ValueError:
             # A torn entry cannot establish irrelevance.
             return QueuedProof("unavailable", f"queued Plane entry {path.name} is not a whole batch"

@@ -347,3 +347,18 @@ def test_with_no_free_disk_space_the_run_measures_and_leaves_no_half_file(tmp_pa
     # The script itself makes no temporary file; the report of the failed run is another matter.
     assert not re.search(r"disk-monitor\.sh: line \d+: cannot create temp file", done.stderr), done.stderr
     assert list((root / "state").glob("disk-monitor*")) == []
+
+
+def test_a_work_trees_age_is_read_when_head_goes_on_after_the_bytes(tmp_path, one_bot, report):
+    """A `head` may make one more call after its bytes are out, and fail when the reader has gone. This stand-in
+    makes that certain: asked for the start of a .git file, it writes it and then a megabyte more."""
+    root, projects = one_bot
+    _checkout(projects / "tree", _head_line(40), git_dir=tmp_path / "admin")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    head = shutil.which("head")
+    _write_exec(bindir / "head", f'#!/bin/bash\n"{head}" "$@" || exit\n'
+                                 f'if [ "$1" = -c ] && [ "${{3##*/}}" = .git ]; then\n'
+                                 f'    exec "{head}" -c 1000000 /dev/zero\nfi\n')
+    lines, _ = report(root, {"PATH": f"{bindir}:{os.environ['PATH']}"})
+    assert _unsized(lines[2:]) == ["    tree: HEAD unmoved for 40 days"], lines

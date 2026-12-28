@@ -25,7 +25,7 @@ COPIES = {
     "claudlobby/host_update_operations.py": [
         (*BOT_SESSION, "FLEET_NAME", "CLAUDLOBBY_FLEET", "FLEET_ROOT", "CLAUDLOBBY_UPDATE_SCHEDULED")],
     # The updater still runs when the application cannot be imported.
-    "claudlobby/git_update.py": [BOT_SESSION, BOT_OR_TIMER, BOT_OR_TIMER],
+    "claudlobby/git_update.py": [BOT_SESSION, BOT_OR_TIMER],
     # The canary harness runs outside the installed package.
     "harness/fleet-canary/assignment.py": [(*BOT_OR_TIMER, "CLAUDLOBBY_NATIVE_ADMITTED")],
 }
