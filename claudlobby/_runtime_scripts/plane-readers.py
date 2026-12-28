@@ -1457,15 +1457,17 @@ def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[d
     The Task reducer and query own lifecycle and escalation selection, and
     ``task_questions`` owns whether a question was answered or taken back: the
     inbox's own decision. A raise whose end cannot be read waits. Ended ones are
-    listed too, so that the pulse keeps the marks of those it has paged. A
-    blocking reducer issue is unavailable evidence, never an empty page.
+    listed too, so that the pulse keeps the marks of those it has paged. Only the
+    tasks that were ever raised are read: a blocking reducer issue in one of them
+    is unavailable evidence, never an empty page, and one in any other task has
+    no say here, except a task move that cannot be read.
     """
     uid = fleet_uid(conn, fleet)
     states = _selected_package_module("task_state")
     queries = _selected_package_module("task_queries")
     waiting = set()
     try:
-        snapshot = states.read_tasks(conn, fleet_uid=uid)
+        snapshot = states.read_raised_tasks(conn, fleet_uid=uid)
         page = queries.task_escalations_from_snapshot(snapshot)
         if any(issue.blocking for issue in page.issues):
             raise PlaneUnreachable("task escalation state has unresolved blocking history")
