@@ -464,13 +464,22 @@ def _owner_here(here: str, env_repo: str | None) -> str:
     return _owner_of(marked.get(name, "").strip()) or found[name][1]  # the mark is "base", or another repository
 
 
+def _the_one(owners: list[str]) -> str:
+    """The owner that all of ``owners`` are. Each owner can have a login of its own, and a call has one login."""
+    apart = {owner.lower(): owner for owner in owners}
+    if len(apart) > 1:
+        sys.exit(f"it names several owners ({', '.join(apart.values())}), and each can have another login here. "
+                 "Make one call for each")
+    return owners[0]
+
+
 def _query_owner(command: Command) -> str | None:
     """The owner that a GraphQL query names, itself or through one of its variables."""
     fields = {f.key: f.value for f in command.fields()}
     for argument in ("owner", "login"):
-        for variable, name in re.findall(rf'\b{argument}\s*:\s*(?:\$(\w+)|"([^"]*)")', fields.get("query", "")):
-            if name or fields.get(variable):
-                return name or fields[variable]
+        found = re.findall(rf'\b{argument}\s*:\s*(?:\$(\w+)|"([^"]*)")', fields.get("query", ""))
+        if owners := [name or fields[variable] for variable, name in found if name or fields.get(variable)]:
+            return _the_one(owners)
     return fields.get("owner")  # the query is in a file
 
 
@@ -486,8 +495,9 @@ def _named_owner(command: Command) -> str | None:
         else:
             name = at["name"] or "" if at and at["kind"] in ("networks", "orgs", "repos", "users") else ""
         return None if name in ("{owner}", ":owner") else name
-    if named := set(command.values("owner", "org")):
-        return next(iter(named)) if len(named) == 1 and _OWNER.fullmatch(*named) else ""
+    if named := [name for value in command.values("owner", "org") for name in value.split(",")]:
+        name = _the_one(named)
+        return name if _OWNER.fullmatch(name) else ""
     words = [word for _, word in command.words]
     if command.group in ("agent-task", "discussion", "issue", "pr") and command.verb != "create":
         for word in words:

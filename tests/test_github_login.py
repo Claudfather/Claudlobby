@@ -29,7 +29,8 @@ from tests.conftest import _write_exec, git_isolation_env, load_lib_module, make
 NATIVE = Path(__file__).parents[1] / "claudlobby" / "_runtime_scripts"
 MAIN, OTHER = {"key": "MAIN_KEY"}, {"key": "OTHER_KEY"}
 PORT_443, GIST = "ssh://git@" + "ssh.github.com:443/", "git@" + "gist.github.com:"
-HTTPS, *SSH = WAYS = "https://github.com/", "git@github.com:", "ssh://git@github.com/", PORT_443
+HTTPS, *SSH = WAYS = ("https://github.com/", "git@github.com:", "ssh://git@github.com/", "ssh://git@github.com:22/",
+                      "ssh://github.com/", "github.com:", PORT_443, PORT_443.replace(":443", ""))
 KEYS = ("MAIN_KEY", "OTHER_KEY", "GH_TOKEN", "GITHUB_TOKEN")
 WHO, APPS = {"slug": "my-app", "bot_user_id": 123}, "123+my-app[bot]@users.noreply.github.com"
 
@@ -182,6 +183,7 @@ def test_gh_and_git_sign_in_with_the_login_that_the_line_names(signs, line, want
     alone = set(wants.values()) == {"computer"}
     goes = {f"{way}{owner}/x": f"{way if alone else HTTPS}{owner}/x" for owner in wants for way in WAYS}
     goes[f"{GIST}abc.git"] = f"{GIST if alone else 'https://gist.github.com/'}abc.git"
+    goes["git@github-work:OneOrg/x"] = "git@github-work:OneOrg/x"  # a host name from the person's SSH settings
     assert bot.goes(*goes) == goes
     bot.person.write_text(SSH_FOR_HTTPS)
     assert alone or bot.goes(*goes) == goes
@@ -517,6 +519,7 @@ CALLS = {
         "variable list -o OneOrg",
         "search prs --owner OneOrg fix",
         "search prs --owner OneOrg --owner OneOrg fix",
+        "search prs --owner OneOrg,oneorg fix",
         "search prs -R OneOrg/x fix",
         "project item-list 1 --owner OneOrg",
         "status --org OneOrg",
@@ -540,8 +543,6 @@ CALLS = {
         "repo create new",
         "repo list",
         "repo clone mine OneOrg/x",
-        "search prs --owner OneOrg,Two fix",
-        "search prs --owner OneOrg --owner Two fix",
         "search prs fix",
         "project item-list 1 --owner @me",
         "",
@@ -566,6 +567,7 @@ GRAPHQL = {
         ["query=query($o:String!,$n:String!){repository(owner: $o, name: $n){id}}", "o=OneOrg", "n=x"],
         ['query={user(login:"someone"){id} repository(owner:"OneOrg",name:"x"){id}}'],
         ['query={organization(login:"OneOrg"){id}}'],
+        ['query={a:repository(owner:"OneOrg",name:"x"){id} b:repository(owner:"oneorg",name:"y"){id}}'],
         ["query=@q.graphql", "owner=OneOrg"],
     ],
     "HereOrg": [
@@ -591,6 +593,18 @@ def test_a_graphql_call_is_about_the_owner_it_names_or_the_repository_here(monke
     assert _wrong(monkeypatch, {
         whose: [["api", "graphql", *(word for field in fields for word in ("-f", field))] for fields in calls]
         for whose, calls in GRAPHQL.items()}) == []
+
+
+@pytest.mark.parametrize("call", [
+    ["search", "prs", "--owner", "OneOrg,Two"],
+    ["search", "prs", "--owner", "OneOrg", "--owner", "Two"],
+    ["api", "graphql", "-f", 'query={a:repository(owner:"OneOrg",name:"x"){id} b:repository(owner:"Two",name:"y"){id}}'],
+    ["api", "graphql", "-f", 'query=query($o:String!){organization(login:$o){id} user(login:"Two"){id}}', "-f", "o=OneOrg"],
+], ids=["one flag", "two flags", "two repositories", "two accounts"])
+def test_a_call_about_several_owners_does_not_get_the_login_of_one(call):
+    reader = load_lib_module("gh-command")
+    with pytest.raises(SystemExit, match=r"it names several owners \((OneOrg, Two|Two, OneOrg)\).* Make one call for each"):
+        reader.owner(reader.read(call), "/any", None)
 
 
 def test_outside_a_checkout_a_call_is_about_no_owner(tmp_path):

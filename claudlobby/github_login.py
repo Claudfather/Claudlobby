@@ -108,12 +108,12 @@ def any_case(owner: str) -> str:
 
 
 def _ways(host: str) -> tuple[str, ...]:
-    """The ways to write an address there, HTTPS first."""
-    return f"https://{host}/", f"git@{host}:", f"ssh://git@{host}/"
+    """The usual ways to write an address there, HTTPS first."""
+    return f"https://{host}/", f"git@{host}:", f"ssh://git@{host}/", f"ssh://git@{host}:22/", f"ssh://{host}/", f"{host}:"
 
 
-#: The last is GitHub's own for a network that lets nothing but port 443 out.
-GITHUB = (*_ways("github.com"), _ways("ssh.github.com:443")[-1])
+#: The last two are for a network that lets nothing but port 443 out.
+GITHUB = (*_ways("github.com"), *(_ways(host)[2] for host in ("ssh.github.com:443", "ssh.github.com")))
 _GIST = _ways("gist.github.com")
 
 
