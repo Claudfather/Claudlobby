@@ -3342,6 +3342,9 @@ def _dispatch_update_job(store):
         return {"request_id": record["request_id"], **observed, "dispatch": "attached"}, None
     if observed["state"] not in {"inactive", "failed"}:
         raise UpdateError("independent updater job is not enrolled and inactive")
+    if prior and record.get("update_intent") and untouched_update(record):
+        # A pending handoff can outlive the caller that was to start the worker.
+        _check_dispatch_decision(store, record)
     # A run that was killed could tell no one. The dispatch after it records its event (#3529).
     killed = (deepcopy(record) if (prior or {}).get("state") == "entered" and not record.get("job_outcome")
               and _pending(record) and "entered" in record.get("runner_progress", {}) else None)

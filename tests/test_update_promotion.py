@@ -753,6 +753,61 @@ def test_a_withdrawn_choice_cannot_return_before_dispatch(tmp_path, monkeypatch,
     assert read_update(case.installation)["request_id"] != request and case.dispatches == runs
 
 
+@pytest.mark.parametrize("cut", ["pending", "worker", "scope"])
+def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatch, cut):
+    from claudlobby import update_operation
+
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    target, runs = case.add_target(), list(case.dispatches)
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    held = read_update(case.installation)
+    request = held["request_id"]
+    _review(directory, held, effects=held["review_effects"])
+
+    def resume():
+        return git_update.apply_or_continue(case.installation, expected_request_id=request)
+
+    def cut_before_start(*args):
+        raise InterruptedError("before native start")
+
+    if cut == "pending":
+        with monkeypatch.context() as patch:
+            patch.setattr(git_update, "_run_dispatched", cut_before_start)
+            with pytest.raises(InterruptedError, match="before native start"):
+                resume()
+        assert read_update(case.installation)["job_dispatch"]["state"] == "pending"
+        _decline(directory, held)
+        with pytest.raises(UpdateError, match="declined"):
+            resume()
+    elif cut == "worker":
+        resume()
+        _decline(directory, held)
+        with pytest.raises(UpdateError, match="declined"):
+            case.run_job()
+        runs.append(request)
+    else:
+        freeze = update_operation.freeze_service_intent
+
+        def changed(*args, **kwargs):
+            rows = freeze(*args, **kwargs)
+            if read_update(case.installation).get("finalized"):
+                rows[0]["phase"] = "other"
+            return rows
+
+        with monkeypatch.context() as patch:
+            patch.setattr(update_operation, "freeze_service_intent", changed)
+            with pytest.raises(ValueError, match="native service intent"):
+                resume()
+    _review(directory, held, effects=held["review_effects"])
+    if cut != "scope":
+        assert resume()["dispatch"] == "closed"
+    with pytest.raises(UpdateError, match="closed"):
+        resume()
+    assert case.dispatches == runs and read_update(case.installation)["target"] != target
+
+
 def test_declined_settings_carry_only_the_previous_publication_into_software(tmp_path, monkeypatch):
     from claudlobby.active_config import read_current_config
     from tests.test_update_addition import _boots_again, _computer

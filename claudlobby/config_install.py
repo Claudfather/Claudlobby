@@ -23,6 +23,10 @@ class ConfigInstallError(PlanError):
     """Unproven or changed configuration state; stop without overwriting it."""
 
 
+class PublicationConflict(ConfigInstallError):
+    """An observed destination differs from the approved journal."""
+
+
 @dataclass(frozen=True)
 class ConfigInstall:
     directory: Path
@@ -319,7 +323,7 @@ def _check_rows(journal: dict) -> None:
         else:
             raise ConfigInstallError("unsupported publication progress")
         if not valid:
-            raise ConfigInstallError(f"foreign configuration change at {row['target']}")
+            raise PublicationConflict(f"foreign configuration change at {row['target']}")
         if "work" in row:
             _workspace(row)
 
@@ -481,7 +485,7 @@ def _apply(directory, journal):
     _save(directory, journal)
 
 
-def _publication(plan: RenderedConfiguration, store, *, required: bool):
+def _publication(plan: RenderedConfiguration, store, *, required: bool, committed=False):
     """Bind recovery to the locked current update, never a nested journal."""
     operation = store.load()
     if (operation is None or store.root != plan.data_root
@@ -541,7 +545,9 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
         # The journal has just checked each destination at its actual boundary, including
         # shared inputs. Once stopping has begun, excluded edits stay on disk.
         omit = set(shared)
-        if plan.effects["update_intent"] == "software":
+        # Once the approved snapshot is committed, a later declaration edit
+        # belongs to the next review and must not strand stopped services.
+        if committed or plan.effects["update_intent"] == "software":
             omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
         replace(plan, inputs={key: row for key, row in plan.inputs.items() if key not in omit},
                 changes=()).check_inputs()
@@ -599,9 +605,9 @@ def apply_publication(plan: RenderedConfiguration, store) -> str:
     return journal["status"]
 
 
-def verify_publication(plan: RenderedConfiguration, store, *, applied: bool) -> None:
+def verify_publication(plan: RenderedConfiguration, store, *, applied: bool, committed=False) -> None:
     """The frozen render, journal and live outputs must agree on both sides of the commit."""
-    _, journal, _ = _publication(plan, store, required=True)
+    _, journal, _ = _publication(plan, store, required=True, committed=committed)
     expected = "applied" if applied else "prepared"
     if journal["status"] != expected or any(row["status"] != ("applied" if applied else "pending")
                                             or "work" in row for row in journal["rows"]):

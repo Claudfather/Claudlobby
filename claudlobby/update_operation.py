@@ -29,7 +29,7 @@ from .active_config import context_from_plan, read_current_config, snapshot_from
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
                                   preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
 from .config_install import (prepare_publication, apply_publication, check_publication_targets,
-                             verify_authored_publication, verify_publication)
+                             PublicationConflict, verify_authored_publication, verify_publication)
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
@@ -599,12 +599,13 @@ def _verify_native_scope(record, rows, refusal):
     # Scheduled one-shots can finish while legacy EX drains. Use exactly the
     # stop owner's state rule, then compare every other binding byte unchanged.
     from copy import deepcopy
+    changed = ConfigInputChanged if "update_intent" in record else UpdateError
     rows = deepcopy(rows)
     for row in rows:
         original = record["consumers"].get(row["target"], {}).get("intent")
         if original is not None and original.get("scheduled") and row.get("scheduled"):
             if not native_state_matches(original, row["saved_native"]):
-                raise UpdateError(refusal)
+                raise changed(refusal)
             row["saved_native"] = original["saved_native"]
             row["restore_native"] = original["restore_native"]
             previous = dict(original["properties"])
@@ -617,18 +618,18 @@ def _verify_native_scope(record, rows, refusal):
     rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
     if consumer_scope(rows) != record["scope"] or (
             "update_intent" in record and [row["target"] for row in rows] != record["service_order"]):
-        raise UpdateError(refusal)
+        raise changed(refusal)
 
 
 def verify_prepared_update(store, adapter):
     """Recheck the frozen choice before dispatch and again after the common idle wait."""
     try:
         _verify_prepared_update(store, adapter)
-    except ConfigInputChanged:
+    except (ConfigInputChanged, UnitDriftError, PublicationConflict):
         from .git_update import _note_closing
         record = store.load()
-        if record.get("update_intent") and untouched_update(record, dispatched=False):
-            _note_closing(store, record, "Reviewed inputs changed before dispatch.", refused=True)
+        if record.get("update_intent") and untouched_update(record, dispatched="job_dispatch" in record):
+            _note_closing(store, record, "Reviewed inputs changed before stopping services.", refused=True)
         raise
 
 
@@ -643,12 +644,12 @@ def _verify_prepared_update(store, adapter):
     if not stops_begun(record):
         manager, domain, *_ = _catalog(adapter.read("svc_inventory_catalog"))
         if (manager, domain) != (placement["manager"], placement["domain"]):
-            raise UpdateError("native manager differs from the reviewed placement")
+            raise ConfigInputChanged("native manager differs from the reviewed placement")
         rows = freeze_service_intent(current, adapter, Path(placement["directory"]),
                                      candidate_snapshot=candidate, rendered=rendered)
         _verify_native_scope(record, rows, "native service intent changed since approval")
     if read_registry_identity_bindings(rendered, package=adapter.package) != candidate["identities"]:
-        raise UpdateError("registered identities changed since approval")
+        raise ConfigInputChanged("registered identities changed since approval")
     store.verify_dependencies()
     _check_connectors(store, record, rendered)
     verify_publication(rendered, store, applied=False)
@@ -660,6 +661,9 @@ def _verify_prepared_update(store, adapter):
         # The inventory and connector probes can outlast a declaration edit.
         _check_declarations(store, rendered)
         rendered.check_inputs()
+        if untouched_update(record):
+            from .git_update import _check_dispatch_decision
+            _check_dispatch_decision(store, record)
 
 
 def _fleets(root, record, package):
@@ -1357,7 +1361,7 @@ def _check_committed(store, record):
         raise UpdateError("committed configuration differs from update")
     if "update_intent" in record:
         rendered = read_rendered(store.root, record["config_fingerprint"])
-        verify_publication(rendered, store, applied=True)
+        verify_publication(rendered, store, applied=True, committed=True)
     return current
 
 
@@ -1391,7 +1395,7 @@ def publish_operation(store):
                               supervision=current["supervision"]) != candidate:
             raise UpdateError("the update no longer matches its approved configuration")
         if record["phase"] == "commit":
-            verify_publication(rendered, store, applied=True)
+            verify_publication(rendered, store, applied=True, committed=current == candidate)
         if current != candidate or record["phase"] != "commit":
             _check_selection(record, rendered, current, candidate)
     if record['phase'] in {'environment', 'publish'}:
