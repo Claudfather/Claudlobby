@@ -444,7 +444,8 @@ DAY = 24 * 3600
 ENDED = 1_800_000_000
 
 
-@pytest.mark.parametrize("route", ["published", "refused", "missing", "moving", "explicit", "retained", "old"])
+@pytest.mark.parametrize("route", ["published", "refused", "missing", "moving", "explicit", "retained", "old",
+                                   "explicit-missing-sender", "next-fleet", "next-fleet-refuses", "other-chat"])
 def test_only_a_published_host_sender_can_advance_the_reminder(tmp_path, monkeypatch, route):
     from tests.test_git_update import CHAT, TELEGRAM_STUB, _alert_bot, _attempts
 
@@ -464,9 +465,11 @@ def test_only_a_published_host_sender_can_advance_the_reminder(tmp_path, monkeyp
     for script in ("lib-common.sh", "supervisor.sh", "cli-context.sh"):
         shutil.copy2(Path(__file__).parents[1] / "claudlobby/_runtime_scripts" / script, door)
     (door / "tg-post.sh").write_text(TELEGRAM_STUB)
-    if route == "explicit":
+    if route.startswith("explicit"):
         with (door / "lib-common.sh").open("a") as helper:
-            helper.write(f'\nFLEET_PULSE_ESCALATION_CHAT_ID={CHAT}\nFLEET_PULSE_ESCALATION_STATE_DIR="{last}"\n')
+            helper.write(f'\nFLEET_PULSE_ESCALATION_CHAT_ID={CHAT}\n')
+            if route == "explicit":
+                helper.write(f'FLEET_PULSE_ESCALATION_STATE_DIR="{last}"\n')
     if route == "moving":
         (door / "tg-post.sh").write_text(TELEGRAM_STUB.replace(
             "|| exit 3", '|| { echo "{}" > "$CLAUDLOBBY_ROOT/state/config.json"; exit 3; }'))
@@ -478,11 +481,21 @@ def test_only_a_published_host_sender_can_advance_the_reminder(tmp_path, monkeyp
     generation = hashlib.sha256(b"{}").hexdigest()
     (state / "config.json").write_text(json.dumps({"fingerprint": generation}))
     names = ("alpha",) if route == "refused" else ("alpha", "zeta")
-    roster = None if route == "missing" else SweepRoster(generation, {"acme": (bots.parent.parent, names)}, {})
-    accepted = route in ("published", "retained", "explicit")
+    teams = {"acme": (bots.parent.parent, names)}
+    if route in ("next-fleet", "next-fleet-refuses", "other-chat"):
+        # A bot can inherit the fleet chat without having a channel of its own.
+        (bots / "alpha/bot.conf").write_text(f'TELEGRAM_GROUP_CHAT_ID="-10042"\nTELEGRAM_STATE_DIR="{first}"\n')
+        if route != "other-chat":
+            later = tmp_path / "local/birch"
+            last = _alert_bot(later / "runtime/bots", "sender", CHAT)
+            teams = {"acme": (bots.parent.parent, ("alpha",)), "birch": (later, ("sender",))}
+            if route == "next-fleet-refuses":
+                (last / "refuses").touch()
+    roster = None if route == "missing" else SweepRoster(generation, teams, {})
+    accepted = route in ("published", "retained", "explicit", "next-fleet", "other-chat")
     assert updater.remind_unfinished(installation, roster=roster) == accepted
-    expected = [] if route in ("missing", "old", "explicit") else [(CHAT, str(first))]
-    if accepted:
+    expected = [(CHAT, str(first))] if route in ("published", "refused", "moving", "retained") else []
+    if accepted or route == "next-fleet-refuses":
         expected.append((CHAT, str(last)))
     assert _attempts(installation) == expected
     assert json.loads((state / "update-reminder.json").read_bytes())["at"] == ENDED + (DAY if accepted else 0)

@@ -135,6 +135,46 @@ def test_keepalive_job_binds_the_admitted_roster(native, native_shell):
     assert refused.returncode == 6 and "roster" in refused.stderr and not refused.stdout
 
 
+def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path):
+    from claudlobby.installation import InstallationError, sweep_roster
+
+    installation, _, snapshot, save, _, _ = native
+    roots = {"example": installation.data_root / "local/example", "other": tmp_path / "external"}
+    template = snapshot["units"].pop()
+    snapshot["identities"] = {"fleets": {}}
+    for fleet, root in roots.items():
+        directory = root / "runtime/bots/worker"
+        directory.mkdir(parents=True)
+        (directory.parent / "pending").mkdir()
+        (directory.parent / "pending/bot.conf").write_text("BOT_SERVICE=stale\n")
+        snapshot["fleets"][fleet] = {"manifest": str(root / "fleet.yaml")}
+        label = f"{fleet}.worker"
+        snapshot["identities"]["fleets"][fleet] = {
+            "manager": "worker", "manager_uid": label, "bots": {"worker": label}}
+        conf = directory / "bot.conf"
+        conf.write_text(f"BOT_SERVICE={label}\nBOT_ID=worker\nFLEET_NAME={fleet}\n")
+        snapshot["owned_outputs"].append({"target": str(conf), "state": {
+            "kind": "file", "mode": conf.stat().st_mode & 0o777, "sha256": hashlib.sha256(conf.read_bytes()).hexdigest()}})
+        env = dict(template["environment"], FLEET_ROOT=str(root))
+        command = [str(installation.native / "start-bot.sh"), str(directory)]
+        argv = wrap_unit_argv(env, unit=label, phase="bots", mode="exec", argv=command)
+        snapshot["units"].append(dict(template, scope="bot", phase="bots", fleet=fleet, bot="worker",
+            working_directory=str(directory), environment=env,
+            admission=dict(template["admission"], unit=label, mode="exec", argv=list(argv), command=command)))
+    save()
+    for fleet, root in roots.items():
+        pulse = sweep_roster(installation, snapshot).environment(fleet, str(root))
+        keepalive = sweep_roster(installation, snapshot, native_fleet=fleet).environment(fleet, str(root))
+        assert pulse == keepalive
+        assert pulse["CLAUDLOBBY_SWEEP_BOTS"] == "worker"
+        assert pulse["CLAUDLOBBY_SWEEP_GENERATION"] == snapshot["fingerprint"]
+    external = roots["other"]
+    external.rename(tmp_path / "moved")
+    external.symlink_to(tmp_path / "moved", target_is_directory=True)
+    with pytest.raises(InstallationError, match="roster"):
+        sweep_roster(installation, snapshot)
+
+
 def _write_update(installation, phase, maintenance=False):
     (installation.data_root / "state/update.json").write_text(json.dumps({
         "schema": 1, "phase": phase, "maintenance": maintenance}))

@@ -1221,8 +1221,12 @@ def sweep_roster(installation, snapshot, *, native_fleet=None):
             manifest = Path(snapshot["fleets"][fleet]["manifest"])
             root = _path(manifest.parent)
             bots = item["bots"]
-            if (manifest.name != "fleet.yaml" or (root != installation.data_root
-                    and not root.is_relative_to(installation.data_root / "local"))
+            # As in active_config.snapshot_context, an enrolled fleet can live
+            # outside the data root. Its canonical path must avoid protected trees.
+            if (manifest.name != "fleet.yaml" or manifest.is_relative_to(installation.directory)
+                    or manifest.is_relative_to(installation.data_root / "state")
+                    or (manifest.is_relative_to(installation.data_root)
+                        and "runtime" in manifest.relative_to(installation.data_root).parts)
                     or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", fleet)
                     or not isinstance(bots, dict) or (bots and bots[item["manager"]] != item["manager_uid"])):
                 raise ValueError()

@@ -4280,6 +4280,10 @@ door=$1 bots=$2
 set +e
 message=''; IFS= read -r -d '' message
 shift 2
+unconfigured() {
+    printf 'unconfigured\t%s\n' "${_alert_refusal:-no alert chat was found}"
+    exit 0
+}
 if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
     # No current code may ask an old retained helper to discover a sender.
     if [ -z "${_published_alert_members+x}" ] || ! . "$door/cli-context.sh" ||
@@ -4294,17 +4298,17 @@ if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
         while [ "$#" -ge 2 ]; do
             _published_alert_members=$2
             resolve_alert_target "$1" fleet >/dev/null 2>&1
-            [ -z "$_alert_chat_id$_alert_refusal" ] || return 0
+            [ -z "$_alert_chat_id" ] || return 0
+            # An explicit host route must resolve. An implicit chat can lack
+            # a sender in this fleet while the next fleet has a usable pair.
+            [ -z "${FLEET_PULSE_ESCALATION_CHAT_ID:-}${TELEGRAM_GROUP_CHAT_ID:-}" ] || unconfigured
             shift 2
         done
     }
     first "$@"
 else
     resolve_alert_target "$bots" any >/dev/null 2>&1
-fi
-if [ -z "${_alert_chat_id:-}" ]; then
-    printf 'unconfigured\t%s\n' "${_alert_refusal:-no alert chat was found}"
-    exit 0
+    [ -n "${_alert_chat_id:-}" ] || unconfigured
 fi
 tab=$(printf '\t') tried='' refused=0 last=0
 post() {  # <chat> <sender state dir> <token> <label>: one try per pair; exits once one accepts
@@ -4340,7 +4344,9 @@ scan() {  # each bot of one bots dir with an alert chat, as first_bot_with_conf 
         post "$chat" "$(bot_conf_get_path "$bot" TELEGRAM_STATE_DIR "")" "" "scan:bot:$(basename "$bot")"
     done
 }
-post "$_alert_chat_id" "${_alert_state_dir:-}" "${_alert_token:-}" "${_alert_target_src:-}"
+if [ -n "${_alert_chat_id:-}" ]; then
+    post "$_alert_chat_id" "${_alert_state_dir:-}" "${_alert_token:-}" "${_alert_target_src:-}"
+fi
 if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
     while [ "$#" -ge 2 ]; do
         scan "$1" "$2"
@@ -4355,7 +4361,9 @@ else
 $(host_fleet_bots_dirs 2>/dev/null)
 EOF
 fi
-if [ "$refused" -gt 1 ]; then
+if [ "$refused" -eq 0 ]; then
+    unconfigured
+elif [ "$refused" -gt 1 ]; then
     printf 'failed\ttg-post.sh exit %s, the last of %s recipients\n' "$last" "$refused"
 else
     printf 'failed\ttg-post.sh exit %s\n' "$last"
