@@ -30,7 +30,7 @@ from tests.test_team_bot import GIVES, _kept, _known, _nothing_of, joining
 from tests.test_team_bot import _rules as rules_on_disk
 from tests.test_team_from_choices import CAST, SEATS, _choices, _rules, made  # noqa: F401
 from tests.test_team_grows import SHARES, STEP, _about, _up, _whole
-from tests.test_team_lead import _decide, team  # noqa: F401
+from tests.test_team_lead import _decide, _sends_meanwhile, team  # noqa: F401
 from tests.test_team_run_choices import bot, choices, computer  # noqa: F401
 
 IVO = {"name": "Tea shop", "lead": None, "bots": [bot("b1", "cast.ivo", "Ivo")], "projects": ["shop"]}
@@ -286,6 +286,17 @@ def test_a_job_cut_off_ends_with_the_new_lead_there_once(ivo, monkeypatch, start
     assert _same_team(ivo, IVO, "Dee", "cast.dee") and _runs_it(ivo) == "dee" and _number(ivo, "ivo") == uid
     assert _up(ivo, "ivo", "dee") and ivo.told()["bot_change"]["state"] == "done"
     assert [sum(name in unit for unit in case.native.states) for name in (CHECKIN, ".dee.")] == [1, 1]
+
+
+def test_a_message_that_the_person_sends_the_first_bot_meanwhile_arrives_once(ivo, monkeypatch, capsys):
+    """It is sent while that bot still leads and is down, and goes in once it is back and is led."""
+    sent, typed = _sends_meanwhile(ivo, monkeypatch, capsys, "ivo", [(None, "ivo", "The shop sells tea, too.")], TEAM)
+    ivo("Dee", "cast.dee")
+    assert ivo.work()["phase"] == "done" and _runs_it(ivo) == "dee"
+    assert sent == ["held"] and [(bot, body.rsplit("\n", 1)[1]) for bot, body in typed] == [("ivo", "The shop sells tea, too.")]
+    (lead, words), (first, told) = ivo.lines
+    assert (lead, first) == ("dee", "ivo") and "1 message sent during the restart reached its teammate." in words
+    assert told == worked_alone("dee")
 
 
 def test_a_change_that_did_not_happen_leaves_the_bot_as_it_was(ivo):
