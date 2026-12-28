@@ -772,7 +772,7 @@ svc_refused_box_empty() {
         || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
         return 1
     fi
-    grep -qE '^[[:space:]]*─' <<<"$(sed -n 2p <<<"$region")" || return 1
+    grep -qE '^[[:space:]]*─' <<<"$(trap - ERR; sed -n 2p <<<"$region")" || return 1
     grep -qE '^[[:space:]]*(❯|>)' <<<"$region"
 }
 
@@ -1794,7 +1794,7 @@ svc_inventory_catalog() {
             # Ask the running manager, not caller-dependent XDG defaults.
             # UnitPath is a space-separated property; unsupported escaping or
             # multiline output must refuse rather than hide a search directory.
-            output=$(systemctl --user show --property=UnitPath --value) || return 3
+            output=$(trap - ERR; systemctl --user show --property=UnitPath --value) || return 3
             case "$output" in ''|*$'\n'*|*$'\r'*|*$'\t'*|*\\*) return 3 ;; esac
             local -a unit_paths
             IFS=' ' read -r -a unit_paths <<< "$output"
@@ -1810,13 +1810,13 @@ svc_inventory_catalog() {
             for name in "$@"; do
                 [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service$ ]] || return 3
             done
-            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'installed\t%s\n' "$name"
             done <<EOF
 $output
 EOF
-            output=$(systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'loaded\t%s\n' "$name"
             done <<EOF
@@ -1824,14 +1824,14 @@ $output
 EOF
             ;;
         Darwin)
-            uid=$(launchctl manageruid) || return 3
+            uid=$(trap - ERR; launchctl manageruid) || return 3
             case "$uid" in ''|*[!0-9]*) return 3 ;; esac
-            manager=$(launchctl managername) || return 3
+            manager=$(trap - ERR; launchctl managername) || return 3
             case "$manager" in Aqua) domain="gui/$uid" ;; Background) domain="user/$uid" ;; *) return 3 ;; esac
             printf 'domain\t%s\n' "$domain"
             printf 'directory\t%s\n' "$HOME/Library/LaunchAgents" /Library/LaunchAgents /System/Library/LaunchAgents
             # Its reader takes a carriage return for a line end, which would make one job two.
-            output=$(launchctl list) || return 3
+            output=$(trap - ERR; launchctl list) || return 3
             case "$output" in *$'\r'*) return 3 ;; esac
             printf '%s\n' "$output"
             ;;

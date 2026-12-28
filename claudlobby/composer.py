@@ -50,6 +50,7 @@ from .config import (
     declared_project_source,
     derived_project_sources,
     load_fleet,
+    composed_host_jobs,
     load_host_boot,
     load_host_jobs,
     load_host_unit_prefix,
@@ -3153,6 +3154,7 @@ def compose_settings_local(
     fleet: FleetConfig,
     paths: Paths,
     mcp_server_names: list[str] | None = None,
+    *, published=None,
 ) -> dict:
     """Generate .claude/settings.local.json with memory dir, sibling isolation, tools, sandbox, and hooks.
 
@@ -3251,9 +3253,10 @@ def compose_settings_local(
     # confidentiality. Every note is a place the set falls short, said here
     # on every generate and by freshbox and validate.
     if bot.isolation.shared_config:
-        from .isolation import layer0b
+        from .isolation import host_roster, layer0b
 
-        result = layer0b(bot, fleet, paths)
+        roster = host_roster(fleet, paths, home=Path.home(), published=published)
+        result = layer0b(bot, fleet, paths, roster=roster)
         for note in result.notes:
             _log.warning("bot %s: Layer 0b: %s", bot.bot_id, note)
         _append_unique(deny_patterns, result.deny)
@@ -3657,6 +3660,7 @@ def render_bot_files(
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
     manifest_sha256: str | None = None,
+    published=None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3684,7 +3688,7 @@ def render_bot_files(
         "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade,
                                                   manifest_sha256=manifest_sha256)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
-            compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"])),
+            compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"]), published=published),
             indent=2,
         ) + "\n"),
         f"{fleet.service_prefix}.{bot.bot_id}.service": RenderedFile(
@@ -6017,7 +6021,7 @@ def _host_job_armed(name: str, cfg: dict) -> bool:
 
 
 def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
-                        cascade: dict | None = None) -> Path:
+                        cascade: dict | None = None, host_settings: tuple[dict, str] | None = None) -> Path:
     """Emit host-global singleton units from system.yaml ``host.jobs``.
 
     Host jobs are platform equipment with a default ``claudlobby-<name>``
@@ -6029,8 +6033,11 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
     root), only created when host jobs are declared. ``cascade`` is the host's
     resolved .env cascade, for a caller that already read it.
     """
-    host_jobs = load_host_jobs()
-    prefix = load_host_unit_prefix()
+    if host_settings is None:
+        host_jobs, prefix = load_host_jobs(), load_host_unit_prefix()
+    else:
+        jobs, prefix = host_settings
+        host_jobs = composed_host_jobs(jobs)
     host_override = (str(host_override_path().resolve())
                      if HOST_OVERRIDE_ENV in os.environ else None)
     base_dir = (
@@ -6284,7 +6291,8 @@ def _git_state(config_dir: Path, inputs: list[Path]) -> dict:
 
 
 def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
-                        declaration_digests: dict[str, str | None] | None = None) -> dict:
+                        declaration_digests: dict[str, str | None] | None = None,
+                        include_git: bool = True) -> dict:
     """Where this fleet's manifest came from, at the moment it was composed.
 
     Computed ONCE per generate (``compose_fleet`` threads nothing from it into
@@ -6293,8 +6301,8 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
     mid-run.
 
     Managed rendering supplies the captured fleet and projects digests.
-    A None digest means the declaration was absent at capture. Git state
-    still describes the checkout, independently of the staged declarations.
+    A None digest means the declaration was absent at capture. A render from
+    published declarations cannot attribute them to the current Git checkout.
 
     **BOUND — this is a compose-time SNAPSHOT, not an audit trail, and the
     difference decides what it can attribute.** The git half says what the
@@ -6336,7 +6344,7 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
         "composed_at": datetime.datetime.now(datetime.timezone.utc)
                                .replace(microsecond=0).isoformat(),
         "files": files,
-        "git": _git_state(config_dir, in_tree),
+        "git": _git_state(config_dir, in_tree) if include_git else None,
     }
 
 

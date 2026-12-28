@@ -156,8 +156,7 @@ class _BraceScan:
             if c == stop == "`":
                 return i + 1
             if c == "#" and word_start:
-                end = t.find("\n", i)
-                i = len(t) if end < 0 else end
+                i = self.comment(i)
                 continue
             if c == "\n":
                 i = self.heredoc_bodies(i + 1, chain)
@@ -192,6 +191,10 @@ class _BraceScan:
         if stop is not None:
             self.lost(i, "unterminated $(" if stop == ")" else "unterminated backquote")
         return i
+
+    def comment(self, i):
+        end = self.text.find("\n", i)
+        return len(self.text) if end < 0 else end
 
     def single(self, i):
         end = self.text.find("'", i)

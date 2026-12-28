@@ -51,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from fnmatch import fnmatchcase
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 import json
 import os
@@ -500,31 +500,39 @@ def _addressed(check: dict, values: dict[str, str]) -> dict[str, str]:
     return values
 
 
-def _row_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
-    """The addresses a check row contacts: a signing kind's token request,
-    each request it makes with these values (``_requests``) and its status
-    page. One that cannot be read, or is empty, is left out, and the row's own
-    test then says what is wrong."""
-    values = _addressed(check, values)
+def _hosts_of(*addresses: Callable[[], str]) -> tuple[str, ...]:
+    """The hosts of these, each once. One that cannot be read, or is empty, is
+    left out, and the row's own test then says what is wrong."""
     hosts: list[str] = []
-
-    def add(address: Callable[[], str]) -> None:
+    for address in addresses:
         try:
             host = _host(address())
         except (KeyError, TypeError, ValueError):
-            return
+            continue
         if host and host not in hosts:
             hosts.append(host)
+    return tuple(hosts)
 
-    add(lambda: _request_url({"request": check["token"]}, values)[1])
+
+def _key_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
+    """The addresses that a check row sends its key to, or what the key signs:
+    a signing kind's token request, and each request it makes with these
+    values (``_requests``)."""
+    values = _addressed(check, values)
     try:
         asks = _requests(check, values)
     except (KeyError, TypeError, ValueError):
         asks = {}
-    for request in ({} if isinstance(asks, Answer) else asks).values():
-        add(lambda: _request_url({"request": request}, values)[1])
-    add(lambda: str(check["status_page"]["url"]))
-    return tuple(hosts)
+    return _hosts_of(lambda: _request_url({"request": check["token"]}, values)[1],
+                     *(partial(lambda request: _request_url({"request": request}, values)[1], request)
+                       for request in ({} if isinstance(asks, Answer) else asks).values()))
+
+
+def _row_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
+    """The addresses a check row contacts: those that get its key, and its
+    status page."""
+    status = _hosts_of(lambda: str(check["status_page"]["url"]))
+    return tuple(dict.fromkeys((*_key_hosts(check, values), *status)))
 
 
 def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
@@ -989,6 +997,8 @@ class _Target:
     part_of: str | None = None
     #: The addresses its request may contact, the provider's status page included.
     hosts: tuple[str, ...] = ()
+    #: Those of them that get the key, or what it signs.
+    sent_to: tuple[str, ...] = ()
     #: The other values its check reads, set or not.
     reads: tuple[str, ...] = ()
     #: Those of them that it can do without.
@@ -1229,16 +1239,19 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
                                          inputs["GITHUB_APP_INSTALLATION_ID"],
                                          inputs["GITHUB_APP_PRIVATE_KEY_PATH"])
         target.hosts = _github_hosts(session)
+        target.sent_to = target.hosts[:1]
     elif check["kind"] == "github":
         token = inputs[row.short]
         target.signature = ("github-token", token)
         target.run = lambda: _github_token(session, token)
         target.hosts = _github_hosts(session)
+        target.sent_to = target.hosts[:1]
     else:
         target.signature = (row.service, row.short, tuple(sorted(inputs.items())))
         target.run = lambda: _http_check(session, row, inputs)
         # The address from the other values only: the key never names a host.
-        target.hosts = _row_hosts(check, {k: v for k, v in inputs.items() if k != row.short})
+        others = {k: v for k, v in inputs.items() if k != row.short}
+        target.hosts, target.sent_to = _row_hosts(check, others), _key_hosts(check, others)
     return target
 
 
@@ -1293,7 +1306,7 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
     expected = bot.telegram.handle
     target.signature = ("telegram", token, expected)
     target.run = lambda: _telegram_token(session, token, expected)
-    target.hosts = (_host(session.endpoints.telegram),)
+    target.hosts = target.sent_to = (_host(session.endpoints.telegram),)
     return token, target
 
 

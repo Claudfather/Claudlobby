@@ -122,7 +122,7 @@ printf '2/6 private key parses as RSA\n'
 # Via the mint CLI, which pipes into the real helper — so this validates the
 # exact invocation shape skills and the gh shim will use, not a lookalike.
 mint_err="$(safe_mktemp)"
-if token="$(GITHUB_APP_ID="$APP_ID" \
+if token="$(trap - ERR; GITHUB_APP_ID="$APP_ID" \
           GITHUB_APP_INSTALLATION_ID="$INSTALLATION_ID" \
           GITHUB_APP_PRIVATE_KEY_PATH="$PRIVATE_KEY" \
           "$MINT" 2> "$mint_err")"; then
@@ -164,7 +164,7 @@ BOT_USERNAME="${SLUG}[bot]"
 auth_cfg="$(auth_curl_cfg \
     "Authorization: Bearer $token" \
     "X-GitHub-Api-Version: 2022-11-28")"
-bot_id="$(curl -fsS --globoff --max-time 15 --config "$auth_cfg" \
+bot_id="$(trap - ERR; curl -fsS --globoff --max-time 15 --config "$auth_cfg" \
     "https://api.github.com/users/${BOT_USERNAME}" | jq -r '.id // empty')" || bot_id=""
 if [ -z "$bot_id" ]; then
     printf 'setup-github-app: could not look up user id for %s — is --slug the App URL slug?\n' "$BOT_USERNAME" >&2

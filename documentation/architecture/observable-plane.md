@@ -560,6 +560,25 @@ dedupe on `event_id` — a batch that mixes duplicates and new rows is REFUSED
 Exit 0 means committed or already present, while exit 6 means durably spooled
 and still pending. Conditional writes can use `--require-commit` to refuse
 spooling; an uncertain commit must be reconciled by event ID before retrying.
+
+An event whose ID is already stored is compared with the stored row, which stays
+as it is:
+
+- **It says the same:** `duplicate`, a success. The times may differ (when it
+  happened, was seen and was stored), and so may the schema version and the
+  import batch. A registry snapshot is compared by what it describes and the
+  state it holds, not by the scan it came from.
+- **It says something else:** a contract violation (exit 2) that names the
+  fields that differ, as the stored row calls them, and never what they hold. An entry that waited in the spool
+  or among the staged batches goes into quarantine with that reason.
+- **Something cannot be compared:** `duplicate`, and the outcome's `detail` says
+  what: a row that was pruned, a text the capture policy left out, or a detail
+  that a row from an older version does not have.
+
+The details of a `system` event are no conflict. Whoever reports one occurrence
+twice under one ID may have read something else the second time: the first
+report stays, and `detail` says that the two differ.
+
 The hot bash path uses `claudlobby/_runtime_scripts/plane-emit.sh` and its
 stdlib socket client. A daemon acknowledgement distinguishes committed or
 duplicate (exit 0) from spooled (exit 6). A socket miss, timeout, invalid

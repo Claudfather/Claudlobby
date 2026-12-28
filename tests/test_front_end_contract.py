@@ -40,7 +40,7 @@ from claudlobby.first_use import FirstUse
 from claudlobby.git_update import UpdateError
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
-from claudlobby.plane import (owner_answers, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
+from claudlobby.plane import (owner_answers, owner_key_window, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
                               team_projects, view)
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
@@ -66,7 +66,7 @@ from tests import (test_host_install as host, test_host_start_again as again, te
                    test_team_run_choices as by_choice,
                    test_fleet_stop as fleet_stop, test_team_running as running_team,
                    test_team_start as team_start)
-from tests.connected_session import approve_signin
+from tests.connected_session import approve_signin, issue, session_headers
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
 from tests.package_fixtures import source_package
@@ -686,6 +686,34 @@ def actions(connected_actions, monkeypatch):  # noqa: F811
             ask(kind, "delivered-receipt", "receipt", ready)
         other = {**row["target"], "task_id": "wi_" + "f" * 32}
         ask(kind, "no-such-task", "prepare", {**fresh(row), "target": other, "body": words})
+    return samples
+
+
+# --- a pass for the window that takes a key -----------------------------------------------------------------
+
+@pytest.fixture
+def key_window(connected_actions, monkeypatch):  # noqa: F811
+    samples, door = Samples(), connected_actions
+    samples.name("example", FLEET)
+
+    def ask(case, token=door[8], **row):
+        body = {"fleet": "example", "bot": None, "key": "LINEAR_API_KEY", **row}
+        answer = door.client.post(owner_key_window.PASS_PATH, json=body, headers=session_headers(token))
+        if answer.status_code == 200:
+            samples.say(answer.json()["pass"], "p" * 43)
+        samples.http("actions/key-window", case, answer, {"post": owner_key_window.PASS_PATH, "body": body})
+
+    ask("for-one-key-of-a-team")
+    ask("for-one-bot-alone", bot="lead")
+    ask("for-several-keys", key=None)
+    ask("a-field-too-many", computer="https://studio.example.ts.net")
+    ask("over-the-websites-page", token=issue(door.access, door.owner.principal, lent=True).token)
+    ask("no-session", token="none")
+    with monkeypatch.context() as broken:
+        def lost(*_, **__):
+            raise OSError("the disk went away")
+        broken.setattr(door.app.key_pass, "_source", lost)
+        ask("the-computer-can-not-say")
     return samples
 
 
@@ -1739,7 +1767,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
+WORLDS = ("reads", "actions", "key_window", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
           "settings", "more_bot", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
