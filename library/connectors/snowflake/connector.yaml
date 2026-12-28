@@ -13,14 +13,17 @@ keys:
     description: Snowflake role
     level: fleet
     secret: false
+    address: false
   SNOWFLAKE_WAREHOUSE:
     description: Snowflake warehouse name
     level: fleet
     secret: false
+    address: false
   SNOWFLAKE_DATABASE:
     description: Snowflake database name
     level: fleet
     secret: false
+    address: false
   SNOWFLAKE_PRIVATE_KEY_PATH:
     description: Path to Snowflake RSA private key
     level: fleet

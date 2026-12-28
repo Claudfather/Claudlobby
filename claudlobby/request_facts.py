@@ -65,8 +65,7 @@ def reconcile_facts(conn: sqlite3.Connection, facts: tuple[ExpectedFact, ...]) -
     unavailable payload stay unknown and cannot authorize replay as new work.
     Caller must keep the request lock and any domain lock while acting on proof.
     """
-    from .plane.ingest import CONSTRUCT_TABLES
-    from .plane.contracts import WIRE_TO_KIND
+    from .plane.registries import CONSTRUCT_TABLES, WIRE_TO_KIND
 
     if not facts or len({fact.event_id for fact in facts}) != len(facts):
         raise ReceiptError("expected atomic batch must contain distinct facts")

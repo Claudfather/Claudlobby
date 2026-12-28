@@ -18,14 +18,31 @@ provides the bot's title label; see `parse_expertise_file`.
 """
 
 from __future__ import annotations
+import copy
 import logging
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
 
+from .shown_text import shown_error
+
 log = logging.getLogger("claudlobby.loader")
+
+
+class PlacedLoader(yaml.SafeLoader):
+    """Says where a value stands that its type does not fit, such as a date that does not exist, as for any other
+    mistake in YAML. The parser alone ends there in Python's own words."""
+
+    def construct_object(self, node, deep=False):
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, LookupError, AttributeError) as exc:
+            no_date = isinstance(exc, ValueError) and node.tag.endswith(":timestamp")
+            said = "a date or a time that does not exist" if no_date else "a value that does not fit its type"
+            raise yaml.constructor.ConstructorError(None, None, said, node.start_mark) from exc
 
 
 @dataclass
@@ -52,6 +69,18 @@ class ExpertiseItem:
     permissions: ExpertisePermissions | None = None
 
 
+@lru_cache(maxsize=1024)
+def _parsed(head: str) -> tuple[object, str | None]:
+    """What the lines between the fences hold, or why they can't be read. A team's render asks for the same few hundred
+    files thousands of times, and reading YAML took nearly half of its time, so the last 1,024 texts are kept. They are
+    kept by the text itself: a changed file is another text. Nobody may change what this returns."""
+    try:
+        return yaml.load(head, Loader=PlacedLoader), None
+    except yaml.YAMLError as exc:
+        said = shown_error(exc, above="---\n")
+        return None, f"malformed YAML frontmatter: {said}"
+
+
 def _split_frontmatter(text: str) -> tuple[dict | None, str, str | None]:
     """Core frontmatter splitter shared by ``parse_frontmatter`` (lenient, used
     at compose) and ``frontmatter_error`` (strict, used by ``validate``).
@@ -65,6 +94,8 @@ def _split_frontmatter(text: str) -> tuple[dict | None, str, str | None]:
       after the closing fence when one exists, so the unparseable block is
       dropped rather than emitted; a lone ``---`` with no closing fence keeps
       the original text (it is content — a horizontal rule — not a leaked block).
+
+    The mapping is the caller's own copy.
     """
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
         return {}, text, None
@@ -77,17 +108,15 @@ def _split_frontmatter(text: str) -> tuple[dict | None, str, str | None]:
             break
     if end is None:
         return None, text, "opens with '---' but has no closing '---' fence"
-    fm_text = "".join(lines[1:end])
     body = "".join(lines[end + 1 :]).lstrip("\n")
-    try:
-        fm = yaml.safe_load(fm_text)
-    except yaml.YAMLError as exc:
-        return None, body, f"malformed YAML frontmatter: {exc}"
+    fm, err = _parsed("".join(lines[1:end]))
+    if err is not None:
+        return None, body, err
     if fm is None:
         return {}, body, None
     if not isinstance(fm, dict):
         return None, body, f"frontmatter is not a mapping (got {type(fm).__name__})"
-    return fm, body, None
+    return copy.deepcopy(fm), body, None
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:

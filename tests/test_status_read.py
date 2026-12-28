@@ -367,7 +367,7 @@ def test_a_mac_service_whose_launcher_has_ended_is_unknown_when_its_session_did_
     monkeypatch.setattr(platform, "system", lambda: "Darwin")
     monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": (False, "inactive", True)})
     monkeypatch.setattr(status, "_check_tmux_sessions",
-                        lambda fleet, paths, bots, unanswered: unanswered.add("worker") or set())
+                        lambda fleet, paths, bots, unanswered, pids: unanswered.add("worker") or set())
     monkeypatch.setattr(status, "_live_context", lambda *args: None)
     monkeypatch.setattr(brief, "plane_session", lambda *args: (None, "not observed in this test"))
     rows = status.collect_fleet_status(context.fleet, context.paths, only="worker")

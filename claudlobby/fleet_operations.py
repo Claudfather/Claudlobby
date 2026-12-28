@@ -14,9 +14,9 @@ import time
 
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
-from .bot_operations import (AskedStart, BotLifecycleError, BotLifecycleResult, _current_bot_binding, _is_stopping,
-                             _start_ahead_of_stop, _stop_recorded, set_bot_running, stops_on_record,
-                             watch_start)
+from .bot_operations import (AskedStart, BotLifecycleError, BotLifecycleResult, LeftAlone,
+                             _current_bot_binding, _is_stopping, _start_ahead_of_stop, _stop_recorded,
+                             set_bot_running, stops_on_record, watch_start)
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from . import planned_restart
@@ -162,15 +162,17 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
         except Exception as exc:
             known = isinstance(exc, BotLifecycleError)
             if (known and not exc.effect_attempted
-                    and (exc.skip_reason == "stopping"
+                    and (exc.skip_reason in {"stopping", "left_alone"}
                          or action == "restart" and exc.skip_reason in {"de_enrolled", "disabled"})):
                 # Like the native rolling/weekly restart doors, a deliberately
                 # stopped or disabled bot stays untouched; continue past it. So does one
-                # that is stopping, for a start too: its stop came later, or is a person's.
+                # that is stopping, for a start too: its stop came later, or is a person's. So does one
+                # with a note to leave it alone.
                 taken.discard(bot)
                 rows[bot] = BotLifecycleResult(
                     destination.fleet.name, bot, exc.release_id or _release_id(selected),
                     exc.target or "", "skipped", False, "not_checked", reason=exc.skip_reason,
+                    left_alone=exc.note.data() if isinstance(exc, LeftAlone) else None,
                     **runtime_provenance(selected))
                 return
             if getattr(exc, "stop_withdrawn", False):

@@ -301,7 +301,7 @@ def emit_batch(root: Path, raw_requests: list[dict], *,
                 for r in captured
             ]
     return [
-        EmitOutcome(res.event_id, "duplicate" if res.duplicate else "committed")
+        EmitOutcome(res.event_id, "duplicate" if res.duplicate else "committed", res.detail)
         for res in results
     ]
 

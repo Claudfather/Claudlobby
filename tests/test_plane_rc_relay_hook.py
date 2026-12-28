@@ -273,5 +273,5 @@ def test_python_errors_are_not_swallowed():
     behind 2>/dev/null — a shape error must be distinguishable from
     'not this door's turn'."""
     body = HOOK.read_text()
-    line = next(l for l in body.splitlines() if 'python3 -S -E -c "$PYPROG"' in l)
+    line = next(l for l in body.splitlines() if 'python3 -I -S -c "$PYPROG"' in l)
     assert "2>/dev/null" not in line

@@ -19,7 +19,7 @@ fleet:
         - command: '"$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh"'
           timeout: 15
     channels: []
-    mcp: [canary-stdio]
+    connectors: [canary-stdio]
     tool_permissions:
       allow: ["Bash(./tools/canary-stamp.py *)"]
       deny: [mcp__canary-stdio__restricted, mcp__canary-http__restricted]
@@ -28,7 +28,7 @@ fleet:
       expertise: [canary]
       account: manager
       manages: [worker]
-      mcp:
+      connectors:
         - canary-http:
             instances: [default, review]
       tool_permissions:
@@ -40,7 +40,7 @@ fleet:
       expertise: [canary]
       account: worker
       reports_to: manager
-      mcp: [canary-http]
+      connectors: [canary-http]
       tools:
         - canary-stamp:
             params: {marker: worker-indigo}

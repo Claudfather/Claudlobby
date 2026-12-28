@@ -21,7 +21,7 @@ hosted URL, and the API key decides which one you reach. Two consequences:
 - A second workspace is a second **instance**, not a second server:
 
 ```yaml
-mcp:
+connectors:
   - linear:
       instances: [default, acme]   # → LINEAR_API_KEY, LINEAR_ACME_API_KEY
 ```

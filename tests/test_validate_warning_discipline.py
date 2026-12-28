@@ -171,7 +171,7 @@ class TestSharedCauseIsOneLine:
     ):
         _env(monkeypatch)
         monkeypatch.delenv("GITHUB_PAT", raising=False)
-        _grow(fleet_dir, defaults="    mcp: [github]\n")
+        _grow(fleet_dir, defaults="    connectors: [github]\n")
         (fleet_dir / ".env").write_text("GITHUB_PAT=\n")
         own_env = _paths(fleet_dir).bot_runtime("w4") / ".env"
         own_env.parent.mkdir(parents=True, exist_ok=True)
@@ -189,7 +189,7 @@ class TestSharedCauseIsOneLine:
     def test_an_env_var_no_tier_sets_warns_once(self, fleet_dir, monkeypatch):
         _env(monkeypatch)
         monkeypatch.delenv("GITHUB_PAT", raising=False)
-        _grow(fleet_dir, defaults="    mcp: [github]\n")
+        _grow(fleet_dir, defaults="    connectors: [github]\n")
         hits = [w for w in _validate(fleet_dir).warnings if "mcp/github requires GITHUB_PAT" in w]
         assert len(hits) == 1, hits
         assert "no .env tier sets it" in hits[0]
@@ -302,10 +302,10 @@ def test_every_warning_has_a_category_and_the_counts_sum(fleet_dir, monkeypatch)
     monkeypatch.delenv("TELEGRAM_TOKEN_WORKER1", raising=False)
     _grow(
         fleet_dir,
-        defaults="    mcp: [github]\n    observability:\n      reap_days: 30\n",
+        defaults="    connectors: [github]\n    observability:\n      reap_days: 30\n",
         bots={
             "w2": "      voice: no-such-voice\n      skills: [no-such-skill]\n",
-            "w3": "      guardrails: [no-such-guardrail]\n      mcp: [no-such-mcp]\n",
+            "w3": "      guardrails: [no-such-guardrail]\n      connectors: [no-such-connector]\n",
             "w4": "      model: gpt-banana\n      reports_to: nobody\n      runtime: claude\n",
             "w5": "      observability:\n        pulse_interval: 0\n"
                   '      hooks:\n        PreToolUse:\n          - command: "$CLAUDLOBBY_ROOT/lib/bot-vitals.sh"\n',
@@ -314,7 +314,7 @@ def test_every_warning_has_a_category_and_the_counts_sum(fleet_dir, monkeypatch)
     report = _validate(fleet_dir)
     raised = set(report.warning_categories)
     assert {
-        "voice-missing", "skill-missing", "guardrail-missing", "mcp-missing",
+        "voice-missing", "skill-missing", "guardrail-missing", "connector-missing",
         "model-unknown", "topology", "obs-range", "retired-key", "env-unset", "hook-retired-path",
     } <= raised, report.categorized()
     assert UNCATEGORIZED not in raised, report.categorized()
@@ -554,6 +554,28 @@ class TestWarnBaseline:
         for bad in ("{not json", "[1, 2]", '{"topology": -1}', '{"topology": true}'):
             base.write_text(bad)
             assert _public_rc(fleet_dir, warn_baseline=str(base)) == 6, bad
+
+    @pytest.mark.parametrize("write", [True, False])
+    def test_a_check_that_ended_early_leaves_the_baseline_alone(
+        self, fleet_dir, tmp_path, monkeypatch, caplog, capsys, write
+    ):
+        _red_fleet(fleet_dir, monkeypatch)
+        base, other = tmp_path / "baseline.json", tmp_path / "other.json"
+        assert _public_rc(fleet_dir, warn_baseline=str(base), write=True) == 0
+        recorded = base.read_text()
+        path = fleet_dir / "fleet.yaml"
+        path.write_text(path.read_text() + "      env: {K: 5}\n")  # onto w5
+        for file in (base, other):
+            capsys.readouterr()
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="claudlobby"):
+                assert _public_rc(fleet_dir, warn_baseline=str(file), write=write) == 4
+            result = json.loads(capsys.readouterr().out)
+            assert result["data"]["error_count"] == 1 and result["data"]["baseline_written"] is False
+            assert [one.getMessage() for one in caplog.records if "baseline" in one.getMessage()] == [
+                f"warning baseline {file} was not {'written' if write else 'compared'}: "
+                "the check ended at an error, before it looked for warnings"]
+        assert base.read_text() == recorded and not other.exists()
 
     def test_write_without_a_baseline_file_is_refused(self, fleet_dir, monkeypatch):
         _red_fleet(fleet_dir, monkeypatch)

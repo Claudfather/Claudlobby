@@ -12,6 +12,9 @@ def register_event_read_subparsers(sub):
     listing.add_argument("--bot", help="Filter by bot name")
     listing.add_argument("--host", action="store_true",
                          help="The events recorded for this computer, with their text; for the operator's shell only")
+    listing.add_argument("--all-fleets", action="store_true",
+                         help="The events of every fleet on this computer, each with its fleet;"
+                              " for the operator's shell only")
     listing.add_argument("--type", help="Filter by event type")
     listing.add_argument("--source", help="Filter by emitting script")
     listing.add_argument("--critical", action="store_true", help="Only registry-critical events")

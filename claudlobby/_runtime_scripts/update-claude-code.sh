@@ -226,7 +226,7 @@ verify_staged() {
 # paths, and CLAUDLOBBY_ROOT may be spelled through a symlink or with a
 # trailing slash, so a raw string test fails to recognise the linked version.
 prune_plan() {
-    python3 - "$_PROC_DIR" "$_STAGED_VERSIONS" "$_STAGED_LINK" <<'PY'
+    python3 -I -B - "$_PROC_DIR" "$_STAGED_VERSIONS" "$_STAGED_LINK" <<'PY'
 import os
 import re
 import sys

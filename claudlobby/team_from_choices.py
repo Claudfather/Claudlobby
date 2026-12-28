@@ -76,7 +76,7 @@ class Seat:
 
 #: What can connect a bot to something or let it do more, and how it is started. A bot has none of its own here but what its
 #: role allows it.
-_GIVES = ("mcp", "integrations", "account_connectors", "git_credentials", "github_app", "secret_files", "mounts",
+_GIVES = ("connectors", "account_connectors", "git_credentials", "github_app", "secret_files", "mounts",
           "external_paths", "tools", "hooks", "sandbox", "telegram", "channels", "permission_mode",
           "dangerously_skip_permissions", "extra_flags", "agent_cli", "remote_control")
 

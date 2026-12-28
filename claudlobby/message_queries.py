@@ -28,9 +28,11 @@ from .plane.queries import DELIVERY_STATUS_SQL, EVENT_OCCURRED_AT_SQL, RECEIPT_H
 from .plane.queue_names import may_hold_transmission
 from .plane.queue_paths import scan_queue_dir, scan_spool, staged_dir, staged_payload
 from .plane.schema_state import PendingMigrationError, require_current_schema
+from .plane.time import first_row_since
 from .reference_hints import (PREFIX_HINT_LIMIT, PREFIX_MIN_HEX, PREFIX_SCAN_LIMIT, PrefixCandidate,
                               PrefixHint, id_shape)
 from .source_state import SOURCE_ABSENT, SOURCE_OK, SOURCE_UNREADABLE
+from .task_queries import _request_id
 
 if TYPE_CHECKING:
     from .task_operations import TaskOperationContext
@@ -46,6 +48,9 @@ DIRECT_REPLY_SQL = (
 # followed by 'g' closes the range.
 MESSAGE_PREFIX_SQL = ("SELECT msg_id FROM communications WHERE msg_id >= ? AND msg_id < ?"
                       " ORDER BY msg_id LIMIT ?")
+# A report's notice names the report on its own row: only its send attempts name the request.
+REPORT_ATTEMPT_SQL = ("SELECT source_ref FROM events WHERE kind='transmission' AND msg_id=? AND host_uid=?"
+                      " AND source_ref LIKE 'request:%' LIMIT 1")
 _LIST_WINDOW = timedelta(days=7)
 _LIST_RECEIPT_BUDGET_S = 0.5
 
@@ -378,6 +383,11 @@ def _visible_parties(conn, ctx, row, message_id):
 
 
 def _show(conn, ctx, message_id):
+    return _shown(conn, ctx, message_id)[0]
+
+
+def _shown(conn, ctx, message_id):
+    """The message this caller may read, with the row it was read from."""
     row = conn.execute("SELECT * FROM communications WHERE msg_id=?", (message_id,)).fetchone()
     sender, destination = _visible_parties(conn, ctx, row, message_id)
     body = row["body"] if row["privacy"] != "metadata" else None
@@ -386,7 +396,16 @@ def _show(conn, ctx, message_id):
     return Message(message_id, row["ingest_seq"], row["occurred_at"], sender, destination,
                    row["message_class"], row["reply_to_msg_id"], row["work_item_id"],
                    row["assignment_id"], body, row["body_bytes"], row["body_sha256"],
-                   row["privacy"], bool(row["truncated"]), content)
+                   row["privacy"], bool(row["truncated"]), content), row
+
+
+def _send_request(conn, row) -> str | None:
+    """The request UUID the message was sent with, or None where none is recorded."""
+    source_ref = row["source_ref"]
+    if source_ref and source_ref.startswith("report:"):
+        attempt = conn.execute(REPORT_ATTEMPT_SQL, (row["msg_id"], row["host_uid"])).fetchone()
+        source_ref = attempt[0] if attempt else None
+    return _request_id(source_ref)
 
 
 def _resolve(conn, ctx, reference):
@@ -442,6 +461,20 @@ def show_message(ctx: TaskOperationContext, message_id: str) -> Message:
     _message_id(message_id)
     with _snapshot(ctx) as conn:
         return _show(conn, ctx, message_id)
+
+
+def show_message_and_request(ctx: TaskOperationContext, message_id: str) -> tuple[Message, dict[str, str | None]]:
+    """`message show`'s read: the message, and the request it was sent with where this caller is told.
+
+    The sender and the operator get {"request_id": UUID or None}; a bot that
+    only received the message gets {}.
+    """
+    _message_id(message_id)
+    with _snapshot(ctx) as conn:
+        message, row = _shown(conn, ctx, message_id)
+        if ctx.caller.alias.startswith("bot:") and ctx.caller.uid != message.sender.uid:
+            return message, {}
+        return message, {"request_id": _send_request(conn, row)}
 
 
 def _utc_key(value: str) -> str | None:
@@ -526,9 +559,12 @@ def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit):
     # sort_at is a call into Python for each row. The plain day before it keeps that to the
     # rows near the window: an offset moves an instant by less than the day to spare on each
     # side, and a time in another form than YYYY-MM-DD goes on to the exact comparison.
-    clauses = ["host_uid=?", "(occurred_at NOT GLOB ? OR substr(occurred_at, 1, 10) BETWEEN ? AND ?)",
+    # The number says where in the record the window can begin (first_row_since), so older
+    # messages are not read at all.
+    clauses = ["host_uid=?", "ingest_seq>=?", "(occurred_at NOT GLOB ? OR substr(occurred_at, 1, 10) BETWEEN ? AND ?)",
                "sort_at>=?", "sort_at<?"]
-    params = [ctx.host_uid, "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*", _day(start, -1), _day(end, 1), start, end]
+    params = [ctx.host_uid, first_row_since(conn, datetime.fromisoformat(start)),
+              "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*", _day(start, -1), _day(end, 1), start, end]
     if ctx.caller.alias.startswith("bot:"):
         clauses.append("(sender_uid=? OR recipient_uid=?)")
         params.extend((ctx.caller.uid, ctx.caller.uid))

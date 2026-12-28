@@ -20,13 +20,14 @@ The **read** doors are always safe and run without a prompt. The **write** doors
 
 ```yaml
 # in fleet.yaml, per bot:
-skills: [printify]          # this tool: reads + draft-first writes
-integrations: [printify]    # the guide, and the PRINTIFY_* env contract that doctor checks
+skills: [printify]              # this tool: reads + draft-first writes
+connectors:
+  - printify: {server: false}   # the guide, and the PRINTIFY_* env contract that doctor checks
 ```
 
 ## Environment
 
-Uses the Printify env contract that `integrations: [printify]` declares, exported from the fleet-tier `.env`:
+Uses the Printify env contract that the `printify` connector declares, exported from the fleet-tier `.env`:
 
 - `PRINTIFY_API_KEY` — Printify Personal Access Token / API key (JWT). Also honors `PRINTIFY_API_TOKEN`.
 - `PRINTIFY_SHOP_ID` — Printify shop id (e.g. `1234567`).

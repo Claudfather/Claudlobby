@@ -143,10 +143,10 @@ event = {
 print(json.dumps({"events": [event]}, ensure_ascii=False))
 PYEOF
 
-# One python3 (-S -E, the plane-emit.sh spawn discipline) parses the hook JSON
+# One python3 (-I -S, the plane-emit.sh spawn discipline) parses the hook JSON
 # from STDIN and builds the single `received` event. Stdout is captured for the
 # pipe only; empty when nothing matched (rc 0). A nonzero rc is real breakage.
-BATCH="$(printf '%s' "$PAYLOAD" | python3 -S -E -c "$PYPROG" "$FLEET_NAME" "$BOT_ID")"
+BATCH="$(printf '%s' "$PAYLOAD" | python3 -I -S -c "$PYPROG" "$FLEET_NAME" "$BOT_ID")"
 if [ $? -ne 0 ]; then
   echo "plane-dispatch-in: parser failed (payload ${#PAYLOAD}B) — receipt not recorded" >&2
   exit 0

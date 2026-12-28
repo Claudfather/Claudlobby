@@ -1,34 +1,43 @@
 """Measure a bot's composed CLAUDE.md and say which source each part came from.
 
-The composer renders once. Each library block it places is then looked for in
-that render as written, so the total is what activation would install and
-composition is not changed. Sizes are characters, the unit of Claude Code's
-warning line for an instruction file.
+The composer renders once. Each block it takes from a source file, a library
+block or a manager's charter, is then looked for in that render as written, so
+the total is what activation would install and composition is not changed.
+Sizes are characters, the unit of Claude Code's warning line for an instruction
+file.
 
 ``rest`` is what the template and the fleet configuration add around the
 blocks. ``unattributed`` is the size, at source, of blocks that are not in the
 render as written; it comes out of ``rest``, so parts, rest and unattributed
 always add up to the total. A template override that leaves a section out
 shows that section's sources there.
+
+``growth`` compares two files instead, one of which may be of an older version
+whose sources are gone. So it knows a part by its heading, not by its source.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import re
 
 from .composer import (_bot_template_context, _expand, _expand_item, claude_md_items,
                        compose_claude_md, compose_fleet_ops_orientation,
                        resolve_effective_protocols, resolve_effective_skills,
                        resolve_skill_sources)
-from .loader import load_voice, parse_expertise_file
+from .loader import _demote_headings, load_voice, parse_expertise_file
+from .shown_text import something_to_see, without_hidden
 
 WARN_CHARS = 150_000
 LARGEST = 5
 COLUMNS = ("chars", "kind", "name", "tier", "path")
+_HEADING = re.compile(r"(#{1,3})[ \t]+(\S.*)")
+_FENCE = re.compile(r"\s*(`{3,}(?!.*`)|~{3,})")
 
 
 def _blocks(bot, fleet, paths):
-    """Yield (kind, source file, text) for each library block the render takes."""
+    """Yield (kind, source file, text) for each block the render takes from a source file."""
     ctx = _bot_template_context(bot, fleet, paths)
     is_manager = bot.bot_id in fleet.manager_bots()
     for area in bot.expertise:
@@ -41,6 +50,11 @@ def _blocks(bot, fleet, paths):
         item = None if path is None else load_voice(path)
         if item is not None:
             yield "voice", path, _expand_item(item, ctx).body
+    # A manager's CLAUDE.md holds the charter, its headings two levels down; a worker's only names the file.
+    if fleet.mission and fleet.mission_file and is_manager:
+        charter = paths.fleet_config_dir / fleet.mission_file
+        if charter.is_file():
+            yield "charter", Path(os.path.normpath(charter)), _demote_headings(_demote_headings(charter.read_text()))
     protocols = resolve_effective_protocols(bot, fleet, paths, is_manager=is_manager)
     for kind, items in claude_md_items(bot, paths, ctx, protocol_names=protocols).items():
         for item in items:
@@ -146,3 +160,62 @@ def size_lines(report):
         lines.extend(f"  {label}{chars} {kind} {name} ({tier} {path})"
                      for chars, kind, name, tier, path in report.get(key, []))
     return lines
+
+
+def _heading_name(words):
+    """A heading's words on one line, without hidden characters."""
+    name = " ".join(filter(None, map(without_hidden, words.split())))
+    return name if something_to_see(name) else "a heading with nothing to see"
+
+
+def _by_heading(text):
+    """Cut a CLAUDE.md at its headings down to ``###``: {name: [text, ...]}, every character in one of them.
+
+    A ``###`` part is named after the heading it stands under, too. A line that looks like a heading inside a
+    code block is text.
+    """
+    parts, above, fence = {}, "", ""
+    current = parts["above the first heading"] = [""]
+    for line in text.splitlines(keepends=True):
+        mark = _FENCE.match(line)
+        heading = None if fence or mark else _HEADING.match(line)
+        if mark and not fence:
+            fence = mark[1]
+        elif mark and mark[1].startswith(fence) and line.strip() == mark[1]:
+            fence = ""
+        if heading:
+            name = _heading_name(heading[2])
+            if len(heading[1]) < 3:
+                above = name
+            elif above:
+                name = f"{above}: {name}"
+            current = parts.setdefault(name, [])
+            current.append("")
+        current[-1] += line
+    return parts
+
+
+def _pairs(name, before, after):
+    """The parts with one heading as (name, characters before, characters after); a new one has None before.
+
+    A heading can stand more than once. A part that kept its text is known by it. The others belong together in
+    their order while there are as many as before; if not, they are counted as one, and the name says so.
+    """
+    left, rest = list(before), []
+    for place, text in enumerate(after, 1):
+        if text in left:
+            left.remove(text)
+        else:
+            rest.append((name if len(after) == 1 else f"{name} ({place} of {len(after)})", len(text)))
+    if left and rest and len(left) != len(rest):
+        return [(f"{name} (all parts with this heading: {len(before)} before, {len(after)} after)",
+                 sum(map(len, left)), sum(size for _, size in rest))]
+    return [(label, len(left[at]) if left else None, size) for at, (label, size) in enumerate(rest)]
+
+
+def growth(before, after):
+    """The parts that are larger in the second CLAUDE.md, in characters, the one that grew most first."""
+    old = _by_heading(before)
+    grew = [{"part": part, "before": was, "after": size} for name, texts in _by_heading(after).items()
+            for part, was, size in _pairs(name, old.get(name, []), texts) if size > (was or 0)]
+    return sorted(grew, key=lambda row: (row["before"] or 0) - row["after"])

@@ -66,8 +66,9 @@ if [ ! -e "$MARKER" ] && [ ! -e "$BOT_DIR/data/.signed-out" ]; then
 fi
 
 # The PROGRAM rides argv (-c) and the payload rides stdin (the #1402 lesson).
-IFS= read -r -d '' PYPROG <<'PYEOF' || true
-import fcntl, json, os, re, sys, tempfile, time
+# It is one quoted word, not a here-document, which bash before 5.1 puts in a temporary
+# file: where none can be made, that records nothing. So the program holds no single quote.
+PYPROG='import fcntl, json, os, re, sys, tempfile, time
 marker = sys.argv[1]
 data = os.path.dirname(marker)
 signed_out = os.path.join(data, ".signed-out")
@@ -122,9 +123,9 @@ text = str(p.get("last_assistant_message") or "").split("\n", 1)[0]
 text = "".join(c for c in text if c.isprintable())[:300]
 write(marker, "%d\n%s\n" % (int(time.time()), text))
 print("hit\t" + text)
-PYEOF
+'
 
-result=$(printf '%s' "$PAYLOAD" | python3 -S -E -c "$PYPROG" "$MARKER" 2>/dev/null) || exit 0
+result=$(printf '%s' "$PAYLOAD" | python3 -I -S -c "$PYPROG" "$MARKER" 2>/dev/null) || exit 0
 case "$result" in hit$'\t'* | failed$'\t'*) ;; *) exit 0 ;; esac
 # The plane's record of the stop: a limit's stands beside the marker keepalive acts on.
 if [ "${PLANE_EMIT_DISABLED:-0}" != 1 ] && [ -n "${FLEET_NAME:-}" ]; then

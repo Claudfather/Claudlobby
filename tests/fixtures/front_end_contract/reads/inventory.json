@@ -41,7 +41,7 @@
         "provenance": {
           "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
-          "last_ingest_seq": 123,
+          "last_ingest_seq": 124,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
         },
         "data": {
@@ -149,7 +149,13 @@
               "tier": "review",
               "repos": [
                 "first-project"
-              ]
+              ],
+              "merged_last": {
+                "at": "2027-01-14T05:00:00+00:00",
+                "branch": "task/welcome-page",
+                "task_id": "wi_00000000000000000000000000000025",
+                "task_title": "Write the welcome page"
+              }
             }
           ],
           "library": [

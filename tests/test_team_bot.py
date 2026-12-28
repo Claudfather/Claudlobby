@@ -329,7 +329,10 @@ def _told_more(monkeypatch, who):
 
 
 GIVES = {
-    "an inbox": lambda team: team["defaults"].update(integrations=["gmail"]), "a tool server": lambda team: team["defaults"].update(mcp=["github"]),
+    "an inbox": lambda team: team["defaults"].update(connectors=["gmail"]),
+    "a tool server": lambda team: team["defaults"].update(connectors=["github"]),
+    "an inbox, in the old list": lambda team: team["defaults"].update(integrations=["gmail"]),
+    "a tool server, in the old list": lambda team: team["defaults"].update(mcp=["github"]),
     "the account's connections": lambda team: team["defaults"].update(account_connectors=True),
     "the account's connections, unsaid": lambda team: team["defaults"].pop("account_connectors"),
     "a hook": lambda team: team["defaults"].update(hooks={"PreToolUse": [{"command": "true"}]}),
@@ -357,6 +360,30 @@ def test_a_bot_that_the_team_gives_more_than_the_card_says_does_not_join(join, m
     if what == "an inbox":
         monkeypatch.setattr(type(chosen), "gets_more", lambda *_args: True)
         join.refuses("permissions")
+
+
+def test_a_service_that_the_team_gives_every_bot_is_refused_in_any_spelling(join, monkeypatch):
+    """The one list and the two before it. An empty list gives nothing, and another bot's own list is no matter of the new one."""
+    splice, chosen = bot_edit.splice_bot, one_more(wanted(), join.computer.case.native.package)
+
+    def with_services(place, key, services):
+        def spliced(content, name, entry):
+            document = yaml.safe_load(splice(content, name, entry))
+            team = document["fleet"]
+            (team["defaults"] if place == "the team" else team["bots"]["zoe"])[key] = services
+            return yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode()
+        return spliced
+
+    for key, service in (("connectors", "gmail"), ("mcp", "github"), ("integrations", "gmail")):
+        for place, services, more in (("the team", [service], True), ("the team", [], False), ("Zoe", [service], False)):
+            file = with_services(place, key, services)(join.file.read_bytes(), "sol", chosen.entry("dee"))
+            assert chosen.gets_more(join.file, file, "sol") is more, (place, key, services)
+        with monkeypatch.context() as patch:
+            patch.setattr(bot_edit, "splice_bot", with_services("the team", key, [service]))
+            join.refuses("permissions")
+    with monkeypatch.context() as patch:  # the same way in, and nothing to refuse: the person is asked
+        patch.setattr(bot_edit, "splice_bot", with_services("the team", "mcp", []))
+        join.refuses("declined", cards=1, decline=True)
 
 
 def test_what_the_card_has_no_words_for_is_refused(join, monkeypatch):

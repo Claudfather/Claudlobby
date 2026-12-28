@@ -567,7 +567,7 @@ local = _template_config('local-project', 'local-team', None, 'Review local code
 local_fleet, _ = load_fleet_snapshot(Path('/unused/fleet.yaml'), local, None)
 assert set(local_fleet.bots) == {'lead', 'engineer', 'reviewer'}
 assert not local_fleet.plugins.required
-assert all(not bot.mcp and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
+assert all(not bot.connectors and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
 """], tmp_path)
     template_help = _run([cli, "fleet", "setup", "--help"], tmp_path)
     assert "--template {" + ",".join(TEMPLATES) + "}" in " ".join(template_help.split()) and "--repository OWNER/REPO" in template_help
