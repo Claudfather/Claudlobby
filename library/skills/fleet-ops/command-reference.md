@@ -27,7 +27,8 @@ claudlobby --json workstream list
 
 `claudlobby --json brief --start` makes the brief's reads, checks and refusals and gives an answer of limited size,
 for a session that has just started: whole counts, the most urgent rows, and beside each list that is cut
-the command that lists all of it. `--boot` and `--usage-since` do not go with it.
+the command that lists all of it. `claudlobby --json workstream list` lists every open task of each workstream,
+and the command given for the computer's alerts is the operator's. `--boot` and `--usage-since` do not go with it.
 
 On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
