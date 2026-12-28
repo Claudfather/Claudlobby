@@ -13,13 +13,15 @@ def register_connector_subparsers(sub):
     actions = keys.add_subparsers(dest="connector_keys_command", required=True)
     set_ = actions.add_parser(
         "set", help="Ask for keys without showing them, test them, save them for the whole fleet or one bot and offer the restarts")
-    set_.add_argument("names", metavar="NAME", nargs="+", help="A key's name. Its value is asked for, never given here")
+    set_.add_argument("names", metavar="NAME", nargs="*", help="A key's name. Its value is asked for, never given here")
     set_.add_argument("--bot", metavar="BOT", action=SingleSelector, help="Save for this bot alone, not for the whole fleet")
     set_.add_argument("--stdin", action="store_true",
                       help="Read the value of one key from standard input, such as from a password manager's command. One line "
                            "break at its end is left out, and a value with any other is refused")
     set_.add_argument("--file", metavar="PATH", action=SingleSelector,
                       help="Read it from a file, by the same rule. For a key that is a file, save a copy of this one")
+    set_.add_argument("--window", action="store_true",
+                      help="Open a page in the browser of this computer to type one key in, or without a NAME to paste several")
     set_.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.set", extra=[])
     remove = actions.add_parser(
         "remove", help="Say what the bots get instead of one key, remove it on a yes and offer the restarts")
