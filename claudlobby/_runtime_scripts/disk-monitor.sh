@@ -10,6 +10,11 @@
 #
 # Defaults: --threshold 90, --mount /
 #
+# Its log also gives the size of each bot's data/ folder and, measured once a week, of its projects/ folder, with the
+# checkouts there whose HEAD has not moved for 30 days or more (when HEAD last moved, not when somebody last worked
+# there). What was measured is kept in state/disk-monitor-projects.txt and given again, with its day, until the next
+# measure. Nothing in projects/ is changed, and no git command runs there (#1619).
+#
 # It needs no free disk space: the alert goes out before its log line, and a log
 # that cannot be written does not end the run. The script then exits 1.
 #
@@ -118,8 +123,132 @@ for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
         fi
     done
 done
+
+# projects/: the size of each bot's folder, and the checkouts in it whose HEAD has not moved for long. A checkout is
+# the bot's, so no git command runs in it: `git status` writes there and can start programs. The age is the time in
+# the newest line of its HEAD log, and only that time is read out of the line. The file's own time will not do:
+# git's housekeeping rewrites every HEAD log of a clone.
+OLD_AFTER_DAYS=30
+SHOWN=10                            # the names a list gives for one bot; the rest is counted
+MEASURE_AFTER=$((13 * 43200))       # six and a half days: the daily run then measures each seventh day
+KEPT="$CLAUDLOBBY_ROOT/state/disk-monitor-projects.txt"
+KEPT_LOST=""
+PART=""                             # the lines of this part of the log
+NL=$'\n'
+
+part_line() { PART="$PART$1$NL"; }
+
+# A name as the report shows it: each byte that is not a printable ASCII sign becomes "?".
+shown_name() { printf '%s' "$1" | LC_ALL=C tr -c ' -~' '?'; }
+
+# The size that `du` output $1 gives for folder $2, or "unknown".
+size_of() {
+    local size
+    size=$(printf '%s\n' "$1" | FOLDER="$2" LC_ALL=C awk -F'\t' '$2 == ENVIRON["FOLDER"] { gsub(/ /, "", $1); print $1 }') \
+        || size=""
+    printf '%s' "${size:-unknown}"
+}
+
+# When HEAD of the checkout in folder $1 last moved, in the seconds its HEAD log gives. "none": the log gives no
+# time (git has emptied it, or its newest line is no log line). Nothing: there is no log to read.
+head_moved() {
+    local folder="$1" git_dir="$1/.git" said log
+    if [ -f "$git_dir" ]; then      # a work tree: this file names the folder that holds its log
+        said=$(head -c 4096 "$git_dir" 2>/dev/null | head -n 1) || return 0
+        case "$said" in "gitdir: "?*) git_dir="${said#gitdir: }" ;; *) return 0 ;; esac
+        case "$git_dir" in /*) ;; *) git_dir="$folder/$git_dir" ;; esac
+    fi
+    log="$git_dir/logs/HEAD"
+    [ -f "$log" ] && [ -r "$log" ] || return 0      # not a pipe: reading one waits for a writer
+    # The line holds a name, an address and a message too: only the time leaves awk.
+    tail -c 65536 "$log" 2>/dev/null | tail -n 1 | LC_ALL=C awk '
+        { sub(/\t.*/, ""); n = split($0, word, " ")
+          if (n > 3 && word[n] ~ /^[+-][0-9]+$/ && word[n-1] ~ /^[0-9]+$/ && length(word[n-1]) <= 12) at = word[n-1] }
+        END { print (at == "" ? "none" : at) }'
+}
+
+# Add to PART what there is to say on one bot's projects/ folder.
+measure_projects() {
+    local bot="$1" projects="$2" now="$3" sizes total mark="" checkout name moved days rows="" listed unknown="" count=0
+    if [ -L "$projects" ]; then
+        part_line "  $bot/projects: a link, not measured"
+        return 0
+    fi
+    [ -d "$projects" ] || return 0
+    if ! sizes=$(trap - ERR; read_changing_folder "$projects" nice du -h -d1 "$projects"); then
+        mark=" (incomplete)"
+        UNREAD="${UNREAD:+$UNREAD, }$bot/projects"
+    fi
+    total=$(size_of "$sizes" "$projects")
+    part_line "  $bot/projects: $total$mark"
+    for checkout in "$projects"/* "$projects"/.[!.]* "$projects"/..?*; do
+        # A checkout has a .git folder or file. Anything else is in the folder's size alone, and so is a link.
+        [ -d "$checkout" ] && [ ! -L "$checkout" ] && [ -e "$checkout/.git" ] || continue
+        name=$(shown_name "${checkout##*/}")
+        moved=$(trap - ERR; head_moved "$checkout") || moved=""
+        case "$moved" in
+            "")
+                count=$((count + 1))
+                [ "$count" -gt "$SHOWN" ] || unknown="${unknown:+$unknown, }$name"
+                ;;
+            none)   # listed first
+                rows="$rows"$'0\t'"    $name: $(size_of "$sizes" "$checkout"), no entry left in its HEAD log that gives a time$NL"
+                ;;
+            *)
+                days=$(( (now - 10#$moved) / 86400 ))
+                [ "$days" -lt "$OLD_AFTER_DAYS" ] \
+                    || rows="$rows$moved"$'\t'"    $name: $(size_of "$sizes" "$checkout"), HEAD unmoved for $days days$NL"
+                ;;
+        esac
+    done
+    if [ -n "$rows" ]; then
+        listed=$(printf '%s' "$rows" | LC_ALL=C sort -n | LC_ALL=C awk -v shown="$SHOWN" '
+            NR <= shown { sub(/^[0-9]+\t/, ""); print }
+            END { if (NR > shown) printf "    and %d more, %d in all\n", NR - shown, NR }')
+        part_line "$listed"
+    fi
+    if [ "$count" -gt 0 ]; then
+        [ "$count" -le "$SHOWN" ] || unknown="$unknown and $((count - SHOWN)) more, $count in all"
+        part_line "    no HEAD log that can be read, so age unknown: $unknown"
+    fi
+}
+
+# Measure once a week, and in between give what was measured, with its day. A run for one fleet (by hand) measures
+# that fleet anew and leaves the kept file alone.
+NOW=$(date +%s)
+DAY=$(date +%Y-%m-%d)
+KEPT_AT="" KEPT_DAY=""
+if [ -z "$FLEET" ] && [ -f "$KEPT" ] && [ -r "$KEPT" ]; then
+    { IFS=' ' read -r KEPT_AT KEPT_DAY && PART=$(cat); } <"$KEPT" || true
+fi
+case "$KEPT_AT" in *[!0-9]*|?????????????*) KEPT_AT="" ;; esac
+if [ -n "$KEPT_AT" ] && [ "$KEPT_AT" -le "$NOW" ] && [ $((NOW - KEPT_AT)) -lt "$MEASURE_AFTER" ]; then
+    DAY="$KEPT_DAY"
+else
+    PART=""
+    for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
+        for bot_dir in "$bots_dir"/*/; do
+            [ -d "$bot_dir" ] && [ -x "$bot_dir" ] || continue
+            measure_projects "$(basename "$bot_dir")" "${bot_dir}projects" "$NOW"
+        done
+    done
+    if [ -z "$FLEET" ]; then
+        # Whole or not at all, also on a full disk.
+        if ! { [ ! -d "$KEPT" ] && printf '%s %s\n%s' "$NOW" "$DAY" "$PART" >"$KEPT.new" \
+                && mv -f "$KEPT.new" "$KEPT"; } 2>/dev/null; then
+            rm -f "$KEPT.new"
+            KEPT_LOST=1
+        fi
+    fi
+fi
+if [ -n "$PART" ]; then
+    log_line "$TS PROJECTS, measured $DAY. Listed: checkouts whose HEAD has not moved for $OLD_AFTER_DAYS days or more, oldest first. The age is when HEAD last moved there, not when somebody last worked in it."
+    log_line "${PART%$NL}"
+fi
+
 UNDONE="${UNREAD:+could not read in full: $UNREAD}"
 [ -z "$LOG_LOST" ] || UNDONE="${UNDONE:+$UNDONE; }could not write $LOG"
+[ -z "$KEPT_LOST" ] || UNDONE="${UNDONE:+$UNDONE; }could not write $KEPT"
 if [ -n "$UNDONE" ]; then
     emit_script_error "" "disk-monitor.sh" 1 "$UNDONE" >/dev/null || true
     exit 1
