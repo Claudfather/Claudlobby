@@ -460,7 +460,8 @@ def test_only_a_published_host_sender_can_advance_the_reminder(tmp_path, monkeyp
     (first / "refuses").touch()
     _alert_bot(bots, "middle", CHAT)
     last = _alert_bot(bots, "zeta", CHAT)
-    door = (state / "update-work" / ("quiet-" + REQUEST)) if route in ("retained", "old") else installation.native
+    retained = state / "update-work" / ("quiet-" + REQUEST) / "_runtime_scripts"
+    door = retained if route in ("retained", "old") else installation.native
     door.mkdir(parents=True)
     for script in ("lib-common.sh", "supervisor.sh", "cli-context.sh"):
         shutil.copy2(Path(__file__).parents[1] / "claudlobby/_runtime_scripts" / script, door)
