@@ -658,15 +658,20 @@ def test_the_start_after_one_that_was_cut_off_gives_the_first_input_once(went_in
                 if says in line] and not list((root / "state/pane-send").glob("*.starting"))
 
 
-@pytest.mark.parametrize(("alive", "sends", "ends"), [(True, 0, 60.0), (False, 1, 10.0)],
-                         ids=["still-starting", "a-start-that-died"])
-def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(destination, monkeypatch, alive, sends, ends):
-    """A compaction that took 10 of those seconds counts in."""
+@pytest.mark.parametrize(("alive", "minutes", "sends", "ends"),
+                         [(True, 0, 0, 60.0), (True, 61, 1, 10.0), (False, 0, 1, 10.0)],
+                         ids=["still-starting", "a-mark-of-over-an-hour", "a-start-that-died"])
+def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(
+        destination, monkeypatch, alive, minutes, sends, ends):
+    """A compaction that took 10 of those seconds counts in. A mark of over an hour is from a start that was cut
+    off, whoever has its process ID now."""
     died = subprocess.Popen(["true"])
     died.wait()
     marker = destination.root / "state/pane-send/com.test.worker--worker.starting"
     marker.parent.mkdir(parents=True)
     marker.write_text(f"{os.getpid() if alive else died.pid}\n")
+    written = time.time() - minutes * 60
+    os.utime(marker, (written, written))
     now, calls, leases = [0.0], [], iter([1.0] * 10)
     monkeypatch.setattr(transport, "_clock", lambda: now[0])
     monkeypatch.setattr(transport, "_sleep", lambda seconds: now.append(now.pop() + seconds))
@@ -678,7 +683,7 @@ def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(destinatio
     outcome = transport.send(source_package(), destination, message_id=None, body="a task",
                              runner=runner, lease=lambda *_: next(leases, None))
     assert (len(calls), now) == (sends, [ends])
-    if alive:
+    if not sends:
         assert outcome == transport.TransportOutcome("failed", reason=transport.SESSION_ABSENT)
 
 
