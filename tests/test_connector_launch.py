@@ -1411,7 +1411,7 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         assert self._run(fleet_dir, monkeypatch, fake) == 0
         assert fake.calls == [
             ["npx", f"--before={CUTOFF}", "--yes", "--package", ranged, "-c", "true"],
-            ["uvx", "--exclude-newer", CUTOFF, "--from", "demo-uv>=1", "python", "-c", ""]]
+            ["uvx", "--exclude-newer", CUTOFF, "--from", "demo-uv>=1", "python", "-I", "-c", ""]]
 
     def test_a_fleet_that_uses_only_github_app_gets_github_jsons_copy(
         self, fleet_dir: Path, tmp_path: Path, monkeypatch, launch, g
@@ -1434,7 +1434,7 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         equip_bot_with_mcp(fleet_dir, {"uvdemo": UVX})
         fake = _FakeUv(tmp_path / "managed" / "python3")
         assert self._run(fleet_dir, monkeypatch, fake) == 0
-        assert fake.calls == [["uvx", "--from", UV_SPEC, "python", "-c", ""]]
+        assert fake.calls == [["uvx", "--from", UV_SPEC, "python", "-I", "-c", ""]]
 
     def test_a_dry_run_names_each_dated_install_and_runs_nothing(
         self, fleet_dir: Path, tmp_path: Path, monkeypatch, caplog
