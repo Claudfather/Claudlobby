@@ -458,6 +458,8 @@ def test_what_an_older_setting_signs_in_with_and_what_the_line_in_its_place_does
     bot = signs(settings)
     bot.env |= {"GH_TOKEN": "", "GITHUB_TOKEN": ""}  # so that only the settings give one
     assert (bot.gh(*gh), bot.git(*git)) == (gh, git)
+    # In other letters OneOrg is somebody else there, for git alone. By the line it is OneOrg: see the test of the line itself.
+    assert (bot.gh("oneORG"), bot.git("oneORG")) == ({"oneORG": gh["OneOrg"]}, {"oneORG": git["Any"]})
     if "env" not in settings:  # whose value can come from a file, which the rule doesn't read
         assert (told(of_gh(bot.bot)), told(of_git(bot.bot))) == (gh, git)
     # What the line gives is what gh and git do: see the test of the line itself.
