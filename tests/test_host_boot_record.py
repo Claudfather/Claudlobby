@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -28,9 +29,11 @@ C = "cccccccc-0000-4000-8000-000000000003"
 class Computer:
     """What the computer answers, as a test states it."""
 
-    def __init__(self, boot=A, up=100.0, synced=True, ended=("clean", "2027-01-15T07:59:00Z"), between=0):
+    def __init__(self, boot=A, up=100.0, synced=True, ended=("clean", "2027-01-15T07:59:00Z"), between=0,
+                 shows=None):
         self.boot, self.up, self.synced, self.how, self.missed = boot, up, synced, ended, between
-        self.journal_reads = []
+        self.shows = shows
+        self.journal_reads, self.log_reads = [], []
 
     def boot_id(self):
         return self.boot
@@ -47,6 +50,10 @@ class Computer:
 
     def between(self, before, current):
         return self.missed
+
+    def log_shows(self, before):
+        self.log_reads.append(before)
+        return self.shows
 
 
 def tick(root, computer, taken, now=NOW):
@@ -233,6 +240,10 @@ def linux(**answers):
         begun = any(part.startswith("MESSAGE_ID=") for part in argv)
         if begun:
             return answers.get("begun", "")  # no such message prints nothing
+        if "_TRANSPORT=kernel" in argv:
+            return answers.get("kernel")
+        if "--lines=1" in argv:
+            return answers.get("end")  # the last line of that boot
         return answers.get("list_boots" if "--list-boots" in argv else argv[0])
 
     probe = boot_record.LinuxBoot(run=run)
@@ -310,6 +321,101 @@ def test_the_boots_between_are_counted_from_the_list():
     assert linux(list_boots=None).between(A, C) is None
 
 
+# --- Linux: what the kernel's lines show before the end -----------------------------------------------------
+
+def line(seconds, message, **other):
+    """A line as the journal gives it, `seconds` after that start: the kernel's own unless `other` says not."""
+    return {"__MONOTONIC_TIMESTAMP": str(int(seconds * 1e6)), "_TRANSPORT": "kernel", "SYSLOG_FACILITY": "0",
+            "SYSLOG_IDENTIFIER": "kernel", "MESSAGE": message, **other}
+
+
+def shows(*rows, end=1000):
+    probe = linux(end=journal(line(end, "the last line", _TRANSPORT="journal")), kernel=journal(*rows))
+    return probe.log_shows(A)
+
+
+_OOM = "Out of memory: Killed process 42 (made-up) total-vm:1kB, anon-rss:0kB"
+_STORAGE_ERROR = "blk_update_request: I/O error, dev mmcblk0, sector 8"
+_HUNG_TASK = "INFO: task made-up:123 blocked for more than 122 seconds."
+
+
+@pytest.mark.parametrize("message, said", [
+    (_OOM, ["out of memory"]),
+    ("Out of memory (oom_kill_allocating_task): Killed process 42 (made-up)", ["out of memory"]),
+    ("Kernel panic - not syncing: Out of memory and no killable processes...", ["out of memory"]),
+    # without the panic it can be one service's limit, or a request by hand
+    ("Out of memory and no killable processes...", []),
+    ("Kernel panic - not syncing: System is deadlocked on memory", ["out of memory"]),
+    (_STORAGE_ERROR, ["storage errors"]),
+    ("mmc0: Timeout waiting for hardware interrupt.", ["storage errors"]),
+    ("mmcblk0: error -110 transferring data", ["storage errors"]),
+    # lines of an ordinary start that name the card or its bus: none of them is an error of the storage
+    ("brcmfmac mmc1:0001:1: Direct firmware load for made-up.bin failed with error -2", []),
+    ("EXT4-fs (mmcblk0p2): mounted filesystem with ordered data mode. Opts: errors=remount-ro", []),
+    ("EXT4-fs (mmcblk0p2): error count since last fsck: 1", []),
+    ("EXT4-fs (mmcblk0p2): initial error at time 1: made-up", []),
+    ("EXT4-fs (mmcblk0p2): last error at time 1: made-up", []),
+    ("EXT4-fs error (device mmcblk0p2): made up", ["storage errors"]),
+    (_HUNG_TASK, ["a hung task"]),
+    ("INFO: task made-up:123 blocked in I/O wait for more than 122 seconds.", ["a hung task"]),
+    # the line carries the process's name, which is not to be read as an error
+    ("INFO: task I/O error:7 blocked for more than 122 seconds.", ["a hung task"]),
+    ("Out of memory: Killed process 7 (I/O error) total-vm:1kB", ["out of memory"]),
+    ("Memory cgroup out of memory: Killed process 42 (made-up)", []),  # one service's limit, not the computer's
+    ("made-up 0000:01:00.0: Out of memory", []),  # a driver's own words
+    ("usb 1-1: new full-speed USB device", []),
+])
+def test_a_line_of_the_kernel_is_named_in_the_words_of_the_list(message, said):
+    assert shows(line(990, message)) == said
+
+
+def test_all_that_the_log_shows_is_named_once_each_in_the_order_of_the_list():
+    rows = (line(700, _HUNG_TASK), line(800, _STORAGE_ERROR), line(900, _STORAGE_ERROR), line(990, _OOM))
+    assert shows(*rows) == ["out of memory", "storage errors", "a hung task"]
+
+
+@pytest.mark.parametrize("other", [
+    {"_TRANSPORT": "syslog"},  # a program that calls itself the kernel
+    {"_TRANSPORT": "stdout"},
+    {"SYSLOG_FACILITY": "1"},  # a program's write to the kernel log
+    {"MESSAGE": [79, 117, 116]},  # not text
+])
+def test_only_the_kernels_own_lines_are_counted(other):
+    assert shows(line(990, _OOM, **other)) == []
+
+
+def test_only_the_last_ten_minutes_before_the_end_are_read():
+    assert shows(line(399, _STORAGE_ERROR), line(400, _HUNG_TASK), end=1000) == ["a hung task"]
+
+
+@pytest.mark.parametrize("end, kernel", [
+    (None, ""),  # the end could not be asked for
+    ("", ""),  # the journal holds nothing of that start
+    (json.dumps({"MESSAGE": "no time on it"}), ""),
+    (journal(line(1000, "the last line")), None),  # the kernel's lines could not be asked for
+])
+def test_a_log_that_did_not_answer_is_none_rather_than_nothing(end, kernel):
+    assert linux(end=end, kernel=kernel).log_shows(A) is None
+
+
+def test_the_kernels_lines_are_asked_for_the_boot_before_and_no_more_than_the_last_of_them():
+    probe = linux(end=journal(line(1000, "the last line")), kernel="")
+    assert probe.log_shows(A) == []
+    end, kernel = probe.asked
+    assert all(f"--boot={A.replace('-', '')}" in argv and argv[:2] == ["journalctl", "--system"]
+               for argv in (end, kernel))
+    assert "--lines=1" in end and "--lines=2000" in kernel
+    assert "_TRANSPORT=kernel" in kernel and "SYSLOG_FACILITY=0" in kernel
+
+
+def test_the_patterns_are_the_health_checks_except_that_mmc_begins_the_message_in_the_record():
+    script = Path(boot_record.__file__).parent / "_runtime_scripts" / "host-health-check.sh"
+    (pattern,) = re.findall(r"grep -iE '([^']+)'", script.read_text(encoding="utf-8"))
+    ours = f"{boot_record._HUNG}|{boot_record._STORAGE}"
+    assert ours.count("|^mmc") == 1  # the one difference: the record keeps the word without its line
+    assert pattern == ours.replace("|^mmc", "|mmc")
+
+
 @pytest.mark.parametrize("answer, synced", [("yes\n", True), ("no\n", False), ("", None), (None, None)])
 def test_the_clock_is_asked_of_the_service_manager(answer, synced):
     assert linux(timedatectl=answer).clock_synced() is synced
@@ -376,6 +482,60 @@ def test_host_boots_lists_the_starts_newest_first_and_since_when(tmp_path, capsy
     assert printed[2] == "2027-01-15T07:58:20Z  before it: not known"
     data = json.loads(said(capsys, "--root", str(tmp_path), "host", "boots", "--json"))["data"]
     assert [boot["boot_id"] for boot in data["boots"]] == [B, A] and data["since"] == "2027-01-15T07:58:20Z"
+
+
+@pytest.mark.parametrize("answer, kept", [
+    (["storage errors", "a hung task"], ["storage errors", "a hung task"]),
+    ([], []),  # asked, and the log shows none of the list
+    (None, "not there"),  # not asked, or not answered: not the same as none
+])
+def test_a_stop_that_was_not_clean_is_recorded_with_what_the_log_shows(tmp_path, answer, kept):
+    tick(tmp_path, Computer(boot=A), [])
+    computer, taken = Computer(boot=B, ended=("not clean", "2027-01-15T07:00:00Z"), shows=answer), []
+    tick(tmp_path, computer, taken)
+    assert computer.log_reads == [A]
+    assert told(taken[0]).get("log_shows_before_end", "not there") == kept
+
+
+@pytest.mark.parametrize("how", ["clean", "not known"])
+def test_the_log_is_not_asked_about_a_stop_that_was_clean_or_is_not_known(tmp_path, how):
+    tick(tmp_path, Computer(boot=A), [])
+    computer, taken = Computer(boot=B, ended=(how, "2027-01-15T07:00:00Z"), shows=["out of memory"]), []
+    tick(tmp_path, computer, taken)
+    assert computer.log_reads == [] and "log_shows_before_end" not in told(taken[0])
+
+
+def test_a_mac_has_nothing_that_says_what_came_before_the_end():
+    assert mac().log_shows(A) is None
+
+
+@pytest.mark.parametrize("ended, said, printed", [
+    ("not clean", ["out of memory"], " (the log shows out of memory before the end)"),
+    ("not clean", ["a hung task", "storage errors"], " (the log shows storage errors and a hung task before the end)"),
+    ("not clean", ["out of memory", "storage errors", "a hung task"],
+     " (the log shows out of memory, storage errors and a hung task before the end)"),
+    ("not clean", [], ""),
+    ("not clean", None, ""),
+    ("not clean", "storage errors", ""),  # another writer's event can be anything
+    ("not clean", ["/var/made-up", 5, "a hung task"], " (the log shows a hung task before the end)"),
+    ("clean", ["storage errors"], ""),
+])
+def test_host_boots_says_what_the_log_shows_only_in_the_words_of_the_list(ended, said, printed):
+    boot = {"boot_id": B, "started_at": "2027-01-15T07:58:20Z", "clock": "confirmed", "ended": ended,
+            "last_wrote": "2027-01-15T07:00:00Z", "last_wrote_by": "journal", "log_shows_before_end": said}
+    assert boot_record.boot_lines([boot])[1] == (f"2027-01-15T07:58:20Z  before it: {ended}{printed}, "
+                                                 "last wrote 2027-01-15T07:00:00Z (journal)")
+
+
+def test_host_boots_gives_what_the_log_shows_to_a_script_too(tmp_path, capsys):
+    initialize_plane(tmp_path)
+    recorded(tmp_path, Computer(boot=A), NOW)
+    recorded(tmp_path, Computer(boot=B, ended=("not clean", "2027-01-15T08:30:00Z"), shows=["storage errors"]),
+             NOW + 3600)
+    printed = said(capsys, "--root", str(tmp_path), "host", "boots").splitlines()
+    assert "before it: not clean (the log shows storage errors before the end), last wrote" in printed[1]
+    newest, oldest = json.loads(said(capsys, "--root", str(tmp_path), "host", "boots", "--json"))["data"]["boots"]
+    assert newest["log_shows_before_end"] == ["storage errors"] and "log_shows_before_end" not in oldest
 
 
 def test_a_row_whose_start_is_not_text_is_left_out_of_the_list(tmp_path, capsys):

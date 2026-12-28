@@ -21,6 +21,14 @@ its key in `task admit --project KEY` and omit `--repo`. After uncertain
 admission or delivery, retain the original task and request UUID; inspect its
 original receipt rather than admitting or sending again.
 
+When a request takes two tasks or more, open a goal for it before the first one,
+named in a few words by what the owner gets, never by a step:
+`claudlobby --json workstream open "GOAL" --project KEY --request-id UUID`
+Admit each of them with `--workstream` and the ID in its `data.workstream_ids`,
+all that you know of before the first one ends: the goal closes by itself with
+its last open task. A single task or a question needs none. If opening it is
+refused, go on without one.
+
 An explicit owner request is in scope even if the mission doesn't mention it.
 Ask first if it is unclear or crosses a limit a mission states; never guess a
 task or take wider access. Do not file issues or pre-scope unrequested work. A

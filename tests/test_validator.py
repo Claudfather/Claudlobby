@@ -2577,17 +2577,21 @@ class TestGithubLineWarnings:
         said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, git=self.PERSON,
                           env={"ONE_KEY": "x", "GH_TOKEN": "x"}, app=GithubAppConfig(slug="my-app", bot_user_id=7))
         for name in ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"):
-            assert any(name in w and "its GitHub App login requires" in w for w in said) == wants
+            assert any(name in w and "its GitHub App login requires" in w and "connector link github --existing" in w
+                       for w in said) == wants
         assert not [w for w in said if "github_app routing" in w or "wrapper exists to stop" in w]
 
     @pytest.mark.parametrize("login, who, missing", [
-        (Login("key", "ONE_KEY"), {}, True), (APP, {}, True), (APP, {"slug": "my-app", "bot_user_id": 7}, False),
+        (Login("key", "ONE_KEY"), {}, True), (APP, {}, True), (APP, {"slug": "my-app"}, True),
+        (APP, {"slug": "my-app", "bot_user_id": 7}, False),
         (Login("key", "ONE_KEY"), {"slug": "my-app", "bot_user_id": 7}, True), (COMPUTER, {}, False)])
     def test_commits_without_a_name_are_said(self, fleet_dir, tmp_path, monkeypatch, login, who, missing):
         from claudlobby.config import GithubAppConfig
 
         said = self._said(fleet_dir, tmp_path, monkeypatch, login, app=GithubAppConfig(**who), env={"ONE_KEY": "x"})
         assert any("Author identity unknown" in w for w in said) == missing
+        half = [w for w in said if "declares slug without bot_user_id" in w]
+        assert len(half) == (len(who) == 1) and all("connector link github --existing" in w for w in half)
 
     @pytest.mark.parametrize("target, defeated", [
         ("git@github.com:Mid/", True), ("ssh://user@ssh.github.com:443/Mid/", True), ("git@github-work:Mid/", True),

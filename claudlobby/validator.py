@@ -1361,8 +1361,9 @@ def _validate_bots(
                         f"bot '{bot_name}': {'github_app routing' if line is None else 'its GitHub App login'} "
                         f"requires {var_name}, not set in any tier of .env — the composed helper will "
                         f"fail loudly (quit=1) at the first git auth; set it, or "
-                        f"run claudlobby host github-app setup (its config-file fallback "
-                        f"covers operator shells only, never bot sessions)",
+                        + ("run claudlobby host github-app setup (its config-file fallback "
+                           "covers operator shells only, never bot sessions)" if line is None else
+                           f"run claudlobby --fleet {fleet.name} connector link github --existing"),
                         key=var_name,
                     )
         if app:
@@ -1375,7 +1376,8 @@ def _validate_bots(
                     f"bot '{bot_name}': github_app declares {have} without {need} — "
                     f"the App commit identity composes only when BOTH are set, so "
                     f"commits will carry the operator identity (get both from "
-                    f"claudlobby host github-app setup output)"
+                    + ("claudlobby host github-app setup output)" if line is None else
+                       f"claudlobby --fleet {fleet.name} connector link github --existing)")
                 )
         if app and line is None:
             if git_identity_problem and not app.composes_identity:

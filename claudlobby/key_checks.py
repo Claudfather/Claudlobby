@@ -853,6 +853,15 @@ def _jwt(claims: dict, key: Path | str, what: str) -> tuple[str, Answer | None]:
     return f"{unsigned}.{_b64url(signature)}", failed
 
 
+def app_jwt(session: _Session, app_id: str, key: Path | str, what: str) -> tuple[str, Answer | None]:
+    """What a GitHub App shows GitHub for itself: its number, signed with its ``key``, as ``_jwt`` takes one. GitHub takes it for
+    ten minutes at most, and it begins a minute ago, for a clock that is a little fast."""
+    now = int(time.time())
+    jwt, failed = _jwt({"iat": now - 60, "exp": now + 540, "iss": int(app_id)}, key, what)
+    session.hold(jwt)
+    return jwt, failed
+
+
 def _github_app(session: _Session, app_id: str, installation: str, key_path: str) -> Answer:
     """Sign with the key under test, ask GitHub for a new installation token,
     and read the App's repositories with it: a wrong or revoked key can never
@@ -868,12 +877,9 @@ def _github_app(session: _Session, app_id: str, installation: str, key_path: str
         readable = False
     if not readable:
         return Answer("missing", "the file GITHUB_APP_PRIVATE_KEY_PATH names cannot be read")
-    now = int(time.time())
-    jwt, failed = _jwt({"iat": now - 60, "exp": now + 540, "iss": int(app_id)}, path,
-                       "the file GITHUB_APP_PRIVATE_KEY_PATH names")
+    jwt, failed = app_jwt(session, app_id, path, "the file GITHUB_APP_PRIVATE_KEY_PATH names")
     if failed is not None:
         return failed
-    session.hold(jwt)
     page = session.github_page
     reply = session.fetch("POST", f"{session.endpoints.github}/app/installations/{installation}"
                                   "/access_tokens", _github_headers(jwt))
