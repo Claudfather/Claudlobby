@@ -25,7 +25,7 @@ Reading saved snapshots needs no credential. Refreshing one runs the `/finance` 
 Read the last 7 days of transaction snapshots and aggregate:
 
 ```bash
-for f in $(ls <ASSISTANT_TOOLS_DIR>/finances/transaction-snapshots/ | tail -7); do echo "=== $f ===" && python3 -c "
+for f in $(ls <ASSISTANT_TOOLS_DIR>/finances/transaction-snapshots/ | tail -7); do echo "=== $f ===" && python3 -I -B -c "
 import json
 data = json.load(open('<ASSISTANT_TOOLS_DIR>/finances/transaction-snapshots/$f'))
 for acct in data.get('accounts', []):

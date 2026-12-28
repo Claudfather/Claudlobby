@@ -1,9 +1,10 @@
-"""The runtime scripts start Python in its isolated mode, `-I`, so that a start depends on nothing but the script.
+"""The runtime scripts and the skills start Python in its isolated mode, `-I`, so that a start depends on nothing but
+the script.
 
 It holds for each start whose program is on the command line (`-c`), on standard input (`-`, or no program
 at all) or a module (`-m`), in shell and in Python. A script that is started by its path is not one of them.
 There is no exception: a program that needs more than Python's own modules adds it itself, as
-`_editable_project_locations` in lib-common.sh does.
+`_editable_project_locations` in lib-common.sh does. Of a skill's pages, the fenced blocks are read.
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ import pytest
 from tests.test_linux_root_contract import ROOT, SCRIPTS, SHELL_SEPARATORS, _command, _shell_values, _skeleton
 from tests.test_linux_root_contract import shell_scripts
 
+SKILLS = ROOT / "library/skills"
+# A fenced block: how far it is indented, its fence, and its text.
+BLOCK = re.compile(r"^([ \t]*)(`{3,}|~{3,})[^\n`]*\n(.*?)^[ \t]*\2[`~]*[ \t]*$", re.MULTILINE | re.DOTALL)
 PYTHON = re.compile(r"(?:[\w.@/-]*/)?python(?:3(?:\.\d+)?)?")
 HELD = re.compile(r"\$(?:\w*_)?(?:python|py)(?:_\w+)?", re.IGNORECASE)  # $python, $PY_BIN
 # A list that begins a command in Python: what names the interpreter, then the words written out.
@@ -75,21 +79,44 @@ def _listed_starts(text):
             yield " ".join(match.group(0).split()), isolated
 
 
+def _blocks(page):
+    """The text of each fenced block of a skill's page, whatever language it names, as a shell would get it."""
+    for indent, _, block in BLOCK.findall(page):
+        block = re.sub(f"^{indent}", "", block, flags=re.MULTILINE)
+        yield re.sub(r"(?<!<)<(\w[\w/-]*)>", r"\1", block)  # <TOOLS_DIR> is a word to fill in, no redirection
+
+
+def _shell_texts():
+    """{path: [shell text, ...]}: each runtime shell script, each skill's shell script, each block of a skill's page."""
+    texts = {path: [text] for path, text in shell_scripts().items()}
+    for path in SKILLS.rglob("*"):
+        if path.suffix == ".sh":
+            texts[path] = [path.read_text()]
+        elif path.suffix == ".md":
+            texts[path] = [*_blocks(path.read_text())]
+    return texts
+
+
 def _starts():
-    """[(file, what is started, isolated or not)] over the runtime scripts, the Python inside shell scripts included."""
-    shell, found = shell_scripts(), []
-    for path in sorted(SCRIPTS.rglob("*")):
+    """[(file, what is started, isolated or not)] over the runtime scripts and the skills, the Python inside shell
+    text included."""
+    shell, found = _shell_texts(), []
+    for path in sorted([*SCRIPTS.rglob("*"), *SKILLS.rglob("*")]):
         if path in shell or path.suffix == ".py":
-            text = shell.get(path) or path.read_text()
-            starts = [*(_shell_starts(text) if path in shell else ()), *_listed_starts(text)]
-            found += [(path.relative_to(ROOT).as_posix(), *start) for start in starts]
+            for text in shell[path] if path in shell else [path.read_text()]:
+                starts = [*(_shell_starts(text) if path in shell else ()), *_listed_starts(text)]
+                found += [(path.relative_to(ROOT).as_posix(), *start) for start in starts]
     return found
 
 
 def test_every_python_start_is_isolated():
     found = _starts()
+    names = [name for name, _, _ in found]
     # Both kinds of start are read: start-bot.sh holds one of each.
-    assert [name for name, _, _ in found].count("claudlobby/_runtime_scripts/start-bot.sh") == 2
+    assert names.count("claudlobby/_runtime_scripts/start-bot.sh") == 2
+    # And the skills: two blocks of a page, two starts in a shell script.
+    assert names.count("library/skills/gws-reauth/SKILL.md") == 2
+    assert names.count("library/skills/gitguardian/test.sh") == 2
     missing = [f"{name}: {start}" for name, start, isolated in found if not isolated]
     assert not missing, "start Python with -I here:\n" + "\n".join(missing)
 
@@ -136,3 +163,18 @@ def test_what_counts_as_a_start_in_shell(text, starts):
 ])
 def test_what_counts_as_a_start_in_python(text, starts):
     assert [isolated for _, isolated in _listed_starts(text)] == starts
+
+
+@pytest.mark.parametrize("page, starts", [
+    ("```bash\npython3 -c x\n```\n", [False]),
+    ("```\ncurl x | python3 -m json.tool\n```\n", [False]),
+    ("~~~sh\npython3 -I -c x\n~~~\n", [True]),
+    ("```bash\npython3 -c x\n```\nThen:\n```bash\npython3 -I -c x\n```\n", [False, True]),
+    # in a list the block is indented, the here-document's last line too
+    ("1. Look:\n   ```bash\n   python3 -I <<'EOF'\n   import os\n   EOF\n   python3 -c x\n   ```\n", [True, False]),
+    # a script started by its path, with a word to fill in; the text around the blocks
+    ("```bash\npython3 <TOOLS_DIR>/run.py\n```\n", []),
+    ("Never write `python3 -c x`.\n", []),
+])
+def test_what_is_read_of_a_skills_page(page, starts):
+    assert [isolated for block in _blocks(page) for _, isolated in _shell_starts(block)] == starts

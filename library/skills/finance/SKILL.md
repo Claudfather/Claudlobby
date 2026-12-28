@@ -100,7 +100,7 @@ If snapshots are missing or stale, check:
 3. **Test SimpleFIN connectivity:**
    ```bash
    : "${SIMPLEFIN_ACCESS_URL:?not in the session env - declare it with export in a .env tier, then restart the bot}"
-   curl -s --max-time 30 "$SIMPLEFIN_ACCESS_URL/accounts?version=2" | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'{len(d.get(\"accounts\",[]))} accounts')"
+   curl -s --max-time 30 "$SIMPLEFIN_ACCESS_URL/accounts?version=2" | python3 -I -B -c "import sys,json; d=json.load(sys.stdin); print(f'{len(d.get(\"accounts\",[]))} accounts')"
    ```
 
 4. **Env var missing in cron:** Crons source `~/.env` via `. <USER_HOME>/.env`. If the env file is malformed or the var is missing, the script prints "ERROR: SIMPLEFIN_ACCESS_URL not set" to cron.log.

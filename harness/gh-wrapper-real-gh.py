@@ -25,6 +25,14 @@ less the one line the signer says when it cannot read a form. Where two texts re
 once have no copy, the wrapper must send nothing, fail and say so. A command gh alone
 cannot complete fails: the fake's answer for it is wrong.
 
+A second bot has a `github` line with three logins, each a made-up token: this computer's
+own sign-in in GH_CONFIG_DIR, the App's (a stand-in mints it) and a saved key. For each of
+its commands every request must carry the token of the login that the line names, also where
+GitHub refuses it, while the environment has another one in GH_TOKEN. Each post must be
+signed with the bot's name and role, whichever login it has. Where that login has no token,
+or the owner can't be told, the wrapper must send nothing, fail and say why. That bot's git
+is asked for its login too, which for this computer's sign-in comes from that gh.
+
 Exit 0 when every check held, 1 when one failed (each is named), 2 when gh,
 sandbox-exec or the socket setting is missing; it tries no other way to GitHub.
 """
@@ -46,7 +54,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from claudlobby import composer  # noqa: E402
-from claudlobby.config import BotConfig, FleetConfig  # noqa: E402
+from claudlobby.config import BotConfig, ConnectorEntry, FleetConfig  # noqa: E402
+from claudlobby.github_login import APP, COMPUTER, Login  # noqa: E402
 from claudlobby.paths import Paths  # noqa: E402
 from claudlobby.resources import PackageResources  # noqa: E402
 
@@ -94,6 +103,29 @@ COMMANDS = [
     (LIMIT + 'gh api repos/octo/repo/issues -F title=@<(printf %s "$LONG") -F body=@<(printf %s "$LONG")',
      "nothing"),
 ]
+# The second bot's line, the token of each login, and for each command the login it must have, or else what the wrapper says
+LINE = ConnectorEntry("github", server=False, login=COMPUTER, owners={
+    "OneOrg": APP, "TwoOrg": Login("key", "TWO_KEY"), "NoValue": Login("key", "NO_VALUE_KEY")})
+TOKENS = {"computer": "made-up-sign-in-of-this-computer", "app": "made-up-token-of-the-app", "key": "made-up-saved-key"}
+SAY = "gh issue comment 7 --body hi"
+LOGINS = [
+    (f"{SAY} -R Other/repo", "computer"),
+    (f"{SAY} -R OneOrg/repo", "app"),
+    (f"{SAY} -R oneorg/repo", "app"),
+    (f"{SAY} -R TwoOrg/repo", "key"),
+    ("gh api user", "computer"),
+    ("gh api repos/OneOrg/repo/issues/7", "app"),
+    ("gh api repos/TwoOrg/refuses-the-key", "key"),
+    (f"cd of-one && {SAY}", "app"),
+    ("cd of-one && gh api graphql -f query='query UserCurrent { viewer { login } }'", "app"),
+    (f"cd of-one && {SAY} -R TwoOrg/repo", "key"),
+    (f"{SAY} -R NoValue/repo", b"NO_VALUE_KEY has no value here"),
+    (f"NO_TOKEN=1 {SAY} -R OneOrg/repo", b"mint failed"),
+    (f"cd broken && {SAY}", b"it could not be told whose repository this is about"),
+    ("gh search issues --owner OneOrg --repo TwoOrg/repo hi", b"it names several owners (OneOrg, TwoOrg)"),
+]
+# Whose repository that bot's git asks about, and the login that it must have
+GIT = [("Other", "computer"), ("tWOoRG", "key"), ("NoValue", b"NO_VALUE_KEY has no value here")]
 UNREAD = "gh: this went out as gh was given it, unchecked for mentions: its --input is not JSON\n"
 
 # GitHub's answers: GraphQL by operation name or mutation field, REST by method and path.
@@ -120,6 +152,7 @@ MUTATIONS = {
     "updateIssue": {"__typename": "UpdateIssuePayload"},
 }
 REST = {
+    ("GET", "/repos/TwoOrg/refuses-the-key"): (401, {"message": "Bad credentials"}),
     ("POST", "/repos/octo/repo/issues"): (201, {"number": 8, "html_url": "https://github.com/octo/repo/issues/8"}),
     ("POST", "/repos/octo/repo/releases"): (201, {"id": 1, "tag_name": "v1", "draft": False,
                                                    "html_url": "https://github.com/octo/repo/releases/tag/v1"}),
@@ -177,8 +210,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             parsed = None
         with self.server.lock:
-            self.server.received.append({"method": self.command, "path": self.path, "write": write,
-                                         "json": parsed, "bytes": sent})
+            self.server.received.append({"method": self.command, "path": self.path, "write": write, "json": parsed,
+                                         "bytes": sent, "login": self.headers.get("Authorization")})
         out = json.dumps(reply).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -193,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def compose(root: Path) -> Path:
-    """One worker bot's tools/, as the composer writes it."""
+    """The tools/ of two worker bots and the second's gitconfig, as the composer writes them, and the folder of both."""
     native = REPO / "claudlobby" / "_runtime_scripts"
     package = PackageResources(library=REPO / "library", voices=REPO / "library" / "voices",
                                templates=REPO / "templates", seeds=REPO, native=native,
@@ -201,15 +234,19 @@ def compose(root: Path) -> Path:
                                source_revision=None, content_sha256="")
     lead = BotConfig(bot_id="lead", name="Lead", expertise=["eng"])
     bot = BotConfig(bot_id="w1", name="Laura", expertise=["eng"])
-    fleet = FleetConfig(name="f", service_prefix="p", manager="lead", bots={"lead": lead, "w1": bot})
-    bot_dir = root / "bots" / "w1"
-    bot_dir.mkdir(parents=True)
-    composer.compose_tools(bot, fleet, Paths(root, package=package, fleet_dir=root), bot_dir)
+    second = BotConfig(bot_id="w2", name="Tom", expertise=["eng"], connectors=[LINE])
+    fleet = FleetConfig(name="f", service_prefix="p", manager="lead", bots={"lead": lead, "w1": bot, "w2": second})
+    for one in bot, second:
+        (root / "bots" / one.bot_id).mkdir(parents=True)
+        composer.compose_tools(one, fleet, Paths(root, package=package, fleet_dir=root), root / "bots" / one.bot_id)
+    composer._operator_gitconfig = lambda: root / "no.gitconfig"  # the person's own stays closed
+    (root / "bots" / "w2" / composer.GITCONFIG_FILENAME).write_text(
+        composer.compose_bot_gitconfig(second, Paths(root, package=package, fleet_dir=root), fleet.name))
     host = root / "runtime" / "_host"
     host.mkdir(parents=True)
     (host / "bot-handles").write_text("w1\nlaura\n")
     (host / "mention-allowlist").write_text("octoteam\n")
-    return bot_dir
+    return root / "bots"
 
 
 def split(request: dict) -> tuple[dict, dict]:
@@ -279,6 +316,19 @@ def judge(signed: str | None, alone, through) -> list[str]:
     return problems
 
 
+def judge_login(wants: str | bytes, ran) -> list[str]:
+    """What is wrong with a command of the second bot: the login of each request, or a failure that sent nothing."""
+    code, _, said, received = ran
+    if isinstance(wants, bytes):
+        return [] if code and not received and wants in said else [
+            f"exit {code}, {len(received)} request(s), said {said!r}: wanted a failure, none, and {wants!r}"]
+    names = {f"token {token}": login for login, token in TOKENS.items()}
+    had = [names.get(request["login"], "another one") for request in received]
+    posts = [text for request in received if request["write"] for text in split(request)[1]["body"]]
+    return ([] if had and set(had) == {wants} else [f"its requests had the logins {had}, wanted {wants}: {said!r}"]) + [
+        f"not signed by Tom, worker: {post!r}" for post in posts if not re.match("hi\n\n— Tom, worker\n<!-- claudlobby:gp_", post)]
+
+
 def main() -> int:
     gh = shutil.which("gh")
     if gh is None or shutil.which("sandbox-exec") is None:
@@ -286,13 +336,26 @@ def main() -> int:
         return 2
     with tempfile.TemporaryDirectory(prefix="ghw.", dir="/tmp") as scratch:
         top = Path(scratch)
-        bot_dir = compose(top / "root")
+        bots = compose(top / "root")
         work, home, config = top / "work", top / "home", top / "gh-config"
         for folder in (work, home, config):
             folder.mkdir()
         (work / "body.md").write_text(TEXT)
         (work / "review.json").write_text(json.dumps({"event": "COMMENT", "body": TEXT}, ensure_ascii=False))
         (work / "blob").write_bytes(bytes(range(256)) * 4)
+        for folder, text in (("of-one", '[remote "origin"]\n\turl = git@github.com:OneOrg/repo.git\n'), ("broken", "[broken")):
+            subprocess.run(["git", "init", "-q", work / folder], check=True)
+            (work / folder / ".git" / "config").write_text(text)
+        (config / "hosts.yml").write_text(
+            f"github.com:\n    users:\n        person:\n            oauth_token: {TOKENS['computer']}\n"
+            f"    oauth_token: {TOKENS['computer']}\n    user: person\n")
+        native = top / "claudlobby" / "_runtime_scripts"  # this checkout's, but for what mints the App's token
+        native.mkdir(parents=True)
+        for real in *(REPO / "claudlobby").iterdir(), *(REPO / "claudlobby" / "_runtime_scripts").iterdir():
+            if real.name not in ("_runtime_scripts", "mint-github-token.sh"):
+                (top / real.relative_to(REPO)).symlink_to(real)
+        (native / "mint-github-token.sh").write_text(f'#!/bin/sh\n[ -z "$NO_TOKEN" ] && echo {TOKENS["app"]}\n')
+        (native / "mint-github-token.sh").chmod(0o755)
         server = FakeGitHub(str(top / "github.sock"))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         path = f"{Path(gh).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -300,15 +363,18 @@ def main() -> int:
                "HOME": str(home), "TMPDIR": str(top), "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": str(config),
                "GH_TOKEN": "fake-token-for-a-local-fake-github", "GH_NO_UPDATE_NOTIFIER": "1",
                "GH_TELEMETRY": "0", "GH_PROMPT_DISABLED": "1", "GH_SPINNER_DISABLED": "1",
-               "PLANE_EMIT_DISABLED": "1", "CLAUDLOBBY_ROOT": str(top / "root"), "BOT_DIR": str(bot_dir),
-               "CLAUDLOBBY_NATIVE_DIR": str(REPO / "claudlobby" / "_runtime_scripts"),
-               "BOT_ID": "w1", "FLEET_NAME": "f"}
+               "PLANE_EMIT_DISABLED": "1", "CLAUDLOBBY_ROOT": str(top / "root"),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(bots / "w2" / composer.GITCONFIG_FILENAME),
+               "GIT_ASKPASS": "/usr/bin/false",
+               "CLAUDLOBBY_NATIVE_DIR": str(native), "TWO_KEY": TOKENS["key"], "NO_VALUE_KEY": "", "FLEET_NAME": "f"}
 
-        def run(command: str, wrapped: bool = False):
+        def run(command: str, bot: str | None = None):
+            """``command`` under gh itself, or under the wrapper of ``bot``."""
             server.received.clear()
             try:
                 p = subprocess.run(["sandbox-exec", "-p", NO_NETWORK, "/bin/bash", "-c", command], cwd=work,
-                                   env={**env, "PATH": f"{bot_dir / 'tools'}:{path}" if wrapped else path},
+                                   env={**env, "BOT_ID": bot or "w1", "BOT_DIR": str(bots / (bot or "w1")),
+                                        "PATH": f"{bots / bot / 'tools'}:{path}" if bot else path},
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
             except subprocess.TimeoutExpired:
                 return -1, b"", b"no answer in 120 seconds", list(server.received)
@@ -324,14 +390,25 @@ def main() -> int:
             return 2
         failed = 0
         for command, signed in COMMANDS:
-            problems = judge(signed, run(command), run(command, wrapped=True))
+            problems = judge(signed, run(command), run(command, "w1"))
             failed += bool(problems)
             name = command.split("\n")[0]
             for word in ("TEXT", "PLAIN", "LONG", "LONGPLAIN"):
                 name = name.replace(f'"${word}"', word)
             print(f"{'FAIL' if problems else 'ok  '} {name}" + "".join(f"\n    {p}" for p in problems))
+        for command, wants in LOGINS:
+            problems = judge_login(wants, run(command, "w2"))
+            failed += bool(problems)
+            print(f"{'FAIL' if problems else 'ok  '} {command}: {'nothing sent' if isinstance(wants, bytes) else wants}"
+                  + "".join(f"\n    {p}" for p in problems))
+        for owner, wants in GIT:
+            code, out, said, _ = run(f"printf 'url=https://github.com/{owner}/repo.git\\n\\n' | git credential fill", "w2")
+            held = code and not out and wants in said if isinstance(wants, bytes) else f"password={TOKENS[wants]}\n".encode() in out
+            failed += not held
+            print(f"{'ok  ' if held else 'FAIL'} git, for {owner}: {'no login' if isinstance(wants, bytes) else wants}"
+                  + ("" if held else f"\n    exit {code}, said {said!r}"))
         server.shutdown()
-        print(f"=== {len(COMMANDS) - failed} passed, {failed} failed ({gh}) ===")
+        print(f"=== {len(COMMANDS) + len(LOGINS) + len(GIT) - failed} passed, {failed} failed ({gh}) ===")
         return 1 if failed else 0
 
 

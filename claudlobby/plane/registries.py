@@ -165,6 +165,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # Raised through emit_failure_alert by start-bot.sh once for the start (start_unread_alert),
     # naming the prompts. Nothing sends them again: the remedy is a person looking at the pane.
     "start_pane_unreadable": "critical",
+    # Two starts of a bot in a row that were cut off before it was ready. Raised through
+    # emit_failure_alert by start-bot.sh once until a start gets that far (data/.start-cut-off),
+    # and not while systemd retries a failed start: crash_loop names that.
+    "start_cut_off": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.

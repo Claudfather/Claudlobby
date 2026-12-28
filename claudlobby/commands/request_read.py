@@ -28,6 +28,9 @@ def _lines(view) -> tuple[str, ...]:
         lines.append(f"transmission {attempt.attempt_no}\ttransport={transport}\t"
                      f"recorded={attempt.recorded_status}\trecording_proof={proof}"
                      + (f"\treason={reason}" if reason else ""))
+    for row in view.recipients or ():
+        lines.append(f"{row.to}\trequest={row.request_id}\tdelivery={row.delivery}"
+                     + (f"\treason={row.transport_reason}" if row.transport_reason else ""))
     if view.provenance is not None:
         lines.append("provenance\t" + "\t".join(f"{key}={view.provenance[key]}"
                                                  for key in ("carrier", "account", "binding_revision")
@@ -40,6 +43,8 @@ def _record(view) -> dict:
     from ..operation_context import is_generated_caller
 
     record = asdict(view)
+    if record["recipients"] is None:
+        del record["recipients"]
     if is_generated_caller():
         for part, name in (("route", "peer_destination"), ("route", "manager_destination"), ("provenance", "account")):
             (record[part] or {}).pop(name, None)
