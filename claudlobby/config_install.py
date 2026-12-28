@@ -193,6 +193,17 @@ def _shared_outputs(plan):
     return shared
 
 
+def missing_review_output(plan, current):
+    """A changed output needs its verified old copy for comparison. An exact repair does not."""
+    published = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    for change in plan.changes:
+        old = published.get(change.target)
+        if old and old["kind"] not in ("directory", "absent") and old != change.after:
+            if change.before["node"] != _desired(old):
+                return True
+    return False
+
+
 def check_publication_targets(plan, current):
     """A software update cannot repair drift by overwriting someone's changed settings."""
     _shared_outputs(plan)

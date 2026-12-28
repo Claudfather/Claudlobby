@@ -677,6 +677,9 @@ def test_config_apply_reviews_the_frozen_edits_and_declines_only_that_request(tm
 
     case = _computer(tmp_path, monkeypatch, owner="on")
     _reads_the_levels(monkeypatch)
+    # A host override can share the basename of the separate account policy.
+    case.settings = case.settings.rename(case.settings.with_name("settings.json"))
+    monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(case.settings))
     _boots_again(case)
     _recorded_source(case, tmp_path)
     runs = list(case.dispatches)
@@ -853,6 +856,31 @@ def test_config_apply_holds_swapped_native_accounts(tmp_path, monkeypatch, capsy
     assert code == 6 and answer["outcome"] == "account_review_required"
     assert answer["next"] == "decline" and case.dispatches == before
     assert not read_update(case.installation)["maintenance"]
+
+
+def test_config_apply_cannot_review_a_changed_rule_without_the_published_text(tmp_path, monkeypatch, capsys):
+    import yaml
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    runs = list(case.dispatches)
+    team = case.root / "local/web-app"
+    manifest = team / "fleet.yaml"
+    proposal = yaml.safe_load(manifest.read_bytes())
+    proposal["fleet"]["bots"]["lead"]["guardrails"] = ["verify-rollout"]
+    manifest.write_text(yaml.safe_dump(proposal))
+    (team / "runtime/bots/lead/CLAUDE.md").rename(tmp_path / "missing-policy")
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "output_review_required"
+    assert answer["next"] == "decline" and "CLAUDE.md" not in json.dumps(answer)
+    cmd = ("host", "update", "continue", "--expected-request", answer["request_id"])
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--approve", answer["review"])[0] == 6
+    assert "settings_confirmation" not in read_update(case.installation)
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--decline", answer["review"])[1]["outcome"] == "declined"
+    assert case.dispatches == runs
 
 
 def test_config_apply_holds_unreviewable_account_changes(tmp_path, monkeypatch, capsys):

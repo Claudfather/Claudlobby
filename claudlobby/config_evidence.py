@@ -10,6 +10,7 @@ A match says nothing about the remaining settings.
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -369,9 +370,20 @@ def _launch_digest(contexts, content):
     return _digest(_json(launches))
 
 
-def account_settings_digest(rendered):
-    """Compare the frozen account inputs without storing or printing their contents."""
-    return _digest(_json({path: item for path, item in rendered.inputs.items() if Path(path).name == "settings.json"}))
+def account_settings_digest(rendered, package):
+    """Bind each bot to its selected account and frozen policy, including older renders."""
+    from .active_config import context_from_plan
+    from .composer import account_settings_path
+
+    accounts = {}
+    for fleet in rendered.fleets:
+        context = context_from_plan(rendered, fleet, package=package)
+        for name, bot in context.fleet.bots.items():
+            path = os.path.abspath(account_settings_path(bot, context.fleet, context.paths))
+            if path not in rendered.inputs:
+                raise PlanError("the selected account policy is not in the render")
+            accounts[f"{fleet}/{name}"] = [path, rendered.inputs[path]]
+    return _digest(_json(accounts))
 
 
 def _input_digest(builder, package, declarations):

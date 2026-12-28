@@ -3672,6 +3672,8 @@ def changed_words(record):
         return None
     adds, edits = record.get("addition_scope") is not None, record.get("mission_edit") is not None
     said = _changed_since(record, changed["path"]) + " No bot was stopped. "
+    if record.get("update_intent") == "settings":
+        return said + f"Check the change before continuing the original request with {_continue_command(record)}."
     if (down := changed["down"]) and not changed["can_close"]:
         return said + (f"{', '.join(down)} went down since, and only this update starts {'it' if len(down) == 1 else 'them'} "
                        "again. Undo the change, then run host update continue.")
@@ -3707,7 +3709,7 @@ def waited_words(record):
     if down:
         said += (f" {_named(down)} went down since, and only this update starts "
                  f"{'it' if len(down) == 1 else 'them'} again.")
-    return f"{said} Run claudlobby host update continue to go on with it."
+    return f"{said} Run {_continue_command(record)} to go on with it."
 
 
 def _ran_out(record):
@@ -4073,7 +4075,7 @@ def review_settings(installation, request_id, effects, *, approve):
         if review and not _settings_changed(review):
             _close_empty_review(store, record)
             raise SettingsDeclined("an interrupted empty review cannot be approved")
-        if not review or review.get("account_review_required") or len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
+        if not review or review.get("hold") or len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
             raise UpdateError("cannot verify the complete settings review")
         record["settings_confirmation"] = effects
         store.save(record)
@@ -5002,7 +5004,14 @@ def _stopped_too(record):
             + (": the reason is in claudlobby host update status --full." if kept else ". It kept no reason."))
 
 
-def unhealthy_words(record, *, also=None, command=_CONTINUE):
+def _continue_command(record):
+    """Settings updates accept only continuation pinned to the original request."""
+    if record.get("update_intent") == "settings":
+        return f"{_CONTINUE} --expected-request {record['request_id']}"
+    return _CONTINUE
+
+
+def unhealthy_words(record, *, also=None, command=None):
     """What every report of a finished update that left something down opens with, and "" when nothing is down.
     `also`: what is known of a last run that saved nothing of its end."""
     if record is None or record["phase"] != "done" or not record.get("health_errors"):
@@ -5011,6 +5020,7 @@ def unhealthy_words(record, *, also=None, command=_CONTINUE):
     job = any(_down_unit(key, consumers.get(key) or {})[0][0] == "job" for key in record["health_errors"])
     rest = f"Everything else is back, with {'the other' if job else 'its'} checks and alerts."
     also = _stopped_too(record) if also is None else also
+    command = command or _continue_command(record)
     return " ".join(filter(None, (*failed_words(record), rest, also, f"Put that right, then run: {command}")))
 
 
@@ -5035,12 +5045,14 @@ def stopped_view(record):
     error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
     ended = outcome.get("result") in {"unfinished", "refused"}
     if words := changed_words(record):
+        if record.get("update_intent") == "settings":
+            return {"message": words, "next": _continue_command(record)}
         way = "apply" if (record.get("addition_scope") is None and record.get("mission_edit") is None
                           and record["changed_input"]["can_close"]) else "continue"
         return {"message": words, "next": f"claudlobby host update {way}"}
     # Not while a run is at work.
     if (outcome or isinstance(error, dict)) and (left := unhealthy_words(record)):
-        return {"message": left, "next": _CONTINUE}
+        return {"message": left, "next": _continue_command(record)}
     if not isinstance(error, dict) and not ended:
         return None
     during, reason = record["phase"], ""
@@ -5051,7 +5063,8 @@ def stopped_view(record):
     view = {"message": f"The update stopped during {during}{at}"
             + (f": {reason}" if reason else ". That run kept no reason.") + _bring_back(record, reason)}
     if _continues(record):
-        view["next"] = "claudlobby host update apply" if _ran_out(record) and not record.get("mission_edit") else _CONTINUE
+        restart = _ran_out(record) and not record.get("mission_edit") and not record.get("update_intent")
+        view["next"] = "claudlobby host update apply" if restart else _continue_command(record)
     return view
 
 
@@ -5061,7 +5074,7 @@ def _bring_back(record, reason=""):
     bots = ("No bot can start until the update ends" if _restarted(record) and _turns_bots_away(record) else
             ". ".join(filter(None, (_bots_down(record), _bots_told_to_start(record)))))
     return ((" " if not reason or reason.endswith(".") else ". ")
-            + f"{bots}: claudlobby host update continue finishes the update and starts what it stopped.") if bots else ""
+            + f"{bots}: {_continue_command(record)} finishes the update and starts what it stopped.") if bots else ""
 
 
 def _unfinished_text(root, record, failure):
@@ -5653,7 +5666,7 @@ def _legacy_record(record):
 def _closing_view(closed):
     """`stopped` for an update whose closing stopped part way: any entry finishes it first."""
     if closed.get("update_intent") == "settings":
-        command = f"{_CONTINUE} --expected-request {closed['request_id']}"
+        command = _continue_command(closed)
         return {"message": closed["reason"] + f" Run {command} to finish closing it.", "next": command}
     return {"message": closed["reason"] + " Run host update continue to finish closing it.",
             "next": "claudlobby host update continue"}
@@ -6417,7 +6430,7 @@ def _progress_text(frame, away=None):
     if frame["automatic"]:
         parts.append("Will continue automatically.")
     parts.extend(filter(None, (frame["running"], None if left else frame["stopped"])))
-    if not left:  # whose last words are the command
+    if not left or (frame["state"] == "refused" and frame["next"] == "continue"):
         parts.append("Resolve the cause first, then run claudlobby host update continue --expected-request "
                      + frame["request_id"] if frame["next"] in ("continue", "repair")
                      else _PROGRESS_ACTIONS[frame["next"]])
@@ -6472,7 +6485,8 @@ def _why_it_ended(installation, record):
     return (_status_now(installation, record).get("stopped")
             or (_closing_view(closing) if closing is not None else stopped_view(record))
             or {"message": unhealthy_words(record)
-                or "The update's job has ended before the update was done, and left no reason.", "next": _CONTINUE})
+                or "The update's job has ended before the update was done, and left no reason.",
+                "next": _continue_command(record)})
 
 
 def _last_words(installation, frame, away):
@@ -6597,7 +6611,10 @@ def _follow_progress(installation, args, *, stay=False, final_only=False):
             again = args.watch and (active or 0 < failures < (_STAY_LOOKS if stay else 3))
             change = _progress_change(frame)
             if final_only and not again:
-                return _last_words(installation, frame, away)[1]
+                said, code = _last_words(installation, frame, away)
+                if code and not args.json:
+                    print(said, flush=True)
+                return code
             if args.json:
                 if not final_only:
                     line = json.dumps(frame, separators=(",", ":"), allow_nan=False)
@@ -6709,7 +6726,7 @@ def _switches_now(installation, record, view):
         why = _unread(exc)
         said = f"The switches in the .env files could not be compared with this configuration: {why}"
         if _unopened(exc):  # it ends with what to mend
-            said = why + (", then: claudlobby host update continue" if _pending(record) and _continues(record) else ".")
+            said = why + (f", then: {_continue_command(record)}" if _pending(record) and _continues(record) else ".")
     else:
         said = "; ".join(moved) + (". This configuration keeps what it was approved with. The next update uses the "
                                    "change.") if moved else None
@@ -7066,11 +7083,14 @@ def _settings_cli(installation, argv, *, deciding):
             if review is None:
                 return _settings_result(args, "unchanged", 0, "Settings are unchanged. Nothing was stopped.")
             effects = held["review_effects"]
-            if review.get("account_review_required"):
-                return _settings_result(args, "account_review_required", 6,
-                    "The account binding or its policy differs from the published one. Nothing stopped. "
-                    f"Run claudlobby host update continue --expected-request {args.expected_request} --decline {effects} "
-                    "and verify the account settings separately.", next_step="decline", review=effects)
+            if reason := review.get("hold"):
+                why = ("The account binding or its policy differs from the published one."
+                       if reason == "account_review_required" else
+                       "The previous output is missing or differs from the published copy. Check config diff.")
+                return _settings_result(args, reason, 6,
+                    f"{why} Nothing stopped. Verify the original settings before reviewing again. To decline, run "
+                    f"claudlobby host update continue --expected-request {args.expected_request} --decline {effects}",
+                    next_step="decline", review=effects)
             if len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
                 return _settings_result(args, "refused", 6, "Review exceeds the display limit. Use the original request "
                                         "to decline it and review fewer changes.", next_step="decline", review=effects)

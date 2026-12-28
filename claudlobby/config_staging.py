@@ -262,7 +262,7 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
     return builder.freeze(revision)
 
 
-def _publication_basis(installation, current, record, *, restart_notice_enrolled):
+def _publication_basis(installation, current, record, *, restart_notice_enrolled, package):
     """Called in the publishing revision before the verified render is retired.
 
     The updater owns the lock, supplied record and native inventory. A later
@@ -293,7 +293,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     compare_settings(settings, settings, require_same=True)
     return {"publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
             "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
-            "account_settings": account_settings_digest(previous)}
+            "account_settings": account_settings_digest(previous, package)}
 
 
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,

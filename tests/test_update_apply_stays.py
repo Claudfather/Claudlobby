@@ -61,7 +61,7 @@ def _at(phase, *done, field=None):
     return record
 
 
-def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere"), *, final_json=False):
+def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere"), *, final_json=False, settings=False):
     """What a person reads while the update goes through `frames`: (exit status, what is printed, what is on stderr)."""
     left = iter(frames)
 
@@ -75,7 +75,7 @@ def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere"), *,
     monkeypatch.setattr(updater, "_status_now", lambda *_args: {})
     monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: True)
     code = updater._follow_progress(SimpleNamespace(data_root=root), SimpleNamespace(
-        expected_request=REQUEST, watch=True, json=final_json), stay=True, final_only=final_json)
+        expected_request=REQUEST, watch=True, json=final_json), stay=True, final_only=final_json or settings)
     return code, *capsys.readouterr()
 
 
@@ -174,6 +174,24 @@ def _bad(kind):
     record["job_dispatch"]["state"] = "finished"
     record["stage_error"] = {"stage": "quiesce", "detail": "the disk is full"}
     return record
+
+
+@pytest.mark.parametrize("kind", ["health_issues", "interrupted", "refused"])
+def test_settings_recovery_names_the_request_the_updater_accepts(terminal, monkeypatch, capsys, kind):
+    record = dict(_bad(kind), update_intent="settings")
+    command = f"{CONTINUE} --expected-request {record['request_id']}"
+    stopped = updater.stopped_view(record)
+    assert stopped["next"] == command
+    with pytest.raises(updater.NotContinuable):
+        updater._check_selection(record, None, None, None, continuing=True)
+    updater._check_selection(record, None, None, stopped["next"].split()[-1], continuing=True)
+    if kind == "health_issues":
+        assert command in stopped["message"]
+    frame = _frame(record, "inactive", repeated=True)
+    assert command in updater._progress_text(frame)
+    code, out, _ = _follows(monkeypatch, capsys, [frame], record, settings=True)
+    assert code == 6 and command in out
+    assert _follows(monkeypatch, capsys, [frame], record, final_json=True) == (6, "", "")
 
 
 @pytest.mark.parametrize("kind", ["health_issues", "refused", "interrupted"])
