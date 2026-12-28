@@ -448,12 +448,14 @@ def test_a_process_that_dies_is_not_told_as_a_choice(crew, window, fake, monkeyp
 def test_the_end_says_whether_each_old_one_can_go_and_who_runs_without_a_new_one():
     # The page has it too, but it is gone once that is closed, and no command says it again later.
     def key(name: str, **more) -> dict:
-        return {"name": name, "saved_already": False, "keep_the_old_one": None, "not_looked_in": [], "standing": [],
-                "gaps": [], **more}
+        return {"name": name, "saved_already": False, "keep_the_old_one": None, "not_looked_in": [], "gaps": [], "standing": [
+            {"bot": bot, "runs_with": has} for bot, has in more.pop("run", {}).items()], **more}
 
     ended = SimpleNamespace(fleet=FLEET, bot=None, level="fleet", path="/made-up/.env", is_done=True, state={
-        "state": "saved", "restarts": {"now": ["writer"], "left_alone": ["tester"], "stopping": ["lead"], "not_running": []},
-        "keys": [key(KEY, keep_the_old_one=[]), key("ALSO_A_KEY", keep_the_old_one=["one", "two"]),
+        "state": "saved",
+        "restarts": {"now": ["coder", "writer"], "left_alone": ["tester"], "stopping": ["lead"], "not_running": []},
+        "keys": [key(KEY, keep_the_old_one=[], run={"writer": "new", "tester": "none", "lead": "old"}),
+                 key("ALSO_A_KEY", keep_the_old_one=["one", "two"], run={"writer": "old", "coder": "not_known"}),
                  key("AN_ID"), key("THERE_ALREADY", saved_already=True)]})
     lines = connector_keys_window._end(ended).lines
     assert "\n".join(lines) + "\n" == (

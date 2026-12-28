@@ -131,6 +131,8 @@ def _wait(terminal, window: _Window) -> None:
 def _end(window: _Window) -> CommandOutput:
     """What came of it, and whether an old key can go, which nothing says again later. How each bot stands was on the page, and
     is in `connector keys list`."""
+    from ..connector_changes import ANOTHER, NONE, OLD
+
     state, look = window.state, _list(window.fleet)
     keys = state["keys"] if state["state"] == "saved" else []
     if window.is_done and not keys:
@@ -147,7 +149,9 @@ def _end(window: _Window) -> CommandOutput:
         return CommandOutput(data, lines=("Nothing was changed." + (
             " The window ends 15 minutes after its last answer." if state["state"] == "forgotten" else ""),))
     new, old = ([one["name"] for one in keys if one["saved_already"] is is_old] for is_old in (False, True))
-    late = [*state["restarts"]["now"], *state["restarts"]["left_alone"]]
+    # One that could not be looked at is not said to run without it. The list has that one too.
+    without = {bot["bot"] for one in keys for bot in one["standing"] if bot["runs_with"] in (OLD, NONE, ANOTHER)}
+    late = [bot for bot in (*state["restarts"]["now"], *state["restarts"]["left_alone"]) if bot in without]
     return CommandOutput(data, lines=(
         *([f"{_names(new)} {_s(new, 'is', 'are')} saved for {_whose(window)}, in {window.path}."] if new else []),
         *([f"{_names(old)} {_s(old, 'was', 'were')} there already, in {window.path}."] if old else []),
