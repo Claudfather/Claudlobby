@@ -1,1 +1,0 @@
-- `fleet status` says which Claude Code release each bot's session runs and which one a new start takes, and names the bots that a restart would move to a newer one (bot detail, `--json`, a line under the table). It starts no `claude`: a new start's release is read from the path of its program. Part of #3262.

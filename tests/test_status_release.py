@@ -40,49 +40,49 @@ def read(fleet, paths, pids=PIDS):
 
 
 def test_status_and_doctor_give_one_answer_for_the_next_start(mock_fleet, mock_paths, monkeypatch, no_color):
-    install(mock_paths, "2.2.0")
-    running(monkeypatch, alice=(True, "2.1.0"), bob=(True, "2.2.0"))
+    install(mock_paths, "7.2.0")
+    running(monkeypatch, alice=(True, "7.1.0"), bob=(True, "7.2.0"))
     bots = read(mock_fleet, mock_paths)
-    assert bots["alice"].release == release_of("2.1.0", None, "2.2.0", None, "newer")
-    assert bots["bob"].release == release_of("2.2.0", None, "2.2.0", None, "same")
+    assert bots["alice"].release == release_of("7.1.0", None, "7.2.0", None, "newer")
+    assert bots["bob"].release == release_of("7.2.0", None, "7.2.0", None, "same")
 
     said = []
     ClaudeCode(mock_paths).check_fleet(mock_fleet, SimpleNamespace(add=lambda key, state, text: said.append(text)))
-    assert said == ["1 of 2 bots run 2.2.0. alice runs 2.1.0 until its next start"]
+    assert said == ["1 of 2 bots run 7.2.0. alice runs 7.1.0 until its next start"]
 
 
 def test_the_three_places_say_it(mock_fleet, mock_paths, monkeypatch, no_color):
-    install(mock_paths, "2.2.0")
-    running(monkeypatch, alice=(True, "2.1.0"), bob=(True, "2.2.0"))
+    install(mock_paths, "7.2.0")
+    running(monkeypatch, alice=(True, "7.1.0"), bob=(True, "7.2.0"))
     bots = read(mock_fleet, mock_paths)
     rows = list(bots.values())
     said = {row["name"]: row["release"] for row in json.loads(format_json(rows, "test-fleet"))["bots"]}
-    assert said["alice"] == {"running": "2.1.0", "reason": None, "next_start": "2.2.0", "next_reason": None,
+    assert said["alice"] == {"running": "7.1.0", "reason": None, "next_start": "7.2.0", "next_reason": None,
                              "change": "newer"}
     table = format_table(rows, "test-fleet")
     assert "  A restart would move to a newer Claude Code: alice\n" in table
     assert process_line(bots["alice"], "Release:") == (
-        "Release:    Claude Code 2.1.0; a new start takes 2.2.0 (newer)")
-    assert process_line(bots["bob"], "Release:") == "Release:    Claude Code 2.2.0, as a new start takes"
+        "Release:    Claude Code 7.1.0; a new start takes 7.2.0 (newer)")
+    assert process_line(bots["bob"], "Release:") == "Release:    Claude Code 7.2.0, as a new start takes"
 
 
 @pytest.mark.parametrize("answer, reason", [((False, None), session_release.GONE),
                                             ((None, None), session_release.NOT_TOLD)])
 def test_a_running_release_that_is_not_told_has_its_reason(mock_fleet, mock_paths, monkeypatch, no_color,
                                                            answer, reason):
-    install(mock_paths, "2.2.0")
+    install(mock_paths, "7.2.0")
     running(monkeypatch, alice=answer)
     alice = read(mock_fleet, mock_paths)["alice"]
-    assert alice.release == release_of(None, reason, "2.2.0", None, None)
+    assert alice.release == release_of(None, reason, "7.2.0", None, None)
     assert process_line(alice, "Release:") == (
-        f"Release:    Claude Code not known ({reason}); a new start takes 2.2.0")
+        f"Release:    Claude Code not known ({reason}); a new start takes 7.2.0")
 
 
 def test_a_path_that_names_no_release_of_claude_is_not_known(mock_fleet, mock_paths, monkeypatch, no_color):
-    install(mock_paths, "18.17.0", under="nodejs")  # a number in the path, and not Claude Code's
-    running(monkeypatch, alice=(True, "2.1.0"))
+    install(mock_paths, "99.1.0", under="nodejs")  # a number in the path, and not Claude Code's
+    running(monkeypatch, alice=(True, "7.1.0"))
     alice = read(mock_fleet, mock_paths)["alice"]
-    assert alice.release == release_of("2.1.0", None, None, session_release.NOT_NAMED, None)
+    assert alice.release == release_of("7.1.0", None, None, session_release.NOT_NAMED, None)
     assert "newer Claude Code" not in format_table([alice], "test-fleet")
 
 
@@ -96,14 +96,14 @@ def test_a_start_whose_program_is_not_found_is_not_known(mock_fleet, mock_paths,
         return found
 
     monkeypatch.setattr(nothing_to_do, "_claude", look)
-    running(monkeypatch, alice=(True, "2.1.0"))
-    assert read(mock_fleet, mock_paths)["alice"].release == release_of("2.1.0", None, None, reason, None)
+    running(monkeypatch, alice=(True, "7.1.0"))
+    assert read(mock_fleet, mock_paths)["alice"].release == release_of("7.1.0", None, None, reason, None)
 
 
 def test_a_bot_without_a_session_and_a_reader_that_shows_no_process_read_none(mock_fleet, mock_paths,
                                                                               monkeypatch, no_color):
-    install(mock_paths, "2.2.0")
-    running(monkeypatch, alice=(True, "2.1.0"), bob=(True, "2.1.0"))
+    install(mock_paths, "7.2.0")
+    running(monkeypatch, alice=(True, "7.1.0"), bob=(True, "7.1.0"))
     bots = read(mock_fleet, mock_paths, pids={"alice": 11})
     assert bots["alice"].release and bots["bob"].release is None
 
@@ -112,6 +112,6 @@ def test_a_bot_without_a_session_and_a_reader_that_shows_no_process_read_none(mo
         assert [bs.release for bs in collect_fleet_status(mock_fleet, mock_paths, processes=False)] == [None, None]
 
 
-@pytest.mark.parametrize("old, new, change", [("2.1.9", "2.1.10", "newer"), ("2.2.0", "2.1.358", "older")])
+@pytest.mark.parametrize("old, new, change", [("7.1.9", "7.1.10", "newer"), ("7.2.0", "7.1.358", "older")])
 def test_releases_are_ordered_as_numbers(old, new, change):
     assert session_release._change(old, new) == change
