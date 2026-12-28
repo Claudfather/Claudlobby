@@ -404,8 +404,12 @@ def _input_digest(builder, package, declarations):
 def _output_digest(builder, contexts, package, content):
     """Compare every generated file, tree member, mode and link, including unclassified rows."""
     effects = builder.effects
+    # The publication records a mount removal once. Later renders have no
+    # row for that link, and _bot refuses any new cleanup in a software update.
+    mounts = {Path(paths[0]) / "mounts" for paths in effects["bot_paths"].values()}
     outputs = {path: row.after for path, row in builder.changes.items()
-               if row.after["kind"] != "directory" and path != effects.get("authored_edit")}
+               if row.after["kind"] != "directory" and path != effects.get("authored_edit")
+               and not (row.after["kind"] == "absent" and Path(path).parent in mounts)}
     required = {builder.root / "runtime/_host/timers": "tree"}
     for context in contexts:
         paths = context.paths

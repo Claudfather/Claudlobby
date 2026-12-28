@@ -1548,6 +1548,41 @@ def test_software_update_uses_published_declarations(staging_case, monkeypatch, 
         plan.check_fresh()
 
 
+@pytest.mark.parametrize("unexpected", [None, "retired", "new"])
+def test_software_update_after_mount_removal(staging_case, unexpected):
+    from claudlobby.config_install import apply_publication, prepare_publication
+
+    case, paths = staging_case, staging_case.paths
+    mounts = paths.bot_runtime("primary-worker") / "mounts"
+    mounts.mkdir(parents=True)
+    retired = mounts / "retired"
+    retired.symlink_to(case.root / "old-target")
+    previous = config_staging.render_git_configuration([paths], revision=case.package.source_revision)
+    assert _changes(previous)[retired].after == {"kind": "absent"}
+    operation = dict(phase="publish", maintenance=True, target=previous.revision,
+                     config_fingerprint=previous.fingerprint)
+    store = SimpleNamespace(root=case.root, work=previous.directory.parent,
+                            load=lambda: operation, save=operation.update)
+    prepare_publication(previous, store)
+    assert apply_publication(previous, store) == "applied"
+    assert path_state(retired)["node"] == {"kind": "absent"}
+    previous, current, record = _published_settings(case, previous)
+    pending = paths.fleet_yaml.read_text().replace(
+        "primary-worker:\n", "primary-worker:\n      model: haiku\n").replace(
+        "primary-manager:\n", "primary-manager:\n      guardrails: [verify-rollout]\n")
+    paths.fleet_yaml.write_text(pending)
+    if unexpected:
+        (mounts / unexpected).symlink_to(case.root / "old-target")
+        with pytest.raises(ConfigInputChanged, match="outputs changed"):
+            _next_settings(case, current, record, previous)
+        assert (mounts / unexpected).is_symlink()
+    else:
+        plan = _next_settings(case, current, record, previous)
+        assert retired not in _changes(plan)
+        assert plan.effects["settings_proof"] == previous.effects["settings_proof"]
+    assert paths.fleet_yaml.read_text() == pending
+
+
 @pytest.mark.parametrize("change, category", [
     ("default", "outputs changed"), ("policy", "inputs changed"), ("mode", "inputs changed"),
     ("switch", "switches changed"), ("withdrawn", "outputs changed"), ("notice", "restart notice"),

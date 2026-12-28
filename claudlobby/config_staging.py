@@ -222,6 +222,9 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
     if mounts.exists():
         for child in mounts.iterdir():
             if child.is_symlink() and child.name not in bot.mounts:
+                if published is not None:
+                    raise ConfigInputChanged(
+                        "cannot preserve published settings: outputs changed (stale mount)", str(child))
                 builder.remove(child)
     for name, target in compose.resolve_mount_sources(bot, directory, log).items():
         builder.symlink(mounts / name, target)
