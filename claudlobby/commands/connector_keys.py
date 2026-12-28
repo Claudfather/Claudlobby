@@ -207,18 +207,6 @@ def _also(change, so: str | None = None) -> list[str]:
     return [f"  Also       {'; '.join(who)}: every team of this installation reads this file, so {so}"] if who else []
 
 
-def _to_restart(changes) -> tuple[list[str], list[str], list[str], list[str]]:
-    """The bots that a change reaches only when they start again: those that run, those that are to be left alone for
-    now, those that are stopping and those that are not running."""
-    from ..connector_changes import STOPPED
-
-    late = [bot for bot in sorted({bot for one in changes.keys for bot in (*one.users, *one.holders)}) if changes.late(bot)]
-    here = [bot for bot in late if bot not in changes.stopping]
-    return ([bot for bot in here if bot not in changes.alone], [bot for bot in here if bot in changes.alone],
-            [bot for bot in late if bot in changes.stopping],
-            sorted({bot for one in changes.keys for bot in one.bots if one.saw(bot).has == STOPPED}))
-
-
 def _addresses(changes) -> list[str]:
     """The saved keys that go to another address with this change, which the yes is for too."""
     from ..credentials import shown_address
@@ -370,17 +358,7 @@ def _outcome(change) -> str:
 
 
 def _how_it_stands(change) -> tuple[list[str], list[dict]]:
-    from ..connector_changes import UNSEEN
-
-    lines, rows, keep = [*change.gaps], [], change.keep
-    for bot in change.users:
-        has = change.saw(bot).has
-        lines.append(_stands(change, bot))
-        rows.append({"bot": bot, "reads": "own_value" if bot in change.own else "no_key" if bot in change.blank
-                     else change.reads_from(bot),
-                     "runs_with": has, "may_use_the_old_one": has == UNSEEN or bool(change.saw(bot).old_in),
-                     "stopping": bot in change.stopping, "restarted": change.is_back(bot),
-                     "problem": change.restarted.get(bot)})
+    lines, keep = [*change.gaps, *(_stands(change, bot) for bot in change.users)], change.keep
     lines += [_stands_by(change, bot) for bot in change.besides]
     if keep:
         lines.append(f"Keep the old {change.name} valid at its provider:" + (
@@ -401,7 +379,7 @@ def _how_it_stands(change) -> tuple[list[str], list[dict]]:
         lines.append(f"Older {_s(old, 'file', 'files')} of {change.name}, still there: {', '.join(old)}. " + (
             f"Delete {them} too once nothing uses {them}" if keep == [] else
             f"Leave {them} there until no bot and no other program reads {them}") + ": no file is deleted here.")
-    return lines, rows
+    return lines, change.standing()
 
 
 @contextmanager
@@ -513,7 +491,7 @@ def _restart(terminal, changes) -> None:
     """Restart the bots a person says yes to."""
     changes.look()
     # `bot restart` is refused for a stopping bot and for one to be left alone, and both are somebody's wish.
-    offered = _to_restart(changes)[0]
+    offered = changes.to_restart().running
     wanted = _wanted(terminal, changes, offered) if offered else []
     if wanted:
         changes.look()  # an answer can take minutes, and a bot can start or be stopped in them

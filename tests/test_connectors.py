@@ -468,6 +468,12 @@ class TestAFleetsOwnFile:
         assert (found.head, found.keys, found.tool_grants, found.requires) == ({}, {}, [], {})
 
 
+@pytest.mark.parametrize("name", sorted(path.parent.name for path in (SHIPPED / "connectors").glob("*/connector.yaml")))
+def test_a_shipped_service_has_a_name_that_a_person_would_say(tmp_path, name):
+    title = connectors.title(Paths(root=tmp_path, fleet_dir=None, package=source_package()), name)
+    assert title and not re.search(r"MCP|\(|\s$", title)
+
+
 class TestWhichFileIsFound:
     def test_a_fleets_own_file_replaces_one_half_and_not_the_other(self, paths):
         path = pack(paths, "acme")
