@@ -20,7 +20,9 @@ import yaml
 
 from claudlobby import github_login
 from claudlobby.commands import connector_keys
+from claudlobby.commands.connector_link import _by_hand
 from claudlobby.config import GithubAppConfig, GitProject, ProjectConfig, load_fleet
+from claudlobby.connectors import _PackLoader
 from claudlobby.credentials import needed_by_the_app
 from claudlobby.dotenv import read
 from claudlobby.github_app import NEEDS
@@ -95,9 +97,41 @@ def github(crew, fake, keys, tmp_path):  # noqa: F811
     return GitHub(fake, keys, tmp_path)
 
 
+def _settings(defaults: str = "", writer: str = "") -> str:
+    """A team's settings file with these lines for the team and for one of its two bots."""
+    return ("fleet:\n  name: crew\n  manager: writer\n" + (f"  defaults:\n{defaults}" if defaults else "")
+            + f"  bots:\n    writer:\n      expertise: [x]\n{writer}    tester:\n      expertise: [x]\n")
+
+
+def _followed(text: str, said: list[str]) -> str:
+    """The settings file once a person has done what ``said`` says, and nothing else."""
+    lines, after = text.splitlines(), {}
+    steps = [step.splitlines() for step in "\n".join(said).strip("\n").split("\n\n")]
+    for told, *new in steps:
+        at = int(re.search(r"line (\d+)", told)[1]) - 1
+        if told.startswith("Remove `"):
+            lines[at] = None
+        elif told.startswith("Put this in place of `github`"):
+            (one,), old = new, r"github(: \{[^}]*\})?(?=[],]|$)"
+            at = next(n for n in range(at, len(lines)) if re.search(old, lines[n]))
+            lines[at] = re.sub(old, one.strip().removeprefix("- "), lines[at], count=1)
+        elif "between its brackets" in told:
+            (one,), comma = new, ", " if "after a comma" in told else ""
+            lines[at] = lines[at].replace("]", f"{comma}{one.strip()}]")
+        else:
+            assert told.startswith(("Add this ", "In `github_app:` of "))
+            if told.startswith("In "):  # what these lines say takes the place of what stood there
+                names = tuple(f"{line.split(':')[0]}:" for line in new)
+                lines = [None if n > at and line and line.startswith(names) else line for n, line in enumerate(lines)]
+            after.setdefault(at, []).extend(new)
+    return "".join(f"{one}\n" for n, line in enumerate(lines) for one in (line, *after.get(n, ())) if one is not None)
+
+
 @pytest.fixture
 def link(crew, monkeypatch, capsys):  # noqa: F811
     from claudlobby.__main__ import main
+
+    crew.paths.fleet_yaml.write_text(_settings("    model: opus\n    connectors:\n      - slack\n"))
 
     def run(*answers, words=("--existing",)):
         shown: list[str] = []
@@ -114,7 +148,7 @@ def _use(crew, *bots, slug="crew-bots", user=9001) -> None:  # noqa: F811
         crew.fleet.bots[name].github_app = GithubAppConfig(slug=slug, bot_user_id=user)
 
 
-def test_an_app_is_linked_with_two_answers_and_one_yes(crew, github, link, keys, tmp_path):  # noqa: F811
+def test_an_app_is_linked_with_two_answers_and_one_yes(crew, github, link, keys):  # noqa: F811
     crew.fleet.projects = {"site": ProjectConfig("site", "Site", repos=["Acme/Site", "acme/docs"]),
                            "tool": ProjectConfig("tool", "Tool", git=GitProject("tool", github="else/tool"))}
     github.installations = [github.on("acme", statuses="read", actions=None)]
@@ -143,19 +177,67 @@ def test_an_app_is_linked_with_two_answers_and_one_yes(crew, github, link, keys,
 """) and f"{NUMBER}:" not in out  # a heading with nothing below it
     assert crew.restarts == [] and [data["key"] for _event, data in _events(crew, "key_changed")] == [NUMBER, INSTALLATION, KEY]
     assert "The file that you gave still has the key in it.\n\ncrew-bots is linked. No bot uses it yet." in out
-    # What it says to put into the settings file is what gives each bot the App, and nothing refuses it.
-    text = out[out.index("fleet:\n"):out.index("The bots of crew then")]
-    settings = yaml.safe_load(text)
-    settings["fleet"] |= {"name": "crew", "manager": "writer", "bots": {"writer": {"expertise": ["x"]}}}
-    (tmp_path / "fleet.yaml").write_text(yaml.safe_dump(settings))
-    writer = load_fleet(tmp_path / "fleet.yaml")[0].bots["writer"]
-    assert github_login.of_gh(writer) == github_login.of_git(writer) == github_login.Logins(github_login.APP)
-    assert (writer.github_app.slug, writer.github_app.bot_user_id) == ("crew-bots", 9001)
+    # What it says to change in the settings file gives each bot the App and takes nothing away.
+    file = crew.paths.fleet_yaml
+    file.write_text(_followed(file.read_text(), out[out.index("\n\nAdd this"):out.index("\n\nThe bots of crew then")].splitlines()))
+    for one in load_fleet(file)[0].bots.values():
+        assert github_login.of_gh(one) == github_login.of_git(one) == github_login.Logins(github_login.APP)
+        assert (one.github_app.slug, one.github_app.bot_user_id) == ("crew-bots", 9001) and one.model == "opus"
+        assert [entry.name for entry in one.connectors] == ["github", "slack"]
+    assert "What that takes is in" in link("", "")[1]  # the bots have it with the next update
     # No key, signature or token is anywhere but in the copy.
     secret = [line for line in (keys / "app.pem").read_text().splitlines() if "-----" not in line]
     kept = "".join(path.read_text(errors="replace") for path in crew.root.rglob("*") if path.is_file() and path != copy)
     for one in (*secret, *github.signed, TOKEN):
         assert one not in out + shown + kept
+
+
+_FACTS = "    github_app: {slug: crew-bots, bot_user_id: 9001}\n"
+
+
+@pytest.mark.parametrize("before, others", [
+    (_settings(), []), (_settings("    connectors:\n    - slack\n    - gws: {instances: [work]}\n"), ["gws", "slack"]),
+    (_settings("    connectors: [slack, notion]\n"), ["notion", "slack"]), (_settings("    connectors: []\n"), []),
+    (_settings("    connectors:\n    model: opus\n"), []), (_settings("    connectors: [github, slack]\n"), ["slack"]),
+    (_settings("    connectors:\n      - slack\n      - github: {login: computer}\n"), ["slack"]),
+    (_settings("    mcp: [github, slack]\n    integrations: [notion]\n"), ["notion", "slack"]),
+    ("x-base: &base\n  connectors: [slack]\n" + _settings("    <<: *base\n    model: opus\n"), ["slack"]),
+    (_settings("    connectors: [slack]\n    github_app:\n      slug: old-bots\n      enabled: false\n"), ["slack"]),
+    (_settings("    connectors: [slack]\n" + _FACTS), ["slack"])],
+    ids=["nothing", "lines", "brackets", "empty brackets", "empty", "github", "a login", "older lists", "merged", "an old App",
+         "the App's facts"])
+def test_what_it_says_to_write_takes_nothing_from_the_settings(tmp_path, before, others):
+    """A name that stands twice in fleet.yaml counts once, the last, and nothing says so."""
+    (file := tmp_path / "fleet.yaml").write_text(before)
+    was = load_fleet(file)[0].bots["writer"].connectors
+    said = _by_hand(file, {"slug": "crew-bots", "bot_user_id": "9001"}, [], all_use_it=False)
+    file.write_text(_followed(before, said))
+    yaml.load(file.read_text(), Loader=_PackLoader)  # it refuses a name that stands twice
+    for bot in load_fleet(file)[0].bots.values():
+        assert (bot.github_app.slug, bot.github_app.bot_user_id) == ("crew-bots", 9001)
+        assert github_login.of_gh(bot) == github_login.Logins(github_login.APP)
+        assert [entry.name for entry in bot.connectors if entry.name != "github"] == others
+        assert [entry for entry in bot.connectors if entry.name != "github"] == [entry for entry in was if entry.name != "github"]
+    assert ("GitHub server goes" in "\n".join(said)) == any(entry.name == "github" and entry.server for entry in was)
+    assert _by_hand(file, {"slug": "crew-bots", "bot_user_id": "9001"}, [], all_use_it=False) == []
+
+
+@pytest.mark.parametrize("before, lack, place", [
+    (_settings(writer="      connectors: [github: {login: app}]\n"), ["writer"], "writer"),
+    (_settings("    connectors: [github: {login: app}]\n"), ["tester", "writer"], "defaults"),
+    (_settings("    github_app: {slug: old-bots}\n"), ["tester", "writer"], "defaults"),
+    (_settings(_FACTS, "      connectors: [github: {login: app}]\n      github_app:\n        enabled: false\n"), ["writer"],
+     "writer")], ids=["one bot", "all bots", "an old App", "a bot of its own"])
+def test_the_facts_of_the_app_go_where_they_give_no_other_bot_the_app(tmp_path, before, lack, place):
+    (file := tmp_path / "fleet.yaml").write_text(before)
+    had = {name: github_login.uses_app(bot) for name, bot in load_fleet(file)[0].bots.items()}
+    said = _by_hand(file, {"slug": "crew-bots", "bot_user_id": "9001"}, lack, all_use_it=all(had.values()))
+    assert f"`{place}:`" in "\n".join(said) and "login" not in "\n".join(said)
+    if "github_app: {slug: old" not in before:  # one between brackets is for a person to change
+        file.write_text(_followed(before, said))
+        bots = load_fleet(file)[0].bots
+        assert {name: github_login.uses_app(bot) for name, bot in bots.items()} == had
+        assert all((bots[name].github_app.slug, bots[name].github_app.bot_user_id) == ("crew-bots", 9001) for name in lack)
 
 
 def test_enter_keeps_what_is_saved_and_says_how_the_app_stands(crew, github, link, keys):  # noqa: F811
@@ -165,6 +247,9 @@ def test_enter_keeps_what_is_saved_and_says_how_the_app_stands(crew, github, lin
     assert status == 0 and crew.level.read_text() == before and "Enter for 42" in shown
     assert "nothing to save" in shown and "2 repositories of acme" in shown
     assert "crew-bots is linked" in out and "still has the key" not in out
+    crew.paths.fleet_yaml.write_text("fleet: [")  # what was saved stays saved
+    status, out, _shown = link("", "")
+    assert status == 0 and f"{crew.paths.fleet_yaml} can't be read as it is now." in out
 
 
 def test_a_link_goes_on_once_the_app_has_repositories(crew, github, link, keys):  # noqa: F811
@@ -239,7 +324,7 @@ def test_a_team_whose_bots_use_another_app_gets_no_second_one(crew, github, link
     # With the same number it is this App, which has a new name at GitHub.
     crew.level.write_text(f"{BEFORE}{NUMBER}=42\n")
     status, out, _shown = link("", str(keys / "app.pem"), "yes", "")
-    assert status == 0 and "writer signs in as crew-bots. For its commits fleet.yaml doesn't have the name" in out
+    assert status == 0 and "writer signs in as crew-bots. For its commits the settings don't have the name" in out
 
 
 def test_the_bots_that_use_it_already_are_tested_and_restarted(crew, github, link, keys):  # noqa: F811
@@ -247,7 +332,7 @@ def test_the_bots_that_use_it_already_are_tested_and_restarted(crew, github, lin
     crew.fleet.bots["tester"].github_app.bot_user_id = None
     status, out, shown = link("42", str(keys / "app.pem"), "yes", "writer")
     assert status == 0 and "the key works and the installation reaches 2 repositories" in shown and crew.restarts == ["writer"]
-    assert "tester signs in as crew-bots. For its commits fleet.yaml doesn't have the" in out and "connectors:" not in out
+    assert "tester signs in as crew-bots. For its commits the settings don't have the" in out and "connectors:" not in out
     crew.fleet.bots["tester"].github_app.bot_user_id = 9001
     assert "tester and writer use crew-bots." in link("", "", "")[1]
 

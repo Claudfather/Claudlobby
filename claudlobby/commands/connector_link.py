@@ -12,7 +12,10 @@ from dataclasses import replace
 from pathlib import Path
 import shlex
 
+import yaml
+
 from ..command_result import CommandFailure, CommandOutput
+from ..config import _connectors_of, _merge_connectors
 from .connector_keys import _also, _data, _names, _s, at_a_terminal
 from .connector_keys_set import _read, save_on_a_yes
 
@@ -185,24 +188,127 @@ def _next(changes, app, reached, used: dict) -> list[str]:
     """What a person does next, after everything here is saved."""
     from ..reference_hints import APPLY_SETTINGS
 
-    fleet = changes.context.fleet.name
+    fleet, path = changes.context.fleet, changes.context.paths.fleet_yaml
     if not reached:
         return [f"{app.name} can reach nothing yet. Choose its repositories at {app.install_page}, then run this command again."
                 if not app.installations else
                 f"{app.name} is suspended. Lift that at GitHub, then run this command again."]
-    facts = ["    github_app:", f"      slug: {app.name}", f"      bot_user_id: {reached.user}"]
     lack = [bot for bot, its in used.items() if (its.name, its.account) != (app.name, reached.user)]
     if used and not lack:
         return [f"{_names(used)} {_s(used, 'uses', 'use')} {app.name}."]
-    what = (f"{_names(lack)} {_s(lack, 'signs', 'sign')} in as {app.name}. For {_s(lack, 'its', 'their')} commits fleet.yaml "
-            "doesn't have the name and the number that GitHub has." if used else f"{app.name} is linked. No bot uses it yet.")
-    return [what, f"Add this to {changes.context.paths.fleet_yaml} and run `{APPLY_SETTINGS}`:", "", "fleet:", "  defaults:",
-            *([] if used else ["    connectors:", "      - github: {login: app}"]), *facts, "",
-            *([] if used else [f"The bots of {fleet} then use it, but for one whose own lines name another login. To give it to "
-                               "some of them alone, put `connectors:` under those bots.",
+    what = (f"{_names(lack)} {_s(lack, 'signs', 'sign')} in as {app.name}. For {_s(lack, 'its', 'their')} commits the settings "
+            "don't have the name and the number that GitHub has." if used else f"{app.name} is linked. No bot uses it yet.")
+    facts = {"slug": app.name, "bot_user_id": str(reached.user)}
+    try:
+        by_hand = _by_hand(path, facts, lack, all_use_it=len(used) == len(fleet.bots))
+    except (OSError, ValueError, TypeError, AttributeError, LookupError, yaml.YAMLError):
+        return [what, f"{path} can't be read as it is now. Put it right and run this command again: it then says what to change "
+                "there."]
+    if not by_hand:
+        return [what, f"What that takes is in {path} already. Run `{APPLY_SETTINGS}` to bring it to the bots."]
+    return [what, f"Change {path} as follows, then run `{APPLY_SETTINGS}`. The line numbers are those of the file as it is now.",
+            *by_hand, "",
+            *([] if used else [f"The bots of {fleet.name} then use it, but for one whose own lines name another login. To give it "
+                               "to some of them alone, put both `connectors:` and `github_app:` under those bots, and neither "
+                               "under `defaults:`.",
                                "If `gh` is signed in on this computer too, that stays. The bots' own `gh` and `git` then don't "
                                "use it, but a program that a bot runs in another way can. `gh auth logout` ends it for everyone "
                                "who uses this account."])]
+
+
+def _by_hand(path: Path, facts: dict[str, str], lack: list[str], *, all_use_it: bool) -> list[str]:
+    """What to change in the team's settings file, each part with its place. Nothing when all of it is there.
+
+    Of a name that stands twice in one place the loader takes the last one and says nothing. So what is there already is named
+    with its line, to be changed there, and never shown as something to add. The bots that ``lack`` the ``facts`` have the
+    App's login. Without one no bot has it, and the team gets both.
+    """
+    text = path.read_text(encoding="utf-8")
+    top, now = yaml.compose(text, Loader=yaml.SafeLoader), yaml.safe_load(text)["fleet"]
+    shared, bots = (now.get("defaults") or {}).get("github_app") or {}, now.get("bots") or {}
+    # `github_app:` alone gives a bot the App too, by the older settings. So the team gets it when no bot is without the App.
+    team = not lack or all_use_it or shared.get("enabled", bool(shared))
+    places = dict.fromkeys(("defaults",) if team and not (bots[bot] or {}).get("github_app") else ("bots", bot)
+                           for bot in lack if bot in bots) if lack else [("defaults",)]
+    return [line for place in places for line in _in_place(top, now, place, facts, login=not lack)]
+
+
+def _in_place(top, now: dict, place: tuple[str, ...], facts: dict[str, str], *, login: bool) -> list[str]:
+    """What to change of one bot or, in ``defaults:``, of the team."""
+    for name in place:
+        now = now.get(name) or {}
+    here, node = _at(top, "fleet", *place)
+    of, outer = f"`{place[-1]}:`", _pad(_at(top, "fleet", *place[:-1])[1], 2 * len(place))
+    pad = _pad(node, len(outer) + 2)
+    add, change = _login(node, now, of, pad) if login else ([], [])
+    has = now.get("github_app") or {}
+    facts = facts | ({"enabled": "true"} if has.get("enabled") is False else {})
+    lines = [f"{name}: {value}" for name, value in facts.items()]
+    key, block = _at(node, "github_app")
+    if key is None:
+        add += [f"{pad}github_app:", *(f"{pad}  {line}" for line in lines)]
+    elif any(str(has.get(name)) != value for name, value in facts.items()):
+        inner = _pad(block, len(pad) + 2)
+        change += ["", f"In `github_app:` of {of}, line {_line(key)}, make these read:", *(inner + line for line in lines)]
+    if not add:
+        return change
+    if here is None:
+        return ["", f"Add this under `fleet:`, line {_line(_at(top, 'fleet')[0])}:", f"{outer}{place[-1]}:", *add, *change]
+    return ["", f"Add this under {of}, line {_line(here)}:", *add, *change]
+
+
+def _login(node, now: dict, of: str, pad: str) -> tuple[list[str], list[str]]:
+    """The line that gives a team the App's login: what to add to its ``defaults:``, and what to change there."""
+    line, was = "github: {login: app}", _connectors_of(now, where="`defaults:`")
+    if any(one.login and one.login.kind == "app" for one in was):
+        return [], []
+    of_github = [one for one in was if one.name == "github"]
+    goes = " The bots' GitHub server goes with it: they use `gh` and `git`." if any(one.server for one in of_github) else ""
+    key, names = _at(node, "connectors")
+    if key is None:  # it has none, or has it from elsewhere by `<<:`, or has the two older lists, which can't stand beside it
+        moved = [_entry(one) for one in _merge_connectors(was) if one.name != "github"]
+        old = [one for name in ("mcp", "integrations") if now.get(name) and (one := _at(node, name)[0])]
+        but = ", but for `github`" if of_github else ""
+        return [f"{pad}connectors:", *(f"{pad}  - {one}" for one in (line, *moved))], [part for one in old for part in (
+            "", f"Remove `{one.value}:` of {of}, line {_line(one)}. What it lists is in the new list{but}."
+                f"{goes if one.value == 'mcp' else ''}")]
+    items = names.value if isinstance(names, yaml.SequenceNode) else []
+    there = [one for one in items if one.value == "github" or _at(one, "github")[0]]
+    where, brackets = f"the list `connectors:` of {of}, line {_line(key)}", getattr(names, "flow_style", False)
+    line = f"{pad}  {line}" if brackets else f"{' ' * names.start_mark.column if items else pad + '  '}- {line}"
+    if there:
+        return [], ["", f"Put this in place of `github` in {where}.{goes}", line]
+    if brackets:
+        where += f", between its brackets{' after a comma' if items else ''}"
+    return [], ["", f"Add this to {where}:", line]
+
+
+def _entry(one) -> str:
+    """An entry of the older lists as the list ``connectors:`` has it."""
+    if not one.server:
+        return f"{one.name}: {{server: false}}"
+    return one.name if one.instances == ["default"] else f"{one.name}: {{instances: [{', '.join(one.instances)}]}}"
+
+
+def _at(node, *names: str):
+    """The name and the value at ``names`` in a settings file, as yaml has them, or None twice."""
+    key = None
+    for name in names:
+        if not isinstance(node, yaml.MappingNode):
+            return None, None
+        key, node = {one.value: (one, value) for one, value in node.value if isinstance(one, yaml.ScalarNode)}.get(
+            name, (None, None))
+    return key, node
+
+
+def _line(node) -> int:
+    return node.start_mark.line + 1
+
+
+def _pad(node, usual: int) -> str:
+    """The spaces before a name in ``node``."""
+    in_lines = isinstance(node, yaml.MappingNode) and node.value and not node.flow_style
+    return " " * (node.value[-1][0].start_mark.column if in_lines else usual)
 
 
 def dispatch(args) -> CommandOutput:

@@ -92,8 +92,8 @@ claudlobby --fleet TEAM connector link github --existing
 It asks for the App ID and for the path of the `.pem`, and GitHub says the rest. Before it saves anything it shows the
 App's name, the repositories that it reaches, those of the team's projects that it doesn't reach, and each permission of
 Step 1 that it lacks. On your `yes` it saves the three `GITHUB_APP_*` values in the team's `.env`, and a copy of the key for
-your user only. The file that you named stays where it is. Once the App reaches repositories, the command ends with the lines
-to add to `fleet.yaml`, with this App's own name and number (Step 4). No bot uses the App before that.
+your user only. The file that you named stays where it is. Once the App reaches repositories, the command ends with what to
+change in `fleet.yaml`, with this App's own name and number (Step 4). No bot uses the App before that.
 
 - **Run it again later.** Enter keeps what is saved. So the same command goes on once an App that was on no account is
   installed, takes a new key, and shows how the App stands now.
@@ -137,7 +137,8 @@ This command writes nothing for the team. So before Step 4, put the three `GITHU
 
 ## Step 4 — wire the fleet
 
-Add these lines to `fleet.yaml`. `connector link` ends with them, and the older way prints the App's two facts:
+`fleet.yaml` needs these lines. `connector link` ends with what to change in the file as it is, and the older way prints the
+App's two facts:
 
 ```yaml
 fleet:
@@ -148,6 +149,11 @@ fleet:
       slug: my-fleet-bot
       bot_user_id: 12345678      # the number of the App's bot account, not the App ID
 ```
+
+**A name can stand only once in one place.** When `defaults:` has `connectors:` already, add the one `github` line to that
+list, or put it in place of the list's `github` entry. When it has `github_app:`, correct the two facts there. A second
+`connectors:` takes the first one's place without a word, and its connectors are gone. For some of the bots alone, both parts
+go under those bots and neither under `defaults:`, since `github_app:` there also gives the App to a bot that names no login.
 
 The `gh` and `git` of the team's bots then sign in as the App and as nobody else, unless a bot's own line names another
 login: [The GitHub login of a bot](../fleet-yaml-schema.md#the-github-login-of-a-bot). A `gh` that you signed in on this
