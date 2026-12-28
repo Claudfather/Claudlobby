@@ -514,8 +514,8 @@ def load_review_rows(conn: sqlite3.Connection, since: int) -> list[dict]:
 def _reviewer_reports(task: Task, reviewer_uid: str) -> list[tuple[TaskEvent, str]]:
     """The reviewer's own reports on work it was given in this task, oldest first, as (event, words).
 
-    ``task review`` can end the reviewer's assignment with its verdict. One that ends it in other words, such as
-    "done", says nothing about the commit and leaves the verdict before it standing.
+    ``task review --ends-task`` ends the reviewer's assignment with its verdict. A report that ends it in other
+    words, such as "done", says nothing about the commit and leaves the verdict before it standing.
     """
     owned = {a.assignment_id for a in task.assignments if a.assignee_uid == reviewer_uid}
     events = {event.event_id: event for event in task.history}
@@ -861,10 +861,13 @@ def posted_review(conn: sqlite3.Connection, payload: dict, caller: str, text: st
     return newest if newest and words(newest["body"]) == words(text) else None
 
 
-def filed_report(conn: sqlite3.Connection, payload: dict, caller: str, repo: str, url: str) -> dict | None:
-    """The caller's reviewed report that names this review, or None."""
+def filed_report(conn: sqlite3.Connection, payload: dict, caller: str, repo: str, url: str, *,
+                 assignment: str | None = None, ended: bool = False) -> dict | None:
+    """The caller's reviewed report that names this review, or None. With ``assignment`` only one on that assignment
+    counts, since an approval card doesn't see another, and with ``ended`` only one that completed it."""
     key = verdict_url_key(url, repo, payload["number"])
     return next((row for row in load_review_rows(conn, first_answering_row(conn, [payload])) if row["actor"] == caller
+                 and assignment in (None, row["assignment_id"]) and (not ended or row["status"] == "completed")
                  and any(verdict_url_key(named, repo, payload["number"]) == key for named in row["artifacts"])), None)
 
 

@@ -23,7 +23,7 @@ claudlobby --json assignment complete ASSIGNMENT_ID --summary "Reader fixed; tes
 claudlobby --json assignment block ASSIGNMENT_ID --reason "Missing required credential" --request-id BLOCK_UUID
 ```
 
-Your verdict on a GitHub pull request needs no report of its own: `claudlobby --json task review OWNER/REPO --pr N …` posts it and files the reviewed report with its URL, on your assignment when you give `--assignment`. `claudlobby task reviews` joins the verdict to the report that names it. If you file a reviewed report yourself, name the verdict's URL with `--artifact`; a report that names none is matched only by time, from 10 s before the verdict to 120 s after it.
+Your verdict on a GitHub pull request needs no report of its own: `claudlobby --json task review OWNER/REPO --pr N … --assignment ASSIGNMENT_ID` posts it and files the reviewed report with its URL on that assignment, as progress. `claudlobby task reviews` joins the verdict to the report that names it. If you file a reviewed report yourself, name the verdict's URL with `--artifact`; a report that names none is matched only by time, from 10 s before the verdict to 120 s after it.
 
 `block` leaves the assignment with you while you await guidance. If you cannot
 keep ownership, return it; for terminal unsuccessful work, fail it:

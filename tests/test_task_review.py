@@ -36,6 +36,7 @@ FAKE = Path(__file__).parent / "fixtures" / "fake-gh-review.py"
 HEAD, OLD = "a" * 40, "b" * 40
 DAY = datetime.now(timezone.utc)
 CREATED = (DAY - timedelta(days=1)).strftime("%Y-%m-%dT08:00:00Z")
+ASG = f"asg_{1:032x}"
 FOUND = "The reader drops the last line.\n\nSee `reader.py`."
 
 
@@ -89,7 +90,8 @@ class Team:
             self.doors.append(args)
             if self.door_files:
                 _reviewed(self.root, self.bot, datetime.now(timezone.utc).isoformat(), *args.artifact,
-                          linked=args.public_command == "assignment.complete")
+                          assignment=getattr(args, "assignment_id", None),
+                          status="progress" if args.public_command == "assignment.progress" else "completed")
             if self.door_fails:
                 raise CommandFailure(*self.door_fails)
         monkeypatch.setattr(task_reviews, "_scope", scope)
@@ -207,13 +209,14 @@ def test_without_a_confirmed_address_nothing_is_reported_or_set(team, broken, sa
 # --- the report ---------------------------------------------------------------------------------
 
 
-def test_the_report_names_the_review_and_goes_where_the_bot_said(team):
+@pytest.mark.parametrize("more, command", [((), "assignment.progress"), (("--ends-task",), "assignment.complete")])
+def test_the_report_names_the_review_and_goes_where_the_bot_said(team, more, command):
     data = team.review()["data"]
     team.github.set(head=OLD)
-    team.review("--assignment", "asg_1", commit=OLD, verdict="--request-changes")
+    team.review("--assignment", ASG, *more, commit=OLD, verdict="--request-changes")
     to_manager, on_task = team.doors
     assert (to_manager.public_command, to_manager.status) == ("fleet.reports.submit", "completed")
-    assert (on_task.public_command, on_task.assignment_id) == ("assignment.complete", "asg_1")
+    assert (on_task.public_command, on_task.assignment_id) == (command, ASG)
     assert (to_manager.artifact, on_task.artifact) == ([_review_url(1)], [_review_url(2)])
     assert to_manager.pr == on_task.pr == [LPR_URL] and to_manager.pr_role == on_task.pr_role == "reviewed"
     assert to_manager.summary == f"APPROVE {HEAD}, the review of {LREPO}#{LPR}"
@@ -221,9 +224,25 @@ def test_the_report_names_the_review_and_goes_where_the_bot_said(team):
     assert data["review_url"] == _review_url(1) and data["report_id"].startswith("msg_")
 
 
+def test_only_a_named_assignment_can_be_ended(team):
+    error = team.review("--ends-task", expected=2)["error"]
+    assert error["code"] == "invalid_argument" and "--ends-task needs --assignment" in error["message"]
+    assert team.untouched() and not team.github.calls
+
+
+def test_a_report_filed_elsewhere_does_not_stand_in_for_the_one_asked_for(team):
+    """On the assignment after one to the manager, and one that ends it after one that left it open."""
+    for more, reported in ((), True), (("--assignment", ASG), True), (("--assignment", ASG), False), \
+            (("--assignment", ASG, "--ends-task"), True), (("--assignment", ASG, "--ends-task"), False), \
+            (("--assignment", ASG), False), ((), False):
+        assert team.review(*more)["data"]["reported_now"] == reported, more
+    assert len(team.github.sent) == 1 and [door.public_command for door in team.doors] == [
+        "fleet.reports.submit", "assignment.progress", "assignment.complete"]
+
+
 def test_a_report_that_was_not_filed_leaves_no_status(team):
     team.door_files, team.door_fails = False, ("conflict", "the assignment is not yours")
-    out = team.review("--assignment", "asg_1", expected=4)
+    out = team.review("--assignment", ASG, expected=4)
     assert "its report was not filed" in out["error"]["message"] and "the assignment is not yours" in out["error"]["message"]
     assert out["data"]["review_url"] == _review_url(1) and out["data"]["report_id"] is None
     assert not team.github.statuses
@@ -401,37 +420,51 @@ def whole(active, tmp_path, monkeypatch, capsys):  # noqa: F811
     return SimpleNamespace(root=root, github=github, run=run, assignment=assigned.assignment_id, pane=pane)
 
 
-def test_a_review_on_an_assignment_ends_it_and_task_reviews_reads_the_same_verdict(whole):
-    out = whole.run(*_argv(whole.github, "--assignment", whole.assignment))
+@pytest.mark.parametrize("more, state", [((), "active"), (("--ends-task",), "closed")])
+def test_a_review_on_an_assignment_leaves_it_open_unless_it_ends_the_task(whole, more, state):
+    given = _argv(whole.github, "--assignment", whole.assignment, *more)
+    out = whole.run(*given)
     assert out["data"]["status"] == {"context": "Team review", "state": "success",
                                      "description": "Worker (a bot) approved this commit"}
     shown = whole.run("assignment", "show", whole.assignment)["data"]["assignment"]
-    assert shown["state"] == "closed"
+    assert shown["state"] == state and whole.pane.sends == [out["data"]["report_id"]]  # the manager is told
     read = whole.run("task", "reviews", LREPO, "--pr", str(LPR))["data"]
     assert read["prs"][0]["resolved"]["bot:example/worker"]["verdict"] == review_rules.APPROVE
     assert read["prs"][0]["opened_by"] is None and read["attribution_events"][0]["events"][0]["method"] == "url"
-    again = whole.run(*_argv(whole.github, "--assignment", whole.assignment))["data"]
-    assert (again["posted_now"], again["reported_now"]) == (False, False) and len(whole.github.sent) == 1
+    for same in given, _argv(whole.github, "--assignment", whole.assignment, *more):  # this request again, and a new one
+        again = whole.run(*same)["data"]
+        assert (again["posted_now"], again["reported_now"], again["report_id"]) == (False, False, out["data"]["report_id"])
+    assert len(whole.github.sent) == len(whole.pane.sends) == 1
 
 
 def _reviewed_task(whole):
-    """The task of the assignment, and the bot that ended it."""
+    """The task of the assignment, and the bot that reported on it."""
     task_id = whole.run("assignment", "show", whole.assignment)["data"]["assignment"]["task_id"]
     with ro(whole.root) as conn:
-        [(uid, fleet_uid)] = conn.execute("SELECT actor_uid, fleet_uid FROM events WHERE event = 'completed'").fetchall()
+        [(uid, fleet_uid)] = conn.execute("SELECT DISTINCT actor_uid, fleet_uid FROM events"
+                                          " WHERE event IN ('progress', 'completed')").fetchall()
         return show_task(conn, task_id, fleet_uid=fleet_uid), uid
 
 
+@pytest.mark.parametrize("more", [(), ("--ends-task",)])
 @pytest.mark.parametrize("verdict, reads", [("--approve", "approve"), ("--request-changes", "changes")])
-def test_an_approval_card_and_the_finished_list_read_the_commands_own_report(whole, verdict, reads):
+def test_an_approval_card_and_the_finished_list_read_the_commands_own_report(whole, verdict, reads, more):
     """Both go by the opening of a report by one of the team's checkers, whatever that bot is called."""
-    whole.run(*_argv(whole.github, "--assignment", whole.assignment, verdict=verdict, commit=HEAD.upper()))
+    whole.run(*_argv(whole.github, "--assignment", whole.assignment, *more, verdict=verdict, commit=HEAD.upper()))
     task, uid = _reviewed_task(whole)
     bot, _event, _words, said = review_queries.review_of(task, {"worker": uid}, HEAD)
     newest = review_queries.newest_review(task, {"worker": uid})
     assert (bot, said) == (newest["by"], newest["verdict"]) == ("worker", reads) and newest["commit"] == HEAD
     assert review_queries.review_of(task, {"worker": uid}, OLD) is None  # a newer commit, which nobody reviewed yet
     assert review_queries.review_of(task, {}, HEAD) is None  # the bot is no checker of its team
+
+
+def test_changes_asked_after_an_approval_stand_on_the_card_and_in_the_finished_list(whole):
+    for verdict in "--approve", "--request-changes":
+        assert whole.run(*_argv(whole.github, "--assignment", whole.assignment, verdict=verdict))["data"]["reported_now"]
+    task, uid = _reviewed_task(whole)
+    assert review_queries.review_of(task, {"worker": uid}, HEAD)[3] == "changes"
+    assert review_queries.newest_review(task, {"worker": uid})["verdict"] == "changes"
 
 
 def test_a_checker_that_ends_its_work_in_other_words_keeps_its_verdict(whole):

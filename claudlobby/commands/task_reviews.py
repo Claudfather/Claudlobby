@@ -16,7 +16,7 @@ from ..request_ids import canonical_request_id
 
 _AGAIN = "Run the same command again: it finds what is already done and does only the rest."
 _NOT_FILED = ("Run the command again: the review is not posted a second time. Give a new --request-id if this one was used "
-              "for something else, and leave --assignment out if the assignment isn't yours to complete.")
+              "for something else, and leave --assignment out if the assignment isn't yours or has ended.")
 _MAY_NOT_SET = ('No "{context}" status: this GitHub login may not set one on {repo}. The review and the report stand. '
                 'A GitHub App needs the permission "Commit statuses: read and write", which its owner approves on GitHub.')
 _MOST = 65000  # characters of a review's own words: GitHub takes 65,536 with the first lines and the signature
@@ -177,7 +177,9 @@ def _body(path) -> str:
 
 
 def _report(args, url) -> None:
-    """File the reviewed report through the command a bot files it with by hand."""
+    """File the reviewed report through the command a bot files it with by hand.
+
+    On the bot's assignment it is progress, so the task stays open for the manager; ``--ends-task`` completes it."""
     from . import message_write, task_write
     from ..review_queries import verdict_on
 
@@ -186,7 +188,8 @@ def _report(args, url) -> None:
              "pr": [f"https://github.com/{args.repo}/pull/{args.pr}"], "pr_role": "reviewed", "artifact": [url],
              "issue": [], "skill": None, "percent": None, "retry_uncertain": False}
     if args.assignment:
-        task_write.dispatch(Namespace(**given, public_command="assignment.complete", assignment_id=args.assignment))
+        task_write.dispatch(Namespace(**given, public_command="assignment.complete" if args.ends_task else
+                                      "assignment.progress", assignment_id=args.assignment))
     else:
         message_write.dispatch(Namespace(**given, public_command="fleet.reports.submit", status="completed"))
 
@@ -242,9 +245,11 @@ def _deliver(args, scope, data, lines) -> None:
     url = data["review_url"] = review["url"]
     lines.append(f"{'Posted' if data['posted_now'] else 'Already posted'}: {url}")
 
+    def report_on_record(conn):
+        return review_queries.filed_report(conn, payload, caller, repo, url, assignment=args.assignment, ended=args.ends_task)
     failure = None
     with _plane(scope) as conn:
-        filed = review_queries.filed_report(conn, payload, caller, repo, url)
+        filed = report_on_record(conn)
     if filed is None:
         data["reported_now"] = True
         try:
@@ -255,7 +260,7 @@ def _deliver(args, scope, data, lines) -> None:
     if all(seen.get("id") != review["id"] for seen in payload["reviews"]):
         payload["reviews"].append(review)  # GitHub's own list can be a moment behind
     with _plane(scope) as conn:
-        filed = review_queries.filed_report(conn, payload, caller, repo, url)
+        filed = report_on_record(conn)
         if filed is None:
             data["reported_now"] = False
             raise CommandFailure(failure.code if failure else "unavailable", "the review stands, but its report was not filed "
@@ -295,6 +300,8 @@ def _review(args) -> CommandOutput:
     _repository(args)
     if not re.fullmatch(r"[0-9a-fA-F]{40}", args.commit):
         raise CommandFailure("invalid_argument", "--commit needs the full commit ID, 40 characters")
+    if args.ends_task and not args.assignment:
+        raise CommandFailure("invalid_argument", "--ends-task needs --assignment, the assignment whose task this review ends")
     data = {"repo": args.repo, "pr": args.pr, "commit": args.commit.lower(),
             "verdict": "approve" if args.approve else "request-changes", "caller": None, "review_url": None,
             "posted_now": False, "report_id": None, "reported_now": False, "status": None, "no_status": None}

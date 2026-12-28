@@ -31,7 +31,7 @@ If you see exactly 30 files in the MCP response, assume truncation and re-fetch 
 
 #### Review Verdicts
 
-Deliver a verdict with `claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve|--request-changes --body-file FILE --request-id UUID`. It posts the review, files the reviewed report that names it, and sets the commit status `Team review`. Never give a verdict with `gh pr review`: GitHub refuses a formal approval from the login that opened the PR, and where it takes one, a bot's would count as a person's. `Team review` shows the team's own verdict and nothing more: a bot can set that status itself, the reviewed bot included, so only a person's own approval on GitHub is independent.
+Deliver a verdict with `claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve|--request-changes --body-file FILE --assignment ASSIGNMENT_ID --request-id UUID`. It posts the review, files the reviewed report that names it on your assignment, and sets the commit status `Team review`. No second report is needed. Never give a verdict with `gh pr review`: GitHub refuses a formal approval from the login that opened the PR, and where it takes one, a bot's would count as a person's. `Team review` shows the team's own verdict and nothing more: a bot can set that status itself, the reviewed bot included, so only a person's own approval on GitHub is independent.
 
 #### Gotcha: reading a piped `gh` call's exit status
 

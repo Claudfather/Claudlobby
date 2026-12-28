@@ -187,8 +187,11 @@ def register_task_write_subparsers(task_children, assignment_children):
     reviewing.add_argument("--body-file", required=True, metavar="FILE",
                            help="Your findings, as UTF-8 text without a verdict line: the command writes that line")
     reviewing.add_argument("--assignment", metavar="ASG_ID",
-                           help="Your assignment, when this review ends its whole task, as assignment complete does. "
-                                "Without it the report goes to the fleet manager and ends no task")
+                           help="The assignment this review is for. Its task stays open, and an approval card and the "
+                                "finished tasks find the verdict there. Without it the report goes to the fleet manager "
+                                "on no task")
+    reviewing.add_argument("--ends-task", action="store_true",
+                           help="Also complete that assignment, which ends its whole task, as assignment complete does")
 
     reassigning = _route(task_children, "reassign", "task.reassign",
                          "Close the current assignment and route its successor")

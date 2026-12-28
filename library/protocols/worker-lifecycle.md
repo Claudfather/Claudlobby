@@ -171,7 +171,9 @@ claudlobby --json assignment complete ASSIGNMENT_ID --summary "<summary>" --pr <
 
 Use `--pr-role authored` only for a PR you authored, and omit these flags when
 there is none. For a PR you reviewed, run `claudlobby --json task review` with
-`--assignment ASSIGNMENT_ID` instead: it posts the verdict and records this result.
+`--assignment ASSIGNMENT_ID` instead: it posts the verdict and files your report,
+so file no second one. The task stays open for your manager; add `--ends-task`
+only when your review ends the whole task.
 
 If no assignment exists, use `fleet reports submit` as in `/fleet-ops`.
 
@@ -210,5 +212,5 @@ current assignment.
 | Assignment received | — | `assignment accept ASSIGNMENT_ID --request-id UUID` |
 | Planning start (if applicable) | "Planning: ..." | — |
 | Scope surprise | "Scope note: ..." | `assignment progress ASSIGNMENT_ID --summary "Scope: ..." --request-id UUID` |
-| Completion | "Done: ... PR: <url>" | `assignment complete ASSIGNMENT_ID --summary "..." --pr URL --pr-role authored --request-id UUID` (a review: `task review … --assignment ASSIGNMENT_ID`) |
+| Completion | "Done: ... PR: <url>" | `assignment complete ASSIGNMENT_ID --summary "..." --pr URL --pr-role authored --request-id UUID` (a review: `task review … --assignment ASSIGNMENT_ID`, which leaves the task open) |
 | Blocked | "Blocked: ..." | `assignment block ASSIGNMENT_ID --reason "..." --request-id UUID` |

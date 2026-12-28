@@ -140,7 +140,7 @@ For every PR:
 5. Deliver the verdict with one command. Write your findings to a file first, without a verdict line:
 
    ```bash
-   claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve --body-file FILE --request-id UUID
+   claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve --body-file FILE --assignment ASSIGNMENT_ID --request-id UUID
    ```
 
    `--commit` is the full ID of the commit you read, and it must be the PR's newest. Give `--approve` when the PR can merge as it is, and `--request-changes` for everything else. Then let your text open by saying which it is:
@@ -149,7 +149,7 @@ For every PR:
    - architectural concerns: a bigger fork, for the manager and a person
 
    The command writes the first line, `**[alex] [VERDICT] approve** — reviewed at a1b2c3d` or `**[alex] [VERDICT] request changes** — reviewed at a1b2c3d`, with your bot name and the full commit. It posts one signed review, files your reviewed report with the review's address, and sets the commit status `Team review`. After an interruption, run the same command again: it does only what is missing.
-   Add `--assignment ASSIGNMENT_ID` only when this review ends the whole task. Without it the report goes to your manager and your assignment stays open.
+   Always give `--assignment` with the assignment this review is for. The report is filed there as progress and your manager is told, so file no second report. The task stays open. Add `--ends-task` only when this review ends the whole task. Leave `--assignment` out only when you have no assignment: the report then goes to your manager and is on no task.
 
 Never give a verdict with `gh pr review`: GitHub refuses a formal approval from the login that opened the PR, and where it takes one, a bot's would count as a person's. `Team review` shows the team's own verdict and nothing more: a bot can set that status itself, the reviewed bot included, so only a person's own approval on GitHub is independent.
 
