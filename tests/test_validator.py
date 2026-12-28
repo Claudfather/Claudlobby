@@ -2583,10 +2583,10 @@ class TestGithubLineWarnings:
         assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
 
     @pytest.mark.parametrize("login, owners, rewritten, persons, systems", [
-        (APP, {}, "", False, True), (COMPUTER, {"OneOrg": APP}, "OneOrg/", False, True),
-        (COMPUTER, {"OneOrg": APP}, "", False, False), (COMPUTER, {"OneOrg": APP}, "oneorg/x", True, True),
-        (APP, {"OneOrg": COMPUTER}, "OneOrg/site", False, False), (APP, {}, "OneOrg/", True, True),
-        (COMPUTER, {"OneOrg": APP}, "OneOrg/site", True, True), (COMPUTER, {"OneOrg": APP}, "Third/", False, False)])
+        (APP, {}, "", False, True), (APP, {}, "OneOrg/", True, True), (COMPUTER, {"OneOrg": APP}, "", False, True),
+        (COMPUTER, {"OneOrg": APP}, "ONEorg/", True, True), (COMPUTER, {"OneOrg": APP}, "One", True, True),
+        (COMPUTER, {"OneOrg": APP}, "Third/", False, False), (COMPUTER, {"OneOrg": APP}, "Th", False, False),
+        (APP, {"OneOrg": COMPUTER}, "OneOrg/site", False, False), (APP, {"OneOrg": COMPUTER}, "OneOrg", True, True)])
     def test_a_rewrite_to_ssh_is_said_where_it_counts_before_a_token(
             self, fleet_dir, tmp_path, monkeypatch, login, owners, rewritten, persons, systems):
         """Git reads the system-wide settings before the bot's own, and the person's after them."""
@@ -2594,6 +2594,22 @@ class TestGithubLineWarnings:
         for where, defeated in ({"git": self.PERSON + rewrite}, persons), ({"git": self.PERSON, "system": rewrite}, systems):
             said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, **where)
             assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated, where
+
+    @pytest.mark.parametrize("taken, persons, systems", [
+        ("git@github.com:Mid/", True, True), ("ssh://git@github.com/Mid/", True, True), ("git@github.com:", False, True),
+        ("https://GitHub.com/Mid/", False, False), ("https://github.com", False, False), ("git@example.com:Mid/", False, False)])
+    def test_a_rewrite_of_an_ssh_address_counts_too_and_letters_count_as_they_do_for_git(
+            self, fleet_dir, tmp_path, monkeypatch, taken, persons, systems):
+        """A host name of one's own for a second account is the usual reason for the first."""
+        from claudlobby.config import GithubAppConfig
+
+        rewrite = f'[url "git@github-work:Mid/"]\n\tinsteadOf = {taken}\n'
+        for where, defeated in ({"git": self.PERSON + rewrite}, persons), ({"git": self.PERSON, "system": rewrite}, systems):
+            said = self._said(fleet_dir, tmp_path, monkeypatch, APP, **where)
+            assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated, where
+            # The older setting turns SSH into HTTPS after the person's file, and its check is about a rule for HTTPS alone.
+            older = self._said(fleet_dir, tmp_path, monkeypatch, None, app=GithubAppConfig(), **where)
+            assert any("github_app routing is defeated" in w for w in older) == taken.startswith("https"), where
 
 
 class TestExpertiseGrantValidation:

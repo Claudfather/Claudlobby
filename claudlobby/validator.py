@@ -162,7 +162,7 @@ def _ssh_rewrites() -> list[tuple[str, bool, str]]:
             continue  # unprobeable, or no insteadOf config at all
         for line in probe.stdout.splitlines():
             key, _, value = line.partition(" ")
-            if _SSH_TARGET.match(key) and "https://github.com" in value.lower():
+            if _SSH_TARGET.match(key) and ("https://github.com" in value.lower() or value.startswith(github_login.GITHUB)):
                 where = operator or "the system-wide git config"
                 found.setdefault(value, (value, operator is None, f"{where} carries '{key} = {value}'"))
     return list(found.values())
@@ -1335,11 +1335,15 @@ def _validate_bots(
             if git_identity_problem and not has_identity:
                 shared.add("git-identity", "commits have this computer's git identity for want of another, but "
                            f"{git_identity_problem}, so they fail 'Author identity unknown'", bot_name)
-            apart = {name: login for owner, login in line.apart.items() for name in github_login.spelt(owner)}
+            apart = {owner.lower(): login for owner, login in line.apart.items()}
             for taken, read_first, rewrite in ssh_rewrites:
-                owner = "".join(taken.split("/")[3:4])
-                ours = f"https://github.com/{f'{owner}/' if owner in apart else ''}"
-                if len(taken) + read_first > len(ours) and apart.get(owner, line.usual) != github_login.COMPUTER:
+                ours = next((way for way in github_login.GITHUB if taken.startswith(way)), None)  # git tells capitals apart
+                if ours is None or len(taken) + read_first <= len(ours):
+                    continue
+                owner, whole, _rest = taken[len(ours):].lower().partition("/")
+                logins = [apart.get(owner, line.usual)] if whole else [
+                    line.usual, *(login for name, login in apart.items() if name.startswith(owner))]
+                if any(login != github_login.COMPUTER for login in logins):
                     shared.add("git-rewrite", "the GitHub login of a `github` line is defeated by this computer's git "
                                f"settings: {rewrite}. That sends git to SSH there, which no key or App can sign in to. "
                                "Remove it", bot_name)
@@ -1391,11 +1395,11 @@ def _validate_bots(
                         f"identity substitution the wrapper exists to stop)",
                         key=shadow,
                     )
-            if ssh_rewrites:
+            if https := [rewrite for taken, _first, rewrite in ssh_rewrites if "https://github.com" in taken.lower()]:
                 shared.add(
                     "git-rewrite",
                     f"github_app routing is defeated by this computer's "
-                    f"git settings: {ssh_rewrites[0][2]} — an "
+                    f"git settings: {https[0]} — an "
                     f"ssh-forcing rewrite bypasses the credential layer entirely "
                     f"(URL rewriting is single-pass; the composed git@->https "
                     f"rule cannot undo it); remove it or scope it away from "

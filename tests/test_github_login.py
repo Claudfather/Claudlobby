@@ -169,23 +169,22 @@ LINES = {
 @pytest.mark.parametrize("line, wants", LINES.values(), ids=LINES)
 def test_gh_and_git_sign_in_with_the_login_that_the_line_names(signs, line, wants):
     bot = signs(line=line)
-    wants = wants | {owner.lower(): wants[owner] for owner in line.get("owners", {})}  # one owner, written in two ways
+    wants = wants | {spelt: wants[owner] for owner in line.get("owners", {})  # GitHub takes all of these for one owner
+                     for spelt in (owner.lower(), owner.upper(), owner.swapcase())}
     assert (bot.gh(*wants), bot.git(*wants)) == (wants, wants)
     assert "# call has the login that the bot's settings name, and no other." in (bot.bot_dir / "tools" / "gh").read_text()
     # A gist has the usual login, or none: an App has no gists.
     usual = wants["Any"]
     assert bot.git("someone", host="gist.github.com") == {"someone": "asked" if usual == "app" else usual}
 
-    def places(kept) -> dict[str, str]:
-        """A token signs in over HTTPS alone. With this computer's sign-in an address stays as it is written."""
-        return {f"{way}{owner}/x": f"{way if login == 'computer' else HTTPS}{owner}/x"
-                for owner, login in wants.items() for way in (kept if login == "computer" else WAYS)}
-
-    goes = {**places(WAYS), f"{GIST}abc.git": f"{GIST if usual == 'computer' else 'https://gist.github.com/'}abc.git"}
+    # A token signs in over HTTPS alone, also beside a person who takes SSH for HTTPS. A bot that has this computer's sign-in
+    # and no other keeps its addresses as they are written.
+    alone = set(wants.values()) == {"computer"}
+    goes = {f"{way}{owner}/x": f"{way if alone else HTTPS}{owner}/x" for owner in wants for way in WAYS}
+    goes[f"{GIST}abc.git"] = f"{GIST if alone else 'https://gist.github.com/'}abc.git"
     assert bot.goes(*goes) == goes
-    # So it is beside a person who takes SSH for HTTPS. For this computer's sign-in that rule is the person's own business.
     bot.person.write_text(SSH_FOR_HTTPS)
-    assert bot.goes(*places(SSH)) == places(SSH)
+    assert alone or bot.goes(*goes) == goes
 
 
 def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs):
@@ -194,9 +193,23 @@ def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs)
         assert (bot.gitconfig, "GIT_CONFIG_GLOBAL" in bot.conf) == (None, False), line
 
 
-def test_gh_signs_in_for_git_where_the_person_has_nothing_else(signs):
-    bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}}, persons="")
+@pytest.mark.parametrize("persons", ["", '[credential]\n\thelper = "!f() { echo username=x; echo password=another; }; f"\n'])
+def test_beside_another_login_this_computers_sign_in_is_that_of_its_gh(signs, persons):
+    bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}}, persons=persons)
     assert bot.git("Any", "OneOrg") == {"Any": "computer", "OneOrg": "app"}
+
+
+def test_git_tells_whose_repository_an_address_is_about_or_stops(signs):
+    """Git asks for x/../OneOrg/site and GitHub gets a call about OneOrg/site."""
+    bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}})
+    clear = {"OneOrg": "app", "%4FneOrg/site": "app", "/OneOrg/site": "app", "OneOrg/.github": "app", "Any/OneOrg": "computer"}
+    asked = "printf 'url=https://github.com/%s\\n\\n' '{}' | git credential fill"
+    assert {path: bot.run(asked.format(path)).stdout.partition("password=")[2].strip() for path in clear} == clear
+    bot.env["path"] = "OneOrg/site"  # a variable that happens to have the helper's name for it
+    assert "password=computer" in bot.run("printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill").stdout
+    for path in "./OneOrg/site", "Any/../OneOrg/site", "Any/./x", "Any/%2e%2e/OneOrg/site":
+        ran = bot.run(asked.format(path))
+        assert ran.returncode and not ran.stdout and "It is not clear whose repository an address with" in ran.stderr, path
 
 
 def test_a_line_without_a_login_changes_nothing(signs):
@@ -245,6 +258,8 @@ def test_a_key_without_a_value_stops_both_and_says_how_to_set_it(signs, team, sa
             assert ran.returncode and not ran.stdout, ran.args
             assert (f"{key} has no value here, and it is the GitHub login of {whose}. "
                     f"A person sets it with: claudlobby --fleet {said} connector keys set {key}\n") in ran.stderr
+            # Git repeats its helper's text after that, and a reader may not find another key in it as one that is missing.
+            assert ran.stderr.count("KEY has no value") == 1
 
 
 def test_an_app_that_gives_no_token_stops_both_and_so_does_a_call_whose_owner_cannot_be_told(signs):
@@ -257,13 +272,15 @@ def test_an_app_that_gives_no_token_stops_both_and_so_does_a_call_whose_owner_ca
     assert ran.returncode == 1 and not ran.stdout and "it could not be told whose repository this is about" in ran.stderr
 
 
-def test_an_owner_with_this_computers_login_where_no_gh_is_says_so(tmp_path):
-    (tmp_path / "config").write_text(git_part(Logins(APP, {"OneOrg": COMPUTER}), "crew", app_helper="", gh=None))
+@pytest.mark.parametrize("logins, whose", [(Logins(APP, {"OneOrg": COMPUTER}), "this bot for OneOrg"),
+                                           (Logins(COMPUTER, {"Another": APP}), "this bot")])
+def test_an_owner_with_this_computers_login_where_no_gh_is_says_so(tmp_path, logins, whose):
+    (tmp_path / "config").write_text(git_part(logins, "crew", app_helper="", gh=None))
     ran = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\npath=OneOrg/site.git\n\n",
                          env=git_isolation_env(tmp_path / "config", GIT_ASKPASS="/bin/echo"), capture_output=True, text=True)
     assert ran.returncode and not ran.stdout  # and nobody is asked for a password instead
-    assert ("This computer had no gh when this bot was set up, and its sign-in is the GitHub login of this bot for OneOrg. "
-            "A person installs gh, then updates the team") in ran.stderr
+    assert (f"This computer had no gh when this bot was set up, and its sign-in is the GitHub login of {whose}. "
+            "A person installs gh, then updates the team\n") in ran.stderr
 
 
 def test_git_names_the_key_that_github_refused(signs):
@@ -286,7 +303,7 @@ def test_git_names_the_key_that_github_refused(signs):
 def test_a_commit_has_the_apps_name_where_the_app_signs_in(signs, line, projects, ours, theirs):
     project = {"projects": [{"name": "site", "origin": {"github": "OneOrg/site"}}]} if projects else {}
     bot = signs({"github_app": WHO, **project}, line=line)
-    wants = {f"{way}{owner}/site.git": email for owner, email in (("OneOrg", ours), ("oneorg", ours), ("Third", theirs))
+    wants = {f"{way}{owner}/site.git": email for owner, email in (("OneOrg", ours), ("oNEoRG", ours), ("Third", theirs))
              for way in SSH[::2]}
     said = bot.run("git init -q at && cd at && cp .git/config ../plain\n" + "".join(
         f"cp ../plain .git/config && printf '[remote \"origin\"]\\n\\turl = {address}\\n' >> .git/config && git config user.email\n"

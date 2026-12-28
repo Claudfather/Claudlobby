@@ -1548,6 +1548,9 @@ def overruled_connectors(fleet: dict) -> list[str]:
             counts = {entry.name: entry for entry in _merge_connectors(*beside)}
             for entry in listed:
                 if counts[entry.name].login:
+                    if entry.server and "connectors" not in holder:
+                        lines.append(f"bot '{name}': connector '{entry.name}' has no server in spite of `mcp:`, since a line that "
+                                     "names a GitHub login brings none. Take it off that list")
                     continue
                 has = counts[entry.name].instances
                 missing = [instance for instance in entry.instances if instance not in has]

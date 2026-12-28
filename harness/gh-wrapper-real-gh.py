@@ -30,7 +30,8 @@ own sign-in in GH_CONFIG_DIR, the App's (a stand-in mints it) and a saved key. F
 its commands every request must carry the token of the login that the line names, also where
 GitHub refuses it, while the environment has another one in GH_TOKEN. Each post must be
 signed with the bot's name and role, whichever login it has. Where that login has no token,
-or the owner can't be told, the wrapper must send nothing, fail and say why.
+or the owner can't be told, the wrapper must send nothing, fail and say why. That bot's git
+is asked for its login too, which for this computer's sign-in comes from that gh.
 
 Exit 0 when every check held, 1 when one failed (each is named), 2 when gh,
 sandbox-exec or the socket setting is missing; it tries no other way to GitHub.
@@ -122,6 +123,8 @@ LOGINS = [
     (f"NO_TOKEN=1 {SAY} -R OneOrg/repo", b"mint failed"),
     (f"cd broken && {SAY}", b"it could not be told whose repository this is about"),
 ]
+# Whose repository that bot's git asks about, and the login that it must have
+GIT = [("Other", "computer"), ("tWOoRG", "key"), ("NoValue", b"NO_VALUE_KEY has no value here")]
 UNREAD = "gh: this went out as gh was given it, unchecked for mentions: its --input is not JSON\n"
 
 # GitHub's answers: GraphQL by operation name or mutation field, REST by method and path.
@@ -222,7 +225,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def compose(root: Path) -> Path:
-    """The tools/ of two worker bots, as the composer writes them, and the folder of both."""
+    """The tools/ of two worker bots and the second's gitconfig, as the composer writes them, and the folder of both."""
     native = REPO / "claudlobby" / "_runtime_scripts"
     package = PackageResources(library=REPO / "library", voices=REPO / "library" / "voices",
                                templates=REPO / "templates", seeds=REPO, native=native,
@@ -235,6 +238,9 @@ def compose(root: Path) -> Path:
     for one in bot, second:
         (root / "bots" / one.bot_id).mkdir(parents=True)
         composer.compose_tools(one, fleet, Paths(root, package=package, fleet_dir=root), root / "bots" / one.bot_id)
+    composer._operator_gitconfig = lambda: root / "no.gitconfig"  # the person's own stays closed
+    (root / "bots" / "w2" / composer.GITCONFIG_FILENAME).write_text(
+        composer.compose_bot_gitconfig(second, Paths(root, package=package, fleet_dir=root), fleet.name))
     host = root / "runtime" / "_host"
     host.mkdir(parents=True)
     (host / "bot-handles").write_text("w1\nlaura\n")
@@ -357,6 +363,8 @@ def main() -> int:
                "GH_TOKEN": "fake-token-for-a-local-fake-github", "GH_NO_UPDATE_NOTIFIER": "1",
                "GH_TELEMETRY": "0", "GH_PROMPT_DISABLED": "1", "GH_SPINNER_DISABLED": "1",
                "PLANE_EMIT_DISABLED": "1", "CLAUDLOBBY_ROOT": str(top / "root"),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(bots / "w2" / composer.GITCONFIG_FILENAME),
+               "GIT_ASKPASS": "/usr/bin/false",
                "CLAUDLOBBY_NATIVE_DIR": str(native), "TWO_KEY": TOKENS["key"], "NO_VALUE_KEY": "", "FLEET_NAME": "f"}
 
         def run(command: str, bot: str | None = None):
@@ -392,8 +400,14 @@ def main() -> int:
             failed += bool(problems)
             print(f"{'FAIL' if problems else 'ok  '} {command}: {'nothing sent' if isinstance(wants, bytes) else wants}"
                   + "".join(f"\n    {p}" for p in problems))
+        for owner, wants in GIT:
+            code, out, said, _ = run(f"printf 'url=https://github.com/{owner}/repo.git\\n\\n' | git credential fill", "w2")
+            held = code and not out and wants in said if isinstance(wants, bytes) else f"password={TOKENS[wants]}\n".encode() in out
+            failed += not held
+            print(f"{'ok  ' if held else 'FAIL'} git, for {owner}: {'no login' if isinstance(wants, bytes) else wants}"
+                  + ("" if held else f"\n    exit {code}, said {said!r}"))
         server.shutdown()
-        print(f"=== {len(COMMANDS) + len(LOGINS) - failed} passed, {failed} failed ({gh}) ===")
+        print(f"=== {len(COMMANDS) + len(LOGINS) + len(GIT) - failed} passed, {failed} failed ({gh}) ===")
         return 1 if failed else 0
 
 
