@@ -301,7 +301,7 @@ atomic_link_swap() {
         printf 'atomic_link_swap: could not create %s\n' "$tmp" >&2
         return 1
     fi
-    if ! python3 -c '
+    if ! python3 -I -B -c '
 import os, sys
 try:
     os.replace(sys.argv[1], sys.argv[2])
@@ -883,7 +883,7 @@ auth_curl_cfg() {
 json_escape() {
     case "$1" in
         *[[:cntrl:]]*)
-            printf '%s' "$1" | python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read())[1:-1])'
+            printf '%s' "$1" | python3 -I -B -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read())[1:-1])'
             ;;
         *)
             printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
@@ -2398,7 +2398,7 @@ mcp_auth_cache_note() {
         printf 'AUTH_CACHE_UNKNOWN — could not read %s: no python3 to parse it. This is NOT evidence the cache is clear.\n' "$f"
         return 0
     fi
-    out="$(trap - ERR; python3 - "$f" 2>/dev/null <<'PY'
+    out="$(trap - ERR; python3 -I -B - "$f" 2>/dev/null <<'PY'
 import json, os, sys, datetime
 
 path = sys.argv[1]
@@ -4158,7 +4158,7 @@ _pane_with_send_lock() {
         elif ! { exec 9<>"$file"; } 2>/dev/null; then
             why="cannot open $file"
         else
-            python3 -S -E -c "$_PANE_SEND_LOCK_PY" 9 "$wait" \
+            python3 -I -S -c "$_PANE_SEND_LOCK_PY" 9 "$wait" \
                 "bot=${BOT_ID:-${BOT_NAME:-?}} door=${0##*/} what=$what" || rc=$?
             if [ "$rc" -eq 0 ]; then
                 "$@" || exit $?
@@ -7338,10 +7338,17 @@ _editable_project_locations() {
         real=$(command -v "$py" 2>/dev/null || printf '%s' "$py")
         case "$seen" in *"|$real|"*) continue ;; esac
         seen="$seen|$real|"
-        "$py" - 2>/dev/null <<'PY' || true
+        "$py" -I -B - 2>/dev/null <<'PY' || true
 import importlib.metadata as md
 from pathlib import Path
 import json
+import site
+import sys
+
+# The isolated mode leaves the user's own packages out, so they are added here,
+# except in a venv that does not share the computer's packages.
+if sys.base_prefix in site.PREFIXES:
+    site.addsitedir(site.getusersitepackages())
 
 for dist in md.distributions():
     loc = None
