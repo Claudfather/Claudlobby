@@ -1198,7 +1198,7 @@ def test_software_publication_checks_even_without_a_review_hold(initial_store, m
     previous = {"fingerprint": "previous", "revision": basis["revision"], "units": [], "identities": None,
                 "fleets": {}, "owned_outputs": [], "supervision": placement}
     candidate = dict(previous, revision=rendered.revision, fingerprint="candidate")
-    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=None, catalog=lambda: "catalog")
     monkeypatch.setattr(operation, "_schema", lambda *_: 14)
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
