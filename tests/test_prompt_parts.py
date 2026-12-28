@@ -232,3 +232,102 @@ def test_every_bots_claude_md_is_found_in_a_real_render(staging_case):
         "primary/primary-worker", len(installed.read_text()), None)
     assert manager["after"] > 0 and manager["grew"] == []
     assert sum(row["after"] for row in worker["grew"]) == worker["after"]  # none of its parts was in the older file
+
+
+CHARTER = "# Charter\nServe the made-up shop.\n"
+HELD = "### Charter\nServe the made-up shop."  # as a manager's CLAUDE.md holds CHARTER: two levels down
+
+
+def _chartered(case, text=CHARTER, *, name="charter.md", mission="Keep the made-up shop open."):
+    """The fleet with a mission and a charter file; ``None`` leaves that one out."""
+    _equipped(case)
+    if text is not None:
+        _write(case.paths.fleet_config_dir / name, text)
+    doc = yaml.safe_load(case.paths.fleet_yaml.read_text())
+    doc["fleet"]["mission_file"] = name
+    if mission is not None:
+        doc["fleet"]["mission"] = mission
+    case.paths.fleet_yaml.write_text(yaml.safe_dump(doc))
+
+
+def _rendered(case, bot_id="primary-manager"):
+    """The size report of one bot and the CLAUDE.md that it measured."""
+    fleet = context.load_context(case.paths).fleet
+    bot = fleet.bots[bot_id]
+    report = prompt_parts.size_report(bot, fleet, case.paths, full=True)
+    assert report["state"] == "measured", report
+    return report, composer.compose_claude_md(bot, fleet, case.paths)
+
+
+def _charters(report):
+    return [part for part in _named(report) + _named(report, "not_found") if part["kind"] == "charter"]
+
+
+def _whole(report):
+    return _adds_up(report) and report["unattributed"] == 0 and report["not_found"] == []
+
+
+def test_a_rendered_manager_counts_its_charter_once_and_a_rendered_worker_has_none(staging_case):
+    _chartered(staging_case)
+    manager, rendered = _rendered(staging_case)
+    assert rendered.count(HELD) == 1
+    assert _charters(manager) == [
+        {"kind": "charter", "name": "charter", "tier": "fleet", "path": "charter.md", "chars": len(HELD)}]
+    assert _whole(manager)
+    worker, rendered = _rendered(staging_case, "primary-worker")
+    assert "## Fleet Mission" in rendered and HELD not in rendered
+    assert _charters(worker) == [] and _whole(worker)
+
+
+def test_a_large_charter_leads_the_largest_parts(staging_case):
+    _chartered(staging_case, "A made-up line of the charter.\n" * 2000)
+    report, _ = _rendered(staging_case)
+    first = _named(report, "largest")[0]
+    assert (first["kind"], first["path"]) == ("charter", "charter.md")
+    assert first["chars"] == len("A made-up line of the charter.\n" * 2000) - 1
+    assert _whole(report)
+
+
+def test_a_charter_is_found_with_headings_at_several_levels(staging_case):
+    text = ("# One\n\n## Two\n\n### Three\n\n###### Six\n\n\n\n\nbody\n\n```\n# not a heading\n```\n")
+    _chartered(staging_case, text)
+    report, rendered = _rendered(staging_case)
+    held = ("### One\n\n#### Two\n\n##### Three\n\n###### Six\n\n\nbody\n\n```\n# not a heading\n```")
+    assert held in rendered
+    assert [part["chars"] for part in _charters(report)] == [len(held)]
+    assert _whole(report)
+
+
+def test_a_missing_charter_leaves_the_pointer_and_no_part(staging_case):
+    _chartered(staging_case, None)
+    report, rendered = _rendered(staging_case)
+    assert "Full charter: read $FLEET_MISSION_FILE" in rendered
+    assert _charters(report) == [] and _whole(report)
+
+
+def test_a_charter_without_a_mission_gives_no_part(staging_case):
+    _chartered(staging_case, mission=None)
+    report, rendered = _rendered(staging_case)
+    assert HELD not in rendered
+    assert _charters(report) == [] and _whole(report)
+
+
+def test_a_charter_outside_the_fleet_folder_is_shown_like_any_outside_source(staging_case):
+    _chartered(staging_case, name="../shared-charter.md")
+    report, _ = _rendered(staging_case)
+    outside = staging_case.paths.fleet_config_dir.parent / "shared-charter.md"
+    assert _charters(report) == [{"kind": "charter", "name": "shared-charter", "tier": "other",
+                                  "path": str(outside), "chars": len(HELD)}]
+    assert _whole(report)
+
+
+def test_a_template_that_leaves_the_charter_out_shows_it_as_not_found(staging_case):
+    _chartered(staging_case)
+    template = (staging_case.paths.base_templates / "claude.md.j2").read_text()
+    assert "{{ fleet_mission_extra | trim }}" in template
+    _write(staging_case.paths.overlay_templates / "claude.md.j2",
+           template.replace("{{ fleet_mission_extra | trim }}", ""))
+    report, rendered = _rendered(staging_case)
+    assert HELD not in rendered
+    assert [(part["kind"], part["chars"]) for part in _named(report, "not_found")] == [("charter", len(HELD))]
+    assert report["unattributed"] == len(HELD) and _adds_up(report)
