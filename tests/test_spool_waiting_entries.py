@@ -224,6 +224,20 @@ def test_a_dead_drain_hands_its_time_and_count_to_the_same_event_sent_since(root
     assert not list(spool_dir(root).glob("*.inflight.*"))
 
 
+@pytest.mark.parametrize("left, sent", [("{not json", None), (None, {"history": None}), (None, {"attempts": "many"})])
+def test_a_damaged_entry_beside_what_a_dead_drain_held_stops_no_drain(root, left, sent):
+    path = _left_by_a_dead_drain(root)
+    if left:
+        path.with_name(path.name + DEAD).write_text(left)
+    _wait(root, _raw("task"))
+    if sent:
+        _change(path, **sent)
+    _wait(root, _raw("task", event_id=_id("ev", "b")))
+    report = _drain(root)
+    assert (report.ingested, report.quarantined, report.remaining) == (2, 0, 0)
+    assert not list(spool_dir(root).glob("*.inflight.*"))
+
+
 def test_what_a_dead_drain_held_goes_in_before_another_event_sent_since(root):
     _left_by_a_dead_drain(root)
     _wait(root, _raw("task", event="completed"))
