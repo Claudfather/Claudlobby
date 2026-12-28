@@ -268,6 +268,19 @@ class TestHelperGet:
         argv = (app_env["stub"] / "argv.log").read_text()
         assert "555002" in argv and "111999" not in argv
 
+    @pytest.mark.parametrize("lacks", ["GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"])
+    def test_a_bot_with_a_login_line_never_takes_a_value_of_the_computers_app(self, app_env, rsa_key, lacks):
+        """The computer's file has whichever App was set up last. By the older settings it still fills in a value (#3403)."""
+        conf = app_env["home"] / ".config/claudlobby/github-app.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text(f"GITHUB_APP_ID=7\nGITHUB_APP_INSTALLATION_ID=8\nGITHUB_APP_PRIVATE_KEY_PATH={rsa_key}\n")
+        env = {name: value for name, value in app_env["env"].items() if name != lacks}
+        r = _run(HELPER, env | {"CLAUDLOBBY_GITHUB_APP_CONF": "/dev/null", "FLEET_NAME": "crew"})
+        assert r.returncode != 0 and r.stdout == "quit=1\n" and not (app_env["stub"] / "argv.log").exists()
+        assert (f"has no value for {lacks}. A person sets that with: "
+                "claudlobby --fleet crew connector link github --existing\n") in r.stderr
+        assert STUB_TOKEN in _run(HELPER, env).stdout
+
     def test_rogue_config_keys_never_reach_subprocesses(self, app_env, rsa_key):
         # parse_env_file exports every key it accepts; the helper contains it
         # in a subshell and reads back only the three GITHUB_APP_* values, so
