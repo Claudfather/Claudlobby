@@ -5619,9 +5619,12 @@ session_md_handoff_epoch() {
 # installation loads from its source. Without CLAUDLOBBY_CLI, or with no answer
 # in time (said on stderr), it prints <bot_dir>/.claude/session.md alone: the
 # one file these readers read before #2924. `watch` has 5 s. `resume` has 30: a
-# start asks it once, and that file may be the wrong one. A message waits 60 s
-# for a start (message_transport.py, _await_start), and the start's own two
-# prompts need the rest of them.
+# start asks it once, and that file may be the wrong one. A slow answer holds up
+# the start's own two prompts. A message waits for those 60 s at most, and the
+# start's wait for the channel uses the same 60 s (message_transport.py,
+# _await_start). `bot start --fresh` and `bot restart --fresh` of a bot with a
+# channel wait for them too, inside their ceiling (rolling-restart.sh,
+# rr_bot_ceiling).
 handoff_files() {
     local bot_dir="${2:?Usage: handoff_files watch|resume <bot_dir> [session_id]}"
     local out="" line="" kept="" limit=5
@@ -6908,8 +6911,8 @@ service_is_active() {
 # start-bot.sh waits up to 200s for the channel with the package's defaults
 # (RC_READY_TIMEOUT_S, derived in boot.py) and, in a fresh session, up to 30s to
 # learn which handoff to judge. 300s holds both, without much to spare, since the
-# plugin steps stand in the same phase. How long the host ladder grows does not
-# matter to it. Matches the 300s default
+# plugin steps, the start's two prompts and the channel check stand in the same
+# phase. How long the host ladder grows does not matter to it. Matches the 300s default
 # the bridge grace already uses. Override per-bot with KEEPALIVE_BOOT_GRACE_S
 # (documented in documentation/environment-variables.md).
 _BOOT_GRACE_S_DEFAULT=300
