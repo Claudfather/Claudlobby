@@ -1396,7 +1396,7 @@ class UpdateStore:
             if intent == "settings" and record.get("settings_confirmation") != effects:
                 if _promotion_required(self.installation, record):
                     record["promotion"] = None
-                if settings_review is not None and not settings_review["categories"] and not settings_review["changes"]:
+                if settings_review is not None and not _settings_changed(settings_review):
                     check_review_inputs(final=True)
                 record["awaiting_review"] = config_fingerprint
                 self.save(record)
@@ -4047,6 +4047,15 @@ def _authorize_operator(store, **options):
         os.close(runtime)
 
 
+def _settings_changed(review):
+    return bool(review["categories"] or review["changes"])
+
+
+def _close_empty_review(store, record):
+    _note_closing(store, record, "Rechecking the interrupted empty review.", by_itself=True)
+    close_untouched_update(store)
+
+
 def review_settings(installation, request_id, effects, *, approve):
     """Record a local decision for an already reviewed settings hold, never canary consent."""
     with UpdateStore(installation) as store:
@@ -4056,9 +4065,14 @@ def review_settings(installation, request_id, effects, *, approve):
                 or not isinstance(effects, str) or not _SHA.fullmatch(effects) or record["review_effects"] != effects):
             raise NotContinuable("settings decision differs from the original request or planned effects")
         _authorize_operator(store)
+        if closing_update(store, record):
+            raise NotContinuable("finish closing the exact request first")
         if not approve:
             _decline_promotion(store, record)
         review = record.get("settings_review")
+        if review and not _settings_changed(review):
+            _close_empty_review(store, record)
+            raise SettingsDeclined("an interrupted empty review cannot be approved")
         if not review or review.get("account_review_required") or len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
             raise UpdateError("cannot verify the complete settings review")
         record["settings_confirmation"] = effects
@@ -5638,6 +5652,9 @@ def _legacy_record(record):
 
 def _closing_view(closed):
     """`stopped` for an update whose closing stopped part way: any entry finishes it first."""
+    if closed.get("update_intent") == "settings":
+        command = f"{_CONTINUE} --expected-request {closed['request_id']}"
+        return {"message": closed["reason"] + f" Run {command} to finish closing it.", "next": command}
     return {"message": closed["reason"] + " Run host update continue to finish closing it.",
             "next": "claudlobby host update continue"}
 
@@ -6953,11 +6970,10 @@ def _settings_hold(installation):
             review = original.get("settings_review")
             if not review or closing_update(store, original):
                 raise UpdateError("no verified settings review")
-            if review["categories"] or review["changes"]:
+            if _settings_changed(review):
                 return original, review
             # An interrupted empty hold cannot certify that today's inputs are unchanged.
-            _note_closing(store, original, "Rechecking the interrupted empty review.", by_itself=True)
-            close_untouched_update(store)
+            _close_empty_review(store, original)
         try:
             _prepare_update_locked(store, update_intent="settings")
         except UpdateError:
@@ -6970,7 +6986,7 @@ def _settings_hold(installation):
         review = held.get("settings_review")
         if not review or closing_update(store, held):
             raise UpdateError("no verified settings review")
-        if not review["categories"] and not review["changes"]:
+        if not _settings_changed(review):
             _note_closing(store, held, "Settings are unchanged. Nothing was stopped.", by_itself=True)
             close_untouched_update(store)
             return held, None
@@ -7052,7 +7068,7 @@ def _settings_cli(installation, argv, *, deciding):
             effects = held["review_effects"]
             if review.get("account_review_required"):
                 return _settings_result(args, "account_review_required", 6,
-                    "Cannot compare the selected account settings with the published policy. Nothing stopped. "
+                    "The account binding or its policy differs from the published one. Nothing stopped. "
                     f"Run claudlobby host update continue --expected-request {args.expected_request} --decline {effects} "
                     "and verify the account settings separately.", next_step="decline", review=effects)
             if len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
@@ -7222,9 +7238,16 @@ def main(argv=None):
                                    convert_sealed=args.convert_sealed, prepare_only=args.prepare_only, **held)
         if stays:
             return _stay(installation, args, result)
+        if args.expected_request and result.get("dispatch") == "closed":
+            # Closure restores the predecessor. Only the receipt describes the requested operation.
+            closed = _read_closed(installation.data_root / "state", args.expected_request)
+            if closed and closed.get("update_intent") == "settings":
+                args.json, args.revision = True, closed["target"]
+                return _settings_result(args, "stale", 6, "", next_step="review")
         if "update" in result:
             record = result["update"]
-            if args.expected_request and record and record.get("settings_review"):
+            if (args.expected_request and record and record["request_id"] == args.expected_request
+                    and record.get("settings_review")):
                 # A pinned recovery of the new operation must not expose the candidate declarations.
                 result = {"request_id": record["request_id"], "phase": record["phase"],
                           "revision": record["target"], "intent": "settings", "result_version": 1,

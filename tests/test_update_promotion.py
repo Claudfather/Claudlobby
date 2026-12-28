@@ -775,6 +775,20 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     assert current["fleets"]["web-app"]["fleet"] == manifest.read_text()
     record = read_update(case.installation)
     assert record["request_id"] == request
+    # Interrupt a new no-op while closing it. The retained predecessor is not this reply.
+    with monkeypatch.context() as patch:
+        def interrupt(_store):
+            raise KeyboardInterrupt
+        patch.setattr(git_update, "close_untouched_update", interrupt)
+        assert run("config", "apply")[0] == 130
+    closing = read_update(case.installation)["request_id"]
+    assert closing != request
+    receipt = git_update._read_closed(case.root / "state", closing)
+    assert git_update._closing_view(receipt)["next"].endswith("--expected-request " + closing)
+    code, closed = run("host", "update", "continue", "--expected-request", closing)
+    assert code == 6 and closed["request_id"] == closing and closed["next"] == "review"
+    assert read_update(case.installation)["request_id"] == request
+
     # Legacy no-op after a settings publication must retain the host update envelope.
     monkeypatch.setattr(git_update, "apply_or_continue", lambda *a, **kw: dict(
         update=record, dispatch="nothing_to_do", message="Already current."))
@@ -800,11 +814,45 @@ def test_config_apply_leaves_current_settings_and_sessions_alone(tmp_path, monke
     # A terminal can disappear after saving the empty review but before closing it.
     with pytest.raises(UpdateError, match="settings review"):
         git_update.apply_or_continue(case.installation, update_intent="settings")
+    held = read_update(case.installation)
+    code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
+                                     "--expected-request", held["request_id"], "--approve", held["review_effects"])
+    assert code == 6 and answer["outcome"] == "stale" and answer["next"] == "review"
+    assert read_update(case.installation)["request_id"] == before["request_id"] and case.dispatches == runs
+
+    with pytest.raises(UpdateError, match="settings review"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
     manifest = case.root / "local/web-app/fleet.yaml"
     manifest.write_bytes(manifest.read_bytes() + b"\n# later\n")
     code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
     assert code == 6 and answer["outcome"] == "review_needed"
     assert case.dispatches == runs
+
+
+def test_config_apply_holds_swapped_native_accounts(tmp_path, monkeypatch, capsys):
+    import yaml
+    from tests.test_update_addition import _computer, _start, _team
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    (path, raw), = _team(case).items()
+    document = yaml.safe_load(raw)
+    fleet = document["fleet"]
+    other = tmp_path / "home/other"
+    other.mkdir()
+    fleet["accounts"]["other"] = str(other)
+    fleet["bots"]["engineer"]["account"] = "other"
+    _start(case, files={path: yaml.safe_dump(document).encode()})
+    assert git_update.healthy_done(case.run_job())
+    _recorded_source(case, tmp_path)
+    before = list(case.dispatches)
+    accounts = fleet["accounts"]
+    accounts["default"], accounts["other"] = accounts["other"], accounts["default"]
+    Path(path).write_text(yaml.safe_dump(document))
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "account_review_required"
+    assert answer["next"] == "decline" and case.dispatches == before
+    assert not read_update(case.installation)["maintenance"]
 
 
 def test_config_apply_holds_unreviewable_account_changes(tmp_path, monkeypatch, capsys):
