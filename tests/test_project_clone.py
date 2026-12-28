@@ -232,6 +232,8 @@ def test_bots_without_projects_are_unchanged(tmp_path):
 
 def test_start_bot_runs_the_clone_step_before_the_checkout_trust_seed():
     text = (LIB.parent / "start-bot.sh").read_text()
-    seed = text.index('seed_all_checkouts "$BOT_DIR" "${_NATIVE_ADMISSION_MCP:-}" || true')
-    assert text.index('clone_project_copies "$BOT_DIR" || true') < text.index('native_admission start-bot recheck') < seed
-    assert seed < text.index('bot_session_spawn "$TMUX_SOCKET"')
+    clone = text.index('clone_project_copies "$BOT_DIR" || true')
+    check = text.index('native_admission start-bot recheck')
+    spawn = text.index('bot_session_spawn "$TMUX_SOCKET"')
+    assert clone < text.index('seed_all_checkouts "$BOT_DIR" || true') < check
+    assert check < spawn < text.index('seed_all_checkouts "$BOT_DIR" "$_NATIVE_ADMISSION_MCP"')

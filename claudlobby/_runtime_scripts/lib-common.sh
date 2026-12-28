@@ -8657,7 +8657,8 @@ seed_account_onboarding() {
 # in Claude's own files. Never fatal: a start that could enter nothing says so on
 # stderr and goes on.
 seed_claude_profile() {
-    seed_permission_consent
+    # A restore must leave the approved account settings (even absence) intact.
+    if [ -z "${_sb_restore_account:-}" ]; then seed_permission_consent; fi
     seed_workspace_trust "$1"
     seed_account_onboarding
 }

@@ -442,7 +442,7 @@ read -r finish
     return installation, directory, environment, start
 
 
-@pytest.mark.parametrize("cut", ["before", "during", "account", "verified"])
+@pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget", "pane"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
 
@@ -450,7 +450,15 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     _, _, snapshot, save, _, _ = native
     account = installation.data_root.parent / "approved-account/settings.json"
     account.parent.mkdir()
-    account.write_bytes(b"{}")
+    if cut != "absent":
+        account.write_bytes(b"{}")
+    if cut in {"linked", "retarget"}:
+        link = account.parent.with_name("linked-account")
+        link.symlink_to(account.parent)
+        account = link / account.name
+    if cut == "leaf":
+        account.rename(account.with_suffix(".linked"))
+        account.symlink_to("settings.linked")
     builder = ConfigPlanBuilder(installation.data_root, ("example",), effects={})
     builder.input(account)
     rendered = builder.freeze(snapshot["revision"])
@@ -474,31 +482,51 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     other = b'{"enabledMcpjsonServers":["unreviewed"]}'
     if cut == "before":
         settings.write_bytes(other)
-    # Execute both checks and the real checkout writer in the order used by startup.
+    # Use the real pane command, with a local shell in place of tmux and echo in place of Claude.
     scripts = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
-    steps = [line for line in (scripts / "start-bot.sh").read_text().splitlines()
-             if line.startswith(("seed_all_checkouts ", "native_admission start-bot recheck"))]
-    assert len(steps) == 2
-    process = start(ACCOUNT=str(account.parent), COMMON=str(scripts / "lib-common.sh"), body="""set -euo pipefail
+    script = (scripts / "start-bot.sh").read_text()
+    admission = script[script.index("native_admission start-bot"):script.index("install_error_trap")]
+    pane = script[script.index("BOT_ENV_FILE="):script.index("# Resolve the Telegram token via")]
+    command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))
+    launch = script[script.index("# Startup may have waited"):script.index("# Spawn marker")]
+    process = start(CLAUDE_CONFIG_DIR=str(account.parent), COMMON=str(scripts / "lib-common.sh"),
+                    CUT=cut, body="\n".join(["""set -euo pipefail
 . "$COMMON"
 . "$LIB_DIR/runtime-admission.sh"
-CLAUDE_CONFIG_DIR="$ACCOUNT"
-native_admission start-bot
+bot_session_spawn() {
+    if [ "$CUT" = pane ]; then export CLAUDE_CONFIG_DIR="$BOT_DIR/other"; fi
+    /bin/bash -c "$3"
+}
+CLAUDE=/bin/echo SESSION_NAME=spawned TMUX_SOCKET=s TMUX_SESSION=example
+""", admission, 'seed_claude_profile "$BOT_DIR"', pane, command, """
 touch "$CLAUDLOBBY_ROOT/acquired"
 read -r proceed
-""" + "\n".join(steps) + "\necho spawned\n")
+seed_claude_profile "$BOT_DIR"
+""", launch]))
     if cut != "before":
         _await_native_shell(process, installation.data_root / "acquired")
-        if cut != "verified":
+        if cut == "retarget":
+            replacement = link.with_name("other-account")
+            replacement.mkdir()
+            (replacement / account.name).write_bytes(b"{}")
+            link.unlink()
+            link.symlink_to(replacement)
+        elif cut in {"account", "during"}:
             (account if cut == "account" else settings).write_bytes(other)
     output, errors = process.communicate("ready\n", timeout=10)
-    if cut == "verified":
+    if cut in {"verified", "absent", "linked", "leaf"}:
+        assert (not account.exists() if cut == "absent" else account.read_bytes() == b"{}")
         assert process.returncode == 0 and "spawned" in output, errors
         assert json.loads(trust.read_bytes())["enabledMcpjsonServers"] == ["reviewed"]
     else:
         assert trust.read_bytes() == original
         assert process.returncode and "spawned" not in output and "settings changed" in errors, (output, errors)
-        assert (account if cut == "account" else settings).read_bytes() == other
+        if cut == "pane":
+            assert account.read_bytes() == b"{}"
+        elif cut == "retarget":
+            assert account.read_bytes() == b"{}" and link.resolve() == replacement
+        else:
+            assert (account if cut == "account" else settings).read_bytes() == other
 
 
 def _await_native_shell(process, marker):

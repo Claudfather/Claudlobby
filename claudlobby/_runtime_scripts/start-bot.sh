@@ -13,6 +13,12 @@ load_bot_conf "$BOT_DIR"
 # shellcheck source=runtime-admission.sh
 . "$LIB_DIR/runtime-admission.sh"
 native_admission start-bot
+# A restore returns a JSON list, including [] for an empty grant.
+_sb_restore_account=""
+if [ -n "${_NATIVE_ADMISSION_MCP:-}" ]; then
+    _sb_restore_account="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+fi
+readonly _sb_restore_account
 install_error_trap "$BOT_DIR"
 
 # Why this start happened (start_cause_take, lib-common.sh), recorded as
@@ -115,6 +121,10 @@ export HOME="$HOME"
 
 # 3-tier env sourcing: global -> fleet -> bot (later tiers override)
 source_env_tiered
+if [ -n "${_sb_restore_account:-}" ] && [ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" != "$_sb_restore_account" ]; then
+    echo "start-bot: account settings changed during restore" >&2
+    exit 7
+fi
 
 # Resolve the Telegram token from the env-var name declared in fleet.yaml.
 # NEVER export an empty TELEGRAM_BOT_TOKEN: the telegram channel plugin server
@@ -164,6 +174,7 @@ seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_pro
 # before the MCP pre-trust below so a new copy is seeded too. An existing copy is
 # never touched; a copy that cannot be made is recorded, and the bot still starts.
 clone_project_copies "$BOT_DIR" || true
+if [ -z "${_sb_restore_account:-}" ]; then seed_all_checkouts "$BOT_DIR" || true; fi
 # --- end project copies --------------------------------------------------------
 
 # Tmux session name: use the bot directory slug (always lowercase) rather
@@ -312,6 +323,10 @@ done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
 printf 'set -a\n' >> "$BOT_ENV_FILE"
 printf '. %q\n' "$BOT_DIR/bot.conf" >> "$BOT_ENV_FILE"
 printf 'set +a\n' >> "$BOT_ENV_FILE"
+if [ -n "${_sb_restore_account:-}" ]; then
+    printf '[ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" = %q ] || { echo "start-bot: account settings changed during restore" >&2; exit 7; }\n' \
+        "$_sb_restore_account" >> "$BOT_ENV_FILE"
+fi
 
 # Resolve the Telegram token via the indirection var set in bot.conf. .env tiers
 # provide the actual secret; TELEGRAM_TOKEN_ENV_NAME names it. Three correctness
@@ -455,11 +470,13 @@ fi
 seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
 # Startup may have waited on the boot lock and plugins since admission.
-native_admission start-bot recheck
-# A refused restore must leave checkout permissions alone. Use only the
-# approved list returned by that check when restoring.
-seed_all_checkouts "$BOT_DIR" "${_NATIVE_ADMISSION_MCP:-}" || true
+if [ -n "${_sb_restore_account:-}" ]; then
+    native_admission start-bot recheck
+    [ -n "$_NATIVE_ADMISSION_MCP" ] || { echo "start-bot: restore approval unavailable" >&2; exit 7; }
+fi
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
+# Keep checkout work outside the final check and launch. Use only checked grants.
+if [ -n "${_sb_restore_account:-}" ]; then seed_all_checkouts "$BOT_DIR" "$_NATIVE_ADMISSION_MCP" || true; fi
 
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse
 # reads it to grace the Telegram bridge poller while it spins up, so a (re)start

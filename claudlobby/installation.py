@@ -1669,10 +1669,15 @@ def _restored_start(installation, record, directory, environment):
         raise FencedError("cannot verify the approved settings during restore")
     account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
     policy = json.loads(raw)["inputs"][str(account)]["state"]
-    if str(account.resolve()) != policy["resolved"]:
+    resolved = account.resolve()
+    expected = policy["node"]
+    target = os.readlink(account) if account.is_symlink() else None
+    if str(resolved) != policy["resolved"] or target != expected.get("target"):
         raise FencedError("account settings changed during restore")
-    if policy["node"]["kind"] != "absent" or account.exists() or account.is_symlink():
-        _check_restored_file(account, policy["node"], "account settings")
+    if target is not None:
+        expected = expected["content"]
+    if expected["kind"] != "absent" or resolved.exists() or resolved.is_symlink():
+        _check_restored_file(resolved, expected, "account settings")
 
     allow = None
     for output in record["candidate_config"]["owned_outputs"]:
