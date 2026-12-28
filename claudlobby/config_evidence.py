@@ -414,8 +414,15 @@ def _output_digest(builder, contexts, package, content):
     for context in contexts:
         paths = context.paths
         required[paths.runtime_fleet / "timers"] = "tree"
-        for bot in context.fleet.bots:
+        for bot, spec in context.fleet.bots.items():
             directory = paths.bot_runtime(bot)
+            for name in spec.mounts:
+                link = str(directory / "mounts" / name)
+                state = outputs[link]
+                destination = effects["mount_sources"][state["target"]]
+                if destination is None:
+                    return None
+                outputs[link] = dict(state, destination=destination)
             for name in ("CLAUDE.md", ".claude/settings.local.json", "bot.conf", ".mcp.json", "tools", ".claude/skills"):
                 required[directory / name] = "tree" if name in ("tools", ".claude/skills") else "file"
         path = paths.runtime / "composed.json"

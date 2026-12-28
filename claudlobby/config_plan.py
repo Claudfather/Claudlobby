@@ -61,6 +61,18 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path))
 
 
+def _mount_destination(source: Path) -> dict | None:
+    """Resolve only the link destination. Mounted files remain mutable and private."""
+    try:
+        try:
+            return {"resolved": str(source.resolve(strict=True)), "present": True}
+        except FileNotFoundError:
+            # The composer supports dangling mounts, including a missing leaf under an alias.
+            return {"resolved": str(source.resolve()), "present": False}
+    except (OSError, RuntimeError):
+        return None
+
+
 @dataclass(frozen=True)
 class InputAsset:
     """One selected file in memory only. Its origin determines mode policy."""
@@ -252,6 +264,9 @@ class _FrozenConfiguration:
                 continue
             if not same_input(path_state(Path(path), source=recorded["follow_links"]), recorded["state"]):
                 raise ConfigInputChanged(f"configuration input changed: {path}", path)
+        for source, destination in self.effects.get("mount_sources", {}).items():
+            if _mount_destination(Path(source)) != destination:
+                raise ConfigInputChanged("mount destination changed", source)
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
                 raise ConfigInputChanged(f"generated destination changed: {change.target}", change.target)
@@ -424,6 +439,13 @@ class ConfigPlanBuilder:
 
     def symlink(self, target: Path, source: Path) -> None:
         self._add(target, {"kind": "symlink", "target": str(_absolute(source))})
+
+    def mount(self, target: Path, source: Path) -> None:
+        source = _absolute(source)
+        self.symlink(target, source)
+        sources = self.effects.setdefault("mount_sources", {})
+        if str(source) not in sources:
+            sources[str(source)] = _mount_destination(source)
 
     def tree(self, target: Path, files: dict[str, tuple[bytes, int]]) -> None:
         """Replace one compositor-owned tree, including removing stale entries.

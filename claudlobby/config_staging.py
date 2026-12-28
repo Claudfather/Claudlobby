@@ -227,7 +227,7 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
                         "cannot preserve published settings: outputs changed (stale mount)", str(child))
                 builder.remove(child)
     for name, target in compose.resolve_mount_sources(bot, directory, log).items():
-        builder.symlink(mounts / name, target)
+        builder.mount(mounts / name, target)
     access = _access(builder, bot, fleet)
     # Every path staged for this bot sits in its directory or is its channel
     # access file; config diff names the bots a content change reaches (#2449).

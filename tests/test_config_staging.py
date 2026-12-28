@@ -1548,6 +1548,43 @@ def test_software_update_uses_published_declarations(staging_case, monkeypatch, 
         plan.check_fresh()
 
 
+@pytest.mark.parametrize("retarget", ["before", "outside", "after", "dangling"])
+def test_software_update_binds_mount_destination(staging_case, retarget):
+    case, paths = staging_case, staging_case.paths
+    first, second, alias = (Path.home() / name for name in ("first", "second", "alias"))
+    if retarget != "dangling":
+        first.mkdir()
+    second.mkdir()
+    alias.symlink_to(first)
+    source = paths.fleet_yaml
+    source.write_text(source.read_text().replace(
+        "primary-worker:\n", f"primary-worker:\n      mounts: {{files: '{alias}'}}\n"))
+    link = paths.bot_runtime("primary-worker") / "mounts/files"
+    if retarget in {"before", "outside"}:
+        link.parent.mkdir(parents=True)
+        link.symlink_to(alias)
+    previous, current, record = _published_settings(case)
+    if link.is_symlink():
+        alias.unlink()
+        alias.symlink_to(second if retarget == "before" else case.root)
+        reason = "outputs changed" if retarget == "before" else "outputs unknown"
+        with pytest.raises(ConfigInputChanged, match=reason):
+            _next_settings(case, current, record, previous)
+        assert link.readlink() == alias
+    else:
+        # The mount source must be checked even before its link is installed.
+        if first.exists():
+            _write(first / "mutable", "working data")
+        plan = _next_settings(case, current, record, previous)
+        assert _changes(plan)[link].after == {"kind": "symlink", "target": str(alias)}
+        assert plan.effects["settings_proof"] == previous.effects["settings_proof"]
+        plan.check_fresh()
+        alias.unlink()
+        alias.symlink_to(second)
+        with pytest.raises(ConfigInputChanged, match="mount destination changed"):
+            plan.check_fresh()
+
+
 @pytest.mark.parametrize("unexpected", [None, "retired", "new"])
 def test_software_update_after_mount_removal(staging_case, unexpected):
     from claudlobby.config_install import apply_publication, prepare_publication
