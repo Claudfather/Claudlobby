@@ -20,7 +20,7 @@ from claudlobby.git_update import NotContinuable, UpdateStore, read_update
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_git_update import REQUEST, _completed_coverage, _frame, _progress_record, update  # noqa: F401
 from tests.test_git_update import _bound_native_job, install_launcher, prepare
-from tests.test_update_common_wait import RAN_OUT, _run, clock, computer, leads  # noqa: F401
+from tests.test_update_common_wait import RAN_OUT, _answering, _run, clock, leads  # noqa: F401
 from tests.test_update_operation import _recorded_source, _script
 
 STATUS = "claudlobby host update status"
@@ -493,10 +493,13 @@ def test_a_command_that_cannot_join_says_what_is_in_its_way(  # noqa: F811
 
 @pytest.mark.parametrize("bot", ["idle", "busy"])
 def test_one_apply_shows_a_whole_update_until_its_end(
-        computer, terminal, tmp_path, monkeypatch, capsys, bot):  # noqa: F811
+        clock, leads, terminal, tmp_path, monkeypatch, capsys, bot):  # noqa: F811
     """The job runs while the command waits for its next look. Only what the service manager says of it is made up.
     No bot has a session here, so the end can't say how long one was away."""
-    case = computer
+    from tests.test_update_operation import _switched_team
+    case, _ = _switched_team(tmp_path, monkeypatch)
+    _answering(case, monkeypatch, clock, leads)
+    terminal.waits.clear()  # exclude setup
     # A look compares the two clocks of the record, so the test computer's counted seconds would read as unknown.
     monkeypatch.setattr(updater, "_epoch", lambda: int(time.time()))
     later, _ = _recorded_source(case, tmp_path)
@@ -517,16 +520,17 @@ def test_one_apply_shows_a_whole_update_until_its_end(
             return time.sleep(seconds)
         looked.clear()
         terminal.waits.append(seconds)
-        if len(terminal.waits) == 1:
-            _run(case)
+        assert len(terminal.waits) == 1
+        _run(case)
     monkeypatch.setattr(updater, "_observe_progress", look)
     terminal.sleep = wait
-    code, out, _ = _host_update(monkeypatch, capsys, case, "apply", later)
+    code, out, err = _host_update(monkeypatch, capsys, case, "apply", later)
     started, *lines = _lines(out.replace("\n", "\x1b[1A\r\x1b[J", 1))
-    assert started == f"The update to {later} has been started, as a job of its own. {ONLY_WATCHING}"
+    assert started == f"The update to {later} has been started, as a job of its own. {ONLY_WATCHING}", err
     assert lines[0] == "The update's own job is starting." and len(terminal.waits) == 1
     if bot == "idle":
         assert code == 0 and read_update(case.installation)["target"] == later
         assert lines[-1] == f"The update to {later} is done, and all that it had to start is running."
     else:
-        assert code == 6 and RAN_OUT in lines[-1] and "Run host update apply to start again." in lines[-1]
+        assert code == 6 and RAN_OUT in lines[-1]
+        assert "Retry the software update after resolving the cause." in lines[-1]

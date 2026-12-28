@@ -13,16 +13,27 @@ Binary updates take effect on the next session start. Framework and authored con
 
 ## Managed Git delivery
 
-Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, separate data root; [Getting started](getting-started.md) defines `CLI`, `INSTALL` and `DATA`. There is one managed installation per host (`INSTALL/src` and `INSTALL/env`), so a framework change moves that installation, never a per-release copy. Edit reviewed authored configuration/library inputs, then run:
+From a local operator shell, the stable launcher (`INSTALL/bin/claudlobby`) selects its own installation. [Getting started](getting-started.md) defines `CLI`, `INSTALL` and `DATA`. Check the installed `"$CLI" update --help` before changing scripts. An older installation uses the updater it already has, even on the way to a newer release. If that version cannot exclude pending inputs, wait for a reviewed upgrade path. Leave authored files and synchronization alone.
 
 ```bash
-"$CLI" --root "$DATA" host update apply
-"$CLI" --root "$DATA" host update status --json
-"$CLI" --root "$DATA" config diff CONFIG_FINGERPRINT --json
-"$CLI" --root "$DATA" host update continue
+"$CLI" update
+"$CLI" host update status --progress
+"$CLI" config apply       # only when you want to review pending settings
 ```
 
-`apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
+**Software.** `update` follows the tested version of the official prepared source. It checks the installed revision, publication, launcher, updater and dependency lock. A verified same or older tested version leaves sessions running. A missing or divergent marker stops selection. A newer version must preserve the published roster and effective settings, including inherited defaults. Excluded edits need no prompt. A host with a canary policy still needs its exact approval. Unprovable settings or a changed default stop preparation before disruption. Runtime secrets are still read at startup.
+
+**Recovery.** Repeat `update` while its worker runs to follow the same request. Ctrl-C while watching leaves the worker alone. For an interrupted operation inspect `"$CLI" host update status --progress --expected-request UUID`. When it advises continuation, use `"$CLI" host update continue --expected-request UUID` with that same ID. Finish other pending work separately. Check the first successful jobs after restoration. A restored timer alone cannot prove a job ran.
+
+**Scripts.** `update --json` waits for the result and emits one object. An already current installation can return the following result.
+
+```json
+{"result_version":1,"intent":"software","outcome":"current","request_id":null,"revision":"0123456789abcdef0123456789abcdef01234567","next":null,"settings":"preserved","pending_files":1}
+```
+
+`pending_files` counts observed fleet and project declaration files with differences. Several edits can share one file. A null count means unknown. On success, `revision` identifies the installed source. The package's `--version` string retains its existing meaning. A completed change also reports session and schedule evidence. Exit 0 means updated or already current, 6 needs attention, 7 signals a conflicting request and 130 means interrupted. Syntax errors exit 2.
+
+**Existing automation.** On versions with this command, a new `host update apply [FULL_COMMIT]` after the first team is published requires clean declarations and unchanged settings. A named commit can still restart a clean installation. Use `config apply` for a settings review. First setup, adding a team, sealed conversion and previously held requests retain their own procedures. The following terminal and script behavior describes `host update apply` and `host update continue`.
 
 <a id="apply-stays-until-the-end"></a>**At a terminal, `apply` and `continue` stay until the update has ended.** While the update is being prepared, the command itself does the work and every bot still runs. Then it hands over to the updater's own job and says so: `The update to VERSION has been started, as a job of its own. Closing this terminal or Ctrl-C only ends the watching.` From there on, one line shows what the update does, such as `Waiting for acme/ada to finish its turn, 3 minutes so far.` or `Starting: 7 of 18 bots, 40 of 62 jobs and services.` At the end it says how the update went:
 
@@ -39,7 +50,7 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 - **After a bad end, `apply` can go on with the same update:** once bots were stopped, or when a finished update left something down. It then says `The update to VERSION goes on`, works with the files as they were when that update was prepared, and refuses another commit. A later edit goes in with one more `apply`, when that update is done.
 - **A script sees none of this.** When the output is no terminal, or with `--json`, the command prints the update's record as one line of JSON as soon as the job is started. To wait for the end, a script follows it with `status --watch --json`, [below](#follow-one-update).
 
-**Without a commit**, `host update apply` takes the newest version of Claudlobby that passed every test, Linux and macOS, and names it. It never takes one that only waits for its tests. When you already have that version or a newer one, or no newer one is known to have passed, it keeps your version, says why and still takes in edited settings. Running bots stop and start again, as with every update, unless [there is nothing to do](#when-there-is-nothing-to-do). The version must be one of the main-line commits of the ref the installation was prepared with. A full commit (`host update apply FULL_COMMIT`) is your own choice and is taken as it is. For a source other than `github.com/Claudfather/Claudlobby`, such as a fork or a local folder, there are no test results: it takes the newest version there and says that it was not checked. Where such an installation was prepared with a fixed tag or commit and runs a later one by now, name the commit that it runs, also when you only edited a setting. An address through an SSH alias of your own counts as another source. The name comes from the file `version` on the branch `tested` (see [release runs](test-suite.md)).
+**Without a commit**, `host update apply` takes the newest version of Claudlobby that passed every test, Linux and macOS, and names it. It never takes one that only waits for its tests. When you already have that version or a newer one, or no newer one is known to have passed, it keeps your version, says why and checks whether clean sessions need a restart. Running bots stop and start again, as with every update, unless [there is nothing to do](#when-there-is-nothing-to-do). The version must be one of the main-line commits of the ref the installation was prepared with. A full commit (`host update apply FULL_COMMIT`) is your own choice and is taken as it is. For a source other than `github.com/Claudfather/Claudlobby`, such as a fork or a local folder, there are no test results: it takes the newest version there and says that it was not checked. Where such an installation was prepared with a fixed tag or commit and runs a later one by now, name the commit that it runs, if you need to restart it. Use `config apply` for settings. An address through an SSH alias of your own counts as another source. The name comes from the file `version` on the branch `tested` (see [release runs](test-suite.md)).
 
 #### When there is nothing to do
 
@@ -49,9 +60,9 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 Nothing to do: every running bot already has this version and the newest settings and keys, so none was stopped. To restart them all anyway, for example for a new sign-in or plugin: claudlobby host update apply FULL_COMMIT
 ```
 
-It goes on with the update, and names the first reason it finds, when:
+With clean declarations, these are reasons to consider a restart. The settings checks still apply before any stop.
 
-- **a file is different:** a team's files changed, or a generated file is no longer what the update would write;
+- **a file is different:** a generated file is no longer what the update would write;
 - **the job `update-restart-notice` was switched on or off** since the last update, whose end puts its unit in or takes it away, or that update could not do so;
 - **a running bot started before something changed that it reads only when it starts:** a `.env` file at any level, a file named under `secret_files:`, the token file of its Telegram channel, the key file of a GitHub App, a connector's own copy under `state/mcp`, its generated files, Claude Code's settings (the `settings.json` and the `CLAUDE.md` of its Claude account, a `.claude/settings.json` in its folder, and what an administrator sets for the whole computer), or Claude Code itself. The times of these files tell that. A change in the minute before the start counts too, except in the settings and the generated files. No key is compared or shown;
 - **anything can't be seen:** a bot's session, its last start, a file that can't be read, or the look itself, which may take up to five minutes. A start that seems later than now counts as well: the computer's clock was set back.
@@ -62,7 +73,7 @@ A script gets the same answer as JSON, with `"dispatch": "nothing_to_do"` and th
 
 An installation enrolled in [managed Git render review](git-render-review.md) holds a preflighted proposal for an explicit operator decision. Continuing rechecks that exact proposal. Changed inputs require a fresh render and approval.
 
-**If the restart notice is incomplete** after an ordinary `host update apply`, the update is finished all the same: its record says what could not be done, and the next update tries again. Only a request that updates the software or the settings alone keeps the notice open under its own ID. For such a request, check `host update status --progress`. The bots can be back up while the last job change is unfinished. Wait while the original worker is running. When status advises continuation, run `host update continue --expected-request UUID` with the original request ID. This verifies the committed settings and finishes only the outstanding notice, without restarting the bots again. If the updater cannot verify ownership, inspect the original installation. The version that came with #4183 keeps the notice open after an ordinary update as well: on a computer that still runs it, the same `continue` is needed once before the next update.
+**If the restart notice is incomplete**, a request with a software or settings selection keeps the notice open under its own ID. Older records without that selection can report a failure separately. For such a request, check `host update status --progress`. The bots can be back up while the last job change is unfinished. Wait while the original worker is running. When status advises continuation, run `host update continue --expected-request UUID` with the original request ID. This verifies the committed settings and finishes only the outstanding notice, without restarting the bots again. If the updater cannot verify ownership, inspect the original installation.
 
 **Once, on a computer set up with a version from before #3699:** with the team running, run this right before the `host update apply` that brings #3699 in. INSTALLATION is `update.installation` in `host update status`.
 

@@ -293,7 +293,13 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
     placement = snapshot.get("supervision")
     if placement is None:
         raise UpdateError("current configuration has no committed native placement")
-    return {"directory": placement["directory"], "revision": snapshot["revision"]}
+    result = {"directory": placement["directory"], "revision": snapshot["revision"],
+              "publication": snapshot["fingerprint"]}
+    if record and record.get("declined_render") and record.get("publication_basis"):
+        from .supervision_inventory import Adapter
+        from .update_job import observe_restart_notice
+        result["restart_notice"] = observe_restart_notice(installation, Adapter(package), Path(placement["directory"]))
+    return result
 
 
 def _authorize(store, installation, package, record, proposed, args):

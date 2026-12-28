@@ -4744,6 +4744,18 @@ def test_an_update_without_a_commit_takes_the_newest_version_that_passed(
                      rf"{re.escape(waiting)}$", said, re.M), said
 
 
+def test_software_selection_requires_a_verified_main_line_pointer(update, tmp_path, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    for marker in ("", "invalid", commits["inner"], "0" * 40):
+        name(marker + "\n")
+        with pytest.raises(UpdateError, match="tested version"):
+            updater._fetch_prepared_target(installation, None, tested_only=True)
+    name(commits["merge"] + "\n")
+    assert updater._fetch_prepared_target(installation, None, tested_only=True) == commits["merge"]
+
+
 NO_BRANCH = "Which version passed every test could not be read from the source."
 NONE_NAMED = "No newer version is known to have passed every test."
 

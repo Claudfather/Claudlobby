@@ -251,6 +251,7 @@ class Case:
         (source / "claudlobby/_runtime_scripts/supervisor.sh").write_text(
             "# fixture native support\n"
         )
+        shutil.copy2(REPO / "claudlobby/git_update.py", source / "claudlobby/git_update.py")
         (source / "requirements-runtime.lock").write_bytes(LOCK)
         self.before = _commit(installation, "Current source")
         (source / "templates/candidate.txt").write_text("target bytes\n")
@@ -472,6 +473,7 @@ class Case:
                 authorized = {
                     "directory": snapshot["supervision"]["directory"],
                     "revision": snapshot["revision"],
+                    "publication": snapshot["fingerprint"],
                 }
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
@@ -560,6 +562,7 @@ class Case:
         from claudlobby import update_job
         jobs = SimpleNamespace(
             set_restart_notice=update_job.set_restart_notice,
+            observe_restart_notice=update_job.observe_restart_notice,
             _definition=lambda *_args, **_kwargs: job,
             prepare_update_job=prepare,
             bind_update_job=lambda *_args: None,
