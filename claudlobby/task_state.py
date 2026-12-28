@@ -516,6 +516,29 @@ def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
             conn.rollback()
 
 
+def read_raised_tasks(conn: sqlite3.Connection, *, fleet_uid: str) -> TaskSnapshot:
+    """The tasks of one fleet that were ever raised for a person, each with its whole history, and their issues.
+
+    No other task is read, so a break in one is not named here: the read of the whole fleet names it. A raise
+    counts for the task it names and for the task of the assignment it names, whoever recorded it, so that a
+    broken link is an issue and never a question that is silently missing. So is a raise whose task is not on
+    record.
+    """
+    raises = _rows(conn, "SELECT work_item_id, assignment_id, fleet_uid FROM events"
+                         " WHERE kind='task' AND event='escalated'")
+    linked = _related(conn, "assignments", "assignment_id", {row["assignment_id"] for row in raises} - {None})
+    named = {row["work_item_id"] for row in (*raises, *linked)}
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids=named)
+    on_record = {row["work_item_id"] for row in _related(conn, "work_items", "work_item_id", named)}
+    missing = {row["work_item_id"] for row in raises if row["fleet_uid"] == fleet_uid} - on_record
+    if not missing:
+        return snapshot
+    orphans = [row for row in _related(conn, "events", "work_item_id", missing, task_events=True)
+               if row["fleet_uid"] == fleet_uid]
+    return replace(snapshot, issues=snapshot.issues + _reduce(
+        snapshot.schema_version, fleet_uid, [], [], {}, [], [], orphans, []).issues)
+
+
 def _reduce(version, fleet, rows, assignment_rows, known_assignments,
             event_rows, orphan_assignments, orphan_events, orphan_history, moves=None):
     events = tuple(task_event_from_row(row) for row in event_rows)
