@@ -946,17 +946,19 @@ seed_checkout_mcp_trust() {
     fi
 }
 
-# seed_all_checkouts <bot_dir>
+# seed_all_checkouts <bot_dir> [verified_allowlist_json]
 # Seed every projects/ checkout under a bot home with the bot composed MCP-trust
 # allowlist (see seed_checkout_mcp_trust). Reads the allowlist once. No-ops
 # cleanly when the bot has no projects/ dir, no checkouts, or nothing to trust.
 seed_all_checkouts() {
-    local bot_dir="$1" repo allowlist
+    local bot_dir="$1" repo allowlist="${2:-}"
     [ -d "$bot_dir/projects" ] || return 0
     # Bash 3.2 can fire the inherited ERR trap inside a substitution even
     # though the assignment is guarded. A missing allowlist is an expected
     # verdict, so guard the helper at the point where it returns that verdict.
-    allowlist="$(_home_mcp_allowlist "$bot_dir" || true)"
+    if [ -z "$allowlist" ]; then
+        allowlist="$(_home_mcp_allowlist "$bot_dir" || true)"
+    fi
     [ -n "$allowlist" ] || return 0
     for repo in "$bot_dir"/projects/*/; do
         [ -d "$repo/.git" ] || continue

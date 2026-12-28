@@ -22,8 +22,12 @@ native_admission() {
         exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock" || return 7
     fi
     local git_rc
-    if "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-shell acquire \
-        9 "$$" "$operation" "$BOT_DIR" "${BOT_SERVICE:-}" "${FLEET_NAME:-}" "$LIB_DIR"; then
+    # During restore only, the launcher returns the approved checkout allowlist.
+    if _NATIVE_ADMISSION_MCP=$(
+        export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+        exec "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-shell acquire \
+            9 "$$" "$operation" "$BOT_DIR" "${BOT_SERVICE:-}" "${FLEET_NAME:-}" "$LIB_DIR"
+    ); then
         if [ "${2:-}" = recheck ]; then return 0; fi
     else
         git_rc=$?

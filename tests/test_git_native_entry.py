@@ -442,37 +442,63 @@ read -r finish
     return installation, directory, environment, start
 
 
-@pytest.mark.parametrize("cut", ["before", "during"])
+@pytest.mark.parametrize("cut", ["before", "during", "account", "verified"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
+    from claudlobby.config_plan import ConfigPlanBuilder
+
     installation, directory, _, start = native_shell
     _, _, snapshot, save, _, _ = native
+    account = installation.data_root.parent / "approved-account/settings.json"
+    account.parent.mkdir()
+    account.write_bytes(b"{}")
+    builder = ConfigPlanBuilder(installation.data_root, ("example",), effects={})
+    builder.input(account)
+    rendered = builder.freeze(snapshot["revision"])
+    checkout = directory / "projects/example"
+    (checkout / ".git").mkdir(parents=True)
+    trust = checkout / ".claude/settings.local.json"
+    trust.parent.mkdir()
+    original = b'{"enabledMcpjsonServers":["prior"]}'
+    trust.write_bytes(original)
     settings = directory / ".claude/settings.local.json"
     settings.parent.mkdir()
-    settings.write_bytes(b"{}")
+    settings.write_bytes(b'{"enabledMcpjsonServers":["reviewed"]}')
     settings.chmod(0o600)
     snapshot["owned_outputs"].append({"target": str(settings), "state": {
         "kind": "file", "mode": 0o600, "sha256": hashlib.sha256(settings.read_bytes()).hexdigest()}})
     save()
     (installation.data_root / "state/update.json").write_text(json.dumps({
         "schema": 1, "maintenance": False, "phase": "restore", "update_intent": "software",
-        "config_committed": True, "candidate_config": snapshot, "publication": {"rows": []}}))
+        "config_fingerprint": rendered.fingerprint, "config_committed": True,
+        "candidate_config": snapshot, "publication": {"rows": []}}))
+    other = b'{"enabledMcpjsonServers":["unreviewed"]}'
     if cut == "before":
-        settings.write_bytes(b"competing edit")
-    process = start(body="""set -euo pipefail
-_lc_cleanup() { :; }
+        settings.write_bytes(other)
+    # Execute both checks and the real checkout writer in the order used by startup.
+    scripts = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
+    steps = [line for line in (scripts / "start-bot.sh").read_text().splitlines()
+             if line.startswith(("seed_all_checkouts ", "native_admission start-bot recheck"))]
+    assert len(steps) == 2
+    process = start(ACCOUNT=str(account.parent), COMMON=str(scripts / "lib-common.sh"), body="""set -euo pipefail
+. "$COMMON"
 . "$LIB_DIR/runtime-admission.sh"
+CLAUDE_CONFIG_DIR="$ACCOUNT"
 native_admission start-bot
 touch "$CLAUDLOBBY_ROOT/acquired"
 read -r proceed
-native_admission start-bot recheck
-echo spawned
-""")
-    if cut == "during":
+""" + "\n".join(steps) + "\necho spawned\n")
+    if cut != "before":
         _await_native_shell(process, installation.data_root / "acquired")
-        settings.write_bytes(b"competing edit")
+        if cut != "verified":
+            (account if cut == "account" else settings).write_bytes(other)
     output, errors = process.communicate("ready\n", timeout=10)
-    assert process.returncode and "spawned" not in output and "settings changed" in errors, (output, errors)
-    assert settings.read_bytes() == b"competing edit"
+    if cut == "verified":
+        assert process.returncode == 0 and "spawned" in output, errors
+        assert json.loads(trust.read_bytes())["enabledMcpjsonServers"] == ["reviewed"]
+    else:
+        assert trust.read_bytes() == original
+        assert process.returncode and "spawned" not in output and "settings changed" in errors, (output, errors)
+        assert (account if cut == "account" else settings).read_bytes() == other
 
 
 def _await_native_shell(process, marker):

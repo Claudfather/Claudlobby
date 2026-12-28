@@ -166,14 +166,6 @@ seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_pro
 clone_project_copies "$BOT_DIR" || true
 # --- end project copies --------------------------------------------------------
 
-# --- Pre-trust MCP servers in this bot dev checkouts -------------------------
-# Seed each projects/ checkout with this bot composed MCP allowlist so a `claude`
-# session rooted there boots clean instead of stalling on the MCP-server-trust
-# prompt (see seed_all_checkouts). Re-seeds each start to track allowlist
-# changes. Idempotent, fail-closed; never blocks boot.
-seed_all_checkouts "$BOT_DIR" || true
-# --- end MCP checkout pre-trust ----------------------------------------------
-
 # Tmux session name: use the bot directory slug (always lowercase) rather
 # than BOT_NAME (display name, potentially mixed-case from fleet.yaml).
 # Dispatch and monitoring scripts target sessions by this slug.
@@ -464,6 +456,9 @@ seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_pro
 
 # Startup may have waited on the boot lock and plugins since admission.
 native_admission start-bot recheck
+# A refused restore must leave checkout permissions alone. Use only the
+# approved list returned by that check when restoring.
+seed_all_checkouts "$BOT_DIR" "${_NATIVE_ADMISSION_MCP:-}" || true
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse

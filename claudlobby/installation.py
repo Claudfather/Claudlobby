@@ -1348,7 +1348,7 @@ def _native_shell(installation, arguments, environment):
         fd = _native_lock(installation, inherited=fd)
         try:
             directory = _path(Path(directory))
-            update = _check_maintenance(installation, native=True, bot_directory=directory)
+            update = _check_maintenance(installation, native=True)
             if (operation not in {"start-bot", "keepalive"} or native != str(installation.native)
                     or environment.get("CLAUDLOBBY_NATIVE_DIR") != native):
                 raise ValueError()
@@ -1392,6 +1392,9 @@ def _native_shell(installation, arguments, environment):
             python = installation.environment / "bin/python"
             if python.parent.resolve() != python.parent or not python.is_file() or not os.access(python, os.X_OK):
                 raise InstallationError("recorded runtime Python is unavailable")
+            if operation == "start-bot" and _restoring_settings(update):
+                allow = _restored_start(installation, update, directory, environment)
+                print(json.dumps(allow, separators=(",", ":")))
             return 0
         except BaseException:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1644,14 +1647,46 @@ def _check_restored_file(path, expected, label):
     try:
         with open(_path(path), "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
             mode = os.fstat(stream.fileno()).st_mode
-            if not stat.S_ISREG(mode) or expected != {
-                    "kind": "file", "mode": stat.S_IMODE(mode), "sha256": hashlib.sha256(stream.read()).hexdigest()}:
+            content = stream.read() if stat.S_ISREG(mode) else None
+            if content is None or expected != {
+                    "kind": "file", "mode": stat.S_IMODE(mode), "sha256": hashlib.sha256(content).hexdigest()}:
                 raise FencedError(f"{label} changed during restore; inspect the original update")
+            return content
     except OSError as exc:
         raise FencedError(f"cannot verify {label} during restore") from exc
 
 
-def _check_maintenance(installation: Installation, *, native=False, bot_directory=None) -> dict | None:
+def _restoring_settings(record):
+    return record and record.get("update_intent") and (
+        record["phase"] == "restore" or record["phase"] == "done" and record.get("health_errors"))
+
+
+def _restored_start(installation, record, directory, environment):
+    """Recheck the selected account and return only the checkout grants from verified bytes."""
+    render = installation.data_root / "state/update-work/render/render.json"
+    raw = _path(render).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record["config_fingerprint"]:
+        raise FencedError("cannot verify the approved settings during restore")
+    account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
+    policy = json.loads(raw)["inputs"][str(account)]["state"]
+    if str(account.resolve()) != policy["resolved"]:
+        raise FencedError("account settings changed during restore")
+    if policy["node"]["kind"] != "absent" or account.exists() or account.is_symlink():
+        _check_restored_file(account, policy["node"], "account settings")
+
+    allow = None
+    for output in record["candidate_config"]["owned_outputs"]:
+        path, expected = Path(output["target"]), output["state"]
+        if expected["kind"] == "file" and path.is_relative_to(directory):
+            content = _check_restored_file(path, expected, "bot settings")
+            if path == directory / ".claude/settings.local.json":
+                allow = json.loads(content).get("enabledMcpjsonServers", [])
+    if not isinstance(allow, list):
+        raise FencedError("cannot verify checkout permissions during restore")
+    return allow
+
+
+def _check_maintenance(installation: Installation, *, native=False) -> dict | None:
     record = installation.data_root / "state/update.json"
     try:
         if record.is_symlink() or record.parent.resolve() != record.parent:
@@ -1666,8 +1701,7 @@ def _check_maintenance(installation: Installation, *, native=False, bot_director
             raise InstallationError("maintenance record has an unsupported schema")
         if payload["maintenance"]:
             raise InstallationError("maintenance is active; use host update status or recovery")
-        if native and payload.get("update_intent") and (
-                payload["phase"] == "restore" or payload["phase"] == "done" and payload.get("health_errors")):
+        if native and _restoring_settings(payload):
             # A reboot can reload a resident service before the restore loop
             # runs. Check shared access at actual launch, even after a lost reply.
             current = _committed_snapshot(installation)
@@ -1679,10 +1713,6 @@ def _check_maintenance(installation: Installation, *, native=False, bot_director
             for row in payload["publication"]["rows"]:
                 if row.get("shared"):
                     _check_restored_file(Path(row["target"]), outputs.get(row["target"]), "channel access")
-            if bot_directory is not None:
-                for target, expected in outputs.items():
-                    if expected["kind"] == "file" and Path(target).is_relative_to(bot_directory):
-                        _check_restored_file(Path(target), expected, "bot settings")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
         return payload
