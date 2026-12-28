@@ -36,7 +36,10 @@ TALK = "● Done.\n" + BOX
 # What tmux answers: the window is the one in the file, once this many waits are over.
 TMUX = """#!/bin/sh
 echo "$*" >> "$HOME/tmux"
-case "$*" in *capture-pane*) [ "$(wc -l < "$HOME/naps")" -lt "$(cat "$HOME/drawn-after")" ] || cat "$HOME/window" ;; esac
+case "$*" in
+*capture-pane*) [ "$(wc -l < "$HOME/naps")" -lt "$(cat "$HOME/drawn-after")" ] || cat "$HOME/window" ;;
+*has-session*) [ ! -e "$HOME/gone" ] ;;
+esac
 """
 # Only a wait moves the clock, one second each, so a slow machine changes nothing.
 CLOCK = ('sleep() { echo >> "$HOME/naps"; }; '
@@ -187,19 +190,68 @@ def test_a_window_at_no_such_screen_is_logged_as_before(tmp_path, bot):
         "t STARTUP — NOT SENT: the input box already held text, or a menu held the screen; no payload or Enter was sent"]
 
 
-def test_a_start_whose_window_cannot_be_read_ends_and_says_so(tmp_path, bot):
-    """The session is there and its window gives no answer: the prompt is not typed blind, and the start ends."""
+def start_unread(tmp_path, bot, *, at_wait=":", stand_in=""):
+    """A new conversation with a saved handoff, in a window that gives no answer: start-bot.sh's own lines from its
+    first prompt through its alert. Returns what they say, and the startup log."""
+    text = LIB_COMMON.with_name("start-bot.sh").read_text()
+    lines = text[text.index('\nfresh_session_resume "$_native_mode"'):text.index("\n# Verify the Telegram inbound bridge")]
     (tmp_path / "home/window").unlink()
+    (tmp_path / "home/tmux").touch()
+    (bot / ".claude").mkdir(exist_ok=True)
+    (bot / ".claude/session.md").write_text("Half done.\n")
     r = shell(tmp_path, bot, f"""set -euo pipefail; true
         {ERRORS} install_error_trap "$2"
-        emit_fleet_event() {{ echo "$1 $3"; }}; ts_iso() {{ echo t; }}
+        sleep() {{ echo >> "$HOME/naps"; {at_wait}; }}; ts_iso() {{ echo t; }}
+        emit_fleet_event() {{ echo "$1 $3"; }}; emit_failure_alert() {{ echo "alert $2: $3"; }}
+        {stand_in}
         trap 'echo "ended $?"; exit 0' EXIT
-        _startup_send "$2" b1 b1 "$2/logs/startup.log" 1 startup STARTUP "carry on"
+        BOT_DIR=$2 BOT_ID=b1 BOT_NAME=b1 TMUX_SESSION=b1 TMUX_SOCKET=b1 LIB_DIR=$2/none LOG=$2/logs/startup.log
+        _native_mode=fresh _native_session_id="" _PANE_READY_TICKS_BOOT=1
+        SESSION_RESUME_COMMAND="read the handoff" STARTUP_PROMPT="carry on"
+        {lines}
         echo "went on" """)
-    assert r.stdout.splitlines() == ['send_miss {"session":"b1","reason":"recipient-unreadable"}', "ended 1"]
-    assert (bot / "logs/startup.log").read_text() == (
-        "t STARTUP — NOT SENT: the screen could not be read twice; nothing was typed\n")
     assert "send-keys" not in (tmp_path / "home/tmux").read_text()
+    return r.stdout.splitlines(), (bot / "logs/startup.log").read_text().splitlines()
+
+
+MISS = 'send_miss {"session":"b1","reason":"recipient-unreadable"}'
+RESUME = "t RESUME — injecting resume command [unverifiable; fresh session]: read the handoff"
+UNREAD = "NOT SENT: the screen could not be read; nothing was typed"
+AT = 'n=$(($(wc -l < "$HOME/naps")))'
+
+
+def unread_alert(prompts):
+    return (f"alert start_pane_unreadable: b1 was started, but its screen could not be read, so the start did not send "
+            f"{prompts}. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty "
+            "prompt, write to the bot.")
+
+
+@pytest.mark.parametrize("at_wait", [":", f'{AT}; [ $n != 2 ] || touch "$HOME/gone"; [ $n != 3 ] || rm "$HOME/gone"'],
+                         ids=["the session is there", "the session is missed once"])
+def test_a_start_whose_window_stays_unreadable_goes_on_and_says_so_once(tmp_path, bot, at_wait):
+    """Nothing is typed blind. The first prompt waits ten looks, the second none, and one alert names both."""
+    said, log = start_unread(tmp_path, bot, at_wait=at_wait)
+    assert said == [MISS, MISS, unread_alert("its resume command or its startup prompt"), "went on", "ended 0"]
+    assert log == [RESUME, f"t RESUME — {UNREAD}", f"t STARTUP — {UNREAD}"]
+    # Each of the two sends has one tick between its own two looks.
+    assert naps(tmp_path) == 10 + 2
+    assert not (tmp_path / "home/errors").exists()
+
+
+def test_the_alert_names_only_the_prompt_that_was_not_sent(tmp_path, bot):
+    said, log = start_unread(tmp_path, bot, stand_in="""pane_send_verified() {
+            case "$3" in "set +H; "*) echo "sent $3"; return 0 ;; esac
+            _PANE_SEND_WHY=recipient-unreadable; return 4; }""")
+    assert said == ["sent set +H; carry on", unread_alert("its resume command"), "went on", "ended 0"]
+    assert log == [RESUME, f"t RESUME — {UNREAD}"]
+
+
+def test_a_start_whose_session_is_gone_ends(tmp_path, bot):
+    (tmp_path / "home/gone").touch()
+    said, log = start_unread(tmp_path, bot)
+    assert said == [MISS, "ended 1"]
+    assert log == [RESUME, "t RESUME — NOT SENT: the session is gone, so the start ends"]
+    assert naps(tmp_path) == 1 + 2
 
 
 LOG_WAIT = CLOCK + f'wait_bridge_ready "$2" 7 {FENCE} || echo "$? $WAIT_BRIDGE_READY_OUTCOME"'

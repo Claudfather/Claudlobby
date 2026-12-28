@@ -674,6 +674,10 @@ rm -f "${_starting:-}" 2>/dev/null || true
 # Mark bot as idle in fleet-state — non-fatal if helper is missing or fails
 [ -x "$LIB_DIR/fleet-state-update.sh" ] && "$LIB_DIR/fleet-state-update.sh" "$BOT_NAME" "idle" || true
 
+# A start that could not read the bot's screen went on without its prompts (_startup_send). One FLEET ALERT says so
+# (emit_failure_alert: a plane event, the manager pane, Telegram). It comes once messages may follow, so it delays none.
+start_unread_alert "$BOT_DIR" || true
+
 # Verify the Telegram inbound bridge actually spawned (Phase 3b/3c). The readiness
 # wait above (poll 1) already blocked up to RC_READY_TIMEOUT_S on the SAME
 # bridge_state==up predicate, so this verify does NOT re-wait — it runs a single

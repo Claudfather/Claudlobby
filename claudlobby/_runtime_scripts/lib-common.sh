@@ -5782,18 +5782,58 @@ fresh_session_resume() {
     _startup_send "$bot_dir" "$socket" "$session" "$log" "$ticks" resume RESUME "$command"
 }
 
+# _startup_send <bot_dir> <socket> <session> <log> <ticks> <kind> <label> <text>
+# One of a start's two prompts. A send that can't read the screen types nothing, so the start may look again: once a
+# second, _START_LOOKS times at most, and at a good look it sends again. After that it gives up: the log says NOT SENT,
+# the start goes on as it does for a box with text, and start_unread_alert tells the lead. The other prompt is then
+# tried once, with no second wait. A session that is gone ends the start.
+_START_LOOKS=10
+_START_UNREAD=""
 _startup_send() {
     local bot_dir="$1" socket="$2" session="$3" log="$4" ticks="$5" kind="$6" label="$7" text="$8"
-    local started rc=0 note
+    local started rc=0 note looks=0 gone=0 prompt="its startup prompt"
     started="$(inject_stamp "$bot_dir" "$kind" sending)"
     PANE_READY_TICKS="$ticks" pane_send_verified "$socket" "$session" "$text" || rc=$?
+    while [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-unreadable ] && [ -z "$_START_UNREAD" ] &&
+        [ "$looks" -lt "$_START_LOOKS" ] && [ "$gone" -lt 2 ]; do
+        sleep 1
+        looks=$((looks + 1))
+        # The two looks that a send takes before its first key.
+        if pane_capture "$socket" "$session" >/dev/null 2>&1 &&
+            bot_tmux "$socket" display-message -p -t "$session" '#{pane_in_mode}' >/dev/null 2>&1; then
+            rc=0 gone=0
+            PANE_READY_TICKS="$ticks" pane_send_verified "$socket" "$session" "$text" || rc=$?
+        elif check_tmux_session "$session" "$socket"; then
+            gone=0
+        else
+            gone=$((gone + 1))
+        fi
+    done
     inject_stamp "$bot_dir" "$kind" done "$rc" "$started" >/dev/null
     if [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-first-use ] &&
         note=$(trap - ERR; first_use_note "$socket" "$session"); then
         printf '%s %s — NOT SENT: %s\n' "$(ts_iso)" "$label" "$note" >> "$log"
         return 0
     fi
-    boot_send_settled "$label" "$rc" "$log" "$_PANE_SEND_WHY"
+    if [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-unreadable ]; then
+        if ! check_tmux_session "$session" "$socket"; then
+            printf '%s %s — NOT SENT: the session is gone, so the start ends\n' "$(ts_iso)" "$label" >> "$log"
+            return 1
+        fi
+        printf '%s %s — NOT SENT: the screen could not be read; nothing was typed\n' "$(ts_iso)" "$label" >> "$log"
+        [ "$kind" != resume ] || prompt="its resume command"
+        _START_UNREAD="${_START_UNREAD:+$_START_UNREAD or }$prompt"
+        return 0
+    fi
+    boot_send_settled "$label" "$rc" "$log"
+}
+
+# start_unread_alert <bot_dir>
+# One FLEET ALERT for a start that gave up on a screen it could not read, naming each prompt it did not send.
+start_unread_alert() {
+    [ -n "$_START_UNREAD" ] || return 0
+    emit_failure_alert "$(dirname "$1")" "start_pane_unreadable" \
+        "${BOT_ID:-${1##*/}} was started, but its screen could not be read, so the start did not send $_START_UNREAD. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty prompt, write to the bot."
 }
 
 # Only a genuinely new native session receives the authored startup prompt.
@@ -6512,15 +6552,14 @@ inject_stamp() {
     return 0
 }
 
-# boot_send_settled <label> <rc> <log> [why]
+# boot_send_settled <label> <rc> <log>
 # Says how one of start-bot's two boot sends ended, in its startup log. rc 3 is
 # pane_send_verified's "not submitted" (#1236): the box never showed the
 # payload, or still held it after the last Enter. The bot is up and that prompt
 # was not submitted, so the boot goes on and the log says so (send_unsubmitted
 # records which on the plane, and the send's stderr line says it too). rc 4
 # means existing input refused the send without any new keystrokes; log NOT
-# SENT and also continue, leaving the existing text untouched. A 4 whose <why>
-# is recipient-unreadable is a failure: nobody can see whether the bot is up. Any
+# SENT and also continue, leaving the existing text untouched. Any other
 # failure is returned, so under the caller's set -e and error trap it ends the
 # boot as the unguarded send used to. Here rather than in start-bot.sh
 # because a test runs start-bot's injection branches against this file alone.
@@ -6530,11 +6569,7 @@ boot_send_settled() {
         3) printf '%s %s — NOT SUBMITTED: the input box never showed it, or still held it after the last Enter (#1236)\n' \
                "$(ts_iso)" "$1" >> "$3"
            return 0 ;;
-        4) if [ "${4:-}" = recipient-unreadable ]; then
-               printf '%s %s — NOT SENT: the screen could not be read twice; nothing was typed\n' "$(ts_iso)" "$1" >> "$3"
-               return 1
-           fi
-           printf '%s %s — NOT SENT: the input box already held text, or a menu held the screen; no payload or Enter was sent\n' \
+        4) printf '%s %s — NOT SENT: the input box already held text, or a menu held the screen; no payload or Enter was sent\n' \
                "$(ts_iso)" "$1" >> "$3"
            return 0 ;;
         *) return "$2" ;;

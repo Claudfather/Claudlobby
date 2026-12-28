@@ -1721,7 +1721,7 @@ echo "=== a send that cannot read the screen looks once more, then types nothing
 # The send's own ticks are written down and not waited; every other wait is real.
 sleep() {
     case "${FUNCNAME[1]}" in
-        *pane_*) printf 'sleep:%s\n' "${1:-}" >> "$ORDER_LOG" ;;
+        *pane_*|_startup_send) printf 'sleep:%s\n' "${1:-}" >> "$ORDER_LOG" ;;
         *) command sleep "$@" ;;
     esac
 }
@@ -1762,26 +1762,35 @@ rm "$CLAUDLOBBY_ROOT/state/stop-requests/sock.json"
 r=$(sent 'NEW PAYLOAD' "$FIXTURES/menu-option.txt"; DISPLAY_ANSWERS=$'0 0\nx' sent 'NEW PAYLOAD' $FREE)
 assert_eq "a menu, then a send that is typed and not submitted: no reason is left" $'0 4 [recipient-menu-open]\n1 3 []' "$r"
 
-echo "=== a start whose screen cannot be read twice ends, with a line of its own ==="
-# start <fixture...> -> "<send-keys calls> <rc>", then its log, then whether it
-# looked for a first-use screen: only a send that met one says so.
+echo "=== a start whose screen cannot be read looks again, then goes on without its prompt ==="
+# start <fixture...> -> "<send-keys calls> <rc>", then what the start's alert will
+# name, then its log, then whether it looked for a first-use screen: only a send
+# that met one says so. waits -> how often it waited a second to look again.
+waits() { grep -c '^sleep:1$' "$ORDER_LOG" || true; }
 start() {
     local log="$TMPD/started.log"
     : > "$log"; rm -f "$TMPD/asked"; _send_prep "$@"
     ( ts_iso() { printf t; }; first_use_note() { : > "$TMPD/asked"; return 1; }
       rc=0; _startup_send "$TMPD" sock "$SYNTH_ID" "$log" "$PANE_READY_TICKS" startup STARTUP 'NEW PAYLOAD' 2>/dev/null || rc=$?
-      printf '%s %s\n' "$(wc -l < "$SENT_LOG" | tr -d ' ')" "$rc" )
+      printf '%s %s\n' "$(wc -l < "$SENT_LOG" | tr -d ' ')" "$rc"
+      [ -z "$_START_UNREAD" ] || printf 'alert: %s\n' "$_START_UNREAD" )
     cat "$log"; [ ! -e "$TMPD/asked" ] || echo asked
 }
 HELD_LINE='t STARTUP — NOT SENT: the input box already held text, or a menu held the screen; no payload or Enter was sent'
-r=$(FAIL_LOCKED_CAPTURE=2 start $FREE)
-assert_eq "two looks fail: nothing is typed, the log says so, and the start ends" \
-    $'0 1\nt STARTUP — NOT SENT: the screen could not be read twice; nothing was typed' "$r"
+r=$(FAIL_LOCKED_CAPTURE=2 start "$HINT" "$HINT" $FREE)
+assert_eq "two looks fail, the next is good: the prompt is typed and submitted" "2 0" "$r"
+assert_eq "...after one wait" "1" "$(waits)"
+r=$(DISPLAY_ANSWERS=$'x\nx' start "$HINT" "$HINT" $FREE)
+assert_eq "two mode looks fail, the next is good: the same" "2 0 1" "$r $(waits)"
+r=$(FAIL_LOCKED_CAPTURE=99 start "$HINT")
+assert_eq "every send finds it unreadable: nothing is typed, the log says so, and the start goes on" \
+    $'0 0\nalert: its startup prompt\nt STARTUP — NOT SENT: the screen could not be read; nothing was typed' "$r"
+assert_eq "...after ten waits" "10" "$(waits)"
 r=$(start $(rep "$PANE_READY_TICKS" "$FIXTURES/predraw-empty.txt") | head -1)
 assert_eq "a blank screen is a good look: the prompt is typed" "1 0" "$r"
 r=$(start "$FIXTURES/input-stuck-literal.txt"); assert_eq "a held box: the start goes on, as before" $'0 0\n'"$HELD_LINE" "$r"
 r=$(start "$FIXTURES/first-use-security-notes.txt"); assert_eq "a first-use screen: its note is asked for" $'0 0\n'"$HELD_LINE"$'\nasked' "$r"
-unset -f sleep sent before_typing said misses start
+unset -f sleep sent before_typing said misses start waits
 
 echo "=== $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
