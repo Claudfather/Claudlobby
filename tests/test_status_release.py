@@ -112,6 +112,26 @@ def test_a_bot_without_a_session_and_a_reader_that_shows_no_process_read_none(mo
         assert [bs.release for bs in collect_fleet_status(mock_fleet, mock_paths, processes=False)] == [None, None]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_bots_with_one_program_share_one_look_up(mock_fleet, mock_paths, monkeypatch, no_color, fails):
+    asked = []
+
+    def look(root, installation, library, given):
+        asked.append(given)
+        if fails:
+            raise OSError("x")
+
+    monkeypatch.setattr(nothing_to_do, "_claude", look)
+    running(monkeypatch)
+    read(mock_fleet, mock_paths)
+    assert asked == [""]
+
+    asked.clear()
+    mock_fleet.bots["bob"].env["CLAUDE_BIN"] = "/opt/bob/claude"
+    read(mock_fleet, mock_paths)
+    assert asked == ["", "/opt/bob/claude"]
+
+
 @pytest.mark.parametrize("old, new, change", [("7.1.9", "7.1.10", "newer"), ("7.2.0", "7.1.358", "older")])
 def test_releases_are_ordered_as_numbers(old, new, change):
     assert session_release._change(old, new) == change

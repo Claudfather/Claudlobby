@@ -42,14 +42,11 @@ def _change(running: str, next_start: str) -> str:
     return "newer" if new > old else "older" if new < old else "same"
 
 
-def _next_start(doctor, name, bot, paths) -> tuple[str | None, str | None]:
-    """``(release, None)``, or ``(None, why)``."""
+def _look_up(paths, program: str | None) -> tuple[str | None, str | None]:
+    """The release in the path of the program that a start takes, given the bot's ``CLAUDE_BIN``."""
     from . import nothing_to_do
 
     try:
-        program, known = doctor.program_of(name, bot, paths)
-        if not known:
-            return None, ONLY_ITS_SHELL
         installation = paths.package.installation
         found = nothing_to_do._claude(paths.root, installation.directory if installation else "",
                                       paths.lib / "lib-common.sh", program or "")
@@ -61,11 +58,26 @@ def _next_start(doctor, name, bot, paths) -> tuple[str | None, str | None]:
     return (named[-1], None) if named else (None, NOT_NAMED)
 
 
+def _next_start(doctor, name, bot, paths, looked_up: dict) -> tuple[str | None, str | None]:
+    """``(release, None)``, or ``(None, why)``. A look-up depends on the bot only through its program, so
+    ``looked_up`` keeps one answer for each program, a failed one too."""
+    try:
+        program, known = doctor.program_of(name, bot, paths)
+    except Exception:
+        return None, NOT_LOOKED_UP
+    if not known:
+        return None, ONLY_ITS_SHELL
+    if program not in looked_up:
+        looked_up[program] = _look_up(paths, program)
+    return looked_up[program]
+
+
 def read(fleet, paths, names: list[str]) -> dict[str, SessionRelease]:
     """Those of ``names`` that run Claude Code. What could not be read is None with its reason."""
     from .claude_doctor import ClaudeCode
 
     doctor = ClaudeCode(paths)
+    looked_up: dict = {}
     out = {}
     for name in names:
         bot = fleet.bots[name]
@@ -73,7 +85,7 @@ def read(fleet, paths, names: list[str]) -> dict[str, SessionRelease]:
             continue
         told, running = native_session.running_version(paths.bot_runtime(name))
         reason = None if told else GONE if told is False else NOT_TOLD
-        next_start, next_reason = _next_start(doctor, name, bot, paths)
+        next_start, next_reason = _next_start(doctor, name, bot, paths, looked_up)
         change = _change(running, next_start) if running and next_start else None
         out[name] = SessionRelease(running, reason, next_start, next_reason, change)
     return out
