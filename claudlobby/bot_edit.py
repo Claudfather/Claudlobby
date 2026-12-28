@@ -244,6 +244,22 @@ def _reader(builder):
     return lambda file: builder.contents[builder.changes[str(file)].after["sha256"]]
 
 
+def _only_named(before, after, line):
+    """Whether a bot is told the same ``after`` as ``before``, but for the ``line`` that says what people call the new one.
+    The first typed name of a team brings the sentence above the names with it, and no other line."""
+    from .composer import NAMES_SAID
+
+    was, now = before.decode().split("\n"), after.decode().split("\n")
+    if line and now != was and NAMES_SAID in now:
+        first, named = now.index(NAMES_SAID), NAMES_SAID in was
+        at = first + 1
+        while named and at < len(now) and now[at] != line and now[at].startswith("  - "):
+            at += 1
+        if now[at:at + 1] == [line]:
+            now = now[:at if named else first] + now[at + 1:]
+    return now == was
+
+
 def _said(rules, lines, name):
     """The card's lines for these rules, each once. Raises for a rule that no line is about."""
     if left := set(rules).difference(*(known for _, known in lines)):
@@ -251,10 +267,9 @@ def _said(rules, lines, name):
     return [line for line, known in lines if known & set(rules)]
 
 
-#: Lines of ``bot.conf`` that say nothing of what a bot may do: its file's digest, and where a team is told how to share the
-#: work also its first words and its projects.
-_CONF = (b"export FLEET_MANIFEST_SHA256=",)
-_GROWN_CONF = (*_CONF, b"STARTUP_PROMPT=", b"export PROJECT_TIER_", b"export PROJECT_REPOS_", b"export GIT_CONFIG_GLOBAL=",
+#: Lines of ``bot.conf`` that say nothing of what a bot may do, where a team is told how to share the work: its first words and
+#: its projects.
+_GROWN_CONF = (b"STARTUP_PROMPT=", b"export PROJECT_TIER_", b"export PROJECT_REPOS_", b"export GIT_CONFIG_GLOBAL=",
                b"export CLAUDLOBBY_PROJECTS=", b"#")
 #: And where the new bot runs the team: who that is, and the other one's place in the start order.
 _LED_CONF = (*_GROWN_CONF, b"export MANAGER_TMUX=", b"export MANAGER_TMUX_SOCKET=", b"BOOT_PRIORITY=")
@@ -289,18 +304,19 @@ def _handed_over(before, after, home, name, folder, kept):
             _said(allow - new_allow - {OPENING_RULE}, _LED_LESS, name))
 
 
-def _gained(before, after, home, name, folder, lead, grows, kept=frozenset()):
+def _gained(before, after, home, name, folder, lead, grows, kept=frozenset(), line=None):
     """``(can, no_longer)``: what the bot in ``home`` may do more once ``name``, with its own ``folder``, is there, and what it
     may do no longer, in the card's lines, from its files as they are rendered ``before`` and ``after``. ``kept`` are the
-    denials that keep a project to its copies and its merges: they may begin for the lead with a first project. Raises for
-    a change that nobody is told of."""
+    denials that keep a project to its copies and its merges: they may begin for the lead with a first project. ``line`` is
+    what anybody else is told of the new bot where the team shares its work already: how people call it. Raises for a
+    change that nobody is told of."""
     (rest, allow, deny), (new_rest, new_allow, new_deny) = _settings(before, home), _settings(after, home)
     more, less, freed, closed = new_allow - allow, allow - new_allow, deny - new_deny, new_deny - deny
-    shut, unsaid = _shut(folder), _GROWN_CONF if grows else _CONF
+    shut, unsaid = _shut(folder), _GROWN_CONF if grows else ()
     own = {rule for rule in more if _looks_after(rule, name)}
     if (rest != new_rest or _conf(before, home, unsaid) != _conf(after, home, unsaid) or not shut <= new_deny
             or not (lead and grows) and (more != own or own and not lead or less or freed or closed != shut)
-            or not (lead or grows) and before(home / "CLAUDE.md") != after(home / "CLAUDE.md")
+            or not (lead or grows) and not _only_named(before(home / "CLAUDE.md"), after(home / "CLAUDE.md"), line)
             or less - {_PROJECT_FILES} or closed - shut - kept - {_PROJECT_FILES}):
         raise TeamAddRefused("permissions", f"With {name}, another bot's rules change in a way this can't say.", [name])
     return ([*_said(more - own, _MORE, name), *([LOOKS_AFTER] if own else ()), *_said(freed, _FREED, name)],
@@ -312,9 +328,11 @@ def _rights(prior, spliced, team, name, paths, grows, led=None):
     as ``{"bot", "can", "no_longer"}``, from the team's files as they are rendered without the bot (``prior``) and with it.
     ``led`` is the bot that ran the team until then, where the new one does from then on. One render gives one digest. What
     every bot is told is in it too."""
+    from .composer import name_line
     from .git_projects import deny_rules
 
     before, after = _reader(prior), _reader(spliced)
+    line = name_line(f"`{name}`", team.bots[name].display_name)
     homes = {bot: Path(spliced.effects["bot_paths"][f"{team.name}/{bot}"][0]) for bot in team.bots}
 
     def files(builder, home):
@@ -335,7 +353,7 @@ def _rights(prior, spliced, team, name, paths, grows, led=None):
         lead, was = bot == team.manager, files(prior, home)
         if not (lead and grows) and any(was[file] != told[bot][file] for file in GROWN_FILES if file not in TEAM_FILES):
             raise TeamAddRefused("permissions", f"With {name}, {bot}'s skills would change.", [name])
-        can, no_longer = _gained(before, after, home, name, folder, lead, grows, kept)
+        can, no_longer = _gained(before, after, home, name, folder, lead, grows, kept, line)
         if can or no_longer:
             others.append({"bot": bot, "can": can, "no_longer": no_longer})
     return _digest(json.dumps([told, others], sort_keys=True).encode()), others

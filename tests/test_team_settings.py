@@ -145,10 +145,11 @@ def test_four_things_change_on_one_card_and_what_the_bot_may_do_stays(press):
     assert after == before
     assert press.told()["settings_change"] == {"request_id": asked, "target": ENGINEER, "set": wanted, "state": "done", "busy": []}
     now = _published(press)
-    # Its instructions and its start; the lead's table names each model; every bot.conf carries the file's fingerprint.
-    assert _changed(was, now) == {("engineer", "CLAUDE.md"), ("lead", "CLAUDE.md"),
-                                  *((bot, "bot.conf") for bot in ("engineer", "lead", "reviewer"))}
+    # Its instructions and its start; the lead's table names each model; everybody is told its new name; every bot.conf
+    # carries the file's fingerprint. What any of them may do is the same.
+    assert _changed(was, now) == {(bot, file) for bot in ("engineer", "lead", "reviewer") for file in ("CLAUDE.md", "bot.conf")}
     folder = press.computer.root / "local/web-app/runtime/bots/engineer"
+    assert "  - `engineer`: Zo\u00eb" in (folder.parent / "reviewer/CLAUDE.md").read_text().split("\n")
     assert "--model haiku" in (folder / "bot.conf").read_text() and TEXT in (folder / "CLAUDE.md").read_text()
 
     # What is set already is not on the next card, and with nothing left there is none. The card says the given names.
@@ -167,7 +168,7 @@ def test_a_team_gets_a_name_and_the_next_cards_say_it(press):
     assert "names" not in press.channel.scopes[0]
     assert press.computer.case.run_job()["phase"] == "done"
     assert press.fleet()["display_name"] == "B\u00fcro am Markt"
-    assert {name for _, name in _changed(was, _published(press))} == {"bot.conf"}
+    assert _changed(was, _published(press)) == {(bot, file) for bot in ("engineer", "lead", "reviewer") for file in ("CLAUDE.md", "bot.conf")}
     plan = team_running.plan_running(press.computer.access, press.computer.case.native.package, "web-app", "stop")
     assert plan.card["names"] == {"teams": {"web-app": "B\u00fcro am Markt"}, "bots": {}}
     channel = Channel()

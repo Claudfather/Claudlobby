@@ -474,9 +474,10 @@ def test_the_names_people_see_are_beside_the_names_commands_use(staging_case, mo
         assert ("Shown as: Zoë" in capsys.readouterr().out) is (name is not None)
 
 
-def test_a_shown_name_and_a_mark_change_nothing_a_bot_is_given(staging_case):
-    """What it was made from is never where its rules, permissions or job come from. Only the checksum of an
-    edited team file differs, as after any edit."""
+def test_a_shown_name_and_a_mark_change_nothing_a_bot_may_do(staging_case):
+    """What it was made from is never where its rules, permissions or job come from, and nothing says so. Its shown
+    name is told to each bot of the team, in its instructions and nowhere else. The checksum of an edited team file
+    differs too, as after any edit."""
     fleet = context.load_context(staging_case.paths).fleet
     bot = fleet.bots["primary-worker"]
 
@@ -486,8 +487,16 @@ def test_a_shown_name_and_a_mark_change_nothing_a_bot_is_given(staging_case):
         return {name: file and file.content for name, file in files.items()}
 
     before = given()
-    bot.display_name, bot.made_from = "Zoë", "store.lead"
+    bot.made_from = "store.lead"
     assert given() == before
+    bot.display_name = "Zoë"
+    after = given()
+    assert {name for name in after if after[name] != before[name]} == {(one, "CLAUDE.md") for one in fleet.bots}
+    for name in fleet.bots:
+        own, was = after[name, "CLAUDE.md"], before[name, "CLAUDE.md"]
+        own, was = (text.decode() if isinstance(text, bytes) else text for text in (own, was))
+        added = [line for line in own.splitlines() if line not in was.splitlines()]
+        assert len(added) == 2 and added[1] == f"  - {'You (`primary-worker`)' if name == 'primary-worker' else '`primary-worker`'}: Zoë"
 
 
 def test_published_empty_host(no_team, monkeypatch, capsys):

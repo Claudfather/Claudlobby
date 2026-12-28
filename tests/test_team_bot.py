@@ -108,6 +108,10 @@ def _nothing_of(join, name):
             and not any(bot == name for _, bot, _ in _units(join)) and not any(f".{name}." in unit for unit in join.computer.case.native.states))
 
 
+def _told(join, name):
+    return (join.folder / name / "CLAUDE.md").read_text().split("\n")
+
+
 def _rules(join, name):
     rules = json.loads((join.folder / name / bot_edit.SETTINGS).read_text())["permissions"]
     return rules["allow"], rules["deny"]
@@ -115,6 +119,7 @@ def _rules(join, name):
 
 def test_a_bot_joins_on_one_card(join):
     file, was, rules = join.file.read_bytes(), _kept(join), {name: _rules(join, name) for name in ("dee", "zoe", "rhea")}
+    told = {name: _told(join, name) for name in rules}
     # What `bot add` would write for this bot.
     package = join.computer.case.native.package
     entry = one_more(wanted(), package).entry("dee")
@@ -155,11 +160,13 @@ def test_a_bot_joins_on_one_card(join):
     states = join.computer.case.native.states
     assert all(states[f"com.claudlobby.{TEAM}.{name}.service"].endswith(" active") for name in ("dee", "zoe", "rhea", "sol"))
 
-    # The others: the fingerprint of the team's file, its folder closed to each, and what the lead is told and may do.
+    # The others: its folder closed to each, and what each is told and the lead may do.
     now = _kept(join)
     assert now.keys() - was.keys() == {key for key in now if key[0] == "sol"} and was.keys() <= now.keys()
-    assert {key for key in was if was[key] != now[key]} == {("dee", "CLAUDE.md"), *(
-        (name, file) for name in rules for file in ("bot.conf", bot_edit.SETTINGS))}
+    assert {key for key in was if was[key] != now[key]} == {(name, file) for name in rules for file in ("CLAUDE.md", bot_edit.SETTINGS)}
+    for name in ("rhea", "zoe"):
+        gained = [line for line in _told(join, name) if line not in told[name]]
+        assert gained == ["  - `sol`: Sol"] and [line for line in _told(join, name) if line not in gained] == told[name]
     for name, (allow, deny) in rules.items():
         new_allow, new_deny = _rules(join, name)
         gained = [rule for rule in new_allow if rule not in allow]
@@ -407,7 +414,8 @@ def test_what_the_card_has_no_words_for_is_refused(join, monkeypatch):
     (True, {}, True), (False, {}, True), (True, {"allow": ["Bash(claudlobby --json bot stop sol)"]}, True), (True, {"CLAUDE.md": b"Sol is here."}, True),
     (True, {"allow": ["Bash(claudlobby --json bot stop --reason * sol)"]}, False), (True, {"allow": ["Bash(claudlobby --json bot stop zoe)"]}, False),
     (True, {"allow": ["Bash(claudlobby --json bot add *)"]}, False), (False, {"allow": ["Bash(claudlobby --json bot stop sol)"]}, False),
-    (False, {"CLAUDE.md": b"Sol is here."}, False), (True, {"bot.conf": b"A=1\nMORE=1\nexport FLEET_MANIFEST_SHA256=2\n"}, False),
+    (False, {"CLAUDE.md": b"Sol is here."}, False), (False, {"CLAUDE.md": f"The team.\n{composer.NAMES_SAID}\n  - `sol`: Sol".encode()}, True),
+    (False, {"CLAUDE.md": f"The team!\n{composer.NAMES_SAID}\n  - `sol`: Sol".encode()}, False), (True, {"bot.conf": b"A=1\nMORE=1\n"}, False),
     (True, {"without": "Read"}, False), (True, {"deny": ["Bash(sudo *)"]}, False), (True, {"hooks": {}}, False), (True, {"open": True}, False)])
 def test_what_another_bot_gains_is_the_leads_care_for_the_new_one_and_nothing_else(tmp_path, lead, what, right):
     folder = f"{tmp_path}/sol"
@@ -419,17 +427,29 @@ def test_what_another_bot_gains_is_the_leads_care_for_the_new_one_and_nothing_el
     closed = [f"Read(/{folder}/**)", f"Edit(/{folder}/**)"]
     more = {"hooks": what["hooks"]} if "hooks" in what else {}
     after = files(what.get("allow", []), [*(closed[:1] if "open" in what else closed), *what.get("deny", [])],
-                  what.get("bot.conf", b"A=1\nexport FLEET_MANIFEST_SHA256=2\n"), what.get("CLAUDE.md", b"The team."), **more)
+                  what.get("bot.conf", b"A=1\n"), what.get("CLAUDE.md", b"The team."), **more)
     if "without" in what:
         kept, after = after, lambda file: kept(file).replace(b'"Read(./**)"', b'"Glob(./**)"')
-    before = files([], [], b"A=1\nexport FLEET_MANIFEST_SHA256=1\n")
+    before = files([], [], b"A=1\n")
     if right:
-        assert bot_edit._gained(before, after, tmp_path, "sol", folder, lead, False) == (
+        assert bot_edit._gained(before, after, tmp_path, "sol", folder, lead, False, line="  - `sol`: Sol") == (
             [bot_edit.LOOKS_AFTER] if "allow" in what else [], [])
     else:
         with pytest.raises(TeamAddRefused) as refused:
-            bot_edit._gained(before, after, tmp_path, "sol", folder, lead, False)
+            bot_edit._gained(before, after, tmp_path, "sol", folder, lead, False, line="  - `sol`: Sol")
         assert refused.value.code == "permissions"
+
+
+@pytest.mark.parametrize("was,now,right", [
+    ("", "SN", True), ("", "SZN", False), ("", "SNZ", False), ("", "N", False), ("", "S", False), ("SZ", "SZN", True),
+    ("SZ", "SNZ", True), ("SZ", "SN", False), ("SZ", "SZNN", False), ("SZ", "NSZ", False), ("SZ", "SZ", True)])
+def test_the_others_are_told_the_new_ones_name_and_nothing_else(was, now, right):
+    lines = {"S": composer.NAMES_SAID, "Z": "  - `zoe`: Zo\u00eb", "N": "  - `sol`: Sol"}
+
+    def told(what):
+        return "\n".join(["# The team", *(lines[key] for key in what), "", "What comes after."]).encode()
+    assert bot_edit._only_named(told(was), told(now), lines["N"]) is right
+    assert bot_edit._only_named(told(was), told(now), None) is (was == now)
 
 
 def test_what_is_refused_before_any_card(join, monkeypatch):
