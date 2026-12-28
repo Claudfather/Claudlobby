@@ -269,7 +269,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     request can carry this proof only for the very same committed generation.
     """
     from .active_config import snapshot_from_plan
-    from .config_evidence import compare_settings
+    from .config_evidence import account_settings_digest, compare_settings
     from .config_plan import read_rendered
     from .git_update import _canonical_request_id, healthy_done
 
@@ -292,7 +292,8 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     settings = previous.effects.get("settings_proof")
     compare_settings(settings, settings, require_same=True)
     return {"publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
-            "request_id": record["request_id"], "settings": settings, "restart_notice": notice}
+            "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
+            "account_settings": account_settings_digest(previous)}
 
 
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,

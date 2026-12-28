@@ -270,7 +270,8 @@ def _check_selection(record, rendered, current, candidate):
 def _settings_review(record, current, candidate, rendered, rows, package):
     """Project only public choices. The declarations and generated files stay in the protected render."""
     from .active_config import snapshot_context
-    from .config_evidence import compare_settings
+    from .composer import effective_permission_mode
+    from .config_evidence import account_settings_digest, compare_settings
     from .config_install import change_effect
     from .known_values import KNOWN_EFFORTS, is_known_model
 
@@ -279,8 +280,16 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     if "unknown" in comparison.values():
         raise UpdateError("cannot verify all settings for review")
     categories = [k for k, value in comparison.items() if value == "changed"]
+    review = {}
+    if basis.get("account_settings") != account_settings_digest(rendered):
+        # Neither the declarations nor the generated diff contains the old account policy.
+        categories.append("account_settings")
+        review["account_review_required"] = True
     if rendered.effects["restart_notice"] != basis["restart_notice"]:
         categories.append("restart_notice")
+        after = rendered.effects["restart_notice"]
+        review["restart_notice"] = dict(before=basis["restart_notice"], after=after,
+                                        after_restore="enroll" if after else "remove")
     if current["fleets"].keys() != candidate["fleets"].keys() or current["identities"] != candidate["identities"]:
         raise UpdateError("use team and member setup for roster changes")
     changes, leads = [], {}
@@ -292,7 +301,8 @@ def _settings_review(record, current, candidate, rendered, rows, package):
             raise UpdateError("use member setup for roster changes")
         for name, before in sorted(old.bots.items()):
             after = new.bots[name]
-            public = {"model", "effort", "guardrails", "permissions", "tool_permissions"}
+            public = {"model", "effort", "guardrails", "permissions", "tool_permissions",
+                      "permission_mode", "dangerously_skip_permissions"}
 
             def show(key, left, right, *, count=False):
                 if left != right:
@@ -305,6 +315,8 @@ def _settings_review(record, current, candidate, rendered, rows, package):
                     raise UpdateError("cannot verify model or effort for review")
             show("model", before.model, after.model)
             show("effort", before.effort, after.effort)
+            show("permission_mode", effective_permission_mode(before) or "--dangerously-skip-permissions",
+                 effective_permission_mode(after) or "--dangerously-skip-permissions")
             for key in ("guardrails", "permissions"):
                 show(key, getattr(before, key), getattr(after, key), count=True)
             for key in ("allow", "deny"):
@@ -321,7 +333,7 @@ def _settings_review(record, current, candidate, rendered, rows, package):
         categories.append("output_drift")
     services = [dict(unit=r["target"], state=r["disposition"], switch=r.get("switch"),
                      restore=_restore_turn(r)) for r in sorted(rows, key=lambda r: _stop_order(r["target"], r, leads))]
-    return dict(changes=changes, categories=categories, services=services)
+    return dict(changes=changes, categories=categories, services=services, **review)
 
 
 def _check_connectors(store, record, rendered):

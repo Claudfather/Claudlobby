@@ -343,7 +343,7 @@ def _launch_digest(contexts, content):
     launches = {}
     for context in contexts:
         for name, bot in context.fleet.bots.items():
-            if (bot.agent_cli != "claude" or bot.extra_flags or "CLAUDE_FLAGS" in bot.env
+            if (bot.agent_cli != "claude" or bot.extra_flags not in ([], ["--verbose"]) or "CLAUDE_FLAGS" in bot.env
                     or "CLAUDE_FLAGS" in bot.secret_files
                     or bot.model and (bot.model == "default" or not is_known_model(bot.model))
                     or bot.effort and bot.effort not in KNOWN_EFFORTS
@@ -367,6 +367,11 @@ def _launch_digest(contexts, content):
                 bot.agent_cli, flags, bot.account, bot.permissions, asdict(bot.tool_permissions),
                 sorted(bot.env), bot.secret_files, bot.credential_sources, bot.git_credentials]
     return _digest(_json(launches))
+
+
+def account_settings_digest(rendered):
+    """Compare the frozen account inputs without storing or printing their contents."""
+    return _digest(_json({path: item for path, item in rendered.inputs.items() if Path(path).name == "settings.json"}))
 
 
 def _input_digest(builder, package, declarations):

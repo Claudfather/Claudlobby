@@ -1392,6 +1392,8 @@ class UpdateStore:
             if intent == "settings" and record.get("settings_confirmation") != effects:
                 if _promotion_required(self.installation, record):
                     record["promotion"] = None
+                if settings_review is not None and not settings_review["categories"] and not settings_review["changes"]:
+                    check_review_inputs(final=True)
                 record["awaiting_review"] = config_fingerprint
                 self.save(record)
                 raise UpdateError("explicit settings review required for the retained render")
@@ -4052,7 +4054,8 @@ def review_settings(installation, request_id, effects, *, approve):
         _authorize_operator(store)
         if not approve:
             _decline_promotion(store, record)
-        if not record.get("settings_review") or len(json.dumps(record["settings_review"])) > _PROGRESS_BYTES - 1024:
+        review = record.get("settings_review")
+        if not review or review.get("account_review_required") or len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
             raise UpdateError("cannot verify the complete settings review")
         record["settings_confirmation"] = effects
         store.save(record)
@@ -5625,7 +5628,8 @@ _LEGACY_FIELDS = frozenset("""
 
 def _legacy_record(record):
     if record is not None:
-        return {key: value for key, value in record.items() if key in _LEGACY_FIELDS}
+        fields = _LEGACY_FIELDS - {"candidate_config"} if record.get("settings_review") else _LEGACY_FIELDS
+        return {key: value for key, value in record.items() if key in fields}
 
 
 def _closing_view(closed):
@@ -6942,17 +6946,23 @@ def _settings_hold(installation):
         original = store.load()
         if original and original.get("update_intent") == "settings" and original.get("awaiting_review"):
             _authorize_operator(store)
-            held = original
+            review = original.get("settings_review")
+            if not review or closing_update(store, original):
+                raise UpdateError("no verified settings review")
+            if review["categories"] or review["changes"]:
+                return original, review
+            # An interrupted empty hold cannot certify that today's inputs are unchanged.
+            _note_closing(store, original, "Rechecking the interrupted empty review.", by_itself=True)
+            close_untouched_update(store)
+        try:
+            _prepare_update_locked(store, update_intent="settings")
+        except UpdateError:
+            held = store.load()
+            if (not held or held.get("update_intent") != "settings" or not held.get("awaiting_review")
+                    or original and held["request_id"] == original["request_id"]):
+                raise
         else:
-            try:
-                _prepare_update_locked(store, update_intent="settings")
-            except UpdateError:
-                held = store.load()
-                if (not held or held.get("update_intent") != "settings" or not held.get("awaiting_review")
-                        or original and held["request_id"] == original["request_id"]):
-                    raise
-            else:
-                raise UpdateError("settings were not held for review")
+            raise UpdateError("settings were not held for review")
         review = held.get("settings_review")
         if not review or closing_update(store, held):
             raise UpdateError("no verified settings review")
@@ -6981,7 +6991,7 @@ def _show_settings(held, review):
         who = change["fleet"] + ("/" + change["bot"] if "bot" in change else "")
         field = change["setting"]
         if "before" in change:
-            count = "" if field in ("model", "effort") else " count"
+            count = "" if field in ("model", "effort", "permission_mode") else " count"
             print(f"{who}  {field}{count}  {change['before'] if change['before'] is not None else 'default'}"
                   f" -> {change['after'] if change['after'] is not None else 'default'}")
         else:
@@ -6994,6 +7004,9 @@ def _show_settings(held, review):
     print("Restore groups (inactive units stay inactive unless enabled):")
     for group in sorted({row["restore"] for row in review["services"]}):
         print("  " + ", ".join(r["unit"] for r in review["services"] if r["restore"] == group))
+    if notice := review.get("restart_notice"):
+        before, after = ("enrolled" if notice[key] else "off" for key in ("before", "after"))
+        print(f"  update-restart-notice  {before} -> {after} ({notice['after_restore']} after restore)")
     print(f"Review the protected files under state/update-work/render against state/config.json. "
           f"Inspect paths with claudlobby config diff {held['awaiting_review']}.")
     if "promotion" in held:
@@ -7033,6 +7046,11 @@ def _settings_cli(installation, argv, *, deciding):
             if review is None:
                 return _settings_result(args, "unchanged", 0, "Settings are unchanged. Nothing was stopped.")
             effects = held["review_effects"]
+            if review.get("account_review_required"):
+                return _settings_result(args, "account_review_required", 6,
+                    "Cannot compare the selected account settings with the published policy. Nothing stopped. "
+                    f"Run claudlobby host update continue --expected-request {args.expected_request} --decline {effects} "
+                    "and verify the account settings separately.", next_step="decline", review=effects)
             if len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
                 return _settings_result(args, "refused", 6, "Review exceeds the display limit. Use the original request "
                                         "to decline it and review fewer changes.", next_step="decline", review=effects)
@@ -7077,7 +7095,14 @@ def _settings_cli(installation, argv, *, deciding):
         if args.revision and approve:
             with suppress(*_READ_ERRORS):
                 record = read_update(installation)
-                if record["request_id"] == args.expected_request and record.get("awaiting_review") and "promotion" in record:
+                closed = _read_closed(installation.data_root / "state", args.expected_request)
+                if (closed and closed.get("update_intent") == "settings" or
+                        record and record["request_id"] == args.expected_request and record.get("declined_render")
+                        and record["phase"] == "done"):
+                    return _settings_result(args, "stale", 6,
+                        "Proposal closed. Settings remain pending. Review again with claudlobby config apply.",
+                        next_step="review")
+                if record and record["request_id"] == args.expected_request and record.get("awaiting_review") and "promotion" in record:
                     return _settings_result(args, "canary_required", 6,
                         "Verify the independent canary decision before continuing the original request.",
                         next_step="review_canary")
@@ -7195,7 +7220,7 @@ def main(argv=None):
             return _stay(installation, args, result)
         if "update" in result:
             record = result["update"]
-            if record and record.get("settings_review"):
+            if args.expected_request and record and record.get("settings_review"):
                 # A pinned recovery of the new operation must not expose the candidate declarations.
                 result = {"request_id": record["request_id"], "phase": record["phase"],
                           "revision": record["target"], "intent": "settings", "result_version": 1,

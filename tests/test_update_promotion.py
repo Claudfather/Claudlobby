@@ -687,6 +687,8 @@ def test_config_apply_reviews_the_frozen_edits_and_declines_only_that_request(tm
     bots["engineer"]["model"] = "haiku"
     bots["lead"]["guardrails"] = ["verify-rollout"]
     bots["lead"]["env"] = {"EXAMPLE_PRIVATE": "private-value"}
+    bots["engineer"]["permission_mode"] = "plan"
+    case.settings.write_text(case.settings.read_text() + "    update-restart-notice:\n      enroll: false\n")
     edits = yaml.safe_dump(proposal).encode()
     manifest.write_bytes(edits)
 
@@ -698,6 +700,13 @@ def test_config_apply_reviews_the_frozen_edits_and_declines_only_that_request(tm
     assert review["revision"] == original["target"] and review["result_version"] == 1
     assert "private-value" not in json.dumps(review)
     assert "EXAMPLE_PRIVATE" not in json.dumps(review)
+    assert dict(fleet="web-app", bot="engineer", setting="permission_mode",
+                before="auto", after="plan") in review["changes"]
+    assert review["restart_notice"] == dict(before=True, after=False, after_restore="remove")
+    git_update._show_settings(read_update(case.installation), review)
+    text = capsys.readouterr().out
+    assert "permission_mode  auto -> plan" in text
+    assert "update-restart-notice  enrolled -> off" in text and "remove after restore" in text
     assert any(c["setting"] == "model" and c["after"] == "haiku" for c in review["changes"])
     assert any(c["setting"] == "guardrails" for c in review["changes"])
     assert dict(fleet="web-app", bot="lead", setting="private") in review["changes"]
@@ -739,6 +748,7 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     manifest = case.root / "local/web-app/fleet.yaml"
     proposal = yaml.safe_load(manifest.read_bytes())
     proposal["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    proposal["fleet"]["bots"]["lead"]["extra_flags"] = ["--verbose"]
     manifest.write_text(yaml.safe_dump(proposal))
     runs = list(case.dispatches)
     case.trace.clear()
@@ -763,7 +773,14 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     current = read_current_config(case.root, installation=case.installation)
     assert current["revision"] == previous["revision"]
     assert current["fleets"]["web-app"]["fleet"] == manifest.read_text()
-    assert read_update(case.installation)["request_id"] == request
+    record = read_update(case.installation)
+    assert record["request_id"] == request
+    # Legacy no-op after a settings publication must retain the host update envelope.
+    monkeypatch.setattr(git_update, "apply_or_continue", lambda *a, **kw: dict(
+        update=record, dispatch="nothing_to_do", message="Already current."))
+    code, result = run("host", "update", "apply")
+    assert code == 0 and result["dispatch"] == "nothing_to_do" and result["message"] == "Already current."
+    assert result["update"]["request_id"] == request and "candidate_config" not in result["update"]
 
 
 def test_config_apply_leaves_current_settings_and_sessions_alone(tmp_path, monkeypatch, capsys):
@@ -779,6 +796,35 @@ def test_config_apply_leaves_current_settings_and_sessions_alone(tmp_path, monke
     assert code == 0 and answer["outcome"] == "unchanged"
     assert case.dispatches == runs and "connectors" not in case.trace
     assert read_update(case.installation)["request_id"] == before["request_id"]
+
+    # A terminal can disappear after saving the empty review but before closing it.
+    with pytest.raises(UpdateError, match="settings review"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    manifest = case.root / "local/web-app/fleet.yaml"
+    manifest.write_bytes(manifest.read_bytes() + b"\n# later\n")
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "review_needed"
+    assert case.dispatches == runs
+
+
+def test_config_apply_holds_unreviewable_account_changes(tmp_path, monkeypatch, capsys):
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    runs = list(case.dispatches)
+    policy = tmp_path / "home/account/settings.json"
+    policy.write_text('{"permissions":{"deny":["Read(./private-data/**)"]}}')
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "account_review_required"
+    assert answer["next"] == "decline" and "private-data" not in json.dumps(answer)
+    cmd = ("host", "update", "continue", "--expected-request", answer["request_id"])
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--approve", answer["review"])[0] == 6
+    assert "settings_confirmation" not in read_update(case.installation)
+    assert _settings_command(case, monkeypatch, capsys, *cmd, "--decline", answer["review"])[1]["outcome"] == "declined"
+    assert case.dispatches == runs and "private-data" in policy.read_text()
 
 
 def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, monkeypatch, capsys):
@@ -821,9 +867,21 @@ def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monke
     assert code == 6 and held["outcome"] == "review_needed"
     later = manifest.read_bytes() + b"\n# later\n"
     manifest.write_bytes(later)
+
+    # Match the installed application process boundary on a refused prepare stage.
+    from claudlobby.config_plan import ConfigInputChanged
+
+    def stage(*args, **kwargs):
+        try:
+            return case.stage(*args, **kwargs)
+        except ConfigInputChanged as exc:
+            raise UpdateError(str(exc)) from exc
+
+    monkeypatch.setattr(git_update, "_application_stage", stage)
     code, answer = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
                                      "--expected-request", held["request_id"], "--approve", held["review"])
-    assert code == 6 and answer["outcome"] in {"stale", "refused"}
+    assert read_update(case.installation)["phase"] == "done"
+    assert code == 6 and answer["outcome"] == "stale" and answer["next"] == "review"
     assert case.dispatches == before and not read_update(case.installation)["maintenance"]
     assert manifest.read_bytes() == later
 
