@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import math
 import os
 import re
+import shlex
 import sqlite3
 from uuid import UUID, uuid4
 
@@ -85,12 +86,12 @@ def _dispatch(args) -> CommandOutput:
                               "waiting": selection.waiting, "overflow": selection.overflow,
                               "standing_task_ids": list(selection.standing_task_ids),
                               "issues": [asdict(issue) for issue in selection.issues],
-                              "selection_notes": list(_selection_notes(selection, args.repeat_h)),
+                              "selection_notes": list(_selection_notes(selection, args)),
                               "digest": body, **stamp.provenance}, release_id=release_id,
                              lines=(body or ("recheck: no task is eligible for this sweep"
                                     if selection.held or selection.uncertain or selection.waiting
                                     else "recheck: no task is due"),)
-                             + _selection_notes(selection, args.repeat_h) + _standing(selection))
+                             + _selection_notes(selection, args) + _standing(selection))
 
     bound_release = _bound_release(selected.paths.package, generated=origin is not None)
     with mutation_admission(root, identity=RuntimeIdentity.current(),
@@ -128,7 +129,7 @@ def _dispatch(args) -> CommandOutput:
             "overflow": None if result.replayed else result.selection.overflow,
             "standing_task_ids": list(result.selection.standing_task_ids),
             "issues": [asdict(issue) for issue in result.selection.issues],
-            "selection_notes": None if result.replayed else list(_selection_notes(result.selection, args.repeat_h)),
+            "selection_notes": None if result.replayed else list(_selection_notes(result.selection, args)),
             "replayed": result.replayed, "recording": "committed",
             "message_id": result.message_id, "recipient_uid": result.recipient_uid,
             "request_persisted": True,
@@ -144,20 +145,20 @@ def _dispatch(args) -> CommandOutput:
                  " no new selection or delivery was attempted",)
     elif result.task_ids:
         lines = (f"recheck: {len(result.task_ids)} task(s) named in one manager digest",)
-        lines += _selection_notes(result.selection, args.repeat_h)
+        lines += _selection_notes(result.selection, args)
     else:
         lines = ("recheck: no task is eligible for this sweep"
                  if result.selection.held or result.selection.uncertain or result.selection.waiting
                  else "recheck: no task is due",)
-        lines += _selection_notes(result.selection, args.repeat_h)
+        lines += _selection_notes(result.selection, args)
     return CommandOutput(data, release_id=release_id, lines=lines + _standing(result.selection))
 
 
-def _selection_notes(selection, repeat_h: float) -> tuple[str, ...]:
+def _selection_notes(selection, args) -> tuple[str, ...]:
     """Explain the canonical selector's exclusions without making a new selection."""
     notes = []
     if selection.held:
-        notes.append(f"recheck: {selection.held} task(s) held by the {repeat_h:g}h repeat window;"
+        notes.append(f"recheck: {selection.held} task(s) held by the {args.repeat_h:g}h repeat window;"
                      " wait for that window to pass before another recheck")
     if selection.uncertain:
         ids = ", ".join(selection.uncertain_request_ids)
@@ -165,8 +166,11 @@ def _selection_notes(selection, repeat_h: float) -> tuple[str, ...]:
                      f" inspect the original receipt with claudlobby request show REQUEST_ID: {ids};"
                      " no replacement digest was sent for them")
     if selection.waiting:
+        scope = [part for name in ("root", "fleet") if (given := getattr(args, name)) is not None
+                 for part in (f"--{name}", str(given))]
+        cli = shlex.join(["claudlobby", *scope])
         notes.append(f"recheck: {selection.waiting} escalated task(s) waiting on a human;"
-                     " inspect claudlobby task list and task show TASK_ID for the question")
+                     f" inspect {cli} fleet inbox, then {cli} task question show EVENT_ID")
     return tuple(notes)
 
 

@@ -46,15 +46,14 @@ def _sample(root: Path, subj_alias="bot:f/erlich", **extra):
                     "metric": "bot.heartbeat", "value": {"state": "IDLE"}}}])
 
 
-def _backdate_all(root: Path, days_old: float, ledger: bool = False):
-    """Rewrite metric_samples.ingested_at to <days_old> in the past — the
-    field retention ages by."""
+def _backdate_all(root: Path, days_old: float):
+    """Rewrite ingested_at to <days_old> in the past — the field retention
+    ages by — in both places where an ingest stamps it."""
     db = connect(db_path(root))
     old = (NOW - timedelta(days=days_old)).isoformat()
     try:
         db.execute("UPDATE metric_samples SET ingested_at = ?", (old,))
-        if ledger:  # a real ingest stamps both at once
-            db.execute("UPDATE ingest_ledger SET ingested_at = ?", (old,))
+        db.execute("UPDATE ingest_ledger SET ingested_at = ?", (old,))
     finally:
         db.close()
 
@@ -115,30 +114,6 @@ def test_the_ledger_is_never_touched(tmp_path):
     assert led_after == 2
 
 
-def test_a_backfilled_row_is_kept_by_ingestion_not_occurrence(tmp_path):
-    """Aging is by ingested_at, never occurred_at: a sample with an ANCIENT
-    occurred_at but a recent ingested_at (a backfill / RTC-skewed carrier)
-    stays — it is in the join window from when we LEARNED it. Deleting by
-    occurred_at would silently drop live data."""
-    root = _root(tmp_path)
-    _sample(root)
-    db = connect(db_path(root))
-    try:
-        # ancient occurrence, fresh ingestion
-        db.execute("UPDATE metric_samples SET occurred_at = ?, ingested_at = ?",
-                   ((NOW - timedelta(days=400)).isoformat(),
-                    (NOW - timedelta(days=1)).isoformat()))
-    finally:
-        db.close()
-    conn = connect(db_path(root))
-    try:
-        res = prune_metric_samples(conn, now=NOW)
-    finally:
-        conn.close()
-    assert res.deleted == 0                   # kept: learned yesterday
-    assert _counts(root)[0] == 1
-
-
 def test_dry_run_reports_without_deleting(tmp_path):
     root = _root(tmp_path)
     _sample(root)
@@ -150,6 +125,82 @@ def test_dry_run_reports_without_deleting(tmp_path):
         conn.close()
     assert res.candidates == 1 and res.deleted == 0
     assert _counts(root)[0] == 1              # still there
+
+
+def _stamp(root: Path, days_old: list[float]):
+    """One sample per entry, in this order, each recorded so many days ago."""
+    for _ in days_old:
+        _sample(root)
+    db = connect(db_path(root))
+    try:
+        for seq, days in enumerate(days_old, 1):
+            for table in ("metric_samples", "ingest_ledger"):
+                assert db.execute(f"UPDATE {table} SET ingested_at = ? WHERE ingest_seq = ?",
+                                  ((NOW - timedelta(days=days)).isoformat(), seq)).rowcount == 1
+    finally:
+        db.close()
+
+
+class _Asked:
+    """A connection that keeps what was asked of the samples, and how the database looks for it."""
+
+    def __init__(self, conn):
+        self.conn, self.plans = conn, []
+
+    def execute(self, sql, params=()):
+        if "metric_samples" in sql:
+            self.plans += [row[3] for row in self.conn.execute("EXPLAIN QUERY PLAN " + sql, params)]
+        return self.conn.execute(sql, params)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_only_the_rows_before_the_first_young_one_are_looked_at(tmp_path, dry_run):
+    root = _root(tmp_path)
+    _stamp(root, [50, 45, 40, 35, 29, 20, 10, 1])
+    conn = connect(db_path(root))
+    asked = _Asked(conn)
+    try:
+        res = prune_metric_samples(asked, now=NOW, dry_run=dry_run)
+        left = [row[0] for row in conn.execute("SELECT ingest_seq FROM metric_samples ORDER BY ingest_seq")]
+    finally:
+        conn.close()
+    assert (res.candidates, res.deleted) == (4, 0 if dry_run else 4)
+    assert left == ([1, 2, 3, 4] if dry_run else []) + [5, 6, 7, 8]
+    assert len(asked.plans) == (1 if dry_run else 2)
+    assert all("SEARCH metric_samples" in plan and "ingest_seq<?" in plan for plan in asked.plans), asked.plans
+
+
+def test_a_young_row_before_the_place_found_is_kept(tmp_path):
+    """Aging is by ingested_at, never occurred_at. A clock that went back leaves
+    young rows before the place where the search stops. They stay, and so does
+    one with an ANCIENT occurred_at (a backfill / RTC-skewed carrier): it is in
+    the join window from when we LEARNED it."""
+    root = _root(tmp_path)
+    _stamp(root, [50, 10, 45, 40, 35, 20, 5])
+    conn = connect(db_path(root))
+    try:
+        conn.execute("UPDATE metric_samples SET occurred_at = ? WHERE ingest_seq = 2",
+                     ((NOW - timedelta(days=400)).isoformat(),))
+        res = prune_metric_samples(conn, now=NOW)
+        left = [row[0] for row in conn.execute("SELECT ingest_seq FROM metric_samples ORDER BY ingest_seq")]
+    finally:
+        conn.close()
+    assert left == [2, 6, 7]
+    assert (res.candidates, res.deleted) == (4, 4)
+
+
+def test_an_old_time_behind_a_young_row_waits_for_its_place(tmp_path):
+    """A clock that was wrong for a moment: the row goes once the rows around it are old."""
+    root = _root(tmp_path)
+    _stamp(root, [50, 45, 29, 400, 20, 10, 5, 1])
+    conn = connect(db_path(root))
+    try:
+        assert prune_metric_samples(conn, now=NOW).deleted == 2
+        assert prune_metric_samples(conn, now=NOW + timedelta(days=22)).deleted == 4
+        left = [row[0] for row in conn.execute("SELECT ingest_seq FROM metric_samples ORDER BY ingest_seq")]
+    finally:
+        conn.close()
+    assert left == [7, 8]
 
 
 def test_custom_window_and_negative_refused(tmp_path):
@@ -407,7 +458,7 @@ def test_a_replayed_sample_survives_its_own_prune(tmp_path):
     lets it classify as a duplicate instead of refusing the batch."""
     root = _root(tmp_path)
     (first,) = _sample(root)
-    _backdate_all(root, days_old=40, ledger=True)
+    _backdate_all(root, days_old=40)
     conn = connect(db_path(root))
     try:
         assert prune_metric_samples(conn, now=NOW).deleted == 1

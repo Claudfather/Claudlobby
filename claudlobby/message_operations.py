@@ -939,7 +939,11 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
     proof is still queued) does this look at the recipient's box. Each look presses
     ONE Enter, and only on held_delivery_match's text or chip verdict; a chip only
     when ``box_before`` (the owner's read_box just before its send) is ``empty``,
-    since a chip carries no message id. A second look
+    since a chip carries no message id. An owner that sent nothing itself, a
+    repeated request, passes None: it presses only on text that carries this
+    message's id. A chip, and a text taller than the window, stay in the box then,
+    and the caller reads ``chip-unproven`` or ``tail-unproven`` as the look's
+    verdict and that the delivery is not confirmed. A second look
     comes only after a further ``recheck_s`` receipt wait (``observe``) found no
     receipt, and presses only on the same match: a first Enter can only strip the CR
     a swallowed Enter left in the box (#1236), and the second then submits. Never a

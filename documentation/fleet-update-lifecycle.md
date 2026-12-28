@@ -988,7 +988,7 @@ The timer never composes or enrolls native units. Changes to authored configurat
 
 Every step is announced in `state/reload-fleet.log` before it runs (`reload-fleet[<fleet>] pid N step: …`), and its output streams there as it runs. A run killed or aborted mid-step raises `reload_failed` naming the step: at once on SIGTERM, SIGINT or SIGHUP, from its EXIT trap, and at the next run for a SIGKILL, which runs no trap (each run keeps a record under `state/reload-fleet.inflight/` until it ends). `fleet-pulse` raises `reload_failed` for a run still at one step a day later.
 
-Activation is consolidated in `claudlobby/_runtime_scripts/keepalive.sh`: on its next idle-classification tick (each watchdog pass), if `data/.reload-pending` exists, keepalive sends `/reload-plugins` then `/reload-skills` and clears the marker. A bot mid-task is never interrupted by *this* path, and there's no separate broadcaster racing the idle check. Convergence lag is bounded by the keepalive tick interval (on the order of a minute), which is immaterial for a daily reload.
+Activation is consolidated in `claudlobby/_runtime_scripts/keepalive.sh`: on its next watchdog pass at a bare prompt, if `data/.reload-pending` exists, keepalive sends `/reload-plugins` then `/reload-skills` and clears the marker. While the box shows a suggestion, the reload waits. A bot mid-task is never interrupted by *this* path, and there's no separate broadcaster racing the idle check. Once the prompt is bare, convergence lag is bounded by the keepalive tick interval (on the order of a minute), which is immaterial for a daily reload.
 
 > **The idle gate does not cover composed skill symlinks or copies.** A Git configuration update that replaces a skill's copy makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those files.
 >
@@ -1121,7 +1121,7 @@ PR #399 added `claudlobby/_runtime_scripts/update-claude-code.sh` with a daily *
 | `claudlobby/_runtime_scripts/reload-fleet.sh` | Mechanism 1: selected plugin update + mark reload-pending |
 | `claudlobby/_runtime_scripts/update-claude-code.sh` | Daily binary download only (no restart) |
 | `claudlobby/_runtime_scripts/weekly-worker-restart.sh` | Mechanism 2: weekly worker-only lossless restart |
-| `claudlobby/_runtime_scripts/keepalive.sh` | Consumes `data/.reload-pending` at each idle tick; also the crash-restart entrypoint |
+| `claudlobby/_runtime_scripts/keepalive.sh` | Consumes `data/.reload-pending` at a bare prompt; also the crash-restart entrypoint |
 | `claudlobby/_runtime_scripts/start-bot.sh` | Starts an explicit native UUID or resumes its exact retained transcript with current composition; startup injection is fresh-session only |
 | `claudlobby/native_session.py` | Process-bound native metadata and bounded transcript proof shared by update and restart |
 | `claudlobby/_runtime_scripts/pre-stop-handoff.sh` | Optional explicit model handoff delivery; not used by routine continuation |

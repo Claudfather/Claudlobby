@@ -1,4 +1,4 @@
-"""The key window's doors: the one page that the computer itself serves (#3404).
+"""The key window's doors in the owner service: the one page that it serves (#3404).
 
     /api/owner/connected/key-window    the app asks for a pass, over the session it has
     /key/open                          the website's own page sends the pass, in a tab of its own, and that becomes the window
@@ -10,15 +10,15 @@ A pass is for one key of a team or of one bot, or for several that a person past
 Of both the service keeps the hash alone, and in its memory alone.
 
 What a person types goes on to a ``KeyProcess``, one for each row, and is not kept here. Every request is admitted anew, and
-a refusal says nothing of its reason to who asks.
+a refusal says nothing of its reason to who asks. The page and what it may ask are in ``key_page``.
 """
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
-import json
 from pathlib import Path
 import re
 import secrets
@@ -27,38 +27,22 @@ import threading
 import time
 from typing import Any, Callable, NamedTuple
 
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 
-from ..stdio_json import unique_object
+from . import key_page
+from .key_page import BEGIN, FILES, HEADERS, OPEN_PATH, WINDOW_PATH, is_json
 from .key_process import KeyProcess
 from .owner_access import AccessDenied
 from .owner_connected_http import _token
 from .owner_workspace import WorkspaceBinding
 from .owner_workspace_http import _DEADLINE, InvalidRequest, WorkspaceBootstrapHTTP, _header, _json
 
-PASS_PATH, OPEN_PATH, WINDOW_PATH = "/api/owner/connected/key-window", "/key/open", "/key/window"
+PASS_PATH = "/api/owner/connected/key-window"
 #: How long a pass opens a window, and how many processes hold typed keys at once: each takes about 50 MB.
 PASS_SECONDS, MOST_PROCESSES = 120, 3
-#: The largest request of a window. A longer one is refused whole, never read in part.
-MOST_BYTES = 512 * 1024
-#: How long a request for the state waits for a new one.
-WAIT_SECONDS = 4
-_PAGE = Path(__file__).with_name("key_window")
-_FILES = {"/key/window.js": "text/javascript", "/key/window.css": "text/css"}
 #: What the window itself answers: all but the pass, which is the app's.
-PAGE_PATHS = (OPEN_PATH, WINDOW_PATH, *_FILES)
-#: Where the page has its token, and what it is told in its place that it has none.
-_TOKEN_MARK = b"@TOKEN@"
-_HEADERS = {
-    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                               "form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
-    "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
+PAGE_PATHS = (OPEN_PATH, WINDOW_PATH, *FILES)
 _A_TEAM, _A_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"), re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,199}")
-#: The steps of ``KeyWindow``, what each is given, and which of them can begin with nothing typed before.
-_STEPS = {"open": {}, "enter": {"values": dict, "shown": list}, "paste": {"text": str}, "check": {"number": int},
-          "choose": {"number": int, "option": (int, type(None))}, "save": {"number": int}}
-_BEGIN = frozenset({"open", "enter", "paste"})
 
 
 class Row(NamedTuple):
@@ -128,7 +112,7 @@ class KeyWindows:
             if window not in self._windows.values():  # it ended while this request was on its way
                 raise AccessDenied("key_window_denied")
             process = window.process
-            if (process is None or not process.is_running) and step in _BEGIN:
+            if (process is None or not process.is_running) and step in BEGIN:
                 self._processes = {row: one for row, one in self._processes.items() if one.is_running}
                 if window.row in self._processes or len(self._processes) >= MOST_PROCESSES:
                     return False
@@ -198,7 +182,7 @@ class KeyPassHTTP(_KeyDoor):
             return None, 204
         token = _token(scope)
         if (_header(scope, b"x-claudlobby-owner") != "1" or _header(scope, b"cookie") is not None
-                or not _is_json(scope)):
+                or not is_json(scope)):
             raise AccessDenied("key_window_denied")
         whose = await self._whose(scope)
         await self._blocking(self.access.connected().authorize, token, whose.owner.principal,
@@ -215,38 +199,31 @@ class KeyWindowHTTP(_KeyDoor):
 
     async def __call__(self, scope, receive, send):
         path = scope["path"]
-        if path in _FILES:
-            await self._file(scope)(scope, receive, send)
-            return
-        body, status = await self._in_time(scope, receive)
-        if path == OPEN_PATH:
-            token = body["token"] if status == 200 else ""
-            page = (_PAGE / "window.html").read_bytes().replace(_TOKEN_MARK, token.encode())
-            await Response(page, status, headers=_HEADERS, media_type="text/html")(scope, receive, send)
+        if path in FILES:
+            is_asked = ([value for key, value in scope["headers"] if key == b"host"] == [self.authority.encode()]
+                        and scope["method"] == "GET" and not scope.get("query_string"))
+            response = key_page.file(path) if is_asked else JSONResponse({"state": "denied"}, 403, headers=HEADERS)
         else:
-            await JSONResponse(body, status, headers=_HEADERS)(scope, receive, send)
-
-    def _file(self, scope) -> Response:
-        name = scope["path"]
-        if [value for key, value in scope["headers"] if key == b"host"] != [self.authority.encode()] or (
-                scope["method"] != "GET" or scope.get("query_string")):
-            return JSONResponse({"state": "denied"}, 403, headers=_HEADERS)
-        return Response((_PAGE / name.rpartition("/")[2]).read_bytes(), headers=_HEADERS, media_type=_FILES[name])
+            body, status = await self._in_time(scope, receive)
+            response = (key_page.page(body["token"] if status == 200 else "", status) if path == OPEN_PATH
+                        else JSONResponse(body, status, headers=HEADERS))
+        await response(scope, receive, send)
 
     async def _take(self, scope, receive):
         if (_header(scope, b"host") != self.authority or scope.get("query_string") or scope["method"] != "POST"
-                or _header(scope, b"cookie") is not None or _header(scope, b"authorization") is not None):
+                or _header(scope, b"authorization") is not None):
             raise AccessDenied("key_window_denied")
         return await (self._open if scope["path"] == OPEN_PATH else self._window)(scope, receive)
 
     async def _open(self, scope, receive):
-        """The website's own page opens a tab with a form. A frame can't, nor a program: a browser says of both what they are."""
-        if (_header(scope, b"origin") != self.config.issuer or _header(scope, b"sec-fetch-mode") not in (None, "navigate")
-                or _header(scope, b"sec-fetch-dest") not in (None, "document")
+        """The website's own page opens a tab with a form.
+
+        Cookies are left alone, unread: a browser sends those of any other web app on this computer along with the form."""
+        if (_header(scope, b"origin") != self.config.issuer or not key_page.opens_a_tab(scope)
                 or _header(scope, b"content-type") != "application/x-www-form-urlencoded"):
             raise AccessDenied("key_window_denied")
         whose = await self._whose(scope)
-        name, _, value = (await _body(receive, 64) or b"").decode("ascii", "replace").partition("=")
+        name, _, value = (await key_page.body(receive, 64) or b"").decode("ascii", "replace").partition("=")
         token = await self._blocking(self.windows.open, value, whose) if name == "pass" else None
         if token is None:
             raise AccessDenied("key_window_denied")
@@ -254,7 +231,8 @@ class KeyWindowHTTP(_KeyDoor):
 
     async def _window(self, scope, receive):
         token = _header(scope, b"x-key-window") or ""
-        if _header(scope, b"origin") != "https://" + self.authority or not _is_json(scope):
+        if (_header(scope, b"origin") != "https://" + self.authority or _header(scope, b"cookie") is not None
+                or not is_json(scope)):
             raise AccessDenied("key_window_denied")
         try:
             window = await self._blocking(self.windows.of, token, await self._whose(scope))
@@ -263,73 +241,12 @@ class KeyWindowHTTP(_KeyDoor):
             raise
         if window is None:
             raise AccessDenied("key_window_denied")
-        raw = await _body(receive, MOST_BYTES)
-        if raw is None:
-            return {"state": "too_long", "most": MOST_BYTES}, 200
-        asked = _read(raw)
-        step = asked.pop("step", None)
-        if step == "end" and not asked:
-            await self._blocking(self.windows.end, token)
-            return {"state": "ended"}, 200
-        if step == "state" and asked.keys() == {"seen"} and type(asked["seen"]) is int:
-            return await self._told(window, asked["seen"]), 200
-        if type(step) is not str or step not in _STEPS or not _fits(asked, _STEPS[step]):
-            raise InvalidRequest
-        if not await self._blocking(self.windows.ask, window, step, asked):
-            return {"state": "busy"}, 200
-        return await self._told(window), 200
-
-    async def _told(self, window: _Window, seen: int | None = None) -> dict:
-        """The state of the window's process, with a number for it: the next one after ``seen``, or that one after a while."""
-        if window.process is None:
-            raise InvalidRequest
-        until = min(time.monotonic() + WAIT_SECONDS, _DEADLINE.get() - 1)
-        at, state = window.process.told()
-        while at == seen and time.monotonic() < until:
-            await asyncio.sleep(0.1)
-            at, state = window.process.told()
-        return {**state, "at": at}
-
-
-def _is_json(scope) -> bool:
-    return (_header(scope, b"content-type") or "").split(";", 1)[0].lower() == "application/json"
+        return await key_page.answer(
+            receive, process=lambda: window.process, ask=partial(self._blocking, self.windows.ask, window),
+            end=partial(self._blocking, self.windows.end, token), until=_DEADLINE.get() - 1), 200
 
 
 def _is_row(fleet: Any, bot: Any, key: Any) -> bool:
     return (isinstance(fleet, str) and bool(_A_TEAM.fullmatch(fleet))
             and (bot is None or isinstance(bot, str) and bool(_A_TEAM.fullmatch(bot)))
             and (key is None or isinstance(key, str) and bool(_A_KEY.fullmatch(key))))
-
-
-def _fits(given: dict, takes: dict) -> bool:
-    """Whether a step is given what it takes, and nothing else."""
-    if given.keys() != takes.keys() or not all(
-            isinstance(given[name], kind) and not isinstance(given[name], bool) for name, kind in takes.items()):
-        return False
-    return all(isinstance(one, str) for one in (*given.get("values", {}).values(), *given.get("shown", ())))
-
-
-async def _body(receive, most: int) -> bytes | None:
-    """The whole body, or None for one of more than ``most``, of which nothing is looked at."""
-    async def read() -> bytes | None:
-        raw, is_too_long = bytearray(), False
-        while True:
-            message = await receive()
-            if message["type"] != "http.request":
-                raise InvalidRequest
-            is_too_long |= len(raw) + len(message.get("body", b"")) > most
-            if not is_too_long:
-                raw.extend(message.get("body", b""))
-            if not message.get("more_body", False):
-                return None if is_too_long else bytes(raw)
-    return await asyncio.wait_for(read(), 10)
-
-
-def _read(raw: bytes) -> dict:
-    try:
-        asked = json.loads(raw, object_pairs_hook=unique_object)
-    except (ValueError, RecursionError):
-        raise InvalidRequest from None
-    if type(asked) is not dict:
-        raise InvalidRequest
-    return asked

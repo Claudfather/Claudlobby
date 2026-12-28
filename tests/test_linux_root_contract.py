@@ -841,7 +841,9 @@ def shell_tools():
 # only on a Mac; "user" ones core or the provider installs in user space; "refuses":
 # the feature stops with a message without it; "hardware": only on hardware that ships
 # it, and the probe skips it elsewhere; "operator": only on an operator's own
-# workstation, to reach another installation (--host), never by the set-up computer.
+# workstation, to reach another installation (--host), never by the set-up computer;
+# "desktop": a Linux desktop brings it, for a person who sits at its screen, and the
+# command says what to do by hand without it.
 TOOLS = {
     **{name: "base" for name in (
         "/bin/bash", "/bin/ps", "awk", "basename", "bash", "busctl", "cat", "chmod", "cksum", "cmp", "comm",
@@ -849,12 +851,13 @@ TOOLS = {
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
         "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uniq", "uptime", "wc")},
-    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
+    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/bin/open", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
     "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
+    "xdg-open": "desktop",
 }
 # Each caller of a card-optional tool, and the test that runs it without the tool.
 WITHOUT = {"gh": {

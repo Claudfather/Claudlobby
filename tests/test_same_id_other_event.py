@@ -7,10 +7,11 @@ Made-up teams in a made-up database only.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -218,7 +219,7 @@ def test_a_field_that_an_older_version_never_wrote_is_named_and_no_conflict(root
 def test_a_pruned_row_is_a_duplicate_that_says_it_was_not_compared(tmp_path):
     root = _root(tmp_path)
     (first,) = _sample(root)
-    _backdate_all(root, days_old=40, ledger=True)
+    _backdate_all(root, days_old=40)
     conn = connect(db_path(root))
     assert prune_metric_samples(conn, now=NOW).deleted == 1
     conn.close()
@@ -250,13 +251,26 @@ def _compaction(requested_at: str) -> dict:
     key = "compact_requested:11111111-1111-4111-8111-111111111111"
     return fleet_event_request("compact_requested", fleet="example-fleet", subject_kind="actor", subject=ALPHA,
                                source="lifecycle", event_id="ev_" + derive_hex(key), key=key,
-                               data={"requested_at": requested_at})
+                               occurred_at=AT, data={"requested_at": requested_at})
+
+
+@pytest.fixture
+def seconds_pass(monkeypatch):
+    """An event that is built without a time gets the clock's. Here a second passes between any two looks at it."""
+    looks = itertools.count()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 1, 8, tzinfo=tz) + timedelta(seconds=next(looks))
+
+    monkeypatch.setattr("claudlobby.plane.fleet_events.datetime", Clock)
 
 
 @pytest.mark.parametrize("tell, first, second", [
     (_boot, AT, LATER), (_summary, 3, 4), (_key_notice, "answered 401", "answered 403"), (_compaction, AT, LATER),
 ], ids=["the start of a computer", "a session's summary", "a key's reminder", "a compaction asked for"])
-def test_one_occurrence_told_again_with_other_details_stays_a_duplicate(root, tell, first, second):
+def test_one_occurrence_told_again_with_other_details_stays_a_duplicate(root, seconds_pass, tell, first, second):
     assert emit(root, tell(first)).status == "committed"
     before = _dump(root)
     again = emit(root, tell(second))

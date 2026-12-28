@@ -25,6 +25,11 @@ claudlobby --json assignment show ASSIGNMENT_ID
 claudlobby --json workstream list
 ```
 
+`claudlobby --json brief --start` makes the brief's reads, checks and refusals and gives an answer of limited size,
+for a session that has just started: whole counts, the most urgent rows, and beside each list that is cut
+the command that lists all of it. `claudlobby --json workstream list` lists every open task of each workstream,
+and the command given for the computer's alerts is the operator's. `--boot` and `--usage-since` do not go with it.
+
 On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
 workstream), and the text view groups the open tasks by workstream.
@@ -384,7 +389,7 @@ four times as long; read it to compare rule sets, not to learn the equipment.
 `bot show BOT` also gives `claude_md_size`: the size in characters of the CLAUDE.md
 a fresh compose writes, beside the 150,000 warning line, the five largest parts
 (one row each, in the order `columns` names), `rest` (the template and the fleet
-configuration), `unattributed` (library text it does not hold as written, normally
+configuration), `unattributed` (source text it does not hold as written, normally
 0), and `installed_matches` for the installed file, `null` when there is no
 readable installed file. `--parts` lists every part, and also `not_found`. A
 compose that fails reads `unknown` with its reason.

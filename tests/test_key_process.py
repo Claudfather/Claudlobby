@@ -387,3 +387,11 @@ def test_the_program_itself_refuses_who_is_not_the_service(monkeypatch, tmp_path
     assert held.go_through("open") == {"state": "not_now", "before": {}}
     held.process.end()
     held.ended()
+
+
+def test_for_a_command_that_is_admitted_it_asks_for_no_proof_of_its_own(monkeypatch, tmp_path):
+    """The window itself refuses this folder, which has no team."""
+    held = Held(tmp_path, KeyProcess(tmp_path, fleet=FLEET, key=KEY, is_admitted=True))
+    assert held.go_through("open")["state"] in ("closed", "failed")
+    held.process.end()
+    held.ended()

@@ -22,7 +22,6 @@ from types import MappingProxyType
 from typing import Literal, Mapping, TYPE_CHECKING
 
 from .plane.db import connect_ro, db_file
-from .message_payload import MessageBody
 from .plane.ids import ID_PATTERNS, mint_assignment_id, mint_event_id, mint_msg_id, mint_work_item_id
 from .plane.queries import checkin_event_scope_sql, fleet_alias_range, fleet_range_params
 from .plane.schema_state import PendingMigrationError, require_current_schema
@@ -36,6 +35,7 @@ from .workstream_operations import task_workstream_id
 
 if TYPE_CHECKING:
     from .context import Context
+    from .message_payload import MessageBody
 
 
 @dataclass(frozen=True)
@@ -1068,6 +1068,9 @@ def nudge(ctx: TaskOperationContext, request_id: str, task_id: str, *, reason: s
 def feedback_semantic_digest(task_id: str, *, body: MessageBody,
                              expected_assignment_id: str | None) -> str:
     """A task comment pins authored bytes and an explicit assignment or null."""
+    # Imported here: the pulse loads this module with no installed packages (plane-readers.py).
+    from .message_payload import MessageBody
+
     if not isinstance(task_id, str) or not re.fullmatch(ID_PATTERNS["work_item"], task_id):
         raise TaskQueryError("feedback requires a canonical task ID")
     if not isinstance(body, MessageBody):

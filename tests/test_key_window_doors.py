@@ -22,7 +22,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 pytest.importorskip("fastapi")
 from claudlobby.key_window import KeyWindow
-from claudlobby.plane import owner_key_window as keys
+from claudlobby.plane import key_page, owner_key_window as keys
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.key_process import KeyProcess
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess
@@ -35,7 +35,7 @@ from tests.fixtures.fake_provider import fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY, OLD_KEY
 from tests.package_fixtures import source_package
 from tests.test_connector_keys import crew  # noqa: F401 - a fixture
-from tests.test_key_process import _until, start  # noqa: F401 - a fixture
+from tests.test_key_process import WAIT_S, _until, start  # noqa: F401 - a fixture
 from tests.test_plane_two_fleets import _seed
 
 ROW = {"fleet": FLEET, "bot": None, "key": KEY}
@@ -173,9 +173,10 @@ def test_the_window_hands_each_step_to_its_process(service):
 
 
 def test_the_steps_are_those_of_the_window_with_what_each_takes():
-    assert {name: [*takes] for name, takes in keys._STEPS.items()} == {
+    assert {name: [*takes] for name, takes in key_page.STEPS.items()} == {
         name: [*inspect.signature(getattr(KeyWindow, name)).parameters][1:] for name in vars(KeyWindow) if not name.startswith("_")}
-    assert {*inspect.signature(KeyProcess).parameters} == {"root", *Row._fields}
+    # What the app names can't say that the process is admitted.
+    assert {*inspect.signature(KeyProcess).parameters} - {*Row._fields} == {"root", "is_admitted"}
 
 
 # --- who gets a pass ---------------------------------------------------------------------
@@ -224,13 +225,34 @@ def test_a_browser_may_send_the_app_s_request_and_no_other(service):
     {"Host": "another.example.test"}, {"Origin": None}, {"Origin": "null"}, {"Origin": ORIGIN}, {"Origin": HOST},
     {"Origin": ANOTHER}, {"Sec-Fetch-Mode": "cors"}, {"Sec-Fetch-Mode": "no-cors"}, {"Sec-Fetch-Dest": "iframe"},
     {"Sec-Fetch-Dest": "empty"},
-    {"Content-Type": "application/json"}, {"Cookie": "a=b"}, {"Authorization": "Bearer x"}, {"method": "GET"},
+    {"Content-Type": "application/json"}, {"Authorization": "Bearer x"}, {"method": "GET"},
     {"path": OPEN_PATH + "?pass=x"}], ids=str)
 def test_only_the_websites_own_page_opens_it_in_a_tab_of_its_own(service, change):
     """Whatever is refused before the pass is looked at does not spend it."""
     value = service.a_pass()
-    assert _is_closed(service.send(value, **change)) and service.windows._windows == {}
+    for more in ({}, {"Cookie": f"a=b; pass={value}"}):
+        assert _is_closed(service.send(value, **change, **more)) and service.windows._windows == {}
     service.open(value)
+
+
+@pytest.mark.parametrize("cookies", [[b"a=b"], [b"a=b", b"c=d"], ["name=J\u00f6rg".encode()], [b"pass=" + b"A" * 43]],
+                         ids=["one", "two headers", "not ASCII", "a pass"])
+def test_a_cookie_of_another_web_app_on_this_computer_changes_nothing(service, capsys, cookies):
+    """Cookies belong to a name, not to a port, and a browser sends them with the form whatever the website does."""
+    def sent(value: str):
+        return service.client.post(OPEN_PATH, content=f"pass={value}", headers=[
+            ("Origin", ISSUER), ("Content-Type", "application/x-www-form-urlencoded"), ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Dest", "document"), *(("Cookie", one) for one in cookies)])
+    value = service.a_pass()
+    answer, usual = sent(value), service.send(service.a_pass(bot="writer"))
+    assert (answer.status_code, answer.headers) == (200, usual.headers)
+    token = answer.text.partition('name="key-window" content="')[2].partition('"')[0]
+    assert answer.text == CLOSED_PAGE.replace('content=""', f'content="{token}"')
+    assert service.ask(token).json()["state"] == "started" and service.made[-1].row == ROW
+    assert "".join(capsys.readouterr()) == ""
+    for wrong in (value, "x"):  # spent, and none
+        assert _is_closed(sent(wrong))
+    assert "".join(capsys.readouterr()) == "key-window: open refused (AccessDenied)\n" * 2
 
 
 def test_a_browser_that_does_not_say_how_it_opens_is_let_through(service):
@@ -241,7 +263,7 @@ def test_a_browser_that_does_not_say_how_it_opens_is_let_through(service):
                                      "pass={}" + "A" * 50])
 def test_no_other_words_open_it(service, content):
     value = service.a_pass()
-    assert _is_closed(service.send("", content=content.format(value)))
+    assert _is_closed(service.send("", content=content.format(value), Cookie=f"pass={value}"))
 
 
 def test_a_pass_opens_one_window_once(service):
@@ -372,7 +394,7 @@ def test_what_is_no_step_is_refused_before_the_process_hears_of_it(service, aske
 def test_no_name_in_a_request_becomes_one_in_the_program(service):
     """The process takes the step by its name."""
     token, process = service.begin()
-    others = {*dir(KeyWindow(service.store.root, FLEET)), *dir(process), *dir(KeyProcess)} - {*keys._STEPS, "end", "state"}
+    others = {*dir(KeyWindow(service.store.root, FLEET)), *dir(process), *dir(KeyProcess)} - {*key_page.STEPS, "end", "state"}
     assert len(others) > 40
     for step in others:
         for given in ({}, {"number": 1}):
@@ -383,7 +405,7 @@ def test_no_name_in_a_request_becomes_one_in_the_program(service):
 @pytest.mark.parametrize("too_long", [True, False])
 def test_a_list_above_the_fixed_size_is_refused_whole(service, monkeypatch, too_long):
     token, process = service.begin()
-    text = "A" * (keys.MOST_BYTES - len(json.dumps({"step": "paste", "text": ""})) + too_long)
+    text = "A" * (key_page.MOST_BYTES - len(json.dumps({"step": "paste", "text": ""})) + too_long)
     answer = service.ask(token, "paste", text=text)
     if too_long:
         assert (answer.status_code, answer.json()) == (200, {"state": "too_long", "most": 512 * 1024})
@@ -514,8 +536,8 @@ def _answer(messages: list[dict]) -> dict:
 def test_a_request_for_the_state_waits_for_the_next_one_and_holds_nothing_meanwhile(service, monkeypatch):
     """No place of the app's other requests, no look at whom Tailscale names, and none of the service's worker threads."""
     held = [service.begin(bot=bot) for bot in ("a", "b", "c")]
-    window, looks, jobs = service.app.key_window, [], []
-    verify, blocking = window.verify_principal, type(window)._blocking
+    window, looks, jobs, told = service.app.key_window, [], [], []
+    verify, blocking, tell = window.verify_principal, type(window)._blocking, Process.told
 
     async def looked(scope):
         looks.append("begins")
@@ -533,23 +555,37 @@ def test_a_request_for_the_state_waits_for_the_next_one_and_holds_nothing_meanwh
 
     monkeypatch.setattr(window, "verify_principal", looked)
     monkeypatch.setattr(type(window), "_blocking", counted)
+    monkeypatch.setattr(Process, "told", lambda self: told.append(self) or tell(self))
+    # On a slow computer, too, none of the three gives up while the test waits for the others.
+    monkeypatch.setattr(key_page, "WAIT_SECONDS", 3 * WAIT_S)
+    monkeypatch.setattr(keys.KeyWindowHTTP, "response_seconds", lambda *_a: 3 * WAIT_S)
 
     async def go():
         waiting = [asyncio.create_task(_raw(service, WINDOW_PATH, {"step": "state", "seen": 1}, Origin=HOST,
                                             **{"X-Key-Window": token})) for token, _process in held]
-        await asyncio.sleep(0.5)
-        assert not any(one.done() for one in waiting)
-        assert all(one.count("begins") == one.count("ends") for one in (looks, jobs)) and len(looks) == 6
-        assert [len(door._workers) for door in (service.app.connected_reads, service.app.connected_actions, window)] == [0, 0, 3]
-        for _token, process in held:
-            process.say({"state": "checked"})
-        return await asyncio.wait_for(asyncio.gather(*waiting), 2)
+
+        def all_wait_or_one_is_done() -> bool:
+            """A request asks its process again only while it waits."""
+            return any(one.done() for one in waiting) or all(told.count(process) > 1 for _token, process in held)
+
+        try:
+            await asyncio.to_thread(_until, all_wait_or_one_is_done, "three requests that wait")
+            assert not any(one.done() for one in waiting)
+            assert all(one.count("begins") == one.count("ends") for one in (looks, jobs)) and len(looks) == 6
+            doors = service.app.connected_reads, service.app.connected_actions, window
+            assert [len(door._workers) for door in doors] == [0, 0, 3]
+        finally:
+            for _token, process in held:
+                process.say({"state": "checked"})
+        return await asyncio.wait_for(asyncio.gather(*waiting), WAIT_S)
 
     assert [_answer(one) for one in asyncio.run(go())] == [{"state": "checked", "at": 2}] * 3
 
 
-def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monkeypatch):
-    monkeypatch.setattr(keys, "WAIT_SECONDS", 0.2)
+@pytest.mark.parametrize("wait, whole", [(0.2, 15), (60, 1.5)], ids=["its own wait", "the time of a request"])
+def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monkeypatch, wait, whole):
+    monkeypatch.setattr(key_page, "WAIT_SECONDS", wait)
+    monkeypatch.setattr(keys.KeyWindowHTTP, "response_seconds", lambda *_a: whole)
     token, _process = service.begin()
     assert service.ask(token, "state", seen=1).json() == {"state": "started", "step": "open", "at": 1}
 
@@ -559,23 +595,23 @@ def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monke
 
 def test_every_answer_of_the_window_has_the_same_strict_headers(service):
     value, (token, _process) = service.a_pass(bot="writer"), service.begin()
-    files = {path: service.client.get(path, headers=_named({"Content-Type": None})) for path in keys._FILES}
+    files = {path: service.client.get(path, headers=_named({"Content-Type": None})) for path in key_page.FILES}
     for path, answer in files.items():
         name = path.rpartition("/")[2]
         assert (answer.status_code, answer.text) == (200, (Path(keys.__file__).with_name("key_window") / name).read_text())
-        assert answer.headers["content-type"].startswith(keys._FILES[path])
+        assert answer.headers["content-type"].startswith(key_page.FILES[path])
         for refused in (service.client.post(path), service.client.get(path + "?a"),
                         service.client.get(path, headers={"Host": "x"})):
             assert (refused.status_code, refused.json()) == (403, {"state": "denied"})
     answers = [service.send(value), service.send(value), service.ask(token), service.ask("x"), service.ask(token, "x")]
     assert [one.status_code for one in answers] == [200, 403, 200, 403, 400]
     for answer in (*answers, *files.values()):
-        assert {name: answer.headers.get(name) for name in keys._HEADERS} == keys._HEADERS
+        assert {name: answer.headers.get(name) for name in key_page.HEADERS} == key_page.HEADERS
         assert {"set-cookie", "location", "access-control-allow-origin"}.isdisjoint(answer.headers)
-    policy = dict(rule.split(" ", 1) for rule in keys._HEADERS["Content-Security-Policy"].split("; "))
+    policy = dict(rule.split(" ", 1) for rule in key_page.HEADERS["Content-Security-Policy"].split("; "))
     assert policy == {"default-src": "'none'", "script-src": "'self'", "style-src": "'self'", "connect-src": "'self'",
                       "form-action": "'none'", "base-uri": "'none'", "frame-ancestors": "'none'"}
-    assert {name: value for name, value in keys._HEADERS.items() if name != "Content-Security-Policy"} == {
+    assert {name: value for name, value in key_page.HEADERS.items() if name != "Content-Security-Policy"} == {
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
 

@@ -2,7 +2,8 @@
 
 The key operation keeps what it reads for as long as its process lives. The owner service runs for months, so it starts one of
 these for a window and hands the typed values on through a pipe. They end with it: with the window, once they are saved, or
-``FORGET_AFTER_S`` after its last answer.
+``FORGET_AFTER_S`` after its last answer. The key command starts one too, for a window on the computer's own screen: a Ctrl-C
+in the terminal then ends no save halfway.
 
     process = KeyProcess(root, fleet="crew", key="SENTRY_ACCESS_TOKEN")
     process.ask("enter", values={...}, shown=[...])         False while a step is under way, or once it is to end
@@ -12,8 +13,9 @@ these for a window and hands the typed values on through a pipe. They end with i
 Each line of the pipe is JSON. Nothing else leaves the process: from before the first of them its output and its errors go
 nowhere, since either can hold a value, its arguments say only where it runs, and it leaves no memory dump.
 
-It proves anew for each step that it belongs to the owner service, as the app's own actions do, and keeps nothing of that until
-the next one: a proof holds up an update, and a window can stay open for hours.
+For the service it proves anew for each step that it belongs to it, as the app's own actions do, and keeps nothing of that until
+the next one: a proof holds up an update, and a window can stay open for hours. A command ``is_admitted`` once, before it
+starts this. An update waits for each command that runs, and this one for no longer than its window stands.
 """
 
 from __future__ import annotations
@@ -43,9 +45,10 @@ _PR_SET_DUMPABLE = 4
 
 
 class KeyProcess:
-    """One such process, as the owner service has it. ``bot`` and ``key`` are those of ``KeyWindow``, and so are the steps."""
+    """One such process, as who starts it has it. ``bot`` and ``key`` are those of ``KeyWindow``, and so are the steps.
+    ``is_admitted`` says that a command starts it which the operator runs, so that it asks no further."""
 
-    def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None):
+    def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None, is_admitted: bool = False):
         source = Path(__file__).resolve().parents[2]
         self._process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ENTRY, str(source), str(root)], cwd="/",
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
@@ -57,7 +60,7 @@ class KeyProcess:
         self._step: str | None = None
         self._is_ending = self._has_ended = False
         threading.Thread(target=self._listen, name="key-process", daemon=True).start()
-        self._send({"fleet": fleet, "bot": bot, "key": key})
+        self._send({"is_admitted": is_admitted, "row": {"fleet": fleet, "bot": bot, "key": key}})
 
     def told(self) -> tuple[int, dict]:
         """The state, and which one it is, so that who asks again knows whether there is a new one."""
@@ -156,7 +159,7 @@ def _leave_no_dump() -> None:
 
 class _Work:
     def __init__(self, root: Path, asked: BinaryIO, said: BinaryIO):
-        self.root, self._asked, self._said = root, asked, said
+        self.root, self._asked, self._said, self._is_admitted = root, asked, said, False
         self._lines: SimpleQueue[bytes] = SimpleQueue()
         #: Whether it is to end, and whether it has to finish a save first. A signal can come while this thread has the lock.
         self._is_leaving, self._is_saving, self._lock = False, False, threading.RLock()
@@ -167,8 +170,9 @@ class _Work:
         threading.Thread(target=self._listen, daemon=True).start()
         from ..key_window import KeyWindow
 
-        window = KeyWindow(self.root, say=partial(self._say, is_done=False), leave=lambda: self._is_leaving,
-                           **json.loads(self._lines.get()))
+        begins = json.loads(self._lines.get())
+        self._is_admitted = begins["is_admitted"]
+        window = KeyWindow(self.root, say=partial(self._say, is_done=False), leave=lambda: self._is_leaving, **begins["row"])
         while not (window.is_done or self._is_leaving):
             try:
                 asked = json.loads(self._lines.get(timeout=FORGET_AFTER_S))
@@ -187,7 +191,7 @@ class _Work:
         from .owner_access import AccessDenied
 
         try:
-            return _for_the_service(self.root, step)
+            return step() if self._is_admitted else _for_the_service(self.root, step)
         except AccessDenied:  # also while an update is under way. What this step brought is gone, what one before it did is not
             return {"state": "not_now", "before": window.state}
         except Exception as exc:  # noqa: BLE001 - its text can hold a value, and the page has to hear that it went wrong
