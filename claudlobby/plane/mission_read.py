@@ -67,10 +67,13 @@ def with_names(card, root, installation, bots):
 
 @lru_cache(maxsize=64)
 def _checkers(content):
+    """``review_queries.checkers`` with the roles as the loaded configuration has them: the lead without one leads."""
     import yaml
+    from ..config import _bot_role
     from ..review_queries import checkers
     team = (yaml.safe_load(content) or {}).get("fleet") or {}
-    return checkers({bot: (item or {}).get("role") for bot, item in (team.get("bots") or {}).items()})
+    return checkers({bot: _bot_role((item or {}).get("role"), bot=bot) or ("manager" if bot == team.get("manager") else None)
+                     for bot, item in (team.get("bots") or {}).items()})
 
 
 def team_checkers(root, installation):

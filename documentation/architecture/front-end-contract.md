@@ -747,7 +747,7 @@ or are one look at something that moves. Every example file lists its own under 
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
 | a thread's task | Found by following replies back. |
 | busy percentages, `idle_since` | Added up from heartbeats. `idle_since` is null unless the last one was idle. |
-| `review.verdict` | Read off the first line of a checker's newest report that names this commit. Of several checkers the one that asks for changes goes first, else the newest. The bot that asks for the merge never counts. |
+| `review.verdict` | Read off the first line of a checker's newest report that names this commit. Of several checkers the one that asks for changes goes first, else the newest. On an approval card the bot that asks for the merge never counts. |
 | `copies` | A look at the bot's own folder, at that moment. |
 | `bots` counts | They include names nobody declared. |
 | `answerable` | Whether a card could be shown when asked, true or false. The answer run checks again. |

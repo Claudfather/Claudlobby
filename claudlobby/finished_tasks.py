@@ -133,7 +133,7 @@ def list_finished(conn: sqlite3.Connection, *, fleets: dict[str, str], since: st
     """The tasks of ``fleets`` (uid to name) that ended in ``state`` at or after ``since``, newest first.
 
     ``checkers`` gives the bots that check each team's work, by the team's name (``review_queries.checkers``). The
-    records don't hold that. It is asked only when there is something to tell.
+    records don't hold that. It is asked only when there is something to tell. The default knows of no team.
 
     A team whose records can't be read is named in ``unread``, and the others still answer. The caller owns
     the read snapshot. A task ends once and for good, so no task comes twice; one that ends while somebody

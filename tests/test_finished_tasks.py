@@ -135,10 +135,11 @@ def test_who_checks_a_teams_work_comes_from_the_committed_settings(monkeypatch, 
     from claudlobby.config_plan import PlanError
     from claudlobby.plane.mission_read import team_checkers
     shop = "fleet:\n  bots:\n    kay:\n    prue:\n      role: reviewer\n    ivo:\n      role: engineer\n"
-    older = "fleet:\n  bots:\n    lead: {}\n    reviewer: {}\n"
-    monkeypatch.setattr(active_config, "read_current_config",
-                        lambda root, installation: {"fleets": {"shop": {"fleet": shop}, "older": {"fleet": older}}})
-    assert team_checkers(tmp_path, object()) == {"shop": {"prue"}, "older": {"reviewer"}}
+    older = "fleet:\n  manager: lead\n  bots:\n    lead: {}\n    reviewer:\n      role: ' '\n    rhea:\n      role: 'reviewer '\n"
+    leads = "fleet:\n  manager: reviewer\n  bots:\n    reviewer: {}\n    ivo: {}\n"
+    monkeypatch.setattr(active_config, "read_current_config", lambda root, installation: {"fleets": {
+        name: {"fleet": text} for name, text in (("shop", shop), ("older", older), ("leads", leads))}})
+    assert team_checkers(tmp_path, object()) == {"shop": {"prue"}, "older": {"reviewer", "rhea"}, "leads": set()}
 
     def unreadable(root, installation):
         raise PlanError("unreadable")
