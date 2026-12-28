@@ -957,7 +957,26 @@ def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, mo
     assert case.dispatches == before + [held["request_id"]]
 
 
-@pytest.mark.parametrize("cut", ["decline", "retired", "confirmed", "quiesce"])
+def test_config_apply_refuses_a_charter_directory_before_dispatch(tmp_path, monkeypatch):
+    import yaml
+    from claudlobby.config_plan import PlanError
+
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    directory.rmdir()
+    _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    (manifest.parent / "missions").mkdir()
+    proposal = yaml.safe_load(manifest.read_bytes())
+    proposal["fleet"].update(mission="Reviewed mission.", mission_file="missions")
+    proposal["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    manifest.write_text(yaml.safe_dump(proposal))
+    before = list(case.dispatches)
+    with pytest.raises(PlanError, match="mission_file"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    assert case.dispatches == before and not read_update(case.installation)["maintenance"]
+
+
+@pytest.mark.parametrize("cut", ["decline", "retired", "confirmed", "quiesce", "reserved"])
 def test_config_apply_recovers_a_saved_choice_before_dispatch(tmp_path, monkeypatch, capsys, cut):
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     directory.rmdir()
@@ -970,9 +989,10 @@ def test_config_apply_recovers_a_saved_choice_before_dispatch(tmp_path, monkeypa
     assert code == 6 and review["outcome"] == "review_needed"
     request = review["request_id"]
     command = ("host", "update", "continue", "--expected-request", request)
-    approve = cut in {"confirmed", "quiesce"}
+    approve = cut in {"confirmed", "quiesce", "reserved"}
     stage = {"decline": "_finish_refusal", "retired": "_retire_candidate_render",
-             "confirmed": "apply_or_continue", "quiesce": "_check_dispatch_decision"}[cut]
+             "confirmed": "apply_or_continue", "quiesce": "_check_dispatch_decision",
+             "reserved": "_run_dispatched"}[cut]
     original = getattr(git_update, stage)
 
     def interrupt(*args, **kwargs):
@@ -986,12 +1006,34 @@ def test_config_apply_recovers_a_saved_choice_before_dispatch(tmp_path, monkeypa
                                          "--approve" if approve else "--decline", review["review"])
     assert code == 130 and answer["request_id"] == request and case.dispatches == runs
     held = read_update(case.installation)
-    assert not held.get("job_dispatch") and not held["maintenance"]
-    assert held["phase"] == ("quiesce" if cut == "quiesce" else "prepare")
+    assert not held["maintenance"]
+    if cut == "reserved":
+        assert held["job_dispatch"]["state"] == "pending"
+        # Exercise the real reader through a changing observation, then a stable one.
+        states = iter(["inactive", "running", "inactive", "inactive"])
+
+        def support(store, *, deadline=None):
+            jobs, installation, adapter = case._jobs(store)
+            if deadline is not None:
+                jobs.observe_update_job = lambda *a, **kw: {
+                    "target": held["updater_job"]["target"], "state": next(states)}
+            return jobs, installation, adapter
+
+        monkeypatch.setattr(git_update, "_retained_job", support)
+        monkeypatch.setattr(git_update, "_authorize_retained_operator", lambda *a, **kw: None)
+        _, changing = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
+                                       "--progress", "--expected-request", request)
+        assert changing["state"] == "unknown" and changing["next"] == "inspect"
+    else:
+        assert not held.get("job_dispatch")
+        assert held["phase"] == ("quiesce" if cut == "quiesce" else "prepare")
     code, frame = _settings_command(case, monkeypatch, capsys, "host", "update", "status",
                                     "--progress", "--expected-request", request)
     assert code == 6 and frame["request_id"] == request and frame["next"] == "continue"
-    assert git_update.stopped_view(held)["next"] == "claudlobby " + " ".join(command)
+    if cut == "reserved":
+        assert frame["worker"] == "inactive" and next(states, None) is None
+    else:
+        assert git_update.stopped_view(held)["next"] == "claudlobby " + " ".join(command)
     code, result = _settings_command(case, monkeypatch, capsys, *command)
     assert code == (0 if approve else 6) and result["request_id"] == request
     assert case.dispatches == runs + ([request] if approve else [])

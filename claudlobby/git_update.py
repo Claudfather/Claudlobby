@@ -5795,10 +5795,11 @@ def _observe_progress(store, record):
                 or adapter.call("svc_activation_assert_external", job.installed, job.target, str(pid)).returncode != 1
                 or _runner_birth(pid, deadline - time.monotonic()) != birth):
             raise UpdateError("updater job no longer proves the recorded runner")
-    # A pending launch may still enter. Re-observe an apparently lost runner
-    # with no outcome before offering any recovery action.
+    # A pending launch may still enter. Settings continuation serializes
+    # submission and rechecks the exact reserved attempt under lock.
     repeated = False
-    if state in _INACTIVE and record["job_dispatch"]["state"] == "entered" and not record.get("job_outcome"):
+    recheck = record["job_dispatch"]["state"] == "entered" or record.get("update_intent") == "settings"
+    if state in _INACTIVE and recheck and not record.get("job_outcome"):
         time.sleep(0.2)
         repeated = observe() == state
         if not repeated:
@@ -6078,7 +6079,11 @@ def _progress_state(frame, record, observation, now):
                 or outcome and not record["job_clock"]["pending_at"] <= outcome["at"] <= now["at"]):
             raise UpdateError("updater dispatch clock is inconsistent")
         if not outcome:
-            return ("starting", "wait") if worker in _LIVE else ("unknown", "inspect")
+            if worker in _LIVE:
+                return "starting", "wait"
+            if record.get("update_intent") == "settings" and observation.get("repeated"):
+                return "interrupted", "continue"
+            return "unknown", "inspect"
     else:
         clock = record["job_clock"]
         if (facts["entry_seq"] < 1 or facts["entered"]["at"] != clock["entered_at"]

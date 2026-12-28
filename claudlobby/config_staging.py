@@ -368,8 +368,13 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             raise PlanError(f"requested fleet {paths.fleet_name!r}, but frozen {paths.fleet_yaml} "
                             f"declares {fleet.name!r}")
         context = Context(paths, fleet, defaults)
-        for source in compose.manifest_inputs(context.fleet, paths).values():
+        for name, source in compose.manifest_inputs(context.fleet, paths).items():
             builder.input(source)
+            if update_intent is not None and name == "mission_file":
+                # Match native launch, including a selected link's destination.
+                node = builder.inputs[os.path.abspath(source)]["state"]["node"]
+                if node.get("content", node)["kind"] not in {"file", "absent"}:
+                    raise PlanError("fleet.mission_file points to a directory. Choose a regular file.")
         if not (paths.overlay_templates / "claude.md.j2").is_file():
             builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
