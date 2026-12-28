@@ -1322,7 +1322,7 @@ def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=Non
             path.chmod(0o644)
         if manager == "Linux":
             obs.properties[job.installed.name] = {"Id": job.target, "LoadState": "loaded", "ActiveState": "inactive",
-                "UnitFileState": "static", "FragmentPath": str(job.installed),
+                "UnitFileState": "enabled" if word == NOTICE else "static", "FragmentPath": str(job.installed),
                 "WorkingDirectory": str(installation.directory),
                 "Environment": "", "ExecStart": f"{{ path={executable} ; argv[]={executable} {word} ; }}",
                 "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": ""}
@@ -1344,7 +1344,8 @@ def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=Non
             if manager == "Darwin" and args[1].rsplit("/", 1)[0] != domain:
                 return subprocess.CompletedProcess(command, 3, "", "")
             return subprocess.CompletedProcess(command, 0,
-                "static loaded inactive\n" if manager == "Linux" else "unchanged loaded inactive\n", "")
+                f"{obs.properties[args[1]]['UnitFileState']} loaded inactive\n" if manager == "Linux"
+                else "unchanged loaded inactive\n", "")
         if function == "svc_update_job_exec":
             assert manager == "Linux" and args == [str(jobs[args[1]].installed), args[1]]
             return subprocess.CompletedProcess(command, 0,
