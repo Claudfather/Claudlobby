@@ -56,6 +56,10 @@ def _fleet(root: Path, bot: dict, defaults: dict, team: str = "crew"):
     return load_fleet(file)[0]
 
 
+#: What both App stand-ins say: a bot whose line names the App gets no value of another App on this computer.
+_WHICH_APP = '"$([ "$CLAUDLOBBY_GITHUB_APP_CONF" = /dev/null ] && echo app || echo any-app-on-this-computer)"'
+
+
 @pytest.fixture(scope="module")
 def programs(tmp_path_factory) -> Path:
     """The stand-ins. They are written once, because a Mac looks at every new program before its first start."""
@@ -65,10 +69,10 @@ def programs(tmp_path_factory) -> Path:
     real.mkdir()
     _write_exec(real / "gh", _GH)
     _write_exec(real / "ask", "#!/bin/bash\necho asked\n")
-    _write_exec(native / "mint-github-token.sh", "#!/bin/bash\n[ -z \"$NO_TOKEN\" ] && echo app\n")
-    _write_exec(native / "git-credential-github-app", """#!/bin/bash
-[ -z "$NO_TOKEN" ] || { echo quit=1; exit; }
-grep -qx host=github.com && printf 'username=x\\npassword=app\\n'
+    _write_exec(native / "mint-github-token.sh", f"#!/bin/bash\n[ -z \"$NO_TOKEN\" ] && echo {_WHICH_APP}\n")
+    _write_exec(native / "git-credential-github-app", f"""#!/bin/bash
+[ -z "$NO_TOKEN" ] || {{ echo quit=1; exit; }}
+grep -qx host=github.com && printf 'username=x\\npassword=%s\\n' {_WHICH_APP}
 """)
     (native / "gh-command.py").symlink_to(NATIVE / "gh-command.py")
     return root
@@ -457,9 +461,13 @@ def test_what_an_older_setting_signs_in_with_and_what_the_line_in_its_place_does
 
     bot = signs(settings)
     bot.env |= {"GH_TOKEN": "", "GITHUB_TOKEN": ""}  # so that only the settings give one
-    assert (bot.gh(*gh), bot.git(*git)) == (gh, git)
+    # By an older setting the App is the bot's, or the one that was set up last on this computer where the bot lacks a value.
+    def any_app(logins: dict[str, str]) -> dict[str, str]:
+        return {owner: "any-app-on-this-computer" if login == "app" else login for owner, login in logins.items()}
+
+    assert (bot.gh(*gh), bot.git(*git)) == (any_app(gh), any_app(git))
     # In other letters OneOrg is somebody else there, for git alone. By the line it is OneOrg: see the test of the line itself.
-    assert (bot.gh("oneORG"), bot.git("oneORG")) == ({"oneORG": gh["OneOrg"]}, {"oneORG": git["Any"]})
+    assert (bot.gh("oneORG"), bot.git("oneORG")) == (any_app({"oneORG": gh["OneOrg"]}), any_app({"oneORG": git["Any"]}))
     if "env" not in settings:  # whose value can come from a file, which the rule doesn't read
         assert (told(of_gh(bot.bot)), told(of_git(bot.bot))) == (gh, git)
     # What the line gives is what gh and git do: see the test of the line itself.
