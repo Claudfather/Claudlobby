@@ -108,11 +108,13 @@ def _followed(text: str, said: list[str]) -> str:
     lines, after = text.splitlines(), {}
     steps = [step.splitlines() for step in "\n".join(said).strip("\n").split("\n\n")]
     for told, *new in steps:
+        if told.startswith("The GitHub server that bots have now goes"):
+            continue
         at = int(re.search(r"line (\d+)", told)[1]) - 1
         if told.startswith("Remove `"):
             lines[at] = None
         elif told.startswith("Put this in place of `github`"):
-            (one,), old = new, r"github(: \{[^}]*\})?(?=[],]|$)"
+            (one,), old = new, r"github(: \{.*\})?(?=[],]|$)"
             at = next(n for n in range(at, len(lines)) if re.search(old, lines[n]))
             lines[at] = re.sub(old, one.strip().removeprefix("- "), lines[at], count=1)
         elif "between its brackets" in told:
@@ -201,43 +203,52 @@ _FACTS = "    github_app: {slug: crew-bots, bot_user_id: 9001}\n"
     (_settings("    connectors:\n    model: opus\n"), []), (_settings("    connectors: [github, slack]\n"), ["slack"]),
     (_settings("    connectors:\n      - slack\n      - github: {login: computer}\n"), ["slack"]),
     (_settings("    mcp: [github, slack]\n    integrations: [notion]\n"), ["notion", "slack"]),
+    (_settings("    connectors: [slack, github: {login: computer, owners: {Acme: {key: ACME_TOKEN}}}]\n"), ["slack"]),
     ("x-base: &base\n  connectors: [slack]\n" + _settings("    <<: *base\n    model: opus\n"), ["slack"]),
+    (_settings("    model: opus\n", "      connectors: [github, slack]\n"), ["slack"]),
     (_settings("    connectors: [slack]\n    github_app:\n      slug: old-bots\n      enabled: false\n"), ["slack"]),
     (_settings("    connectors: [slack]\n" + _FACTS), ["slack"])],
-    ids=["nothing", "lines", "brackets", "empty brackets", "empty", "github", "a login", "older lists", "merged", "an old App",
-         "the App's facts"])
+    ids=["nothing", "lines", "brackets", "empty brackets", "empty", "github", "a login", "older lists", "an owner's login",
+         "merged", "a bot's own", "an old App", "the App's facts"])
 def test_what_it_says_to_write_takes_nothing_from_the_settings(tmp_path, before, others):
     """A name that stands twice in fleet.yaml counts once, the last, and nothing says so."""
     (file := tmp_path / "fleet.yaml").write_text(before)
-    was = load_fleet(file)[0].bots["writer"].connectors
+    had = {name: bot.connectors for name, bot in load_fleet(file)[0].bots.items()}
     said = _by_hand(file, {"slug": "crew-bots", "bot_user_id": "9001"}, [], all_use_it=False)
     file.write_text(_followed(before, said))
     yaml.load(file.read_text(), Loader=_PackLoader)  # it refuses a name that stands twice
-    for bot in load_fleet(file)[0].bots.values():
+    for name, bot in load_fleet(file)[0].bots.items():
         assert (bot.github_app.slug, bot.github_app.bot_user_id) == ("crew-bots", 9001)
-        assert github_login.of_gh(bot) == github_login.Logins(github_login.APP)
-        assert [entry.name for entry in bot.connectors if entry.name != "github"] == others
-        assert [entry for entry in bot.connectors if entry.name != "github"] == [entry for entry in was if entry.name != "github"]
-    assert ("GitHub server goes" in "\n".join(said)) == any(entry.name == "github" and entry.server for entry in was)
+        owners = next((entry.owners for entry in had[name] if entry.name == "github"), {})
+        assert github_login.of_gh(bot) == github_login.Logins(github_login.APP, owners)
+        rest = [entry for entry in bot.connectors if entry.name != "github"]
+        assert rest == [entry for entry in had[name] if entry.name != "github"]
+        assert name != "writer" or [entry.name for entry in rest] == others
+    assert ("The GitHub server that bots have now goes" in "\n".join(said)) == any(
+        entry.name == "github" and entry.server for its in had.values() for entry in its)
     assert _by_hand(file, {"slug": "crew-bots", "bot_user_id": "9001"}, [], all_use_it=False) == []
 
 
 @pytest.mark.parametrize("before, lack, place", [
     (_settings(writer="      connectors: [github: {login: app}]\n"), ["writer"], "writer"),
     (_settings("    connectors: [github: {login: app}]\n"), ["tester", "writer"], "defaults"),
-    (_settings("    github_app: {slug: old-bots}\n"), ["tester", "writer"], "defaults"),
+    (_settings("    github_app:\n      slug: old-bots\n"), ["tester", "writer"], "defaults"),
     (_settings(_FACTS, "      connectors: [github: {login: app}]\n      github_app:\n        enabled: false\n"), ["writer"],
-     "writer")], ids=["one bot", "all bots", "an old App", "a bot of its own"])
+     "writer"),
+    ("x-app: &app\n  github_app: {slug: old-bots, orgs: [acme]}\n" + _settings(writer="      <<: *app\n"), ["writer"], "writer")],
+    ids=["one bot", "all bots", "an old App", "a bot of its own", "merged"])
 def test_the_facts_of_the_app_go_where_they_give_no_other_bot_the_app(tmp_path, before, lack, place):
     (file := tmp_path / "fleet.yaml").write_text(before)
-    had = {name: github_login.uses_app(bot) for name, bot in load_fleet(file)[0].bots.items()}
+    was = load_fleet(file)[0].bots
+    had = {name: github_login.uses_app(bot) for name, bot in was.items()}
     said = _by_hand(file, {"slug": "crew-bots", "bot_user_id": "9001"}, lack, all_use_it=all(had.values()))
     assert f"`{place}:`" in "\n".join(said) and "login" not in "\n".join(said)
-    if "github_app: {slug: old" not in before:  # one between brackets is for a person to change
-        file.write_text(_followed(before, said))
-        bots = load_fleet(file)[0].bots
-        assert {name: github_login.uses_app(bot) for name, bot in bots.items()} == had
-        assert all((bots[name].github_app.slug, bots[name].github_app.bot_user_id) == ("crew-bots", 9001) for name in lack)
+    file.write_text(_followed(before, said))
+    bots = load_fleet(file)[0].bots
+    assert {name: github_login.uses_app(bot) for name, bot in bots.items()} == had
+    for name in lack:
+        app, before_ = bots[name].github_app, was[name].github_app
+        assert (app.slug, app.bot_user_id, app.orgs) == ("crew-bots", 9001, before_.orgs if before_ else [])
 
 
 def test_enter_keeps_what_is_saved_and_says_how_the_app_stands(crew, github, link, keys):  # noqa: F811

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from dataclasses import replace
+import json
 from pathlib import Path
 import shlex
 
@@ -230,7 +231,11 @@ def _by_hand(path: Path, facts: dict[str, str], lack: list[str], *, all_use_it: 
     team = not lack or all_use_it or shared.get("enabled", bool(shared))
     places = dict.fromkeys(("defaults",) if team and not (bots[bot] or {}).get("github_app") else ("bots", bot)
                            for bot in lack if bot in bots) if lack else [("defaults",)]
-    return [line for place in places for line in _in_place(top, now, place, facts, login=not lack)]
+    steps = [line for place in places for line in _in_place(top, now, place, facts, login=not lack)]
+    if steps and not lack and any(one.name == "github" and one.server for its in (now.get("defaults"), *bots.values())
+                                  for one in _connectors_of(its or {}, where="a bot")):
+        steps += ["", "The GitHub server that bots have now goes with this: they use `gh` and `git` instead."]
+    return steps
 
 
 def _in_place(top, now: dict, place: tuple[str, ...], facts: dict[str, str], *, login: bool) -> list[str]:
@@ -245,7 +250,8 @@ def _in_place(top, now: dict, place: tuple[str, ...], facts: dict[str, str], *, 
     facts = facts | ({"enabled": "true"} if has.get("enabled") is False else {})
     lines = [f"{name}: {value}" for name, value in facts.items()]
     key, block = _at(node, "github_app")
-    if key is None:
+    if key is None:  # what it has of one from elsewhere, by `<<:`, would go with a new one
+        lines += [f"{name}: {json.dumps(value)}" for name, value in has.items() if name not in facts]
         add += [f"{pad}github_app:", *(f"{pad}  {line}" for line in lines)]
     elif any(str(has.get(name)) != value for name, value in facts.items()):
         inner = _pad(block, len(pad) + 2)
@@ -259,25 +265,26 @@ def _in_place(top, now: dict, place: tuple[str, ...], facts: dict[str, str], *, 
 
 def _login(node, now: dict, of: str, pad: str) -> tuple[list[str], list[str]]:
     """The line that gives a team the App's login: what to add to its ``defaults:``, and what to change there."""
-    line, was = "github: {login: app}", _connectors_of(now, where="`defaults:`")
+    was = _connectors_of(now, where="`defaults:`")
     if any(one.login and one.login.kind == "app" for one in was):
         return [], []
     of_github = [one for one in was if one.name == "github"]
-    goes = " The bots' GitHub server goes with it: they use `gh` and `git`." if any(one.server for one in of_github) else ""
+    owners = ", ".join(f"{owner}: " + (f"{{key: {login.key}}}" if login.key else login.kind)  # who has another login keeps it
+                       for one in of_github for owner, login in one.owners.items())
+    line = f"github: {{login: app, owners: {{{owners}}}}}" if owners else "github: {login: app}"
     key, names = _at(node, "connectors")
     if key is None:  # it has none, or has it from elsewhere by `<<:`, or has the two older lists, which can't stand beside it
         moved = [_entry(one) for one in _merge_connectors(was) if one.name != "github"]
         old = [one for name in ("mcp", "integrations") if now.get(name) and (one := _at(node, name)[0])]
         but = ", but for `github`" if of_github else ""
         return [f"{pad}connectors:", *(f"{pad}  - {one}" for one in (line, *moved))], [part for one in old for part in (
-            "", f"Remove `{one.value}:` of {of}, line {_line(one)}. What it lists is in the new list{but}."
-                f"{goes if one.value == 'mcp' else ''}")]
+            "", f"Remove `{one.value}:` of {of}, line {_line(one)}. What it lists is in the new list{but}.")]
     items = names.value if isinstance(names, yaml.SequenceNode) else []
     there = [one for one in items if one.value == "github" or _at(one, "github")[0]]
     where, brackets = f"the list `connectors:` of {of}, line {_line(key)}", getattr(names, "flow_style", False)
     line = f"{pad}  {line}" if brackets else f"{' ' * names.start_mark.column if items else pad + '  '}- {line}"
     if there:
-        return [], ["", f"Put this in place of `github` in {where}.{goes}", line]
+        return [], ["", f"Put this in place of `github` in {where}:", line]
     if brackets:
         where += f", between its brackets{' after a comma' if items else ''}"
     return [], ["", f"Add this to {where}:", line]
