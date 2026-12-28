@@ -261,14 +261,14 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
     return builder.freeze(revision)
 
 
-def _publication_basis(installation, current, record, *, restart_notice_enrolled):
+def _publication_basis(installation, current, record, *, restart_notice_enrolled, package):
     """Called in the publishing revision before the verified render is retired.
 
     The updater owns the lock, supplied record and native inventory. A later
     request can carry this proof only for the very same committed generation.
     """
     from .active_config import snapshot_from_plan
-    from .config_evidence import compare_settings
+    from .config_evidence import account_settings_digest, compare_settings
     from .config_plan import read_rendered
     from .git_update import _canonical_request_id, healthy_done
 
@@ -291,7 +291,8 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     settings = previous.effects.get("settings_proof")
     compare_settings(settings, settings, require_same=True)
     return {"publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
-            "request_id": record["request_id"], "settings": settings, "restart_notice": notice}
+            "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
+            "account_settings": account_settings_digest(previous, package)}
 
 
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
@@ -329,6 +330,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     guard_manifests = []
     source_digests = {}
     accounts = {}
+    charters = {}
+    copied_voices = set()
     restore_levels = set()
     levels, tier_order = {}, {}
 
@@ -365,8 +368,16 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             raise PlanError(f"requested fleet {paths.fleet_name!r}, but frozen {paths.fleet_yaml} "
                             f"declares {fleet.name!r}")
         context = Context(paths, fleet, defaults)
-        for source in compose.manifest_inputs(context.fleet, paths).values():
+        for name, source in compose.manifest_inputs(context.fleet, paths).items():
             builder.input(source)
+            if update_intent is not None and name == "mission_file":
+                # A link followed by ".." can select a different file at launch
+                # than the normalized input path that publication rechecks.
+                if ".." in Path(fleet.mission_file).parts:
+                    raise PlanError("choose a fleet.mission_file inside the fleet without '..'")
+                node = builder.inputs[os.path.abspath(source)]["state"]["node"]
+                if node.get("content", node)["kind"] not in {"file", "absent"}:
+                    raise PlanError("fleet.mission_file points to a directory. Choose a regular file.")
         if not (paths.overlay_templates / "claude.md.j2").is_file():
             builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
@@ -378,6 +389,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                 check_launch_overrides(bot.secret_files)
                 restore_levels.add(str(directory / ".env"))
                 accounts[str(directory)] = str(account)
+                if fleet.mission_file:
+                    charters[str(directory)] = str(paths.fleet_config_dir / fleet.mission_file)
                 try:
                     verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
                 except ValueError as exc:
@@ -385,6 +398,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                                     "before updating") from exc
             if bot.voice and (voice := paths.find_voice_file(bot.voice)):
                 builder.input(voice)
+                if not voice.is_relative_to(paths.base_voices):
+                    copied_voices.add(os.path.abspath(voice))
         # Before the checks, which read these files too and would refuse in other words.
         resolve(paths, fleet.name, map(paths.bot_runtime, fleet.bots))
         report = validate(context.fleet, paths, migration_reader=migration_reader, published=published)
@@ -431,7 +446,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     }
     if update_intent is not None:
         builder.effects.update(update_intent=update_intent, restore_accounts=accounts,
-                               restore_levels=sorted(restore_levels))
+                               restore_charters=charters, restore_levels=sorted(restore_levels))
     committed_trees = {}
     if edited_path is not None:
         builder.effects["authored_edit"] = str(edited_path)
@@ -482,6 +497,13 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             paths.assert_writable(root / "runtime/_host" / result.name)
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
     from .config_evidence import compare_settings, settings_proof
+    if update_intent == "settings":
+        # Local voices can also live beside the declaration, outside the overlay directories.
+        overlays = [d for c in contexts for d in
+                    (c.paths.overlay_library, c.paths.legacy_overlay_voices, c.paths.overlay_templates)]
+        authored = {path for path in builder.inputs if any(Path(path).is_relative_to(d) for d in overlays)}
+        nested = {link for root in authored for link in builder.asset_links.get(root, ())}
+        builder.effects["settings_sources"] = sorted(authored | nested | copied_voices)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
     if published is not None:

@@ -6993,6 +6993,26 @@ def test_the_written_out_project_patterns_are_configs():
     assert git_update._PROJECT_PATH.pattern == config._PROJECT_PATH_RE.pattern
 
 
+def test_settings_are_local_only_and_take_no_revision_or_implicit_consent(tmp_path, monkeypatch, capsys):
+    from claudlobby.installation import Installation, _local_update_args, _update_route
+
+    installation = Installation(tmp_path / "install", tmp_path / "data")
+    prefix = ["--root", str(installation.data_root)]
+    route = ["config", "apply"]
+    assert _update_route([*prefix, *route]) == "settings"
+    assert _update_route([*prefix, "config", "mission", "status"]) == "mission"
+    assert _update_route([*prefix, "config", "diff"]) is None
+    assert _local_update_args([*prefix, "--host", "elsewhere", *route]) is None
+    for args in (["--fleet", "team", *route], ["--seed", *route], [*route, "--yes"], [*route, "a" * 40],
+                 [*route, "--approve", "a" * 64], ["host", "update", "continue", "--approve", "f" * 64]):
+        with pytest.raises(SystemExit) as error:
+            git_update._settings_cli(installation, [*prefix, *args], deciding="continue" in args)
+        assert error.value.code == 2
+    monkeypatch.setenv("BOT_ID", "engineer")
+    assert git_update._settings_cli(installation, [*prefix, *route, "--json"], deciding=False) == 6
+    assert not installation.data_root.exists()
+
+
 def test_plan_parser_accepts_only_a_single_local_forecast(tmp_path, monkeypatch, capsys):
     from claudlobby import git_update as updater
     from claudlobby.installation import Installation, InstallationError, _bound_arguments, _local_update_args

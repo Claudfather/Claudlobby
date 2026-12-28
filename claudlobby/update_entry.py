@@ -45,7 +45,7 @@ def _retire_completed_render(store, adapter=None, *, require_basis=False):
                 current = read_current_config(store.root, installation=store.installation)
                 enrolled = observe_restart_notice(store.installation, adapter, Path(record["native_install_directory"]))
                 record["retired_basis"] = _publication_basis(
-                    store.installation, current, record, restart_notice_enrolled=enrolled)
+                    store.installation, current, record, restart_notice_enrolled=enrolled, package=adapter.package)
         except (PlanError, UpdateError):
             # Only a request that needs the proof stops for it. Any other update goes on without it.
             if require_basis:

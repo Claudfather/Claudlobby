@@ -226,7 +226,7 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
     if sw.carrier == COMPOSE_BOT:
         return (
             f"bots.<bot>.{sw.config}: true in fleet.yaml on an independent canary root with ONE armed bot first, then"
-            f" that installation's own claudlobby --root CANARY_DATA host update apply ({sw.takes_effect}); widen to"
+            f" that installation's own claudlobby --root CANARY_DATA config apply ({sw.takes_effect}); widen to"
             f" defaults.{sw.config} once it has run clean",
             f"{sw.config}: false at bots.<bot> or defaults in fleet.yaml, then"
             f" {APPLY_SETTINGS} ({sw.takes_effect_off})",
@@ -1023,7 +1023,7 @@ def resolve(
             detail = (f"{extra} does not import in this install — no unit is"
                       " composed (a supervised unit that cannot start is a"
                       " crash loop, not an honest failure)")
-            arm_override = extra_install_line(extra) + f", then {APPLY_SETTINGS} with the full commit that has it"
+            arm_override = extra_install_line(extra) + ", then claudlobby host update apply with the full commit that has it"
 
         rows.append(
             SwitchState(

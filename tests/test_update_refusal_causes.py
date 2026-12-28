@@ -6,7 +6,7 @@
 - the foreign launchd refusal names the job, the anchor, where it was found, and a next step;
 - the operator check that `host update apply` and `continue` run first names the drifted units
   or the foreign job that stopped it;
-- operator hints name `host update apply`, not the retired activation.
+- operator hints name `config apply`, not the retired activation.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from tests.test_supervision_inventory import Observations
 from tests.test_update_operation import initial_store  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
-APPLY = "claudlobby host update apply"
+APPLY = "claudlobby config apply"
 
 
 # ---------------------------------------------------------------- host update names the cause
@@ -360,7 +360,7 @@ HINT_SOURCES = ("ignition.py", "doctor.py", "validator.py", "switches.py", "_run
 
 
 def test_no_hint_names_the_retired_activation_or_leaves_a_commit_to_fill_in():
-    """Whoever only edited a setting has no commit to name, and the update takes the edit in without one."""
+    """Whoever only edited a setting has no software revision to select."""
     texts = {path.relative_to(REPO / "claudlobby").as_posix(): path.read_text()
              for path in (REPO / "claudlobby").rglob("*") if path.suffix in (".py", ".sh")}
     found = {(name, old) for name, text in texts.items()
