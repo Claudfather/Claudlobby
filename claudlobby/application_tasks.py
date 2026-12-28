@@ -85,6 +85,9 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
                     RenderedNativeEnvelope(result.message_id, envelope),
                     request_id=result.request_id, retry_uncertain=retry_uncertain,
                     idle_only=retry_uncertain)
+                if attempt.replayed:
+                    # This run sent nothing, so there is no box "just before its send".
+                    box_before = None
                 data.update(transport=attempt.delivery,
                             notification=attempt.delivery,
                             transport_reason=attempt.observation.reason if attempt.observation else None,

@@ -29,6 +29,7 @@ from uuid import uuid4
 import pytest
 
 from claudlobby import assignment_delivery, message_operations, message_queries, message_transport
+from claudlobby.__main__ import main
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
@@ -685,6 +686,152 @@ def test_the_box_is_read_before_the_send_and_handed_to_every_look_on_assignment_
     )
     assert events == ["read", "send"], "the box is read once, before the send"
     assert box.befores == ["empty", "empty"] and out["data"]["delivery"] == "received"
+
+
+# --- a repeated request that sends nothing itself ------------------------------------
+
+_WAYS = ["report", "unlinked-report", "message", "assignment-delivery"]
+
+
+class _Repeated:
+    """One command, run again under its own request ID. The transport is a stand-in and no receipt ever comes;
+    the box reads empty before each run. ``look`` answers a look at the box, else it holds nothing to submit."""
+
+    def __init__(self, way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+        self.root, host = active
+        self.capsys, self.sends, self.befores, self.look = capsys, [], [], None
+        self.outcomes = [TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)] * 2
+        self.native_look = message_transport.press_held_enter
+        monkeypatch.setattr(message_transport, "read_box", self.read_box)
+        monkeypatch.setattr(message_transport, "press_held_enter", self.press)
+        monkeypatch.setattr(message_queries, "receipt", self.receipt)
+        quiet = {"notify": lambda *a, **k: RecordingAlertOutcome(
+                     ChannelOutcome("submitted", True), ChannelOutcome("unconfigured", True)),
+                 "clear": lambda *a, **k: None}
+        _generated(monkeypatch, self.root, host.installation)
+        request = ("--request-id", str(uuid4()))
+        if way == "message":
+            self.native(monkeypatch, message_operations, "send_message", **quiet)
+            self.command = ("message", "send", "--to", "worker", "--text", "Private body", *request)
+            return
+        _ctx, _task, assigned = _assigned(self.root)
+        if way == "assignment-delivery":
+            self.native(monkeypatch, assignment_delivery, "deliver")
+            body = tmp_path / "assignment.txt"
+            body.write_text("Private assignment delivery", encoding="utf-8")
+            self.command = ("assignment", "deliver", assigned.assignment_id, "--file", str(body), *request)
+            return
+        _generated(monkeypatch, self.root, host.installation, bot="worker")
+        if way == "report":
+            self.native(monkeypatch, message_operations, "send_committed_native_attempt")
+            self.command = ("assignment", "progress", assigned.assignment_id, "--summary", "Half done", *request)
+        else:
+            self.native(monkeypatch, message_operations, "send_unlinked_report", **quiet)
+            self.command = ("fleet", "reports", "submit", "--status", "completed", "--summary", "Done", *request)
+
+    def native(self, monkeypatch, owner, name, **extra):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda *a, **k: real(*a, transport=self.transport, **extra, **k))
+
+    def transport(self, package, destination, *, message_id, body, **options):
+        self.sends.append(message_id)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    def read_box(self, package, destination, **options):
+        return "empty"
+
+    def press(self, package, destination, *, before=None, **options):
+        self.befores.append(before)
+        if self.look is not None:
+            return self.look(before=before, **options)
+        return SimpleNamespace(verdict="not-held", pressed=False, match=None, reason=None)
+
+    def receipt(self, ctx, message_id, *, destination, wait):
+        peer = ctx.bots[destination.rsplit("/", 1)[1]]
+        return ReceiptObservation(message_id, str(ctx.root),
+                                  MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid),
+                                  MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid),
+                                  "missing", "unconfirmed", 8, "timeout", None)
+
+    def run(self, *more):
+        """No receipt comes, so every run answers that the delivery is not confirmed."""
+        assert main(["--root", str(self.root), "--json", *self.command, *more]) == 5
+        return json.loads(self.capsys.readouterr().out)["data"]
+
+
+class _Ended(BaseException):
+    """The process ends here."""
+
+
+@pytest.mark.parametrize("code", [0, 3], ids=["submitted", "typed-without-enter"])
+@pytest.mark.parametrize("way", _WAYS)
+def test_only_a_run_that_sends_hands_on_what_the_box_showed_before(way, code, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, TransportOutcome("unknown" if code else "submitted", "sha256:" + "a" * 64, 99, code))
+    asked.run()
+    asked.run()
+    assert len(asked.sends) == 1 and asked.befores == ["empty", None]
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_an_allowed_retry_sends_and_hands_it_on_like_a_first_send(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, TransportOutcome("failed", reason="recipient pane showed a menu; nothing was sent"))
+    asked.run()
+    assert asked.befores == [], "a refused send has nothing to look for"
+    asked.run("--retry-uncertain")
+    assert len(asked.sends) == 2 and asked.befores == ["empty"]
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_a_repeat_of_a_run_that_ended_in_its_send_sends_nothing_and_presses_nothing(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """The first run ended before it could record whether it sent. The repeat doesn't send either, so it has nothing to look for."""
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, _Ended())
+    with pytest.raises(_Ended):
+        asked.run()
+    capsys.readouterr()
+    again = asked.run()
+    assert again["replayed"] is True and again["transport"] == "unknown"
+    assert len(asked.sends) == 1 and asked.befores == []
+
+
+def test_a_report_recorded_by_a_run_that_ended_before_its_send_is_sent_like_a_first_one(active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """The report was recorded and its notice never tried: the repeat is the first run that sends."""
+    asked = _Repeated("report", active, monkeypatch, capsys, tmp_path)
+
+    def ends(*args, **options):
+        raise _Ended
+
+    with monkeypatch.context() as patch:
+        patch.setattr(message_transport, "read_box", ends)
+        with pytest.raises(_Ended):
+            asked.run()
+    capsys.readouterr()
+    again = asked.run()
+    assert again["replayed"] is True and len(asked.sends) == 1 and asked.befores == ["empty"]
+
+
+@pytest.mark.parametrize(("frame", "verdict", "keys"), [
+    (lambda own: _frame(f"[Claudlobby linked report] Message: {own} body", f"⟦plane:{own}⟧"), "text", b"\r\r"),
+    (lambda own: _frame("[Pasted text #3 +1 lines]"), "chip-unproven", b""),
+    (lambda own: _marked("xxxx xxxx xx xxx.", f"the rest of the report ⟦plane:{own}⟧"), "tail-unproven", b""),
+], ids=["its-own-message-id", "a-collapsed-block", "taller-than-the-window"])
+def test_a_repeat_that_sends_nothing_presses_enter_only_on_its_own_message_id(
+        frame, verdict, keys, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """In a real window, which goes on showing the same box: two looks, so two Enters at most. The answer names what the look found."""
+    asked = _Repeated("report", active, monkeypatch, capsys, tmp_path)
+    asked.run()
+    with _stub_pane(frame(asked.sends[0])) as (destination, log, package):
+        asked.look = lambda **options: asked.native_look(package, destination(), **options)
+        again = asked.run()
+        time.sleep(0.5)
+        assert log.read_bytes() == keys
+    assert again["enter_repair"]["attempts"][0]["verdict"] == verdict
+    assert again["enter_repair"]["pressed"] == len(keys) and again["notification"] == "submitted"
 
 
 def test_read_box_answers_unknown_on_every_failure(tmp_path):  # noqa: F811
