@@ -134,7 +134,7 @@ function code(notice) {
     token = told.token;
     act("open");
   }
-  draw("Type the code from your terminal", p({class: "lead"}, "It stands in the terminal where you ran the command. If you ran none, close this page."), notice,
+  draw("Type the code from your terminal", p({class: "lead"}, "It's in the terminal where you ran the command. If you ran none, close this page."), notice,
     el("div", {class: "field"}, el("label", {for: "code"}, "Code"), typed), go(press), small("To stop, press Ctrl-C in the terminal."), FOOT());
   typed.focus();
 }

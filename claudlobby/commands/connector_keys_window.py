@@ -16,7 +16,7 @@ import sys
 import time
 
 from ..command_result import CommandFailure, CommandOutput
-from .connector_keys import _finishing, _names, _s, _whose, at_a_terminal
+from .connector_keys import _finishing, _names, _old_one, _s, _whose, at_a_terminal
 
 #: What opens an address in the person's own browser, and what says on Linux that there is a screen for one.
 OPENS = {"darwin": ("/usr/bin/open",), "linux": ("xdg-open",)}
@@ -129,7 +129,8 @@ def _wait(terminal, window: _Window) -> None:
 
 
 def _end(window: _Window) -> CommandOutput:
-    """What came of it. How each bot stands was on the page, and is in `connector keys list`."""
+    """What came of it, and whether an old key can go, which nothing says again later. How each bot stands was on the page, and
+    is in `connector keys list`."""
     state, look = window.state, _list(window.fleet)
     keys = state["keys"] if state["state"] == "saved" else []
     if window.is_done and not keys:
@@ -149,4 +150,5 @@ def _end(window: _Window) -> CommandOutput:
     return CommandOutput(data, lines=(
         *([f"{_names(new)} {_s(new, 'is', 'are')} saved for {_whose(window)}, in {window.path}."] if new else []),
         *([f"{_names(old)} {_s(old, 'was', 'were')} there already, in {window.path}."] if old else []),
+        *(line for one in keys for line in _old_one(one["name"], one["keep_the_old_one"], one["not_looked_in"])),
         f"How the bots stand: `{look}`"))

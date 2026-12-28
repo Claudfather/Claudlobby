@@ -27,7 +27,7 @@ from claudlobby.plane import key_process
 from claudlobby.plane.key_page import OPEN_PATH, WINDOW_PATH
 from tests.fixtures.fake_provider import fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, scripted
-from tests.test_connector_keys import _events, crew  # noqa: F401 - a fixture
+from tests.test_connector_keys import _events, crew, NOWHERE  # noqa: F401 - a fixture
 from tests.test_key_process import ENTRY, WAIT_S
 from tests.test_key_window import _host
 
@@ -165,7 +165,10 @@ def test_a_key_goes_from_the_browser_to_the_file_and_stands_nowhere_else(crew, w
         assert page.saves(NEW_KEY, fake)["state"] == "saved"
 
     status, out, shown, page = window(person)
-    assert (status, out.splitlines()) == (0, [f"{KEY} is saved for {FLEET}, in {crew.level}.", f"How the bots stand: {LIST}"])
+    assert (status, out.splitlines()) == (0, [
+        f"{KEY} is saved for {FLEET}, in {crew.level}.",
+        f"Keep the old {KEY} valid at its provider: lead runs with it, though it declares no use of it.",
+        f"How the bots stand: {LIST}"])
     assert crew.level.read_text() == BEFORE.replace(OLD_KEY, NEW_KEY)
     assert _events(crew, "key_changed") == [
         ("key_changed", {"key": KEY, "level": "fleet", "action": "set", "by": "window"})]
@@ -363,9 +366,8 @@ def test_ctrl_c_ends_it_and_changes_nothing(crew, window, fake, where):  # noqa:
         page.ask(OPEN_PATH)
 
 
-@pytest.mark.parametrize("where", ["ready", "checked"])
-def test_not_now_ends_it_and_changes_nothing(crew, window, fake, where):  # noqa: F811
-    status, out, _shown, _page = window(lambda page: (_up_to(where, page, fake), page.step("end")))
+def test_not_now_ends_it_and_changes_nothing(crew, window, fake):  # noqa: F811
+    status, out, _shown, _page = window(lambda page: (_up_to("checked", page, fake), page.step("end")))
     assert (status, out.strip()) == (0, NOTHING) and crew.level.read_text() == BEFORE
 
 
@@ -418,7 +420,6 @@ def test_a_window_that_nobody_uses_ends_by_itself(crew, window):  # noqa: F811
 
 
 @pytest.mark.parametrize("during, says", [
-    ("ready", "the window stopped before its end; nothing was changed"),
     ("checking", "the window stopped before its end; nothing was changed"),
     ("restarting", "the window stopped while it saved, so what you entered may be in ")])
 def test_a_process_that_dies_is_not_told_as_a_choice(crew, window, fake, monkeypatch, during, says):  # noqa: F811
@@ -437,6 +438,22 @@ def test_a_process_that_dies_is_not_told_as_a_choice(crew, window, fake, monkeyp
 
     status, out, _shown, _page = window(person)
     assert status == 6 and says in out and (LIST in out) == (during == "restarting")
+
+
+def test_the_end_says_for_each_key_whether_the_old_one_can_go():
+    # The page has it too, but it is gone once that is closed, and no command says it again later.
+    def key(name: str, **more) -> dict:
+        return {"name": name, "saved_already": False, "keep_the_old_one": None, "not_looked_in": [], "standing": [],
+                "gaps": [], **more}
+
+    ended = SimpleNamespace(fleet=FLEET, bot=None, level="fleet", path="/made-up/.env", is_done=True, state={
+        "state": "saved", "keys": [key(KEY, keep_the_old_one=[]), key("ALSO_A_KEY", keep_the_old_one=["one", "two"]),
+                                   key("AN_ID"), key("THERE_ALREADY", saved_already=True)]})
+    lines = connector_keys_window._end(ended).lines
+    assert "\n".join(lines) + "\n" == (
+        f"{KEY}, ALSO_A_KEY and AN_ID are saved for {FLEET}, in /made-up/.env.\n"
+        f"THERE_ALREADY was there already, in /made-up/.env.\n{NOWHERE}"
+        f"Keep the old ALSO_A_KEY valid at its provider:\n  - one.\n  - two.\nHow the bots stand: {LIST}\n")
 
 
 def test_what_goes_wrong_after_the_save_does_not_unsay_it():

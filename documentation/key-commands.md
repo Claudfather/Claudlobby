@@ -90,7 +90,7 @@ claudlobby host usage-reading show  # the readings that stand now, with their ag
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
-claudlobby --fleet F connector keys set NAME... [--bot BOT]  # ask for keys at your terminal, test them, save them for the team or one bot and offer the restarts; for one key also --stdin or --file PATH
+claudlobby --fleet F connector keys set NAME... [--bot BOT]  # ask for keys at your terminal, test them, save them for the team or one bot and offer the restarts; for one key also --stdin or --file PATH; with --window in this computer's browser
 claudlobby --fleet F connector keys remove NAME [--bot BOT]  # say what the bots get instead of a key, remove it on your yes and offer the restarts
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
@@ -164,6 +164,14 @@ to restart the bots that still have the old one, and restart only those you name
   most commands and editors put one there, and nothing else is changed: a value with any other line break, or with a space
   at its start or end, is refused. After a save from a file, that file still has the key, and the command says so. Never
   type a value into the command itself: your shell would keep it, and the command refuses it without repeating it.
+- **In a window.** With `--window`, `set` opens a page in this computer's own browser instead of asking in the terminal:
+  `connector keys set NAME --window` for one key, or without a name to paste several as YAML, TOML or `.env` lines. The page
+  asks for the ten letters that the command shows. It is the same window that the website's app opens: it says where a key is
+  sent for the test and which bots restart, and your yes there saves the keys and restarts those bots. Only this computer can
+  reach the page. The key goes from the page to the command, which saves it, and stands in no address. The command waits until
+  the window has ended: after the save, when you press Not now, with Ctrl-C, or 15 minutes after its last answer. A save that
+  has begun is finished. At the end the terminal says what was saved and whether an old key can go. Use it at the computer's own screen. When you are signed in from another computer, or on Linux where
+  there is no screen, the command says so and changes nothing. The window takes no key that is a file.
 - **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. For such a name,
   `--file PATH` takes the file itself: `set` tests it, saves a copy of it for this user only, under `state/keys/` in the
   installation, and gives the bots the copy's path. Each save makes a new copy. No older one is changed or deleted, and at

@@ -363,23 +363,28 @@ def _outcome(change) -> str:
             else f"{change.name} is removed for {whose}, from {change.path}.")
 
 
+def _old_one(name: str, keep: list[str] | None, skipped: list[str], looked_in=(), has_a_file: bool = False) -> list[str]:
+    """Whether the old key can go: why not yet, or where it was looked for. Nothing when there was none."""
+    if keep is None:
+        return []
+    if keep:
+        return [f"Keep the old {name} valid at its provider:" + (
+            f" {keep[0]}." if len(keep) == 1 else "".join(f"\n  - {why}." for why in keep))]
+    # What the look did, and no more: another place can have the key, and only a person knows of that.
+    return [f"The old {name} was not found. This looked at the variables of every running bot in the teams of this "
+            "installation and, for the key as plain text outside a comment" + (
+                " and for the path of its old file" if has_a_file else "") + ", at:",
+            "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
+            "files, secret files and Telegram folders; and this account's settings for a GitHub App.",
+            *([f"  - the files that it found named there: {', '.join(map(str, looked_in))}."] if looked_in else []),
+            *(["It could not look at:", *(f"  - {one}." for one in skipped)] if skipped else []),
+            ("If it is in none of that and" if skipped else "If") + " nothing else uses it, you can delete it at its provider."]
+
+
 def _how_it_stands(change) -> tuple[list[str], list[dict]]:
     lines, keep = [*change.gaps, *(_stands(change, bot) for bot in change.users)], change.keep
     lines += [_stands_by(change, bot) for bot in change.besides]
-    if keep:
-        lines.append(f"Keep the old {change.name} valid at its provider:" + (
-            f" {keep[0]}." if len(keep) == 1 else "".join(f"\n  - {why}." for why in keep)))
-    elif keep is not None:
-        # What the look did, and no more: another place can have the key, and only a person knows of that.
-        lines += [f"The old {change.name} was not found. This looked at the variables of every running bot in the teams of this "
-                  "installation and, for the key as plain text outside a comment" + (
-                      " and for the path of its old file" if change.files.names else "") + ", at:",
-                  "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
-                  "files, secret files and Telegram folders; and this account's settings for a GitHub App.",
-                  *([f"  - the files that it found named there: {', '.join(map(str, change.looked_in))}."] if change.looked_in else []),
-                  *(["It could not look at:", *(f"  - {one}." for one in change.skipped)] if change.skipped else []),
-                  ("If it is in none of that and" if change.skipped else "If") + " nothing else uses it, you can delete it at its "
-                  "provider."]
+    lines += _old_one(change.name, keep, change.skipped, change.looked_in, bool(change.files.names))
     if old := change.old_files:
         them = _s(old, "it", "them")
         lines.append(f"Older {_s(old, 'file', 'files')} of {change.name}, still there: {', '.join(old)}. " + (
