@@ -4283,16 +4283,21 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             software = update_intent == "software" and from_prepared_remote
             if software:
                 _installed_software(store, record, authorized)
-            if update_intent and record and record.get("config_committed"):
+            # Every new selection over a published fleet must preserve the last
+            # worker's verdict, even a settings proposal that is later declined.
+            fleet_apply = (from_prepared_remote and not software and not conversion
+                           and authorized.get("has_fleets") is not False
+                           and (record is not None or authorized.get("has_fleets")))
+            if (update_intent or fleet_apply) and record and record.get("config_committed"):
                 jobs, previous, adapter, directory, observed = _original_worker(store, record)
                 state = observed["state"]
                 if state != "inactive" and not (state == "failed" and record.get("notice_reconciled")):
                     raise UpdateError("inspect the original update worker before another operation")
-                if software:
-                    now = _point()
-                    observation = {"key": _observation_key(record), "state": state, "deadline": now["monotonic"]}
-                    if progress_view(record, observation, now)["state"] != "healthy":
-                        raise UpdateError("previous update outcome unverified")
+                now = _point()
+                observation = {"key": _observation_key(record), "state": state, "deadline": now["monotonic"]}
+                if progress_view(record, observation, now)["state"] != "healthy":
+                    raise UpdateError("previous update outcome unverified")
+                if software or fleet_apply:
                     notice = record.get("restart_notice") or {}
                     on = jobs.observe_restart_notice(previous, adapter, directory)
                     if (type(on) is not bool or notice.get("on") is not on
@@ -4303,10 +4308,6 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 target = _head(installation)
             if from_prepared_remote:
                 named = target is not None
-                # A declined first proposal can have no candidate snapshot. The
-                # current application alone can confirm an empty installation.
-                fleet_apply = (not software and not conversion and authorized.get("has_fleets") is not False
-                               and (record is not None or authorized.get("has_fleets")))
                 if not fetched:
                     target = (_fetch_prepared_target(installation, target, tested_only=True) if software
                               else _fetch_prepared_target(installation, target))
@@ -6362,6 +6363,22 @@ def _job_result(path, record, row, expected, now, job):
     return "output" if any(name.startswith("+") for name in members) else "checked"
 
 
+def _preserved_stop(record, key):
+    """Only an unchanged deliberate stop with no returned unit explains an absent enrollment."""
+    intent = record["consumers"][key]["intent"]
+    witness = record["coverage"].get("stops", {}).get(key)
+    if intent["installed"] or not witness:
+        return False
+    try:
+        bot = _plain(Path(intent["bot_binding"][0]))
+        stopped = _plain(bot / "data/.stopped").lstat()
+        directory = record["candidate_config"]["supervision"]["directory"]
+        unit = Path(directory) / Path(intent["declaration"]["source"]).name
+        return [stopped.st_ino, stopped.st_ctime_ns] == witness and _record_stamp(unit) is None
+    except (OSError, RuntimeError, UpdateError):
+        return False
+
+
 def _job_summary(installation, record, now):
     """Counts of complete, post-restore invocations. No native calls or schedule inference."""
     # The caller verified a healthy final entry. A continuation can finish
@@ -6409,19 +6426,9 @@ def _job_summary(installation, record, now):
             fleet = row["fleet"]
             expected = set(snapshot["identities"]["fleets"][fleet]["bots"])
             if job in ("keepalive", "fleet-pulse"):
-                excluded = set()
-                for key, witness in record["coverage"].get("stops", {}).items():
-                    intent = consumers[key]["intent"]
-                    if intent["installed"] or intent["declaration"]["fleet"] != fleet:
-                        continue
-                    try:
-                        bot = _plain(Path(intent["bot_binding"][0]))
-                        stopped = _plain(bot / "data/.stopped").lstat()
-                    except (OSError, RuntimeError, UpdateError):
-                        continue  # No exemption. A restarted bot must appear in the sweep.
-                    unit = Path(placement["directory"]) / Path(intent["declaration"]["source"]).name
-                    if [stopped.st_ino, stopped.st_ctime_ns] == witness and _record_stamp(unit) is None:
-                        excluded.add(intent["declaration"]["bot"])
+                excluded = {intent["declaration"]["bot"] for key in record["coverage"].get("stops", {})
+                            if (intent := consumers[key]["intent"])["declaration"]["fleet"] == fleet
+                            and _preserved_stop(record, key)}
                 if job == "keepalive":
                     expected -= excluded
                 else:
@@ -6520,6 +6527,8 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
         # The first restore check can stop before any per-unit errors are recorded.
         frame["outstanding"] = sorted(key for key, row in record["consumers"].items()
                                       if not _unit_done(row, "restore"))
+    if "outstanding" in frame:
+        frame["committed_revision"] = record["target"]
     return _browser_status_v2(record, frame) if browser else frame
 
 
@@ -7397,6 +7406,10 @@ def _software_cli(installation, argv):
             if code:
                 if frame.get("state") == "request_changed" and frame.get("stopped"):
                     return result("refused", 6, frame["stopped"], "retry_after_resolution", reason="closed")
+                if code == 6 and "committed_revision" in frame:
+                    args.revision = frame["committed_revision"]
+                    outcome = "health_issues" if frame["state"] == "health_issues" else "incomplete"
+                    return result(outcome, 6, "", frame["next"], committed=True, outstanding=frame["outstanding"])
                 outcome = {130: "interrupted", 7: "conflict"}.get(code, "incomplete")
                 return result(outcome, code, "Check the original request.", frame.get("next", "inspect"),
                               reason=frame.get("state", outcome), outstanding=frame.get("outstanding"))
@@ -7415,10 +7428,12 @@ def _software_cli(installation, argv):
         elif count:
             message += f" Pending edits in {count} declaration file{'s' if count != 1 else ''} left untouched."
         if not current:
-            rows = [row for row in done["consumers"].values() if row["intent"]["bot_binding"]]
+            rows = {key: row for key, row in done["consumers"].items() if row["intent"]["bot_binding"]}
             resumed = sum(row["intent"]["disposition"] == "running" and not row.get("stop_asked")
-                          and bool(row.get("times", {}).get("ready")) and _unit_done(row, "restore") for row in rows)
-            stopped = sum(row["intent"]["disposition"] == "stopped" and _unit_done(row, "restore") for row in rows)
+                          and bool(row.get("times", {}).get("ready")) and _unit_done(row, "restore") for row in rows.values())
+            stopped = sum(_unit_done(row, "restore") and (row["intent"]["disposition"] == "stopped"
+                          or row["intent"]["disposition"] == "uninstalled" and _preserved_stop(done, key))
+                          for key, row in rows.items())
             unknown = len(rows) - resumed - stopped
             details["sessions"] = dict(resumed=resumed, stopped=stopped, unknown=unknown)
             message += f" {resumed} sessions back, {stopped} left stopped, {unknown} unverified."

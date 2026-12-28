@@ -1480,14 +1480,7 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
     _reads_the_levels(monkeypatch)
     _start(case)
 
-    def runner(store, **kwargs):
-        jobs, installation, adapter = case._jobs(store)
-        jobs.verify_update_job_runner = lambda *a, **kw: {"native_member": True}
-        return jobs, installation, adapter
-
-    monkeypatch.setattr(git_update, "_retained_job", runner)
     monkeypatch.setattr(git_update, "_STAY_LOOKS", 1)
-    monkeypatch.setattr(git_update, "_authorize_retained_operator", lambda *a, **kw: None)
 
     assert git_update.healthy_done(git_update._run_native_update(case.installation))
     before = read_current_config(case.root, installation=case.installation)
@@ -1537,7 +1530,15 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
         unfinished["runner_progress"].pop("outcome")
         store.save(unfinished)
     assert run()[0] == 6
-    assert case.dispatches == runs
+    # Neither a settings proposal (even if later declined), nor the clean
+    # explicit command can replace the only evidence of the original worker.
+    with pytest.raises(UpdateError, match="previous update outcome"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    manifest.write_bytes(before["fleets"]["web-app"]["fleet"].encode())
+    with pytest.raises(UpdateError, match="previous update outcome"):
+        git_update.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
+    manifest.write_bytes(edit)
+    assert read_update(case.installation) == unfinished and case.dispatches == runs
     with UpdateStore(case.installation) as store:
         store.save(previous)
     pointer(target)

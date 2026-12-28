@@ -263,9 +263,12 @@ def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monk
     assert (code, out) == (6, said + "\n")
 
 
-@pytest.mark.parametrize("end", ["closed", "health_issues", "restore"])
-def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, end):
-    record = None if end == "closed" else dict(_bad(end), update_intent="settings")
+@pytest.mark.parametrize("intent,end", [
+    ("settings", "closed"), ("settings", "health_issues"), ("settings", "restore"),
+    ("software", "health_issues"), ("software", "restore"),
+])
+def test_command_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, intent, end):
+    record = None if end == "closed" else dict(_bad(end), update_intent=intent, target="a" * 40)
     if end == "restore":
         record["phase"] = record["runner_progress"]["phase"] = "restore"
         record["config_committed"] = True
@@ -288,9 +291,15 @@ def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch,
         path.write_text(json.dumps(dict(request_id=REQUEST, at=141, reason="Still at work.", update_intent="settings")))
     args = ["--root", str(tmp_path), "host", "update", "continue", "--json",
             "--expected-request", REQUEST, "--approve", "b" * 64]
-    assert updater._settings_cli(SimpleNamespace(data_root=tmp_path), args, deciding=True) == 6
+    installation = SimpleNamespace(data_root=tmp_path)
+    if intent == "software":
+        assert updater._software_cli(installation, ["--root", str(tmp_path), "update", "--json"]) == 6
+    else:
+        assert updater._settings_cli(installation, args, deciding=True) == 6
     reply = json.loads(capsys.readouterr().out)
     assert reply["request_id"] == REQUEST
+    if intent == "software":
+        assert reply["revision"] == record["target"]
     if end == "closed":
         assert (reply["outcome"], reply["next"]) == ("stale", "review")
     elif end == "restore":

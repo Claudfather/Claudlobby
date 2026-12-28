@@ -336,9 +336,9 @@ class Case:
         monkeypatch.setattr(updater, "_application_stage", self.stage)
         monkeypatch.setattr(updater, "_independent_quiet", lambda store: None)
         monkeypatch.setattr(updater, "_prepare_job_support", self._job_support)
-        monkeypatch.setattr(updater, "_retained_job", lambda store: self._jobs(store))
+        monkeypatch.setattr(updater, "_retained_job", lambda store, **kwargs: self._jobs(store))
         monkeypatch.setattr(
-            updater, "_authorize_retained_operator", lambda store, adapter: None
+            updater, "_authorize_retained_operator", lambda store, adapter, **kwargs: None
         )
 
     def again(self, monkeypatch=None):
@@ -563,6 +563,7 @@ class Case:
 
         from claudlobby import update_job
         jobs = SimpleNamespace(
+            verify_update_job_runner=lambda *args, **kwargs: {"native_member": True},
             set_restart_notice=update_job.set_restart_notice,
             observe_restart_notice=update_job.observe_restart_notice,
             _definition=lambda *_args, **_kwargs: job,
@@ -614,8 +615,13 @@ class Case:
             patch.setattr(updater, "_RUNTIME_POLL", 0.01)
             patch.setattr(updater, "_RUNTIME_STOP", 20)
             patch.setattr(time, "sleep", sleep)
-            with UpdateStore(self.installation) as store:
-                result = updater.run_prepared_update(store)
+            # Use the worker's real entry and outcome for dispatched jobs.
+            # The direct stage tests can also run without a native dispatch.
+            if (read_update(self.installation).get("job_dispatch") or {}).get("state") == "pending":
+                result = updater._run_native_update(self.installation)
+            else:
+                with UpdateStore(self.installation) as store:
+                    result = updater.run_prepared_update(store)
         self.polls = count[0]
         assert not at, f"the updater never waited for polls {sorted(at)}"
         return result
