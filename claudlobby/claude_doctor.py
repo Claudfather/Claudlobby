@@ -307,7 +307,7 @@ class ClaudeCode:
         self._unknown: list[str] = []
         self._shown: dict | None = None
 
-    def _program_of(self, name, bot, paths) -> tuple[str | None, bool]:
+    def program_of(self, name, bot, paths) -> tuple[str | None, bool]:
         """What a start of this bot gets as CLAUDE_BIN: ``(program, True)``,
         ``(None, True)`` when nothing names one, ``(None, False)`` when only its
         shell can read the value.
@@ -352,7 +352,7 @@ class ClaudeCode:
                     continue
                 self.used = True  # a computer with no such bot gets no line
                 running, version = native_session.running_version((paths or self.paths).bot_runtime(name))
-                program, known = self._program_of(name, bot, paths or self.paths)
+                program, known = self.program_of(name, bot, paths or self.paths)
                 if known:
                     self._programs.setdefault(program, []).append(f"{fleet.name}/{name}")
                 else:
