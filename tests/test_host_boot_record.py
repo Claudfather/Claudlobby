@@ -342,10 +342,19 @@ _HUNG_TASK = "INFO: task made-up:123 blocked for more than 122 seconds."
 @pytest.mark.parametrize("message, said", [
     (_OOM, ["out of memory"]),
     ("Out of memory (oom_kill_allocating_task): Killed process 42 (made-up)", ["out of memory"]),
-    ("Out of memory and no killable processes...", ["out of memory"]),
+    ("Kernel panic - not syncing: Out of memory and no killable processes...", ["out of memory"]),
+    # without the panic it can be one service's limit, or a request by hand
+    ("Out of memory and no killable processes...", []),
     ("Kernel panic - not syncing: System is deadlocked on memory", ["out of memory"]),
     (_STORAGE_ERROR, ["storage errors"]),
     ("mmc0: Timeout waiting for hardware interrupt.", ["storage errors"]),
+    ("mmcblk0: error -110 transferring data", ["storage errors"]),
+    # lines of an ordinary start that name the card or its bus: none of them is an error of the storage
+    ("brcmfmac mmc1:0001:1: Direct firmware load for made-up.bin failed with error -2", []),
+    ("EXT4-fs (mmcblk0p2): mounted filesystem with ordered data mode. Opts: errors=remount-ro", []),
+    ("EXT4-fs (mmcblk0p2): error count since last fsck: 1", []),
+    ("EXT4-fs (mmcblk0p2): initial error at time 1: made-up", []),
+    ("EXT4-fs (mmcblk0p2): last error at time 1: made-up", []),
     ("EXT4-fs error (device mmcblk0p2): made up", ["storage errors"]),
     (_HUNG_TASK, ["a hung task"]),
     ("INFO: task made-up:123 blocked in I/O wait for more than 122 seconds.", ["a hung task"]),
@@ -399,10 +408,12 @@ def test_the_kernels_lines_are_asked_for_the_boot_before_and_no_more_than_the_la
     assert "_TRANSPORT=kernel" in kernel and "SYSLOG_FACILITY=0" in kernel
 
 
-def test_the_hung_task_and_storage_patterns_are_the_health_checks():
+def test_the_patterns_are_the_health_checks_except_that_mmc_begins_the_message_in_the_record():
     script = Path(boot_record.__file__).parent / "_runtime_scripts" / "host-health-check.sh"
     (pattern,) = re.findall(r"grep -iE '([^']+)'", script.read_text(encoding="utf-8"))
-    assert pattern == f"{boot_record._HUNG}|{boot_record._STORAGE}"
+    ours = f"{boot_record._HUNG}|{boot_record._STORAGE}"
+    assert ours.count("|^mmc") == 1  # the one difference: the record keeps the word without its line
+    assert pattern == ours.replace("|^mmc", "|mmc")
 
 
 @pytest.mark.parametrize("answer, synced", [("yes\n", True), ("no\n", False), ("", None), (None, None)])

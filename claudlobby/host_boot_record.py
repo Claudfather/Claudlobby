@@ -28,12 +28,13 @@ _SHUTDOWN_BEGUN = "98268866d1d54a499c4e98921d93bc40"  # the journal's ID for "Sy
 _HOST = "_host"  # the plane files what is about the computer under this name
 # What the kernel's own lines can show of a computer in trouble before it stopped, in the order it is named. Only
 # these words are kept: never a line, a program, a device or a file. The hung-task and storage patterns are the
-# health check's (`storage_report` in host-health-check.sh), and a test holds the two together.
+# health check's (`storage_report` in host-health-check.sh), and a test holds the two together. They differ in one
+# place: here the `mmc` part has to begin the message, because only the word is kept.
 _SHOWN = ("out of memory", "storage errors", "a hung task")
-_MEMORY = (r"^(Kernel panic - not syncing: )?"
-           r"(Out of memory(:| \(| and no killable)|System is deadlocked on memory)")
+_MEMORY = (r"^(Kernel panic - not syncing: )?(Out of memory(:| \()|System is deadlocked on memory)"
+           r"|^Kernel panic - not syncing: Out of memory and no killable")
 _HUNG = r"blocked( in I/O wait)? for more than [0-9]+ seconds"
-_STORAGE = (r"__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state"
+_STORAGE = (r"__mmc_claim_host|mmc_rescan|^mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state"
             r"|EXT4-fs error|I/O error")
 # The last stretch before the log ends. The kernel calls a task hung only after two minutes of waiting, so ten
 # minutes hold several such reports and what led to them, and leave out an error the computer got over earlier.
