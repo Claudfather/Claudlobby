@@ -65,7 +65,7 @@ import time
 from typing import Any, Callable
 import urllib.parse
 
-from . import connectors, dotenv, env_tiers, tool_resolve
+from . import connectors, dotenv, env_tiers, github_login, tool_resolve
 from .credentials import declared_and_resolved, unset
 from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, ConnectorEntry, _own_chat,
                      alert_sender_candidates, telegram_channel_rel, telegram_handle)
@@ -1210,7 +1210,7 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
     key = _bot_value(session, values, decl.name)
     if isinstance(key, Answer) and key.result == "missing":
         detail = key.detail
-        if row.check.get("kind") == "github" and decl.name == "GITHUB_PAT":
+        if row.check.get("kind") == "github" and decl.name == "GITHUB_PAT" and not decl.origin.startswith("github_login/"):
             detail += _stray_github(values)
         target.answer = Answer("missing", detail)
         return target
@@ -1314,7 +1314,10 @@ def _uses_sign_in(bot, gh: str | None) -> bool:
     """A bot's GitHub projects clone and push through ``gh``'s credential
     helper, which the composer writes unless the bot's App serves all of
     github.com (``composer._compose_project_gitconfig`` and
-    ``compose_bot_gitconfig``)."""
+    ``compose_bot_gitconfig``). A bot whose ``github`` line names its login
+    uses it, projects or not, where that line says so."""
+    if (line := github_login.named(bot)) is not None:
+        return bool(gh) and line.has(github_login.COMPUTER)
     app = getattr(bot, "github_app", None)
     return bool(gh) and not (app and app.host_generic) and any(
         getattr(project, "github", None) for project in getattr(bot, "projects", ()) or ())
@@ -1566,8 +1569,9 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 continue
             seen.add(decl.name)
             kind, _, service = decl.origin.partition("/")
-            if kind == "git_credentials":
-                row = Row(decl.origin, decl.name, False, {"kind": "github", "login": "token"})
+            if kind in ("git_credentials", "github_login"):
+                its = "github" if kind == "github_login" else decl.origin
+                row = Row(its, decl.name, False, {"kind": "github", "login": "token"})
             else:
                 row = _row_for(table, service, decl.name, decl.instance)
             if row is not None and row.either and unset(values.get(decl.name)) and (

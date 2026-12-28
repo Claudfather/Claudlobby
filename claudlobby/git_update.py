@@ -1125,8 +1125,12 @@ def public_mission_outcome(kept):
 
 
 def _notice_incomplete(record):
-    """Only a capable request owns this last, separately acknowledged effect."""
-    if not (record and record.get("notice_recovery") and record["phase"] == "done"
+    """Only a request with an ``update_intent`` owns this last, separately acknowledged effect.
+
+    For every other update the notice is a remark on the record, and the next update tries again.
+    A record that an earlier version marked without an intent is read the same way.
+    """
+    if not (record and record.get("update_intent") and record.get("notice_recovery") and record["phase"] == "done"
             and "restart_notice" in record and record.get("config_committed") and record.get("health_errors") == {}):
         return False
     notice = record.get("restart_notice") or {}
@@ -1431,7 +1435,7 @@ class UpdateStore:
                 self.save(record)
                 raise UpdateError("canary approval now required")
             record.pop("awaiting_review", None)
-        if "restart_notice" in record:
+        if intent and "restart_notice" in record:
             record["notice_recovery"] = True
         record.update(config_fingerprint=config_fingerprint, scope=deepcopy(scope), finalized=True)
         self.save(record)
