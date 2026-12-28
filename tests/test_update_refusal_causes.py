@@ -366,8 +366,8 @@ def test_no_hint_names_the_retired_activation_or_leaves_a_commit_to_fill_in():
     found = {(name, old) for name, text in texts.items()
              for old in re.findall(r"host activate|host update apply (?:<|FULL_COMMIT|COMMIT)", text)}
     assert found == {
-        # Neither tells anybody to run it.
-        ("config_staging.py", "host activate"), ("_runtime_scripts/notify-behind.sh", "host activate")}
+        # It tells nobody to run it.
+        ("_runtime_scripts/notify-behind.sh", "host activate")}
     assert [name for name in HINT_SOURCES if not re.search("APPLY_SETTINGS|host update apply", texts[name])] == []
 
 

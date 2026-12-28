@@ -19,6 +19,7 @@ from .config_units import unit_declaration
 from .fleet_operations import observe_bound_session
 from .paths import tmux_socket_for_bot
 from .plane.db import open_ro
+from .planned_restart import active as restarting
 from .status import _newest_heartbeat_rows, _latest_heartbeats, presence_by_alias
 from .stop_record import deliberate_stop
 from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
@@ -212,14 +213,17 @@ def _heartbeats(context, deadline):
             return {}
 
 
-def _absent_activity(bot_dir):
-    """A bot with no session was stopped on purpose or went down; ``unknown`` when its stop record can't tell."""
+def _absent_activity(bot_dir, root):
+    """A bot with no session was stopped on purpose, is down for an update that brings it back, or went down;
+    ``unknown`` when its stop record can't tell."""
     try:
         label = tmux_socket_for_bot(bot_dir)  # the unit's label by construction
     except (OSError, ValueError):
         label = ""
     stop = deliberate_stop(bot_dir, label)
-    return "down" if stop is None else "stopped" if stop["state"] == "recorded" else "unknown"
+    if stop is None:
+        return "restarting" if restarting(bot_dir, root) else "down"
+    return "stopped" if stop["state"] == "recorded" else "unknown"
 
 
 def observe_sessions(directory: PublishedDirectory, deadline: float) -> dict[tuple[str, str], tuple[str, Callable]]:
@@ -275,7 +279,7 @@ def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -
                 warnings.append(f"{fleet.name}/{bot} has a ready session without enrollment")
             activity = presence[f"bot:{fleet.name}/{bot}".lower()].presence
             if session == "absent":
-                activity = _absent_activity(context.paths.bot_runtime(bot))
+                activity = _absent_activity(context.paths.bot_runtime(bot), context.paths.root)
             elif signed_out(context.paths.bot_runtime(bot)) is not None:
                 activity = "signed_out"
             beat = beats.get(bot.lower())

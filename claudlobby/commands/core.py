@@ -8,7 +8,7 @@ import logging
 import os
 from pathlib import Path
 
-from .. import mcp_direct
+from .. import connectors, mcp_direct
 from ..mcp_grammar import GrammarUnavailable, grammar
 from ..composer import compose_bot, compose_fleet
 from ..source_state import (
@@ -32,7 +32,12 @@ def _warn_baseline_gate(report, path: Path, *, write: bool) -> int:
     and a category that shrinks or disappears never fails. Returns 0 when
     nothing grew, 1 when a category is new or grew, and 2 when the baseline
     cannot be read or written: an unreadable baseline is not an unchanged one.
+    A check that ended before it looked for warnings leaves the file alone: 2.
     """
+    if report.ended_early:
+        log.error("warning baseline %s was not %s: the check ended at an error, before it looked for warnings",
+                  path, "written" if write else "compared")
+        return 2
     current = report.warning_categories
     if write:
         try:
@@ -173,16 +178,15 @@ def connector_packages(paths, fleet, g, launch):
     downloads: set[tuple[str, str, str]] = set()
     unreadable: set[str] = set()
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
-            frag_path = paths.find_library_file("mcp", entry.name, ".json")
-            if frag_path is None:
-                continue
+        for entry, server in connectors.wired(paths, bot.connectors):
             try:
-                frag = _json.loads(frag_path.read_text())
-            except _json.JSONDecodeError:
+                entries = server.entries
+            except ValueError as exc:
+                if not isinstance(exc.__cause__, _json.JSONDecodeError):
+                    raise
                 continue
-            as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
-            for k, v in g.servers_in(frag):
+            as_of = mcp_direct.fragment_as_of(server, paths)
+            for k, v in entries.items():
                 runtime = v.get("command")
                 if runtime not in g.WARM_RUNTIMES or "args" not in v:
                     continue

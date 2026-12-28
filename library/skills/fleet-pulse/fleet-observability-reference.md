@@ -21,6 +21,7 @@ The idle marker is a special case: keepalive touches `data/.idle` when it classi
 Each row in the protocol keeps what its event means and what the manager does; the rest of the row is here.
 
 - `activity_stuck` — Uses marker-file mtime comparison, not pane regex.
+- `activity_waiting` — The process list says that a turn waits: a shell that loaded Claude Code's snapshot file still runs under the bot's session. It is asked only while `data/.turn-open` is there, and from ten minutes after the last tool call, when a command run in the foreground has normally ended. When the command ends, the threshold of `activity_stuck` starts again. Where the processes cannot be read, `activity_stuck` is judged as if nothing ran.
 - `keepalive_silent` — fleet-pulse keeps the epoch it first saw each live, supervised bot unwatched in `state/pulse/<fleet>.<bot>.unwatched`, and the bots the open episode names in `<fleet>.keepalive_silent.named`; a bot not among them sends the alert again at once. It is raised through the FLEET ALERT primitive, so it reaches the manager's pane and the alert channel. The threshold is each bot's own (`OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD`; at `0` the sweep names the bot on stderr instead).
 - `usage_limit_held` — `reset` and `reset_epoch` name when it was due; `resume` says whether keepalive's one resume is `off`, `armed`, or already `tried`. While the menu is up, typed text goes to the menu, not the bot, so the framework's own sends refuse rather than type into it.
 - `pane_stuck` — Note: a live spinner animates the pane, so an animated-but-hung bot shows up as `activity_stuck`, not `pane_stuck`.
@@ -30,7 +31,7 @@ Each row in the protocol keeps what its event means and what the manager does; t
 - `unit_failed` — `data.surface` and `data.detail` say what was read: systemd's `ActiveState=failed` with its `Result`, or launchd's last exit status.
 - `compaction_sent` — It carries the request, the host compaction slot's lease and each guard's reading.
 - `compaction_proven` — The host's compaction slot is free again.
-- `compaction_skipped` — `request: kept` while a guard says not now (a PreCompact hook that refuses, the slot held or load1 at 40, a screen that changed under the send lock); `request: dropped` when it ended unsent (2 hours old, an assignment delivered since it, a compaction since it, a close's context under the floor).
+- `compaction_skipped` — `request: kept` while a guard says not now (a PreCompact hook that refuses, the slot held or load1 at 40, a screen that changed under the send lock); `request: dropped` when it ended unsent (2 hours old, an assignment delivered since it, a compaction since it, a close's context under the floor, a note to leave the bot alone).
 - `compaction_carry_on_failed` — `reason`: `not_ready` (no ready pane for 10 minutes; `detail` is what the last look read), `not_submitted` (typed, and still in the input box), `send_failed`, `cut_off` (keepalive ended while it typed), `note_not_written` or `note_unreadable` (its own note of the line owed).
 
 ### A bot stopped through `bot stop` raises no alert (#2243)
@@ -72,10 +73,10 @@ The per-type loop: (That loop is over **type strings**, never bot paths — the 
 | `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `crash_loop`, `activity_stuck`, `input_held`, `usage_limit_held`, `pane_unknown`, `overdue_dispatch` | fleet-pulse, per bot | the bot |
 | `rc_timeout` | `start-bot.sh`, once per (re)start | the bot |
 | `script_error` | a runtime script's ERR trap | its bot; the fleet or the host for a script with none |
-| `bridge_down`, `channel_refused`, `native_launch_refused`, `reload_failed`, `connector_copies_stuck`, `plugin_update_failed`, `restart_failed`, `keepalive_failed`, `keepalive_silent`, `alert_target_refused`, `alert_pair_unreachable`, `fleet_alert` | a FLEET ALERT raised with a fleet in scope: a fleet job, a bot's start, bring-up or keepalive, `fleet notify --level alert` (`fleet_alert`) | the fleet, read as bot `fleet` |
+| `bridge_down`, `channel_refused`, `native_launch_refused`, `start_pane_unreadable`, `start_cut_off`, `reload_failed`, `connector_copies_stuck`, `plugin_update_failed`, `restart_failed`, `keepalive_failed`, `keepalive_silent`, `alert_target_refused`, `alert_pair_unreachable`, `fleet_alert` | a FLEET ALERT raised with a fleet in scope: a fleet job, a bot's start, bring-up or keepalive, `fleet notify --level alert` (`fleet_alert`) | the fleet, read as bot `fleet` |
 | `unit_failed` | fleet-pulse, once an episode, for an owned unit in the failed state (#2532) | the fleet for one of its own units (bot `fleet`); the host for a host unit |
 | `compaction_not_proven` | keepalive, once a request: no compaction proven within 10 minutes of the `/compact` it typed (#1053) | the bot |
-| `compaction_carry_on_failed` | keepalive, once a request made with `--carry-on`: the one line after the proof did not go in (#3779) | the bot |
+| `compaction_carry_on_failed` | keepalive, once a request made with `--carry-on`: the one line after the proof, or after a note to leave the bot alone ended the request, did not go in (#3779) | the bot |
 | `work_resume_failed` | keepalive, as a FLEET ALERT, once per turn a restart cut off or Claude refused for its sign-in, or per restart that ended background work: the one recovery prompt was not submitted, and nothing retries; the reason names the bot | the fleet, read as bot `fleet` |
 | `signin_restart_failed` | keepalive, as a FLEET ALERT, once per saved sign-in: a new Claude sign-in is saved for a bot Claude had signed out, and the restart that would use it failed. Nothing retries: restart the bot the reason names | the fleet, read as bot `fleet` |
 | `project_clone_failed` | `start-bot.sh`, once per start, for each declared project whose copy it could not make | the bot |

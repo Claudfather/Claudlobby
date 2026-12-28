@@ -211,9 +211,9 @@ class Fleet:
 
     def markers(self, bot):
         return sorted(
-            p.name.split(".", 1)[1]
-            for p in (self.root / "state/pulse").glob(f"{bot}.*")
-            if not p.name.endswith(("pane_hash", "pane_ts"))
+            p.name.split(".", 2)[2]
+            for p in (self.root / "state/pulse").glob(f"f.{bot}.*")
+            if not p.name.endswith(("pane_hash", "pane_ts", ".since"))
         )
 
     def pages(self):
@@ -239,9 +239,15 @@ def test_a_recorded_stop_is_silent_and_the_summary_says_stopped_since_and_by(
     tmp_path, *, scratch_plane_env
 ):
     f = Fleet(tmp_path)
-    f.bot("s", record=3600)
+    stopped = f.bot("s", record=3600) / "data/.stopped"
+    saved = stopped.read_bytes()
     f.bot("c", service=False)  # the control: no service, no session
+    stale = f.bots_dir / "alpha"
+    stale.mkdir()
+    (stale / "bot.conf").write_text("BOT_SERVICE=com.t.s\n")
     f.sweep(scratch_plane_env)
+    assert stopped.read_bytes() == saved
+    assert not f.rows("alpha", "unit_missing")
     assert f.rows("c", "session_missing", at_least=1), (
         "control: the sweep's rows did not reach the plane"
     )

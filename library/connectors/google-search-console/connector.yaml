@@ -1,0 +1,47 @@
+title: Google Search Console
+
+keys:
+  GSC_SA_KEY_PATH:
+    description: >-
+      Absolute path to the Google service-account JSON key granted access to the Search Console property (gitignored —
+      NEVER commit the key; e.g. local/<fleet>/.secrets/gsc-service-account.json). To reuse the google-analytics
+      service account, point this at the SAME key file as GA4_SA_KEY_PATH and add that SA's client_email as a user on
+      the GSC property (GSC authorizes per-property and does not inherit GA4 access).
+    level: fleet
+    secret: true
+    docs:
+      - https://developers.google.com/identity/protocols/oauth2/service-account
+      - https://developers.google.com/webmaster-tools/v1/sites/list
+      - https://developers.google.com/webmaster-tools/v1/errors
+    read: 2026-12-22
+    check:
+      kind: google
+      token: POST https://oauth2.googleapis.com/token
+      scope: https://www.googleapis.com/auth/webmasters.readonly
+      request: GET https://www.googleapis.com/webmasters/v3/sites
+      # Google answers HTTP 403 for a spent quota or a busy service too, so
+      # only the reasons that name a permission read lacks_permission.
+      error: error.errors.0.reason
+      codes:
+        lacks_permission: [insufficientPermissions, accessNotConfigured]
+        no_answer: [quotaExceeded, rateLimitExceeded, userRateLimitExceeded, dailyLimitExceeded, limitExceeded,
+                    concurrentLimitExceeded, servingLimitExceeded, "variableTerm*"]
+      lacks_permission: []
+      reaches: {Search Console site: siteEntry}
+      needs: read the Search Console sites shared with the service account
+
+server:
+  command: uvx
+  args: [--from, mcp-search-console==0.6.0, mcp-search-console]
+  env:
+    GSC_CREDENTIALS_PATH: ${GSC_SA_KEY_PATH}
+    GSC_SKIP_OAUTH: 'true'
+    GSC_ALLOW_DESTRUCTIVE: 'false'
+  as_of: 2026-12-15
+  tools:
+    read_only:
+      [list_properties, get_site_details, get_search_analytics, get_advanced_search_analytics,
+       get_performance_overview, compare_search_periods, get_search_by_page_query, get_sitemaps,
+       list_sitemaps_enhanced, get_sitemap_details, inspect_url_enhanced, batch_url_inspection, check_indexing_issues,
+       get_creator_info, get_capabilities]
+    ask: [reauthenticate, add_site, delete_site, submit_sitemap, delete_sitemap, manage_sitemaps]

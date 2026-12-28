@@ -15,7 +15,6 @@ import sqlite3
 import time
 
 from .plain_words import ACTS_ON_SCREEN
-from .plane.emit_api import capture_mode, load_capture_config
 from .plane.ids import ID_PATTERNS
 from .request_receipts import locked_request, semantic_digest
 from .task_operations import (TaskActor, TaskConflictError, TaskOperationContext, TaskOperationUnavailableError,
@@ -132,7 +131,7 @@ def question_ends(conn: sqlite3.Connection, question_ids, *, root, fleet_uid) ->
             continue
         try:
             end = _end(conn, root, row, question_id)
-        except TaskQueryError:
+        except (TaskQueryError, RecursionError):  # the second: nested too deep to parse
             unread.add(question_id)
             continue
         if end is not None:
@@ -272,6 +271,9 @@ def answer_words(text) -> str:
 
 def keeps_words(ctx: TaskOperationContext) -> bool:
     """Whether this team's records keep what is said. Raises when its setting cannot be read."""
+    # Imported here: the pulse loads this module with no installed packages (plane-readers.py).
+    from .plane.emit_api import capture_mode, load_capture_config
+
     return capture_mode(load_capture_config(ctx.root), ctx.context.fleet.name) == "full"
 
 

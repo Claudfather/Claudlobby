@@ -25,7 +25,7 @@ The [setup walkthrough](documentation/getting-started.md) prepares one managed G
 
 **After startup, enrolled jobs keep running.** `claudlobby/system.yaml` declares the defaults and `claudlobby host doctor --switches` exposes their state. Claude updates can update the user's shared CLI; plugin refreshes can affect shared plugin installs. The browser reaper targets verified automation leftovers. Sibling repository updates remain opt-in. The retired `pull-root` job is not installed by this release; an already-installed old puller must be held and retired through the reviewed conversion procedure. [Existing-host conversion runbook](documentation/existing-host-release-conversion.md).
 
-This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no page, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. Every screen belongs to the optional website. Sending messages, nudging tasks and submitting feedback from it require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
+This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no page, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. Every screen but the window that takes a key belongs to the optional website. Sending messages, nudging tasks and submitting feedback from it require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
 
 **Where secrets live**
 
@@ -54,7 +54,7 @@ This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no p
 - **Deny rules**, in each bot's `.claude/settings.local.json`. Every bot is denied Read and Edit of its fleet siblings' directories (`claudlobby/composer.py`), plus any `tools.deny` in `fleet.yaml`, and `isolation.shared_config: true` adds transcripts, credentials and the `.env` files (`claudlobby/isolation.py`). These rules gate Claude Code's own tool calls, including the Read tool and shell commands with literal paths (`library/guardrails/permissions-are-not-a-control.md`). Interpreters, scripts, hooks, timers and MCP servers still have the installation user's OS access (`claudlobby/isolation.py`).
 - **A `sudo` deny for workers** (#2464). Each worker's composed permissions deny `sudo`, `sudoedit`, `su`, `pkexec`, `doas` and `run0`, and the fleet manager's do not. A worker's `CLAUDE.md` tells it to stop and report when the deny refuses one, so its root steps go to its manager or to you. The guard relies on tool matching. The installation user's underlying privileges still apply. The [permissions model](documentation/decisions/permissions-model.md#workers-privilege-denies-role-keyed) lists what it catches and what it misses.
 - **System hooks are enabled by default.** Set `fleet.system_defaults.hooks: false` to omit the system hooks while keeping explicitly configured fleet and bot hooks. `claudlobby/_runtime_scripts/gh-mention-guard.sh` rewrites `@` mentions out of GitHub-bound text, and `claudlobby/_runtime_scripts/vault-git-guard.sh` refuses git state rewrites (checkout, rebase, reset and the like) inside a Claudron vault. Other default hooks guard against credential printing and signals to unrelated processes, or record activity.
-- **Policy guidance.** The seed's `no-push-main`, `no-destructive-git`, `pii-protection` and `no-fabrication` are instructions in the generated `CLAUDE.md`. Use repository branch protection to enforce the push policy.
+- **Policy guidance.** The seed's `no-push-main`, `no-destructive-git`, `pii-protection` and `no-fabrication` are instructions in the generated `CLAUDE.md`. The first two also refuse the usual spellings of a push to `main` or `master` and of a forced push. Use repository branch protection to enforce the push policy.
 - **The sandbox is off in the seed** (`sandbox: enabled: false` in `fleet.yaml.seed`). The `sandbox:` block turns Claude Code's sandbox on (`documentation/fleet-yaml-schema.md`).
 - **Your tokens' scope.** A bot can do on GitHub, Telegram or any other service what the token it holds allows.
 
@@ -97,7 +97,7 @@ For a later change to your settings or to the version of Claudlobby, `"$CLI" --r
 
 ## What this repo gives you
 
-- `library/` includes 54 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 41 protocols.
+- `library/` includes 54 expertise profiles, 54 skills, 26 connectors, 29 guardrails and 41 protocols.
 - `claudlobby` is the installed CLI and compositor. `claudlobby/_runtime_scripts/` provides the supervised runtime, and `harness/` holds development and measurement instruments.
 - `fleet.yaml.example` shows how to declare roles, capabilities and optional integrations.
 

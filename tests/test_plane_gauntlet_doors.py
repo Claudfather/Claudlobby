@@ -253,6 +253,23 @@ class TestTgPostArmed:
         )
         assert tx and tx[0]["event"] == "failed", r.stderr
 
+    @pytest.mark.parametrize("said, words", [
+        ({"description": f"No way to bot8888888:{'x' * 34}/sendMessage"}, "No way to bot8888888:[token]/sendMessage"),
+        ({}, "the answer gave no reason"),
+    ], ids=["description", "no-description"])
+    def test_a_refusal_is_recorded_in_the_words_that_are_shown(self, tmp_path, armed, scratch_plane_env, said, words):
+        libdir, env = armed
+        part = "x" * 34
+        reply = json.dumps({"ok": False, **said})
+        tge = {**self._tg_env(tmp_path, env, reply), "TELEGRAM_BOT_TOKEN": f"8888888:{part}"}
+        r = _bash_committed(tmp_path, scratch_plane_env, f'"{libdir}/tg-post.sh" "hello"', tge,
+                            awaiting=(TRANSMISSION,))
+        assert r.returncode == 3
+        assert json.loads(r.stdout) == {"ok": False, "error": words}
+        assert f"(ok=false; error: {words})" in r.stderr
+        tx = _rows(tmp_path, "SELECT detail FROM events WHERE kind='transmission'")
+        assert tx and json.loads(tx[0]["detail"])["error"] == words, r.stderr
+
 
 # ---------------------------------------------------------------------------
 # briefing-trigger armed path (previously zero plane assertions)
@@ -266,7 +283,10 @@ def test_briefing_trigger_armed_lands_briefing_comm(tmp_path, armed, scratch_pla
     (botdir / "logs").mkdir(parents=True)
     (botdir / "data").mkdir(parents=True)
     (botdir / ".claude" / "skills" / "briefing").mkdir(parents=True)  # composed skill
-    (botdir / "bot.conf").write_text('export FLEET_NAME="brf-fleet"\n')
+    (botdir / "bot.conf").write_text('export FLEET_NAME="brf-fleet"\nexport TMUX_SOCKET="brf-fleet-w1"\n')
+    # A pane that can't be read makes the briefing wait: this one has a socket and shows an empty box.
+    Path(env["TMUX_BIN"]).write_text(
+        "#!/bin/bash\ncase \" $* \" in *' capture-pane '*) printf '❯ \\n' ;; esac\nexit 0\n")
     r = _bash_committed(tmp_path, scratch_plane_env,
                         f'"{libdir}/briefing-trigger.sh" brf-fleet w1 morning', env,
                         awaiting=(COMMUNICATION, TRANSMISSION))

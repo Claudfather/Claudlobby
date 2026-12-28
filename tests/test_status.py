@@ -275,9 +275,8 @@ class TestHealthIndicator:
     def test_tmux_down_outranks_undetermined_service(self):
         """A missing pane still reports x, even when the service did not answer.
 
-        Note this is a scope statement, not a claim that tmux presence is always
-        known: _check_tmux_sessions swallows the same timeout. Modelling tmux
-        uncertainty is deliberately out of scope for #1044.
+        Missing means that tmux answered so: a look that got no answer is
+        ``session_undetermined``, which reads ? (test_status_restart_and_turn.py).
         """
         bs = BotStatus(
             name="x",
@@ -1228,12 +1227,12 @@ def _first_call_row(bot, ts, session="s1", tokens=40000):
 
 class TestFirstCallInContext:
     def test_the_newest_row_per_bot_wins_whatever_the_bot_case(self):
-        from claudlobby.status import _newest_first_calls
+        from claudlobby.status import _newest_by_bot
 
         rows = [_first_call_row("Alice", "2026-10-06T21:00:00Z", tokens=2),
                 _first_call_row("alice", "2026-10-06T20:00:00Z", tokens=1),
                 _first_call_row("bob", "2026-10-06T19:00:00Z", tokens=3)]
-        newest = _newest_first_calls(rows)
+        newest = _newest_by_bot(rows)
         assert newest["alice"]["data"]["tokens"] == 2
         assert newest["bob"]["data"]["tokens"] == 3
 

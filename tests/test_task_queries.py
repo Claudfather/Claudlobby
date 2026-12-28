@@ -8,7 +8,12 @@ import sqlite3
 import pytest
 
 from claudlobby.plane.migrations import migrate
-from claudlobby.plane.queries import _DELIVERY_MSG
+from claudlobby.plane.queries import (
+    _DELIVERY_MSG,
+    ATTENTION_ARMS_SQL,
+    TASK_STATUS_SQL,
+    attention_arms_params,
+)
 from claudlobby import task_queries
 from claudlobby.task_queries import (
     AmbiguousTaskReferenceError,
@@ -23,6 +28,7 @@ from claudlobby.task_queries import (
     show_task,
 )
 from claudlobby.task_state import read_tasks
+from tests.plane_fixtures import plan_steps
 from tests.test_task_state import _assignment, _event, _insert, _task
 
 
@@ -461,6 +467,58 @@ def test_assignment_delivery_reads_by_index_never_a_scan(conn):
         walks = [step for step in plan
                  if step.startswith("SCAN") or re.search(r"\((fleet_uid|kind)=\?\)", step)]
         assert plan and not walks, (name, plan)
+
+
+_BY_TASK = " INDEXED BY idx_intents_work_item"
+
+
+def _board_reads():
+    """The reads that hold the look-up of an assignment's delivery message, each in one order, with its values."""
+    order = " ORDER BY a.assignment_id"
+    return (
+        (f"SELECT a.assignment_id, {_DELIVERY_MSG} FROM assignments a" + order, ()),
+        (TASK_STATUS_SQL + order, ()),
+        (ATTENTION_ARMS_SQL + order, attention_arms_params("2026-09-05T00:00:00Z")),
+    )
+
+
+def test_the_board_reads_the_same_rows_with_the_task_index_named(conn):
+    """Naming the index changes how the delivery message is found, never which one."""
+    older, newest, legacy = "msg_" + "1" * 32, "msg_" + "2" * 32, "msg_" + "9" * 32
+    _task(conn, "wi_sent")
+    _assignment(conn, "asg_before", "wi_sent")
+    _assignment(conn, "asg_now", "wi_sent")
+    _delivery_message(conn, older, "wi_sent", "asg_now")
+    _transmission(conn, older, "pane_submitted", 1)
+    _delivery_message(conn, newest, "wi_sent", "asg_now")
+    _transmission(conn, newest, "failed", 1)
+    # Newer rows that are not that assignment's delivery, the last one with no task.
+    _delivery_message(conn, "msg_" + "3" * 32, "wi_sent", "asg_before")
+    _delivery_message(conn, "msg_" + "4" * 32, "wi_sent", "asg_now", recipient_uid="actor_other")
+    _delivery_message(conn, "msg_" + "5" * 32, "wi_sent", "asg_now", message_class="report", command_type=None)
+    _delivery_message(conn, "msg_" + "6" * 32, "wi_sent", "asg_now", fleet_uid="fleet_b")
+    _delivery_message(conn, "msg_" + "7" * 32, None, "asg_now")
+    _task(conn, "wi_taskless")
+    _assignment(conn, "asg_taskless", "wi_taskless")
+    _delivery_message(conn, "msg_" + "8" * 32, None, "asg_taskless")
+    _task(conn, "wi_old", emitter="dispatch-task", source_ref="dispatch-log:old-1")
+    _assignment(conn, "asg_old", "wi_old", emitter="dispatch-task", source_ref="dispatch-log:old-1",
+                dispatch_msg_id=legacy)
+
+    assert conn.execute(_board_reads()[0][0]).fetchall() == [
+        ("asg_before", "msg_" + "3" * 32), ("asg_now", newest), ("asg_old", legacy), ("asg_taskless", None)]
+    for sql, params in _board_reads():
+        assert _BY_TASK in sql
+        rows = conn.execute(sql, params).fetchall()
+        assert rows and rows == conn.execute(sql.replace(_BY_TASK, ""), params).fetchall()
+
+
+def test_the_board_looks_a_delivery_message_up_by_its_task(conn):
+    """Without planner statistics SQLite reads the fleet's messages for it, newest first, unless the index is named."""
+    for sql, params in _board_reads():
+        # A message read by its own ID is another read, and not the look-up.
+        steps = [step for step in plan_steps(conn, sql, params, "c") if "(msg_id=?)" not in step]
+        assert steps and all("idx_intents_work_item" in step for step in steps), steps
 
 
 @pytest.mark.parametrize("schema", [1, 9, 14])

@@ -99,6 +99,22 @@ PY
 ORDER_LOG="$TMPD/order.log"
 : > "$ORDER_LOG"
 
+# The send's own waits are written down there and not waited: every pane they
+# wait for is a stub, and test_sh_suites.py gives the whole file 120 s. Every
+# other wait is real, and a value that sleep refuses is still refused.
+write_waits_down() {
+    sleep() {
+        case "${1:-}" in
+            ''|*[!0-9.]*) ;;
+            *) case "${FUNCNAME[1]}" in
+                   *pane_*|_startup_send) printf 'sleep:%s\n' "$1" >> "$ORDER_LOG"; return 0 ;;
+               esac ;;
+        esac
+        command sleep "$@"
+    }
+}
+write_waits_down
+
 # Compress the #860 readiness budget suite-wide. In production it is 45s (0.5s x
 # 90), sized off the 10-19s measured box draw; here every capture is a stub, so
 # the wall-clock wait buys nothing and any glyph-less fixture would otherwise
@@ -162,10 +178,19 @@ bot_tmux() {
         capture-pane)
             local remaining fixture caller="${FUNCNAME[1]:-}"
             [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
-            # FAIL_LOCKED_CAPTURE=1: the capture under the send lock fails, as
-            # when the pane went away after its box was drawn.
-            if [ -n "${FAIL_LOCKED_CAPTURE:-}" ] &&
-                [ "$caller" = _pane_send_verified_locked ]; then
+            # NO_ATTRIBUTES=1: a tmux that cannot print attributes refuses -e.
+            if [ -n "${NO_ATTRIBUTES:-}" ]; then
+                case " $* " in *' -e '*) return 1 ;; esac
+            fi
+            # FAIL_LOCKED_CAPTURE=N: the first N looks under the send lock fail,
+            # as when the pane went away after its box was drawn. One look is two
+            # captures, with the attributes and then without: that one counts.
+            if [ "$caller" = _pane_send_verified_locked ] &&
+                [ "$(wc -l < "$TMPD/failed-looks")" -lt "${FAIL_LOCKED_CAPTURE:-0}" ]; then
+                case " $* " in
+                    *' -e '*) ;;
+                    *) echo >> "$TMPD/failed-looks"; printf 'capture:failed\n' >> "$ORDER_LOG" ;;
+                esac
                 return 1
             fi
             # The pre-write look observes the last readiness frame. Future
@@ -201,7 +226,7 @@ bot_tmux() {
 # dir) and the frames the stub's captures return, in order.
 DISPLAY_SCRIPT="$TMPD/display-answers"
 _send_prep() {
-    rm -f "$TMPD/last-ready"
+    rm -f "$TMPD/last-ready"; : > "$TMPD/failed-looks"
     printf '%s' "${DISPLAY_ANSWERS:-}" > "$DISPLAY_SCRIPT"
     : > "$SENT_LOG"; : > "$ORDER_LOG"; : > "$RAW_LOG"
     rm -f "$CHUNK_DIR"/*; CHUNK_N=0
@@ -830,6 +855,98 @@ box_end no "another message's, then this one's" "$other" "row 9 of the text[Past
 r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
 assert_eq "tall box, no border drawn: this message's end? yes" "yes" "$r"
 
+echo "=== an empty box shows no text: its hint and the lines under it are not the message ==="
+
+# empty_frame <out> <hint> <the line under the box>: an empty box as Claude Code
+# draws it, the hint faint behind the cursor cell. No <hint> gives a bare box.
+empty_frame() {
+    local hint=""
+    [ -z "$2" ] || hint=$'\033[7m'"${2:0:1}"$'\033[0;2m'"${2:1}"$'\033[0m'
+    { printf '%s\n' "$DONE" "" "$RULE" "$(printf '\342\235\257\302\240')$hint" "$RULE"
+      printf '  %s\n' "$3"; } > "$1"
+}
+# typed_rows <out> <row>...: the same box with typed text in it, its rows after
+# the first one indented.
+typed_rows() {
+    local out="$1" first="$2"; shift 2
+    { printf '%s\n' "$DONE" "" "$RULE" "$(printf '\342\235\257\302\240')$first"
+      [ "$#" -eq 0 ] || printf '  %s\n' "$@"
+      printf '%s\n' "$RULE" "$FOOTER"; } > "$out"
+}
+cmd=/reload-plugins
+CLEAN="$FIXTURES/input-clean-submit.txt"
+typed_rows "$TMPD/cmd-typed.txt" "$cmd"
+empty_frame "$TMPD/hint-names-it.txt" "Run $cmd to load the new ones" "auto mode on"
+empty_frame "$TMPD/hint-is-it.txt" "$cmd" "auto mode on"
+empty_frame "$TMPD/footer-names-it.txt" "" "Run $cmd to load the new ones"
+empty_frame "$TMPD/footer-is-it.txt" "" "$cmd"
+
+for f in hint-names-it hint-is-it footer-names-it footer-is-it; do
+    # (a) The text never arrives: no Enter, which could send the hint.
+    r=$(run_send_rc "$cmd" "$TMPD/$f.txt")
+    assert_eq "$f, the text never arrives: no Enter, not submitted (rc 3)" "0 3" "$(enters) ${r#* }"
+    # (b) It arrives late: the Enter waits for it.
+    r=$(run_send_rc "$cmd" "$TMPD/$f.txt" "$TMPD/$f.txt" "$TMPD/cmd-typed.txt" "$CLEAN")
+    assert_eq "$f, the text arrives late: the Enter follows it" "yes" "$(enter_follows cmd-typed.txt)"
+    assert_eq "$f, the text arrives late: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+    # (c) The box is empty again after the Enter: submitted, and no second Enter.
+    r=$(run_send_rc "$cmd" "$HINT" "$TMPD/cmd-typed.txt" "$TMPD/$f.txt")
+    assert_eq "$f after the Enter: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+done
+
+# (d) A message that is itself written as a hint is text, and so is one that
+# begins with a blank line and a rule of its own: shown before the Enter, and
+# still there after it, so it gets another.
+as_hint='Try "fix the short tests"'
+typed_rows "$TMPD/as-hint.txt" "$as_hint"
+blank_first=$'\n'"$RULE"$'\n'"the words under a rule"
+typed_rows "$TMPD/blank-first.txt" "" "$RULE" "the words under a rule"
+r=$(run_send_rc "$as_hint" "$HINT" "$TMPD/as-hint.txt" "$TMPD/as-hint.txt" "$CLEAN")
+assert_eq "a message written as a hint: Enter, again while it stays, submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+r=$(run_send_rc "$blank_first" "$HINT" "$TMPD/blank-first.txt" "$TMPD/blank-first.txt" "$CLEAN")
+assert_eq "a message with a blank first line: Enter, again while it stays, submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+
+# A message of ">" signs alone is text too, not a second prompt sign.
+typed_rows "$TMPD/signs.txt" ">>"
+r=$(run_send_rc ">>" "$HINT" "$TMPD/signs.txt" "$CLEAN")
+assert_eq "a message of prompt signs: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+
+# (e) Attributes that cannot be read: the plain frame decides, where a hint is
+# known by its form, Try "...".
+empty_frame "$TMPD/hint-try.txt" "Try \"$cmd\"" "auto mode on"
+r=$(NO_ATTRIBUTES=1 run_send_rc "$cmd" "$TMPD/hint-try.txt")
+assert_eq "no attributes, a hint in its known form: no Enter, not submitted (rc 3)" "0 3" "$(enters) ${r#* }"
+r=$(NO_ATTRIBUTES=1 run_send_rc "$cmd" "$TMPD/hint-try.txt" "$TMPD/cmd-typed.txt" "$TMPD/hint-try.txt")
+assert_eq "no attributes, the text typed: one Enter, submitted (rc 0)" "1 0" "$(enters) ${r#* }"
+
+# (f) A pane that cannot be read: no Enter before the text was seen, and nothing
+# more after it.
+cap_reset
+r=$(run_send_rc "$cmd" "$HINT" "$TMPD/no-such-frame.txt")
+assert_eq "no read before the Enter: no Enter (rc 3)" "0 3" "$(enters) ${r#* }"
+assert_eq "...and that is what it says" "pane_send: recipient-unreadable; payload typed, Enter not pressed" \
+    "$(grep '^pane_send:' "$SEND_ERR" || true)"
+r=$(grep -oE '"reason": ?"(recipient-unreadable|payload-not-shown)"' "$CAPTURE" | tr -d ' ' || true)
+assert_eq "...and what it records" '"reason":"recipient-unreadable"' "$r"
+r=$(run_send_rc "$cmd" "$HINT" "$TMPD/cmd-typed.txt" "$TMPD/no-such-frame.txt")
+assert_eq "no read after the Enter: one Enter (rc 0)" "1 0" "$(enters) ${r#* }"
+r=$(grep -c '^pane_send: .* could not be read after the Enter, so whether it took the text is not known$' "$SEND_ERR" || true)
+assert_eq "...and it says that nobody saw the end" "1" "$r"
+# A look is two captures. The first look after the Enter fails and the next one
+# still finds the text, so it gets another Enter.
+r=$(PANE_SEND_VERIFY_TICKS=2 run_send_rc "$cmd" "$HINT" "$TMPD/cmd-typed.txt" \
+    "$TMPD/no-such-frame.txt" "$TMPD/no-such-frame.txt" "$TMPD/cmd-typed.txt" "$CLEAN")
+assert_eq "one failed look after the Enter is no answer: the next one counts" "2 0" "$(enters) ${r#* }"
+
+# (g) A wrap can put a prompt sign and a quoted hint at the start of a row. That
+# row is indented, so it is a row of the message and not the box's own line.
+for sign in '>' '❯'; do
+    wrapped="the note on this page still says $sign Try \"fix the short tests\""
+    typed_rows "$TMPD/wrapped-hint.txt" "the note on this page still says" "$sign Try \"fix the short tests\""
+    r=$(run_send_rc "$wrapped" "$HINT" "$TMPD/wrapped-hint.txt" "$TMPD/wrapped-hint.txt" "$CLEAN")
+    assert_eq "a message that wraps before '$sign Try \"': Enter, again while it stays, submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+done
+
 echo "=== pane_send_verified: the poll gives a slow render time to settle ==="
 
 # Two ticks: still stuck on the first capture, cleared by the second. The old
@@ -1243,7 +1360,8 @@ run_send_rc "$payload2500" "${BIG_SENT[@]}" >/dev/null
 assert_eq "a malformed settle still settles, at the default value" \
     "2" "$(count_sleeps 0.15)"
 
-unset -f sleep count_sleeps
+unset -f count_sleeps
+write_waits_down
 unset PANE_SEND_CHUNK_BYTES
 export PANE_SEND_CHUNK_SETTLE_S=0
 export PANE_SEND_SETTLE_S=0
@@ -1510,7 +1628,7 @@ assert_eq "rc 4 at boot: a menu does not abort the boot either" "rc=0" "$r"
 r=$(grep -c 'STARTUP — NOT SENT: the input box already held text, or a menu held the screen' "$blog" || true)
 assert_eq "the boot log names both reasons a send takes no input" "2" "$r"
 
-echo "=== an idle-only send refuses a running turn, or a capture it cannot read, under the lock ==="
+echo "=== an idle-only send refuses a running turn under the lock ==="
 # PANE_SEND_IDLE_ONLY=1 is a sender that types only into an idle pane (a report's
 # uncertain retry). It looked before it waited for the pane's send lock, so the
 # capture taken under the lock, the last look before the first keystroke, refuses a
@@ -1525,12 +1643,6 @@ for busy in input-queued-turn.txt hooks-running-turn.txt; do
 done
 r=$(export PANE_SEND_IDLE_ONLY=1; run_send_rc 'idle payload' $(sent_frames 'idle payload'))
 assert_eq "idle-only into an idle box: typed and submitted" "2 0" "$r"
-r=$(export PANE_SEND_IDLE_ONLY=1 FAIL_LOCKED_CAPTURE=1; run_send_rc 'NEW PAYLOAD' "$HINT")
-assert_eq "idle-only, the capture under the lock unreadable: definite refusal" "0 4" "$r"
-r=$(grep -cF 'pane_send: recipient-unreadable; no payload or Enter was sent' "$SEND_ERR" || true)
-assert_eq "the unreadable refusal says that nothing was sent" "1" "$r"
-r=$(export FAIL_LOCKED_CAPTURE=1; run_send_rc 'NEW PAYLOAD' $(sent_frames 'NEW PAYLOAD'))
-assert_eq "without the flag, an unreadable capture is typed past as before" "2 0" "$r"
 
 echo "=== a pane in tmux copy mode takes no keystroke from a send (#3301) ==="
 # Copy mode gives every key to the copy-mode key table, so a payload or an Enter
@@ -1615,6 +1727,80 @@ r=$(grep -cx 'Enter' "$SENT_LOG" || true)
 assert_eq "copy mode before the resend: no Enter was pressed" "0" "$r"
 r=$(count_events '"event": ?"send_blind_recovered"')
 assert_eq "copy mode before the resend: no send_blind_recovered event" "0" "$r"
+
+echo "=== a send that cannot read the screen looks once more, then types nothing ==="
+# Text may stand in the box, or a menu may be open, so a send types only after a
+# look that could read the screen. A look that fails is taken once more after one
+# tick; when that one fails too, nothing is typed, whoever sends.
+#
+# sent <text> <fixture...> -> "<send-keys calls> <rc> [<reason>]"; before_typing N
+# -> the last N things done before the typing, or before the end without one.
+sent() { run_send_rc "$@" > "$TMPD/sent"; printf '%s [%s]\n' "$(cat "$TMPD/sent")" "${_PANE_SEND_WHY-unset}"; }
+before_typing() { sed '/^send:text$/,$d' "$ORDER_LOG" | sed 's/^\(capture:[a-z]*\):.*/\1/' | tail -"$1" | tr '\n' ' '; }
+said() { grep '^pane_send:' "$SEND_ERR" || true; }
+misses() { count_events '"event": ?"send_miss".*"reason": ?"recipient-unreadable"'; }
+UNREAD='pane_send: recipient-unreadable; no payload or Enter was sent'
+FREE=$(sent_frames 'NEW PAYLOAD')
+cap_reset
+r=$(FAIL_LOCKED_CAPTURE=1 sent 'NEW PAYLOAD' $FREE); assert_eq "one look fails: typed and submitted" "2 0 []" "$r"
+assert_eq "...one tick, then the look that counts" "capture:failed sleep:0.2 capture:drawn display " "$(before_typing 4)"
+r=$(FAIL_LOCKED_CAPTURE=2 sent 'NEW PAYLOAD' $FREE); assert_eq "two looks fail: no keystroke, and it says why" "0 4 [recipient-unreadable]" "$r"
+assert_eq "...nothing is asked after them" "capture:failed sleep:0.2 capture:failed " "$(before_typing 3)"
+assert_eq "...the line says that nothing was sent" "$UNREAD" "$(said)"
+r=$(DISPLAY_ANSWERS=$'x\n0 0' sent 'NEW PAYLOAD' $FREE); assert_eq "one mode look fails: typed and submitted" "2 0 []" "$r"
+assert_eq "...one tick between the two" "display sleep:0.2 display " "$(before_typing 3)"
+r=$(DISPLAY_ANSWERS=$'x\nx' sent 'NEW PAYLOAD' $FREE); assert_eq "two mode looks fail: refused the same way" "0 4 [recipient-unreadable]" "$r"
+assert_eq "...with the same line" "$UNREAD" "$(said)"
+assert_eq "each of the two refusals is recorded as a send_miss" "2" "$(misses)"
+# An idle-only sender keeps its own record of a send it did not make.
+r=$(PANE_SEND_IDLE_ONLY=1 FAIL_LOCKED_CAPTURE=2 sent 'NEW PAYLOAD' $FREE)
+assert_eq "idle-only, two looks fail: refused, and no send_miss" "0 4 [recipient-unreadable] 2" "$r $(misses)"
+# A tmux that cannot print attributes is no pane that cannot be read.
+r=$(NO_ATTRIBUTES=1 sent 'NEW PAYLOAD' $FREE); assert_eq "no attributes: typed and submitted" "2 0 []" "$r"
+assert_eq "...after one look, with no tick" "capture:drawn display " "$(before_typing 9 | sed 's/^\(capture:drawn \)*/capture:drawn /')"
+
+echo "=== a refused send says why, and no other send does ==="
+# _PANE_SEND_WHY is for the caller of a refused send, which need not look again.
+r=$(PANE_SEND_IDLE_ONLY=1 sent 'NEW PAYLOAD' "$FIXTURES/hooks-running-turn.txt"); assert_eq "busy" "0 4 [recipient-busy]" "$r"
+r=$(sent 'NEW PAYLOAD' "$FIXTURES/first-use-security-notes.txt"); assert_eq "first use" "0 4 [recipient-first-use]" "$r"
+r=$(sent 'NEW PAYLOAD' "$FIXTURES/input-stuck-literal.txt"); assert_eq "held" "0 4 [recipient-input-held]" "$r"
+r=$(DISPLAY_ANSWERS=$'x\n1 1' sent 'NEW PAYLOAD' $FREE); assert_eq "copy mode, seen by the second look" "0 4 [recipient-copy-mode]" "$r"
+r=$(DISPLAY_ANSWERS=$'1 0\n1' sent 'NEW PAYLOAD' $FREE); assert_eq "a mode that stays" "1 4 [recipient-mode-not-left]" "$r"
+mkdir -p "$CLAUDLOBBY_ROOT/state/stop-requests"; echo '{}' > "$CLAUDLOBBY_ROOT/state/stop-requests/sock.json"
+r=$(sent 'NEW PAYLOAD' $FREE); assert_eq "stopping" "0 4 [recipient-stopping]" "$r"
+rm "$CLAUDLOBBY_ROOT/state/stop-requests/sock.json"
+r=$(sent 'NEW PAYLOAD' "$FIXTURES/menu-option.txt"; DISPLAY_ANSWERS=$'0 0\nx' sent 'NEW PAYLOAD' $FREE)
+assert_eq "a menu, then a send that is typed and not submitted: no reason is left" $'0 4 [recipient-menu-open]\n1 3 []' "$r"
+
+echo "=== a start whose screen cannot be read looks again, then goes on without its prompt ==="
+# start <fixture...> -> "<send-keys calls> <rc>", then what the start's alert will
+# name, then its log, then whether it looked for a first-use screen: only a send
+# that met one says so. waits -> how often it waited a second to look again.
+waits() { grep -c '^sleep:1$' "$ORDER_LOG" || true; }
+start() {
+    local log="$TMPD/started.log"
+    : > "$log"; rm -f "$TMPD/asked"; _send_prep "$@"
+    ( ts_iso() { printf t; }; first_use_note() { : > "$TMPD/asked"; return 1; }
+      rc=0; _startup_send "$TMPD" sock "$SYNTH_ID" "$log" "$PANE_READY_TICKS" startup STARTUP 'NEW PAYLOAD' 2>/dev/null || rc=$?
+      printf '%s %s\n' "$(wc -l < "$SENT_LOG" | tr -d ' ')" "$rc"
+      [ -z "$_START_UNREAD" ] || printf 'alert: %s\n' "$_START_UNREAD" )
+    cat "$log"; [ ! -e "$TMPD/asked" ] || echo asked
+}
+HELD_LINE='t STARTUP — NOT SENT: the input box already held text, or a menu held the screen; no payload or Enter was sent'
+r=$(FAIL_LOCKED_CAPTURE=2 start "$HINT" "$HINT" $FREE)
+assert_eq "two looks fail, the next is good: the prompt is typed and submitted" "2 0" "$r"
+assert_eq "...after one wait" "1" "$(waits)"
+r=$(DISPLAY_ANSWERS=$'x\nx' start "$HINT" "$HINT" $FREE)
+assert_eq "two mode looks fail, the next is good: the same" "2 0 1" "$r $(waits)"
+r=$(FAIL_LOCKED_CAPTURE=99 start "$HINT")
+assert_eq "every send finds it unreadable: nothing is typed, the log says so, and the start goes on" \
+    $'0 0\nalert: its startup prompt\nt STARTUP — NOT SENT: the screen could not be read; nothing was typed' "$r"
+assert_eq "...after ten waits" "10" "$(waits)"
+r=$(start $(rep "$PANE_READY_TICKS" "$FIXTURES/predraw-empty.txt") | head -1)
+assert_eq "a blank screen is a good look: the prompt is typed" "1 0" "$r"
+r=$(start "$FIXTURES/input-stuck-literal.txt"); assert_eq "a held box: the start goes on, as before" $'0 0\n'"$HELD_LINE" "$r"
+r=$(start "$FIXTURES/first-use-security-notes.txt"); assert_eq "a first-use screen: its note is asked for" $'0 0\n'"$HELD_LINE"$'\nasked' "$r"
+unset -f sent before_typing said misses start waits
 
 echo "=== $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

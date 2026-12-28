@@ -31,7 +31,7 @@ claudlobby --json brief
 ```
 
 Run it as one literal command. The generated bot context selects your fleet and
-your bot, so there is no `--fleet` or `--bot` to add. The schema-1 result carries the schema-2 document in `data.brief`; check `ok`
+your bot, so there is no `--fleet` or `--bot` to add. The schema-1 result carries the schema-3 document in `data.brief`; check `ok`
 before reading it. `brief` is the fleet's one read door. **Do not hand-roll greps over `state/` — and there are no event files to grep: the events are on the plane** — a
 hand-rolled reader silently disagrees with the framework's own, and yours is the one that is wrong.
 
@@ -128,7 +128,7 @@ things. Do this even when nothing in either list touches that field — a standi
 **Worked example — `labeled`:**
 
 ```
-No critical alerts of my own, and fleet- and host-level alerts are not read here (#2109), so that is not an all-clear.
+No critical alerts recorded for me, the team or the computer, but a job that did not run records none (#2109), so that is not an all-clear.
 ```
 
 **Worked example — `omitted`:** this is the half that had no example, and the negative constraint

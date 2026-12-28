@@ -26,7 +26,7 @@ def dispatch(args) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..activation_state import ActivationError
     from ..application_questions import answers_on_their_way
-    from ..brief import ALERT_WINDOW_H, Degradation, _alerts_section, plane_session
+    from ..brief import ALERT_WINDOW_H, Degradation, _alerts_section, plane_session, problems_text
     from ..active_config import runtime_read_stamp
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
@@ -132,6 +132,13 @@ def dispatch(args) -> CommandOutput:
         selected.check(destination.paths.root, package=destination.paths.package, message='active inbox selection changed during read')
         reports = [report_item(row) for row in page.reports]
         viewer = f"bot:{destination.fleet.name}/{viewer_bot}"
+        if alert_omitted:
+            alerts_said = "unavailable"
+        elif alerts["problems"]:
+            alerts_said = problems_text(alerts, "event")
+        else:  # "none" only when the whole window was read; #2109 is the section's own bound, always there
+            read = all(item.issue == "#2109" for item in degraded if item.field == "alerts")
+            alerts_said = "none" if read else "none in what could be read"
         data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                 "viewer": viewer, "viewer_uid": viewer_uid, "viewer_selection": selected_by,
                 "work": {**_task_page(page.work), "instructions_states": instructions,
@@ -154,8 +161,7 @@ def dispatch(args) -> CommandOutput:
         lines = (f"Fleet {destination.fleet.name}; report/alert view for {viewer} ({selected_by})",
                  f"Open work on this page: {len(page.work)}; unseen reports on this page: {len(reports)}; "
                  f"currently open task escalations (including queued work): {len(questions)}; "
-                 f"critical alerts in last {ALERT_WINDOW_H}h: "
-                 f"{'unavailable' if alert_omitted else len(alerts)}")
+                 f"critical alerts in last {ALERT_WINDOW_H}h: {alerts_said}")
         # Until a bot accepts its assignment, the row also says how far its instructions got.
         fresh = {task.task_id: instructions.get(task.current_assignment.assignment_id) for task in page.work
                  if task.state == "assigned" and task.current_assignment is not None}

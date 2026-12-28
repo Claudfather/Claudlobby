@@ -1,8 +1,7 @@
 """Keepalive-as-a-door: presence's RECORDED half (#1361, harvest item 1).
 
 Every pin drives the REAL claudlobby/_runtime_scripts/keepalive.sh tick (real lib-common, real
-shim, real staged replay into a scratch plane db; tmux and start-bot.sh
-stubbed) — the door-test pattern from test_plane_gauntlet_doors. The
+shim, scratch Plane, stubbed start-bot.sh and usually stubbed tmux) — the door-test pattern from test_plane_gauntlet_doors. The
 load-bearing laws: the tick's ALREADY-COMPUTED verdict is what gets
 recorded (the sampler classifies nothing); the dead-session path records
 session_up=false and NO heartbeat (no pane was classified — a fabricated
@@ -15,6 +14,7 @@ joins equipment with no glue.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -74,8 +74,8 @@ def _rig(tmp_path: Path, *, pane: str = "> ", has_session: bool = True,
     for name in ("systemctl", "launchctl"):
         native = bindir / name
         native.write_text(
-            '#!/bin/bash\ncase " $* " in\n'
-            f'  *" restart "*|*" kickstart "*) echo started >> "{bot}/start-stub.log" ;;\n'
+            '#!/bin/bash\ncase "$1 $2" in\n'
+            f'  "--user restart"|"kickstart -k") echo started >> "{bot}/start-stub.log" ;;\n'
             'esac\nexit 0\n')
         native.chmod(0o755)
     if fresh_marker:
@@ -134,6 +134,51 @@ def _wait_samples(root: Path, n: int = 1, timeout: float = 20.0):
         time.sleep(0.2)
         rows = _samples(root)
     return rows
+
+
+@pytest.mark.harness
+@pytest.mark.parametrize("case", ["enabled", "off", "no-token"])
+def test_dark_bridge_restart_budget(tmp_path, scratch_plane_env, case):
+    """#453. Real idle pane, private Plane and recording service managers."""
+    from claudlobby.plane.db import connect_ro
+    from tests.test_plane_events_door import _serving
+    from tests.test_vault_sync import _manager_box
+
+    lib, bot, env = _rig(tmp_path, scratch_plane_env=scratch_plane_env)
+    sockets = scratch_plane_env.socket_dir()
+    state = tmp_path / "telegram"
+    state.mkdir()  # No poller pid.
+    with (bot / "bot.conf").open("a") as out:
+        out.write('BOT_ID=b1\nTMUX_SOCKET=b1\nTELEGRAM_BOT_HANDLE=example_bot\n'
+                  f'TELEGRAM_STATE_DIR="{state}"\nTELEGRAM_TOKEN_ENV_NAME=EXAMPLE_TOKEN\n'
+                  f'OBSERVABILITY_BRIDGE_HEAL={int(case != "off")}\n'
+                  'OBSERVABILITY_BRIDGE_DOWN_GRACE=0\nBRIDGE_HEAL_MAX_ATTEMPTS=2\n')
+    if case != "no-token":
+        (bot / ".env").write_text("EXAMPLE_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n")
+    # A fallback launch cannot count as the selected service restart.
+    (lib / "start-bot.sh").write_text("#!/bin/bash\nexit 1\n")
+    restarts = bot / "start-stub.log"
+    # _manager_box supplies only the idle pane; no manager or vault is under test.
+    with (_manager_box(tmp_path, sockets, "kfleet", "b1", tmp_path / "vault"),
+          _serving(tmp_path, scratch_plane_env) as socket):
+        env.update(TMUX_BIN=shutil.which("tmux"), TMUX_TMPDIR=str(sockets), PLANE_SOCKET=str(socket))
+        counts = [1, 2, 2, 2] if case == "enabled" else [0]
+        expected = ["poller dark, bounce attempt 1/2", "poller dark, bounce attempt 2/2",
+                    "budget exhausted (2/2), escalated"] if case == "enabled" else []
+        for tick, total in enumerate(counts, 1):
+            result = _tick(lib, bot, env)
+            assert result.returncode == 0, result.stderr
+            calls = restarts.read_text().splitlines() if restarts.exists() else []
+            assert calls == ["started"] * total
+            with connect_ro(db_path(tmp_path)) as conn:
+                heals = conn.execute("SELECT subject_alias, detail FROM events "
+                                     "WHERE event = 'bridge_heal' ORDER BY ingest_seq").fetchall()
+            assert [(bot_id, json.loads(detail)["data"]["detail"]) for bot_id, detail in heals] == [
+                ("bot:kfleet/b1", detail) for detail in expected[:tick]]
+            assert (bot / "data/.bridge-heal-escalated").is_file() == (tick >= 3)
+    states = [json.loads(row["value"])["state"] for row in _wait_samples(tmp_path) if row["metric"] == "bot.heartbeat"]
+    # Consecutive ticks can share an in-flight heartbeat writer.
+    assert set(states) == {"IDLE"}
 
 
 def test_idle_tick_records_the_heartbeat_only(tmp_path, *, scratch_plane_env):

@@ -50,6 +50,16 @@ def pair(crew, fake):  # noqa: F811
     return crew
 
 
+@pytest.mark.parametrize("name, service, secret, shown", [
+    ("SNOWFLAKE_ROLE", "snowflake", False, "made-up-value-5678"), ("SNOWFLAKE_PASSWORD", "snowflake", True, "ending in 5678"),
+    ("SNOWFLAKE_USER", "snowflake", True, "ending in 5678"), ("MODAL_TOKEN_ID", "modal", True, "ending in 5678")])
+def test_the_summary_shows_a_value_that_is_no_secret_in_full(crew, set_key, name, service, secret, shown):  # noqa: F811
+    """Whatever it is called: one half of a pair can be a number, and a key all the same."""
+    crew.needs["writer"].append(decl(name, f"integration/{service}", secret=secret))
+    _status, _out, said = set_key("made-up-value-5678", "no", words=(name,))
+    assert f"  Key        {name}, {shown}\n" in said
+
+
 # --- several names -------------------------------------------------------------
 
 
@@ -112,6 +122,13 @@ def test_a_bot_that_restarts_for_one_key_is_not_said_to_have_had_another(pair, s
     first, token, _project, linear = out.split("\n\n")
     assert "  lead was restarted and no longer has the old key in its session.\n" in token and "tester" not in token
     assert "  tester was restarted and runs with the new key.\n" in linear
+
+
+def test_a_restart_that_was_not_recorded_is_told_once_with_a_key_that_it_was_for(pair, set_key):
+    pair.started("tester", TOKEN="")
+    pair.unrecorded.add("tester")
+    out = set_key(NEW_TOKEN, "2", NEW_KEY, "yes", "yes", words=(*PAIR, KEY))[1]
+    assert "The restart of tester was not recorded, " in out.split("\n\n")[3] and out.count("not recorded") == 1
 
 
 def test_an_old_key_that_another_name_takes_over_stays(pair, set_key):

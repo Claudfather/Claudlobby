@@ -47,7 +47,7 @@ def _selected_package_module(name: str):
     import importlib
     import sys
 
-    if name not in {"report_payload", "task_queries", "task_state"}:
+    if name not in {"report_payload", "task_queries", "task_questions", "task_state"}:
         raise PlaneUnreachable("unsupported native package reader")
     native = os.path.dirname(os.path.realpath(__file__))
     if (os.path.basename(native) != "_runtime_scripts"
@@ -976,7 +976,9 @@ def task_texts(conn: sqlite3.Connection, fleet: str, bot: str) -> dict[str, str]
 # name their index: the samples start at the bot, the restarts at the fleet's
 # events since the window's start. The IDs stand in a subquery and not in a join,
 # because before a join a newer SQLite can go through all samples to build a
-# filter. A tick lands a restart under the fleet that its subject names.
+# filter. A tick lands a restart under the fleet that its subject names. The
+# restarts are read for the whole fleet, so a reader of several bots reads them
+# once and hands them in for each bot.
 HEARTBEAT_ENTRIES_SQL = (
     "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m INDEXED BY idx_samples_subject"
     " WHERE m.subject_uid IN (SELECT uid FROM identity_registry WHERE lower(alias) = lower(?))"
@@ -984,17 +986,26 @@ HEARTBEAT_ENTRIES_SQL = (
     " AND m.occurred_at >= ? ORDER BY m.occurred_at, m.ingest_seq"
 )
 RESTART_EVENTS_SQL = (
-    "SELECT e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
+    "SELECT lower(e.subject_alias), e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
     " WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
-    " AND e.source_ref LIKE 'fleet-events:%' AND lower(e.subject_alias) = lower(?) AND e.occurred_at >= ?"
+    " AND e.source_ref LIKE 'fleet-events:%' AND e.occurred_at >= ?"
     " AND e.fleet_uid IN (SELECT uid FROM identity_registry WHERE kind = 'fleet' AND lower(alias) = lower(?))"
 )
 
 
-def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
-                      since: Optional[str]) -> list[tuple[str, str]]:
+def keepalive_restarts(conn: sqlite3.Connection, fleet: str, since: Optional[str]) -> dict[str, list[str]]:
+    """{a bot's alias in lower case: [occurred_at]} for every restart in *fleet* since *since*, in one read."""
+    out: dict[str, list[str]] = {}
+    for alias, at in conn.execute(RESTART_EVENTS_SQL, (since_form(since) or "", fleet)):
+        out.setdefault(alias, []).append(at)
+    return out
+
+
+def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str, since: Optional[str],
+                      restarts: Optional[dict[str, list[str]]] = None) -> list[tuple[str, str]]:
     """[(occurred_at, state)] for one bot since *since*, oldest first — the
-    log's line pairs, from the plane."""
+    log's line pairs, from the plane. *restarts* is what `keepalive_restarts`
+    gave for the same fleet and *since*; left out, it is read here."""
     alias = f"bot:{fleet}/{bot}"
     since = since_form(since) or ""
     out: list[tuple[str, str]] = []
@@ -1008,8 +1019,9 @@ def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
             except ValueError:
                 state = "UNKNOWN"
         out.append((at, state))
-    for (at,) in conn.execute(RESTART_EVENTS_SQL, (alias, since, fleet)):
-        out.append((at, "RESTART"))
+    if restarts is None:
+        restarts = keepalive_restarts(conn, fleet, since)
+    out.extend((at, "RESTART") for at in restarts.get(alias.lower(), ()))
     out.sort()
     return out
 
@@ -1268,6 +1280,7 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
 # as `? IS NULL OR …`, no index serves it, and every row of the fleet is read.
 # The filters ride in the SQL: brief asks for one bot's day.
 FLEET_UID_SQL = "SELECT uid FROM identity_registry WHERE kind = 'fleet' AND alias = ? LIMIT 1"
+RECORDED_FLEETS_SQL = "SELECT alias FROM identity_registry WHERE kind = 'fleet' AND alias <> '_host'"
 FLEET_EVENTS_PREFIX = "fleet-events:"
 FLEET_EVENTS_SQL = (
     "SELECT e.occurred_at, e.event, e.severity, e.subject_kind, e.subject_alias,"
@@ -1403,6 +1416,25 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
     return rows
 
 
+def recorded_fleets(conn: sqlite3.Connection) -> list[str]:
+    """Every fleet the record holds, with or without a folder here; not the computer's own ``_host``."""
+    return [alias for alias, in conn.execute(RECORDED_FLEETS_SQL)]
+
+
+def every_fleet_events(conn: sqlite3.Connection, *, limit: int, **filters) -> list[dict]:
+    """``fleet_events`` over every recorded fleet, newest first, each row with its ``_fleet``.
+
+    One query for each fleet, so each keeps the fleet index and stops at ``limit``. The pages are merged on
+    (occurred_at, ingest_seq): ``ingest_seq`` is one sequence for the whole record, so one cursor serves all."""
+    rows = []
+    for fleet in recorded_fleets(conn):
+        for row in fleet_events(conn, fleet, descending=True, limit=limit, **filters):
+            row["_fleet"] = fleet
+            rows.append(row)
+    rows.sort(key=lambda row: (row["_occurred_at"], row["_ingest_seq"]), reverse=True)
+    return rows[:limit]
+
+
 def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str], *,
                event_type: Optional[str] = None) -> dict[tuple[str, str], str]:
     """{(bot, type): latest_instant} for every bot carrying a CRITICAL fleet
@@ -1418,23 +1450,37 @@ def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str]
 
 
 # --- the OPEN escalations of a fleet ------------------------------------------
-def escalated_rows(conn: sqlite3.Connection, fleet: str) -> list[dict]:
-    """Canonical open raises, including queued work with no assignment yet.
+def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[dict]:
+    """Canonical open raises, including queued work with no assignment yet, each
+    with whether it still ``waits`` for a person.
 
-    The Task reducer and query own lifecycle and escalation selection. A
-    blocking reducer issue is unavailable evidence, never an empty page.
+    The Task reducer and query own lifecycle and escalation selection, and
+    ``task_questions`` owns whether a question was answered or taken back: the
+    inbox's own decision. A raise whose end cannot be read waits. Ended ones are
+    listed too, so that the pulse keeps the marks of those it has paged. Only the
+    tasks that were ever raised are read: a blocking reducer issue in one of them
+    is unavailable evidence, never an empty page, and one in any other task has
+    no say here, except a task move that cannot be read.
     """
     uid = fleet_uid(conn, fleet)
+    states = _selected_package_module("task_state")
     queries = _selected_package_module("task_queries")
+    waiting = set()
     try:
-        page = queries.list_task_escalations(conn, fleet_uid=uid)
+        snapshot = states.read_raised_tasks(conn, fleet_uid=uid)
+        page = queries.task_escalations_from_snapshot(snapshot)
+        if any(issue.blocking for issue in page.issues):
+            raise PlaneUnreachable("task escalation state has unresolved blocking history")
+        if page.items:  # a fleet with nothing raised loads and reads no more
+            questions = _selected_package_module("task_questions")
+            found, _unread = questions.waiting_questions(conn, snapshot, root=os.path.realpath(root))
+            waiting = {item.event_id for item in found}
     except ValueError as exc:
         raise PlaneUnreachable(f"task escalation state unreadable: {exc}") from exc
-    if any(issue.blocking for issue in page.issues):
-        raise PlaneUnreachable("task escalation state has unresolved blocking history")
     return [{"event_id": item.event_id, "assignment_id": item.assignment_id,
              "task_id": item.task_id, "by": item.by or "-",
-             "occurred_at": item.occurred_at, "question": item.question or ""}
+             "occurred_at": item.occurred_at, "question": item.question or "",
+             "waits": item.event_id in waiting}
             for item in page.items]
 
 

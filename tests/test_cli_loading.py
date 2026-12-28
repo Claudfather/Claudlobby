@@ -133,14 +133,14 @@ def test_operator_help_explains_the_remote_path_without_internal_commands(args, 
         assert not re.search(r"\bapi\b", help_text)
     for private in ("==SUPPRESS==", "_native-session", "_handoff-files",
                     "_session-export-tick", "_task-recheck-tick", "_creds-check-tick", "_connector-copies-tick",
-                    "_waiting-messages-tick"):
+                    "_waiting-messages-tick", "_host-boot-tick"):
         assert private not in help_text
 
 
 def test_invalid_arguments_refuse_before_loading_commands(tmp_path):
     result = _run(PARSE, "task", "recheck", "--max-age-h", "bad", tmp_path=tmp_path)
     assert result.returncode == 2, result.stderr
-    assert result.stderr == "invalid argument: command syntax\ninspect claudlobby task --help\n"
+    assert result.stderr == "invalid argument: command syntax\ninspect claudlobby task recheck --help\n"
     assert result.stdout == ""
     assert "Traceback" not in result.stderr
 

@@ -1,13 +1,14 @@
 {
   "door": "GET /api/owner/connected/read/tasks?fleet=NAME&cursor=CURSOR",
-  "about": "A team's tasks as cards, newest first, 200 on a page, each with its last 5 assignments. `expected_by` is the due time on record: set by somebody, moved later, or filled in once at hand-out from the lead's setting (24 hours unless changed). Null means no due time. Nothing says which it was. `workstream_id` is on record too: a task gets one of its own unless it joined or was moved to another, so it seldom groups anything. An old task can have none.",
+  "about": "A team's tasks as cards, newest first, 200 on a page, each with its last 5 assignments. `expected_by` is the due time on record: set by somebody, moved later, or filled in once at hand-out from the lead's setting (24 hours unless changed). Null means no due time. Nothing says which it was. `workstream_id` is on record too: a task gets one of its own unless it joined or was moved to another, so read `goals` for what somebody set on purpose. An old task can have none. `goals` comes with the first page of one named team.",
   "command_line": "`claudlobby task list --state all`: the same states for the team in use, 100 on a page unless `--limit` says otherwise, without the attention fields.",
   "guesses": {
     "answer.data.tasks[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
     "answer.data.tasks[].attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). `escalated` is a question to you, `permission_pending` an approval; the rest are not waiting on you.",
     "answer.data.tasks[].attention_since": "Null when only an approval waits; the time is in `waiting`.",
     "answer.data.tasks[].stale_tier": "Thresholds: `amber` after 6 hours with no word, `red` after 3 days.",
-    "answer.data.attention_count": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval)."
+    "answer.data.attention_count": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
+    "answer.data.goals": "Which are open is worked out when asked: a goal is closed when somebody closed it, or once every task it holds has ended."
   },
   "cases": {
     "no-team-yet": {
@@ -64,6 +65,8 @@
           "issue_scope": "fleet",
           "limit": 200,
           "truncated": false,
+          "goals": [],
+          "more_goals": false,
           "task_page": {
             "version": 1,
             "cursor": null,
@@ -156,6 +159,8 @@
           "issue_scope": "displayed_tasks",
           "limit": 200,
           "truncated": true,
+          "goals": [],
+          "more_goals": false,
           "task_page": {
             "version": 1,
             "cursor": null,
@@ -778,6 +783,8 @@
           "issue_scope": "displayed_tasks",
           "limit": 200,
           "truncated": false,
+          "goals": [],
+          "more_goals": false,
           "task_page": {
             "version": 1,
             "cursor": null,
@@ -800,6 +807,313 @@
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
         },
         "remediation": "Task page no longer matches this host and team; refresh tasks."
+      }
+    },
+    "a-team-with-goals": {
+      "about": "A team with two open goals beside its cards, newest first. One has three tasks: one is completed, one waits for an answer and is open like the third. Nobody has made a task for the other yet, so it stays until somebody closes it. A third goal closed by itself with its last task, so the list leaves it out; its task still names it.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 18,
+          "last_ingest_at": "2027-01-15T07:00:00.123456+00:00"
+        },
+        "data": {
+          "tasks": [
+            {
+              "task_id": "wi_00000000000000000000000000000062",
+              "fleet_uid": "fleet_00000000000000000000000000000063",
+              "fleet": "web-app",
+              "title": "List the days we are closed",
+              "state": "assigned",
+              "created_at": "2027-01-14T23:03:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000064",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws-customers-book-online",
+              "current_assignment": {
+                "assignment_id": "asg_00000000000000000000000000000065",
+                "state": "assigned",
+                "assignee_uid": "actor_00000000000000000000000000000066",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_uid": "actor_00000000000000000000000000000064",
+                "assigned_by_alias": "bot:web-app/lead",
+                "expected_by": "2027-01-15T23:03:00+00:00",
+                "occurred_at": "2027-01-14T23:03:00.123456+00:00",
+                "dispatch_message_id": null,
+                "terminal_event": null,
+                "instructions_state": "none"
+              },
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000065",
+                  "state": "assigned",
+                  "assignee_uid": "actor_00000000000000000000000000000066",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000064",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-15T23:03:00+00:00",
+                  "occurred_at": "2027-01-14T23:03:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": null
+                }
+              ],
+              "last_event": {
+                "event": "escalated",
+                "event_id": "ev_00000000000000000000000000000067",
+                "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000064",
+                "actor_alias": "bot:web-app/lead",
+                "assignment_id": "asg_00000000000000000000000000000065"
+              },
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": true,
+              "attention_reason": [
+                "escalated"
+              ],
+              "attention_since": "2027-01-15T01:03:00.123456+00:00",
+              "attention_question": "Are you closed on public holidays?",
+              "attention_by": "bot:web-app/lead",
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000068",
+              "fleet_uid": "fleet_00000000000000000000000000000063",
+              "fleet": "web-app",
+              "title": "Confirm a booking by email",
+              "state": "assigned",
+              "created_at": "2027-01-14T23:02:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000064",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws-customers-book-online",
+              "current_assignment": {
+                "assignment_id": "asg_00000000000000000000000000000069",
+                "state": "assigned",
+                "assignee_uid": "actor_00000000000000000000000000000066",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_uid": "actor_00000000000000000000000000000064",
+                "assigned_by_alias": "bot:web-app/lead",
+                "expected_by": "2027-01-15T23:02:00+00:00",
+                "occurred_at": "2027-01-14T23:02:00.123456+00:00",
+                "dispatch_message_id": null,
+                "terminal_event": null,
+                "instructions_state": "none"
+              },
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000069",
+                  "state": "assigned",
+                  "assignee_uid": "actor_00000000000000000000000000000066",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000064",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-15T23:02:00+00:00",
+                  "occurred_at": "2027-01-14T23:02:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": null
+                }
+              ],
+              "last_event": null,
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000070",
+              "fleet_uid": "fleet_00000000000000000000000000000063",
+              "fleet": "web-app",
+              "title": "Write the booking form",
+              "state": "completed",
+              "created_at": "2027-01-14T23:01:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000064",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws-customers-book-online",
+              "current_assignment": null,
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000071",
+                  "state": "closed",
+                  "assignee_uid": "actor_00000000000000000000000000000066",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000064",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-15T23:01:00+00:00",
+                  "occurred_at": "2027-01-14T23:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": {
+                    "event": "completed",
+                    "event_id": "ev_00000000000000000000000000000072",
+                    "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                    "actor_uid": "actor_00000000000000000000000000000066",
+                    "actor_alias": "bot:web-app/engineer",
+                    "assignment_id": "asg_00000000000000000000000000000071"
+                  }
+                }
+              ],
+              "last_event": {
+                "event": "completed",
+                "event_id": "ev_00000000000000000000000000000072",
+                "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000071"
+              },
+              "terminal_event": {
+                "event": "completed",
+                "event_id": "ev_00000000000000000000000000000072",
+                "occurred_at": "2027-01-15T01:03:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000071"
+              },
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000073",
+              "fleet_uid": "fleet_00000000000000000000000000000063",
+              "fleet": "web-app",
+              "title": "Shrink the photos",
+              "state": "completed",
+              "created_at": "2027-01-13T08:01:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000064",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws-photos-that-load-at-once",
+              "current_assignment": null,
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000074",
+                  "state": "closed",
+                  "assignee_uid": "actor_00000000000000000000000000000066",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000064",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-14T08:01:00+00:00",
+                  "occurred_at": "2027-01-13T08:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": {
+                    "event": "completed",
+                    "event_id": "ev_00000000000000000000000000000075",
+                    "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+                    "actor_uid": "actor_00000000000000000000000000000066",
+                    "actor_alias": "bot:web-app/engineer",
+                    "assignment_id": "asg_00000000000000000000000000000074"
+                  }
+                }
+              ],
+              "last_event": {
+                "event": "completed",
+                "event_id": "ev_00000000000000000000000000000075",
+                "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000074"
+              },
+              "terminal_event": {
+                "event": "completed",
+                "event_id": "ev_00000000000000000000000000000075",
+                "occurred_at": "2027-01-13T10:01:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000066",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000074"
+              },
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            }
+          ],
+          "attention_count": 1,
+          "issues": [],
+          "issue_count": 0,
+          "issue_limit": 50,
+          "issues_truncated": false,
+          "issue_scope": "displayed_tasks",
+          "limit": 200,
+          "truncated": false,
+          "goals": [
+            {
+              "id": "ws-a-page-for-each-season",
+              "title": "A page for each season",
+              "by_alias": "bot:web-app/lead",
+              "tasks": 0,
+              "done": 0,
+              "open_task_ids": []
+            },
+            {
+              "id": "ws-customers-book-online",
+              "title": "Customers book online",
+              "by_alias": "bot:web-app/lead",
+              "tasks": 3,
+              "done": 1,
+              "open_task_ids": [
+                "wi_00000000000000000000000000000068",
+                "wi_00000000000000000000000000000062"
+              ]
+            }
+          ],
+          "more_goals": false,
+          "task_page": {
+            "version": 1,
+            "cursor": null,
+            "next_cursor": null
+          }
+        }
       }
     }
   }

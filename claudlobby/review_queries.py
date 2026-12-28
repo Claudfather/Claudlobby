@@ -5,6 +5,7 @@ GitHub identity is shared across fleets. No missing role is inferred as reviewed
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import json
 import re
@@ -545,27 +546,40 @@ def _naming(reports: list[tuple[TaskEvent, str]], commit: str) -> tuple[TaskEven
     return event, summary, judged[1].lower() if judged and judged[2] == commit else "unclear"
 
 
-def reviewer_report(task: Task, reviewer_uid: str, commit: str) -> tuple[TaskEvent, str, str] | None:
-    """The reviewer's newest report that names ``commit``, as (event, words, verdict), else None.
+def checkers(roles: Mapping[str, str | None]) -> frozenset[str]:
+    """The bots of a team that check its work, by id: those with the role ``reviewer``, whatever they are called.
+
+    ``roles`` has each bot's role in the team's committed settings. A bot called ``reviewer`` counts too when it
+    was given no role of its own, which reads as None in the file and as ``worker`` once that is loaded.
+    """
+    return frozenset(bot for bot, role in roles.items()
+                     if role == "reviewer" or (bot == "reviewer" and role in (None, "worker")))
+
+
+def review_of(task: Task, uids: Mapping[str, str], commit: str) -> tuple[str, TaskEvent, str, str] | None:
+    """What the team's checkers (``uids``, by id) say about ``commit``, as (bot, event, words, verdict), else None.
 
     A report counts only when its text holds the full commit id. The verdict is the first line's
-    ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``.
+    ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``. Each checker's newest report on the commit
+    stands. Of several the newest is told, but one that asks for changes always goes before the others.
     """
-    return _naming(_reviewer_reports(task, reviewer_uid), commit)
+    found = [(bot, *report) for bot, uid in uids.items() if (report := _naming(_reviewer_reports(task, uid), commit))]
+    return max([it for it in found if it[3] == "changes"] or found, key=lambda it: it[1].ingest_seq, default=None)
 
 
-def newest_review(task: Task, reviewer_uid: str) -> dict | None:
-    """The review recorded on a task, by the rule an approval card uses, or None when there is none.
+def newest_review(task: Task, uids: Mapping[str, str]) -> dict | None:
+    """The review recorded on a task, by the rule an approval card uses (``review_of``), or None when there is none.
 
-    The commit is the one the reviewer judged last. Nothing records which commit a task ended with, so the
+    The commit is the one a checker judged last. Nothing records which commit a task ended with, so the
     answer names it and never says that the finished work is what was reviewed.
     """
-    reports = _reviewer_reports(task, reviewer_uid)
-    judged = [found[2] for _, summary in reports if (found := _JUDGED.match(summary))]
+    judged = [(event.ingest_seq, found[2]) for uid in uids.values()
+              for event, summary in _reviewer_reports(task, uid) if (found := _JUDGED.match(summary))]
     if not judged:
         return None
-    event, _, verdict = _naming(reports, judged[-1])
-    return {"verdict": verdict, "at": event.occurred_at, "commit": judged[-1]}
+    commit = max(judged)[1]
+    bot, event, _, verdict = review_of(task, uids, commit)
+    return {"by": bot, "verdict": verdict, "at": event.occurred_at, "commit": commit}
 
 
 def plane_epoch(conn: sqlite3.Connection) -> str | None:

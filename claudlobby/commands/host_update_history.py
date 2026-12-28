@@ -20,10 +20,10 @@ def _update_line(one: dict) -> str:
     what = (f"{one['from'][:9]} to {one['to'][:9]}" if one["from"] != one["to"] else f"{one['to'][:9]}, no change of version")
     when = f"{one['started'] or 'start not on record'} to {one['ended'] or 'end not on record'}"
     if one["result"] == "refused":
-        return f"Newest update, {what}: refused, no bot was stopped for it."
+        return f"{what}: refused, no bot was stopped for it."
     if one["result"] == "unfinished":
         when = f"since {one['started']}" if one["started"] else "no bot was stopped yet"
-    return f"Newest update, {what}: {when}, {one['result']}."
+    return f"{what}: {when}, {one['result']}."
 
 
 def _listed(history, visible) -> tuple[str, ...]:
@@ -37,7 +37,9 @@ def _listed(history, visible) -> tuple[str, ...]:
             lines.append(f"  The clock of this computer went back here, from {one.since} to {one.until} or earlier.")
     if any(one.by == "hand" for one in history.versions):
         lines.append(f"After a change by hand, {_KEPT}")
-    lines += map(_update_line, history.updates)
+    if history.updates:
+        lines.append("Updates, each from its first stop to its end:")
+        lines += map(_update_line, history.updates)
     if history.closed:
         lines.append("Closed, nothing changed:")
         lines += [f"{one['at']}  {one['version'][:9]}  {visible(one['reason'])}" for one in history.closed]

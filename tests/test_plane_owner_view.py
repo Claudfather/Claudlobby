@@ -237,7 +237,8 @@ async def _drive(protected, path, on_body, *, spec="2.4", query=b""):
              "client": ("127.0.0.1", 12345),
              "server": ("127.0.0.1", 12346), "http_version": "1.1",
              "extensions": {"http.response.pathsend": {}, "http.response.zerocopysend": {}}}
-    await asyncio.wait_for(app(scope, receive, send), timeout=5)
+    # Only so that a stream that never ends fails the test instead of hanging it: no measure of how fast it is.
+    await asyncio.wait_for(app(scope, receive, send), timeout=30)
     return messages
 
 
@@ -443,9 +444,12 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
     listener.close()
     held = None
     try:
-        for _ in range(80):
+        # One end for the whole start-up, and each try may wait for all that is left of it, so no try gives up
+        # while the server still starts.
+        end = time.monotonic() + 30
+        while (left := end - time.monotonic()) > 0:
             try:
-                with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=0.2)) as client:
+                with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=left)) as client:
                     client.request("GET", reads + "tasks", headers=unsigned)
                     result = client.getresponse()
                     assert result.status == 403

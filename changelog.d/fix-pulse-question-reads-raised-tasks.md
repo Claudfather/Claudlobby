@@ -1,0 +1,3 @@
+### Fixed — the pulse's check for questions that wait reads only the tasks that were raised
+
+The pulse asks which questions of a team wait for a person and sends each once. That check read the history of every task of the team, so a broken history in any one of them made it refuse, and no question of the team was sent until the record was repaired. It now reads only the tasks on which a question was ever raised. A broken history in one of those still makes it refuse. One in any other task no longer raises the check's "UNREACHABLE" alert: `claudlobby --json brief`, `claudlobby --json task list` and `claudlobby --json fleet inbox` still name it in `issues`. In a team with a raised task, a task move that nobody can read still makes the check refuse, whatever task it moved.

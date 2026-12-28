@@ -9,6 +9,7 @@ import sys
 from .. import dotenv
 from ..context import load_context, resolve_paths
 from ..paths import Paths
+from ..shown_text import file_of, shown_error
 
 log = logging.getLogger("claudlobby")
 
@@ -56,7 +57,7 @@ def _load_fleet_or_exit(paths: Paths) -> tuple["FleetConfig", dict]:
         log.error("%s", e)
         sys.exit(1)
     except yaml.YAMLError as e:
-        log.error("invalid YAML in %s: %s", paths.fleet_yaml, e)
+        log.error("invalid YAML in %s: %s", file_of(e, paths.fleet_yaml), shown_error(e))
         sys.exit(1)
 
 

@@ -1,0 +1,3 @@
+### Fixed — a pull request runs the slow shell suites of what it changes
+
+A pull request leaves out the tests of more than three seconds that don't belong to it. The shell suites (`tests/test_*.sh`) run as cases of `tests/test_sh_suites.py`, which doesn't name the scripts they drive. So a slow suite stayed out even when its script changed, or the suite itself, and first failed on main. Now a suite belongs to a changed file when it is that file or when its text names it, and its slow case runs. For a suite that a test file of its own runs, the slow tests of that file run. What a suite reaches only through another script is still left to main's next run.

@@ -394,14 +394,6 @@ class Paths:
         return self.base_library / "skills"
 
     @property
-    def base_mcp(self) -> Path:
-        return self.base_library / "mcp"
-
-    @property
-    def base_integrations(self) -> Path:
-        return self.base_library / "integrations"
-
-    @property
     def base_guardrails(self) -> Path:
         return self.base_library / "guardrails"
 
@@ -693,7 +685,7 @@ class Paths:
 
         return read_tiers(self, bot_name=bot_name)
 
-    def env_resolved(self, bot_name: str | None = None) -> dict[str, "Resolution"]:
+    def env_resolved(self, bot_name: str | None = None, timeout: float | None = None) -> dict[str, "Resolution"]:
         """Every env var the runtime would see, with the tier that decided it.
 
         The read door :attr:`env_file` was mistaken for. Values are merged the
@@ -702,7 +694,7 @@ class Paths:
         """
         from .env_tiers import resolve
 
-        return resolve(self, bot_name=bot_name)
+        return resolve(self, bot_name=bot_name, **({} if timeout is None else {"timeout": timeout}))
 
     @property
     def runtime(self) -> Path:

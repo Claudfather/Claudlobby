@@ -62,7 +62,7 @@ class Scene:
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.lib = self.tmp / "native"
-        shutil.copytree(LIB, self.lib)
+        shutil.copytree(LIB, self.lib, ignore=shutil.ignore_patterns("__pycache__"))
         # The stdlib client imports its package's shared capture policy.
         (self.lib / "plane-socket-client.py").unlink()
         (self.lib / "plane-socket-client.py").symlink_to(Path(LIB) / "plane-socket-client.py")
@@ -92,7 +92,7 @@ class Scene:
         self.pulse_state = self.root / "state" / "pulse"
         self.pulse_state.mkdir(parents=True)
         if marker:
-            (self.pulse_state / "b.crashloop_alerted").write_text("|0")
+            (self.pulse_state / "F.b.crashloop_alerted").write_text("|0")
 
     def env(self):
         env = {
@@ -151,7 +151,7 @@ class Scene:
         ]
 
     def markers(self):
-        return sorted(p.name for p in self.pulse_state.glob("b.*"))
+        return sorted(p.name.removeprefix("F.") for p in self.pulse_state.glob("F.b.*"))
 
     def emitted(self, name):
         """Raw pending Plane events; daemon replay/capture is tested separately."""

@@ -381,8 +381,8 @@ def test_foreground_launcher_context_preserves_connected_send_and_original_recei
     if identity == "foreground":
         assert sent.status_code == observed.status_code == 200
         assert sent.json()["status"] == observed.json()["status"] == "delivered"
-        # send observes its original receipt internally; explicit receipt observes it again.
-        assert checks == [adapter.root, adapter.root, adapter.root] and len(calls) == 1
+        # One proof for each request: a send looks at its own receipt under the one it began with.
+        assert checks == [adapter.root, adapter.root] and len(calls) == 1
     else:
         assert sent.status_code == observed.status_code == 403
         assert checks == [] and calls == []
@@ -447,7 +447,7 @@ def test_a_send_logs_where_its_time_went_by_step_names_and_milliseconds_only(
     match = re.fullmatch(r"owner-actions: send answered 200 in \d+ ms \((.*)\)", lines[0])
     assert match, lines[0]
     steps = [part.rsplit(" ", 2)[0] for part in match.group(1).split(", ")]
-    for step in ("admit", "checks", "route", "box read", "record and submit", "receipt wait", "closing admit"):
+    for step in ("admit", "checks", "route", "box read", "record and submit", "receipt wait", "inspect", "closing admit"):
         assert step in steps, steps
     for private in (r["request_id"], "Timing example text", f[3].caller.uid, f[8]):
         assert private not in lines[0]

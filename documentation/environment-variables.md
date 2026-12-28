@@ -7,7 +7,7 @@ The compositor writes environment variables to each bot's `bot.conf`. These are 
 **An env var NAME is a contract and belongs in git. Only its VALUE is a secret and belongs in the
 gitignored `.env`.** [The line a value is saved as](env-file-grammar.md) has one form.
 
-This is the rule for every declaration surface in the shared package — `library/mcp/*.json`
+This is the rule for every declaration surface in the shared package — `library/connectors/<name>/connector.yaml`
 (`${GITHUB_PAT}`, `${NOTION_TOKEN}`), `library/tools/<name>/tool.yaml` (`env: [SIMPLEFIN_ACCESS_URL]`),
 and `fleet.defaults.git_credentials`. All of those files are **tracked**, and they name variables
 without ever holding a value.
@@ -110,7 +110,7 @@ Nothing composed into a bot needs a display: a headless render does not. A bot t
 | Variable | Source | Description |
 |----------|--------|-------------|
 | `OBSERVABILITY_PULSE_INTERVAL` | `bots.<name>.observability.pulse_interval` | Seconds between heartbeat pulses (default: 300) |
-| `OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD` | `bots.<name>.observability.activity_stuck_threshold` | Seconds of inactivity before flagged stuck (default: 1800) |
+| `OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD` | `bots.<name>.observability.activity_stuck_threshold` | Seconds of inactivity before flagged stuck (default: 1800); from ten minutes on at least an hour, while the turn waits on a command the bot started |
 | `OBSERVABILITY_PANE_STUCK_THRESHOLD` | `bots.<name>.env` | Seconds a bot must show no activity, with its last five pane lines unchanged between fleet pulse sweeps, before `pane_stuck` can fire (default 300). The first sweep establishes a reference; a tool call or the end of a turn starts the count again. A current idle marker, an empty prompt, a recent tool call or a busy pane suppresses the event, and so does a state with a name of its own: a held input box, a usage limit or `pane_unknown`. Set this in the fleet manifest so the value reaches the bot configuration. |
 | `OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD` | `bots.<name>.env` (the `observability:` block does not compose it) | Seconds a live, supervised bot may go unwatched by keepalive before fleet-pulse names it in `keepalive_silent` (default: 600; `0` turns that alert off). keepalive reads it too: only a silence longer than this starts a new watch |
 | `OBSERVABILITY_DISPATCH_DEADLINE` | composed into `bot.conf` from `bots.<name>.observability.dispatch_deadline`, the bot's resolved value (`system.yaml` floor, then fleet `defaults.observability`, then the bot's own) | Compatibility only: composed for every bot since #1481, and no current code reads it, so setting it in a `.env` tier changes nothing. Its value is the bot's resolved `dispatch_deadline` in seconds, or 86400 (24h) when no tier sets one; `0` composes as `0`. The live input is the field itself: `task assign` and `task reassign` without `--expected-by` freeze now plus the fleet manager's resolved `dispatch_deadline` once per request, and a retry keeps that deadline. `0`, or an explicit `--expected-by none`, means open-ended; `--expected-by <RFC3339>` sets the deadline directly |
@@ -257,8 +257,8 @@ unit environments, and a disabled job says so loudly.
 
 | Variable | Source | Description |
 |----------|--------|-------------|
-| `GIT_CONFIG_GLOBAL` | `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares either surface or has `projects`. The composed file `include`s the operator's `~/.gitconfig` first; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
-| `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app` or `mcp: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; values from `claudlobby host github-app setup`). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
+| `GIT_CONFIG_GLOBAL` | The login of a `github` line, `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares one of them, other than this computer's sign-in alone, or has `projects`. The composed file `include`s the operator's `~/.gitconfig` before its own logins; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
+| `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app`, a `github` line with the login `app`, or `connectors: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; values from `claudlobby host github-app setup`). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
 
 Two operational notes:
 

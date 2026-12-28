@@ -32,6 +32,7 @@ from tests.plane_setup import initialize_plane
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 from dataclasses import replace
@@ -565,13 +566,13 @@ def test_missing_matcher_omits_every_plane_section_rather_than_reporting_zero(pa
     _land(paths, _dispatch("alex", NOW - 9000, NOW - 3000, task_id="old-work"))
     brief = build_brief(_fleet(), paths, "alex", NOW)
     assert brief["work"] == {} and brief["reports"] == {} and brief["workstreams"] == {}
-    assert brief["alerts"] == []
+    assert brief["alerts"] == {}
     omitted = {x["field"] for x in brief["degraded"]
                if x["mode"] == "omitted" and x["issue"] == "#1467"}
     assert {"work", "reports", "alerts", "workstreams"} <= omitted
     assert "matcher" in _find(brief, "work", "#1467")[0]["reason"]
     text = format_brief(brief)
-    assert "unavailable" in text and "ALERTS — critical events, last 24h (0)" not in text
+    assert "unavailable" in text and "ALERTS: none" not in text
 
 
 # --- unacked reports + the ack cursor -----------------------------------------
@@ -1000,7 +1001,8 @@ def test_format_marks_degraded_sections_inline_and_lists_them(paths: Paths):
     _seed_plane(paths)
     text = format_brief(build_brief(_fleet(), paths, "alex", NOW))
 
-    assert "ALERTS" in text and "[degraded: #2109]" in text
+    # This record was begun long after NOW, which the alerts say too.
+    assert "ALERTS" in text and "[degraded: #1600, #2109]" in text
     assert "DEGRADED — fields this door will not serve as plain truth" in text
     assert "degraded field(s)" in text  # the top-of-output banner
     for section in ("MISSION", "WORK", "WORKSTREAMS", "REPORTS"):
@@ -1477,6 +1479,16 @@ class TestBootRender:
         assert "more" in out and "door" in out  # overflow disclosure survived
         assert "full state: claudlobby brief" in out  # door line survived
 
+    def test_the_line_about_bots_left_alone_stays_when_the_budget_is_spent(self, paths: Paths):
+        rows = [_dispatch("alex", NOW - 9000 + i, NOW + 9000, task_id=f"t-left-{i}") for i in range(3)]
+        brief = self._brief(paths, dispatches=rows, reports=[])
+        line = "left alone: " + "x" * 600
+        without, out = (format_boot_brief(brief, boot_provenance(paths, NOW), left_alone=said)
+                        for said in (None, line))
+        assert "more capped" not in without
+        assert len(out) <= BOOT_CHAR_BUDGET and line in out.splitlines()
+        assert re.search(r"^  \(\+[1-3] more capped — door\)$", out, re.M), "an open task it pushes out is counted"
+
     def test_omitted_work_renders_unavailable_not_zero(self, paths: Paths):
         # No plane under the root -> the door omits the dispatch section (#1467).
         assert not (paths.root / "state" / "plane" / "plane.db").exists()
@@ -1502,6 +1514,27 @@ class TestBootRender:
 
 
 class TestBootCLI:
+    def test_a_start_names_a_bot_that_is_to_be_left_alone_to_the_manager_only(self, active, capsys, monkeypatch):
+        from claudlobby import brief, env_tiers, leave_alone
+        from claudlobby.__main__ import main
+        from claudlobby.paths import load_lib_module
+
+        root, _ = active
+        monkeypatch.setattr(brief, "load_dispatch_doors",
+                            lambda paths: load_lib_module(source_package().native, "dispatch-overdue.py"))
+        monkeypatch.setattr(env_tiers, "resolve", lambda paths, bot_name=None, fleet_name=None: {})
+
+        def start(*who):
+            assert main(["--root", str(root), "brief", "--boot", *who]) == 0
+            return capsys.readouterr().out
+
+        assert "left alone" not in start()
+        (root / "runtime/bots/worker/data").mkdir(parents=True, exist_ok=True)
+        leave_alone.leave(root / "runtime/bots/worker", by="operator", reason="a look", seconds=600)
+        said = start()
+        assert re.search(r"^left alone: worker until (\d{4}-\d\d-\d\d )?\d\d:\d\d UTC$", said, re.M)
+        assert "a look" not in said and "left alone" not in start("--bot", "worker")
+
     def test_selected_viewer_envelope_and_boot_are_read_only(self, active, capsys, monkeypatch):
         import sqlite3
         from datetime import datetime, timezone
@@ -1529,7 +1562,7 @@ class TestBootCLI:
         assert envelope["schema_version"] == 1 and envelope["command"] == "brief"
         assert envelope["request_id"] is None and envelope["release_id"] == None
         assert envelope["data"]["viewer_selection"] == "manager_default"
-        assert envelope["data"]["brief"]["schema"] == 2
+        assert envelope["data"]["brief"]["schema"] == 3
         assert envelope["data"]["brief"]["bot"] == "manager"
         assert envelope["data"]["brief"]["work"]["items"] == []
         assert "usage" not in envelope["data"]["brief"]
@@ -1669,7 +1702,7 @@ class TestAlertsReadThePlane:
         assert not (paths.root / "state" / "plane" / "plane.db").exists()
         degraded: list = []
         out = _alerts_section(paths, "alex", 1787000000, degraded)
-        assert out == []
+        assert out == {}
         omitted = [d for d in degraded if d.field == "alerts" and d.mode == "omitted"]
         assert omitted and omitted[0].issue == "#1467" and "cannot answer" in omitted[0].reason
 
@@ -1681,7 +1714,7 @@ class TestAlertsReadThePlane:
         _seed_plane(paths)
         degraded: list = []
         out = _alerts_section(paths, "alex", 1787000000, degraded)
-        assert out == []
+        assert (out["events"], out["problems"], out["shown"]) == (0, 0, [])
         assert not [d for d in degraded if d.field == "alerts" and d.mode == "omitted"], (
             f"a plane that holds the fleet was wrongly omitted: {[d.reason for d in degraded]}"
         )

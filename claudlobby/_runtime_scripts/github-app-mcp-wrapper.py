@@ -17,13 +17,14 @@ helper names for non-git callers. The mint CLI is itself helper-direct
 whatever identity ambient git config answers with).
 
 WHAT IT RUNS (#3399, 1e): its own arguments. The connector launcher starts
-this file in place of the server (library/mcp/github-app.json's `_wrapper`)
-and passes it the server command it resolved for that fragment's pin and
-`_resolve_as_of` date: node on the copy `host cache warm` installs as of the
-date, the same copy github.json starts, else `npx --before=<date>`, which the
-launcher has already recorded as `connector_npx_fallback`. So the package and
-its date are stated once, in the fragment (tests/test_github_app_fragment.py
-holds them to github.json's), and this file names no package.
+this file in place of the server (`wrapper` in
+library/connectors/github-app/connector.yaml) and passes it the server command
+it resolved for that server's pin and `as_of` date: node on the copy `host
+cache warm` installs as of the date, the same copy the `github` server starts,
+else `npx --before=<date>`, which the launcher has already recorded as
+`connector_npx_fallback`. So the package and its date are stated once, in that
+file (tests/test_github_app_fragment.py holds them to github's), and this file
+names no package.
 
 IDENTITY (#3399, 1a): the server only ever runs as the App, with a freshly
 minted ~1h ghs_ installation token. A failed App login never falls back to

@@ -66,14 +66,14 @@ def test_the_card_keys(tmp_path, monkeypatch, intent, home):  # noqa: F811
     assert set(shown["origin"]) == set(card["originKeys"])
     assert re.fullmatch(card["addedOrigin"], shown["origin"]["local"])
     assert ("notes" in shown["projects"]) is card["projectsHoldName"][intent]
-    assert all(re.fullmatch(card["restartEntry"], unit) for unit in shown["restart"])
+    assert shown["bots"] and all(sorted(bot) == card["botKeys"] and bot["step"] in card["botSteps"] for bot in shown["bots"])
     assert re.fullmatch(card["request_id"], shown["request_id"])
     assert shown["expires_at"] - 1000.0 == card["planSeconds"] == owner_setup.PLAN_SECONDS
 
 
 def test_the_card_bounds_and_decision():
     card = FIXTURE["card"]
-    assert card["projectsMax"] == projects_edit.TEAM_LIMIT and card["restartMax"] == team_projects.RESTART_LIMIT
+    assert card["projectsMax"] == projects_edit.TEAM_LIMIT and card["botsMax"] == team_projects.RESTART_LIMIT
     assert re.fullmatch(card["request_id"], str(uuid4()))
     assert card["named"] is False
     assert set(card["decisionKeys"]) == set(owner_stdio._FIELDS["decide"]) | {"type"}

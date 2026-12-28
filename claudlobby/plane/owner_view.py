@@ -178,14 +178,17 @@ class OwnerReadApp:
 
 def create_owner_app(root: Path, *, sampler=None, package=None) -> OwnerReadApp:
     """The canonical view over an attested source, with refusals the gate can answer."""
+    from .provider_signin import signin_told
     from .view import create_app
 
     paths = resolve_paths(root=root, package=package)
+    access = OwnerAccess(paths.root)
     def admit_connection(conn):
         admit_source(conn, source_host_uid(paths.root))
 
     view = create_app(paths.root, sampler=sampler, package=paths.package,
-                      admit_connection=admit_connection)
+                      admit_connection=admit_connection,
+                      claude=lambda: signin_told(access, paths.package.installation))
 
     # Prevent FastAPI's default error middleware from emitting a 500 body
     # before the outer gate receives an admission exception. All ordinary

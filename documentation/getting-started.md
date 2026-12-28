@@ -70,6 +70,8 @@ Alternatively, the [first-team template](first-team-setup.md) creates a lead, en
 
 `--plan-only` prepares the real update record, candidate configuration and dependencies. It requires the native directory and starts no native updater or agents. Review the returned request ID, target revision, configuration fingerprint, candidate configuration and consumer scope. This is a retained operation, not a disposable preview. Do not rerun fleet setup to replace it.
 
+The terminal also lists what the check of the configuration warned about, with missing credentials first. For example, `[env-unset] example/lead: TELEGRAM_BOT_TOKEN_LEAD: a required var resolves to no value at any .env tier` means that the bot `lead` can't reach Telegram yet. No warning stops the setup. Save a missing token in the team's `.env` file, as step 1 says, before you continue: a bot reads that file when it starts, so nothing has to be prepared again.
+
 **Agent-start gate:** stop before the next command until you approve the reviewed scope and possible provider usage. A prepared result is not an active or healthy fleet.
 
 ## 3. Continue the original operation
@@ -84,6 +86,8 @@ Continue uses the original request. At a terminal it stays until the end and say
 Check `host doctor`, `fleet status`, and meaningful bot/provider behavior separately. A committed configuration or successful dispatch does not prove startup health. Later changes to your settings or to the version of Claudlobby use `host update apply`, with a full commit after it when you choose the version yourself; preserve pending operations before requesting another target. Existing-host migration and browser first-team cold-start acceptance remain separate work, not outcomes established by this walkthrough.
 
 ### Keys
+
+Keep key and credential files out of a Claudron vault: `host doctor` names one that is committed in the vault's repository, that is staged there or announced with `git add -N`, or that git does not ignore there; `.env.test`, `.env.defaults`, `.env.dist` and `.env.schema` count as files that only show what belongs in an `.env`.
 
 Once the configuration is committed, see which keys the team's bots need and which of them have no value:
 

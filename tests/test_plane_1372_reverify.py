@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 import sys
 import time
@@ -107,26 +108,36 @@ def test_bench_negative_shim_is_a_usage_error():
 def test_wedge_cooldown_marker_short_circuits_the_socket(tmp_path, *, scratch_plane_env):
     """Re-verify F5 blocking residual: doors emit twice, so the per-emission
     deadline compounded. A fresh wedge marker sends the SECOND emission
-    straight to the raw staged queue with disclosure."""
+    straight to the raw staged queue with disclosure. The socket itself shows
+    whether anybody connected, so a slow machine changes nothing."""
     root = tmp_path / "root"
     (root / "state" / "plane").mkdir(parents=True)
-    (root / "state" / "plane" / ".socket-wedged").write_text(
-        str(int(time.time())))
-    t0 = time.monotonic()
-    r = subprocess.run(
-        ["bash", str(LIB / "plane-emit.sh")],
-        input='{"events": [{"event_type": "task", "emitter": "t",'
-              ' "fleet": "f", "payload": {}}]}',
-        capture_output=True, text=True, timeout=30,
-        env={"PATH": "/usr/bin:/bin", **scratch_plane_env(root),
+    mark = root / "state" / "plane" / ".socket-wedged"
+    path = scratch_plane_env.socket_dir() / "s"
+    env = {"PATH": "/usr/bin:/bin", **scratch_plane_env(root, socket=path)}
 
-             },
-    )
-    elapsed = time.monotonic() - t0
-    assert r.returncode == 6, r.stderr
-    assert "wedge cooldown" in r.stderr
-    assert list((root / "state/plane/staged").glob("*.batch"))
-    assert elapsed < 1.5, f"cooldown path must not touch the socket ({elapsed:.1f}s)"
+    def emit(armed_at):
+        mark.write_text(str(armed_at))
+        return subprocess.run(
+            ["bash", str(LIB / "plane-emit.sh")],
+            input='{"events": [{"event_type": "task", "emitter": "t",'
+                  ' "fleet": "f", "payload": {}}]}',
+            capture_output=True, text=True, timeout=30, env=env)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        server.listen(4)
+        server.setblocking(False)  # a connection waits to be accepted, also after its client has gone
+        r = emit(int(time.time()))
+        assert r.returncode == 6, r.stderr
+        assert "wedge cooldown" in r.stderr
+        assert list((root / "state/plane/staged").glob("*.batch"))
+        with pytest.raises(BlockingIOError):
+            server.accept()
+        # The control: with an expired marker the same socket is connected to.
+        r = emit(int(time.time()) - 3600)
+        assert r.returncode == 6, r.stderr
+        server.accept()[0].close()
 
 
 def test_expired_wedge_marker_retries_socket_then_rearms_on_miss(tmp_path, *, scratch_plane_env):

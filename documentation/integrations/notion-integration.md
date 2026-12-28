@@ -18,15 +18,15 @@ Each Notion workspace needs its own integration token. `.mcp.json` decides which
 
 ### 2. Wire It Up via fleet.yaml
 
-`.mcp.json` is **generated output** — the Git updater composes it from `fleet.yaml` plus `library/mcp/notion.json`. Never hand-edit `.mcp.json` directly; the next host update overwrites hand edits. Instead:
+`.mcp.json` is **generated output** — the Git updater composes it from `fleet.yaml` plus `library/connectors/notion/connector.yaml`. Never hand-edit `.mcp.json` directly; the next host update overwrites hand edits. Instead:
 
-1. Add `notion` to the bot's `mcp:` list in `fleet.yaml`:
+1. Add `notion` to the bot's `connectors:` list in `fleet.yaml`:
 
    ```yaml
    fleet:
      bots:
        my-bot:
-         mcp: [notion]
+         connectors: [notion]
    ```
 
 2. Fill in the real token in `local/<fleet>/.env` (or the root `.env` in root-mode): `NOTION_TOKEN=ntn_your_token_here`.
@@ -38,12 +38,12 @@ For bots that access multiple Notion workspaces, use the `instances:` form inste
 fleet:
   bots:
     my-bot:
-      mcp:
+      connectors:
         - notion:
             instances: [personal, work]
 ```
 
-This produces two `.mcp.json` entries (`notion-personal`, `notion-work`) and expects two distinct env vars: `NOTION_PERSONAL_TOKEN` and `NOTION_WORK_TOKEN`. (`library/mcp/notion.json`'s `${TOKEN}` placeholder is instance-scoped, so it's namespaced per instance — see `claudlobby/mcp_resolve.py`.) Set both in `.env`; the operator then applies the reviewed change with `claudlobby host update apply`.
+This produces two `.mcp.json` entries (`notion-personal`, `notion-work`) and expects two distinct env vars: `NOTION_PERSONAL_TOKEN` and `NOTION_WORK_TOKEN`. (`library/connectors/notion/connector.yaml`'s `${TOKEN}` placeholder is instance-scoped, so it's namespaced per instance — see `claudlobby/mcp_resolve.py`.) Set both in `.env`; the operator then applies the reviewed change with `claudlobby host update apply`.
 
 ### 3. Share Pages with the Integration
 

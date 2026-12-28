@@ -161,6 +161,14 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # Raised through emit_failure_alert by start-bot.sh once per reason
     # (data/.launch-refused), naming the way out: `bot start BOT --fresh`.
     "native_launch_refused": "critical",
+    # A bot start that could not read the bot's screen, so it did not type its prompts and went on.
+    # Raised through emit_failure_alert by start-bot.sh once for the start (start_unread_alert),
+    # naming the prompts. Nothing sends them again: the remedy is a person looking at the pane.
+    "start_pane_unreadable": "critical",
+    # Two starts of a bot in a row that were cut off before it was ready. Raised through
+    # emit_failure_alert by start-bot.sh once until a start gets that far (data/.start-cut-off),
+    # and not while systemd retries a failed start: crash_loop names that.
+    "start_cut_off": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.
@@ -219,10 +227,16 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
     "bot_started": "notice",
+    # #1583: the restart door's row: who asked, why, for which session, and whether it came up.
+    "bot_restarted": "notice",
     # #2065: who paused or resumed a fleet, and why. The check-in beat holds on the
     # local pause record; `fleet_resumed` counts as a change for its quiet gate.
     "fleet_paused": "notice",
     "fleet_resumed": "notice",
+    # #4075: who asked that nothing restarts or stops a bot for some hours, and who took that
+    # note away. A note that runs out, or ends with a new session, records nothing.
+    "bot_left_alone": "notice",
+    "bot_leave_alone_ended": "notice",
     # #1924: historical launchd reenrollment deferral, retained for old facts.
     "job_reenroll_deferred": "notice",
     "alert_delivery_failed": "notice",
@@ -230,6 +244,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # fleet-pulse pushes it to the manager, but as routing, not a fault.
     "worker_unassigned": "notice",
     "pane_stuck": "notice",
+    # #3229: a turn that waits on a command the bot started, past the threshold of
+    # activity_stuck and under its hour; one row for each wait, no push.
+    "activity_waiting": "notice",
     "wip_uncommitted": "notice",
     # #2332: a browser outside a render scope, pushed to the manager once; a report,
     # never a fault the pulse can fix, and the pulse never stops it.
@@ -239,8 +256,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "send_blind": "notice",
     "send_blind_recovered": "notice",
     # #1236: a send that was not submitted. The box never showed the typed
-    # payload, so the Enter was withheld (payload-not-shown), or it still showed
-    # it after the last Enter (payload-still-in-box). The text is in the box, or
+    # payload (payload-not-shown) or could not be read (recipient-unreadable), so
+    # the Enter was withheld, or it still showed the payload after the last Enter
+    # (payload-still-in-box). The text is in the box, or
     # may still land there, unsubmitted.
     "send_unsubmitted": "notice",
     # #2105: a CLI delivery the receiver had not submitted after the receipt wait,
@@ -463,7 +481,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "task_moved": "notice",
     # `claudlobby project merge` moved a project's main to include one approved
     # commit (git_projects: data.project, task_id, permission_id, branch,
-    # commit, before, after, commit_subject).
+    # commit, before, after, commit_subject). `inventory` tells a project's
+    # newest one, so it must never join retention's PRUNABLE_SYSTEM_EVENTS.
     "project_merged": "notice",
     # A bot start could not clone a declared project into projects/<name>
     # (lib-common's clone_project_copies: data.project, data.reason, one of
@@ -493,6 +512,12 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # A person wrote down how much of the week's limit is used (usage_reading, #2461). An event of no team,
     # because all teams on the computer can use the same login. Kept for good.
     "usage_reading": "notice",
+    # Each start of the computer, with how the boot before it ended (host_boot_record, #1644, #995). An event of
+    # no team. Kept for good: one row a boot.
+    "host_rebooted": "notice",
+    # The operator holds new heavy runs, or lifts the hold (`host hold`, #2160). Events of no team, kept for good.
+    "host_hold_set": "notice",
+    "host_hold_lifted": "notice",
 }
 
 # ---------------------------------------------------------------------------
@@ -549,3 +574,26 @@ METRIC_NAMES: dict[str, dict] = {
                                      " at fault and its problem; never a value"
                                      " (key_problems, #3400)"},
 }
+
+# ---------------------------------------------------------------------------
+# Where an event of each family is stored. Here, on the standard library alone,
+# because a reader with no installed packages needs both.
+# ---------------------------------------------------------------------------
+
+#: Families with a table of their own; every other family lands in `events`.
+#: Public: the trust surface derives its emitter-coverage roster from it (a
+#: hand-list drifted at birth, #1393).
+CONSTRUCT_TABLES = {
+    "communication": "communications",
+    "work_item": "work_items",
+    "assignment": "assignments",
+    "workstream": "workstreams",
+    "registry_snapshot": "registry_snapshots",
+    "metric_sample": "metric_samples",
+}
+
+#: Wire family -> physical events.kind where the two DIFFER, the spec-ruling-#8
+#: fact (`workstream_event` is the one suffixed wire name) declared ONCE. The
+#: insert mapping, duplicate-replay verification and request proof read it; F4
+#: was a second site missing the mapping.
+WIRE_TO_KIND: dict[str, str] = {"workstream_event": "workstream"}

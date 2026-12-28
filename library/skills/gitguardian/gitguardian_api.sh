@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gitguardian_api.sh: read GitGuardian's secret incidents, and send nothing else.
 #
-# The tool of the gitguardian integration (library/integrations/gitguardian.md),
+# The tool of the gitguardian integration (library/connectors/gitguardian/guide.md),
 # used by the secret-incidents protocol. Every request is a GET to one of
 # GitGuardian's two SaaS API hosts, on one of the two routes in GG_ROUTES. No
 # write route is on that list, so gg_get refuses a write before any request is
