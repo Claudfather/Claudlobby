@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-import threading
+import os
+import signal
+import subprocess
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from claudlobby import native_session, nothing_to_do, session_release
+from claudlobby import env_tiers, native_session, nothing_to_do, session_release
 from claudlobby.claude_doctor import ClaudeCode
 from claudlobby.status import collect_fleet_status, format_json, format_table
 from tests.test_status import mock_fleet, mock_paths, no_color  # noqa: F401
@@ -91,7 +94,7 @@ def test_a_path_that_names_no_release_of_claude_is_not_known(mock_fleet, mock_pa
                                            (OSError("x"), session_release.NOT_LOOKED_UP)])
 def test_a_start_whose_program_is_not_found_is_not_known(mock_fleet, mock_paths, monkeypatch, no_color,
                                                          found, reason):
-    def look(*given):
+    def look(*given, timeout):
         if found:
             raise found
         return found
@@ -117,7 +120,7 @@ def test_a_bot_without_a_session_and_a_reader_that_shows_no_process_read_none(mo
 def test_bots_with_one_program_share_one_look_up(mock_fleet, mock_paths, monkeypatch, no_color, fails):
     asked = []
 
-    def look(root, installation, library, given):
+    def look(root, installation, library, given, timeout):
         asked.append(given)
         if fails:
             raise OSError("x")
@@ -138,28 +141,76 @@ def test_the_next_start_of_the_whole_team_has_one_short_limit(mock_fleet, mock_p
                                                              silent, asked):
     install(mock_paths, "7.2.0")
     running(monkeypatch, alice=(True, "7.1.0"), bob=(True, "7.1.0"))
-    monkeypatch.setattr(session_release, "LOOK_UP_SECS", 2)
-    monkeypatch.setattr(nothing_to_do, "_claude", lambda *given: mock_paths.root / "state" / "bin" / "claude")
-    answer, seen = threading.Event(), []
+    monkeypatch.setattr(session_release, "LOOK_UP_SECS", 1)
+    seen, limits = [], []
 
-    def program_of(self, name, bot, paths):
+    def search(*given, timeout):
+        limits.append(timeout)
+        return mock_paths.root / "state" / "bin" / "claude"
+
+    def program_of(self, name, bot, paths, timeout=None):
         seen.append(name)
-        if name == silent:
-            answer.wait(15)  # what gives the bot's settings does not answer
+        limits.append(timeout)
+        if name == silent:  # its settings are not given, and the reader gives up at the limit it was handed
+            time.sleep(timeout)
+            raise env_tiers.ResolverUnavailable("made up")
         return None, True
 
+    monkeypatch.setattr(nothing_to_do, "_claude", search)
     monkeypatch.setattr(ClaudeCode, "program_of", program_of)
     bots = read(mock_fleet, mock_paths)
-    answer.set()
-    for thread in threading.enumerate():
-        if thread.name == "session-release":
-            thread.join(10)
 
     unknown = release_of("7.1.0", None, None, session_release.NOT_LOOKED_UP, None)
     known = release_of("7.1.0", None, "7.2.0", None, "newer")
     assert bots["alice"].release == (unknown if silent == "alice" else known)
     assert bots["bob"].release == unknown
     assert seen == asked  # after the limit no other bot is asked about
+    assert limits == sorted(limits, reverse=True) and 0 < limits[-1] <= limits[0] <= 1  # each gets what is left
+
+
+def blocks(folder):
+    """A script that says which process it is and then never ends by itself, and the file it says it in."""
+    pid, never = folder / "pid", folder / "never"
+    os.mkfifo(never)
+    return f'echo $$ >> "{pid}"; read -r _ < "{never}"\n', pid
+
+
+def ended(pid_file):
+    """Whether each process that wrote itself into ``pid_file`` is gone. One that is not is ended here."""
+    pids = [int(one) for one in pid_file.read_text().split()]
+    left = []
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+        left.append(pid)
+    return pids, left
+
+
+def test_a_settings_reader_that_hangs_is_ended_at_the_limit(mock_fleet, mock_paths, tmp_path, monkeypatch, no_color):
+    install(mock_paths, "7.2.0")
+    running(monkeypatch, alice=(True, "7.1.0"), bob=(True, "7.1.0"))
+    monkeypatch.setattr(session_release, "LOOK_UP_SECS", 1)
+    body, pid = blocks(tmp_path)
+    script = tmp_path / "env-tiers.sh"
+    script.write_text(body)
+    monkeypatch.setattr(env_tiers, "resolver_path", lambda paths: script)
+    bots = read(mock_fleet, mock_paths)
+    started, left = ended(pid)
+    assert len(started) == 1 and left == []  # one child, and it is gone; none was started for the other bot
+    assert [bot.release.next_reason for bot in bots.values()] == [session_release.NOT_LOOKED_UP] * 2
+    assert [bot.release.running for bot in bots.values()] == ["7.1.0"] * 2
+
+
+def test_a_search_that_hangs_is_ended_at_the_limit(mock_paths, tmp_path):
+    body, pid = blocks(tmp_path)
+    library = tmp_path / "lib-common.sh"
+    library.write_text("fleet_claude_path() { " + body + "}\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        nothing_to_do._claude(mock_paths.root, "", library, "", timeout=1)
+    started, left = ended(pid)
+    assert len(started) == 1 and left == []
 
 
 @pytest.mark.parametrize("odd", [OverflowError, RecursionError, (True, "7" * 5000 + ".0.0")],
