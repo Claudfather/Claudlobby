@@ -166,12 +166,12 @@ def _written_for(snapshot, folder) -> list[Path]:
 
 
 @cache
-def _claude(root, installation, library, given) -> Path | None:
+def _claude(root, installation, library, given, timeout: float = 30) -> Path | None:
     """The Claude Code that a start takes, by the one rule for it (``fleet_claude_path`` in ``lib-common.sh``)."""
     env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "CLAUDLOBBY_ROOT": str(root),
            "CLAUDLOBBY_INSTALLATION": str(installation), "CLAUDE_BIN": given}
     found = subprocess.run(["/bin/bash", "-c", '. "$1" >/dev/null 2>&1; fleet_claude_path', "-", str(library)],
-                           env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+                           env=env, capture_output=True, text=True, timeout=timeout).stdout.strip()
     return Path(found) if found and os.path.exists(found) else None
 
 
