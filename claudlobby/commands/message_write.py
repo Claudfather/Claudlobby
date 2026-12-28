@@ -326,7 +326,8 @@ def _send_to_each(args, body, request_id, minutes, *, selected, origin, release)
                            require_durable_request=True).data
 
     return message_several.send_to_each(routes, body=body, kind=args.kind, request_id=request_id,
-                                        retry_uncertain=args.retry_uncertain, deliver=deliver)
+                                        retry_uncertain=args.retry_uncertain, waits=minutes is not None,
+                                        deliver=deliver)
 
 
 def scope_failure(exc, release_id):

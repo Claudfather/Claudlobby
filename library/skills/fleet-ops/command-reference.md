@@ -377,7 +377,8 @@ claudlobby --json message send --to WORKER_A --to WORKER_B --text "A note for bo
 Each gets a message of its own, one after the other. `data.recipients` has the request
 ID, the message ID and the `delivery` of each, and `request show UUID` has them later. If
 one name is wrong or belongs to another team, nobody gets the message. The exit is 0 when
-every message is received or held. After 90 seconds no further send begins: those left
+every message is received or held. After 90 seconds no further send begins, and the one
+that runs goes to its end: with many bots, give the call a longer shell limit. Those left
 read `not_started`, and the exit is 8 when nothing else went wrong. The same command with
 the same UUID goes on with them, with `--retry-uncertain` it also tries those that read
 `failed`, and nobody gets the message twice.

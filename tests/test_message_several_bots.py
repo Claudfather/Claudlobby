@@ -45,8 +45,12 @@ class Windows:
 
     def receipt(self, ctx, message_id, *, destination, wait):
         team, bot = destination.removeprefix("bot:").split("/")
-        peer = ctx.bots[bot]
-        arrived = self.ways.get(bot, "arrives") == "arrives"
+        peer, way = ctx.bots[bot], self.ways.get(bot, "arrives")
+        if way in ("truncated", "altered"):
+            return ReceiptObservation(
+                message_id, str(self.root), MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid),
+                MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid), "received", way, 10, "receipt_mismatch", None)
+        arrived = way == "arrives"
         return ReceiptObservation(
             message_id, str(self.root), MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid),
             MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid), "received" if arrived else "not_observed",
@@ -254,6 +258,41 @@ def test_failed_only_reads_failed_and_the_retry_ends_it(windows):
     assert said["error"]["code"] == "delivery_failed" and _by_bot(said) == {"ada": "failed", "ben": "received"}
     windows.ways.clear()
     assert windows.send("ada", "ben", request_id=group, more=("--retry-uncertain",), expected=0)["ok"]
+
+
+@TEAM
+@pytest.mark.parametrize("way", ["truncated", "altered"])
+def test_a_text_that_went_in_cut_or_changed_is_unknown_and_goes_in_once(windows, way):
+    windows.ways.update(ben=way)
+    group = str(uuid4())
+    said = windows.send("ada", "ben", request_id=group, expected=5)
+    assert said["error"]["code"] == "delivery_unknown" and _by_bot(said) == {"ada": "received", "ben": "unknown"}
+    assert said["data"]["counts"]["failed"] == 0 and "--retry-uncertain" not in said["error"]["hint"]
+    ben = said["data"]["recipients"][1]
+    assert (ben["integrity_verdict"], ben["transport_reason"]) == (way, "its receipt shows another text")
+    assert "example/ben unknown (its receipt shows another text)" in said["error"]["message"]
+    again = windows.send("ada", "ben", request_id=group, more=("--retry-uncertain",), expected=5)
+    assert again["data"]["recipients"] == said["data"]["recipients"] and windows.sends == ["ada", "ben"]
+
+
+@TEAM
+def test_the_hint_names_a_command_that_is_taken(windows):
+    """``--when-idle`` and ``--retry-uncertain`` do not go together. Nobody has watched these two, so neither can wait."""
+    group, idle = str(uuid4()), ("--when-idle",)
+    said = windows.send("ada", "ben", request_id=group, more=idle, expected=5)
+    assert _by_bot(said) == {"ada": "failed", "ben": "failed"} and windows.sends == []
+    assert "The same command again, with or without --when-idle, tries those" in said["error"]["hint"]
+    assert "--retry-uncertain" not in said["error"]["hint"]
+    windows.ways.update(ada="refused")
+    said = windows.send("ada", "ben", request_id=group, expected=5)
+    assert _by_bot(said) == {"ada": "failed", "ben": "received"}
+    assert "With --retry-uncertain it also tries" in said["error"]["hint"]
+    assert "The same command again" not in said["error"]["hint"], "it sends ada nothing"
+    said = windows.send("ada", "ben", request_id=group, more=idle, expected=5)
+    assert "With --retry-uncertain in place of --when-idle it also tries" in said["error"]["hint"]
+    windows.ways.clear()
+    windows.send("ada", "ben", request_id=group, more=("--retry-uncertain",), expected=0)
+    assert windows.sends == ["ada", "ben", "ada"]
 
 
 @TEAM

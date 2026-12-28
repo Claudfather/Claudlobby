@@ -15,7 +15,7 @@ from .command_result import CommandFailure, CommandOutput
 from .request_receipts import (SEVERAL, SEVERAL_MOST, ReceiptBusy, ReceiptError, RequestIntent, locked_request,
                                semantic_digest, several_request_id)
 
-START_S = 90  # No new recipient is started after this long, so that the command ends within a bot's shell call.
+START_S = 90  # After this long no further send begins. The one that runs goes to its end.
 _clock = time.monotonic
 _COUNTS = ("received", "held", "failed", "unknown", "not_started")
 
@@ -73,12 +73,14 @@ def _entry(row, data: dict) -> dict:
             "transport_reason": data.get("transport_reason", row.transport_reason)}
 
 
-def send_to_each(routes, *, body, kind: str, request_id: str, retry_uncertain: bool, deliver) -> CommandOutput:
+def send_to_each(routes, *, body, kind: str, request_id: str, retry_uncertain: bool, waits: bool,
+                 deliver) -> CommandOutput:
     """Send ``body`` over each of ``routes``, which the caller resolved and checked, all of one team.
 
     ``deliver(route, request_id, retry)`` sends one message, or answers for one that is on record already, and returns
     its data or raises what a send to one bot raises. A repeat sends to those that were never tried, with
-    ``retry_uncertain`` also to those whose every attempt failed, and to nobody else."""
+    ``retry_uncertain`` also to those whose every attempt failed, and to nobody else. ``waits``: the command has
+    ``--when-idle``."""
     from .message_operations import MessageConflict
     from .request_queries import RequestQueryError, read_request, recorded_recipient
     from .runtime_admission import runtime_provenance
@@ -93,7 +95,7 @@ def send_to_each(routes, *, body, kind: str, request_id: str, retry_uncertain: b
                            semantic_digest({"body": body.text.encode("utf-8"), "kind": kind}), (),
                            recipients=tuple(sorted((route.peer.alias, route.peer.uid, own[route.peer.uid])
                                                    for route in routes)))
-    entries, degraded = {}, False
+    entries, degraded, refused = {}, False, 0
 
     def on_record(route):
         return recorded_recipient(root, fleet_uid, route.peer.alias, own[route.peer.uid])
@@ -129,6 +131,10 @@ def send_to_each(routes, *, body, kind: str, request_id: str, retry_uncertain: b
             row = on_record(route)
             if "message_id" not in data and row.delivery == "not_started":
                 data["delivery"] = "failed"  # refused before anything of it was typed
+                refused += 1
+            elif data.get("integrity_verdict") in ("truncated", "altered"):
+                # It was typed, so it is none of the failed ones, which a retry may send again.
+                data = {**data, "delivery": "unknown", "transport_reason": "its receipt shows another text"}
             entries[route.peer.uid] = _entry(row, data)
     said = [entries[route.peer.uid] for route in routes]
     counts = counted(item["delivery"] for item in said)
@@ -140,7 +146,7 @@ def send_to_each(routes, *, body, kind: str, request_id: str, retry_uncertain: b
             f"{item['to']}\t{item['message_id']}\trecording={item['recording']}\tdelivery={item['delivery']}"
             for item in said))
     raise CommandFailure(code, _in_words(said, counts), data=data, release_id=first.release_id,
-                         retryable=code == "timeout", hint=_what_next(counts, request_id))
+                         retryable=code == "timeout", hint=_what_next(counts, refused, waits, request_id))
 
 
 def _in_words(said, counts) -> str:
@@ -152,11 +158,16 @@ def _in_words(said, counts) -> str:
     return f"{good} of {len(said)} messages are received or held" + (f"; {rest}" if rest else "")
 
 
-def _what_next(counts, request_id: str) -> str:
+def _what_next(counts, refused: int, waits: bool, request_id: str) -> str:
+    """``refused``: how many of the failed ones were refused before their send. A plain repeat tries those again."""
     steps = []
     if counts["not_started"]:
         steps.append("The same command again goes on with those not started.")
-    if counts["failed"]:
-        steps.append("With --retry-uncertain it also tries those once more whose send failed.")
+    if refused:
+        steps.append(f"The same command again{', with or without --when-idle,' if waits else ''} tries those once more "
+                     "that were refused before their send.")
+    if counts["failed"] > refused:
+        steps.append(f"With --retry-uncertain{' in place of --when-idle' if waits else ''} it also tries those once "
+                     "more whose send failed.")
     return " ".join([*steps, "It never sends anybody the message twice.",
                      f"Inspect claudlobby --json request show {request_id}."])
