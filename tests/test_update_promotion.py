@@ -972,6 +972,8 @@ def test_late_canary_enrollment_sticks_to_confirmed_settings(tmp_path, monkeypat
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     directory.rmdir()
     _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    manifest.write_bytes(manifest.read_bytes() + b"\n# pending change before enrollment\n")
     runs = list(case.dispatches)
     with pytest.raises(UpdateError, match="settings review"):
         git_update.apply_or_continue(case.installation, update_intent="settings")
