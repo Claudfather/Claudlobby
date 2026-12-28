@@ -1,0 +1,3 @@
+### Changed — `message list` and the clean-up of old samples read only the part of the record they need
+
+`claudlobby message list` read every message on record for each call, and the nightly clean-up of old samples (`plane prune`) looked at every sample twice. Both now find by the record's own numbers where to begin or end, as the reads of heartbeats and the clean-up of old system events already do. The answers are the same. Only rows that a wrong clock stamped can differ: a message recorded more than a day before the time it carries is not listed, and a sample with a wrong old time goes once the rows around it are old.
