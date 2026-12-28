@@ -42,6 +42,7 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
     from .message_operations import (RenderedNativeEnvelope, read_recipient_box,
                                       repair_held_delivery, send_committed_native_attempt)
     from .message_queries import receipt as observe_receipt
+    from .message_transport import typed_unconfirmed
     from .request_receipts import ReceiptConflict, locked_request, same_native_route
 
     data = {"message_id": result.message_id, "recipient_uid": result.recipient_uid,
@@ -95,11 +96,11 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
                             request_persisted=attempt.request_persisted)
                 native_returncode = (attempt.observation.native_returncode
                                      if attempt.observation else None)
-        # A fresh submission, or rc 3 (#1236: the transport withheld its Enter
-        # because the box never showed the payload), waits for its receipt; a
+        # A fresh submission waits for its receipt, and so does a send that typed
+        # its text and cannot say that it was submitted (typed_unconfirmed); a
         # held box then gets the owner's Enter repair (#2105).
         waits = ((data["transport"] == "submitted"
-                  or (data["transport"] == "unknown" and native_returncode == 3))
+                  or typed_unconfirmed(data["transport"], native_returncode))
                  and (not result.replayed or send_on_replay))
         observed = observe_receipt(ctx, result.message_id, destination=route.peer.alias,
                                    wait=_RECEIPT_WAIT_S if waits else 0)

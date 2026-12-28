@@ -87,6 +87,8 @@ claudlobby host boots  # each start of this computer on record, and whether an o
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
 claudlobby host usage-reading show  # the readings that stand now, with their age
+claudlobby host hold set --reason "release night" --by NAME [--minutes N]  # your own shell only: no new heavy run asks the slot and starts until it ends (60 minutes unless named)
+claudlobby host hold lift --by NAME  # ends the host hold early; a render hold is another thing
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
@@ -309,8 +311,8 @@ message goes in at once. Otherwise the command returns with `delivery=held`, `he
 behind older messages that wait for the same bot. While a menu, typed text, a usage limit or a restart has the bot, it goes on
 waiting. A message without the option goes in before it. The same command with the same request UUID says how the message
 stands and sends nothing; `message receipt` and `request show` say it under `waiting`. When the time is over, or the bot is
-stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, or whose
-session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
+stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, whose
+screen cannot be read, or whose session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
 `state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
 other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
 nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.

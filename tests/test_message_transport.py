@@ -755,6 +755,22 @@ def test_an_enter_withheld_on_an_unshown_text_says_where_the_text_is(destination
                              "not pressed; the text may sit there unsent")
 
 
+def test_a_send_whose_end_nobody_could_read_is_not_called_submitted(destination):
+    # The helper's own line, session name and all, as pane_send_verified prints it with rc 0.
+    said = "could not be read after the Enter, so whether it took the text is not known"
+    assert said in (source_package().native / "lib-common.sh").read_text(encoding="utf-8")
+    def send(line):
+        def runner(command, **kwargs):
+            return subprocess.CompletedProcess(command, 0,
+                f"transport-v1\tinvoked\ntransport-v1\tresult\t0\t{HASH}\t42\n".encode(), line)
+        return transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
+    result = send(f"pane_send: worker {said}\n".encode())
+    assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 0)
+    assert result.reason == ("recipient pane could not be read after Enter was pressed; "
+                             "whether it took the text is not known")
+    assert send(b"").status == "submitted"
+
+
 def test_the_enter_not_pressed_line_needs_rc_3_and_an_unclassified_rc_3_is_unchanged(destination):
     marker = b"pane_send: recipient-copy-mode; payload typed, Enter not pressed\n"
     for actual, line in ((1, marker), (3, b"unclassified failure")):

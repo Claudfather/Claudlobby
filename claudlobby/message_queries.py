@@ -28,6 +28,7 @@ from .plane.queries import DELIVERY_STATUS_SQL, EVENT_OCCURRED_AT_SQL, RECEIPT_H
 from .plane.queue_names import may_hold_transmission
 from .plane.queue_paths import scan_queue_dir, scan_spool, staged_dir, staged_payload
 from .plane.schema_state import PendingMigrationError, require_current_schema
+from .plane.time import first_row_since
 from .reference_hints import (PREFIX_HINT_LIMIT, PREFIX_MIN_HEX, PREFIX_SCAN_LIMIT, PrefixCandidate,
                               PrefixHint, id_shape)
 from .source_state import SOURCE_ABSENT, SOURCE_OK, SOURCE_UNREADABLE
@@ -558,9 +559,12 @@ def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit):
     # sort_at is a call into Python for each row. The plain day before it keeps that to the
     # rows near the window: an offset moves an instant by less than the day to spare on each
     # side, and a time in another form than YYYY-MM-DD goes on to the exact comparison.
-    clauses = ["host_uid=?", "(occurred_at NOT GLOB ? OR substr(occurred_at, 1, 10) BETWEEN ? AND ?)",
+    # The number says where in the record the window can begin (first_row_since), so older
+    # messages are not read at all.
+    clauses = ["host_uid=?", "ingest_seq>=?", "(occurred_at NOT GLOB ? OR substr(occurred_at, 1, 10) BETWEEN ? AND ?)",
                "sort_at>=?", "sort_at<?"]
-    params = [ctx.host_uid, "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*", _day(start, -1), _day(end, 1), start, end]
+    params = [ctx.host_uid, first_row_since(conn, datetime.fromisoformat(start)),
+              "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*", _day(start, -1), _day(end, 1), start, end]
     if ctx.caller.alias.startswith("bot:"):
         clauses.append("(sender_uid=? OR recipient_uid=?)")
         params.extend((ctx.caller.uid, ctx.caller.uid))

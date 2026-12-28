@@ -659,13 +659,17 @@ _compact_look_locked() {
 }
 
 # _compact_send_locked <request_id> <frame>: run under the pane's send lock.
-# Reads the request, the markers and the screen again, then types /compact.
+# Reads the request, the markers and the screen again, then types /compact. After
+# a 4 its answer is the reason why the send typed nothing.
 _compact_send_locked() {
+    local rc=0
     if ! grep -qF "\"request_id\": \"$1\"" "$BOT_DIR/data/.compact-request" 2>/dev/null; then
         printf 'veto request_gone'; return 5
     fi
     _compact_look_locked "$2" || return 5
-    PANE_SEND_VERIFY_TICKS=0 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" /compact
+    PANE_SEND_VERIFY_TICKS=0 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" /compact || rc=$?
+    [ "$rc" -ne 4 ] || printf '%s' "$_PANE_SEND_WHY"
+    return "$rc"
 }
 
 # _compact_turn_since <epoch>: has a turn begun since then? One is open, or a
@@ -874,7 +878,7 @@ compact_tick() {
             5) why="${sent#veto }" ;;
             75) why="send_lock_busy" ;;
             3) why="send_not_submitted" ;;
-            4) why="send_refused_held_or_menu" ;;
+            4) why="${sent##*recipient-}"; why="send_refused_${why//-/_}" ;;
             *) why="send_failed_rc_$rc" ;;
         esac
         _compact_once "$rid" "${why%%:*}" "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","reason":"%s","request":"kept","guard":%s}' \

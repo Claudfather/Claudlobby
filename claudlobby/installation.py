@@ -1347,11 +1347,11 @@ def _native_shell(installation, arguments, environment):
             raise InstallationError("native shell caller changed")
         fd = _native_lock(installation, inherited=fd)
         try:
+            directory = _path(Path(directory))
             update = _check_maintenance(installation, native=True)
             if (operation not in {"start-bot", "keepalive"} or native != str(installation.native)
                     or environment.get("CLAUDLOBBY_NATIVE_DIR") != native):
                 raise ValueError()
-            directory = _path(Path(directory))
             snapshot = _committed_snapshot(installation)
             platform = "Darwin" if sys.platform == "darwin" else "Linux" if sys.platform == "linux" else "unsupported"
             rows = [row for row in snapshot["units"] if row["platform"] == platform
@@ -1392,6 +1392,9 @@ def _native_shell(installation, arguments, environment):
             python = installation.environment / "bin/python"
             if python.parent.resolve() != python.parent or not python.is_file() or not os.access(python, os.X_OK):
                 raise InstallationError("recorded runtime Python is unavailable")
+            if operation == "start-bot" and _restoring_settings(update):
+                _restored_start(installation, update, directory, environment)
+                print("restore")
             return 0
         except BaseException:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1640,6 +1643,101 @@ def _update_route(argv: list[str]) -> str | None:
     return None
 
 
+def _check_restored_file(path, expected, label):
+    try:
+        with open(_path(path), "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            mode = os.fstat(stream.fileno()).st_mode
+            content = stream.read() if stat.S_ISREG(mode) else None
+            if content is None or expected != {
+                    "kind": "file", "mode": stat.S_IMODE(mode), "sha256": hashlib.sha256(content).hexdigest()}:
+                raise FencedError(f"{label} changed during restore; inspect the original update")
+            return content
+    except OSError as exc:
+        raise FencedError(f"cannot verify {label} during restore") from exc
+
+
+def _restoring_settings(record):
+    return record and record.get("update_intent") and (
+        record["phase"] == "restore" or record["phase"] == "done" and record.get("health_errors"))
+
+
+def mount_destination(source: Path) -> dict | None:
+    """Resolve only the link destination. Mounted files remain mutable and private."""
+    try:
+        try:
+            return {"resolved": str(source.resolve(strict=True)), "present": True}
+        except FileNotFoundError:
+            # The composer supports dangling mounts, including a missing leaf under an alias.
+            return {"resolved": str(source.resolve()), "present": False}
+    except (OSError, RuntimeError):
+        return None
+
+
+def _restored_start(installation, record, directory, environment):
+    """Verify the specific bot's selected account and published files before launch."""
+    render = installation.data_root / "state/update-work/render/render.json"
+    raw = _path(render).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record["config_fingerprint"]:
+        raise FencedError("cannot verify the approved settings during restore")
+    account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
+    plan = json.loads(raw)
+    if plan["effects"]["restore_accounts"][str(directory)] != str(account):
+        raise FencedError("selected account changed during restore")
+    policy = plan["inputs"][str(account)]["state"]
+    resolved = account.resolve()
+    expected = policy["node"]
+    target = os.readlink(account) if account.is_symlink() else None
+    if str(resolved) != policy["resolved"] or target != expected.get("target"):
+        raise FencedError("account settings changed during restore")
+    if target is not None:
+        expected = expected["content"]
+    if expected["kind"] != "absent" or resolved.exists() or resolved.is_symlink():
+        _check_restored_file(resolved, expected, "account settings")
+
+    for output in record["candidate_config"]["owned_outputs"]:
+        path, expected = Path(output["target"]), output["state"]
+        if not path.is_relative_to(directory):
+            continue
+        _path(path.parent)
+        kind = expected["kind"]
+        if kind == "file":
+            _check_restored_file(path, expected, "bot settings")
+        elif kind == "tree":
+            _check_restored_tree(path, expected)
+        elif kind == "directory":
+            # An ensured folder may contain mutable bot data.
+            if not _path(path).is_dir() or stat.S_IMODE(path.stat().st_mode) != expected["mode"]:
+                raise FencedError("bot folder changed during restore")
+        elif kind == "symlink":
+            if not path.is_symlink() or os.readlink(path) != expected["target"]:
+                raise FencedError("bot link changed during restore")
+            if path.is_relative_to(directory / "mounts"):
+                source = expected["target"]
+                destination = plan["effects"]["mount_sources"][source]
+                if destination is None or mount_destination(Path(source)) != destination:
+                    raise FencedError("mount destination changed during restore")
+        elif kind != "absent" or path.is_symlink() or path.exists():
+            raise FencedError("bot settings changed during restore")
+
+
+def _check_restored_tree(root, expected):
+    """An owned tree has exactly the staged files and their parent folders."""
+    folders = {root: set()}
+    for name, entry in expected["files"].items():
+        path = root / name
+        if not path.is_relative_to(root) or ".." in Path(name).parts or path == root:
+            raise FencedError("invalid bot tree during restore")
+        _check_restored_file(path, {"kind": "file", **entry}, "bot settings")
+        while path != root:
+            folders.setdefault(path.parent, set()).add(path.name)
+            path = path.parent
+    for folder, entries in folders.items():
+        mode = expected["mode"] if folder == root else 0o755
+        if (not _path(folder).is_dir() or stat.S_IMODE(folder.stat().st_mode) != mode
+                or {child.name for child in folder.iterdir()} != entries):
+            raise FencedError("bot tree changed during restore")
+
+
 def _check_maintenance(installation: Installation, *, native=False) -> dict | None:
     record = installation.data_root / "state/update.json"
     try:
@@ -1655,6 +1753,18 @@ def _check_maintenance(installation: Installation, *, native=False) -> dict | No
             raise InstallationError("maintenance record has an unsupported schema")
         if payload["maintenance"]:
             raise InstallationError("maintenance is active; use host update status or recovery")
+        if native and _restoring_settings(payload):
+            # A reboot can reload a resident service before the restore loop
+            # runs. Check shared access at actual launch, even after a lost reply.
+            current = _committed_snapshot(installation)
+            if not payload["config_committed"] or current != payload["candidate_config"]:
+                raise FencedError("startup requires the approved publication")
+            # Only the journal's shared targets are channel files. A bot can
+            # legitimately have a mount with the same name.
+            outputs = {item["target"]: item["state"] for item in current["owned_outputs"]}
+            for row in payload["publication"]["rows"]:
+                if row.get("shared"):
+                    _check_restored_file(Path(row["target"]), outputs.get(row["target"]), "channel access")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
         return payload

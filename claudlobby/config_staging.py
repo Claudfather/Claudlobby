@@ -5,9 +5,9 @@ Callers supply the host's exact fleet Paths, including external declarations;
 the updater reconciles that coverage with native consumers. Source authoring,
 enrollment and registry receipts remain with their canonical owners.
 
-A render reads the `.env` levels for its on/off switches alone. It records what
-those resolved to and never the files, so a key can be saved or removed at any
-moment of an update (#3401).
+A render records effective switches, never the contents of an environment file.
+A typed restore also checks that no level overrides its launch settings.
+Credential values remain live (#3401).
 """
 
 from __future__ import annotations
@@ -22,12 +22,13 @@ from . import claudron_compat, dotenv, env_tiers
 from . import composer as compose
 from .active_config import read_current_config
 from .config import decode_fleet_snapshot, host_jobs_snapshot, host_override_path, host_unit_name
-from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError, RenderedConfiguration
+from .config_plan import (ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError,
+                          RenderedConfiguration, check_launch_overrides)
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, unnamed_team_files
 from .resources import selected_cli
-from .runtime_admission import RESIDENT_UNIT_PHASES
+from .runtime_admission import RESIDENT_UNIT_PHASES, verify_required_plugins
 from .validator import validate
 
 
@@ -238,7 +239,7 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
                              package=None, log=lambda message: None,
                              validation_warning=None, declaration_edit=None,
-                             published_review=None) -> RenderedConfiguration:
+                             published_review=None, update_intent=None) -> RenderedConfiguration:
     """Render candidate resources once with final installation paths, without a release seal.
 
     `root` and `package` name the computer itself. The list of teams may be
@@ -255,9 +256,10 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
             or package.source_revision != revision or package.artifact_id):
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
-    return _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
-                                 validation_warning=validation_warning, declaration_edit=declaration_edit,
-                                 published_review=published_review).freeze(revision)
+    _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
+                          validation_warning=validation_warning, declaration_edit=declaration_edit,
+                          published_review=published_review, update_intent=update_intent)
+    return builder.freeze(revision)
 
 
 def _publication_basis(installation, current, record, *, restart_notice_enrolled):
@@ -294,7 +296,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
 
 
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
-                          published_review=None):
+                          published_review=None, update_intent=None):
     """Render the managed Git candidate using final runtime paths."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
@@ -327,10 +329,14 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     contexts = []
     guard_manifests = []
     source_digests = {}
+    accounts = {}
+    restore_levels = set()
     levels, tier_order = {}, {}
 
     def resolve(paths, name=None, bots=()):
         tiers = _tiers(paths, name, bots)
+        if update_intent is not None and name is not None:
+            restore_levels.update(str(tier.path) for tier in tiers if tier.path is not None)
         tier_order[name or ""] = [(tier.tier, str(tier.path)) for tier in tiers]
         levels[name] = _levels(tiers, "host" if name is None else "fleet")
 
@@ -365,7 +371,19 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         if not (paths.overlay_templates / "claude.md.j2").is_file():
             builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
-            builder.input(compose.account_settings_path(bot, context.fleet, paths))
+            account = compose.account_settings_path(bot, context.fleet, paths)
+            builder.input(account)
+            if update_intent is not None:
+                directory = paths.bot_runtime(bot.bot_id)
+                check_launch_overrides(bot.env)
+                check_launch_overrides(bot.secret_files)
+                restore_levels.add(str(directory / ".env"))
+                accounts[str(directory)] = str(account)
+                try:
+                    verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
+                except ValueError as exc:
+                    raise PlanError(f"{fleet.name}/{bot.bot_id}: {exc}. Provision the required plugins "
+                                    "before updating") from exc
             if bot.voice and (voice := paths.find_voice_file(bot.voice)):
                 builder.input(voice)
         # Before the checks, which read these files too and would refuse in other words.
@@ -411,6 +429,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         # renders again for a change before its approval, and publishes what was approved after it.
         "switches": {"host": switches.pop(None), "fleets": switches},
     }
+    if update_intent is not None:
+        builder.effects.update(update_intent=update_intent, restore_accounts=accounts,
+                               restore_levels=sorted(restore_levels))
     committed_trees = {}
     if edited_path is not None:
         builder.effects["authored_edit"] = str(edited_path)
