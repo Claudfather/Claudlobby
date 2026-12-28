@@ -16,11 +16,15 @@ import re
 import socket
 import stat
 import subprocess
-from time import monotonic
+from time import monotonic, sleep
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .supervision_inventory import Adapter
+
+
+#: Seconds in which a session's server may close its socket after a stop, where no cgroup says when it has gone.
+_SOCKET_SETTLE_S = 5
 
 
 class RuntimeEvidenceError(RuntimeError):
@@ -121,6 +125,8 @@ def assert_quiescent(adapter: Adapter, *, installed_file: Path, target: str,
     ``settle_s`` is for a caller that has just stopped the unit: the native
     check then waits up to that many seconds for processes still exiting to
     leave the unit's cgroup (#2227). Without it the cgroup is read once.
+    With no cgroup to wait for, as on macOS, the socket is looked at again
+    instead, for at most ``_SOCKET_SETTLE_S`` of those seconds.
     """
     if type(settle_s) is not int or not 0 <= settle_s <= 999:
         raise RuntimeEvidenceError("quiescence", target, "invalid settle window")
@@ -139,8 +145,21 @@ def assert_quiescent(adapter: Adapter, *, installed_file: Path, target: str,
         except OSError as exc:
             raise RuntimeEvidenceError("quiescence", target, "PID observation unavailable") from exc
         raise RuntimeEvidenceError("quiescence", target, f"known process {pid} remains")
-    socket_state = (assert_private_endpoint_quiet(socket_path, target=target, deadline=socket_deadline)
-                    if socket_path is not None else "not-supplied")
+    socket_state = "not-supplied"
+    if socket_path is not None:
+        until = monotonic() + (min(settle_s, _SOCKET_SETTLE_S) if observed.endswith("no-cgroup-witness") else 0)
+        pause = 0.1
+        while True:
+            try:
+                socket_state = assert_private_endpoint_quiet(socket_path, target=target, deadline=socket_deadline)
+                break
+            except RuntimeEvidenceError:
+                left = until - monotonic()
+                if left <= 0:
+                    raise
+            # Each look is a connection. A server that hangs keeps them all, and refuses once it has too many.
+            sleep(min(pause, left))
+            pause *= 2
     return RuntimeEvidence("quiescent", target, {
         "native": observed, "known_pids": list(known_pids), "known_cgroup": known_cgroup,
         "socket_path": str(socket_path) if socket_path is not None else None,

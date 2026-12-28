@@ -20,12 +20,14 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shlex
+import socket
 import subprocess
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from claudlobby import active_config, bot_operations, fleet_operations
+from claudlobby import active_config, bot_operations, fleet_operations, supervision_runtime
 from claudlobby.__main__ import main
 from claudlobby.config_units import current_git_declarations
 from claudlobby.stop_record import StopRecordError, read_stop, record_path, write_stop
@@ -143,6 +145,45 @@ def test_a_quiet_refusal_with_no_process_counted_keeps_the_unverified_answer(col
     assert body["error"]["retryable"] is False and "session" not in body["data"]
     assert "svc_activation_cgroup_members" in worker.native.calls
     assert worker.native.actions == ["stop"] and rows == []
+
+
+@pytest.fixture
+def after_a_stop(tmp_path, monkeypatch):  # noqa: F811
+    """The quiet check of a stopped unit whose tmux server still answers: ``look(native, settle_s)``.
+    ``goes(n)`` ends the server at the n-th pause between two looks. The clock moves only in a pause."""
+    path, pauses = tmp_path / "s", []
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(9)  # it accepts nothing, as a server that hangs
+    found = SimpleNamespace(pauses=pauses, leaves=None)
+
+    def pause(seconds):
+        pauses.append(seconds)
+        if len(pauses) == found.leaves:
+            server.close()  # its socket file stays, as after a clean end of tmux
+    monkeypatch.setattr(supervision_runtime, "sleep", pause)
+    monkeypatch.setattr(supervision_runtime, "monotonic", lambda: sum(pauses))
+    found.look = lambda native, settle_s: supervision_runtime.assert_quiescent(
+        SimpleNamespace(call=lambda *_a, **_k: subprocess.CompletedProcess([], 0, f"inactive\t{native}\n", "")),
+        installed_file=tmp_path / "unit.plist", target="gui/501/unit", socket_path=path, settle_s=settle_s)
+    yield found
+    server.close()
+
+
+def test_without_a_cgroup_a_server_that_goes_a_moment_later_counts_as_stopped(after_a_stop):
+    """macOS has no cgroup to wait for, so the look came at once and could find the ending server still there."""
+    after_a_stop.leaves = 3
+    assert after_a_stop.look("no-cgroup-witness", SETTLE).details["socket_state"] == "refused"
+    assert len(after_a_stop.pauses) == 3
+
+
+@pytest.mark.parametrize("native, settle_s, waited", [
+    ("no-cgroup-witness", SETTLE, 5), ("no-cgroup-witness", 0, 0), ("cgroup-empty", SETTLE, 0)])
+def test_a_server_that_stays_is_refused_and_only_a_stop_without_a_cgroup_waits(after_a_stop, native, settle_s, waited):
+    with pytest.raises(RuntimeEvidenceError, match="known socket still accepts connections"):
+        after_a_stop.look(native, settle_s)
+    assert sum(after_a_stop.pauses) == pytest.approx(waited)
+    assert len(after_a_stop.pauses) < 9  # few enough that a server which hangs doesn't refuse for having too many
 
 
 def test_a_stop_counts_processes_only_for_a_unit_gone_and_inactive(cold, monkeypatch, capsys):  # noqa: F811
