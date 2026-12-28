@@ -4,6 +4,9 @@ What a browser may ask a computer, and what comes back, with an example of every
 screen on the examples first and connect it later. Claudlobby answers and serves no page; the website
 owns every screen and needs only what is here.
 
+The one exception is [the window that takes a key](#the-window-that-takes-a-key). The computer serves that itself, and the
+website only opens it.
+
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
@@ -152,8 +155,10 @@ without a problem, in `others`.
   (`lacks_permission`), there is none (`missing`), or another setting that goes with it is wrong (`other_value`).
   `fix_key` is the one to change: the key itself, but for `other_value`. Two of them are no key: `github-sign-in`, the computer's
   own sign-in to GitHub, and `alert-chat`, the chat that a team's alerts can't reach.
-- `help` says what a person does. `set_key` has the `command`; it asks for the value in a terminal of the person's own, so
-  no screen takes a key. `sign_in_github` has one too. `change_shared_file`, `change_team_file` and `change_bot_file` name
+- `help` says what a person does. `set_key` has the `command`, which asks for the value in a terminal of the person's own, and
+  `window`, the row that [the computer's own window](#the-window-that-takes-a-key) opens for. No screen of the website takes a
+  key. `window` is null with every other code. An older computer leaves it out: show the command there. `sign_in_github` has a
+  `command` too. `change_shared_file`, `change_team_file` and `change_bot_file` name
   the kind of file, with no command: [Replace a key](../runbooks/replace-a-key.md) has the steps. A Telegram token that nothing
   sets has `change_bot_file` with the place `team`. `alert_chat` has no command either.
 - A row of `others` has the same `id`, `service`, `key`, `place`, `place_bot`, `teams` and `help`, which here says how a person
@@ -373,6 +378,39 @@ something about it: `answer_empty`, `answer_too_long`, `answer_not_allowed_chara
 **Its permission is its own.** One for messages does not cover answers. `context` then refuses with 403 `denied` and the
 `code` `answers_not_allowed`: say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
 Taking messages back for a team takes answers back with them; answers can also be taken back alone. A 403 without a `code` is as for a message.
+
+## The window that takes a key
+
+A person types a key in a window that their own computer serves, so no page of the website can read it. The website opens
+the window and learns nothing from it. The examples are in `actions/key-window`.
+
+1. **The app asks for a pass at the press:** `POST /api/owner/connected/key-window`, with the headers of an action and the row
+   from `keys`, a key's `help.window`, sent back as it came. To paste several keys at once, send the team with `bot` and
+   `key` null, or one bot's name and `key` null.
+2. **`/workspace` opens the tab and sends the pass.** The app can't: its frame may neither open a tab nor send a form. It hands
+   over the pass and which saved computer it is for, and never an address. `/workspace` looks up that computer's address. It
+   opens a new tab at the person's press and, once the pass is there, sends a form into it: `POST https://COMPUTER/key/open`
+   with the one field `pass`. The form goes under `strict-origin`, since the computer wants the website's address as the
+   `Origin`. When no pass comes, `/workspace` closes the tab.
+3. **A pass opens one window, once, within `expires_in` seconds.** A newer one for the same row ends the one before. A pass
+   that opens nothing gets a page that says so and sends the person back to the app. Loading the window again counts as a
+   second use.
+4. **Read `keys` again when the person comes back to the app.** The window tells the website nothing, also not that it was
+   closed.
+
+It works only on a device in the person's own Tailscale: a session over the website's page gets no pass, and the computer's
+address can't be reached from there either. Say so before the press. No permission is asked for beside the session. The
+person says yes once for each save, in the window, which also names the bots that restart.
+
+| Answer | Means |
+| --- | --- |
+| 200 | `pass`, for `/workspace` alone. Keep it nowhere. |
+| 400 `invalid_request` | The row is not one of the three fields in their form. |
+| 403 `denied` | The session has ended, or the device isn't on Tailscale. An older computer answers this too, so go by `help.window`. |
+| 503 `unavailable` | The computer can't say right now. Press again. |
+
+A pass is given for any row of that form. Whether the window can take the key it says itself: it takes no key that is a
+file, none that every team on the computer reads, and none that no bot needs. There it names the command.
 
 ## Setup operations
 

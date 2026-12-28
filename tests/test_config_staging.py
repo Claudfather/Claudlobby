@@ -1462,6 +1462,337 @@ def test_a_skill_tier_the_install_cannot_translate_refuses_the_plan(staging_case
         config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
 
 
+def _published_settings(case, previous=None):
+    """A committed render, including the registry and native placement the updater supplies."""
+    from uuid import uuid4
+    from claudlobby.active_config import publish_current_config
+
+    paths, installation = case.paths, case.package.installation
+    host = "host_" + "1" * 32
+    _write(case.root / "state/host-uid", host + "\n").chmod(0o600)
+    actors = {"primary-manager": "actor_" + "3" * 32, "primary-worker": "actor_" + "4" * 32}
+    identities = {"schema": 1, "host_uid": host, "fleets": {"primary": {
+        "fleet_uid": "fleet_" + "2" * 32, "manager": "primary-manager",
+        "manager_uid": actors["primary-manager"], "bots": actors}}}
+    supervision = {"manager": "Linux", "domain": "", "directory": str(case.root.parent / "units")}
+    if previous is None:
+        previous = config_staging.render_git_configuration([paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(previous, installation, previous.revision,
+                                 identities=identities, supervision=supervision)
+    publish_current_config(current, installation=installation, expected_previous=None)
+    # This is the only staged file that is also an input of the next render.
+    access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
+    change = _changes(previous)[access]
+    access.parent.mkdir(parents=True, exist_ok=True)
+    access.write_bytes(previous.content(change))
+    access.chmod(change.after["mode"])
+    record = dict(request_id=str(uuid4()), target=previous.revision, candidate_config=current,
+                  phase="done", config_fingerprint=previous.fingerprint, config_committed=True,
+                  maintenance=False, git_complete=True, finalized=True, health_errors={},
+                  restart_notice={"on": True, "job": "in place"})
+    return previous, current, record
+
+
+def _next_settings(case, current, record, previous):
+    basis = config_staging._publication_basis(
+        case.package.installation, current, record, restart_notice_enrolled=True)
+    shutil.rmtree(previous.directory)
+    target = replace(case.package, source_revision="b" * 40)
+    return config_staging.render_git_configuration(
+        [replace(case.paths, package=target)], revision=target.source_revision, published_review=basis)
+
+
+@pytest.mark.parametrize("projects", [None, b"projects: {}\n"])
+def test_software_update_uses_published_declarations(staging_case, monkeypatch, projects):
+    case = staging_case
+    paths = case.paths
+    source, registry = paths.fleet_yaml, paths.projects_yaml
+    original = source.read_text().replace("    channels: []", "    channels: []\n    model: sonnet")
+    source.write_text(original)
+    if projects is not None:
+        registry.write_bytes(projects)
+    _write(paths.overlay_library / "guardrails/stage-limit.md",
+           "---\ntitle: Stage limit\ndescription: Fixture.\n---\n# Stage limit\nReview every change.\n")
+    previous, current, record = _published_settings(case)
+    pending = original.replace("primary-worker:\n", "primary-worker:\n      model: haiku\n").replace(
+        "primary-manager:\n", "primary-manager:\n      guardrails: [stage-limit]\n").replace(
+        "primary-human", "pending-human")
+    source.write_text(pending)
+    registry.write_bytes(b"projects: {}  # pending\n")
+    before = _tree(case.root, excluding=previous.directory)
+    monkeypatch.setattr(composer, "_git_state", lambda *_: pytest.fail("read pending Git state"))
+    plan = _next_settings(case, current, record, previous)
+    assert _tree(case.root, excluding=plan.directory) == before
+    changes = _changes(plan)
+    worker = paths.bot_runtime("primary-worker") / "bot.conf"
+    manager = paths.bot_runtime("primary-manager") / "CLAUDE.md"
+    assert b"--model sonnet" in plan.content(changes[worker])
+    assert b"Review every change." not in plan.content(changes[manager])
+    assert plan.content(changes[case.root / "runtime/_host/mention-allowlist"]) == b"primary-human\n"
+    stamp = json.loads(plan.content(changes[paths.runtime / "composed.json"]))
+    assert stamp["git"] is None
+    for path, data in ((source, original.encode()), (registry, projects)):
+        assert path not in changes and stamp["files"][path.name]["present"] == (data is not None)
+        assert plan.inputs[str(path)]["state"] == path_state(path, source=True)
+        assert not (plan.directory / "files" / hashlib.sha256(path.read_bytes()).hexdigest()).exists()
+    candidate = snapshot_from_plan(plan, case.package.installation, plan.revision,
+                                   identities=current["identities"], supervision=current["supervision"])
+    assert candidate["fleets"] == current["fleets"] and candidate["units"] == current["units"]
+    record.update(candidate_config=candidate, config_fingerprint=plan.fingerprint, target=plan.revision)
+    from claudlobby.active_config import publish_current_config
+    publish_current_config(candidate, installation=case.package.installation, expected_previous=current["fingerprint"])
+    assert config_staging._publication_basis(case.package.installation, candidate, record,
+                                             restart_notice_enrolled=True)["publication"] == candidate["fingerprint"]
+    source.write_text(pending + "# later save\n")
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        plan.check_fresh()
+
+
+@pytest.mark.parametrize("retarget", ["before", "outside", "after", "dangling"])
+def test_software_update_binds_mount_destination(staging_case, retarget):
+    case, paths = staging_case, staging_case.paths
+    first, second, alias = (Path.home() / name for name in ("first", "second", "alias"))
+    if retarget != "dangling":
+        first.mkdir()
+    second.mkdir()
+    alias.symlink_to(first)
+    source = paths.fleet_yaml
+    source.write_text(source.read_text().replace(
+        "primary-worker:\n", f"primary-worker:\n      mounts: {{files: '{alias}'}}\n"))
+    link = paths.bot_runtime("primary-worker") / "mounts/files"
+    if retarget in {"before", "outside"}:
+        link.parent.mkdir(parents=True)
+        link.symlink_to(alias)
+    previous, current, record = _published_settings(case)
+    if link.is_symlink():
+        alias.unlink()
+        alias.symlink_to(second if retarget == "before" else case.root)
+        reason = "outputs changed" if retarget == "before" else "outputs unknown"
+        with pytest.raises(ConfigInputChanged, match=reason):
+            _next_settings(case, current, record, previous)
+        assert link.readlink() == alias
+    else:
+        # The mount source must be checked even before its link is installed.
+        if first.exists():
+            _write(first / "mutable", "working data")
+        plan = _next_settings(case, current, record, previous)
+        assert _changes(plan)[link].after == {"kind": "symlink", "target": str(alias)}
+        assert plan.effects["settings_proof"] == previous.effects["settings_proof"]
+        plan.check_fresh()
+        alias.unlink()
+        alias.symlink_to(second)
+        with pytest.raises(ConfigInputChanged, match="mount destination changed"):
+            plan.check_fresh()
+
+
+@pytest.mark.parametrize("unexpected", [None, "retired", "new"])
+def test_software_update_after_mount_removal(staging_case, unexpected):
+    from claudlobby.config_install import apply_publication, prepare_publication
+
+    case, paths = staging_case, staging_case.paths
+    mounts = paths.bot_runtime("primary-worker") / "mounts"
+    mounts.mkdir(parents=True)
+    retired = mounts / "retired"
+    retired.symlink_to(case.root / "old-target")
+    previous = config_staging.render_git_configuration([paths], revision=case.package.source_revision)
+    assert _changes(previous)[retired].after == {"kind": "absent"}
+    operation = dict(phase="publish", maintenance=True, target=previous.revision,
+                     config_fingerprint=previous.fingerprint)
+    store = SimpleNamespace(root=case.root, work=previous.directory.parent,
+                            load=lambda: operation, save=operation.update)
+    prepare_publication(previous, store)
+    assert apply_publication(previous, store) == "applied"
+    assert path_state(retired)["node"] == {"kind": "absent"}
+    previous, current, record = _published_settings(case, previous)
+    pending = paths.fleet_yaml.read_text().replace(
+        "primary-worker:\n", "primary-worker:\n      model: haiku\n").replace(
+        "primary-manager:\n", "primary-manager:\n      guardrails: [verify-rollout]\n")
+    paths.fleet_yaml.write_text(pending)
+    if unexpected:
+        (mounts / unexpected).symlink_to(case.root / "old-target")
+        with pytest.raises(ConfigInputChanged, match="outputs changed"):
+            _next_settings(case, current, record, previous)
+        assert (mounts / unexpected).is_symlink()
+    else:
+        plan = _next_settings(case, current, record, previous)
+        assert retired not in _changes(plan)
+        assert plan.effects["settings_proof"] == previous.effects["settings_proof"]
+    assert paths.fleet_yaml.read_text() == pending
+
+
+@pytest.mark.parametrize("change, category", [
+    ("default", "outputs changed"), ("policy", "inputs changed"), ("mode", "inputs changed"),
+    ("switch", "switches changed"), ("withdrawn", "outputs changed"), ("notice", "restart notice"),
+    ("access", "inputs changed"), ("symlink", "declaration path"), ("new team", "omits local"),
+    ("sync", "input changed")])
+def test_software_update_requires_equal_settings(staging_case, monkeypatch, change, category):
+    case = staging_case
+    previous, current, record = _published_settings(case)
+    paths = case.paths
+    source = paths.fleet_yaml
+    source.write_text(source.read_text().replace("primary-worker:\n", "primary-worker:\n      model: haiku\n"))
+    rule = paths.overlay_library / "expertise/stage-role.md"
+    if change == "default":
+        monkeypatch.setattr(config, "DEFAULT_AUTO_COMPACT_WINDOW", 600000)
+    elif change == "policy":
+        rule.write_text(rule.read_text() + "Changed under the same name.\n")
+    elif change == "mode":
+        rule.chmod(0o750)
+    elif change == "switch":
+        (paths.root / ".env").write_text("PLANE_EMIT_DISABLED=0\n")
+    elif change == "withdrawn":
+        original = composer._claude_flags
+        monkeypatch.setattr(composer, "_claude_flags", lambda bot: [
+            flag.replace("acceptEdits", "plan") for flag in original(bot)])
+    elif change == "notice":
+        config.host_override_path().write_text("host:\n  jobs:\n    update-restart-notice: {enroll: false}\n")
+    elif change == "access":
+        access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
+        access.write_text(json.dumps({**json.loads(access.read_bytes()), "pending": {"new": {}}}))
+    elif change == "symlink":
+        paths.projects_yaml.symlink_to(_write(paths.root / "another", "projects: {}\n"))
+    elif change == "new team":
+        _write(case.root / "local/other/fleet.yaml", "fleet: {}\n")
+    elif change == "sync":
+        validate = config_staging.validate
+
+        def save_during_render(*args, **kwargs):
+            result = validate(*args, **kwargs)
+            source.write_text(source.read_text() + "# saved during render\n")
+            return result
+
+        monkeypatch.setattr(config_staging, "validate", save_during_render)
+    pending = source.read_bytes()
+    with pytest.raises(PlanError, match=category):
+        _next_settings(case, current, record, previous)
+    assert not previous.directory.exists()
+    assert source.read_bytes() == pending + (b"# saved during render\n" if change == "sync" else b"")
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_software_update_with_package_defaults(staging_case, monkeypatch, pinned):
+    case = staging_case
+    path = case.paths.fleet_yaml
+    doc = yaml.safe_load(path.read_text())
+    doc["fleet"].pop("system_defaults")
+    if pinned:
+        doc["fleet"]["defaults"]["auto_compact_window"] = 700000
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    previous, current, record = _published_settings(case)
+    if pinned:
+        monkeypatch.setattr(config, "DEFAULT_AUTO_COMPACT_WINDOW", 600000)
+    # An unapproved roster change in an existing team cannot add a bot to this release.
+    doc["fleet"]["bots"]["pending"] = {"expertise": ["stage-role"]}
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    plan = _next_settings(case, current, record, previous)
+    assert plan.effects["settings_proof"] == previous.effects["settings_proof"]
+    assert set(plan.effects["bot_paths"]) == {"primary/primary-manager", "primary/primary-worker"}
+
+
+def test_software_update_across_installed_revisions(staging_case, tmp_path):
+    """Each checkout imports its own renderer and defaults. The runtime paths stay fixed."""
+    from claudlobby.canary_fixture import _commit, install_fixture
+    from tests.test_package_resources import _run
+
+    case = staging_case
+    package, source = case.package, case.paths.fleet_yaml
+    installation = package.installation
+    doc = yaml.safe_load(source.read_bytes())
+    del doc["fleet"]["system_defaults"], doc["fleet"]["defaults"]
+    source.write_text(yaml.safe_dump(doc, sort_keys=False))
+    install_fixture(installation, package, package.system_yaml.parent, package.seeds / "requirements-runtime.lock")
+    script = """
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+os.environ.update(CLAUDLOBBY_INSTALLATION=sys.argv[2], CLAUDLOBBY_ROOT=str(Path.cwd()))
+from claudlobby.config_staging import render_git_configuration
+from claudlobby.installation import read_installation
+from claudlobby.paths import Paths
+from claudlobby.resources import get_resources
+installation = read_installation(Path(sys.argv[2]))
+package = get_resources(installation=installation, checkout=Path(sys.argv[1]))
+path = Paths(installation.data_root, package=package)
+print(render_git_configuration([path], revision=package.source_revision,
+                               published_review=json.loads(sys.argv[3])).fingerprint)
+"""
+
+    def render(checkout, basis=None):
+        _commit(checkout)
+        fingerprint = _run([installation.environment / "bin/python", "-I", "-B", "-c", script, checkout,
+                            installation.directory, json.dumps(basis)], case.root)
+        return read_rendered(case.root, fingerprint.strip())
+
+    previous, current, record = _published_settings(case, render(installation.source))
+    basis = config_staging._publication_basis(installation, current, record, restart_notice_enrolled=True)
+    shutil.rmtree(previous.directory)
+    checkout = shutil.copytree(installation.source, tmp_path / "candidate")
+    command = checkout / "claudlobby/commands/host_update.py"
+    command.write_text(command.read_text().replace("tick completed", "tick finished"))
+    system = checkout / "claudlobby/system.yaml"
+    system.write_text(system.read_text() + "\n# Same settings in the new revision.\n")
+    source.write_text(source.read_text().replace("primary-worker:\n", "primary-worker:\n      model: haiku\n"))
+    candidate = render(checkout, basis)
+    assert candidate.revision != previous.revision
+    assert candidate.effects["settings_proof"] == previous.effects["settings_proof"]
+
+
+def test_selected_sibling_is_used_for_diagnostics_and_isolation(staging_case):
+    case, paths = staging_case, staging_case.paths
+    other = _fleet(case.root, case.root / "local/other", "other", case.package)
+    source = paths.fleet_yaml
+    source.write_text(source.read_text().replace("    primary-manager:",
+        "    primary-manager:\n      isolation: {shared_config: true}\n      scope: {org: example, repos: [shared]}"))
+    item = {"fleet": other.fleet_yaml.read_text(), "projects": "projects: {shared: {title: Shared, repos: [example/shared]}}"}
+    selected = {other.fleet_yaml: item, source: {"fleet": source.read_text(), "projects": None}}
+    other.fleet_yaml.write_text("not: a fleet\n")
+    fleet = config.load_fleet(source)[0]
+    report = config_staging.validate(fleet, paths, published=selected)
+    assert any("claimed by both" in warning for warning in report.warnings)
+    settings = composer.compose_settings_local(fleet.bots["primary-manager"], fleet, paths, published=selected)
+    assert any("other-worker" in line for line in settings["permissions"]["deny"])
+
+
+def test_software_update_requires_the_exact_committed_render(staging_case):
+    case = staging_case
+    previous, current, record = _published_settings(case)
+
+    def check(enrolled=True):
+        return config_staging._publication_basis(case.package.installation, current, record,
+                                                 restart_notice_enrolled=enrolled)
+
+    request = record["request_id"]
+    record["request_id"] = "missing"
+    with pytest.raises(PlanError, match="generation"):
+        check()
+    record["request_id"] = request
+    for enrollment in (False, None):
+        with pytest.raises(PlanError, match="restart notice"):
+            check(enrollment)
+    record["restart_notice"]["job"] = "failed: the update was cut off before that"
+    with pytest.raises(PlanError, match="restart notice"):
+        check()
+    record["restart_notice"]["job"] = "in place"
+    record["config_committed"] = False
+    with pytest.raises(PlanError, match="generation"):
+        check()
+    record["config_committed"] = True
+    manifest = previous.directory / "render.json"
+    original = manifest.read_bytes()
+    payload = previous.payload()
+    payload["effects"].pop("settings_proof")
+    manifest.write_text(json.dumps(payload))
+    record["config_fingerprint"] = previous.fingerprint
+    with pytest.raises(PlanError, match="unknown"):
+        check()
+    manifest.write_bytes(original)
+    record["config_fingerprint"] = hashlib.sha256(original).hexdigest()
+    digest = previous.effects["fleet_sources"]["primary"]["fleet"]["sha256"]
+    (previous.directory / "files" / digest).write_bytes(b"truncated")
+    with pytest.raises(PlanError, match="staged content"):
+        check()
+
+
 def _publish_mission_snapshot(case):
     from claudlobby.active_config import publish_current_config
 

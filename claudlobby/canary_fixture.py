@@ -227,6 +227,10 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
         builder.effects["fleet_sources"][name] = {
             kind: {"path": str(path), "sha256": builder.input_content(path)}
             for kind, path in (("fleet", roster.fleet_yaml), ("projects", roster.projects_yaml))}
+        if name != FLEET:
+            for member in load_fleet(roster.fleet_yaml)[0].bots:
+                conf = roster.bot_runtime(member) / "bot.conf"
+                builder.file(conf, conf.read_bytes(), mode=conf.stat().st_mode & 0o777)
 
     def family(directory, label, *, scope, phase, bot=None):
         files = {}
