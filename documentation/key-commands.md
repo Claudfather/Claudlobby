@@ -95,6 +95,7 @@ claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes fro
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
 claudlobby --fleet F connector keys set NAME... [--bot BOT]  # ask for keys at your terminal, test them, save them for the team or one bot and offer the restarts; for one key also --stdin or --file PATH; with --window in this computer's browser
 claudlobby --fleet F connector keys remove NAME [--bot BOT]  # say what the bots get instead of a key, remove it on your yes and offer the restarts
+claudlobby --fleet F connector link github --existing  # give the team a GitHub App that exists: asks for its ID and key file, shows what GitHub says of it, saves on your yes and says the lines for fleet.yaml
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
 claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
@@ -352,6 +353,12 @@ it stands on and the days, and `--json` has the same under `checkout`: the work 
 new, nothing is fetched, and the delivery stays as it is. The look reads small files of git and no network, so it doesn't know
 how much is missing. A fetch that failed, or that brought one branch only, counts as a fetch too. When the task names no
 repository, when the age of a checkout can't be told, or when there are very many folders, there is no line.
+
+`connector link github --existing` saves the three values of a GitHub App together, also when no bot uses them yet. It asks at
+a person's terminal for the App ID and the path of its `.pem`, and GitHub says the rest: [GitHub App
+setup](runbooks/github-app-setup.md#step-3--link-the-app-to-a-team). When bots of the team sign in as that App already, the new
+values are tested for them and the restarts are offered, as with `set`. Without `--existing` it refuses: it can't make an App at
+GitHub yet.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

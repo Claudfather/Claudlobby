@@ -750,6 +750,16 @@ svc_refused() {
 # background ("1 shell", "2 background tasks").
 _SVC_BACKGROUND_RE='(^|[^0-9])[0-9]+ ((background )?(shell|agent|task|monitor|command)s?|[a-z]+ still running)([^a-z]|$)'
 
+# _svc_counts_background <text under the box>
+# Does Claude Code count work of this session there? The item with the left arrow
+# ("← 1 agent") is no such work: it counts the background sessions of the whole login
+# that wait for their person, so every bot shows it, for as long as they wait.
+_svc_counts_background() {
+    local under="$1"
+    if [[ "$under" =~ '← '[0-9]+' agent's? ]]; then under=${under/"${BASH_REMATCH[0]}"/}; fi
+    [[ "$under" =~ $_SVC_BACKGROUND_RE ]]
+}
+
 # svc_refused_box_empty <bot_dir> <pane_text>
 # Is a bot Claude refused at an empty box, with nothing running? Its box holds a
 # hint ("Once fixed, send a message"), not the bare prompt pane_is_idle looks
@@ -768,7 +778,7 @@ svc_refused_box_empty() {
     region=$(pane_input_region "$text")
     [ -n "$region" ] || return 1
     if pane_is_busy "$text" || pane_is_menu "$text" || pane_is_held "$text" || pane_box_end_held "$text"; then return 1; fi
-    if [[ "$text" == *'Press up to edit queued messages'* ]] || [[ "$region" =~ $_SVC_BACKGROUND_RE ]] \
+    if [[ "$text" == *'Press up to edit queued messages'* ]] || _svc_counts_background "$region" \
         || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
         return 1
     fi
@@ -846,7 +856,7 @@ _svc_stop_look_locked() {
     if pane_is_held "$frame" || pane_box_end_held "$frame"; then printf 'unsent_message'; return 0; fi
     # Under the box only: a hint in it may count tasks too.
     case "$region" in *$'\n'*) region="${region#*$'\n'}" ;; *) region="" ;; esac
-    if [[ "$region" =~ $_SVC_BACKGROUND_RE ]]; then
+    if _svc_counts_background "$region"; then
         pid=$(bot_tmux "$socket" list-panes -t "=$session:" -F '#{pane_pid}' 2>/dev/null) || pid=""
         printf 'background_command\t%s' "$(svc_background_name "$pid")"
         return 0
