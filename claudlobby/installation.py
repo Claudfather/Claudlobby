@@ -1655,6 +1655,24 @@ def _check_maintenance(installation: Installation, *, native=False) -> dict | No
             raise InstallationError("maintenance record has an unsupported schema")
         if payload["maintenance"]:
             raise InstallationError("maintenance is active; use host update status or recovery")
+        if native and payload["phase"] == "restore" and payload.get("update_intent"):
+            # A reboot can reload a resident service before the restore loop
+            # runs. Check shared access at actual launch, even after a lost reply.
+            current = _committed_snapshot(installation)
+            if not payload["config_committed"] or current != payload["candidate_config"]:
+                raise FencedError("startup requires the approved publication")
+            for output in current["owned_outputs"]:
+                path = Path(output["target"])
+                if path.name != "access.json":
+                    continue
+                try:
+                    with open(_path(path), "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+                        mode = os.fstat(stream.fileno()).st_mode
+                        if not stat.S_ISREG(mode) or output["state"] != {
+                                "kind": "file", "mode": stat.S_IMODE(mode), "sha256": hashlib.sha256(stream.read()).hexdigest()}:
+                            raise FencedError("channel access changed during restore; inspect the original update")
+                except OSError as exc:
+                    raise FencedError("cannot verify channel access during restore") from exc
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
         return payload

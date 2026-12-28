@@ -613,16 +613,17 @@ def test_mission_resume_preserves_a_new_edit_after_publication(tmp_path, monkeyp
     assert manifest.read_bytes() == (later if snapshot_committed else reviewed)
 
 
-@pytest.mark.parametrize("cut", ["before", "after", "restoring"])
-def test_software_publication_keeps_later_edits_and_refuses_changed_access(initial_store, monkeypatch, cut):
+@pytest.mark.parametrize("intent,cut", [("software", "before"), ("software", "after"), ("software", "restoring"),
+                                       ("settings", "after"), ("settings", "restoring")])
+def test_software_publication_keeps_later_edits_and_refuses_changed_access(initial_store, monkeypatch, intent, cut):
     """A lost commit reply skips before_replace. The saved journal must still match the live files."""
     import sys
-    from claudlobby import active_config, config_install, config_evidence
+    from claudlobby import active_config, config_install, config_evidence, installation
     from claudlobby.config_plan import ConfigPlanBuilder, _digest, _json
 
     store, root = initial_store, initial_store.root
     manifest, projects, access = root / "fleet.yaml", root / "projects.yaml", root / "access.json"
-    manifest.write_text("pending model")
+    manifest.write_text("pending model" if intent == "software" else "published model")
     access.write_bytes(b"approved access")
     access.chmod(0o600)
     builder = ConfigPlanBuilder(root, ("sample",), effects={})
@@ -635,16 +636,18 @@ def test_software_publication_keeps_later_edits_and_refuses_changed_access(initi
     proof = dict.fromkeys(config_evidence._CATEGORIES, "1" * 64)
     proof["declarations"] = _digest(_json({"sample": sources}))
     basis = {"publication": "previous", "revision": "a" * 40, "settings": proof, "restart_notice": False}
-    builder.effects.update(update_intent="software", published_review=basis, settings_proof=proof,
+    if intent == "software":
+        builder.effects["published_review"] = basis
+    builder.effects.update(update_intent=intent, settings_proof=proof,
                            restart_notice=False, bot_paths={"sample/bot": ["bot", str(access)]},
                            fleet_sources={"sample": sources}, fleet_manifests={"sample": str(manifest)})
-    rendered = builder.freeze("b" * 40)
+    rendered = builder.freeze("b" * 40 if intent == "software" else basis["revision"])
     monkeypatch.setattr(active_config, "_validate_snapshot", lambda *_: {})
     candidate = active_config.snapshot_from_plan(rendered, store.installation, rendered.revision, supervision={})
     previous = dict(candidate, revision=basis["revision"], fingerprint=basis["publication"])
     active_config.publish_current_config(previous, installation=store.installation, expected_previous=None)
     store.record.update(phase="environment", maintenance=True, git_complete=True, initialize=False,
-                        update_intent="software", publication_basis=basis, before=basis["revision"],
+                        update_intent=intent, publication_basis=basis, before=basis["revision"],
                         target=rendered.revision, candidate_config=candidate, previous_config=previous["fingerprint"],
                         config_fingerprint=rendered.fingerprint, host_interpreter=sys.executable,
                         dependencies={"environment_complete": True})
@@ -655,13 +658,17 @@ def test_software_publication_keeps_later_edits_and_refuses_changed_access(initi
     monkeypatch.setattr(operation, "install_updater", lambda *_a, **_k: None)
     monkeypatch.setattr(operation, "restore_private_modes", lambda *_: None)
     config_install.prepare_publication(rendered, store)
-    manifest.write_text("another edit")
-    projects.write_text("another project")
+    if intent == "software":
+        manifest.write_text("another edit")
+        projects.write_text("another project")
     save = store.save
 
     def interrupt(value):
         if value["phase"] == "restore":
-            raise InterruptedError("lost reply")
+            if cut == "restoring":
+                access.write_bytes(b"other")
+            else:
+                raise InterruptedError("lost reply")
         save(value)
 
     with monkeypatch.context() as patch:
@@ -674,10 +681,18 @@ def test_software_publication_keeps_later_edits_and_refuses_changed_access(initi
             with pytest.raises(InterruptedError):
                 operation.publish_operation(store)
         else:
+            patch.setattr(store, "save", interrupt)
             operation.publish_operation(store)
-    access.write_bytes(b"other")
+    if intent == "settings":
+        manifest.write_text("another edit")
+        projects.write_text("another project")
+    if cut != "restoring":
+        access.write_bytes(b"other")
     pending = store.load()
-    assert pending["maintenance"] is (cut != "restoring")
+    if cut == "restoring":
+        (root / "state/update.json").write_text(json.dumps(dict(pending, schema=1)))
+        with pytest.raises(installation.FencedError, match="channel access changed"):
+            installation._check_maintenance(store.installation, native=True)
     with pytest.raises(config_install.ConfigInstallError, match="foreign configuration"):
         if cut == "restoring":
             operation.restore_operation(store, None)
@@ -686,9 +701,16 @@ def test_software_publication_keeps_later_edits_and_refuses_changed_access(initi
     assert access.read_bytes() == b"other" and store.load() == pending
     assert active_config.read_current_config(root, installation=store.installation) == (
         previous if cut == "before" else candidate)
+    if cut == "restoring":
+        access.unlink()
+        with pytest.raises(installation.FencedError, match="cannot verify channel access"):
+            installation._check_maintenance(store.installation, native=True)
     access.write_bytes(b"approved access")
+    access.chmod(0o600)
     result = operation.publish_operation(store)
     assert result["phase"] == "restore" and not result["maintenance"]
+    if cut == "restoring":
+        assert installation._check_maintenance(store.installation, native=True)["request_id"] == pending["request_id"]
     assert result["request_id"] == pending["request_id"]
     assert result["candidate_config"]["fleets"]["sample"]["fleet"] == "published model"
     assert manifest.read_text() == "another edit" and projects.read_text() == "another project"
@@ -1185,7 +1207,7 @@ def test_software_publication_checks_even_without_a_review_hold(initial_store, m
             rows.reverse()
         else:
             rows[0]["switch"] = "off"
-        with pytest.raises(UpdateError, match="native service intent"):
+        with pytest.raises(operation.ConfigInputChanged, match="native service intent"):
             operation.verify_prepared_update(store, adapter)
     else:
         reason = {"switch": "a switch changed", "sibling": "fleet declarations changed",
@@ -1523,7 +1545,7 @@ def test_scheduled_linux_command_survives_a_tick_between_approval_and_stop(chang
                   consumers={"pulse.service": {"intent": original}}, service_order=["pulse.service"])
     rows = [dict(original, properties=(("ExecStart", after),))]
     if change:
-        with pytest.raises(UpdateError, match="changed"):
+        with pytest.raises(operation.ConfigInputChanged, match="changed"):
             operation._verify_native_scope(frozen, rows, "changed")
     else:
         operation._verify_native_scope(frozen, rows, "changed")
