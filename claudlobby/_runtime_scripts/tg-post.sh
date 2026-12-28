@@ -22,11 +22,9 @@ install_error_trap ""
 MSG="${1:?Usage: tg-post.sh <message>}"
 CHAT_ID="${TELEGRAM_GROUP_CHAT_ID:-}"
 STATE_DIR="${TELEGRAM_STATE_DIR:-$HOME/.claude/channels/telegram}"
-# An unprovisioned channel dir (no .env) must not silently mute the post: fall
-# back to the default channel's token. This applies to EVERY caller — the
-# message goes out under the default sender identity rather than not at all —
-# so leave a breadcrumb when it happens.
-if [ ! -f "$STATE_DIR/.env" ] && [ -f "$HOME/.claude/channels/telegram/.env" ]; then
+# A published sweep must keep its selected sender even on failure.
+# Other callers can still use the default channel when their own has no .env.
+if [ -z "${CLAUDLOBBY_SWEEP_GENERATION:-}" ] && [ ! -f "$STATE_DIR/.env" ] && [ -f "$HOME/.claude/channels/telegram/.env" ]; then
   echo "tg-post: no .env in $STATE_DIR — falling back to the default channel token" >&2
   STATE_DIR="$HOME/.claude/channels/telegram"
 fi

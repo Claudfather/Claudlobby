@@ -5,6 +5,7 @@ Pass `--strict` to make warnings into errors (CI-friendly).
 """
 
 from __future__ import annotations
+import io
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from .config import (
     _RETIRED_BOT_NOTES,
     _RETIRED_OBSERVABILITY_KEYS,
     _PROJECT_VALIDATION_KEYS,
+    _project_document,
     _qualified_repo,
     GITHUB_APP_ENV_VARS,
     AlertSender,
@@ -2138,7 +2140,7 @@ def _validate_sweep_audit_types(audit_types: list[str], report: ValidationReport
             )
 
 
-def _manifest_leading_comment(fleet_yaml: Path) -> str:
+def _manifest_leading_comment(fleet_yaml: Path, published=None) -> str:
     """The run of `#` lines at the top of a manifest, before any YAML.
 
     Read as TEXT rather than through yaml.safe_load, because a comment is
@@ -2147,7 +2149,7 @@ def _manifest_leading_comment(fleet_yaml: Path) -> str:
     """
     out: list[str] = []
     try:
-        with fleet_yaml.open() as f:
+        with (fleet_yaml.open() if published is None else io.StringIO(published[fleet_yaml]["fleet"])) as f:
             for line in f:
                 stripped = line.strip()
                 if not stripped:
@@ -2162,7 +2164,7 @@ def _manifest_leading_comment(fleet_yaml: Path) -> str:
     return "\n".join(out)
 
 
-def _fleet_repo_claims(fleet_dir: Path) -> tuple[set[str], bool]:
+def _fleet_repo_claims(fleet_dir: Path, published=None) -> tuple[set[str], bool]:
     """Every repo a fleet claims, as ``org/repo``, read from its own files.
 
     The union of its ``projects.yaml`` repos and the ``scope.repos`` of its
@@ -2179,8 +2181,10 @@ def _fleet_repo_claims(fleet_dir: Path) -> tuple[set[str], bool]:
     """
     claims: set[str] = set()
     fleet_yaml = fleet_dir / "fleet.yaml"
+    if published is not None and fleet_yaml not in published:
+        raise ValueError("a local fleet is outside the published roster")
     try:
-        doc = yaml.safe_load(fleet_yaml.read_text()) or {}
+        doc = yaml.safe_load(fleet_yaml.read_text() if published is None else published[fleet_yaml]["fleet"]) or {}
     except (OSError, yaml.YAMLError):
         return claims, False
     if not isinstance(doc, dict):
@@ -2214,7 +2218,10 @@ def _fleet_repo_claims(fleet_dir: Path) -> tuple[set[str], bool]:
     # through the same normaliser anyway so an unqualified entry there is
     # not silently a different repo from the same name in scope.
     try:
-        for project in load_projects(fleet_dir / "projects.yaml").values():
+        path = fleet_dir / "projects.yaml"
+        projects = (load_projects(path) if published is None else
+                    _project_document(path, yaml.safe_load(published[fleet_yaml]["projects"] or "")))
+        for project in projects.values():
             for repo in project.repos:
                 claims.add(_qualified_repo(repo, None))
     except (OSError, yaml.YAMLError, ValueError):
@@ -2257,6 +2264,7 @@ def _validate_goal_binding(
     paths: Paths,
     report: ValidationReport,
     doors: list | None = None,
+    published=None,
 ) -> None:
     """The three gaps that let a fleet ship with no goal binding at all.
 
@@ -2306,7 +2314,7 @@ def _validate_goal_binding(
             # every run and train them to ignore the real disclosure.
             if not (fleet_dir / "fleet.yaml").is_file():
                 continue
-            theirs, readable = _fleet_repo_claims(fleet_dir)
+            theirs, readable = _fleet_repo_claims(fleet_dir, published)
             if not readable:
                 report.warn(
                     "overlap-unchecked",
@@ -2327,7 +2335,7 @@ def _validate_goal_binding(
 
     # --- a DRAFT manifest that has already shipped -------------------------
     if paths.fleet_dir:
-        header = _manifest_leading_comment(paths.fleet_yaml)
+        header = _manifest_leading_comment(paths.fleet_yaml, published)
         if "DRAFT" in header:
             bots_dir = paths.fleet_dir / "runtime" / "bots"
             composed = (
@@ -2985,6 +2993,7 @@ def _note_sandbox_off(fleet: FleetConfig, report: ValidationReport) -> None:
 
 def validate(
     fleet: FleetConfig, paths: Paths, *, migration_reader: MigrationReader | None = None,
+    published: dict[Path, dict] | None = None,
 ) -> ValidationReport:
     """Validate a fleet against the library (env vars, MCP refs, scopes); returns a ValidationReport."""
     report = ValidationReport()
@@ -3031,7 +3040,7 @@ def validate(
     _validate_sweep(fleet, report)
     _validate_reserved_env(fleet, report)
     _validate_projects(fleet, paths, report)
-    _validate_goal_binding(fleet, paths, report, doors=_ign_doors)
+    _validate_goal_binding(fleet, paths, report, doors=_ign_doors, published=published)
     _validate_cross_fleet_collisions(fleet, paths, report)
     _validate_library_frontmatter(paths, report)
     _validate_library_requires(paths, report)
@@ -3040,13 +3049,13 @@ def validate(
         report.warn("connectors-unread", f"{unread} is not read: a fleet's own files for a service belong in "
                     "library/mcp/<name>.json and library/integrations/<name>.md")
     _validate_mcp_packages(fleet, paths, report)
-    _validate_isolation(fleet, paths, report)
+    _validate_isolation(fleet, paths, report, published=published)
     _note_sandbox_off(fleet, report)
 
     return report
 
 
-def _validate_isolation(fleet: FleetConfig, paths: Paths, report: ValidationReport) -> None:
+def _validate_isolation(fleet: FleetConfig, paths: Paths, report: ValidationReport, *, published=None) -> None:
     """For every bot with shared-config isolation on (#1665 Layer 0b): say
     where its rules fall short, and name every composed file that tells it to
     read ``~/.env`` itself.
@@ -3064,7 +3073,7 @@ def _validate_isolation(fleet: FleetConfig, paths: Paths, report: ValidationRepo
         return
     shared = _Fold()
     home = Path.home()
-    roster = host_roster(fleet, paths, home=home)
+    roster = host_roster(fleet, paths, home=home, published=published)
     for bot in armed:
         for note in layer0b(bot, fleet, paths, home=home, roster=roster).notes:
             shared.add("isolation-gap", f"shared-config isolation: {note}", bot.bot_id)

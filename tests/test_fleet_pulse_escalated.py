@@ -90,9 +90,11 @@ def _pulse_with_socket(root, libdir, *, fleet, scratch_plane_env, socket, **extr
 
 
 def _scene(tmp_path):
-    """One declared bot holding one dispatched row, and the plane behind it."""
+    """The published manager w2 and worker w1, with one dispatch to w1."""
     root = plane_root(tmp_path)
     paths = _paths(root)
+    (paths.runtime_bots / "w2").mkdir(parents=True, exist_ok=True)
+    (paths.runtime_bots / "w2" / "bot.conf").write_text("TMUX_SOCKET=esc-none-w2\n")
     (paths.runtime_bots / "w1" / "data").mkdir(parents=True, exist_ok=True)
     (paths.runtime_bots / "w1" / "bot.conf").write_text("TMUX_SOCKET=esc-none-w1\n")
     (root / "tmux").mkdir()
@@ -323,7 +325,8 @@ claudlobby_cli() {
     assert got == [
         # f's two bursts, as one message: a sweep sends every cause over its threshold
         # together, each still debounced by its own marker (#2243)
-        ["FLEET ALERT: session_missing on 1 bots (w1); bridge_down on 1 bots (w1). "
+        # Both of f's published sessions are absent. Only its worker lost the bridge.
+        ["FLEET ALERT: session_missing on 2 bots (w1 w2); bridge_down on 1 bots (w1). "
          f"Check {F} fleet health immediately."],
         [],                  # g below threshold for every type: clears ONLY its own markers...
         [],                  # ...so f's are still inside their window

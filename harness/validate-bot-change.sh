@@ -33,9 +33,9 @@ fi
 
 # --- Per-bot socket isolation (mirror production) ----------------------------
 # Each bot now runs its OWN tmux server. The scripts under test resolve a bot's
-# socket via tmux_socket_for_bot(); for these hand-written bot.confs (BOT_SERVICE
-# left empty) that resolves to the F2 test-harness fallback "tmux-<dir-slug>",
-# which only applies when FLEET_NAME is unset — so unset it here. Then shadow
+# socket via tmux_socket_for_bot(). The published pulse sets FLEET_NAME, so
+# give it the exact worker and manager sockets. Unset FLEET_NAME here for
+# the standalone scenes that use the tmux-<dir-slug> fallback. Then shadow
 # `tmux` so every session op in THIS harness lands on that session's private
 # server (-L tmux-<name>), matching what the scripts resolve. The scripts call
 # "$_TMUX_BIN" in their own subprocesses, so this function never affects them.
@@ -543,7 +543,9 @@ cat > "$BOT_DIR/bot.conf" <<CONF
 BOT_NAME="$BOT"
 BOT_ID="$BOT"
 BOT_SERVICE=""
+TMUX_SOCKET="$(vsock "$BOT")"
 MANAGER_TMUX="$MGR"
+MANAGER_TMUX_SOCKET="$(vsock "$MGR")"
 OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD=1
 TELEGRAM_BOT_HANDLE="$BOT"
 OBSERVABILITY_BRIDGE_DOWN_GRACE=0
