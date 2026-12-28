@@ -738,7 +738,8 @@ def test_config_apply_reviews_the_frozen_edits_and_declines_only_that_request(tm
     assert case.dispatches == runs
 
 
-def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("cut", ["close_untouched_update", "_put_back_replaced"])
+def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch, capsys, cut):
     import yaml
     from claudlobby.active_config import read_current_config
     from tests.test_update_addition import _boots_again, _computer
@@ -786,8 +787,9 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
         assert args.expected_request == request
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(git_update, "_follow_progress", disconnect)
-    code, answer = run("host", "update", "continue", "--expected-request", request, "--approve", review["review"])
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_follow_progress", disconnect)
+        code, answer = run("host", "update", "continue", "--expected-request", request, "--approve", review["review"])
     assert code == 130 and answer["request_id"] == request and answer["next"] == "inspect"
     assert case.dispatches == runs + [request] and "connectors" not in case.trace
     assert git_update.healthy_done(case.run_job())
@@ -798,15 +800,19 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     assert record["request_id"] == request
     # Interrupt a new no-op while closing it. The retained predecessor is not this reply.
     with monkeypatch.context() as patch:
-        def interrupt(_store):
+        def interrupt(*_args):
             raise KeyboardInterrupt
-        patch.setattr(git_update, "close_untouched_update", interrupt)
+        patch.setattr(git_update, cut, interrupt)
         code, interrupted = run("config", "apply")
     closing = read_update(case.installation)["request_id"]
     assert code == 130 and interrupted["request_id"] == closing and closing != request
     assert interrupted["revision"] == previous["revision"] and interrupted["next"] == "inspect"
     receipt = git_update._read_closed(case.root / "state", closing)
-    assert git_update._closing_view(receipt)["next"].endswith("--expected-request " + closing)
+    code, frame = run("host", "update", "status", "--progress", "--expected-request", closing)
+    assert code == 6 and frame["request_id"] == closing
+    assert (frame["state"], frame["next"]) == ("interrupted", "continue")
+    assert frame["stopped"] == git_update._closing_view(receipt)["message"]
+    assert "--expected-request " + closing in frame["stopped"]
     code, closed = run("host", "update", "continue", "--expected-request", closing)
     assert code == 6 and closed["request_id"] == closing and closed["next"] == "review"
     assert read_update(case.installation)["request_id"] == request

@@ -6352,8 +6352,6 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
         except _READ_ERRORS:
             pass
     frame = progress_view(record, observation, _point(), summary=summary)
-    if frame["stopped"] and (closing := closing_update(store, record)) is not None:
-        frame["stopped"] = _closing_view(closing)["message"]
     if not browser and frame["state"] == "healthy":
         # Reserve the end of the CLI budget for the request stamp below.
         remaining = signal.getitimer(signal.ITIMER_REAL)[0] if bind else 0
@@ -6377,6 +6375,13 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
     if stamp != update_record_stamp(installation):
         record, stamp = read(), None
         frame = progress_view(record, None, _point())
+    # A closing receipt outlives the review hold. Until its predecessor is
+    # restored, only continuing the same request can finish cleanup.
+    preparing = record and record.get("update_intent") == "settings" and not record.get("job_dispatch")
+    if (preparing or frame["stopped"]) and (closing := closing_update(store, record)) is not None:
+        frame["stopped"] = _closing_view(closing)["message"]
+        if preparing:
+            frame.update(state="interrupted", next="continue")
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
     if settings and frame["state"] == "health_issues":
