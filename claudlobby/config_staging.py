@@ -332,6 +332,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     source_digests = {}
     accounts = {}
     charters = {}
+    copied_voices = set()
     restore_levels = set()
     levels, tier_order = {}, {}
 
@@ -395,6 +396,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                                     "before updating") from exc
             if bot.voice and (voice := paths.find_voice_file(bot.voice)):
                 builder.input(voice)
+                if not voice.is_relative_to(paths.base_voices):
+                    copied_voices.add(os.path.abspath(voice))
         # Before the checks, which read these files too and would refuse in other words.
         resolve(paths, fleet.name, map(paths.bot_runtime, fleet.bots))
         report = validate(context.fleet, paths, migration_reader=migration_reader, published=published)
@@ -493,12 +496,11 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
     from .config_evidence import compare_settings, settings_proof
     if update_intent == "settings":
-        # Only copied overlay bytes may change. Workers read the charter by its original path.
+        # Local voices can also live beside the declaration, outside the overlay directories.
         overlays = [d for c in contexts for d in
                     (c.paths.overlay_library, c.paths.legacy_overlay_voices, c.paths.overlay_templates)]
         authored = {path for path in builder.inputs if any(Path(path).is_relative_to(d) for d in overlays)}
-        authored.difference_update(map(os.path.abspath, charters.values()))
-        builder.effects["settings_sources"] = sorted(authored)
+        builder.effects["settings_sources"] = sorted(authored | copied_voices)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
     if published is not None:

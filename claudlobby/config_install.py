@@ -558,11 +558,12 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
         omit = set(shared)
         omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
         # Host jobs (including restart notice) were rendered from the same snapshot.
-        # A selected account policy is always live, even if paths overlap.
         if plan.effects["update_intent"] == "settings":
             omit.update(plan.effects.get("settings_sources", ()))
             omit.add(plan.effects.get("host_policy_path"))
-        omit.difference_update(plan.effects.get("restore_accounts", {}).values())
+        # Live inputs take precedence even when the same file also supplies copied settings.
+        for role in ("restore_accounts", "restore_charters"):
+            omit.difference_update(map(os.path.abspath, plan.effects.get(role, {}).values()))
         replace(plan, inputs={key: row for key, row in plan.inputs.items() if key not in omit},
                 changes=()).check_inputs()
     return directory, journal, persist

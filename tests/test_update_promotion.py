@@ -1116,9 +1116,11 @@ def test_config_apply_does_not_publish_an_edit_after_the_preview(tmp_path, monke
     assert case.dispatches == before
 
 
-@pytest.mark.parametrize("live_charter", [False, True])
+@pytest.mark.parametrize("live_charter", [None, "library/charter.md", "fleet.yaml"])
 def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, monkeypatch, live_charter):
+    import yaml
     from claudlobby.active_config import read_current_config
+    from claudlobby.config_plan import ConfigInputChanged
     from tests.test_update_addition import _boots_again, _computer
 
     case = _computer(tmp_path, monkeypatch, owner="on")
@@ -1130,14 +1132,16 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     local_rule = manifest.parent / "library/guardrails/local.md"
     local_rule.parent.mkdir(parents=True, exist_ok=True)
     local_rule.write_text("# Local rule\nApproved wording.\n")
-    pending = manifest.read_bytes() + b"\n# approved settings\n"
+    proposal = yaml.safe_load(manifest.read_bytes())
+    voice = manifest.parent / "custom.md"
+    voice.write_text("## Voice: Example\nReviewed voice.\n")
+    proposal["fleet"]["bots"]["engineer"]["voice"] = voice.name
     if live_charter:
-        import yaml
-        charter = manifest.parent / "library/charter.md"
-        charter.write_text("# Charter\nReviewed mission.\n")
-        proposal = yaml.safe_load(pending)
-        proposal["fleet"].update(mission="Reviewed mission.", mission_file="library/charter.md")
-        pending = yaml.safe_dump(proposal).encode()
+        charter = manifest.parent / live_charter
+        if charter != manifest:
+            charter.write_text("# Charter\nReviewed mission.\n")
+        proposal["fleet"].update(mission="Reviewed mission.", mission_file=live_charter)
+    pending = yaml.safe_dump(proposal).encode()
     manifest.write_bytes(pending)
     runs = list(case.dispatches)
     with pytest.raises(UpdateError, match="separate local operation"):
@@ -1162,11 +1166,29 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
 
     next_host = case.settings.read_bytes() + b"    update-restart-notice:\n      enroll: false\n"
 
+    if live_charter == "fleet.yaml":
+        # A live charter still needs the final check even when its declaration was copied.
+        record_changes = update_operation._record_changed_teams
+
+        def edit_after_launch(store, record, current):
+            record_changes(store, record, current)
+            manifest.write_bytes(later)
+
+        monkeypatch.setattr(update_operation, "_record_changed_teams", edit_after_launch)
+        with pytest.raises(ConfigInputChanged, match="fleet.yaml"):
+            case.run_job()
+        retained = read_update(case.installation)
+        assert retained["phase"] == "restore" and retained["config_committed"]
+        assert retained["request_id"] == request and manifest.read_bytes() == later
+        return
+
     def edit_after_stops(plan, store):
         assert store.load()["maintenance"]
         manifest.write_bytes(later)
         case.settings.write_bytes(next_host)
         local_rule.write_text("# Local rule\nLater wording.\n")
+        if not live_charter:
+            voice.write_text("## Voice: Example\nLater voice.\n")
         if live_charter:
             assert set(plan.effects["restore_charters"].values()) == {str(charter)}
             charter.write_text("# Charter\nLater mission.\n")
@@ -1175,7 +1197,6 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     monkeypatch.setattr(update_operation, "apply_publication", edit_after_stops)
     if live_charter:
         # Workers read this authored path, even when it is inside a copied overlay.
-        from claudlobby.config_plan import ConfigInputChanged
         with pytest.raises(ConfigInputChanged, match="charter.md"):
             case.run_job()
         retained = read_update(case.installation)
@@ -1189,6 +1210,9 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     assert current["fleets"]["web-app"]["fleet"] == pending.decode()
     assert manifest.read_bytes() == later and case.settings.read_bytes() == next_host
     assert "Later wording" in local_rule.read_text()
+    assert "Later voice" in voice.read_text()
+    instructions = (manifest.parent / "runtime/bots/engineer/CLAUDE.md").read_text()
+    assert "Reviewed voice" in instructions and "Later voice" not in instructions
     assert read_update(case.installation)["restart_notice"]["on"] is True
 
 
