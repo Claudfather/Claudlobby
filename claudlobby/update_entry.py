@@ -15,7 +15,7 @@ import threading
 import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
-                         _notice_incomplete,
+                         _notice_incomplete, healthy_done,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .installation import read_installation
@@ -29,7 +29,8 @@ def _retire_completed_render(store, adapter=None, *, require_basis=False):
         raise UpdateError("pending update render must be retained")
     # Save this generation's evidence in the same write as the retirement
     # intent. An interrupted retirement must never depend on a deleted blob.
-    if (record.get("config_committed") and not record.get("render_retirement")
+    # An earlier stage error cannot confer proof, even when retirement clears it.
+    if (healthy_done(record) and not record.get("render_retirement")
             and (store.work / "render").exists() and adapter is not None):
         from .active_config import read_current_config
         from .config_plan import read_rendered
