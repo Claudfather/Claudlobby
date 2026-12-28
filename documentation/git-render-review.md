@@ -31,3 +31,9 @@ The operator approves the render. After checking live consumers, the updater rec
 To decline a held proposal before consent, replace the decision file with an object containing only `purpose` set to `decline-git-render-v1`, the exact `request_id`, `target` and `render`. Continue the request. The command reports refusal and retains the declined fingerprint in `declined_render`. Confirm that the request ended with no committed configuration or dispatch before preparing a replacement. A browser action that requires the last successful update may remain unavailable until the next update succeeds.
 
 On an enrolled installation a mission edit also goes through review. If the mission inputs change during review, the updater can refuse the mission rather than prepare a different edit. Inspect its original request before another attempt.
+
+## Approval for a separate software or settings change
+
+An update with `update_intent` in its full record has a narrower contract. A software change uses the last verified publication, including inherited settings. A settings change uses the installed revision and requires explicit confirmation. The existing canary requirement still applies in both cases. The public commands for choosing these operations are separate work.
+
+For these requests only, compare the service order and effects with the reviewed plan. Include one more field in the approval object. Set `effects` to the exact `review_effects` digest from the held record. It binds the selection, source receipt, previous publication, render and ordered service effects, including parking. A decision for just the render cannot authorize this operation. A stale or withdrawn proposal needs fresh review. Keep the existing decision format for requests without `update_intent`.

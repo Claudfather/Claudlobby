@@ -531,3 +531,172 @@ def test_unreadable_bot_level_during_review_keeps_the_team_running(tmp_path, mon
     blocked = read_update(case.installation)
     assert blocked["request_id"] == held["request_id"] and not blocked["finalized"]
     assert case.native.states == states and case.dispatches == runs
+
+
+def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatch):
+    from claudlobby.active_config import read_current_config
+
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    target = case.add_target()
+    old = read_current_config(case.root, installation=case.installation)
+    manifest = Path(old["fleets"]["web-app"]["manifest"])
+    import yaml
+    authored = yaml.safe_load(manifest.read_bytes())
+    bots = authored["fleet"]["bots"]
+    bots["engineer"]["model"] = "haiku"
+    bots["lead"]["guardrails"] = ["no-push-main"]
+    pending = yaml.safe_dump(authored).encode()
+    manifest.write_bytes(pending)
+    runs = list(case.dispatches)
+    case.trace.clear()
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    held = read_update(case.installation)
+    assert held["publication_basis"]["publication"] == old["fingerprint"]
+    assert held["update_intent"] == "software" and "connectors" not in case.trace
+    assert case.dispatches == runs and not held["maintenance"]
+    with pytest.raises(UpdateError, match="original request"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    assert read_update(case.installation) == held
+    _review(directory, held)
+    with pytest.raises(UpdateError, match="canary approval differs"):
+        git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])
+    decision = _review(directory, held, effects=held["review_effects"])
+    git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])
+    (directory / "decision.json").unlink()
+    assert case.dispatches == runs + [held["request_id"]]
+    done = case.run_job()
+    assert done["promotion"] == decision and git_update.healthy_done(done)
+    active = read_current_config(case.root, installation=case.installation)
+    assert active["revision"] == target and active["fleets"] == old["fleets"]
+    assert manifest.read_bytes() == pending
+
+
+def test_software_preparation_refusal_then_notice_only_recovery(tmp_path, monkeypatch):
+    from claudlobby import update_entry, update_job
+    from claudlobby.active_config import read_current_config
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    target = case.add_target()
+    before = read_current_config(case.root, installation=case.installation)
+    manifest = Path(before["fleets"]["web-app"]["manifest"])
+    pending = manifest.read_bytes() + b"\n# pending before preparation\n"
+    manifest.write_bytes(pending)
+    runs = list(case.dispatches)
+    old = read_update(case.installation)
+
+    def refuse(*args):
+        raise UpdateError("candidate cannot retain these settings")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_entry, "_render_candidate", refuse)
+        with pytest.raises(UpdateError, match="cannot retain"):
+            git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    kept = read_update(case.installation)
+    assert kept["request_id"] == old["request_id"]
+    assert kept["retired_basis"]["publication"] == before["fingerprint"]
+    assert not kept["maintenance"] and case.dispatches == runs
+    assert manifest.read_bytes() == pending
+
+    git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    request = read_update(case.installation)["request_id"]
+    assert case.dispatches == runs + [request]
+
+    class Cut(BaseException):
+        pass
+
+    def cut(*args, **kwargs):
+        raise Cut
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_job, "set_restart_notice", cut)
+        with pytest.raises(Cut):
+            case.run_job()
+    interrupted = read_update(case.installation)
+    assert interrupted["phase"] == "done" and not git_update.healthy_done(interrupted)
+    for other in ({"update_intent": "settings"}, {"target": target}):
+        with pytest.raises(UpdateError, match="original request"):
+            git_update.apply_or_continue(case.installation, **other)
+    assert read_update(case.installation) == interrupted
+    case.job_state = "running"
+    assert git_update.apply_or_continue(case.installation, expected_request_id=request)["job"]["dispatch"] == "attached"
+    case.job_state = "inactive"
+    assert read_update(case.installation) == interrupted
+    done = git_update.apply_or_continue(case.installation, expected_request_id=request)["update"]
+    assert git_update.healthy_done(done) and done["request_id"] == request
+    assert manifest.read_bytes() == pending and case.dispatches == runs + [request]
+    current = read_current_config(case.root, installation=case.installation)
+    assert current["revision"] == target and current["fleets"] == before["fleets"]
+    assert git_update.apply_or_continue(case.installation, target=target, update_intent="software")[
+        "dispatch"] == "nothing_to_do"
+    assert read_update(case.installation) == done and case.dispatches == runs + [request]
+
+
+def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, monkeypatch):
+    from claudlobby.active_config import read_current_config
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    original = read_current_config(case.root, installation=case.installation)
+    manifest = Path(original["fleets"]["web-app"]["manifest"])
+    pending = manifest.read_bytes() + b"\n# approved settings\n"
+    manifest.write_bytes(pending)
+    runs = list(case.dispatches)
+    with pytest.raises(UpdateError, match="separate local operation"):
+        git_update.apply_or_continue(case.installation, target=case.add_target(), update_intent="settings")
+    with pytest.raises(UpdateError, match="settings review"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    held = read_update(case.installation)
+    assert held["before"] == held["target"] == original["revision"]
+    assert not held["maintenance"] and case.dispatches == runs
+    request = held["request_id"]
+    with pytest.raises(UpdateError, match="planned effects"):
+        git_update.review_settings(case.installation, request, "0" * 64, approve=True)
+    assert read_update(case.installation) == held
+    git_update.review_settings(case.installation, request, held["review_effects"], approve=True)
+    git_update.apply_or_continue(case.installation, expected_request_id=request)
+    assert case.dispatches == runs + [request]
+    assert git_update.healthy_done(case.run_job())
+    current = read_current_config(case.root, installation=case.installation)
+    assert current["revision"] == original["revision"]
+    assert current["fleets"]["web-app"]["fleet"] == pending.decode()
+    assert manifest.read_bytes() == pending
+
+
+def test_declined_settings_carry_only_the_previous_publication_into_software(tmp_path, monkeypatch):
+    from claudlobby.active_config import read_current_config
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    active = read_current_config(case.root, installation=case.installation)
+    pending = Path(active["fleets"]["web-app"]["manifest"])
+    edit = pending.read_bytes() + b"\n# declined but still pending\n"
+    pending.write_bytes(edit)
+    target = case.add_target()
+    runs = list(case.dispatches)
+    with pytest.raises(UpdateError, match="settings review"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    hold = read_update(case.installation)
+    with pytest.raises(UpdateError, match="declined"):
+        git_update.review_settings(case.installation, hold["request_id"], hold["review_effects"], approve=False)
+    declined = read_update(case.installation)
+    assert declined["declined_render"] == hold["awaiting_review"]
+    assert case.dispatches == runs and not declined["config_committed"]
+    git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    prepared = read_update(case.installation)
+    assert prepared["publication_basis"] == hold["publication_basis"]
+    assert prepared["request_id"] != hold["request_id"]
+    done = case.run_job()
+    assert git_update.healthy_done(done) and pending.read_bytes() == edit
+    assert read_current_config(case.root, installation=case.installation)["fleets"] == active["fleets"]

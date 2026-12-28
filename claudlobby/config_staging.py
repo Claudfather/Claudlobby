@@ -238,7 +238,7 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
                              package=None, log=lambda message: None,
                              validation_warning=None, declaration_edit=None,
-                             published_review=None) -> RenderedConfiguration:
+                             published_review=None, update_intent=None) -> RenderedConfiguration:
     """Render candidate resources once with final installation paths, without a release seal.
 
     `root` and `package` name the computer itself. The list of teams may be
@@ -255,9 +255,12 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
             or package.source_revision != revision or package.artifact_id):
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
-    return _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
-                                 validation_warning=validation_warning, declaration_edit=declaration_edit,
-                                 published_review=published_review).freeze(revision)
+    _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
+                          validation_warning=validation_warning, declaration_edit=declaration_edit,
+                          published_review=published_review)
+    if update_intent is not None:
+        builder.effects["update_intent"] = update_intent
+    return builder.freeze(revision)
 
 
 def _publication_basis(installation, current, record, *, restart_notice_enrolled):

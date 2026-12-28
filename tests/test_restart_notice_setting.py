@@ -450,9 +450,15 @@ def test_an_update_that_left_a_unit_down_leaves_the_notice_as_it_was(tmp_path, m
     assert record["health_errors"] == {} and notice.exists() is then
 
 
-def test_a_run_that_is_cut_off_before_the_notice_leaves_a_finished_update(tmp_path, monkeypatch):
-    """What puts it in then is the next update, and `host update apply` begins one for it."""
-    case, notice, _request = _set_up(tmp_path, monkeypatch)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_run_that_is_cut_off_before_the_notice(tmp_path, monkeypatch, legacy):
+    """Old records retry on the next update. New ones keep the request until the job is confirmed."""
+    case, notice, request = _set_up(tmp_path, monkeypatch)
+    if legacy:
+        path = case.root / "state/update.json"
+        old = json.loads(path.read_bytes())
+        del old["notice_recovery"]
+        path.write_text(json.dumps(old))
 
     class Cut(BaseException):
         pass
@@ -464,6 +470,15 @@ def test_a_run_that_is_cut_off_before_the_notice_leaves_a_finished_update(tmp_pa
         with pytest.raises(Cut):
             case.run_job()
     record = updater.read_update(case.installation)
+    if not legacy:
+        assert not updater.healthy_done(record) and not notice.exists()
+        assert "notice is incomplete" in updater._restart_notice_failed(record)
+        with pytest.raises(updater.UpdateError, match="original request"):
+            updater.apply_or_continue(case.installation, target=case.add_target())
+        assert updater.read_update(case.installation) == record
+        done = updater.apply_or_continue(case.installation, expected_request_id=request)["update"]
+        assert updater.healthy_done(done) and notice.is_file() and done["request_id"] == request
+        return
     assert updater.healthy_done(record) and not notice.exists()
     assert updater._restart_notice_failed(record).endswith(
         "could not be put in: the update was cut off before that. The next update tries again.")

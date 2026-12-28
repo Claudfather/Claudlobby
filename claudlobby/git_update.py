@@ -431,6 +431,20 @@ def _newest_tested(installation, before, ref, tip, named):
     return before
 
 
+def _source_receipt(installation):
+    """A selection must stay on the source and lock this installation reviewed."""
+    receipt = prepared_source(installation)
+    before = _head(installation)
+    _verify_origin(installation, receipt, before)
+    return _digest(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode())
+
+
+def _verify_origin(installation, receipt, before):
+    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
+            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
+        raise UpdateError("prepared source history or original dependency lock differs")
+
+
 def _fetch_prepared_target(installation, target):
     """Resolve only the preparation's trusted source, before freezing a new update.
 
@@ -440,9 +454,7 @@ def _fetch_prepared_target(installation, target):
     receipt = prepared_source(installation)
     remote, ref = receipt["remote"], receipt["ref"]
     # Bootstrap provenance stays the initial revision after later updates.
-    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
-            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
-        raise UpdateError("prepared source history or original dependency lock differs")
+    _verify_origin(installation, receipt, before)
     # No limit in all: Git itself ends an HTTP transfer in which nothing has moved for a minute.
     # The named version first, so that the ref fetched after it has it.
     own = target is None and _OWN_SOURCE.fullmatch(remote) is not None
@@ -782,6 +794,13 @@ def _promotion_required(installation, record):
     return True
 
 
+def _review_effects(record, fingerprint, scope):
+    """Bind the ordered native plan (including parking) to this exact render."""
+    effects = [record["update_intent"], record["source_receipt"], record["publication_basis"], fingerprint,
+               [[target, scope[target]] for target in record["service_order"]]]
+    return _digest(json.dumps(effects, sort_keys=True, separators=(",", ":")).encode())
+
+
 def _matches_render(approval, record, fingerprint):
     """The reviewer binds the portable evidence to one exact host-local render."""
     return (isinstance(approval, dict)
@@ -791,6 +810,7 @@ def _matches_render(approval, record, fingerprint):
                 "purpose": "approve-git-render-v1", "request_id": record["request_id"],
                 "before": record["before"], "target": record["target"],
                 "lock_sha256": record["dependencies"]["target"], "render": fingerprint,
+                **({"effects": record["review_effects"]} if record.get("update_intent") else {}),
                 "canary_inputs_sha256": approval["canary_inputs_sha256"],
                 "canary_evidence_sha256": approval["canary_evidence_sha256"],
             })
@@ -826,7 +846,7 @@ def _finish_refusal(store, record):
 
 def _decline_if_requested(store, record):
     """A decision can change while preflight runs. Only the exact held proposal may be declined."""
-    if not record.get("awaiting_review"):
+    if not record.get("awaiting_review") or "promotion" not in record:
         return
     try:
         decision = _review_decision(store.installation)
@@ -853,7 +873,8 @@ def _validate(installation, record):
             raise ValueError()
         refused = record.get("mission_refused", False)
         declined = record.get("declined_render")
-        if declined is not None and ("promotion" not in record or not _SHA.fullmatch(declined)
+        if declined is not None and (("promotion" not in record and record.get("update_intent") != "settings")
+                or not _SHA.fullmatch(declined)
                 or record.get("candidate_render") not in (None, declined)
                 or not unconsented_candidate({**record, "phase": "prepare"})
                 or record["phase"] not in {"prepare", "done"}):
@@ -872,10 +893,34 @@ def _validate(installation, record):
         if ((record["maintenance"] and record["phase"] in {"prepare", "quiesce", "restore", "done"})
                 or (not record["maintenance"] and record["phase"] in {"git", "environment", "publish", "migrate"})):
             raise ValueError()
+        if "notice_recovery" in record and record["notice_recovery"] is not True:
+            raise ValueError()
         if type(record.get("finalized", True)) is not bool:
             raise ValueError()
         uuid.UUID(record["request_id"])
-        if "awaiting_review" in record and ("promotion" not in record or not unconsented_candidate(record)
+        if "update_intent" in record:
+            kind = record["update_intent"]
+            basis = record["publication_basis"]
+            if (kind not in ("software", "settings") or not _SHA.fullmatch(record["source_receipt"])
+                    or kind == "settings" and record["before"] != record["target"]
+                    or basis["revision"] != record["before"] or not _SHA.fullmatch(basis["publication"])
+                    or not _SHA.fullmatch(basis["render"]) or not _canonical_request_id(basis["request_id"])
+                    or type(basis["restart_notice"]) is not bool or not basis["settings"]
+                    or not all(_SHA.fullmatch(value) for value in basis["settings"].values())
+                    or any(record.get(k) for k in ("initialization_scope", "conversion_scope", "mission_edit", "addition_scope"))):
+                raise ValueError()
+            if "settings_confirmation" in record and (kind != "settings"
+                    or record["settings_confirmation"] != record["review_effects"]):
+                raise ValueError()
+            if record.get("finalized"):
+                if kind == "settings" and "settings_confirmation" not in record:
+                    raise ValueError()
+                order = record["service_order"]
+                if (not isinstance(order, list) or len(order) != len(record["scope"]) or set(order) != set(record["scope"])
+                        or record["review_effects"] != _review_effects(record, record["config_fingerprint"], record["scope"])):
+                    raise ValueError()
+        if "awaiting_review" in record and (("promotion" not in record and record.get("update_intent") != "settings")
+                or not unconsented_candidate(record)
                 or not _SHA.fullmatch(record["awaiting_review"])
                 or record["awaiting_review"] != record.get("candidate_render")):
             raise ValueError()
@@ -1033,13 +1078,22 @@ def public_mission_outcome(kept):
                                       "dispatch", "failed_stage", "health_errors") if key in kept}
 
 
+def _notice_incomplete(record):
+    """Only a capable request owns this last, separately acknowledged effect."""
+    if not (record and record.get("notice_recovery") and record["phase"] == "done"
+            and "restart_notice" in record and record.get("config_committed") and record.get("health_errors") == {}):
+        return False
+    notice = record.get("restart_notice") or {}
+    return notice.get("job") != ("in place" if notice.get("on") else "off")
+
+
 def healthy_done(record):
     """A finished update that ended cleanly: done, out of maintenance, its configuration
     committed, no health error and no stage error. Reads only the record it is given."""
     return (isinstance(record, dict) and record.get("phase") == "done"
             and type(record.get("health_errors")) is dict and not record["health_errors"]
             and record.get("maintenance") is False and record.get("config_committed") is True
-            and record.get("stage_error") is None)
+            and record.get("stage_error") is None and not _notice_incomplete(record))
 
 
 def settled_update(record):
@@ -1124,12 +1178,18 @@ class UpdateStore:
         _validate(self.installation, record)
         # A run saves hundreds of times. When the file holds what this lock wrote last, `current` lacks only `_LARGE`.
         current = read_update(self.installation, written=self._written)
-        if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
+        if (current is not None and current["phase"] == "done" and record["phase"] == "prepare"
+                and (current.get("health_errors") or _notice_incomplete(current))):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
             if ("promotion" in current and "promotion" not in record
                     or current.get("finalized", True) and current.get("promotion") != record.get("promotion")):
                 raise UpdateError("frozen promotion policy or approval changed")
+            if (current.get("update_intent") and current.get("awaiting_review")
+                    and not record.get("awaiting_review") and not record.get("finalized")):
+                # A withdrawn grant or changed input burns this request's approval,
+                # even when the old file later reappears byte for byte.
+                record["declined_render"] = current["awaiting_review"]
             if current.get("declined_render") and current["declined_render"] != record.get("declined_render"):
                 raise UpdateError("frozen promotion refusal changed")
             if any(current.get(key) != record.get(key) for key in ("mission_edit", "settled_before")):
@@ -1139,11 +1199,12 @@ class UpdateStore:
                     or current.get("addition_scope") != record.get("addition_scope")
                     or "initialize" in current and current["initialize"] != record.get("initialize")):
                 raise UpdateError("frozen initialization intent changed")
-            for key in ("request_id", "before", "target"):
-                if current[key] != record[key]:
+            for key in ("request_id", "before", "target", "update_intent", "publication_basis", "source_receipt"):
+                if current.get(key) != record.get(key):
                     raise UpdateError("frozen update intent changed")
             if current.get("finalized", True):
-                if (not record.get("finalized", True) or any(current[key] != record[key]
+                if (current.get("notice_recovery") != record.get("notice_recovery")
+                        or not record.get("finalized", True) or any(current[key] != record[key]
                         for key in ("config_fingerprint", "scope"))):
                     raise UpdateError("frozen update consent changed")
             elif record.get("finalized", True) and (current["phase"] != "prepare" or record["phase"] != "prepare"):
@@ -1184,7 +1245,7 @@ class UpdateStore:
 
     def prepare_target(self, target_commit, *, request_id, lock_path="requirements-runtime.lock",
                        initialization_scope=None, conversion_scope=None, addition_scope=None, mission_edit=None,
-                       settled_before=True):
+                       settled_before=True, update_intent=None, source_receipt=None):
         """Freeze Git/dependency inputs before candidate environment and rendering.
 
         ``settled_before=False``: the caller read the record this one replaces as not settled, before it
@@ -1199,7 +1260,7 @@ class UpdateStore:
                                 if initialization_scope is not None else None)
         if current is not None and initialization_scope is not None:
             _check_initialization_intent(current, initialization_scope)
-        if current is not None and current["phase"] == "done" and current.get("health_errors"):
+        if current is not None and current["phase"] == "done" and (current.get("health_errors") or _notice_incomplete(current)):
             raise UpdateError("previous committed update retains consumer health/unknown-effect evidence; reconcile it before another target")
         if current is not None and current["phase"] != "done":
             if (current["target"], current["request_id"]) != (target_commit, request_id):
@@ -1222,6 +1283,15 @@ class UpdateStore:
                   "git_complete": False,
                   "dependencies": {"path": lock_path, "before": _digest(old_lock), "target": _digest(new_lock),
                                    "prepared": old_lock == new_lock, "receipt_sha256": None}}
+        if current:
+            basis = (current.get("retired_basis") if current.get("config_committed") else current.get("publication_basis"))
+            if basis is not None:
+                record["publication_basis"] = basis
+        if update_intent is not None:
+            if not record.get("publication_basis"):
+                raise UpdateError("published settings unknown: missing committed render proof")
+            record["update_intent"] = update_intent
+            record["source_receipt"] = source_receipt
         if _promotion_required(self.installation, current):
             if initialization_scope is not None:
                 raise UpdateError("finish initial installation before enrolling in canary approval")
@@ -1256,6 +1326,21 @@ class UpdateStore:
             return record
         if record["phase"] != "prepare" or not _SHA.fullmatch(config_fingerprint) or not isinstance(scope, dict):
             raise UpdateError("exact render/scope must finalize during preparation")
+        intent = record.get("update_intent")
+        if intent:
+            if record.get("candidate_render") != config_fingerprint or check_review_inputs is None:
+                raise UpdateError("the selected update needs a fresh check of the retained render")
+            if _source_receipt(self.installation) != record["source_receipt"]:
+                raise UpdateError("installation source changed during preparation")
+            record["service_order"] = list(scope)
+            effects = _review_effects(record, config_fingerprint, scope)
+            if record.get("awaiting_review") and record.get("review_effects") != effects:
+                _decline_promotion(self, self.load())
+            record["review_effects"] = effects
+            if intent == "settings" and record.get("settings_confirmation") != effects:
+                record["awaiting_review"] = config_fingerprint
+                self.save(record)
+                raise UpdateError("explicit settings review required for the retained render")
         if _promotion_required(self.installation, record):
             if record.get("initialization_scope") is not None:
                 raise UpdateError("finish initial installation before enrolling in canary approval")
@@ -1281,6 +1366,14 @@ class UpdateStore:
                 raise UpdateError("canary approval changed during preparation; review the held render again")
             record["promotion"] = decision
             del record["awaiting_review"]
+        elif intent:
+            self.verify_dependencies()
+            check_review_inputs(final=True)
+            if _promotion_required(self.installation, record):
+                raise UpdateError("canary approval now required")
+            record.pop("awaiting_review", None)
+        if "restart_notice" in record:
+            record["notice_recovery"] = True
         record.update(config_fingerprint=config_fingerprint, scope=deepcopy(scope), finalized=True)
         self.save(record)
         return record
@@ -2088,7 +2181,7 @@ def _run_stage(store, stage, command, **options):
 def _pending(record):
     """An update that is not over: unfinished, or done with health errors. An entry continues it
     rather than starting another."""
-    return record is not None and (record["phase"] != "done" or bool(record.get("health_errors")))
+    return record is not None and (record["phase"] != "done" or bool(record.get("health_errors")) or _notice_incomplete(record))
 
 
 def _stage_owns(record, stage):
@@ -2145,7 +2238,7 @@ def _application_environment(installation, python):
 
 
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
-                       mission_owner=False):
+                       mission_owner=False, require_basis=False):
     """One fixed private stage in a fresh verified application process."""
     store._assert_locked()
     if stage not in _STAGES:
@@ -2156,6 +2249,10 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     clean = _application_environment(store.installation, python)
     inherited = [store._fd]
     args = [str(store.installation.directory), stage, str(store._fd), str(os.getpid()), record["request_id"] if record is not None else "-"]
+    if require_basis:
+        if stage != "retire-render":
+            raise UpdateError("publication proof is captured only at retirement")
+        args.append("--require-basis")
     if runtime_fd is not None:
         _verify_inherited_lock(store.state / "runtime-use.lock", runtime_fd)
         inherited.append(runtime_fd)
@@ -2264,6 +2361,10 @@ def prepare_candidate_render(store, *, interpreter):
     record["candidate_python"] = str(python)
     store.save(record)
     record = _application_stage(store, "render", source=source, python=python)
+    if record.get("update_intent"):
+        if _held_switch_moved(store, record):
+            raise UpdateError("settings changed during preparation")
+        return record
     if record.get("mission_edit") is not None:
         return record  # It changes no server and no switch, and a person is waiting for it.
     # A download can outlast an input of the render, such as a bot's access.json, which the
@@ -2964,6 +3065,9 @@ def _candidate_kept(record):
 def _restart_notice_failed(record):
     """What status says of a finished update that could not put the notice of a restart in or take it away, or None."""
     job = record.get("restart_notice") or {}
+    if _notice_incomplete(record):
+        return ("The restart notice is incomplete. Check host update status --progress, then "
+                f"host update continue --expected-request {record['request_id']}.")
     said = str(job.get("job") or "")
     if not said.startswith("failed: ") or not healthy_done(record):
         return None
@@ -3388,13 +3492,14 @@ def _drop_replaced(store):
         path.unlink(missing_ok=True)
 
 
-def _keep_replaced(store, record, request_id):
+def _keep_replaced(store, record, request_id, *, require_basis=False):
     """Retire the render of ``record``, the finished update that ``request_id`` is about to replace, and keep
     the record beside it: ``null`` when there is none.
 
     Retiring its render notes in the record which files go. The copy keeps that note, because the render is
     gone, but the file's time stays the one the update was saved at: status reads it from there."""
-    _drop_replaced(store)
+    if not require_basis:
+        _drop_replaced(store)
     kept = replaced_record(store, request_id)
     if record is None:
         _write(kept, b"null")
@@ -3404,16 +3509,28 @@ def _keep_replaced(store, record, request_id):
     saved = written.st_atime_ns, written.st_mtime_ns
     try:
         if not record.get("declined_render"):
-            _application_stage(store, "retire-render")
+            _application_stage(store, "retire-render", **({"require_basis": True} if require_basis else {}))
     finally:
         os.utime(finished, ns=saved)
     _write(kept, finished.read_bytes())
     os.utime(kept, ns=saved)
 
 
+def _check_predecessor(store, record):
+    """A missing, redirected or unrelated predecessor never authorizes cleanup."""
+    kept = _plain(replaced_record(store, record["request_id"]))
+    previous = read_update(store.installation, reader=lambda _: kept.read_bytes())
+    if (not previous or _pending(previous) or previous["request_id"] == record["request_id"]
+            or previous.get("retired_basis", previous.get("publication_basis")) != record["publication_basis"]):
+        raise UpdateError("cannot verify the previous publication; keep this request for inspection")
+
+
 def _put_back_replaced(store, request_id):
     """The one step that ends a clearing: the kept record stands again. Returns it, or None for none."""
     kept, standing = replaced_record(store, request_id), store.state / "update.json"
+    current = store.load()
+    if current.get("update_intent"):
+        _check_predecessor(store, current)
     if kept.is_file() and kept.read_bytes() != b"null":
         os.replace(kept, standing)
     else:
@@ -3428,7 +3545,7 @@ def _stand_refused(store, record, reason):
     next change or update may take its place, and only then is its receipt archived, as every change's is
     (``UpdateStore.save``)."""
     kept = ("schema", "installation", "data_root", "request_id", "before", "target", "dependencies", "mission_edit",
-            "settled_before")
+            "settled_before", "publication_basis")
     refused = {**{key: record[key] for key in kept if key in record}, "config_fingerprint": None, "finalized": False,
                "scope": {}, "quiet": {}, "phase": "done", "maintenance": False, "git_complete": False,
                "mission_refused": True, "config_committed": False, "health_errors": {},
@@ -3668,6 +3785,8 @@ def close_untouched_update(store):
     """
     store._assert_locked()
     record = store.load()
+    if record.get("update_intent"):
+        _check_predecessor(store, record)
     if closing_update(store, record) is None:
         changed, adds = record.get("changed_input"), record.get("addition_scope") is not None
         edits, by_itself, down = record.get("mission_edit") is not None, _ran_out(record), []
@@ -3730,6 +3849,8 @@ def _closes_unprepared(store, record, *, replacing=False):
     if not unfinalized_update(record) or record.get("awaiting_review") or record.get("declined_render"):
         return False
     # An enrolled update can retry preparation or give way to an explicit repair before consent.
+    if record.get("update_intent"):
+        return can_end(store, record)
     if "promotion" in record and record.get("mission_edit") is None:
         if record.get("finalized", True):
             return not replacing and can_end(store, record)  # A hard refusal before dispatch, never a cut.
@@ -3850,17 +3971,81 @@ def _authorize_operator(store, **options):
         os.close(runtime)
 
 
+def review_settings(installation, request_id, effects, *, approve):
+    """Record a local decision for an already reviewed settings hold, never canary consent."""
+    with UpdateStore(installation) as store:
+        record = store.load()
+        if (not record or record.get("update_intent") != "settings" or record["request_id"] != request_id
+                or type(approve) is not bool or not record.get("awaiting_review")
+                or not isinstance(effects, str) or not _SHA.fullmatch(effects) or record["review_effects"] != effects):
+            raise NotContinuable("settings decision differs from the original request or planned effects")
+        _authorize_operator(store)
+        if not approve:
+            _decline_promotion(store, record)
+        record["settings_confirmation"] = effects
+        store.save(record)
+
+
+def _original_worker(store, record):
+    jobs, installation, adapter = _retained_job(store)
+    job = _check_bound_job(store, jobs, installation, adapter)
+    directory = Path(record["native_install_directory"])
+    observed = jobs.observe_update_job(installation, adapter, directory, native_target=job.target)
+    if observed["target"] != job.target or store.load() != record:
+        raise UpdateError("the original update worker changed during inspection")
+    return jobs, installation, adapter, directory, observed
+
+
+def _continue_notice(store, record):
+    """Acknowledge the original final effect without dispatching another update."""
+    _authorize_operator(store)
+    jobs, installation, adapter, directory, observed = _original_worker(store, record)
+    if observed["state"] in {"running", "starting"}:
+        return {"update": record, "job": {**observed, "dispatch": "attached"}}
+    if observed["state"] not in {"inactive", "failed"} or not record.get("git_complete"):
+        raise UpdateError("inspect the original updater before continuing its restart notice")
+    notice = record["restart_notice"]
+    result = jobs.set_restart_notice(installation, adapter, directory, on=notice["on"])
+    record["notice_reconciled"] = {"prior": notice.get("job"), "at": _epoch()}
+    if record.get("stage_error"):
+        record["notice_reconciled"]["error"] = record.pop("stage_error")
+    notice["job"] = result
+    store.save(record)
+    return {"update": record, "dispatch": "notice_completed",
+            "message": "Restart notice verified. No update was dispatched."}
+
+
+def _check_selection(record, intent, target, expected, *, continuing):
+    """A new selection can never consent to, close or revive an earlier operation."""
+    if not _pending(record):
+        return
+    if _notice_incomplete(record):
+        raise NotContinuable("finish the restart notice on the original request first")
+    if intent or record.get("update_intent"):
+        if (intent or not continuing or not expected or record["request_id"] != expected
+                or target is not None):
+            raise NotContinuable("update pending: inspect or continue its original request")
+
+
 def _prepare_update_locked(store, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
-                           from_prepared_remote=False, convert_sealed=False, reserve_mission=None, mission_owner=False):
+                           from_prepared_remote=False, convert_sealed=False, reserve_mission=None, mission_owner=False,
+                           update_intent=None):
     """Use the held update lock for canonical preparation; never dispatch native work."""
     store._assert_locked()
     installation = store.installation
     proposed = _initialization_scope(initialization) if initialization is not None else None
+    original = store.load()
+    _check_selection(original, update_intent, target, expected_request_id,
+                     continuing=not (from_prepared_remote or proposed or convert_sealed or reserve_mission))
     # A one-field approval cannot clear another operation or its authored files.
-    record = store.load() if reserve_mission is not None or mission_owner else clear_unfinalized_addition(
-        store, goes_on=target is None and not from_prepared_remote)
+    record = original
+    if (original or {}).get("update_intent") and closing_update(store, original):
+        _authorize_operator(store)
+        return close_untouched_update(store)
+    if not (update_intent or reserve_mission is not None or mission_owner or (original or {}).get("update_intent")):
+        record = clear_unfinalized_addition(store, goes_on=target is None and not from_prepared_remote)
     _require_expected_request(record, expected_request_id, store.state)
-    if (_pending(record) and reserve_mission is None and not mission_owner and proposed is None
+    if (_pending(record) and not record.get("update_intent") and reserve_mission is None and not mission_owner and proposed is None
             and not convert_sealed and not prepare_only and (changed := _look_for_a_change(store, record))):
         adds = record.get("addition_scope") is not None
         applies = (from_prepared_remote or target is not None) and expected_request_id is None
@@ -3930,9 +4115,15 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             options["mission_owner"] = True
         authorized = _authorize_operator(store, **options)
         if not pending:
+            if update_intent and record and record.get("config_committed"):
+                if _original_worker(store, record)[-1]["state"] != "inactive":
+                    raise UpdateError("inspect the original update worker before another operation")
+            receipt = _source_receipt(installation) if update_intent else None
+            if update_intent == "settings":
+                target = _head(installation)
             if from_prepared_remote:
                 named, target = target is not None, _fetch_prepared_target(installation, target)
-                if (not named and not conversion and settled_update(record)
+                if (not update_intent and not named and not conversion and settled_update(record)
                         and record["target"] == target == _head(installation)):
                     # An update stops every bot, so one that would change nothing is not begun.
                     _say("Checking whether there is anything to do. This can take a few minutes, and no bot is stopped "
@@ -3940,16 +4131,27 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                     if (why := _something_to_do(store)) is None:
                         return record
                     _say(f"{why} So the update goes on.")
+            if update_intent and (not record or not (settled_update(record) or record.get("declined_render"))):
+                raise UpdateError("the installed publication cannot be verified")
+            if update_intent == "software":
+                if not isinstance(target, str) or not _COMMIT.fullmatch(target):
+                    raise UpdateError("select an exact software release")
+                before = _head(installation)
+                if target == before:
+                    return record
+                _require_fast_forward(installation, before, target)
             if target is None:
                 return record
             intent = {'initialization_scope': initial_scope} if initial_scope is not None else {}
+            if update_intent:
+                intent.update(update_intent=update_intent, source_receipt=receipt)
             if conversion:
                 intent['conversion_scope'] = _conversion_scope(authorized['conversion_scope'])
             reservation = reserve_mission() if reserve_mission else nullcontext({"request_id": str(uuid.uuid4())})
             with reservation as request:
                 intent["settled_before"] = settled_update(record)  # as found, before its render is retired
                 if reserve_mission is None and initial_scope is None and not conversion:
-                    _keep_replaced(store, record, request["request_id"])
+                    _keep_replaced(store, record, request["request_id"], require_basis=bool(update_intent))
                 elif record is not None and not record.get("declined_render"):
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
@@ -3966,6 +4168,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 if record.get("awaiting_review") and record.get("render_retirement") is None:
                     _decline_if_requested(store, record)
                     if record.get("mission_edit") is None and _held_switch_moved(store, record):
+                        if record.get("update_intent"):
+                            _decline_promotion(store, record)
                         record = _retire_candidate_render(store, record)
                 else:
                     record = _retire_candidate_render(store, record)
@@ -3975,7 +4179,12 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 prepare_application_operation(store, install_directory=Path(authorized["directory"]),
                                               interpreter=Path(authorized["interpreter"]))
             except UpdateError as exc:
-                _decline_if_requested(store, store.load())
+                latest = store.load()
+                if latest.get("update_intent") and latest.get("declined_render") and latest["phase"] == "prepare":
+                    _finish_refusal(store, latest)
+                    cleanup_candidate(store)
+                    raise
+                _decline_if_requested(store, latest)
                 edits = record.get("mission_edit") is not None
                 if (closed := close_refused_update(store, exc)) is None or isinstance(exc, MissionConflict):
                     raise
@@ -3988,17 +4197,24 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     return record
 
 
-def _apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None, from_prepared_remote=False, convert_sealed=False):
+def _apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
+                       from_prepared_remote=False, convert_sealed=False, update_intent=None):
     """The single operator route; always continue the original frozen operation."""
     dispatch = None
     with UpdateStore(installation) as store:
         stood = store.load()
+        if _notice_incomplete(stood):
+            if (update_intent or target or from_prepared_remote or initialization or convert_sealed
+                    or expected_request_id != stood["request_id"]):
+                raise NotContinuable("finish the restart notice on the original request first")
+            return _continue_notice(store, stood)
         # A plain `continue`: a Launch names its request.
         unprepared = expected_request_id is None and not prepare_only and unprepared_first_team(stood)
         try:
             record = _prepare_update_locked(store, target=target, initialization=initialization,
                                              prepare_only=prepare_only, expected_request_id=expected_request_id,
-                                             from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed)
+                                             from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed,
+                                             update_intent=update_intent)
         except UpdateError as exc:
             detail = _refusal_detail(store, exc)
             if not detail:
@@ -4017,6 +4233,8 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
             store.save(record)
             return {"update": record, "dispatch": "prepared", "message": f"{TEAM_PREPARED} Review it with claudlobby "
                     "host update status. To start it, run claudlobby host update continue again."}
+        if update_intent == "software" and record and not _pending(record) and record["request_id"] == stood["request_id"]:
+            return {"update": record, "dispatch": "nothing_to_do", "message": "Software is current. Settings were left alone."}
         if from_prepared_remote and target is None and not _pending(record):
             return {"update": record, "dispatch": "nothing_to_do", "message": "Nothing to do: every running bot already "
                     "has this version and the newest settings and keys, so none was stopped. To restart them all anyway, "
@@ -4030,6 +4248,10 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
             return {"update": record, "dispatch": "nothing_pending", **({"message": said} if said else {})}
         if prepare_only:
             return {"update": record, "dispatch": "prepared"}
+        if record.get("update_intent") and record["phase"] == "quiesce" and not record.get("job_dispatch"):
+            if _source_receipt(installation) != record["source_receipt"]:
+                raise UpdateError("installation source changed before dispatch")
+            _application_stage(store, "check-inputs")
         observed, dispatch = _dispatch_locked(store, record)
         dispatched_request_id = record["request_id"]
         if dispatch is None:
@@ -4114,6 +4336,7 @@ def start_addition(installation, *, files, previous_config, settings, package=No
                             if bot is None else {"bot": bot})
     with UpdateStore(installation) as store:
         authorized = _authorize_operator(store)
+        _check_selection(store.load(), None, None, None, continuing=False)
         record = clear_unfinalized_addition(store, admitted=True)
         if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
@@ -4207,10 +4430,16 @@ _BUSY_ELSEWHERE = ("Another terminal or program is at work on an update. Nothing
                    "minutes.")
 
 
-def apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None, from_prepared_remote=False, convert_sealed=False, plain=False):
+def apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
+                      from_prepared_remote=False, convert_sealed=False, plain=False, update_intent=None):
     """Prepare/dispatch once, or attach read-only to the active original job.
 
     `plain`: a person waits at a terminal and reads why this command can't join. A script gets the older words."""
+    if update_intent is not None and (
+            update_intent not in ("software", "settings") or initialization is not None or prepare_only
+            or expected_request_id is not None or convert_sealed
+            or update_intent == "settings" and (target is not None or from_prepared_remote)):
+        raise UpdateError("choose software or settings as a separate local operation")
     if type(prepare_only) is not bool:
         raise UpdateError("prepare-only must be an explicit boolean")
     if type(from_prepared_remote) is not bool:
@@ -4225,12 +4454,14 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
     try:
         return _apply_or_continue(installation, target=target, initialization=initialization,
                                   prepare_only=prepare_only, expected_request_id=expected_request_id,
-                                  from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed)
+                                  from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed,
+                                  update_intent=update_intent)
     except UpdateBusyError:
         if prepare_only:
             raise UpdateBusyError("another update is active; inspect its original operation") from None
         store = UpdateStore(installation)
         record = store.load()
+        _check_selection(record, update_intent, target, expected_request_id, continuing=not from_prepared_remote)
         _require_expected_request(record, expected_request_id)
         if record is None or record.get("updater_job") is None:
             raise UpdateBusyError(_BUSY_ELSEWHERE if plain
@@ -4683,6 +4914,8 @@ def stopped_view(record):
     goes on with it. None when no run did, or nothing is left to go on with (#3529)."""
     if not _pending(record):
         return None
+    if _notice_incomplete(record):
+        return {"message": _restart_notice_failed(record), "next": f"{_CONTINUE} --expected-request {record['request_id']}"}
     error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
     ended = outcome.get("result") in {"unfinished", "refused"}
     if words := changed_words(record):
@@ -5757,6 +5990,10 @@ def _progress_state(frame, record, observation, now):
                 or record["maintenance"] or errors != failures
                 or any(not isinstance(detail, str) for detail in failures.values())):
             return "unknown", "inspect"
+        if _notice_incomplete(record):
+            return "health_issues", "continue"
+        if record.get("notice_reconciled") and worker == "inactive" and healthy_done(record):
+            return "healthy", "verify_schedules"
         if errors:
             _require_continuable(record, frame["request_id"])
             return "health_issues", "repair"
@@ -6130,6 +6367,8 @@ def _last_words(installation, frame, away):
             record = found
     except _READ_ERRORS:
         pass
+    if _notice_incomplete(record):
+        return _restart_notice_failed(record), 6
     if record is not None and record.get("mission_refused"):
         return _closed_since(UpdateStore(installation), record) or "The change was refused. Nothing was changed.", 6
     if frame["state"] == "healthy":
