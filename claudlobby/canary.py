@@ -453,8 +453,8 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
     other_options = any((with_undeclared_dir, worker_activity, manager_dialog, with_projects, with_env_tiers))
     if tokenless_bridge and (other_options or slow_manager or with_legacy_pulse):
         raise CanaryError("tokenless bridge needs a separate canary")
-    # Original pulse keeps episode and pane clocks per bot name, even
-    # across fleets in one installation. Only the prompt delay can be
+    # The legacy check counts the alerts in the manager's pane, and every
+    # roster's pulse sends its own there. Only the prompt delay can be
     # combined with the otherwise standalone legacy check.
     if with_legacy_pulse and other_options:
         raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")

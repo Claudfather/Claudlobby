@@ -27,7 +27,7 @@ vercel ls <project-name> 2>&1 | head -20
 ```
 
 ### Railway
-Query via the GraphQL API (`me.workspaces.projects`, NOT `me.projects`). Railway issues two token KINDS and they answer different queries — see `library/integrations/railway.md`. A rejected token still returns HTTP 200 with the refusal in the body, so read the body, not the status.
+Query via the GraphQL API (`me.workspaces.projects`, NOT `me.projects`). Railway issues two token KINDS and they answer different queries — see `library/connectors/railway/guide.md`. A rejected token still returns HTTP 200 with the refusal in the body, so read the body, not the status.
 
 **Use the ACCOUNT token — the query below starts at `me`, and only an account
 token can answer that.** `RAILWAY_PERSONAL_PROJECT_TOKEN` is workspace-scoped

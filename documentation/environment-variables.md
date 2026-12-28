@@ -7,7 +7,7 @@ The compositor writes environment variables to each bot's `bot.conf`. These are 
 **An env var NAME is a contract and belongs in git. Only its VALUE is a secret and belongs in the
 gitignored `.env`.** [The line a value is saved as](env-file-grammar.md) has one form.
 
-This is the rule for every declaration surface in the shared package — `library/mcp/*.json`
+This is the rule for every declaration surface in the shared package — `library/connectors/<name>/connector.yaml`
 (`${GITHUB_PAT}`, `${NOTION_TOKEN}`), `library/tools/<name>/tool.yaml` (`env: [SIMPLEFIN_ACCESS_URL]`),
 and `fleet.defaults.git_credentials`. All of those files are **tracked**, and they name variables
 without ever holding a value.
@@ -258,7 +258,7 @@ unit environments, and a disabled job says so loudly.
 | Variable | Source | Description |
 |----------|--------|-------------|
 | `GIT_CONFIG_GLOBAL` | `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares either surface or has `projects`. The composed file `include`s the operator's `~/.gitconfig` first; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
-| `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app` or `mcp: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; values from `claudlobby host github-app setup`). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
+| `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app` or `connectors: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; values from `claudlobby host github-app setup`). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
 
 Two operational notes:
 

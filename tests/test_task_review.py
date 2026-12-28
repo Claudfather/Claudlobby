@@ -22,6 +22,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.commands import message_write, task_reviews, task_write
 from claudlobby.config import BotConfig
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.task_queries import show_task
 from tests.conftest import _write_exec
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 (short private root)
 from tests.plane_fixtures import plane_root, ro
@@ -215,8 +216,8 @@ def test_the_report_names_the_review_and_goes_where_the_bot_said(team):
     assert (on_task.public_command, on_task.assignment_id) == ("assignment.complete", "asg_1")
     assert (to_manager.artifact, on_task.artifact) == ([_review_url(1)], [_review_url(2)])
     assert to_manager.pr == on_task.pr == [LPR_URL] and to_manager.pr_role == on_task.pr_role == "reviewed"
-    assert to_manager.summary == f"Reviewed {LREPO}#{LPR} at {HEAD}: approved"
-    assert on_task.summary == f"Reviewed {LREPO}#{LPR} at {OLD}: asked for changes"
+    assert to_manager.summary == f"APPROVE {HEAD}, the review of {LREPO}#{LPR}"
+    assert on_task.summary == f"CHANGES {OLD}, the review of {LREPO}#{LPR}"
     assert data["review_url"] == _review_url(1) and data["report_id"].startswith("msg_")
 
 
@@ -411,6 +412,21 @@ def test_a_review_on_an_assignment_ends_it_and_task_reviews_reads_the_same_verdi
     assert read["prs"][0]["opened_by"] is None and read["attribution_events"][0]["events"][0]["method"] == "url"
     again = whole.run(*_argv(whole.github, "--assignment", whole.assignment))["data"]
     assert (again["posted_now"], again["reported_now"]) == (False, False) and len(whole.github.sent) == 1
+
+
+@pytest.mark.parametrize("verdict, reads", [("--approve", "approve"), ("--request-changes", "changes")])
+def test_an_approval_card_and_the_finished_list_read_the_commands_own_report(whole, verdict, reads):
+    """Both go by the opening of a report by one of the team's checkers, whatever that bot is called."""
+    whole.run(*_argv(whole.github, "--assignment", whole.assignment, verdict=verdict, commit=HEAD.upper()))
+    task_id = whole.run("assignment", "show", whole.assignment)["data"]["assignment"]["task_id"]
+    with ro(whole.root) as conn:
+        [(uid, fleet_uid)] = conn.execute("SELECT actor_uid, fleet_uid FROM events WHERE event = 'completed'").fetchall()
+        task = show_task(conn, task_id, fleet_uid=fleet_uid)
+    bot, _event, _words, said = review_queries.review_of(task, {"worker": uid}, HEAD)
+    newest = review_queries.newest_review(task, {"worker": uid})
+    assert (bot, said) == (newest["by"], newest["verdict"]) == ("worker", reads) and newest["commit"] == HEAD
+    assert review_queries.review_of(task, {"worker": uid}, OLD) is None  # a newer commit, which nobody reviewed yet
+    assert review_queries.review_of(task, {}, HEAD) is None  # the bot is no checker of its team
 
 
 def test_a_review_without_an_assignment_reports_to_the_manager(whole, monkeypatch):

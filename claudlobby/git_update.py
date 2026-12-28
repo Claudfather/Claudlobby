@@ -67,9 +67,13 @@ class MissionConflict(UpdateError):
 
 
 # The record's `mission_edit` slot holds a reviewed one-team declaration edit: a mission
-# (no `kind`, the original shape) or a team's git projects (`kind: projects`).
+# (no `kind`, the original shape), a team's git projects (`kind: projects`), what a team or a
+# bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`),
+# or one more bot (`kind: bot`: its `name`, its `entry` as YAML, and in `rights` the digest of what everybody may do).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
+_SETTINGS_EDIT = {"kind", "target", "fleet", "snapshot", "source", "proposed", "set", "authority", "review"}
+_BOT_EDIT = {"kind", "fleet", "name", "entry", "rights", "snapshot", "source", "proposed", "authority", "review"}
 # config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
 _PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 _PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
@@ -88,11 +92,24 @@ def valid_projects_change(change):
             and _PROJECT_PATH.fullmatch(origin["local"]) is not None)
 
 
+def _valid_settings(target, values):
+    """`{"mission", "name", "voice", "model"}`, at least one of them, each a text (a voice may be None: no set voice).
+
+    A team has no voice and no model. What the texts may be is checked when the change is reviewed."""
+    return (valid_mission_target(target) and type(values) is dict and values != {}
+            and set(values) <= ({"mission", "name"} if target == "team" else {"mission", "name", "voice", "model"})
+            and all(isinstance(value, str) or key == "voice" and value is None for key, value in values.items()))
+
+
 def _valid_edit(edit):
     if type(edit) is not dict:
         return False
-    if edit.get("kind") == "projects":
-        shape = set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"])
+    if edit.get("kind") == "bot":
+        shape, digests = set(edit) == _BOT_EDIT, ("source", "proposed", "rights", "snapshot", "review")
+        texts = ("fleet", "name", "entry", "authority")
+    elif edit.get("kind") in {"projects", "settings"}:
+        shape = (set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"]) if edit["kind"] == "projects"
+                 else set(edit) == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"]))
         digests = ("source", "proposed", "snapshot", "review")
         texts = ("fleet", "authority")
     else:
@@ -739,18 +756,115 @@ def _conversion_fence(store):
             os.close(fd)
 
 
+def _promotion_directory(installation):
+    """Operator-owned, outside the checkout and the fleet's authored inputs."""
+    path = installation.data_root / "state" / "canary-promotion"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise UpdateError("cannot inspect canary approval directory") from exc
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise UpdateError("canary approval requires a private operator directory")
+    return path
+
+
+def _promotion_required(installation, record):
+    if (record is not None and "promotion" in record) or _promotion_directory(installation) is not None:
+        return True
+    try:
+        (installation.data_root / "state/canary-promotion-required").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise UpdateError("cannot inspect retained canary enrollment") from exc
+    return True
+
+
+def _matches_render(approval, record, fingerprint):
+    """The reviewer binds the portable evidence to one exact host-local render."""
+    return (isinstance(approval, dict)
+            and all(isinstance(approval.get(key), str) and _SHA.fullmatch(approval[key])
+                    for key in ("canary_inputs_sha256", "canary_evidence_sha256"))
+            and approval == {
+                "purpose": "approve-git-render-v1", "request_id": record["request_id"],
+                "before": record["before"], "target": record["target"],
+                "lock_sha256": record["dependencies"]["target"], "render": fingerprint,
+                "canary_inputs_sha256": approval["canary_inputs_sha256"],
+                "canary_evidence_sha256": approval["canary_evidence_sha256"],
+            })
+
+
+def _review_decision(installation):
+    directory = _promotion_directory(installation)
+    if directory is None:
+        raise UpdateError("the original canary approval directory is unavailable")
+    try:
+        fd = os.open(directory / "decision.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > 4096):
+                raise ValueError()
+            approval = json.loads(stream.read(4097), object_pairs_hook=_unique_update_fields)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise UpdateError("private operator canary approval required before publication") from exc
+    return approval
+
+
+def _finish_refusal(store, record):
+    """Keep the original receipt without holding the update lane."""
+    record = _retire_candidate_render(store, record)
+    if record.get("mission_edit"):
+        record["mission_refused"] = True
+    if record.get("declined_render"):
+        record["stage_error"] = {"stage": "prepare", "detail": "operator declined the candidate render"}
+    record.update(phase="done", config_committed=False, health_errors={})
+    store.save(record)
+
+
+def _decline_if_requested(store, record):
+    """A decision can change while preflight runs. Only the exact held proposal may be declined."""
+    if not record.get("awaiting_review"):
+        return
+    try:
+        decision = _review_decision(store.installation)
+    except UpdateError:
+        return  # The mandatory check at consent will refuse a missing or invalid approval.
+    if decision == {"purpose": "decline-git-render-v1", "request_id": record["request_id"],
+                    "target": record["target"], "render": record["candidate_render"]}:
+        _decline_promotion(store, record)
+
+
+def _decline_promotion(store, record):
+    """End this unconsented operation. An interruption resumes the same refusal."""
+    if "declined_render" not in record:
+        record["declined_render"] = record.pop("awaiting_review")
+        store.save(record)
+    _finish_refusal(store, record)
+    cleanup_candidate(store)
+    raise UpdateError("operator declined the candidate render; no update dispatched")
+
+
 def _validate(installation, record):
     try:
         if type(record) is not dict:
             raise ValueError()
         refused = record.get("mission_refused", False)
+        declined = record.get("declined_render")
+        if declined is not None and ("promotion" not in record or not _SHA.fullmatch(declined)
+                or record.get("candidate_render") not in (None, declined)
+                or not unconsented_candidate({**record, "phase": "prepare"})
+                or record["phase"] not in {"prepare", "done"}):
+            raise ValueError()
         if (type(refused) is not bool or type(record["schema"]) is not int or record["schema"] != 1
                 or record["installation"] != str(installation.directory)
                 or record["data_root"] != str(installation.data_root)
                 or record["phase"] not in PHASES or type(record["maintenance"]) is not bool
                 or not all(_COMMIT.fullmatch(record[key]) for key in ("before", "target"))
                 or (record.get("finalized", True) and not _SHA.fullmatch(record["config_fingerprint"]))
-                or (not record.get("finalized", True) and ((record["phase"] != "prepare" and not refused)
+                or (not record.get("finalized", True) and ((record["phase"] != "prepare" and not refused and declined is None)
                     or record["config_fingerprint"] is not None or record["scope"] != {}))
                 or type(record["scope"]) is not dict or type(record["quiet"]) is not dict
                 or type(record["git_complete"]) is not bool):
@@ -761,6 +875,18 @@ def _validate(installation, record):
         if type(record.get("finalized", True)) is not bool:
             raise ValueError()
         uuid.UUID(record["request_id"])
+        if "awaiting_review" in record and ("promotion" not in record or not unconsented_candidate(record)
+                or not _SHA.fullmatch(record["awaiting_review"])
+                or record["awaiting_review"] != record.get("candidate_render")):
+            raise ValueError()
+        if "promotion" in record:
+            if record.get("finalized", True):
+                fingerprint = record["config_fingerprint"]
+                if (record.get("candidate_render") != fingerprint
+                        or not _matches_render(record["promotion"], record, fingerprint)):
+                    raise ValueError()
+            elif record["promotion"] is not None:
+                raise ValueError()
         mission = record.get("mission_edit")
         if mission is not None and (
                 not _valid_edit(mission)
@@ -769,7 +895,11 @@ def _validate(installation, record):
             raise ValueError()
         if "settled_before" in record and (type(record["settled_before"]) is not bool or mission is None):
             raise ValueError()
-        if refused and (mission is None or record["phase"] != "done" or record.get("config_committed")
+        if refused and mission is None:
+            raise ValueError()
+        ended_without_consent = refused or (declined is not None and record["phase"] == "done")
+        if ended_without_consent and (
+                record["phase"] != "done" or record.get("config_committed")
                 or any(record.get(key) is not None for key in ("candidate_render", "render_retirement", "publication"))
                 or not unconsented_candidate({**record, "phase": "prepare"})):
             raise ValueError()
@@ -867,12 +997,14 @@ def read_update(installation, *, reader=None, written=None):
 def mission_outcome(record):
     """Retained progress plus the digests used to recognize a retry."""
     edit = record["mission_edit"]
-    projects = edit.get("kind") == "projects"
+    kind = edit.get("kind")
     outcome = {"request_id": record["request_id"], "fleet": edit["fleet"],
-               **({"kind": "projects", "change": edit["change"]} if projects
+               **({"kind": kind, "change": edit["change"]} if kind == "projects"
+                  else {"kind": kind, "name": edit["name"]} if kind == "bot"
+                  else {"kind": kind, "target": edit["target"], "fields": sorted(edit["set"])} if kind == "settings"
                   else mission_target_fields(mission_target(edit))),
                "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"]}
-    if not projects:
+    if kind is None:
         # A mission receipt keeps its original key order, so its archive is unchanged.
         outcome["mission_digest"] = _digest(edit["mission"].encode())
     return {**outcome, "config_committed": record.get("config_committed", False),
@@ -897,7 +1029,7 @@ def mission_receipt(installation, fleet, request_id):
 
 
 def public_mission_outcome(kept):
-    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "phase", "config_committed",
+    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "fields", "name", "phase", "config_committed",
                                       "dispatch", "failed_stage", "health_errors") if key in kept}
 
 
@@ -995,6 +1127,11 @@ class UpdateStore:
         if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
+            if ("promotion" in current and "promotion" not in record
+                    or current.get("finalized", True) and current.get("promotion") != record.get("promotion")):
+                raise UpdateError("frozen promotion policy or approval changed")
+            if current.get("declined_render") and current["declined_render"] != record.get("declined_render"):
+                raise UpdateError("frozen promotion refusal changed")
             if any(current.get(key) != record.get(key) for key in ("mission_edit", "settled_before")):
                 raise UpdateError("frozen mission edit changed")
             if (current.get("conversion_scope") != record.get("conversion_scope")
@@ -1085,6 +1222,10 @@ class UpdateStore:
                   "git_complete": False,
                   "dependencies": {"path": lock_path, "before": _digest(old_lock), "target": _digest(new_lock),
                                    "prepared": old_lock == new_lock, "receipt_sha256": None}}
+        if _promotion_required(self.installation, current):
+            if initialization_scope is not None:
+                raise UpdateError("finish initial installation before enrolling in canary approval")
+            record["promotion"] = None
         if mission_edit is not None:
             record["mission_edit"] = mission_edit
             # This record replaces ``current``: keep whether it was settled here (``settled_update``).
@@ -1103,7 +1244,7 @@ class UpdateStore:
         self.save(record)
         return record
 
-    def finalize_prepare(self, *, config_fingerprint, scope):
+    def finalize_prepare(self, *, config_fingerprint, scope, check_review_inputs=None):
         """Bind reviewed render/scope once; dependencies alone never authorize stop."""
         self._assert_locked()
         record = self.load()
@@ -1115,6 +1256,31 @@ class UpdateStore:
             return record
         if record["phase"] != "prepare" or not _SHA.fullmatch(config_fingerprint) or not isinstance(scope, dict):
             raise UpdateError("exact render/scope must finalize during preparation")
+        if _promotion_required(self.installation, record):
+            if record.get("initialization_scope") is not None:
+                raise UpdateError("finish initial installation before enrolling in canary approval")
+            record["promotion"] = None
+            if record.get("candidate_render") != config_fingerprint:
+                raise UpdateError("canary approval requires the exact retained render")
+            # Only a render that passed application preflight may wait for review.
+            # Bind the approval and the frozen consent in the same atomic write.
+            if record.get("awaiting_review") != config_fingerprint:
+                record["awaiting_review"] = config_fingerprint
+                self.save(record)
+                raise UpdateError("canary approval required for the retained render")
+            decision = _review_decision(self.installation)
+            if not _matches_render(decision, record, config_fingerprint):
+                raise UpdateError("canary approval differs from the pending request or render")
+            if check_review_inputs is None:
+                raise UpdateError("canary approval requires a fresh check of the held inputs")
+            # The hold may have outlived the prepared wheel cache. Leave a
+            # failed recheck unconsented so the operator can still decline.
+            self.verify_dependencies()
+            check_review_inputs(final=True)
+            if _review_decision(self.installation) != decision:
+                raise UpdateError("canary approval changed during preparation; review the held render again")
+            record["promotion"] = decision
+            del record["awaiting_review"]
         record.update(config_fingerprint=config_fingerprint, scope=deepcopy(scope), finalized=True)
         self.save(record)
         return record
@@ -1743,7 +1909,8 @@ def _run_points(record):
 def _ended_silently(record):
     """`stopped` for a run whose process ended without saving an outcome: it was killed, or the computer went down."""
     ended = (f"at or after {_utc(max(point['at'] for point in _run_points(record)))}, without giving a reason: "
-             "its process ended before it could save one.")
+             "its process ended before it could save one"
+             + (", and the computer has restarted since." if _restarted(record) else "."))
     return {"message": unhealthy_words(record, also=f"The last run stopped too, {ended}")
                        or f"The update stopped during {record['phase']}, {ended}" + _bring_back(record),
             "next": _CONTINUE}
@@ -1755,6 +1922,35 @@ def _status_now(installation, record):
         return job_now(installation, record) if record is not None else {}
     except _READ_ERRORS:
         return {}
+
+
+def _boot():
+    """The ID of this start of the computer, or None where it can't be read."""
+    try:
+        said = (subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True,
+                               timeout=5, check=True, env={"LC_ALL": "C"}).stdout if sys.platform == "darwin" else
+                Path("/proc/sys/kernel/random/boot_id").read_text())
+        return str(uuid.UUID(said.strip()))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _restarted(record):
+    """Whether the computer started anew since the last run of this update. False where either start can't be told."""
+    before, now = (record.get("runner_progress") or {}).get("boot"), _boot()
+    return before is not None and now is not None and before != now
+
+
+def _cut_by_restart(record):
+    """Whether the computer restarted while a run of this update was at work. A run that stops by itself saves how it
+    ended. One that lost its power saved nothing, and one that a shutdown ended saved that SIGTERM did it, as it does
+    when a person ends it that way."""
+    return _restarted(record) and (not record.get("job_outcome") or record["runner_progress"].get("ended") == "SIGTERM")
+
+
+def _turns_bots_away(record):
+    """Whether the launcher refuses every start of a bot, whoever asks for it (`installation._check_maintenance`)."""
+    return record.get("maintenance") is True or record["phase"] not in {"prepare", "commit", "restore", "done"}
 
 
 def _begin_progress(record, *, entering):
@@ -1784,7 +1980,7 @@ def _begin_progress(record, *, entering):
     facts = record["runner_progress"] = {
         "request_id": record["request_id"], "attempt": record["job_dispatch"]["attempt"],
         "entry_seq": previous.get("entry_seq", 0) + int(entering),
-        "phase": phase, "prior_error": prior,
+        "phase": phase, "prior_error": prior, "boot": _boot(),
     }
     if entering:
         facts["pid"] = os.getpid()
@@ -1996,6 +2192,9 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             _keep_stage_error(store, record, stage, result.stderr[-2000:])
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
                 raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
+            if stage == "prepare" and record.get("awaiting_review"):
+                raise UpdateError(f"application stage prepare refused while render {record['awaiting_review']} "
+                                  "is held for canary review. Inspect host update status --full for the cause.")
             raise UpdateError(f"application stage {stage} refused; continue the retained operation") from (
                 subprocess.CalledProcessError(result.returncode, [str(python)], stderr=result.stderr[-2000:]))
         lines = result.stderr.strip().splitlines()
@@ -2029,6 +2228,12 @@ def _candidate_revision(store, source):
         raise UpdateError("candidate source is not the exact owned checkout")
 
 
+def _candidate_python(store, record):
+    if record["dependencies"]["before"] != record["dependencies"]["target"]:
+        return store.work / "dependency-check/bin/python"
+    return store.installation.environment / "bin/python"
+
+
 def prepare_candidate_render(store, *, interpreter):
     """Prepare a detached target and dependency environment before rendering."""
     store._assert_locked()
@@ -2054,9 +2259,7 @@ def prepare_candidate_render(store, *, interpreter):
         _git(store.installation, "worktree", "add", "--detach", str(source), record["target"])
         _fresh_index(store.installation, source)
     _candidate_revision(store, source)
-    python = store.installation.environment / "bin/python"
-    if record["dependencies"]["before"] != record["dependencies"]["target"]:
-        python = store.work / "dependency-check/bin/python"
+    python = _candidate_python(store, record)
     record = store.load()
     record["candidate_python"] = str(python)
     store.save(record)
@@ -2145,6 +2348,21 @@ def _switch_moved(store, before, *, source, python):
         _say(f"update: {line}: rendering again" if new else
              f"update: {line}, {left}, so the update goes on with it as it is")
     return moved if new else []
+
+
+def _held_switch_moved(store, record):
+    """A review hold can outlast an .env switch. Compare with the same checkout that rendered it."""
+    source = _plain(store.work / ("candidate-" + record["request_id"]))
+    if record.get("candidate_source") != str(source):
+        raise UpdateError("candidate source ownership changed")
+    _candidate_revision(store, source)
+    try:
+        return _changed_switches(store.installation, record["candidate_render"],
+                                 source=source, python=_candidate_python(store, record))
+    except _READ_ERRORS as exc:
+        if _unopened(exc):
+            return True  # The new render will name the unreadable file.
+        raise UpdateError("could not verify the held render's switches; continue to retry") from exc
 
 
 def _install_connectors(store, *, source, python):
@@ -2713,8 +2931,9 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
-    if said := _not_recorded(store.load()):
-        _say(f"claudlobby update: {said}")
+    for words in (_not_recorded, _restart_notice_failed):
+        if said := words(store.load()):
+            _say(f"claudlobby update: {said}")
     if said := away_words(store.load()):
         _say(f"claudlobby update: {said}")
     try:
@@ -2740,6 +2959,18 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _restart_notice_failed(record):
+    """What status says of a finished update that could not put the notice of a restart in or take it away, or None."""
+    job = record.get("restart_notice") or {}
+    said = str(job.get("job") or "")
+    if not said.startswith("failed: ") or not healthy_done(record):
+        return None
+    return ("The update is done and its bots are back, but the job update-restart-notice, which tells the alert chat "
+            "when the computer restarts in the middle of an update, could not be "
+            f"{'put in' if job['on'] else 'taken away'}: {said.removeprefix('failed: ').rstrip('.')}. "
+            "The next update tries again.")
 
 
 def _not_recorded(record):
@@ -3018,7 +3249,8 @@ def unconsented_candidate(record):
     frozen intent (request, before, target, dependencies and scopes) and no
     consumer, job, dispatch, maintenance or Git cutover. Such a candidate render
     is retired and made again from current inputs when the operation continues,
-    so a refusal whose cause was fixed (a host policy not selected, say) does not
+    except for a preflighted proposal held for canary review. A refusal whose
+    cause was fixed (a host policy not selected, say) therefore does not
     replay the same stale render for good. Once finalized, bound or dispatched,
     the render is the operation's consent and is always retained.
     """
@@ -3057,8 +3289,10 @@ def unprepared_first_team(record):
 
 
 def added_bot(record):
-    """The one bot this record's addition brings to a team already here; None for any other record."""
-    return (record.get("addition_scope") or {}).get("bot")
+    """The one bot, by ``fleet`` and ``name``, that this record brings to a team already here: an addition's, or the one of
+    a reviewed change. None for any other record."""
+    edit = record.get("mission_edit") or {}
+    return edit if edit.get("kind") == "bot" else (record.get("addition_scope") or {}).get("bot")
 
 
 def _unfinished_preparation(record):
@@ -3169,7 +3403,8 @@ def _keep_replaced(store, record, request_id):
     written = finished.stat()
     saved = written.st_atime_ns, written.st_mtime_ns
     try:
-        _application_stage(store, "retire-render")
+        if not record.get("declined_render"):
+            _application_stage(store, "retire-render")
     finally:
         os.utime(finished, ns=saved)
     _write(kept, finished.read_bytes())
@@ -3456,6 +3691,11 @@ def close_untouched_update(store):
         _note_closing(store, record, reason, file=file, by_itself=by_itself, down=down)
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
+    if "promotion" in record:
+        # The refusal or restored record can lack enrollment. Keep it
+        # intact and retain the requirement independently of the decision.
+        with suppress(FileExistsError):
+            _write(store.state / "canary-promotion-required", b"required\n", replace=False)
     if record.get("mission_edit") is not None:
         return _stand_refused(store, record, closing_update(store, record)["reason"])
     kept = _clear_team_files(record)
@@ -3485,9 +3725,16 @@ def _why_refused(store, record, exc):
     return detail[:750] + "..." if len(detail) > 750 else detail.rstrip(".") + "."
 
 
-def _closes_unprepared(store, record):
-    """An ordinary update or a change that was not prepared to its end, and that can be closed (``can_end``)."""
-    return unfinalized_update(record) and can_end(store, record)
+def _closes_unprepared(store, record, *, replacing=False):
+    """A review hold or a decline in progress must keep the original request."""
+    if not unfinalized_update(record) or record.get("awaiting_review") or record.get("declined_render"):
+        return False
+    # An enrolled update can retry preparation or give way to an explicit repair before consent.
+    if "promotion" in record and record.get("mission_edit") is None:
+        if record.get("finalized", True):
+            return not replacing and can_end(store, record)  # A hard refusal before dispatch, never a cut.
+        return replacing and unconsented_candidate(record) and can_end(store, record)
+    return can_end(store, record)
 
 
 def close_refused_update(store, exc):
@@ -3650,7 +3897,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             or record.get("job_dispatch") is not None))):
         raise UpdateError("prepare-only requires an undispatched first-install operation")
     if (pending and target not in (None, record["target"]) and expected_request_id is None
-            and _closes_unprepared(store, record)):
+            and _closes_unprepared(store, record, replacing=True)):
         target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
         stopped = "change" if record.get("mission_edit") is not None else f"update to {record['target']}"
         record = _close_for_another(store, record)
@@ -3703,7 +3950,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 intent["settled_before"] = settled_update(record)  # as found, before its render is retired
                 if reserve_mission is None and initial_scope is None and not conversion:
                     _keep_replaced(store, record, request["request_id"])
-                elif record is not None:
+                elif record is not None and not record.get("declined_render"):
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
         record = store.load()
@@ -3712,15 +3959,23 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 record["prepared_untold"] = True
                 store.save(record)
             if unconsented_candidate(record):
-                # Never replay a render nothing consented to: retire it, then render
-                # again from this computer's current inputs, same frozen target.
-                record = _retire_candidate_render(store, record)
+                # Retry the exact proposal through preflight while it awaits review.
+                # Changed authored inputs clear this hold in prepare_operation.
+                if record.get("declined_render"):
+                    _decline_promotion(store, record)
+                if record.get("awaiting_review") and record.get("render_retirement") is None:
+                    _decline_if_requested(store, record)
+                    if record.get("mission_edit") is None and _held_switch_moved(store, record):
+                        record = _retire_candidate_render(store, record)
+                else:
+                    record = _retire_candidate_render(store, record)
             try:
                 if not record.get("candidate_render"):
                     prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
                 prepare_application_operation(store, install_directory=Path(authorized["directory"]),
                                               interpreter=Path(authorized["interpreter"]))
             except UpdateError as exc:
+                _decline_if_requested(store, store.load())
                 edits = record.get("mission_edit") is not None
                 if (closed := close_refused_update(store, exc)) is None or isinstance(exc, MissionConflict):
                     raise
@@ -3862,6 +4117,8 @@ def start_addition(installation, *, files, previous_config, settings, package=No
         record = clear_unfinalized_addition(store, admitted=True)
         if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
+        if _promotion_required(installation, record):
+            raise UpdateError("first-team addition cannot retain a proposal for canary approval")
         current = read_current_config(store.root, installation=installation)
         if current["fingerprint"] != previous_config:
             # The committed configuration changes only under this lock: nothing is written.
@@ -4014,27 +4271,55 @@ _NOTICE_SUPPORT = ("lib-common.sh", "cli-context.sh", "tg-post.sh")
 # and tg-post.sh posts to Telegram. When that pair refuses, the notice walks on
 # to every other bot with an alert chat, in the resolver's own scan order, until
 # one accepts (#2715). bash runs tg-post.sh, since a retained copy is not
-# executable. Its output is the one protocol line below: tg-post can echo a
-# carrier's error, and with it a token.
+# executable. The output is the one protocol line below, so what tg-post.sh
+# prints is thrown away.
 _NOTICE = r'''
 set -u
 door=$1 bots=$2
 . "$door/lib-common.sh" >/dev/null 2>&1 || { printf 'unavailable\tlib-common.sh did not load\n'; exit 0; }
 set +e
 message=''; IFS= read -r -d '' message
-resolve_alert_target "$bots" any >/dev/null 2>&1
-if [ -z "${_alert_chat_id:-}" ]; then
+shift 2
+unconfigured() {
     printf 'unconfigured\t%s\n' "${_alert_refusal:-no alert chat was found}"
     exit 0
+}
+if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
+    # No current code may ask an old retained helper to discover a sender.
+    if [ -z "${_published_alert_members+x}" ] || ! . "$door/cli-context.sh" ||
+            ! declare -F _claudlobby_sweep_current >/dev/null; then
+        printf 'unavailable\talert door cannot verify the published roster\n'
+        exit 0
+    fi
+    unset _sweep_publication
+    _claudlobby_sweep_current
+    # Each pair is a published bots directory and its exact, nonempty roster.
+    first() {
+        while [ "$#" -ge 2 ]; do
+            _published_alert_members=$2
+            resolve_alert_target "$1" fleet >/dev/null 2>&1
+            [ -z "$_alert_chat_id" ] || return 0
+            # An explicit host route must resolve. An implicit chat can lack
+            # a sender in this fleet while the next fleet has a usable pair.
+            [ -z "${FLEET_PULSE_ESCALATION_CHAT_ID:-}${TELEGRAM_GROUP_CHAT_ID:-}" ] || unconfigured
+            shift 2
+        done
+    }
+    first "$@"
+else
+    resolve_alert_target "$bots" any >/dev/null 2>&1
+    [ -n "${_alert_chat_id:-}" ] || unconfigured
 fi
 tab=$(printf '\t') tried='' refused=0 last=0
 post() {  # <chat> <sender state dir> <token> <label>: one try per pair; exits once one accepts
     case "$tried" in *"<$1$tab$2>"*) return 0 ;; esac
+    [ -z "${CLAUDLOBBY_SWEEP_GENERATION:-}" ] || _claudlobby_sweep_current
     tried="$tried<$1$tab$2>"
     TELEGRAM_GROUP_CHAT_ID="$1" TELEGRAM_STATE_DIR="$2" TELEGRAM_BOT_TOKEN="$3" \
         /bin/bash "$door/tg-post.sh" "$message" >/dev/null 2>&1
     last=$?
     if [ "$last" -eq 0 ]; then
+        [ -z "${CLAUDLOBBY_SWEEP_GENERATION:-}" ] || _claudlobby_sweep_current
         if [ "$refused" -gt 0 ]; then
             printf 'carrier_accepted\t%s, after %s refused\n' "$4" "$refused"
         else
@@ -4045,24 +4330,40 @@ post() {  # <chat> <sender state dir> <token> <label>: one try per pair; exits o
     refused=$((refused + 1))
 }
 scan() {  # each bot of one bots dir with an alert chat, as first_bot_with_conf reads them
-    local bot chat
+    local bot chat name
     [ -n "$1" ] && [ -d "$1" ] || return 0
     for bot in "$1"/*/; do
         [ -d "$bot" ] || continue
+        name="${bot%/}"
+        [ -z "${2:-}" ] || bot_in_fleet "${name##*/}" "$2" || continue
         chat=$(bot_conf_get "$bot" TELEGRAM_GROUP_CHAT_ID "")
         [ -n "$chat" ] || continue
+        if [ -n "${2:-}" ]; then
+            [ -z "$(_alert_sender_unfit "$bot" "$chat" "$2")" ] || continue
+        fi
         post "$chat" "$(bot_conf_get_path "$bot" TELEGRAM_STATE_DIR "")" "" "scan:bot:$(basename "$bot")"
     done
 }
-post "$_alert_chat_id" "${_alert_state_dir:-}" "${_alert_token:-}" "${_alert_target_src:-}"
-# The walk of first_bot_with_conf_any_fleet: this bots dir, then every fleet's.
-scan "$bots"
-while IFS= read -r dir; do
-    [ "$dir" = "$bots" ] || scan "$dir"
-done <<EOF
+if [ -n "${_alert_chat_id:-}" ]; then
+    post "$_alert_chat_id" "${_alert_state_dir:-}" "${_alert_token:-}" "${_alert_target_src:-}"
+fi
+if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
+    while [ "$#" -ge 2 ]; do
+        scan "$1" "$2"
+        shift 2
+    done
+else
+    # The independent recovery job can predate any committed publication.
+    scan "$bots"
+    while IFS= read -r dir; do
+        [ "$dir" = "$bots" ] || scan "$dir"
+    done <<EOF
 $(host_fleet_bots_dirs 2>/dev/null)
 EOF
-if [ "$refused" -gt 1 ]; then
+fi
+if [ "$refused" -eq 0 ]; then
+    unconfigured
+elif [ "$refused" -gt 1 ]; then
     printf 'failed\ttg-post.sh exit %s, the last of %s recipients\n' "$last" "$refused"
 else
     printf 'failed\ttg-post.sh exit %s\n' "$last"
@@ -4081,7 +4382,7 @@ _CREDENTIALS = re.compile(
     r"|(?<![0-9])[0-9]{5,}:[A-Za-z0-9_-]{20,}"  # a Telegram bot token, in an API URL too
     r"|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"  # GitHub
     r"|xox[abposr]-[A-Za-z0-9-]{10,}"  # Slack
-    r"|sk-[A-Za-z0-9_-]{16,}"  # OpenAI-style
+    r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"  # OpenAI-style, and not the end of a word such as "disk-"
     r"|AKIA[0-9A-Z]{16}")  # AWS
 _OPAQUE = re.compile(r"[A-Za-z0-9_+=-]{24,}")
 
@@ -4406,8 +4707,10 @@ def stopped_view(record):
 
 
 def _bring_back(record, reason=""):
-    """The end of a `stopped` message when bots are down or may be: that they are, and what starts them again."""
-    bots = ". ".join(filter(None, (_bots_down(record), _bots_told_to_start(record))))
+    """The end of a `stopped` message when bots are down or may be: that they are, and what starts them again. A restart
+    of the computer ended those that the update had not stopped yet, too."""
+    bots = ("No bot can start until the update ends" if _restarted(record) and _turns_bots_away(record) else
+            ". ".join(filter(None, (_bots_down(record), _bots_told_to_start(record)))))
     return ((" " if not reason or reason.endswith(".") else ". ")
             + f"{bots}: claudlobby host update continue finishes the update and starts what it stopped.") if bots else ""
 
@@ -4576,12 +4879,22 @@ def _record_stopped_run(store, failure):
     _record_event("host_update_stopped", store, record, reason)
 
 
-def _send_notice(store, door, text):
+def _send_notice(store, door, text, roster=None):
     """Post one line through the alert door in `door`: (status, detail)."""
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _NOTICE, "update-notice",
                str(door), str(store.root / "runtime/bots")]
     environment = {"PATH": _NOTICE_PATH, "LC_ALL": "C", "HOME": str(Path.home()),
                    "CLAUDLOBBY_ROOT": str(store.root), "PLANE_EMIT_DISABLED": "1"}
+    if roster is not None:
+        environment["CLAUDLOBBY_SWEEP_GENERATION"] = roster.generation
+        environment["CLAUDLOBBY_NATIVE_PYTHON"] = sys.executable
+        # Keep host order (root, flat, nested). A fleet's own channel environment
+        # never selects a host recipient. No runtime directories outside the map.
+        for root, names in sorted(roster.teams.values(), key=lambda item: (len(item[0].parts), item[0])):
+            if names:
+                command.extend([str(root / "runtime/bots"), "\n".join(names)])
+        if not roster.generation or not any(names for _, names in roster.teams.values()):
+            return "unavailable", "no published host alert recipient"
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, cwd=store.root, env=environment,
@@ -4599,7 +4912,7 @@ def _send_notice(store, door, text):
     return status, detail
 
 
-def _notify(store, subject, compose):
+def _notify(store, subject, compose, *, roster=None):
     """Post through the alert door. Return True only for carrier acceptance. Never raise (#2702)."""
     note = None
     try:
@@ -4608,7 +4921,10 @@ def _notify(store, subject, compose):
         if text is None:
             return
         door, note = _notice_door(store, record)
-        status, detail = _send_notice(store, door, text)
+        if roster is None:
+            status, detail = _send_notice(store, door, text)
+        else:
+            status, detail = _send_notice(store, door, text, roster)
     except Exception as exc:  # a notice must never replace the update's own result
         status, detail = "failed", type(exc).__name__
     note = f"; {note}" if note else ""
@@ -4704,7 +5020,7 @@ def _last_run_ended(installation, record):
     return max(point["at"] for point in _run_points(record))
 
 
-def remind_unfinished(installation):
+def remind_unfinished(installation, *, roster):
     """Tell the people whom the update's own alert went to, once a day, that it is still unfinished (#2737).
 
     Every team's pulse calls this, and they share one mark for the update. Its lock is held while the reminder is
@@ -4746,7 +5062,10 @@ def remind_unfinished(installation):
         except OSError as exc:
             _say(f"claudlobby update: no reminder was sent, because its mark cannot be written: {type(exc).__name__}")
             return False
-        if not _notify(store, "this update is still unfinished", compose):
+        if roster is None:
+            _say("claudlobby update: no reminder was sent without a published roster")
+            return False
+        if not _notify(store, "this update is still unfinished", compose, roster=roster):
             return False
         write(_epoch())
     return True
@@ -4783,6 +5102,8 @@ def _record_outcome(store, *, returned, entered, proven, failure):
         record["job_outcome"] = {"attempt": dispatch["attempt"], "at": _epoch(),
                                  "result": "refused" if not entered else
                                  "finished" if returned or not _pending(record) else "unfinished"}
+        if isinstance(failure, _Ended) and record.get("runner_progress"):
+            record["runner_progress"]["ended"] = "SIGTERM"  # `_cut_by_restart` asks for it; the next run drops it
     store.save(record)
 
 
@@ -4993,7 +5314,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    finished = " ".join(filter(None, (_candidate_kept(record), _not_recorded(record)))) if record.get("job_outcome") else ""
+    finished = (" ".join(filter(None, (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record))))
+                if record.get("job_outcome") else "")
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
@@ -5774,7 +6096,7 @@ def _other_run(record):
     """What this run is, as the beginning of a sentence; None for an ordinary update."""
     if record.get("addition_scope") is not None:
         return "The start of a new bot" if added_bot(record) else "The start of a new team"
-    return next((said for scope, said in (("mission_edit", "The change to a mission or project"),
+    return next((said for scope, said in (("mission_edit", "The change to a team"),
                                           ("initialization_scope", "The first setup of this computer"),
                                           ("conversion_scope", "The conversion of this installation"))
                  if record.get(scope) is not None), None)
@@ -5812,7 +6134,7 @@ def _last_words(installation, frame, away):
         return _closed_since(UpdateStore(installation), record) or "The change was refused. Nothing was changed.", 6
     if frame["state"] == "healthy":
         said = f"{_run_name(record) if record else 'The update'} is done, and all that it had to start is running."
-        left = (_candidate_kept(record), _not_recorded(record)) if record else ()
+        left = (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record)) if record else ()
         return " ".join(filter(None, (said, away, *left))), 0
     if ended is not None:
         said, command = ended["message"], ended.get("next", _CONTINUE)
@@ -6194,6 +6516,83 @@ def _plan_cli(installation, argv):
     return 6  # A forecast cannot yet prove the effective settings or exact effects.
 
 
+#: Seconds that the notice of a restart waits for the network at most, and between two looks.
+_RESTART_WAIT, _RESTART_LOOK = 3600, 15
+
+
+def _restart_text(root, record):
+    """The message about a restart that cut a run of an update, or None when there is nothing to tell. A preparation has
+    stopped nothing: its bots start with the computer."""
+    if (record is None or record["phase"] in {"prepare", "done"} or not _continues(record)
+            or not _cut_by_restart(record)):
+        return None
+    if not _turns_bots_away(record):
+        bots = _own_bots(record)
+        left = sum(row.get("stop") == "done" and not _unit_done(row, "restore") for row in bots)
+        stands = f"The update has not started {left} of {len(bots)} bots again yet. " if left else ""
+    else:
+        stands = "No bot can start until the update ends. "
+    request = record["request_id"]
+    pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    return ("FLEET ALERT: The computer restarted in the middle of a host update "
+            f"(root {root}, phase {record['phase']}). {stands}To go on with it and bring the bots back, run "
+            f"`claudlobby host update continue{pin}` from a shell outside any bot session.")
+
+
+def _carrier_answers():
+    """Whether the alert chat's service can be reached, without sending it anything."""
+    import socket
+    try:
+        socket.create_connection(("api.telegram.org", 443), 5).close()
+    except OSError:
+        return False
+    return True
+
+
+def tell_restart(installation):
+    """Tell the alert chat, once for each run that was cut, that the computer restarted in the middle of an update.
+
+    The service manager runs this when the computer starts. It only tells: it takes no lock of the update and never
+    goes on with it. A send that failed may still have arrived, so there is one try, and its mark is written before
+    it: a run that is cut off, or a second one, sends nothing more. The network can come up after this job, so it
+    waits for that first. True when the message went out.
+    """
+    store, subject = UpdateStore(installation), "the computer restarted in the middle of this update"
+    record = store.load()
+    if _restart_text(store.root, record) is None:
+        return False
+    # The run that was cut, by the start of the computer in which it ran. A later restart finds the same one.
+    run = [record["request_id"], record["runner_progress"]["boot"]]
+    descriptor = os.open(store.state / "update-restart.json", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "rb+", buffering=0) as mark:
+        try:
+            fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False  # another run of this job is at it
+        try:
+            if json.load(mark) == run:
+                return False
+        except ValueError:
+            pass
+        until = time.monotonic() + _RESTART_WAIT
+        while not _carrier_answers():
+            if time.monotonic() >= until:
+                _say(f"claudlobby update: nobody was told that {subject}: the alert chat could not be reached")
+                return False
+            time.sleep(_RESTART_LOOK)
+        if _restart_text(store.root, store.load()) is None:
+            return False  # somebody went on with it meanwhile
+        said = json.dumps(run).encode()
+        try:  # in place: the lock is on this very file
+            os.pwrite(descriptor, said, 0)
+            os.ftruncate(descriptor, len(said))
+            os.fsync(descriptor)
+        except OSError as exc:
+            _say(f"claudlobby update: nobody was told that {subject}: its mark cannot be written: {type(exc).__name__}")
+            return False
+        return bool(_notify(store, subject, lambda record: _restart_text(store.root, record)))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     directory = Path(__file__).absolute().parent.parent
@@ -6207,6 +6606,10 @@ def main(argv=None):
         # match it exactly.
         os.umask(0o077)
         _run_native_update(installation)
+        return 0
+    if argv == ["_restart-notice"]:  # the second fixed job, which the service manager runs when the computer starts
+        os.umask(0o077)
+        tell_restart(installation)
         return 0
     if namespace["_update_route"](argv) == "mission":
         return _mission_status_cli(installation, argv)

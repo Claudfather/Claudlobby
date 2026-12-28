@@ -63,12 +63,12 @@ from typing import Any, Callable, NamedTuple
 import unicodedata
 from urllib.parse import unquote
 
-from . import dotenv, env_tiers, key_problems, session_environment, stop_request
+from . import connectors, dotenv, env_tiers, key_addresses, key_problems, leave_alone, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
-from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_ending, unset
-from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _may_set_at_all,
-                         _openssl, _set_unseen, ask, channel_token, plan_fleet)
+from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_address, shown_ending, unset
+from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, FleetPlan, _gh_token, _may_set,
+                         _may_set_at_all, _openssl, _set_unseen, ask, channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
 from .reference_hints import APPLY_SETTINGS
@@ -146,6 +146,13 @@ def _names_a_key(name: str, declared) -> bool:
     if name == TELEGRAM_PLUGIN_TOKEN_VAR:  # which a plain Telegram bot declares nowhere
         return True
     return bool(declared) and all(need.secret for need in declared) and not name.endswith(("_PATH", "_ID", "_USER"))
+
+
+def _is_open(paths, declared) -> bool:
+    """Whether a person may be shown all of the value of a name: every service that asks for it ships with Claudlobby
+    and says that it is no secret. A connector of a team's own that does not say what it is may just have left it out."""
+    return bool(declared) and all(
+        not need.secret and getattr(connectors.of_origin(paths, need.origin), "shipped", False) for need in declared)
 
 
 def _bare(text: str) -> str:
@@ -793,6 +800,12 @@ class KeyChange:
     shared: tuple[Path, ...] = ()
     #: The file's lines for the name, as they were read. A yes is for these and no others.
     lines: list[str] = field(default_factory=list, repr=False)
+    #: Whether the value says, or may say, where a key goes.
+    is_address: bool = False
+    #: Whether all of it can be shown, since a service that ships with Claudlobby says that it is no secret (``_is_open``).
+    is_open: bool = False
+    #: The patterns that a new value has to match, each with what the value is (``key_addresses.forms``).
+    forms: dict[str, str] = field(default_factory=dict)
     #: The value to save, once there is one (``take``).
     value: str = field(default="", repr=False)
     #: The provider's own words for that, when it is one that a key was found to reach (``KeyChanges.choices``).
@@ -803,6 +816,8 @@ class KeyChange:
     had_it: set[str] = field(default_factory=set)
     #: The bots with a stop on record, which run on until it is carried out or taken back.
     stopping: frozenset[str] = frozenset()
+    #: The bots that somebody asked to be left alone for now, each with that note.
+    alone: dict[str, leave_alone.Note] = field(default_factory=dict)
     #: Where it found an old key as text, each file with the number of the line, and the files it could not read.
     written: list[tuple[Path, int]] = field(default_factory=list)
     unreadable: list[Path] = field(default_factory=list)
@@ -850,6 +865,21 @@ class KeyChange:
         """Make ``value`` the one to save. When the file has it already, there is nothing to save or record for this one
         (``kept``), and the keys before it are what the bots are seen with."""
         self.value, self.kept = value, self._holds(value)
+
+    def why_again(self, value: str) -> str | None:
+        """Why ``value`` cannot be the one to save, as ``why_again`` says it, or since its service takes none like it."""
+        return why_again(self.name, value) or next((
+            f"does not look like {self.name}, which is: {what}" for pattern, what in self.forms.items()
+            if value and not re.fullmatch(pattern, value)), None)
+
+    def changed(self, declared: dict) -> dict:
+        """``declared``, as `declared_and_resolved` gives it, once this change is made."""
+        then = dict(declared)
+        for bot in self.bots:
+            needs, values = declared[bot]
+            then[bot] = needs, copy.copy(values)
+            then[bot][1][self.name] = env_tiers.Resolution(self.name, self.tried, self.level, None)
+        return then
 
     def same_lines(self, done: str) -> None:
         """Refuse, right before the write, a file with other lines for the name by now."""
@@ -921,8 +951,10 @@ class KeyChange:
 
     @property
     def shown(self) -> str:
-        """What a person's own terminal shows of the new value. What was chosen is the provider's own answer, and no key."""
-        return f"{self.value}: {self.chosen}" if self.chosen else shown_ending(self.value)
+        """What the person who typed the new value is shown of it: the end of a key, and all of what is none, so that they see
+        what they are to say yes to. What was chosen is the provider's own answer, and no key."""
+        return (f"{self.value}: {self.chosen}" if self.chosen else shown_address(self.value) if self.is_address else
+                self.value if self.is_open else shown_ending(self.value))
 
     @property
     def already(self) -> str:
@@ -1016,8 +1048,9 @@ class KeyChange:
                 else f"so {do} there first, and restart the bots that start from it" if path.name in _CLAUDES else
                 f"so {do} there first")
 
-    #: What the bots have instead of an old key, as `keep` calls it.
+    #: What the bots have instead of an old key, as `keep` calls it, and the other keys that some have in its place.
     this = "this one"
+    in_its_place = ()
 
     @property
     def unproven(self) -> list[str]:
@@ -1058,9 +1091,9 @@ class KeyChange:
     def read_again(self) -> None:
         """Read again what else can have changed since the change was begun. For a new value that is nothing."""
 
-    def _see(self, look: Look, stopping: frozenset[str]) -> None:
+    def _see(self, look: Look, stopping: frozenset[str], alone: dict[str, leave_alone.Note]) -> None:
         """Take from ``look`` what each running bot has, and see where an old key is still written (``KeyChanges.look``)."""
-        seen, self.stopping = {}, stopping
+        seen, self.stopping, self.alone = {}, stopping, alone
         _names_in.cache_clear()
         if self.changed_at is None:
             # A bot with a value of its own, or that may have one, says nothing of the one that is saved here.
@@ -1163,17 +1196,25 @@ class KeyChange:
         """The results of ``check`` that are about what the bots have instead of an old key."""
         return list(self.check.results)
 
-    def record(self, answers: tuple) -> None:
-        """Record the change, and ``answers``, what the tests said that is told with this one. Never raises: the file is
-        changed whatever happens here, and what did not is in ``gaps``."""
-        self._record(self.action)
+    def standing(self) -> list[dict]:
+        """How each bot that needs the key stands after the last look, as the doors give it on."""
+        return [{"bot": bot, "reads": "own_value" if bot in self.own else "no_key" if bot in self.blank else self.reads_from(bot),
+                 "runs_with": self.saw(bot).has,
+                 "may_use_the_old_one": self.saw(bot).has == UNSEEN or bool(self.saw(bot).old_in),
+                 "stopping": bot in self.stopping, "restarted": self.is_back(bot), "problem": self.restarted.get(bot)}
+                for bot in self.users]
+
+    def record(self, answers: tuple, by: str) -> None:
+        """Record the change, which a person made ``by`` that door, and ``answers``, what the tests said that is told with
+        this one. Never raises: the file is changed whatever happens here, and what did not is in ``gaps``."""
+        self._record(self.action, by)
         if answers:
             self._report(replace(self.check, results=answers))
 
     #: What was done, as its record has it.
     action = "set"
 
-    def _record(self, action: str) -> None:
+    def _record(self, action: str, by: str) -> None:
         """The ``key_changed`` event: which key, where, what and through what. Never the value, its
         length, its last characters or a hash of it."""
         from .plane.emit_api import emit_batch
@@ -1184,7 +1225,7 @@ class KeyChange:
             raw = fleet_event_request(
                 "key_changed", fleet=self.fleet, subject_kind="fleet", subject=self.fleet, source=SOURCE,
                 occurred_at=at, data={"key": self.name, "level": self.level, **({"bot": self.bot} if self.bot else {}),
-                                      "action": action, "by": "terminal"})
+                                      "action": action, "by": by})
             status = emit_batch(self.context.paths.root, [raw])[0].status
         except Exception as exc:  # noqa: BLE001 - the file is changed whatever the Plane does
             self.gaps.append(f"The change itself was not recorded ({type(exc).__name__}).")
@@ -1459,15 +1500,20 @@ class KeyChanges:
         self.context, self.fleet, self.bot, self.level, self.path = first.context, first.fleet, first.bot, first.level, first.path
         #: The names that stay as they are, each with why.
         self.left: dict[str, str] = {}
+        #: The saved keys that go to another address with these changes, as of the last test.
+        self.elsewhere: list[key_addresses.Elsewhere] = []
+        #: That test, and what of it waits for the person's yes, by bot and key (``test_there``).
+        self._whole: FleetPlan | None = None
+        self._waiting: set[tuple[str, str]] = set()
         self.restarted = first.restarted
         self._reading = reading
         for one in keys:
             one.restarted = self.restarted
 
-    def drop(self, change: KeyChange) -> None:
+    def drop(self, change: KeyChange, why: str = "no value was given") -> None:
         """Leave the key of ``change`` as it is, whether it is one of these or was offered besides."""
         self.keys = [one for one in self.keys if one is not change]
-        self.left[change.name] = "no value was given"
+        self.left[change.name] = why
 
     def add(self, change: KeyChange, value: str, chosen: str = "") -> None:
         """Save ``value`` too, for a change from ``lacks`` or ``choices``."""
@@ -1485,16 +1531,13 @@ class KeyChanges:
         """Something was changed: the file, or what a bot runs with."""
         return bool(self.restarted) or any(one.changed_at for one in self.keys)
 
+    def _then(self) -> dict:
+        """What each bot of the fleet declares and gets once these changes are made."""
+        return reduce(lambda declared, one: one.changed(declared), self.keys, self._reading.declared)
+
     def _plan(self):
         """The test of every key of the fleet, with the new values for the bots that get them."""
-        proposed = {}
-        for bot, (needs, values) in self._reading.declared.items():
-            if theirs := [one for one in self.keys if bot in one.bots]:
-                values = copy.copy(values)
-                for one in theirs:
-                    values[one.name] = env_tiers.Resolution(one.name, one.tried, one.level, None)
-            proposed[bot] = needs, values
-        return plan_fleet(self.context.paths, self.context.fleet, declared=proposed)
+        return plan_fleet(self.context.paths, self.context.fleet, declared=self._then())
 
     def lacks(self) -> list[tuple[KeyChange, str]]:
         """The other values that a test of these keys needs and that a bot has nowhere, each as a change to take a value for,
@@ -1518,22 +1561,65 @@ class KeyChanges:
             return None
         return change if bots & {*change.bots} else None
 
-    def test(self, plan: Callable | None = None) -> None:
+    def moves(self) -> list[key_addresses.Elsewhere]:
+        """The saved keys that go to another address with these changes. Nothing is sent to tell that. A key whose new value
+        is one of these is none of them."""
+        def typed(bot: str, name: str) -> bool:
+            return any(one.name == name and one.tried and bot in one.bots for one in self.keys)
+
+        self.elsewhere = key_addresses.elsewhere(self.context.paths, self._reading.declared, self._then(), typed)
+        return self.elsewhere
+
+    def test(self, plan: Callable | None = None, asking: Callable = lambda: None) -> None:
         """Ask the providers about the keys as the bots would have them, before anything is saved: about the new values, or
         about what ``plan`` returns. A request that says something of several keys is sent once.
 
-        A provider that refuses a key, or gives no answer, is an answer here. A test that breaks leaves ``untested``."""
+        A key that was saved before, and that no bot sends to this address yet, is not sent there either: ``elsewhere`` has
+        it, for the person to say yes to first. ``asking`` is called once something is about to be sent. A provider that
+        refuses a key, or gives no answer, is an answer here. A test that breaks leaves ``untested``."""
+        new = {(one.bot, one.key) for one in self.moves() if one.new}
+
+        def without_those() -> FleetPlan:
+            self._whole = (plan or self._plan)()
+            self._waiting = {(one.bot, one.key) for one in self._whole.targets if one.pending and any(
+                (one.bot, name) in new for name in (one.key, *one.reads))}
+            return replace(self._whole, targets=[replace(one, answer=_WAITS, checked=False) if (one.bot, one.key) in self._waiting
+                                                 else one for one in self._whole.targets])
+
+        self._waiting = set()
+        for one in self.keys:
+            one.check = None
+        self._ask(without_those, self.keys, asking)
+        self.look()
+
+    @property
+    def waits(self) -> bool:
+        """Whether the test of a saved key at another address waits for the person's yes."""
+        return bool(self._waiting)
+
+    def test_there(self) -> list[KeyChange]:
+        """Ask what waited for the person's yes, now that they gave it. The changes that this says something of."""
+        about = [one for one in self.keys if any(
+            (target.bot, target.key) in self._waiting for target in self._whole.only(one.name, one.bots).targets)]
+        self._ask(lambda: self._whole, about)
+        if not any(one.untested for one in about):
+            self._waiting = set()
+        return about
+
+    def _ask(self, plan: Callable[[], FleetPlan], about: list[KeyChange], asking: Callable = lambda: None) -> None:
         try:
-            whole = (plan or self._plan)()
+            whole = plan()
             plans = [whole.only(one.name, one.bots) for one in self.keys]
-            ask([target for one in plans for target in one.targets])
+            targets = [target for its in plans for target in its.targets]
+            if any(target.pending for target in targets):
+                asking()
+            ask(targets)
             for one, its in zip(self.keys, plans):
                 one.check, one.untested = its.run(), None
                 one.read_back()
         except Exception as exc:  # noqa: BLE001 - a test that breaks never stops the change
-            for one in self.keys:
-                one.check, one.untested = None, f"the test could not run ({type(exc).__name__})"
-        self.look()
+            for one in about:
+                one.untested = f"the test could not run ({type(exc).__name__})"
 
     def choices(self) -> list[Choice]:
         """What the last test found that a key reaches, where that settles a value that its bots have nowhere: what is so
@@ -1596,9 +1682,9 @@ class KeyChanges:
         return change
 
     def look(self) -> None:
-        """See what each running bot of this installation has, which of this fleet's are being stopped, and where
-        an old key is still written. For the door to ask again each time it uses them: a bot can start, stop,
-        restart, or have its stop taken back meanwhile.
+        """See what each running bot of this installation has, which of this fleet's are being stopped or are to be
+        left alone, and where an old key is still written. For the door to ask again each time it uses them: a bot can
+        start, stop, restart, or have its stop taken back meanwhile.
 
         The stops come first. One leaves the record only after its session is gone, so a stop that ends
         between the two is seen as a bot that is not running, never as one that runs on.
@@ -1606,11 +1692,12 @@ class KeyChanges:
         paths = self.context.paths
         for one in self.keys:
             one.read_again()
-        stopping = frozenset(bot for bot in {bot for one in self.keys for bot in (*one.users, *one.reads)}
-                             if _is_stopping(paths.root, paths.bot_runtime(bot)))
+        bots = {bot: paths.bot_runtime(bot) for one in self.keys for bot in (*one.users, *one.reads)}
+        stopping = frozenset(bot for bot, folder in bots.items() if _is_stopping(paths.root, folder))
+        alone = {bot: note for bot, folder in bots.items() if (note := leave_alone.standing(folder))}
         look = Look(paths.root)
         for one in self.keys:
-            one._see(look, stopping)
+            one._see(look, stopping, alone)
 
     def saw_nothing(self) -> None:
         for one in self.keys:
@@ -1663,20 +1750,22 @@ class KeyChanges:
             # It came after the new file was in place: that much is done, so the rest goes on.
             now()
 
-    def record(self) -> None:
-        """Record each change and the answers to the tests (``KeyChange.record``). One test can be about several of the
-        keys, and each of them asked for its own bots. A key's problem ends only when all of its bots have an answer, so
-        those go together: to the change of the key that they are about, or else to the first that asked."""
+    def record(self, by: str = "terminal") -> None:
+        """Record each change, made ``by`` that door, and the answers to the tests (``KeyChange.record``). One test can be
+        about several of the keys, and each of them asked for its own bots. A key's problem ends only when all of its bots
+        have an answer, so those go together: to the change of the key that they are about, or else to the first that asked."""
         saved = [one for one in self.keys if not one.kept]
         answers, teller = {}, {}
         for one in saved:
             for answer in one.check.results if one.check else ():
+                if (answer.bot, answer.part_of or answer.key) in self._waiting:
+                    continue
                 answers[answer.bot, answer.key] = answer
                 teller.setdefault(answer.part_of or answer.key, one)
         teller |= {one.name: one for one in saved}
         for one in saved:
             try:
-                one.record(tuple(answer for answer in answers.values() if teller[answer.part_of or answer.key] is one))
+                one.record(tuple(answer for answer in answers.values() if teller[answer.part_of or answer.key] is one), by)
             except KeyboardInterrupt:
                 one.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
 
@@ -1684,23 +1773,54 @@ class KeyChanges:
     def stopping(self) -> frozenset[str]:
         return frozenset().union(*(one.stopping for one in self.keys))
 
+    @property
+    def alone(self) -> dict[str, leave_alone.Note]:
+        return reduce(or_, (one.alone for one in self.keys), {})
+
     def late(self, bot: str) -> bool:
         """Whether a restart gives ``bot`` one of the keys that it was not seen with, as far as that can be told."""
         return any(one.late(bot) for one in self.keys)
 
+    def to_restart(self) -> Restarts:
+        """The bots that a change reaches only when they start again, as of the last look."""
+        late = [bot for bot in sorted({bot for one in self.keys for bot in (*one.users, *one.holders)}) if self.late(bot)]
+        here = [bot for bot in late if bot not in self.stopping]
+        return Restarts([bot for bot in here if bot not in self.alone], [bot for bot in here if bot in self.alone],
+                        [bot for bot in late if bot in self.stopping],
+                        sorted({bot for one in self.keys for bot in one.bots if one.saw(bot).has == STOPPED}))
+
     def restart(self, bot: str) -> None:
-        """Restart ``bot``, and keep in ``restarted`` what came of it."""
+        """Restart ``bot``, and keep in ``restarted`` what came of it. One that was not recorded is told with a key that it
+        was for."""
         from .bot_operations import BotLifecycleError, set_bot_running
 
         self.restarted[bot] = "it was interrupted from this terminal, and may still be under way"
+        done = None
         try:
-            set_bot_running(root=self.context.paths.root, fleet=self.fleet, bot=bot, running=True, restart=True)
+            done = set_bot_running(root=self.context.paths.root, fleet=self.fleet, bot=bot, running=True, restart=True)
         except BotLifecycleError as exc:
-            self.restarted[bot] = str(exc)
+            done, self.restarted[bot] = exc, str(exc)
         except Exception as exc:  # noqa: BLE001 - one bot's restart never stops the next, or hides the save
             self.restarted[bot] = f"the restart failed ({type(exc).__name__})"
         else:
             self.restarted[bot] = None
+        if done is not None and done.recording == "degraded":
+            about = next((one for one in self.keys if one.late(bot)), self.keys[0])
+            about.gaps.append(f"The restart of {bot} was not recorded, so the events don't show who asked for it.")
+
+
+class Restarts(NamedTuple):
+    """The bots that a change reaches only when they start again (``KeyChanges.to_restart``)."""
+
+    running: list[str]
+    #: Those that somebody asked to be left alone for now, and those with a stop on record.
+    alone: list[str]
+    stopping: list[str]
+    stopped: list[str]
+
+
+#: What stands for the answer about a saved key that no bot sends to this address yet, until the person says yes.
+_WAITS = Answer("unknown", "a saved key is sent to no new address before your yes")
 
 
 class Choice(NamedTuple):
@@ -2017,6 +2137,8 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
         shared=tuple(tier.path for tier in wider if bot), lines=lines,
         hides=tuple(tier for tier, found in at.items() if not found.empty),
         replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value",
+        is_address=name in key_addresses.names(context.paths, declared), is_open=_is_open(context.paths, needs),
+        forms=key_addresses.forms(context.paths, needs),
         **({"now": told} if is_file else {}))
 
 

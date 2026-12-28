@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
+import gc
 import http.client
 import os
 import select
@@ -440,6 +441,7 @@ def test_a_stop_while_the_name_lookup_is_being_started(tmp_path, monkeypatch, st
     binary.write_text("#!/bin/sh\nexec sleep 60\n")
     binary.chmod(0o700)
     lookups, went_on, start = [], [], subprocess.Popen._execute_child
+    before = {each: signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGINT)}
 
     def stopped_while_starting(process, *args, **kwargs):
         start(process, *args, **kwargs)
@@ -463,6 +465,13 @@ def test_a_stop_while_the_name_lookup_is_being_started(tmp_path, monkeypatch, st
                 os.waitpid(pid, 0)
             except (ProcessLookupError, ChildProcessError):
                 pass
+        # The second stop leaves its own signal handlers, which hold asyncio's half-started process. Freed later, in the
+        # middle of another test's import, that process can break the import on Python 3.10. Twice, because what the
+        # first round frees puts the lookup's own handlers back.
+        for _ in range(2):
+            for each, handler in before.items():
+                signal.signal(each, handler)
+            gc.collect()
 
 
 @pytest.mark.parametrize("fails", [True, False], ids=["it fails", "it answers"])

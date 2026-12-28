@@ -1,0 +1,27 @@
+title: GitHub MCP
+
+server:
+  command: npx
+  args: [-y, '@modelcontextprotocol/server-github@2025.4.8']
+  env:
+    GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PAT}
+  as_of: 2026-05-09
+  keys:
+    GITHUB_PAT:
+      description: >-
+        GitHub Personal Access Token. Resolves the HOST DEFAULT identity only - not a per-org and not a per-bot
+        credential. Per-bot GitHub App identity is #252; this entry is the seam it plugs into.
+      level: fleet
+      secret: true
+      source: cli:gh-token
+      check:
+        kind: github
+        login: token
+        needs: read and write the repositories the GitHub server works on
+  tools:
+    all:
+      [search_code, search_issues, search_repositories, search_users, get_file_contents, get_issue, get_pull_request,
+       get_pull_request_comments, get_pull_request_files, get_pull_request_reviews, get_pull_request_status,
+       list_commits, list_issues, list_pull_requests, create_branch, create_issue, create_or_update_file,
+       create_pull_request, create_pull_request_review, create_repository, fork_repository, push_files,
+       add_issue_comment, update_issue, update_pull_request_branch, merge_pull_request]

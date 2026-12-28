@@ -41,7 +41,7 @@ def _actual() -> dict[str, int]:
             p for p in (LIBRARY / "skills").iterdir()
             if p.is_dir() and not p.name.startswith((".", "_"))
         ]),
-        "MCP fragments": len(sorted((LIBRARY / "mcp").glob("*.json"))),
+        "connectors": len(sorted((LIBRARY / "connectors").glob("*/connector.yaml"))),
         "guardrails": len(_md_members("guardrails")),
         "protocols": len(_md_members("protocols")),
     }

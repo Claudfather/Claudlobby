@@ -29,6 +29,7 @@
 #   json_escape        — JSON-string escaping incl. control chars (#530)
 #   debounce_notify    — fire-once notification with file-based marker
 #   debounce_clear     — clear a debounce marker for re-firing
+#   episode_open       — since when a notice's problem lasts and how many went out
 #   resolve_bots_dir   — fleet-aware runtime/bots path resolution
 #   switch_is_on       — THE opt-out gate (polarity in one place; loud no-op)
 #
@@ -48,6 +49,8 @@ set -euo pipefail
 # Guard against double-sourcing
 [ -n "${_LIB_COMMON_LOADED:-}" ] && return 0
 _LIB_COMMON_LOADED=1
+# Set inside an admitted sweep only, never by an inherited environment.
+_published_alert_members=""
 
 # --- Resolved context --------------------------------------------------------
 # Loading pure helpers (JSON escaping, process inspection, supervisor state)
@@ -682,6 +685,24 @@ load_bot_conf() {
     . "$bot_dir/bot.conf"
 }
 
+# --- Plain files only --------------------------------------------------------
+
+# bot_files_are_plain BOT_DIR
+# Looks, without opening one, at the files of the bot's own folder that a keepalive tick opens: its log, the
+# unknown count, the composed settings, and every name in data/ that begins with a dot. False when one of them is
+# there and is neither a plain file nor a folder; NOT_PLAIN then names the first, quoted and cut to one short line.
+# A link counts as what it leads to, and one that leads nowhere as no file.
+bot_files_are_plain() {
+    local file
+    for file in "$1/keepalive.log" "$1/.keepalive-unknown-count" "$1/.claude/settings.local.json" "$1"/data/.*; do
+        if [ -e "$file" ] && [ ! -f "$file" ] && [ ! -d "$file" ]; then
+            NOT_PLAIN=$(LC_ALL=C; printf '%q' "${file#"$1"/}")
+            [ "${#NOT_PLAIN}" -le 80 ] || NOT_PLAIN="${NOT_PLAIN:0:77}..."
+            return 1
+        fi
+    done
+}
+
 # --- Restricted .env parser -------------------------------------------------
 
 # Safely parse a .env file without executing arbitrary shell code.
@@ -790,8 +811,8 @@ job_observation() {
 #
 # A script that sets LIB_COMMON_NO_SCRATCH=1 gets no directory, so it also starts
 # when there is no room for one: disk-monitor.sh and tg-post.sh carry the alert
-# about a full disk, data-sweep.sh frees space on it, and fleet-memory-check.sh
-# has an alert of its own to send.
+# about a full disk, data-sweep.sh shows how much each bot keeps on it, and
+# fleet-memory-check.sh has an alert of its own to send.
 if [ "${LIB_COMMON_NO_SCRATCH:-}" = 1 ]; then
     _LC_TMPDIR=""
 elif ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
@@ -1540,7 +1561,7 @@ _bot_token_places_read() (
         path="${path%$'\t'*}"
         case "$path" in /*) ;; *) exit 1 ;; esac
         if [ -f "$path" ]; then
-            held="$(cat "$path" 2>/dev/null)" || exit 1
+            held="$(trap - ERR; cat "$path" 2>/dev/null)" || exit 1
             case "$held" in *$'\r'*) exit 1 ;; esac
             if [ "${row%%$'\t'*}" = channel ]; then
                 # The plugin takes the first line that begins with the name, as it is.
@@ -1642,12 +1663,12 @@ bridge_state() {
     pidfile="$state_dir/bot.pid"
     if [ -z "$state_dir" ] || [ ! -f "$pidfile" ]; then printf '%s' "no_bridge"; return 1; fi
 
-    pid="$(tr -cd '0-9' < "$pidfile" 2>/dev/null)" || true
+    pid="$(trap - ERR; tr -cd '0-9' < "$pidfile" 2>/dev/null)" || true
     if [ -z "$pid" ]; then printf '%s' "no_bridge"; return 1; fi
 
     # One ps for the target pid (-ww: no arg truncation). A non-empty line proves
     # the pid is alive and yields comm + ppid + full args in a single call.
-    psline="$(ps -ww -o comm=,ppid=,args= -p "$pid" 2>/dev/null)" || true
+    psline="$(ps -ww -o comm=,ppid=,args= -p "$pid" 2>/dev/null || true)"
     if [ -z "$psline" ]; then printf '%s' "no_bridge"; return 1; fi
     read -r comm ppid args <<<"$psline"
 
@@ -1695,7 +1716,7 @@ bridge_state() {
         # so each KEY=VALUE is its own line for the exact match (mirrors the Linux
         # NUL split). A space-bearing value would split — macOS home dirs carry
         # none. Empty (a ps with no env support, or the pid gone) → unknown.
-        environ_lines="$(ps eww -p "$pid" 2>/dev/null | tr '[:space:]' '\n')"
+        environ_lines="$(ps eww -p "$pid" 2>/dev/null | tr '[:space:]' '\n' || true)"
         if [ -z "$environ_lines" ]; then printf '%s' "unknown"; return 1; fi
     fi
     if ! grep -qxF "TELEGRAM_STATE_DIR=$state_dir" <<<"$environ_lines"; then
@@ -1720,7 +1741,7 @@ bridge_state() {
     pcomm=""
     for _hop in 1 2 3 4 5 6 7 8; do
         [ -n "$_anc" ] && [ "$_anc" -gt 1 ] || break
-        psline="$(ps -o ppid=,comm= -p "$_anc" 2>/dev/null)" || true
+        psline="$(ps -o ppid=,comm= -p "$_anc" 2>/dev/null || true)"
         [ -n "$psline" ] || break
         _claude_pid="$_anc"                              # the pid we are ABOUT to describe
         read -r _anc pcomm <<<"$psline"                  # _anc advances to the parent
@@ -2377,7 +2398,7 @@ mcp_auth_cache_note() {
         printf 'AUTH_CACHE_UNKNOWN — could not read %s: no python3 to parse it. This is NOT evidence the cache is clear.\n' "$f"
         return 0
     fi
-    out="$(python3 - "$f" 2>/dev/null <<'PY'
+    out="$(trap - ERR; python3 - "$f" 2>/dev/null <<'PY'
 import json, os, sys, datetime
 
 path = sys.argv[1]
@@ -2556,7 +2577,7 @@ _resolve_cross_fleet_bot_dir() {
 #      when FLEET_NAME is unset, or the production fail-fast on an empty socket).
 tmux_socket_for_session() {
     local target
-    target=$(_session_candidate_dir tmux_socket_for_session "$@") || return $?
+    target=$(trap - ERR; _session_candidate_dir tmux_socket_for_session "$@") || return $?
     tmux_socket_for_bot "$target"
 }
 
@@ -2609,6 +2630,11 @@ resolve_peer_socket() {
     if [ -n "$explicit" ]; then
         printf '%s' "$explicit"
         return 0
+    fi
+    if [ -n "$_published_alert_members" ]; then
+        bot_in_fleet "$session" "$_published_alert_members" || return 1
+        tmux_socket_for_bot "$bots_dir/$session"
+        return
     fi
     tmux_socket_for_session "$session" "$bots_dir" 2>/dev/null || true
 }
@@ -2695,11 +2721,11 @@ bot_subreaper_lost() {
     local socket="${1?Usage: bot_subreaper_lost <socket>}" server="" up="" name="" try
     [ "$_OS" = Linux ] && [ -n "$socket" ] || return 0
     for try in 1 2; do
-        server=$(bot_tmux "$socket" display-message -p '#{pid}' 2>/dev/null) || return 0
+        server=$(trap - ERR; bot_tmux "$socket" display-message -p '#{pid}' 2>/dev/null) || return 0
         case "$server" in ''|*[!0-9]*) return 0 ;; esac
-        up=$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$server/stat" 2>/dev/null) || return 0
+        up=$(trap - ERR; awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$server/stat" 2>/dev/null) || return 0
         case "$up" in ''|*[!0-9]*) return 0 ;; esac
-        name=$(cat "/proc/$up/comm" 2>/dev/null) || return 0
+        name=$(trap - ERR; cat "/proc/$up/comm" 2>/dev/null) || return 0
         [ "$name" = bot-subreaper ] && return 0
         [ "$try" = 2 ] || sleep 1
     done
@@ -2814,7 +2840,7 @@ fleet_event_recorded() {
     local type="$1" needle="$2" since="$3" bot="$4" rows
     local fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}"
     [ -n "$fleet" ] && [ -n "$bot" ] && [ -n "${CLAUDLOBBY_ROOT:-}" ] || return 3
-    rows=$(python3 -S -E "${BASH_SOURCE[0]%/*}/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --events \
+    rows=$(trap - ERR; python3 -S -E "${BASH_SOURCE[0]%/*}/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --events \
         --fleet "$fleet" --bot "$bot" --type "$type" --since "$since" 2>/dev/null) || return 3
     case "$rows" in *"$needle"*) return 0 ;; esac
     return 1
@@ -3413,6 +3439,8 @@ pane_input_region() {
 # still pending" is "is it visible" asked of the box alone. Delegating rather than
 # repeating the match keeps one home for what counts as the payload — the literal
 # text or the collapsed-paste placeholder — so the two can never disagree about it.
+# An empty box is asked first (_pane_box_is_empty): it holds nothing, whatever its
+# hint or the lines under it say.
 # ── #1236 verify-tick instrumentation ────────────────────────────────────────
 # INSTRUMENT ONLY. Nothing below changes a single decision pane_send_verified
 # makes; it records why the decision came out the way it did.
@@ -3445,7 +3473,7 @@ pane_input_region() {
 # reconstruction that drifts from the decision it explains is worse than none.
 #
 #   no-region      no prompt glyph at all: the box is not drawn yet
-#   empty-box      glyph present, nothing after it
+#   empty-box      glyph present, nothing or only a hint after it
 #   below-floor    text present, ALL of it under the floor
 #   not-substring  text at or over the floor, none of it part of the payload
 #   held           the predicate sees the payload
@@ -3466,6 +3494,7 @@ _pane_trace_candidate() {
         fi
         return 0
     fi
+    if _pane_box_is_empty "$region" "$payload"; then printf 'empty-box'; return 0; fi
     if _pane_shows_paste "$region"; then printf 'held'; return 0; fi
     [ -n "$payload" ] || { printf 'no-payload'; return 0; }
     floor=$_PANE_MIN_VISIBLE_MATCH
@@ -3510,7 +3539,8 @@ EOF
 # the strand suppressed and implicated timing, when the instrument caused it.
 #
 # So the tick does the cheapest thing that loses no information: dump the raw
-# frame. Derive any fields offline from those bytes. No forks, no subshells,
+# frame, as the look got it from pane_capture. Derive any fields offline from
+# those bytes. No forks, no subshells,
 # no command substitution: those are what cost the 202ms.
 _pane_verify_trace() {
     [ -n "${PANE_VERIFY_TRACE:-}" ] || return 0
@@ -3524,6 +3554,7 @@ pane_holds_unsubmitted() {
     region=$(pane_input_region "$1")
     # No prompt line in view: a box taller than the pane (#2669).
     [ -n "$region" ] || { pane_box_end_shows_payload "$1" "$2"; return; }
+    _pane_box_is_empty "$region" "$2" && return 1
     pane_shows_payload "$region" "$2"
 }
 
@@ -3577,7 +3608,7 @@ pane_await_input_box() {
     local ticks="${PANE_READY_TICKS:-0}"
     [ "$ticks" -gt 0 ] || { printf '%s\n' "$_PANE_BOX_UNWAITED"; return 0; }
     while [ "$tick" -lt "$ticks" ]; do
-        pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) \
+        pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) \
             || { printf '%s\n' "$_PANE_BOX_UNVERIFIED"; return 0; }
         # Ready on a glyph — the box exists, send into it. Matches the glyph SSOT
         # directly rather than through pane_input_region: the question here is
@@ -3683,6 +3714,32 @@ _pane_shows_paste() {
     printf '%s\n' "$1" | LC_ALL=C awk -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
         { gsub(/[ \t\r]/, ""); gsub("\302\240", ""); text = text $0 }
         END { exit (index(text, marker) ? 0 : 1) }'
+}
+
+# _pane_box_is_empty <region> <payload>
+# Returns 0 when the input box (pane_input_region's output) is empty: its line
+# holds only a hint, which pane_capture prints as Try "...", or nothing at all
+# with the rule under the box right below it. Such a box shows no payload,
+# whatever its hint or the lines under it say.
+#
+# The box's rule starts in column 0 and the rows typed into a box are indented,
+# so a payload that begins with a blank line, or a rule of its own, is no empty
+# box. A region that begins with an indented row begins inside a payload, where a
+# wrap put the prompt sign, so it is never an empty box (as _held_box_region reads
+# it). A payload that itself begins with Try " looks like a hint here, so for it
+# only a bare box is empty, and the rest is compared as any text is. No fork:
+# this runs on every look of every send.
+_pane_box_is_empty() {
+    local text="${1%%$'\n'*}"
+    text="${text//$'\302\240'/ }"
+    case "$text" in [[:space:]]*) return 1 ;; esac
+    case "$text" in '❯'*) text="${text#❯}" ;; *) text="${text#>}" ;; esac
+    text="${text#"${text%%[![:space:]]*}"}"
+    case "$text" in
+        '') case "${1#*$'\n'}" in '─'*) return 0 ;; esac ;;
+        'Try "'*'"') case "${2#"${2%%[![:space:]]*}"}" in 'Try "'*) ;; *) return 0 ;; esac ;;
+    esac
+    return 1
 }
 
 pane_shows_payload() {
@@ -3867,7 +3924,7 @@ _pane_box_end() {
 # which run under the recipient's send lock, so the cancel is a locked keystroke.
 _pane_leave_mode() {
     local socket="$1" target="$2" look mode attached
-    look=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
+    look=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
     # Split in the shell. A here-string can need a file (see first_bot_with_conf_any_fleet),
     # and with no room for one the payload was typed and its Enter not pressed.
     mode=${look%% *} attached=${look#* }
@@ -3878,7 +3935,7 @@ _pane_leave_mode() {
         return 4
     fi
     bot_tmux "$socket" send-keys -t "$target" -X cancel >/dev/null 2>&1 || true
-    mode=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
+    mode=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
     [ "$mode" = 0 ] && return 0
     printf 'recipient-mode-not-left'
     return 4
@@ -3888,7 +3945,8 @@ _pane_leave_mode() {
 # The gate between the keystrokes and the Enter (#1236): poll until the input
 # box shows the END of the payload (pane_shows_payload_end). rc 0 = shown, so
 # the Enter may go; rc 1 = not shown within the budget, or the pane could not
-# be read, so the Enter must be withheld.
+# be read, so the Enter must be withheld. An empty box shows nothing: neither
+# its hint nor the lines under it count (_pane_box_is_empty).
 #
 # Why the Enter waits. A TUI that has not yet read the keystrokes reads them and
 # the Enter in ONE read, and Claude Code keeps that CR in the box as an invisible
@@ -3925,10 +3983,10 @@ _pane_await_payload_shown() {
     while [ "$tick" -lt "$ticks" ]; do
         [ "$tick" -eq 0 ] || sleep "$_PANE_VERIFY_POLL_S"
         tick=$((tick + 1))
-        pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 1
+        pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 1
         # No box at all (a blank pane has not drawn yet): nothing to rule on,
         # keep waiting. Blankness by builtin first, as pane_await_input_box
-        # does, so a pre-draw wait pays no fork per tick.
+        # does, so a pre-draw wait pays for its capture alone.
         case "$pane" in *[![:space:]]*) ;; *) continue ;; esac
         region=$(pane_input_region "$pane")
         if [ -z "$region" ]; then
@@ -3936,7 +3994,9 @@ _pane_await_payload_shown() {
             pane_box_end_shows_payload "$pane" "$text" && return 0
             continue
         fi
-        pane_shows_payload_end "$region" "$text" && return 0
+        if ! _pane_box_is_empty "$region" "$text" && pane_shows_payload_end "$region" "$text"; then
+            return 0
+        fi
         # The pre-draw repair is ruled ONCE, on the first frame with a box, as
         # it was when it ran after the Enter: the whole-frame scan costs forks
         # per line, and the same frame keeps giving the same answer.
@@ -4198,6 +4258,33 @@ bot_is_stopping() {
     [ -n "$socket" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$socket.json" ]
 }
 
+# bot_left_alone <bot_dir>
+# Is this bot to be left alone (claudlobby/leave_alone.py, #4075)? Prints until when and returns 0 while its
+# note stands, never longer than 72 hours from the time of its file. Anything but the one line that leave_alone.py
+# writes, whose pattern there (_LINE) is the same, counts for those 72 hours.
+_LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": "([] !#-[^-~]|\\["\\bfnrt]|\\u[0-9a-f]{4})+", "set_at": "([0-9TZ:-]{20})", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}'$'\n''$'
+bot_left_alone() {
+    local file="$1/data/.leave-alone" line="" LC_ALL=C begin end now from until
+    [ -e "$file" ] || [ -L "$file" ] || return 1
+    from=$(trap - ERR; stat_mtime "$file" 2>/dev/null) || return 1
+    [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -le "$from" ] || return 1
+    now=$(date +%s)
+    until=$((from + 259200))
+    # read succeeds at a NUL or past 16 KB, and neither is in a note. Its times as text are the same times, and it may
+    # end a second later: the time of a file can lag a moment behind the clock.
+    if [ -f "$file" ] && [ ! -L "$file" ] && ! IFS= read -r -d '' -n 16385 line 2>/dev/null <"$file" \
+        && [[ $line =~ $_LEAVE_ALONE_LINE ]]; then
+        begin=${BASH_REMATCH[3]} end=${BASH_REMATCH[5]}
+        if [ "$end" -gt "$begin" ] && [ "$end" -le $((begin + 259200)) ] && [ "$end" -le $((until + 1)) ] \
+            && [ "$(epoch_to_iso_utc "$begin")" = "${BASH_REMATCH[2]}" ] \
+            && [ "$(epoch_to_iso_utc "$end")" = "${BASH_REMATCH[4]}" ]; then
+            until=$end
+        fi
+    fi
+    [ "$now" -lt "$until" ] || return 1
+    epoch_to_iso_utc "$until"
+}
+
 # _pane_send_verified_locked <socket> <session> <text>
 # The send itself, run by pane_send_verified with the recipient's send lock
 # held. Never call it directly: without the lock it is the #2036 interleave.
@@ -4239,7 +4326,7 @@ _pane_send_verified_locked() {
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
     local before captured=0
-    if before=$(pane_capture "$socket" "$session" 2>/dev/null); then
+    if before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
         captured=1
     fi
     # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
@@ -4288,7 +4375,7 @@ _pane_send_verified_locked() {
     # stays, nothing is typed. An unreadable look is refused only where an
     # unreadable capture is (idle-only), as above.
     local mode_rc=0 mode_why
-    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
     if [ "$mode_rc" -eq 4 ]; then
         emit_fleet_event send_miss dispatch \
             "$(printf '{"session":"%s","reason":"%s"}' \
@@ -4331,7 +4418,7 @@ _pane_send_verified_locked() {
     fi
     # #3301: the pane may have entered a tmux mode since the payload was typed.
     mode_rc=0
-    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
     if [ "$mode_rc" -ne 0 ]; then
         [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
         emit_fleet_event send_unsubmitted dispatch \
@@ -4350,7 +4437,7 @@ _pane_send_verified_locked() {
         while [ "$tick" -lt "$limit" ]; do
             sleep "$_PANE_VERIFY_POLL_S"
             tick=$((tick + 1))
-            pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 0
+            pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 0
             # #1236: record the tick before deciding, so the tracer sits outside
             # the decision entirely and cannot contribute to it.
             # The knob is tested at the CALL SITE, not only inside the tracer, and
@@ -4384,7 +4471,7 @@ _pane_send_verified_locked() {
         # send_miss -- the send DID reach the pane, so this must not read as a
         # dropped dispatch to fleet-pulse's escalation.
         mode_rc=0
-        mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+        mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
         if [ "$mode_rc" -ne 0 ]; then
             [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
             emit_fleet_event send_unsubmitted dispatch \
@@ -4538,7 +4625,8 @@ END {
 # draws in the empty input box stands in Try "...", the form pane_is_held knows
 # an empty box by. Every capture whose frame reaches pane_is_held or
 # pane_box_end_held goes through here: a hint whose words no list holds read as
-# typed text, and every message to that pane was refused.
+# typed text, and every message to that pane was refused. So do the looks of a
+# send, before its Enter and after it (_pane_box_is_empty).
 #
 # A hint is faint (SGR 2) and typed text is not, so the last prompt line counts
 # as a hint only when all its text is faint and the prompt sign itself is not;
@@ -4554,7 +4642,7 @@ pane_capture() {
     shift 2
     # awk reads from a pipe, not a here-string, which can need a file (see
     # first_bot_with_conf_any_fleet). It reads to the end, so no pipe closes early.
-    if frame=$(bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
+    if frame=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
         frame=$(printf '%s\n' "$frame" | LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK"); then
         printf '%s\n' "$frame"
     else
@@ -4680,7 +4768,7 @@ pane_first_use() {
 # pane_first_use of the window as it is now.
 window_first_use() {
     local pane
-    pane=$(bot_tmux "$1" capture-pane -t "$2" -p 2>/dev/null) || return 1
+    pane=$(trap - ERR; bot_tmux "$1" capture-pane -t "$2" -p 2>/dev/null) || return 1
     pane_first_use "$pane"
 }
 
@@ -4785,7 +4873,7 @@ _pane_utf8_locale() {
 # messages, and a message to send again after an API error.
 pane_at_rest() {
     local why region
-    why=$(pane_compact_ready "$1") && return 0
+    why=$(trap - ERR; pane_compact_ready "$1") && return 0
     [ "$why" = no_prompt ] || return 1
     region=$(pane_input_region "$1")
     case "${region%%$'\n'*}" in
@@ -4942,7 +5030,7 @@ held_later_match() {
     box=$(_held_box_squeezed "$(_held_box_region "$pane")")
     id=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/.*⟦plane:(msg_[0-9a-f]+)⟧$/\1/p')
     if [ -z "$id" ]; then printf no-trailer; return 1; fi
-    verdict=$(held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
+    verdict=$(trap - ERR; held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
     case "$verdict" in
         text|tail) ;;
         *) printf '%s' "$verdict"; return 1 ;;
@@ -4957,7 +5045,7 @@ held_later_match() {
 # Returns 1 (empty stdout) when no fleet has such a bot; rc 2 on empty arg.
 bot_dir_for_session() {
     local target
-    target=$(_session_candidate_dir bot_dir_for_session "$@") || return $?
+    target=$(trap - ERR; _session_candidate_dir bot_dir_for_session "$@") || return $?
     [ -d "$target" ] || return 1
     printf '%s' "$target"
 }
@@ -5029,13 +5117,13 @@ bot_is_busy() {
         return 2
     fi
     if [ -z "$bot_dir" ]; then
-        bot_dir=$(bot_dir_for_session "$session" 2>/dev/null) || true
+        bot_dir=$(trap - ERR; bot_dir_for_session "$session" 2>/dev/null) || true
     fi
     if [ -n "$bot_dir" ] && marker_age_within "$bot_dir/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_S:-$_ACTIVE_WINDOW_DEFAULT}"; then
         return 0
     fi
     local pane fleet
-    pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null | tail -10) || true
+    pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null | tail -10) || true
     pane_is_busy "$pane" && return 0
     # #1053 (build PR 6): the slot's lease decides for a compacting bot. On
     # Claude Code 2.1.319 its pane's footer draws "esc to interrupt" while the box
@@ -5057,8 +5145,8 @@ marker_is_newer() {
     [ -f "$a" ] || return 1
     [ -f "$b" ] || return 0
     local a_epoch b_epoch
-    a_epoch=$(stat_mtime "$a" 2>/dev/null) || return 1
-    b_epoch=$(stat_mtime "$b" 2>/dev/null) || return 0
+    a_epoch=$(trap - ERR; stat_mtime "$a" 2>/dev/null) || return 1
+    b_epoch=$(trap - ERR; stat_mtime "$b" 2>/dev/null) || return 0
     [ "$a_epoch" -ge "$b_epoch" ]
 }
 
@@ -5072,7 +5160,7 @@ marker_age_within() {
     local marker="$1" max_age="$2"
     [ -f "$marker" ] || return 1
     local m_epoch now_epoch
-    m_epoch=$(stat_mtime "$marker" 2>/dev/null) || return 1
+    m_epoch=$(trap - ERR; stat_mtime "$marker" 2>/dev/null) || return 1
     now_epoch=$(date +%s)
     [ "$(( now_epoch - m_epoch ))" -le "$max_age" ]
 }
@@ -5104,10 +5192,85 @@ bot_is_usage_limited() {
     [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
 }
 
+# --- How often a notice came, and since when ----------------------------------
+
+# A notice that comes again reads like the first one, so its reader cannot tell a
+# new problem from one that has lasted for hours (#1089). Beside an episode's
+# marker, <marker>.since keeps "<start>|<notices>": the epoch at which the problem
+# began or was first seen, and how many notices of it went out. From the second
+# notice on, the text says both.
+#
+# Only a text rests on it, never whether a notice goes out. What it does not know it
+# does not say: an episode that was open before there was such a file, a record
+# nobody can read and a start in the future leave the text as it is.
+_EPISODE_SINCE=""
+_EPISODE_COUNT=""
+# Set to 1 by a notify_fn that reports success although nobody got the notice (no
+# session to type into, no channel took it): that notice is marked, not counted.
+_NOTICE_LOST=0
+
+# episode_open <marker> [start]
+# Reads an episode's record into _EPISODE_SINCE and _EPISODE_COUNT, both empty when
+# it is not known, and writes one at the first sight of the problem. <start> is the
+# problem's own start, where the caller knows it.
+episode_open() {
+    local start="${2:-}" raw="" since="" count=0 shape='^[0-9]{1,10}[|][0-9]{1,9}$'
+    _EPISODE_SINCE="" _EPISODE_COUNT=""
+    case "$start" in *[!0-9]*|???????????*) start="" ;; esac
+    [ -z "$start" ] || start=$((10#$start))
+    if [ -e "$1.since" ]; then
+        { IFS= read -r raw < "$1.since"; } 2>/dev/null || true
+        [[ "$raw" =~ $shape ]] || return 0
+        since=$((10#${raw%%|*})) count=$((10#${raw#*|}))
+        if [ "${start:-0}" -gt "$since" ] || { [ "$count" -gt 0 ] && [ ! -e "$1" ]; }; then
+            # Another problem: the recorded one ended between two sweeps, or an
+            # older pulse ended it and left the record.
+            since="" count=0
+        fi
+    elif [ -e "$1" ]; then
+        return 0
+    fi
+    _EPISODE_SINCE="${start:-${since:-$(date +%s)}}"
+    _EPISODE_COUNT="$count"
+    [ "$_EPISODE_SINCE|$_EPISODE_COUNT" = "$raw" ] || _episode_write "$1"
+}
+
+# episode_words
+# "still true after 6 h 5 min, 2nd notice", for the notice about to go out. Nothing
+# for a first one, for an unknown record, and inside the first minute.
+episode_words() {
+    local n=$((${_EPISODE_COUNT:-0} + 1)) nth=th s long rest=0 unit=""
+    [ "$n" -gt 1 ] || return 0
+    s=$(( $(date +%s) - _EPISODE_SINCE ))
+    [ "$s" -ge 60 ] || return 0
+    case "$n" in *1[123]) ;; *1) nth=st ;; *2) nth=nd ;; *3) nth=rd ;; esac
+    if [ "$s" -ge 86400 ]; then
+        long="$((s / 86400)) d" rest=$((s % 86400 / 3600)) unit=h
+    elif [ "$s" -ge 3600 ]; then
+        long="$((s / 3600)) h" rest=$((s % 3600 / 60)) unit=min
+    else
+        long="$((s / 60)) min"
+    fi
+    [ "$rest" -eq 0 ] || long="$long $rest $unit"
+    printf 'still true after %s, %s%s notice\n' "$long" "$n" "$nth"
+}
+
+# episode_said <marker>
+# Counts the notice that just went out.
+episode_said() {
+    [ -n "$_EPISODE_SINCE" ] || return 0
+    _EPISODE_COUNT=$((_EPISODE_COUNT + 1))
+    _episode_write "$1"
+}
+
+_episode_write() {
+    { printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT" > "$1.since"; } 2>/dev/null || true
+}
+
 # --- Debounced notification ---------------------------------------------------
 
 # debounce_notify <state_dir> <bot_id> <marker_suffix> <notify_fn> <message>
-#                 [recipient] [renotify_after_s]
+#                 [recipient] [renotify_after_s] [since]
 # Fires the notification on first occurrence, then debounces. Caller clears the
 # marker via debounce_clear when the condition resolves.
 #
@@ -5133,6 +5296,13 @@ bot_is_usage_limited() {
 # Both are optional. With neither, this is the original fire-once-per-episode
 # behavior, which is what an *action* debounce with no recipient wants
 # (reload-fleet.sh's npx warm attempt).
+#
+# <since>, given, asks for the words of episode_words at the end of a notice that
+# comes again: " Still true after 6 h 5 min, 2nd notice." (#1089). It is the start of
+# the problem, or "" where the caller does not know it: the time then runs from the
+# first call that saw the problem. A first notice, and a call without <since>, get
+# <message> as it is.
+#
 # Rate limit on RE-ARMING after a recipient change (#1088). Not a limit on
 # alerting: the first alert of an episode and the FIRST recipient change both
 # fire unconditionally. Only the second and later changes inside the window are
@@ -5180,7 +5350,7 @@ debounce_notify() {
     local recipient="${6:-}" renotify_after="${7:-0}"
     local marker="$state_dir/${bot_id}.${suffix}"
     local window="${FLEET_PULSE_REARM_WINDOW_S:-$_REARM_WINDOW_S_DEFAULT}"
-    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now
+    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now words=""
     # Out-variable for callers that must distinguish "suppressed by the
     # debounce" from "sent" — those are different facts and a caller that
     # cannot tell them apart reports notices that were never raised. Reset
@@ -5190,6 +5360,7 @@ debounce_notify() {
     # here run `set -euo pipefail` and call this unguarded, so a non-zero
     # would abort the watchdog that detected the condition.
     _DEBOUNCE_FIRED=0
+    [ "$#" -lt 8 ] || episode_open "$marker" "$8"
     if [ ! -f "$marker" ]; then
         # First sighting of the condition always fires, and records NO re-arm —
         # so the first recipient change afterwards is still free.
@@ -5221,6 +5392,12 @@ debounce_notify() {
     fi
     if [ "$fire" -eq 1 ]; then
         _DEBOUNCE_FIRED=1
+        [ "$#" -lt 8 ] || words=$(episode_words)
+        if [ -n "$words" ]; then
+            case "$message" in *.) ;; *) message="$message." ;; esac
+            message="$message Still ${words#still }."
+        fi
+        _NOTICE_LOST=0
         # Written only on fire, deliberately: the marker's MTIME is what
         # marker_age_within reads for the renotify window above, so touching it
         # on a suppressed tick would silently disable that second leg entirely.
@@ -5231,17 +5408,18 @@ debounce_notify() {
         # ERR trap.
         if "$notify_fn" "$message"; then
             printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi
 }
 
 # debounce_clear <state_dir> <bot_id> <marker_suffix>
-# Remove the debounce marker so the next occurrence fires again. With no marker
-# it forks nothing: fleet-pulse clears every closed episode of every bot on
-# every sweep.
+# Remove the debounce marker, and the record beside it (episode_open), so the next
+# occurrence fires again as a first notice. With neither it forks nothing:
+# fleet-pulse clears every closed episode of every bot on every sweep.
 debounce_clear() {
-    [ -e "$1/${2}.${3}" ] || return 0
-    rm -f "$1/${2}.${3}"
+    [ -e "$1/${2}.${3}" ] || [ -e "$1/${2}.${3}.since" ] || return 0
+    rm -f "$1/${2}.${3}" "$1/${2}.${3}.since"
 }
 
 # --- Help display ------------------------------------------------------------
@@ -5500,6 +5678,32 @@ session_command_status() {
     return "$rc"
 }
 
+# fresh_handoff_verdict <handoff file> <bot_dir>
+# Whether a fresh session is told to read this saved handoff, in _FRESH_HANDOFF:
+# read, too_old, no_command, or none (no file, or no time to judge it by).
+# _FRESH_HANDOFF_AGE is its age in seconds, empty for none; at
+# _FRESH_HANDOFF_LIMIT seconds it is too old. The one place for this rule:
+# fresh_session_resume below follows it at the start, and `bot restart --fresh`
+# asks it before the stop (svc_bot_fresh_handoff, #1638).
+fresh_handoff_verdict() {
+    local handoff="$1" epoch=""
+    _FRESH_HANDOFF=none
+    _FRESH_HANDOFF_AGE=""
+    _FRESH_HANDOFF_LIMIT="${RESUME_MAX_AGE_S:-86400}"
+    case "$_FRESH_HANDOFF_LIMIT" in ''|*[!0-9]*) _FRESH_HANDOFF_LIMIT=86400 ;; esac
+    [ -f "$handoff" ] || return 0
+    epoch="$(session_md_handoff_epoch "$handoff" || true)"
+    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
+    _FRESH_HANDOFF_AGE="$(( $(date +%s) - epoch ))"
+    if [ "$_FRESH_HANDOFF_AGE" -ge "$_FRESH_HANDOFF_LIMIT" ]; then
+        _FRESH_HANDOFF=too_old
+    elif _session_command_resolve "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" "$2"; then
+        _FRESH_HANDOFF=read
+    else
+        _FRESH_HANDOFF=no_command
+    fi
+}
+
 # fresh_session_resume <mode> <bot_dir> <socket> <session> <log> <ticks> [<session_id>]
 # A fresh native session (`bot restart --fresh`, or any launch that mints a new
 # UUID) first restores the bot's saved handoff, so a fresh session means an
@@ -5513,23 +5717,21 @@ session_command_status() {
 # is submission evidence only, never a completed resume.
 fresh_session_resume() {
     local mode="$1" bot_dir="$2" socket="$3" session="$4" log="$5" ticks="$6" sid="${7:-}"
-    local handoff="$2/.claude/session.md" max_age="${RESUME_MAX_AGE_S:-86400}" epoch=""
+    local handoff="$2/.claude/session.md"
     local command="${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}"
     [ "$mode" = fresh ] || return 0
     if [ -n "$sid" ]; then
         handoff="$(handoff_files resume "$bot_dir" "$sid" || true)"
         handoff="${handoff%%$'\n'*}"
     fi
-    [ -f "$handoff" ] || return 0
-    case "$max_age" in ''|*[!0-9]*) max_age=86400 ;; esac
-    epoch="$(session_md_handoff_epoch "$handoff" || true)"
-    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
-    if [ "$(( $(date +%s) - epoch ))" -ge "$max_age" ]; then
+    fresh_handoff_verdict "$handoff" "$bot_dir"
+    if [ "$_FRESH_HANDOFF" = none ]; then return 0; fi
+    if [ "$_FRESH_HANDOFF" = too_old ]; then
         printf '%s RESUME SKIP — fresh session; handoff older than %ss, starting clean\n' \
-            "$(ts_iso)" "$max_age" >> "$log"
+            "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
         return 0
     fi
-    if ! _session_command_resolve "$command" "$bot_dir"; then
+    if [ "$_FRESH_HANDOFF" = no_command ]; then
         printf '%s RESUME SKIP — fresh session and handoff, but no resume command [%s]; it stays at %s\n' \
             "$(ts_iso)" "$_SESSION_COMMAND_STATUS" "$handoff" >> "$log"
         emit_fleet_event resume_skipped startup \
@@ -5774,7 +5976,7 @@ host_bots_dirs() {
 read_changing_folder() {
     local folder="$1" said="" line rc=0
     shift
-    { said=$(LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
+    { said=$(trap - ERR; LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
     [ "$rc" -ne 0 ] || return 0
     [ "$rc" -eq 1 ] && [ -n "$said" ] && [ -d "$folder" ] || return "$rc"
     printf '%s\n' "$said" 2>/dev/null | while IFS= read -r line; do
@@ -6141,7 +6343,7 @@ sysctl_bin() {
 boot_epoch_from_sysctl() {
     local bin s e
     bin="$(sysctl_bin 2>/dev/null)" || return 1
-    s="$("$bin" -n kern.boottime 2>/dev/null)" || true
+    s="$(trap - ERR; "$bin" -n kern.boottime 2>/dev/null)" || true
     [ -n "$s" ] || return 1
     e="$(printf '%s\n' "$s" | sed -n 's/[^0-9]*\([0-9][0-9]*\).*/\1/p' | head -1)"
     case "$e" in ''|*[!0-9]*) return 1 ;; esac
@@ -6161,14 +6363,14 @@ resolve_boot_epoch() {
         printf '%s\n' "$CLAUDLOBBY_BOOT_EPOCH"; return 0
     fi
     local s e
-    s="$(uptime -s 2>/dev/null)" || true
+    s="$(uptime -s 2>/dev/null || true)"
     if [ -n "$s" ]; then
-        e="$(date -d "$s" +%s 2>/dev/null)" || true
+        e="$(date -d "$s" +%s 2>/dev/null || true)"
         case "$e" in ''|*[!0-9]*) e="" ;; esac
         if [ -n "$e" ] && [ "$e" -ge 1000000000 ]; then printf '%s\n' "$e"; return 0; fi
     fi
     # macOS has no `uptime -s`; kern.boottime through the one parser above.
-    if e="$(boot_epoch_from_sysctl 2>/dev/null)"; then printf '%s\n' "$e"; return 0; fi
+    if e="$(trap - ERR; boot_epoch_from_sysctl 2>/dev/null)"; then printf '%s\n' "$e"; return 0; fi
     # Linux without uptime(1): /proc/uptime is monotonic seconds since boot.
     if [ -r /proc/uptime ]; then
         local up now
@@ -6253,7 +6455,7 @@ inject_stamp() {
     # place a rollout can be staged one fleet at a time.
     [ "${BOOT_CAPTURE_ENABLED:-0}" = "1" ] || return 0
     [ -n "$bot_dir" ] && [ -d "$bot_dir" ] || return 0
-    boot="$(resolve_boot_epoch 2>/dev/null)" || boot=""
+    boot="$(trap - ERR; resolve_boot_epoch 2>/dev/null)" || boot=""
     [ -n "$begin" ] && dur=$(( now - begin ))
     mkdir -p "$bot_dir/data" 2>/dev/null || true
     printf 'state=%s kind=%s at=%s epoch=%s boot=%s rc=%s dur=%s\n' \
@@ -6564,7 +6766,7 @@ plugin_ensure() {
 bot_planned_restart() {
     local marker="$1/data/.restarting" root="${2:-${CLAUDLOBBY_ROOT:-}}" line="" epoch="" request="" update=""
     [ -f "$marker" ] && [ -n "$root" ] || return 1
-    line=$(head -n 1 "$marker" 2>/dev/null) || return 1
+    line=$(trap - ERR; head -n 1 "$marker" 2>/dev/null) || return 1
     case "$line" in *'"by": "update"'*) ;; *) return 1 ;; esac
     epoch=$(printf '%s' "$line" | sed -n 's|.*"started_epoch": *\([0-9]\{1,12\}\)[^0-9].*|\1|p')
     request=$(printf '%s' "$line" | sed -n 's|.*"request_id": *"\([0-9a-f-]\{36\}\)".*|\1|p')
@@ -6572,7 +6774,7 @@ bot_planned_restart() {
     local age=$(( $(date +%s) - 10#$epoch ))
     [ "$age" -ge 0 ] && [ "$age" -lt 3600 ] || return 1
     # update.json is compact, sorted JSON (git_update.UpdateStore.save); a mismatch reads as no restart.
-    update=$(cat "$root/state/update.json" 2>/dev/null) || return 1
+    update=$(trap - ERR; cat "$root/state/update.json" 2>/dev/null) || return 1
     case "$update" in *'"request_id":"'"$request"'"'*) ;; *) return 1 ;; esac
     case "$update" in *'"phase":"done"'*) return 1 ;; esac
     return 0
@@ -6841,7 +7043,7 @@ host_boot_id() {
     local id="" bin
     case "$_OS" in
     Linux) read -r id 2>/dev/null </proc/sys/kernel/random/boot_id || id="" ;;
-    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$("$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
+    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$(trap - ERR; "$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
     esac
     case "$id" in "" | *[!0123456789abcdefABCDEF-]*) return 0 ;; esac
     printf '%s' "$id"
@@ -6936,7 +7138,7 @@ systemd_user_bus_available() {
 # the rewrite is a transport detail.
 repo_remote_org() {
     local url
-    url=$(git -C "${1:?repo_remote_org: <checkout> required}" config --get remote.origin.url 2>/dev/null) || return 0
+    url=$(trap - ERR; git -C "${1:?repo_remote_org: <checkout> required}" config --get remote.origin.url 2>/dev/null) || return 0
     url=${url%.git}
     url=${url%/}
     # Branch on the URL FORM. An unconditional strip chain cannot do this: the
@@ -6968,7 +7170,7 @@ repo_remote_org() {
 # that admits it, because silence reads as coverage.
 repo_default_branch() {
     local ref
-    ref=$(git -C "${1:?repo_default_branch: <checkout> required}" symbolic-ref --quiet \
+    ref=$(trap - ERR; git -C "${1:?repo_default_branch: <checkout> required}" symbolic-ref --quiet \
         refs/remotes/origin/HEAD 2>/dev/null) || true
     [ -n "$ref" ] && printf '%s' "${ref##*/}" && return 0
     printf 'main'
@@ -7097,8 +7299,8 @@ repo_pull_blocker() {
     git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { printf 'not a git checkout'; return 0; }
     # A read that takes no lock (#3276): a plain `status` creates .git/index.lock
     # on every run, so each check wrote in the repo it was only looking at.
-    [ -n "$(git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
-    branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
+    [ -n "$(trap - ERR; git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
+    branch=$(trap - ERR; git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
         || { printf 'detached HEAD'; return 0; }
     git -C "$repo" rev-parse --verify --quiet "origin/$branch" >/dev/null 2>&1 \
         || { printf 'no upstream origin/%s' "$branch"; return 0; }
@@ -7208,7 +7410,7 @@ discover_framework_checkouts() {
 
     while IFS= read -r loc; do
         [ -n "$loc" ] && [ -d "$loc" ] || continue
-        top=$(git -C "$loc" rev-parse --show-toplevel 2>/dev/null) || continue
+        top=$(trap - ERR; git -C "$loc" rev-parse --show-toplevel 2>/dev/null) || continue
         # claudlobby is itself an editable install, so without this it would be
         # fetched, reported and pulled twice.
         seen=0
@@ -7395,7 +7597,9 @@ _emit_fleet_signal() {
         _mgr_origin="local"
     fi
     _mgr_declared="${CLAUDLOBBY_ALERT_MANAGER:-}"
-    if [ -z "$mgr_bot" ] && [ -n "$_mgr_declared" ]; then
+    if [ -n "$_published_alert_members" ]; then
+        _mgr_origin="local"
+    elif [ -z "$mgr_bot" ] && [ -n "$_mgr_declared" ]; then
         mgr_bot=$(bot_dir_for_id "$_mgr_declared" || true)
         if [ -n "$mgr_bot" ]; then
             _mgr_origin="declared"
@@ -7407,14 +7611,15 @@ _emit_fleet_signal() {
             _mgr_origin="declared-unresolved"
         fi
     fi
-    if [ -z "$mgr_bot" ]; then
+    if [ -z "$mgr_bot" ] && [ -z "$_published_alert_members" ]; then
         mgr_bot=$(first_bot_with_conf_any_fleet "$bots_dir" MANAGER_TMUX || true)
     fi
-    mgr=$(bot_conf_get "$mgr_bot" MANAGER_TMUX "")
+    mgr=""
+    [ -z "$mgr_bot" ] || mgr=$(bot_conf_get "$mgr_bot" MANAGER_TMUX "")
     _disclose_alert_recipient "$bots_dir" "$mgr_bot" "$mgr" "$_mgr_origin" "$_mgr_declared"
     if [ -n "$mgr" ]; then
         mgr_socket=$(resolve_peer_socket "$(bot_conf_get "$mgr_bot" MANAGER_TMUX_SOCKET "")" "$mgr" "$(dirname "$mgr_bot")")
-        if check_tmux_session "$mgr" "$mgr_socket"; then
+        if { [ -z "$_published_alert_members" ] || [ -n "$mgr_socket" ]; } && check_tmux_session "$mgr" "$mgr_socket"; then
             if bot_tmux_send "$mgr_socket" "$mgr" "$tmux_prefix $event_type: $reason"; then
                 _sig_tmux_ok=1
             fi
@@ -7475,6 +7680,7 @@ _emit_fleet_signal() {
     # condition -- on every fleet that has no token, which is most of them. That
     # trades a silent alert for a dead detector, which is worse. Callers that
     # need to branch read _ALERT_DELIVERED and _ALERT_TG_EXIT instead.
+    [ "$_ALERT_DELIVERED" -eq 1 ] || [ "$_ALERT_TMUX_REACHED" -eq 1 ] || _NOTICE_LOST=1
     return 0
 }
 
@@ -7515,6 +7721,9 @@ emit_fleet_notice() {
 # tolerated function: `f() { echo "$(boom)"; }; f || true` emits two diagnostic
 # rows. The child cannot observe its parent's tolerance; the shell test pins
 # this known diagnostic limitation without changing the script's exit status.
+# So a script asks for an answer that may be a no as `$(trap - ERR; f)`, which
+# reaches everything f calls, or as `$(cmd || true)` where nobody reads the exit
+# status of cmd (tests/test_guarded_substitutions.py finds the places without).
 #
 # The handler's stdout is discarded because under errtrace the trap fires INSIDE
 # the failing command substitution, so anything it printed would be captured as
@@ -7583,10 +7792,12 @@ bot_conf_get_path() {
 # fallback. Reading multiple keys from the returned dir keeps them consistent
 # (all drawn from the same bot).
 first_bot_with_conf() {
-    local bots_dir="$1" key="$2" d
+    local bots_dir="$1" key="$2" d name
     [ -d "$bots_dir" ] || return 1
     for d in "$bots_dir"/*/; do
         [ -d "$d" ] || continue
+        name="${d%/}"
+        bot_in_fleet "${name##*/}" "$_published_alert_members" || continue
         if [ -n "$(bot_conf_get "$d" "$key" "")" ]; then
             printf '%s' "$d"
             return 0
@@ -7699,6 +7910,10 @@ bot_dir_for_id() {
 # Outputs via globals (bash 3.2 has no namerefs; mirrors detect_os).
 resolve_alert_target() {
     local bots_dir="${1:-}" scan_scope="${2:-any}" roster="${3:-}" _bot _scan_roster
+    if [ -n "$_published_alert_members" ]; then
+        scan_scope=fleet
+        roster="$_published_alert_members"
+    fi
     _alert_chat_id=""
     _alert_state_dir=""
     _alert_target_src=""
@@ -7748,6 +7963,11 @@ resolve_alert_target() {
         [ "$(dirname "$_bot")" != "${bots_dir%/}" ] || _scan_roster="$roster"
         if _bot_with_own_chat "$(dirname "$_bot")" "$_alert_chat_id" "$_scan_roster"; then
             _bot="$_alert_sender"
+        elif [ -n "$_published_alert_members" ]; then
+            _alert_chat_id=""
+            _alert_refusal="no published channel bot can send to this fleet chat"
+            _alert_target_src="refused"
+            return 0
         fi
         _alert_state_dir=$(bot_conf_get_path "$_bot" TELEGRAM_STATE_DIR "")
         _alert_sender_source "scan:" "$_bot"
@@ -7764,6 +7984,7 @@ _bot_dirs_by_name() {
     [ -n "$bots_dir" ] && [ -d "$bots_dir" ] || return 0
     for d in "$bots_dir"/*/; do
         d="${d%/}"
+        bot_in_fleet "${d##*/}" "$_published_alert_members" || continue
         if [ -f "$d/bot.conf" ]; then printf '%s\n' "$d"; fi
     done | LC_ALL=C sort
 }
@@ -8237,16 +8458,18 @@ def give_up(why):
 
 
 def remove_leftover(info):
-    """Remove the plain file of an earlier version. False: somebody holds it."""
-    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink == 1
+    """Remove the plain file of an earlier version, the one that was seen. False: somebody holds it, or was faster."""
+    # No link: somebody was just removing it at the look. What is there by now is another one, if anything.
+    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink < 2
             and info.st_uid == os.geteuid()):
         give_up(f"{lock} is in the way of Claude's lock, and it is not the empty file of an earlier version")
     fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if same(os.lstat(lock)) == same(os.fstat(fd)):
-            os.unlink(lock)
-            say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
+        if not same(info) == same(os.fstat(fd)) == same(os.lstat(lock)):
+            return False
+        os.unlink(lock)
+        say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
     except BlockingIOError:
         return False
     finally:
@@ -8294,7 +8517,9 @@ def write(new):
 
 def take():
     """Take Claude's lock. Ends the script when there is nothing to enter, or no lock to be had in time."""
+    cleared = False
     while True:
+        removed = False
         try:
             info = os.lstat(lock)
         except FileNotFoundError:
@@ -8307,17 +8532,19 @@ def take():
                 os.mkdir(lock)
                 return os.lstat(lock)
             if not stat.S_ISDIR(info.st_mode):
-                if remove_leftover(info):
-                    continue
-                if wanted() is None:
+                removed = remove_leftover(info)
+                if not removed and wanted() is None:
                     sys.exit(0)
             elif time.time() - info.st_mtime > LEFT_BEHIND_S:
                 # Somebody else can have taken it over while the file was read, and holds it now.
                 if same(os.lstat(lock)) == same(info):
                     os.rmdir(lock)
-                continue
-        except (FileExistsError, FileNotFoundError):
-            pass  # somebody was faster: look again
+                    removed = True
+        except (FileExistsError, FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            pass  # somebody was faster, and a file can be a folder by now: look again
+        if removed and not cleared:  # the place is free: once, that is worth a look after the deadline too
+            cleared = True
+            continue
         if time.monotonic() >= deadline:
             give_up(f"{lock} was held for {wait_s} s")
         time.sleep(0.05)

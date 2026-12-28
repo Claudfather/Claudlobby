@@ -251,6 +251,21 @@ def test_a_held_frame_reads_limit_with_its_reset_not_idle(rig):
     assert r.keys() == []
 
 
+def test_a_limit_above_a_suggestion_still_reads_limit(rig):
+    """A box with only a suggestion is at rest once the turn has ended, and the limit is looked for after that."""
+    r = rig(armed=False)
+    hit, reset = _future_reset()
+    held = _frame("held", reset)
+    assert held.count("\n❯\xa0\n") == 1
+    r.show(held.replace("\n❯\xa0\n", '\n❯\xa0Try "run the tests"\n'))
+    r.hook_record(hit)
+    r.data(".turn-ended").touch()
+    r.tick()
+    assert f"LIMIT — held by a usage limit (session limit), resets {reset}" in r.log()
+    assert "IDLE" not in r.log() and not r.data(".idle").exists()
+    assert r.keys() == []
+
+
 def test_a_line_the_reader_did_not_know_under_the_limit_still_reads_limit(rig):
     """#2348: every production stop read IDLE with the hook's record in place.
     A line Claude Code draws under the limit line that #996 never measured

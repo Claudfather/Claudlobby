@@ -24,7 +24,7 @@ import pytest
 
 import claudlobby.composer as comp
 from claudlobby import review_queries
-from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, McpEntry
+from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, ConnectorEntry
 from claudlobby.plane.daemon import PlaneDaemon, probe_daemon
 from tests.conftest import _write_exec, constructed_env, load_lib_module, make_paths
 from tests.plane_fixtures import _dispatch
@@ -367,7 +367,8 @@ def test_the_signature_names_the_bot_and_its_role(bot, fields, line):
 
 
 @pytest.mark.parametrize("fields", [
-    {}, {"mcp": [McpEntry("notion")]}, {"mcp": [McpEntry("github-app")]}, {"github_app": GithubAppConfig()},
+    {}, {"connectors": [ConnectorEntry("notion")]}, {"connectors": [ConnectorEntry("github-app")]},
+    {"github_app": GithubAppConfig()},
 ])
 def test_every_bot_gets_the_wrapper_and_tools_first_on_its_path(tmp_path, fields):
     from tests.conftest import install_real_template

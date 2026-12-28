@@ -84,7 +84,7 @@ COMPAT_FLOOR: tuple[ClaudronCapability, ...] = (
         probe=PROBE_VERB_PREFIX + "amend",
     ),
     ClaudronCapability(
-        feature="MCP fragment library/mcp/claudron.json",
+        feature="MCP fragment library/connectors/claudron/connector.yaml",
         requires="claudron-mcp stdio server",
         default_order_release="unbuilt — demand-gated",
         parked="decision C",

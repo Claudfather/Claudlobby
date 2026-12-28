@@ -121,11 +121,24 @@ class RecordedReplyBinding:
     config_fingerprint: str | None = None
 
 
+#: Requests that go to a bot by its name. Every other one goes to a team's lead as such.
+_TO_A_NAMED_BOT = frozenset({"message.send", "message.reply", "assignment.deliver"})
+
+
 def same_native_route(frozen: MessageRouteBinding | RecordedReplyBinding | None,
-                      current: MessageRouteBinding | RecordedReplyBinding | None) -> bool:
-    """Selection stamps are provenance; every party and native target stays fixed."""
+                      current: MessageRouteBinding | RecordedReplyBinding | None, operation: str | None = None) -> bool:
+    """Selection stamps are provenance; every party and native target stays fixed.
+
+    With the request's ``operation``, who leads the team is provenance too where the request goes to a bot by its name:
+    it still reaches that bot when another one of the team leads by then."""
     if frozen is None or current is None:
         return frozen is current
+    if (operation in _TO_A_NAMED_BOT and isinstance(frozen, MessageRouteBinding) and isinstance(current, MessageRouteBinding)
+            and frozen.manager_uid != current.manager_uid
+            and (frozen.manager_destination.root, frozen.manager_destination.fleet)
+            == (current.manager_destination.root, current.manager_destination.fleet)):
+        frozen = replace(frozen, manager_uid=current.manager_uid, manager_alias=current.manager_alias,
+                         manager_destination=current.manager_destination)
     return (type(frozen) is type(current)
             and isinstance(current, (MessageRouteBinding, RecordedReplyBinding))
             and replace(frozen, activation_id=current.activation_id,
@@ -203,7 +216,7 @@ _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
              "notification": {"prepared", "unknown", "received", "submitted", "failed"}}
 # This operation codec supports task/message facts and report acknowledgements.
 # These are wire event_type / ingest_ledger.family values, never SQL table names;
-# physical storage mapping remains owned by ingest.CONSTRUCT_TABLES.
+# physical storage mapping remains owned by registries.CONSTRUCT_TABLES.
 FACT_FAMILIES = frozenset({"communication", "transmission", "work_item", "assignment", "task", "system", "workstream", "workstream_event"})
 _NATIVE_STAGES = {
     "message.send": "delivery", "message.reply": "delivery",

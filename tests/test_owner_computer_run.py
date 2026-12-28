@@ -1355,6 +1355,8 @@ def _routed(tmp_path, monkeypatch):
         return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})
     monkeypatch.setattr(guide, "_project_run", project_run)
     monkeypatch.setattr(guide, "_team_running_run", project_run)
+    monkeypatch.setattr(guide, "_settings_run", project_run)
+    monkeypatch.setattr(guide, "_bot_run", project_run)
     monkeypatch.setattr(guide, "_answer_run", lambda *a, **k: pytest.fail("routed to the answer run"))
     monkeypatch.setattr(guide, "_team_run", lambda *a, **k: pytest.fail("routed to the team run"))
 
@@ -1389,7 +1391,33 @@ def test_the_running_team_intent_goes_to_its_own_run_also_intent_first(tmp_path,
     assert seen == [("started", RUNNING, None)] * 2 and computer.channel.cards == []
 
 
-@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}}, {"run_team": RUNNING},
+SETTINGS = {"fleet": "web-app", "target": "team", "set": {"mission": "Sell tea."}}
+
+
+def test_the_settings_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_project_run", lambda *a, **k: pytest.fail("routed to the project run"))
+    run(settings=SETTINGS)
+    with lasting_service(computer):
+        run(settings=SETTINGS, intent_first=True)
+        assert run(settings=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", SETTINGS, None)] * 2 and computer.channel.cards == []
+
+
+MORE = {"fleet": "web-app", "bot": {"from": "cast.sol", "name": "Sol", "voice": None, "model": "sonnet", "job": ""}}
+
+
+def test_the_new_bot_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_settings_run", lambda *a, **k: pytest.fail("routed to the settings run"))
+    run(add_bot=MORE)
+    with lasting_service(computer):
+        run(add_bot=MORE, intent_first=True)
+        assert run(add_bot=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", MORE, None)] * 2 and computer.channel.cards == []
+
+
+@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}}, {"run_team": RUNNING}, {"settings": SETTINGS}, {"add_bot": MORE},
                                    {"answer": {"permission_id": "perm_" + "0" * 32, "decision": "approve"}}])
 def test_the_project_intent_never_goes_with_another(tmp_path, monkeypatch, other):
     computer, seen, run = _routed(tmp_path, monkeypatch)

@@ -299,17 +299,20 @@ svc_host_job_run_exact() {
 # Fixed independent updater only. The Python owner verifies exact installed
 # bytes and native overrides first. Neither verb enables, replaces or bounces
 # a service; the updater must live outside the owner service process group.
+# With "restart" as $3 it is the installation's other fixed job, the notice of
+# a restart during an update: neither name ever passes for the other.
 _svc_update_job_exact() {
-    local file="$1" target="$2" label="${2##*/}"
+    local file="$1" target="$2" label="${2##*/}" own='^com\.claudlobby\.update\.[0-9a-f]{16}'
+    [ "${3:-}" != restart ] || own='^com\.claudlobby\.update\.restart\.[0-9a-f]{16}'
     case "$file" in /*) ;; *) return 3 ;; esac
     [ -f "$file" ] && [ ! -L "$file" ] || return 3
     case "$_OS" in
         Linux)
-            [[ "$target" =~ ^com\.claudlobby\.update\.[0-9a-f]{16}\.service$ ]] || return 3
+            [[ "$target" =~ $own\.service$ ]] || return 3
             [ "${file##*/}" = "$target" ] || return 3
             ;;
         Darwin)
-            [[ "$label" =~ ^com\.claudlobby\.update\.[0-9a-f]{16}$ ]] || return 3
+            [[ "$label" =~ $own$ ]] || return 3
             [ "${file##*/}" = "$label.plist" ] || return 3
             _svc_inventory_domain "${target%/*}" || return 3
             ;;
@@ -322,7 +325,7 @@ _svc_update_job_exact() {
 svc_update_job_exec() {
     local file="$1" target="$2" object
     [ "$_OS" = Linux ] || return 3
-    _svc_update_job_exact "$file" "$target" || return 3
+    _svc_update_job_exact "$file" "$target" || _svc_update_job_exact "$file" "$target" restart || return 3
     object="/org/freedesktop/systemd1/unit/${target//./_2e}"
     busctl --user --json=short --auto-start=no --allow-interactive-authorization=no --timeout=20 \
         get-property org.freedesktop.systemd1 "$object" org.freedesktop.systemd1.Service ExecStart
@@ -359,6 +362,41 @@ svc_update_job_enroll_exact() {
             printf 'enrolled\n'
             ;;
     esac
+}
+
+# The notice of a restart: the end of an update puts it in or takes it away. It
+# starts with the computer, so the first verb starts nothing on Linux; launchd
+# runs a job it takes in once, and that run finds no restart. The second one
+# removes the installed file, whose exact bytes the Python owner has checked.
+svc_restart_notice_enable_exact() {
+    local file="$1" target="$2"
+    _svc_update_job_exact "$file" "$target" restart || return 3
+    case "$_OS" in
+        Linux)
+            systemctl --user daemon-reload || return $?
+            systemctl --user enable "$target" >&2 || return $?
+            ;;
+        Darwin)
+            _svc_activation_read "$file" "$target" || return 3
+            [ "$SVC_ACT_LOAD" = loaded ] || launchctl bootstrap "${target%/*}" "$file" || return $?
+            ;;
+    esac
+    printf 'enabled\n'
+}
+
+svc_restart_notice_remove_exact() {
+    local file="$1" target="$2"
+    _svc_update_job_exact "$file" "$target" restart || return 3
+    case "$_OS" in
+        Linux) systemctl --user disable --now "$target" >&2 || return $? ;;
+        Darwin)
+            _svc_activation_read "$file" "$target" || return 3
+            [ "$SVC_ACT_LOAD" != loaded ] || launchctl bootout "$target" || return $?
+            ;;
+    esac
+    rm -f -- "$file" || return $?
+    [ "$_OS" != Linux ] || systemctl --user daemon-reload || return $?
+    printf 'removed\n'
 }
 
 svc_update_job_run_exact() {
@@ -684,6 +722,23 @@ svc_bot_first_use() (
     bot_first_use "$1" || return 0
 )
 
+# svc_bot_fresh_handoff <bot_dir> <handoff file>
+# What a start of this bot would do with that handoff in a fresh session:
+# fresh_handoff_verdict's word and the handoff's age in seconds, tab between.
+# By the bot's own settings, read as start-bot.sh reads them: bot.conf, then the
+# .env files. bot.conf keeps a value that is there already, so the caller's are
+# put aside: a manager's session carries its own.
+svc_bot_fresh_handoff() (
+    case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
+    unset RESUME_MAX_AGE_S SESSION_RESUME_COMMAND CLAUDE_CONFIG_DIR
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    BOT_DIR="$1"
+    load_bot_conf "$1" >/dev/null || return 3
+    source_env_tiered 2>/dev/null || true
+    fresh_handoff_verdict "$2" "$1"
+    printf '%s\t%s\n' "$_FRESH_HANDOFF" "$_FRESH_HANDOFF_AGE"
+)
+
 # svc_refused <bot_dir>
 # Has Claude refused this bot's sign-in, with no tool call since? A tool call
 # means Claude answered (claudlobby/claude_signin.py reads the record the same way).
@@ -717,7 +772,7 @@ svc_refused_box_empty() {
         || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
         return 1
     fi
-    grep -qE '^[[:space:]]*─' <<<"$(sed -n 2p <<<"$region")" || return 1
+    grep -qE '^[[:space:]]*─' <<<"$(trap - ERR; sed -n 2p <<<"$region")" || return 1
     grep -qE '^[[:space:]]*(❯|>)' <<<"$region"
 }
 
@@ -1160,7 +1215,7 @@ svc_activation_stop_private_server() (
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
     [ "$(tmux_socket_for_bot "$bot_dir")" = "$expected" ] || return 3
     session=$(tmux_session_name "$bot_dir") || return 3
-    if ! sessions=$(LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
+    if ! sessions=$(trap - ERR; LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
         # Diagnostics classify the exact endpoint; they do not prove absence.
         # A full live-server backlog can also print no-server text.
         case "$absent" in retired|retired-purge) ;; *) return 3 ;; esac
@@ -1739,7 +1794,7 @@ svc_inventory_catalog() {
             # Ask the running manager, not caller-dependent XDG defaults.
             # UnitPath is a space-separated property; unsupported escaping or
             # multiline output must refuse rather than hide a search directory.
-            output=$(systemctl --user show --property=UnitPath --value) || return 3
+            output=$(trap - ERR; systemctl --user show --property=UnitPath --value) || return 3
             case "$output" in ''|*$'\n'*|*$'\r'*|*$'\t'*|*\\*) return 3 ;; esac
             local -a unit_paths
             IFS=' ' read -r -a unit_paths <<< "$output"
@@ -1755,13 +1810,13 @@ svc_inventory_catalog() {
             for name in "$@"; do
                 [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service$ ]] || return 3
             done
-            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'installed\t%s\n' "$name"
             done <<EOF
 $output
 EOF
-            output=$(systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'loaded\t%s\n' "$name"
             done <<EOF
@@ -1769,14 +1824,14 @@ $output
 EOF
             ;;
         Darwin)
-            uid=$(launchctl manageruid) || return 3
+            uid=$(trap - ERR; launchctl manageruid) || return 3
             case "$uid" in ''|*[!0-9]*) return 3 ;; esac
-            manager=$(launchctl managername) || return 3
+            manager=$(trap - ERR; launchctl managername) || return 3
             case "$manager" in Aqua) domain="gui/$uid" ;; Background) domain="user/$uid" ;; *) return 3 ;; esac
             printf 'domain\t%s\n' "$domain"
             printf 'directory\t%s\n' "$HOME/Library/LaunchAgents" /Library/LaunchAgents /System/Library/LaunchAgents
             # Its reader takes a carriage return for a line end, which would make one job two.
-            output=$(launchctl list) || return 3
+            output=$(trap - ERR; launchctl list) || return 3
             case "$output" in *$'\r'*) return 3 ;; esac
             printf '%s\n' "$output"
             ;;

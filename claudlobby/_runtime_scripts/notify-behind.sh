@@ -81,7 +81,7 @@ while IFS= read -r _r; do
 done < <(discover_framework_checkouts)
 
 log "WATCHING ${#WATCHED[@]} repo(s): ${WATCHED[*]}"
-root_checkout=$(git -C "$CLAUDLOBBY_ROOT" rev-parse --show-toplevel 2>/dev/null) || root_checkout="$CLAUDLOBBY_ROOT"
+root_checkout=$(trap - ERR; git -C "$CLAUDLOBBY_ROOT" rev-parse --show-toplevel 2>/dev/null) || root_checkout="$CLAUDLOBBY_ROOT"
 host="$(hostname || echo unknown-host)"
 
 # currency_outcome_phrase

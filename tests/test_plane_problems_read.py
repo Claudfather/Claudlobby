@@ -18,10 +18,11 @@ from fastapi.testclient import TestClient
 
 from claudlobby import key_problems as kp
 from claudlobby.config import TELEGRAM_PLUGIN_TOKEN_VAR
-from claudlobby.key_checks import ALERT_CHAT, SIGN_IN
+from claudlobby.key_checks import ALERT_CHAT, SIGN_IN, TOOL_FILE
 from claudlobby.plane import problems_read, view
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.fleet_events import fleet_event_request
+from claudlobby.plane.owner_key_window import _is_row
 from claudlobby.supervision_inventory import InventoryError
 from tests.fixtures.key_crew import like
 from tests.package_fixtures import source_package
@@ -67,7 +68,7 @@ def refuses(why):
 
 
 def test_no_row_a_recent_check_and_nothing_unread_is_every_key_works(computer):
-    assert computer.read() == {"problems": [], "more": False, "unread": [], "checks": [
+    assert computer.read() == {"problems": [], "more": False, "others": [], "more_others": False, "unread": [], "checks": [
         {"fleet": "crew", "hourly": True, "checked_at": None, "unsure": 0},
         {"fleet": "shop", "hourly": False, "checked_at": None, "unsure": 0}]}
     computer.crew(check(row()), at())
@@ -83,7 +84,7 @@ def test_a_key_every_team_reads_is_one_row_with_each_team_and_the_first_time(com
         "id": "LINEAR_API_KEY@host", "service": "linear", "key": "LINEAR_API_KEY", "place": "computer", "place_bot": None,
         "why": "rejected", "fix_key": "LINEAR_API_KEY", "since": at().isoformat(),
         "teams": [{"fleet": "crew", "bots": ["crew/worker", "crew/writer"]}, {"fleet": "shop", "bots": ["shop/worker"]}],
-        "help": {"code": "change_shared_file", "command": None}}]
+        "help": {"code": "change_shared_file", "command": None, "window": None}}]
     assert "/home/user" not in json.dumps(data) and "401" not in json.dumps(data)
     assert computer.read("keys?fleet=shop")["problems"][0]["teams"] == [{"fleet": "shop", "bots": ["shop/worker"]}]
     assert [each["fleet"] for each in computer.read("keys?fleet=shop")["checks"]] == ["shop"]
@@ -97,7 +98,9 @@ def test_a_teams_own_key_is_that_teams_problem_and_goes_once_the_key_works(compu
     assert [(one["id"], one["place"], one["place_bot"]) for one in rows] == [
         ("LINEAR_API_KEY@fleet/crew", "team", None), ("LINEAR_API_KEY@fleet/shop", "team", None),
         ("SENTRY_TOKEN@bot:writer/shop", "bot", "writer")]
-    assert rows[2]["help"]["command"] == "claudlobby --fleet shop connector keys set SENTRY_TOKEN --bot writer"
+    assert rows[2]["help"] == {
+        "code": "set_key", "command": "claudlobby --fleet shop connector keys set SENTRY_TOKEN --bot writer",
+        "window": {"fleet": "shop", "bot": "writer", "key": "SENTRY_TOKEN"}}
     computer.crew(check(row()), at(hours=2))
     assert [one["id"] for one in computer.read()["problems"]] == [one["id"] for one in rows[1:]]
 
@@ -141,6 +144,10 @@ def test_the_help_is_the_step_the_key_checks_own_message_names(level, key, at_fa
     said, help_ = kp._fix(group, "crew"), problems_read._help(key, level, at_fault, "worker", "crew")
     assert (help_["code"] == "set_key") == ("connector keys set" in said) == (help_["command"] is not None)
     assert help_["command"] is None or f"`{help_['command']}`" in said
+    # The key window opens for just what that command sets, and its door takes the row as it is.
+    row = help_["window"]
+    assert (row is None) == (help_["command"] is None) and (row is None or _is_row(**row) and help_["command"] == (
+        f"claudlobby --fleet {row['fleet']} connector keys set {row['key']}" + (f" --bot {row['bot']}" if row["bot"] else "")))
     if help_["code"] != "set_key":
         place = {"change_shared_file": level, "change_team_file": "fleet" if level == "fleet" else "worker",
                  "change_bot_file": "channel" if level in ("channel", "") else "worker"}[help_["code"]]
@@ -153,10 +160,102 @@ def test_the_sign_in_of_github_and_the_alert_chat_have_steps_of_their_own(comput
         run(check(signed_out, dead(key=ALERT_CHAT, level="computer", service="telegram")), at())
     rows = {one["id"]: one for one in computer.read()["problems"]}
     assert set(rows) == {SIGN_IN + "@computer", f"{ALERT_CHAT}@computer/crew", f"{ALERT_CHAT}@computer/shop"}
-    assert rows[SIGN_IN + "@computer"]["help"] == {"code": "sign_in_github", "command": "gh auth login"}
+    assert rows[SIGN_IN + "@computer"]["help"] == {"code": "sign_in_github", "command": "gh auth login", "window": None}
     assert len(rows[SIGN_IN + "@computer"]["teams"]) == 2 and rows[SIGN_IN + "@computer"]["place"] == "computer"
     chat = rows[f"{ALERT_CHAT}@computer/crew"]
-    assert (chat["place"], chat["help"]) == ("team", {"code": "alert_chat", "command": None})
+    assert (chat["place"], chat["help"]) == ("team", {"code": "alert_chat", "command": None, "window": None})
+
+
+def others(data):
+    return [(one["id"], one["state"], one["checked_at"]) for one in data["others"]]
+
+
+def test_a_key_without_a_problem_is_listed_with_its_place_its_bots_and_what_replaces_it(computer):
+    computer.crew(check(row(), row(bot="writer"), dead(key="DEAD_KEY"),
+                        row(bot="writer", key="SENTRY_TOKEN", level="bot", service="sentry"),
+                        row(key="OTHER", service="other", result="unknown", checked=False),
+                        row(key="SLOW", service="posthog", result="no_answer", detail="timed out for /home/user/.env"),
+                        row(key="tool odd", service="odd", level=TOOL_FILE, result="unknown")), at())
+    data = computer.read()
+    assert [one["key"] for one in data["problems"]] == ["DEAD_KEY"] and data["unread"] == []
+    assert data["checks"][0]["unsure"] == 3  # OTHER, SLOW and the tool
+    assert data["others"][0] == {
+        "id": "LINEAR_API_KEY@fleet/crew", "service": "linear", "key": "LINEAR_API_KEY", "place": "team", "place_bot": None,
+        "teams": [{"fleet": "crew", "bots": ["crew/worker", "crew/writer"]}],
+        "help": {"code": "set_key", "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY",
+                 "window": {"fleet": "crew", "bot": None, "key": "LINEAR_API_KEY"}},
+        "state": "works", "checked_at": at().isoformat()}
+    assert [(one["key"], one["state"], one["place"], one["place_bot"]) for one in data["others"][1:]] == [
+        ("OTHER", "not_tested", "team", None), ("SLOW", "no_answer", "team", None), ("SENTRY_TOKEN", "works", "bot", "writer")]
+    assert data["others"][3]["help"]["command"] == "claudlobby --fleet crew connector keys set SENTRY_TOKEN --bot writer"
+    assert "/home/user" not in json.dumps(data) and "timed out" not in json.dumps(data) and "HTTP" not in json.dumps(data)
+
+
+def test_a_key_tested_alone_has_the_time_of_that_answer(computer):
+    computer.crew(check(row(), row(key="SECOND")), at())
+    computer.crew(check(row(), whole=False), at(hours=1))
+    assert others(computer.read()) == [("LINEAR_API_KEY@fleet/crew", "works", at(hours=1).isoformat()),
+                                       ("SECOND@fleet/crew", "works", at().isoformat())]
+
+
+def test_a_key_every_team_reads_is_one_row_with_the_answer_that_says_least_for_it(computer):
+    computer.crew(check(row(level="host")), at())
+    computer.shop(check(row(level="host"), row(level="host", bot="writer")), at(hours=1))
+    one, = computer.read()["others"]
+    assert (one["place"], one["help"], one["checked_at"]) == (
+        "computer", {"code": "change_shared_file", "command": None, "window": None}, at(hours=1).isoformat())
+    assert one["teams"] == [{"fleet": "crew", "bots": ["crew/worker"]}, {"fleet": "shop", "bots": ["shop/worker", "shop/writer"]}]
+    computer.crew(check(row(level="host", result="no_answer")), at(hours=2))
+    computer.shop(check(row(level="host")), at(hours=3))
+    assert others(computer.read()) == [("LINEAR_API_KEY@host", "no_answer", at(hours=2).isoformat())]
+    computer.crew(check(dead(level="host")), at(hours=4))  # a problem in one team is the row of them all
+    data = computer.read()
+    assert [one["id"] for one in data["problems"]] == ["LINEAR_API_KEY@host"] and data["others"] == []
+    assert others(computer.read("keys?fleet=shop")) == [("LINEAR_API_KEY@host", "works", at(hours=3).isoformat())]
+
+
+@pytest.fixture
+def no_problem_on_record(monkeypatch):
+    monkeypatch.setattr(problems_read, "open_problems", like("claudlobby.key_problems.open_problems", lambda *_: []))
+
+
+def test_a_key_that_fails_without_a_problem_on_record_does_not_read_as_well(computer, no_problem_on_record):
+    computer.crew(check(dead()), at())
+    data = computer.read()
+    assert others(data) == [("LINEAR_API_KEY@fleet/crew", "fails", at().isoformat())] and data["checks"][0]["unsure"] == 1
+
+
+def test_a_failure_by_another_setting_names_that_one_and_has_its_own_time(computer, no_problem_on_record):
+    computer.crew(check(row(at_fault="LINEAR_TEAM"), row(bot="writer")), at())
+    computer.crew(check(row(bot="writer"), whole=False), at(hours=1))
+    one, = computer.read()["others"]
+    assert (one["key"], one["state"], one["checked_at"]) == ("LINEAR_API_KEY", "fails", at().isoformat())
+    assert one["help"] == {"code": "set_key", "command": "claudlobby --fleet crew connector keys set LINEAR_TEAM",
+                           "window": {"fleet": "crew", "bot": None, "key": "LINEAR_TEAM"}}
+
+
+def test_of_two_teams_answers_a_failure_counts_first_and_no_test_last(computer, no_problem_on_record):
+    said = [("fails", {"result": "rejected"}), ("no_answer", {"result": "no_answer"}), ("works", {}),
+            ("not_tested", {"result": "unknown", "checked": False})]
+    pairs = [(first, last) for n, first in enumerate(said) for last in said[n + 1:]]
+    for hour, ((state, first), (_, last)) in enumerate(pairs):
+        for crew, shop in ((first, last), (last, first)):
+            computer.crew(check(row(level="host", **crew)), at(hours=hour))
+            computer.shop(check(row(level="host", **shop)), at(hours=hour))
+            assert others(computer.read()) == [("LINEAR_API_KEY@host", state, at(hours=hour).isoformat())]
+
+
+def test_a_part_of_another_key_has_no_row_of_its_own(computer):
+    computer.crew(check(row(key="GITHUB_APP_PRIVATE_KEY_PATH", service="github-app"),
+                        row(key="GITHUB_APP_ID", service="github-app", part_of="GITHUB_APP_PRIVATE_KEY_PATH")), at())
+    assert [one["key"] for one in computer.read()["others"]] == ["GITHUB_APP_PRIVATE_KEY_PATH"]
+
+
+@pytest.mark.parametrize("part", [{"key": "SOME KEY"}, {"service": "x\ny"}, {"level": "elsewhere"}, {"bot": "two words"}])
+def test_nothing_of_an_answer_in_another_shape_is_passed_on(computer, part):
+    computer.crew(check(row(**part), row(key="GOOD")), at())
+    data = computer.read()
+    assert ([one["key"] for one in data["others"]], data["unread"]) == (["GOOD"], ["crew"])
 
 
 def test_a_record_that_does_not_say_enough_names_its_team_as_unread(computer):
@@ -195,7 +294,10 @@ def test_a_long_list_says_there_is_more(computer, monkeypatch):
     computer.crew(check(dead(key="FIRST")), at())
     computer.crew(check(dead(key="FIRST"), dead(key="SECOND")), at(hours=1))
     data = computer.read()
-    assert ([one["key"] for one in data["problems"]], data["more"]) == (["FIRST"], True)
+    assert ([one["key"] for one in data["problems"]], data["more"], data["more_others"]) == (["FIRST"], True, False)
+    computer.shop(check(row(), row(key="SECOND")), at())
+    data = computer.read("keys?fleet=shop")
+    assert ([one["key"] for one in data["others"]], data["more"], data["more_others"]) == (["LINEAR_API_KEY"], False, True)
 
 
 def test_the_teams_are_those_of_the_applied_configuration(computer, monkeypatch):

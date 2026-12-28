@@ -7,7 +7,10 @@ events. The fleet's manager gets the unacked reports' rows, the oldest
 ``REPORT_ROW_LIMIT`` of them; any other viewer gets their count and the command
 that lists them (#2159). Skills consume THIS, never the plane db by hand — that is the coupling
 the door exists to kill. Explicit ``--usage-since`` adds a bounded transcript
-count for the selected viewer; default and boot reads do not scan transcripts.
+count for the selected viewer; default and boot reads do not scan transcripts. A manager's
+full brief also has BOTS (``brief_bots``), how each bot stands: the facts of `fleet status`,
+with the end of each bot's newest transcript for the size of its context. Its boot brief names
+the bots that have a note to leave them alone.
 
 Read-only by construction. Report acknowledgements use
 ``claudlobby fleet reports ack``; the pure ``ack_request`` encoder remains
@@ -37,14 +40,16 @@ class of untruth it was added to prevent:
       module carried, and its label, went with the files.
 
   ``#2109`` fleet- and host-level alerts
-      LABELED, unconditionally, because the bound is this module's own read:
-      the alerts section asks the plane for THIS bot's critical events. A
+      LABELED, unconditionally, because the bound is this module's own read. A
       FLEET ALERT is recorded against the fleet (``reload_failed``,
       ``keepalive_failed``, ...), or, from a host job that runs with no fleet,
-      against the host (``disk_high``, ``memory_high``, ...), so no bot's read
-      returns it. Which types are
-      critical is the one registry, ``plane.registries.SYSTEM_EVENT_SEVERITY``
-      (#903); the label goes when this read takes those rows too, not before.
+      against the host (``disk_high``, ``memory_high``, ...). A manager's brief
+      reads all three, in a group each, and of the host's events it shows the
+      type, how often and when, never the text, which can name another fleet's
+      bots; every other brief reads this bot's alone. The label says which, and it
+      stays where all are read: a job that did not run records no alert. Which
+      types are critical is the one registry,
+      ``plane.registries.SYSTEM_EVENT_SEVERITY`` (#903).
 
   ``#1600`` one entry for each problem
       LABELED only where the entries are not the whole answer: the list is cut
@@ -143,10 +148,32 @@ ALERT_PROBLEM_LIMIT = 20
 # can give a line too many, never one that hides a problem.
 _MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|turn|screen|resume)$")
 
+# What a repeat of a team's alert adds at the end of its reason: how long the problem has lasted and how many
+# notices of it went out. ``episode_words`` in lib-common.sh writes it; keep the two alike. With other words
+# there, each repeat would be counted as a problem of its own.
+_REPEAT_WORDS = re.compile(r" Still true after \d+ (d|h|min)( \d+ (h|min))?, \d+(st|nd|rd|th) notice\.$")
+
 # The detail that names a problem in the text form, the first of these it has. The other
 # details that tell it apart follow, and each of the two is cut at this many characters.
-_PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script")
+_PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script", "event")
 _PROBLEM_WIDTH = 60
+
+# What `fleet notify` writes anew into each alert: the same alert told twice differs in these alone.
+_ALERT_STAMPS = ("at", "request_id")
+
+# The fleet's events that the brief's key problems section already tells. For the alert chat the key check
+# records its message a second time, under a type that fleet-pulse can write too: there only the key check's own.
+_KEY_PROBLEM_EVENTS = ("key_problem_opened", "key_problem_reminded")
+_ALERT_CHAT_EVENTS = ("alert_pair_unreachable", "alert_target_refused")
+
+_OWN_ALERTS = ("alerts shown are this bot's own critical events; fleet- and host-level alerts (disk_high, "
+               "memory_high, reload_failed, ...) are not read here, so absence of an alert is not evidence of health")
+_TEAM_ALERTS = ("alerts shown are the critical events recorded for this bot, for its team and for the computer, "
+                "those of the computer without their text; a job that did not run records none, so absence of an "
+                "alert is not evidence of health")
+
+# Where the text of the computer's events is read: that command refuses a bot.
+_OPERATOR_COMMAND = "claudlobby event list --host"
 
 # Rows any ONE text section will print before truncating. The JSON envelope is
 # not capped, except its reports, workstreams and alerts sections
@@ -544,7 +571,7 @@ def _work_section(
 
 
 def _workstream_section(
-    fleet, paths: Paths, now: int, degraded: list[Degradation], plane=None, tasks=None
+    fleet, paths: Paths, now: int, degraded: list[Degradation], plane=None, tasks=None, whole=False
 ) -> dict:
     """Active workstreams with the stall flags the pulse consumer never shipped.
 
@@ -594,7 +621,7 @@ def _workstream_section(
     section = {"active": active, "stalled": stalled,
                "blocked": blocked_waits(workstreams, now)}
     for field, rows in list(section.items()):
-        if len(rows) > WORKSTREAM_ROW_LIMIT:
+        if len(rows) > WORKSTREAM_ROW_LIMIT and not whole:
             degraded.append(Degradation(
                 field=f"workstreams.{field}", mode="labeled", issue="#1053", count=len(rows),
                 reason=f"showing the oldest {WORKSTREAM_ROW_LIMIT} of {len(rows)} {field}"
@@ -605,7 +632,7 @@ def _workstream_section(
 
 def _reports_section(
     paths: Paths, bot_id: str, terminal: set[str], degraded: list[Degradation],
-    plane=None, *, manager: bool,
+    plane=None, *, manager: bool, whole: bool = False,
 ) -> dict:
     """Terminal reports newer than the viewer's newest ack — fleet-wide, on purpose.
 
@@ -677,12 +704,12 @@ def _reports_section(
                    " unacknowledged reports and lists none; list them with "
                    + REPORTS_LIST_COMMAND))
         return section
-    if len(unacked) > REPORT_ROW_LIMIT:
+    if len(unacked) > REPORT_ROW_LIMIT and not whole:
         degraded.append(Degradation(
             field="reports.unacked", mode="labeled", issue="#2159", count=len(unacked),
             reason=f"showing the oldest {REPORT_ROW_LIMIT} of {len(unacked)} unacknowledged"
                    " reports; list them all with " + REPORTS_LIST_COMMAND))
-    section["unacked"] = unacked[:REPORT_ROW_LIMIT]
+    section["unacked"] = unacked if whole else unacked[:REPORT_ROW_LIMIT]
     return section
 
 
@@ -692,44 +719,58 @@ def _problems(events: list[dict]) -> list[dict]:
     One problem is one type, bot and source with the same details, but for those
     that only measure or say how it stands just now (``_MEASURES``). The ``state`` of a
     unit is one of those; where no unit is named, as in ``bridge_down``, it is the fault itself.
+    A ``fleet_alert`` has its moment and its request besides (``_ALERT_STAMPS``), and the reason of an
+    alert that came again ends in ``_REPEAT_WORDS``, after a full stop that the first notice may lack.
     """
     found: dict[tuple, dict] = {}
     for at, event in enumerate(events):
         data = event["data"]
         about = {name: value for name, value in data.items()
-                 if not (_MEASURES.search(name) or (name == "state" and "unit" in data))}
+                 if not (_MEASURES.search(name) or (name == "state" and "unit" in data)
+                         or (event["type"] == "fleet_alert" and name in _ALERT_STAMPS))}
+        same = about
+        if isinstance(reason := about.get("reason"), str):
+            same = about | {"reason": _REPEAT_WORDS.sub("", reason).removesuffix(".")}
         # An event whose details were cut does not say what it is about: it is never counted with another.
         key = (at,) if event["_truncated"] else (
-            event["type"], event["bot"], event["source"], json.dumps(about, sort_keys=True))
+            event["type"], event["bot"], event["source"], json.dumps(same, sort_keys=True))
         one = found.pop(key, {"type": event["type"], "bot": event["bot"], "source": event["source"],
-                              "about": about, "count": 0, "first": event["ts"]})
-        found[key] = one | {"count": one["count"] + 1, "last": event["ts"], "data": data}
+                              "count": 0, "first": event["ts"]})
+        found[key] = one | {"about": about, "count": one["count"] + 1, "last": event["ts"], "data": data}
     return list(reversed(found.values()))
 
 
+def _computer_alerts(session, cutoff: str) -> dict:
+    """The critical events recorded for the computer itself, by type, the one seen last first; never their text.
+
+    They are about every team here, and their text can name another team's bots and folders. So nothing of it
+    is passed on, and neither is the source, which a caller names freely. A type is the registry's own word,
+    because only those are critical.
+    """
+    found: dict[str, dict] = {}
+    if session.conn.execute(session.pr.FLEET_UID_SQL, ("_host",)).fetchone():  # else nothing was ever recorded for it
+        for event in session.pr.fleet_events(session.conn, "_host", since=cutoff, critical_only=True):
+            kind, at = event["type"], event["ts"]
+            one = found.pop(kind, {"type": kind, "count": 0, "first": at})
+            found[kind] = one | {"count": one["count"] + 1, "last": at}
+    return {"events": sum(one["count"] for one in found.values()), "operator_command": _OPERATOR_COMMAND,
+            "shown": list(reversed(found.values()))}
+
+
 def _alerts_section(
-    paths: Paths, bot_id: str, now: int, degraded: list[Degradation], plane=None
+    paths: Paths, bot_id: str, now: int, degraded: list[Degradation], plane=None, *, team: bool = False,
+    whole: bool = False
 ) -> dict:
     """This bot's own critical events within the lookback window, one entry for each problem.
 
     ``events`` and ``problems`` count the whole window; ``shown`` holds the
-    ALERT_PROBLEM_LIMIT problems seen last. Labeled on every call: fleet- and
-    host-level alerts are not read here (#2109) — see the module docstring. Labeled
-    too when this host lost emits (#2165), for every door that shows this section.
+    ALERT_PROBLEM_LIMIT problems seen last. With *team*, as a manager's brief asks, ``team`` has
+    the same for the events recorded for the fleet itself, but for the key problems, which have a
+    section of their own, and ``computer`` what ``_computer_alerts`` says. Labeled on every call
+    with how far it reads (#2109) — see the module docstring. Labeled too when this host lost emits (#2165), for every door that shows this section.
     """
-    degraded.append(
-        Degradation(
-            field="alerts",
-            mode="labeled",
-            reason=(
-                "alerts shown are this bot's own critical events; fleet- and "
-                "host-level alerts (disk_high, memory_high, reload_failed, ...) "
-                "are not read here, so absence of an alert is not evidence of "
-                "health"
-            ),
-            issue="#2109",
-        )
-    )
+    degraded.append(Degradation(field="alerts", mode="labeled", reason=_TEAM_ALERTS if team else _OWN_ALERTS,
+                                issue="#2109"))
 
     _emit_losses_label(paths, now, degraded)
     cutoff = _iso(now - ALERT_WINDOW_H * 3600)
@@ -746,9 +787,12 @@ def _alerts_section(
                                     issue="#1467"))
         return {}
     try:
-        events = session.pr.fleet_events(session.conn, session.fleet, since=cutoff, bot=bot_id, critical_only=True)
+        # One read for both groups, over the stretch of the fleet's events that one bot's read goes through too.
+        events = session.pr.fleet_events(session.conn, session.fleet, since=cutoff, bot=None if team else bot_id,
+                                         critical_only=True)
         began = session.pr.coverage(session.conn, count=False)[0] or _iso(now)
         starts_later = began > session.pr.since_form(cutoff)
+        computer = _computer_alerts(session, cutoff) if team else None
     except (session.pr.PlaneUnreachable, sqlite3.Error, ValueError) as exc:
         degraded.append(Degradation(field="alerts", mode="omitted",
                                     reason=f"the plane cannot answer: {exc}", issue="#1467"))
@@ -760,18 +804,30 @@ def _alerts_section(
     def label(reason: str, count: int | None = None) -> None:
         degraded.append(Degradation(field="alerts", mode="labeled", reason=reason, issue="#1600", count=count))
 
-    problems = _problems(events)
-    command = f"claudlobby --json event list --bot {bot_id} --critical --since {cutoff} --limit 1000"
+    def group(events: list[dict], whom: str, where: str = "") -> dict:
+        problems = _problems(events)
+        command = f"claudlobby --json event list --bot {whom} --critical --since {cutoff} --limit 1000"
+        if cut := sum(event["_truncated"] for event in events):
+            label(f"{where}the details were cut in {cut} of these events, so they do not say what they are about; "
+                  "each has an entry of its own", cut)
+        if len(problems) > ALERT_PROBLEM_LIMIT and not whole:
+            label(f"{where}the {ALERT_PROBLEM_LIMIT} problems seen last of {len(problems)}; every event: {command}",
+                  len(problems))
+        return {"events": len(events), "problems": len(problems), "list_command": command,
+                "shown": problems if whole else problems[:ALERT_PROBLEM_LIMIT]}
+
     if starts_later:
         label(f"the record begins {began[:19]}, later than the {ALERT_WINDOW_H} h window; "
               "what happened before is unknown")
-    if cut := sum(event["_truncated"] for event in events):
-        label(f"the details were cut in {cut} of these events, so they do not say what they are about; "
-              "each has an entry of its own", cut)
-    if len(problems) > ALERT_PROBLEM_LIMIT:
-        label(f"the {ALERT_PROBLEM_LIMIT} problems seen last of {len(problems)}; every event: {command}", len(problems))
-    return {"window_hours": ALERT_WINDOW_H, "events": len(events), "problems": len(problems),
-            "list_command": command, "shown": problems[:ALERT_PROBLEM_LIMIT]}
+    if not team:
+        return {"window_hours": ALERT_WINDOW_H, **group(events, bot_id)}
+    from .key_problems import SOURCE as KEY_CHECK
+    names = (bot_id.lower(), f"bot:{session.fleet}/{bot_id}".lower())  # an alias in another case keeps its prefix
+    own = [event for event in events if event["bot"].lower() in names]
+    shared = [event for event in events if event["bot"] == "fleet" and event["type"] not in _KEY_PROBLEM_EVENTS
+              and not (event["type"] in _ALERT_CHAT_EVENTS and event["source"] == KEY_CHECK)]
+    return {"window_hours": ALERT_WINDOW_H, **group(own, bot_id),
+            "team": group(shared, "fleet", "in the team's alerts, "), "computer": computer}
 
 
 def _key_problems_section(fleet, bot_id: str, degraded: list[Degradation], plane) -> list[dict]:
@@ -853,12 +909,14 @@ def _fleet_tasks(plane):
 
 
 def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
-                selected_identity: tuple[str, str] | None = None) -> dict:
+                selected_identity: tuple[str, str] | None = None, bots: bool = False, whole: bool = False) -> dict:
     """Compose the schema-3 brief document for one bot.
 
     ``now`` is injected rather than read here so the whole door is a pure
     function of (the plane, clock) and every section is testable without
-    freezing time globally.
+    freezing time globally. ``bots`` is the one exception: a manager's brief then
+    also looks at each bot's session and service, as `fleet status` does (BOTS).
+    ``whole`` serves every list uncut, for ``start_view``, which cuts them itself.
     """
     bot = fleet.bots[bot_id]
     degraded: list[Degradation] = []
@@ -871,6 +929,7 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
     # ONE plane session for every section (a brief once opened the plane five
     # times and exec'd the readers six — the R2b-1 simplify lens); a plane that
     # cannot answer omits every plane-served section, each field named.
+    snapshot = None
     plane, note = plane_session(paths, fleet.name)
     if plane is None:
         for field in ("work", "workstreams", "reports", "alerts", "key_problems", "usage_readings"):
@@ -895,13 +954,18 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                                       plane=plane, snapshot=snapshot),
                 "workstreams": _workstream_section(
                     fleet, paths, now, degraded, plane=plane,
-                    tasks=None if snapshot is None else snapshot.tasks),
+                    tasks=None if snapshot is None else snapshot.tasks, whole=whole),
                 "reports": _reports_section(paths, bot_id, terminal, degraded, plane=plane,
-                                            manager=_manages_fleet(fleet, bot_id)),
-                "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane),
+                                            manager=_manages_fleet(fleet, bot_id), whole=whole),
+                "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane,
+                                          team=_manages_fleet(fleet, bot_id), whole=whole),
                 "key_problems": _key_problems_section(fleet, bot_id, degraded, plane),
                 "usage_readings": _usage_readings_section(fleet, bot_id, now, degraded, plane),
             }
+    # After the snapshot is closed: a look at a session may take seconds. A manager alone has nobody to look after.
+    if bots and _manages_fleet(fleet, bot_id) and len(fleet.bots) > 1:
+        from .brief_bots import bots_section
+        sections["bots"] = bots_section(fleet, paths, bot_id, degraded, tasks=snapshot)
     brief = {
         "schema": SCHEMA_VERSION,
         "bot": bot_id,
@@ -978,19 +1042,45 @@ def problems_text(alerts: dict, event: str) -> str:
     return f"{problems} problem{'s' * (problems != 1)} in {events} {event}{'s' * (events != 1)}"
 
 
-def _problem_line(one: dict) -> str:
-    """One problem: its type, its name, the other details that tell it apart, how often, since when and last seen."""
-    from .task_recheck import _clip
-    about = dict(one["about"])
-    name = next((about.pop(known) for known in _PROBLEM_NAMES if about.get(known)), "")
-    details = ", ".join(f"{detail} {value}" for detail, value in about.items())
-    said = [_clip(visible(str(part)), _PROBLEM_WIDTH) for part in (name, details) if part]
+def _line(one: dict, said: list[str]) -> str:
+    """One entry of a group of alerts: its type, what is said of it, how often, since when and last seen."""
     first, last = (_short(one[end])[5:16] for end in ("first", "last"))
     if one["count"] == 1:
         seen = f"once, {last}"
     else:
         seen = f"{one['count']} times, {first} to {last[6:] if last[:5] == first[:5] else last}"
     return "  ".join(["", f"{one['type']:<20}", *said, seen])
+
+
+def _problem_line(one: dict) -> str:
+    """One problem: its type, its name, the other details that tell it apart, how often, since when and last seen."""
+    from .task_recheck import _clip
+    about = dict(one["about"])
+    name = next((about.pop(known) for known in _PROBLEM_NAMES if about.get(known)), "")
+    details = ", ".join(f"{detail} {value}" for detail, value in about.items())
+    return _line(one, [_clip(visible(str(part)), _PROBLEM_WIDTH) for part in (name, details) if part])
+
+
+def _problem_lines(alerts: dict) -> list[str]:
+    """The problems of one group of alerts that the text shows, and how to list the rest."""
+    shown = alerts["shown"][:TEXT_ROW_LIMIT]
+    lines = [_problem_line(one) for one in shown]
+    if alerts["problems"] > len(shown):
+        lines.append(f"    ... the {len(shown)} seen last of {alerts['problems']} problems; "
+                     f"every event: {alerts['list_command']}")
+    return lines
+
+
+def _computer_lines(computer: dict, none: str) -> list[str]:
+    """The computer's group of a manager's alerts, with who can read the texts."""
+    shown, events = computer["shown"], computer["events"]
+    if not events:
+        return [f"  COMPUTER: {none}"]
+    lines = [_line(one, []) for one in shown[:TEXT_ROW_LIMIT]]
+    if more := len(shown) - len(lines):
+        lines.append(f"  ... and {more} more kind{'s' * (more > 1)}, seen before these")
+    lines.append(f"  The texts are the operator's to read: `{computer['operator_command']}`.")
+    return [f"  COMPUTER: {events} critical event{'s' * (events > 1)}", *(f"  {line}" for line in lines)]
 
 
 def _by_workstream(shown: list, items: list):
@@ -1076,6 +1166,10 @@ def format_brief(brief: dict) -> str:
             line += f" -> {p['mission_file']}"
         out.append(line)
     out.append("")
+
+    if "bots" in brief:
+        from .brief_bots import bot_lines
+        out += [*bot_lines(brief["bots"], TEXT_ROW_LIMIT, mark("bots")), ""]
 
     work = brief.get("work")
     out.append(f"WORK{mark('work')}")
@@ -1202,17 +1296,19 @@ def format_brief(brief: dict) -> str:
         out.append("  (unavailable — see DEGRADED)")
     else:
         window = f"last {alerts['window_hours']}h, UTC{mark('alerts')}"
+        whole = _alerts_read_whole(gaps)
         if alerts["problems"]:
             out.append(f"ALERTS: {problems_text(alerts, 'critical event')}, {window}")
-        elif all(entry["issue"] == "#2109" for entry in gaps):  # this section's own bound, always there
+        elif whole:
             out.append(f"ALERTS: none in the {window}")
         else:
             out.append(f"ALERTS: no critical event in what could be read of the {window}")
-        shown = alerts["shown"][:TEXT_ROW_LIMIT]
-        out.extend(_problem_line(one) for one in shown)
-        if alerts["problems"] > len(shown):
-            out.append(f"    ... the {len(shown)} seen last of {alerts['problems']} problems; "
-                       f"every event: {alerts['list_command']}")
+        out.extend(_problem_lines(alerts))
+        if team := alerts.get("team"):
+            none = "none" if whole else "no critical event in what could be read"
+            out.append(f"  TEAM: {problems_text(team, 'critical event') if team['problems'] else none}")
+            out.extend(f"  {line}" for line in _problem_lines(team))
+            out.extend(_computer_lines(alerts["computer"], none))
     out.append("")
     problems = brief.get("key_problems", [])
     if any(entry["mode"] == "omitted" for entry in _section_degraded(deg, "key_problems")):
@@ -1273,6 +1369,13 @@ def _section_degraded(deg: list[dict], section: str) -> list[dict]:
     return [
         e for e in deg if e["field"] == section or e["field"].startswith(section + ".")
     ]
+
+
+def _alerts_read_whole(gaps: list[dict]) -> bool:
+    """Whether a group of alerts with no problem may be called "none": nothing but the section's own bounds
+    stands against it. #2109 is its bound, always there. #1600 with a number is a group whose list was cut: such
+    a group is never empty, so what is said of an empty one does not hang on it."""
+    return all(entry["issue"] == "#2109" or (entry["issue"] == "#1600" and entry.get("count")) for entry in gaps)
 
 
 def _degraded_mark(entries: list[dict]) -> str:
@@ -1349,8 +1452,8 @@ def boot_provenance(paths: Paths, now: int, *, fleet_name: str | None = None,
             "registry": {"present": True, "entries": entries}}
 
 
-def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
-    """At most three canonical tasks, with the most urgent observations first."""
+def _by_urgency(items: list) -> list:
+    """Canonical tasks with the most urgent observations first: orphaned, overdue, queued, the rest."""
     def priority(item: dict) -> int:
         if item["state"] == "queued":
             return 2
@@ -1360,7 +1463,12 @@ def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
             "past_due": 4, "not_due": 5,
         }.get(observation.get("status"), 3)
 
-    ordered = sorted(work["items"], key=lambda item: (priority(item), item["admitted_at"]))
+    return sorted(items, key=lambda item: (priority(item), item["admitted_at"]))
+
+
+def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
+    """At most three canonical tasks, with the most urgent observations first."""
+    ordered = _by_urgency(work["items"])
     lines = []
     for item in ordered[:BOOT_DETAIL_LIMIT]:
         assignment = item["assignment"]
@@ -1379,8 +1487,10 @@ def _boot_detail_lines(work: dict, now: int) -> tuple[list[str], int]:
     return lines, max(0, len(ordered) - BOOT_DETAIL_LIMIT)
 
 
-def format_boot_brief(brief: dict, prov: dict) -> str:
-    """Bounded SessionStart pointer to canonical work and its read limitations."""
+def format_boot_brief(brief: dict, prov: dict, *, left_alone: str | None = None) -> str:
+    """Bounded SessionStart pointer to canonical work and its read limitations. ``left_alone`` is a manager's line
+    about the bots of its team that have a note to leave them alone (``brief_bots.left_alone_at_start``). Like the
+    pause line it counts towards the budget and is never dropped."""
     bot = brief["bot"]
     door = (f"full state: claudlobby brief --bot {bot} [--json]"
             " | current escalations and unseen reports: claudlobby fleet inbox")
@@ -1395,6 +1505,8 @@ def format_boot_brief(brief: dict, prov: dict) -> str:
     exempt: list[str] = [header]
     if brief.get("pause"):
         exempt.append(brief_pause_line(brief["pause"], limit=BOOT_PAUSE_REASON_LIMIT))
+    if left_alone:
+        exempt.append(left_alone)
     detail: list[str] = []
 
     if not work:
@@ -1457,3 +1569,278 @@ def format_boot_brief(brief: dict, prov: dict) -> str:
         detail.pop()
         dropped += 1
     return _render()
+
+
+# --- the answer of limited size for a fresh start (`brief --start`, #4140) ---------------
+
+START_ROWS = 10      # tasks, workstreams, bots
+START_SHORT = 5      # blocked waits with a note, reports, problems of one alert group, kinds of the
+                     # computer's alerts, key problems, project files, history issues
+START_IDS = 3        # open task IDs of one workstream
+START_CHARS = 200    # a task's title, a report's summary, the step that fixes a key problem, one problem's line
+START_TEXT = 80      # every other free text
+START_SIZE = 31_500  # the whole brief as `--json` writes it; the command prints some 400 characters around it
+START_INBOX_COMMAND = "claudlobby --json fleet inbox"
+START_MISSION_NOTE = "The mission paragraphs are in this bot's CLAUDE.md."
+_FULL_BRIEF = "claudlobby --json brief"
+
+
+def _cut(text, limit: int = START_TEXT):
+    if not isinstance(text, str) or len(text) <= limit:
+        return text
+    return text[:limit - 1] + "…"
+
+
+def _written(value) -> int:
+    """The characters of ``value`` as ``--json`` writes it."""
+    return len(json.dumps(value, sort_keys=True, separators=(",", ":")))
+
+
+def _part(rows: list, limit: int, command: str, row=lambda one: one) -> dict:
+    """The first ``limit`` rows, how many there are, and the command that lists them all."""
+    items = [row(one) for one in rows[:limit]]
+    return {"total": len(rows), "shown": len(items), "items": items, "list_command": command}
+
+
+def _start_task(item: dict, lead: bool) -> dict:
+    assignment, attention = item["assignment"] or {}, item["attention"]
+    named = {"bot": (attention or {}).get("bot")} if lead else {}  # a worker's tasks are all its own
+    return {**named, "task_id": item["task_id"], "assignment_id": assignment.get("assignment_id"),
+            "workstream_id": item["workstream_id"], "state": item["state"], "deadline": item["deadline"],
+            "attention": None if attention is None else {"status": attention.get("status"),
+                                                         "reason": _cut(attention.get("reason"))},
+            "instructions_state": assignment.get("instructions_state"), "title": _cut(item["title"], START_CHARS)}
+
+
+def _start_group(group: dict) -> dict:
+    """One group of alerts: its counts, and a line for each of the problems seen last."""
+    part = _part(group["shown"], START_SHORT, group["list_command"], lambda one: _cut(_problem_line(one), START_CHARS))
+    return {**part, "total": group["problems"], "events": group["events"]}
+
+
+def start_view(brief: dict) -> dict:
+    """The full brief (built with ``whole=True``) as a fresh session reads it. A pure cut: nothing is read here.
+
+    Every list that is cut says how many there are and names the command that lists them all. A part that could
+    not be read is ``{}`` or None, with its entry in ``degraded``, never an empty list. ``overdue`` and
+    ``orphaned`` are what was found: where none was found and an assigned task's status is not known, they are
+    None, and ``deadline_unknown`` says how many such tasks there are. The pause, ``degraded``, the ID of every
+    blocked wait and every bot left alone are never cut. No number is given for the questions that wait for a
+    person, because the full brief does not read them: the command is always named instead.
+    """
+    degraded = brief["degraded"]
+    unread = {entry["field"] for entry in degraded if entry["mode"] == "omitted"}
+    work, streams = brief.get("work") or {}, brief.get("workstreams") or {}
+    reports, alerts = brief.get("reports") or {}, brief.get("alerts") or {}
+    counts = dict.fromkeys(("open", "queued", "overdue", "orphaned", "deadline_unknown", "blocked",
+                            "workstreams", "unread_reports", "alert_events"))
+
+    tasks, shown_titles = {}, set()
+    if work:
+        items = work["items"]
+        watched = [(item["attention"] or {}).get("status") for item in items if item["assignment"]]
+        unknown = sum(status in (None, "unknown") for status in watched)
+        # A number found is kept. Finding none is a zero only when every status is known.
+        counts.update(open=len(items), queued=sum(item["state"] == "queued" for item in items),
+                      overdue=watched.count("overdue") or (None if unknown else 0),
+                      orphaned=watched.count("orphaned") or (None if unknown else 0),
+                      deadline_unknown=unknown, blocked=sum(item["state"] == "blocked" for item in items))
+        command = "claudlobby --json task list" + ("" if work["scope"] == "fleet" else f" --bot {brief['bot']}")
+        ordered = _by_urgency(items)
+        shown_titles = {item["title"] for item in ordered[:START_ROWS]}
+        lead = work["scope"] == "fleet"
+        tasks = {"scope": work["scope"],
+                 **_part(ordered, START_ROWS, command, lambda item: _start_task(item, lead)),
+                 "history_issues": _part(work["issues"], START_SHORT, command,
+                                         lambda one: {"code": one["code"], "task_id": one["task_id"]})}
+
+    def stream(entry: dict) -> dict:
+        open_tasks = entry["open_task_ids"]
+        row = {"id": entry["id"], "owner_bot": entry["owner_bot"], "next": _cut(entry["next"]),
+               "lease_expires_ts": entry["lease_expires_ts"], "stalled": entry["stalled"],
+               "lease_expired": entry["lease_expired"],
+               "open_tasks": {"total": len(open_tasks), "ids": open_tasks[:START_IDS]}}
+        if entry["title"] not in shown_titles:  # said once: a task's own workstream carries its title
+            row["title"] = _cut(entry["title"])
+        return row
+
+    workstreams, blocked_waits = {}, {}
+    if streams:
+        counts["workstreams"] = len(streams["active"])
+        first = sorted(streams["active"], key=lambda one: not (one["stalled"] or one["lease_expired"]))
+        workstreams = _part(first, START_ROWS, WORKSTREAMS_LIST_COMMAND, stream)
+        blocked_waits = {**_part(streams["blocked"], START_SHORT, WORKSTREAMS_LIST_COMMAND,
+                                 lambda one: {"id": one["id"], "owner_bot": one["owner_bot"],
+                                              "title": _cut(one["title"]), "blocked_at": one["blocked_at"],
+                                              "waiting_on": _cut(one["waiting_on"]), "note": _cut(one["note"])}),
+                         "more_ids": [one["id"] for one in streams["blocked"][START_SHORT:]]}
+
+    served_reports = {}
+    if reports:
+        counts["unread_reports"] = reports["count"]
+        served_reports = {"total": reports["count"], "cursor": reports["cursor"],
+                          "list_command": reports["list_command"]}
+        if "unacked" in reports:
+            rows = [{"ts": one["ts"], "bot": one["bot"], "status": one["status"], "task_id": one["task_id"],
+                     "summary": _cut(one["summary"], START_CHARS)} for one in reports["unacked"][:START_SHORT]]
+            served_reports.update(shown=len(rows), items=rows)
+
+    served_alerts = {}
+    if alerts and "alerts" not in unread:
+        served_alerts = {"window_hours": alerts["window_hours"], "own": _start_group(alerts)}
+        counts["alert_events"] = alerts["events"]
+        if "team" in alerts:
+            computer = alerts["computer"]
+            kinds = computer["shown"][:START_SHORT]
+            served_alerts.update(team=_start_group(alerts["team"]), computer={
+                "events": computer["events"], "operator_command": computer["operator_command"],
+                "total": len(computer["shown"]), "shown": len(kinds), "items": kinds})
+            counts["alert_events"] += alerts["team"]["events"] + computer["events"]
+
+    def key_problem(one: dict) -> dict:
+        bots = one.get("bots") or ()
+        names = ", ".join(bots)
+        row = {"key": _cut(one.get("label") or one.get("key")), "result": _cut(one.get("result")),
+               "since": one.get("since"), "bots": _cut(names), "fix": _cut(one.get("fix"), START_CHARS)}
+        if row["bots"] != names:
+            row["bot_count"] = len(bots)
+        return row
+
+    full_brief = f"{_FULL_BRIEF} --bot {brief['bot']}"  # without --bot it answers for whoever asks
+    problems = None if "key_problems" in unread else _part(
+        brief["key_problems"], START_SHORT, full_brief, key_problem)
+
+    mission = brief["mission"]
+    projects = mission["projects"]
+    view = {
+        "schema": brief["schema"], "view": "start", "bot": brief["bot"], "fleet": brief["fleet"],
+        "pause": brief["pause"], "generated_at": brief["generated_at"], "counts": counts, "tasks": tasks,
+        "questions_waiting": {"counted": False, "list_command": START_INBOX_COMMAND},
+        "workstreams": workstreams, "blocked_waits": blocked_waits, "reports": served_reports,
+        "alerts": served_alerts, "key_problems": problems,
+        "usage_readings": None if "usage_readings" in unread else brief["usage_readings"],
+        "mission": {"note": START_MISSION_NOTE, "charter": mission["charter"] or "none",
+                    "projects": _part(projects, START_SHORT, full_brief) if projects else "none"},
+        "degraded": degraded,
+    }
+    if "bots" in brief:
+        view["bots"] = _start_bots(brief["bots"])
+    # An ID stands in many rows and can be long. Where the whole would pass the size, the workstreams give up
+    # rows, the least pressing first: how many there are and the command that lists them stay.
+    while workstreams and workstreams["items"] and _written(view) > START_SIZE:
+        workstreams["items"].pop()
+        workstreams["shown"] -= 1
+    return view
+
+
+def _start_bots(section: dict) -> dict:
+    if not section:
+        return {}
+    rows = section["items"]
+    part = _part(rows, START_ROWS, "claudlobby --json fleet status",
+                 lambda row: {"bot": row["bot"], "group": row["group"], "state": row["state"], "open": row["open"]})
+    part["left_alone"] = [{"bot": row["bot"], "until": row["left_alone"]["until"], "by": row["left_alone"]["by"],
+                           "reason": _cut(row["left_alone"]["reason"])} for row in rows if row["left_alone"]]
+    return {"observed_at": section["observed_at"], **part}
+
+
+def _plain(value) -> str:
+    """A record's free text for the short form: one line, with what would act on a screen written out."""
+    return visible(" ".join(str(value).split()))
+
+
+def format_start_brief(view: dict) -> str:
+    """The same cuts as plain text. A section that was read in part is marked, as in the full form."""
+    def said(value) -> str:
+        return "unknown" if value is None else str(value)
+
+    def of(part: dict) -> str:
+        return f"{part.get('shown', 0)} of {part['total']} — all: {part['list_command']}"
+
+    degraded = view["degraded"]
+
+    def mark(field: str) -> str:
+        return _degraded_mark(_section_degraded(degraded, field))
+
+    out = [f"BRIEF (start) — {view['bot']} @ {view['fleet']}   {_short(view['generated_at'])}"]
+    if view["pause"]:
+        out.append(f"  {_plain(brief_pause_line(view['pause']))}")
+    out.extend(f"  {reading_line(reading)}" for reading in view["usage_readings"] or ())
+    if degraded:
+        out.append(f"  ! {len(degraded)} degraded field(s) — see DEGRADED below")
+    out.append("  " + "  ".join(f"{name.replace('_', ' ')} {said(n)}" for name, n in view["counts"].items()))
+    if unknown := view["counts"]["deadline_unknown"]:
+        out.append(f"  overdue or orphaned: not known for {unknown} assigned task{'s' * (unknown > 1)}")
+    out.append(f"  questions waiting for a person are not counted here: {view['questions_waiting']['list_command']}")
+
+    def section(title: str, field: str, part, lines) -> None:
+        if not part:
+            out.append(f"{title}: unavailable — see DEGRADED{mark(field)}")
+            return
+        out.append(f"{title} ({of(part)}){mark(field)}")
+        out.extend(lines(part))
+
+    section("TASKS", "work", view["tasks"], lambda part: [
+        f"  {one['task_id']}  " + (f"{one['bot'] or '-'}  " if "bot" in one else "") + f"{one['state']}  "
+        f"{(one['attention'] or {}).get('status') or '-'}  due {_short(one['deadline'])}"
+        f"  instructions {one['instructions_state'] or '-'}"
+        f"  assignment {one['assignment_id'] or '-'}  {_plain(one['title'] or '')}"
+        for one in part["items"]])
+    issues = (view["tasks"] or {}).get("history_issues")
+    if issues and issues["total"]:
+        out.append(f"HISTORY ISSUES ({of(issues)}){mark('work')}")
+        out.extend(f"  {one['code']} task={one['task_id']}" for one in issues["items"])
+    section("WORKSTREAMS", "workstreams", view["workstreams"], lambda part: [
+        f"  {one['id']}  next: {_plain(one['next'] or '—')}  lease {_short(one['lease_expires_ts'])}"
+        + ("  STALLED" if one["stalled"] else "") + ("  LEASE EXPIRED" if one["lease_expired"] else "")
+        + f"  open tasks ({one['open_tasks']['total']}): {', '.join(one['open_tasks']['ids']) or '-'}"
+        + (f"  {_plain(one['title'])}" if one.get("title") else "")
+        for one in part["items"]])
+    section("BLOCKED WAITS", "workstreams", view["blocked_waits"], lambda part: [
+        *(f"  {one['id']} waiting_on={_plain(one['waiting_on'] or 'unknown')} note={_plain(one['note'] or '—')}"
+          for one in part["items"]),
+        *([f"  also waiting: {', '.join(part['more_ids'])}"] if part["more_ids"] else [])])
+    reports = view["reports"]
+    if not reports:
+        out.append(f"REPORTS: unavailable — see DEGRADED{mark('reports')}")
+    elif "items" not in reports:
+        out.append(f"REPORTS: {reports['total']} unread, not listed here — all: "
+                   f"{reports['list_command']}{mark('reports')}")
+    else:
+        out.append(f"REPORTS unread ({of(reports)}){mark('reports')}")
+        out.extend(f"  {_short(one['ts'])}  {one['bot']}  {one['status']}  {_plain(one['summary'] or '')}"
+                   for one in reports["items"])
+    alerts = view["alerts"]
+    if not alerts:
+        out.append(f"ALERTS: unavailable — see DEGRADED{mark('alerts')}")
+    else:
+        whole = _alerts_read_whole(_section_degraded(degraded, "alerts"))
+        none = "none" if whole else "no critical event in what could be read"
+        for name in ("own", "team"):
+            if group := alerts.get(name):
+                out.append(f"ALERTS {name}, last {alerts['window_hours']}h ({of(group)}){mark('alerts')}")
+                out.extend(f"  {line}" for line in group["items"] or [none])
+        if computer := alerts.get("computer"):
+            out.extend(_computer_lines({**computer, "shown": computer["items"]}, none))
+            if computer["total"] > computer["shown"]:
+                out.append(f"    ... the {computer['shown']} seen last of {computer['total']} kinds")
+    section("KEY PROBLEMS", "key_problems", view["key_problems"], lambda part: [
+        f"  {_plain(one['key'])}: {_plain(one['result'])}; bots: {_plain(one['bots'] or '-')}"
+        + (f" ({one['bot_count']} bots)" if "bot_count" in one else "")
+        + f"; to fix: {_plain(one['fix'] or '-')}"
+        for one in part["items"]])
+    if "bots" in view:
+        section("BOTS", "bots", view["bots"], lambda part: [
+            *(f"  {one['bot']}  {one['state']}  open {said(one['open'])}" for one in part["items"]),
+            *(f"  left alone: {one['bot']} until {one['until']}" for one in part["left_alone"])])
+    mission = view["mission"]
+    out.append(f"MISSION: {mission['note']}  charter: {_plain(mission['charter'])}")
+    if mission["projects"] == "none":
+        out.append("  project files: none")
+    else:
+        out.append(f"  project files ({of(mission['projects'])})")
+        out.extend(f"  project {one['project']}: {_plain(one['mission_file'] or one['directory'])}"
+                   for one in mission["projects"]["items"])
+    for entry in degraded:
+        out.append(f"DEGRADED {entry['field']} {entry['mode']} {entry['issue']}  {_plain(entry['reason'])}")
+    return "\n".join(out)

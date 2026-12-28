@@ -1,0 +1,3 @@
+### Docs — the command guide says what the newest answers hold
+
+The fleet-ops command guide now says what `start --fresh` and `restart --fresh` answer about the saved handoff, what `fleet status` and `bot status` show of each bot's process, when the answer of `assignment deliver` has `data.checkout`, how `--when-idle` holds a `message send` or `message reply`, whom `message show` tells the request ID of a send, and what a refusal for a bot that is left alone holds. The fleet-observability protocol says that keepalive does not restart a left-alone bot, and that a note that ends a compaction request still gets the carry-on line sent when it is owed.

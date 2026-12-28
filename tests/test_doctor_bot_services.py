@@ -297,13 +297,17 @@ def test_a_bot_written_in_by_hand_gets_the_door_that_adds_it(tmp_path, monkeypat
     assert commands(report) == [APPLY_SETTINGS, "claudlobby --fleet example bot add --config FILE"]
 
 
-def test_a_bot_an_update_is_adding_now_is_not_called_never_added(tmp_path, monkeypatch):
+@pytest.mark.parametrize("record", [
+    {"addition_scope": {"bot": {"fleet": "example", "name": "designer"}}},
+    {"mission_edit": {"kind": "bot", "fleet": "example", "name": "designer"}}])
+def test_a_bot_an_update_is_adding_now_is_not_called_never_added(tmp_path, monkeypatch, record):
     estate = Estate(tmp_path, monkeypatch)
     estate.declare("worker", "designer")
     (tmp_path / "state").mkdir()
-    (tmp_path / "state" / "update.json").write_text(json.dumps(
-        {"phase": "quiesce", "addition_scope": {"bot": "designer"}}))
+    (tmp_path / "state" / "update.json").write_text(json.dumps({"phase": "quiesce", **record}))
     assert quiet(estate.report())
+    estate.declare("worker", "designer", "writer")
+    assert "never added: writer" in said(estate.report())
 
 
 def test_a_team_file_that_cannot_be_read_is_not_known(tmp_path, monkeypatch):

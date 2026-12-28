@@ -295,12 +295,13 @@ def test_stdlib_escalation_projection_keeps_queued_canonical_task(tmp_path):
     reader = _stdlib_readers()
     conn = reader.connect(str(root))
     try:
-        rows = reader.escalated_rows(conn, F)
+        rows = reader.escalated_rows(conn, F, root=str(root))
     finally:
         conn.close()
     assert len(rows) == 1
     assert rows[0]["task_id"] == task_id and rows[0]["assignment_id"] is None
     assert rows[0]["event_id"] and rows[0]["question"] == "Which priority?"
+    assert rows[0]["waits"]
 
 
 def test_another_fleets_bot_never_leaks_into_the_overdue_set(tmp_path):

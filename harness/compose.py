@@ -116,6 +116,12 @@ def publish_fixture(installation, fleet, *, bot=None):
             "fleet": {"path": str(manifest), "sha256": builder.input_content(manifest)},
             "projects": {"path": str(manifest.parent / "projects.yaml"),
                          "sha256": builder.input_content(manifest.parent / "projects.yaml")}}
+        # Freeze these observation-only actors' existing files. A pulse must
+        # not discover a mutable directory or guess who owns a service label.
+        for member in config.bots:
+            conf = manifest.parent / "runtime/bots" / member / "bot.conf"
+            if conf.is_file():
+                builder.file(conf, conf.read_bytes(), mode=conf.stat().st_mode & 0o777)
         if bot is not None and config.name == fleet:
             from claudlobby.paths import Paths
             from claudlobby.composer import compose_launchd_plist, compose_systemd_unit

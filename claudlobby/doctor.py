@@ -17,10 +17,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import connectors
 from .claudron_compat import (
     CLAUDRON_INTEGRATION_URL,
     CLAUDRON_DOCTOR_TIMEOUT_S,
@@ -276,23 +278,21 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
     missing_cmds = []
 
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
-            frag_path = paths.find_library_file("mcp", entry.name, ".json")
-            if frag_path is None:
-                if entry.name not in missing_frags:
-                    missing_frags.append(entry.name)
+        for entry in bot.connectors:
+            if not entry.server:  # a guide alone. A name that no library has is said by ``config validate``
                 continue
+            server = connectors.find_server(paths, entry.name)
             try:
-                frag = json.loads(frag_path.read_text())
-            except (json.JSONDecodeError, OSError):
+                entries = {} if server is None and connectors.guides(paths, [entry.name]) else server and server.entries
+            except ValueError:
+                entries = None
+            if entries is None:
                 if entry.name not in missing_frags:
                     missing_frags.append(entry.name)
                 continue
             # Check that the command binary exists
-            for k, v in frag.items():
-                if k.startswith("_") or not isinstance(v, dict):
-                    continue
-                cmd = v.get("command")
+            for wired in entries.values():
+                cmd = wired.get("command")
                 if cmd and cmd != "npx" and shutil.which(cmd) is None:
                     key = f"{entry.name}/{cmd}"
                     if key not in missing_cmds:
@@ -302,7 +302,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
         report.add(
             "mcp-configs",
             "fail",
-            f"missing fragments: {', '.join(missing_frags)}",
+            f"missing or unreadable connectors: {', '.join(missing_frags)}",
         )
     elif missing_cmds:
         report.add(
@@ -311,7 +311,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
             f"commands not found: {', '.join(missing_cmds)}",
         )
     else:
-        total = sum(len(b.mcp) for b in fleet.bots.values())
+        total = sum(len(connectors.wired(paths, b.connectors)) for b in fleet.bots.values())
         report.add("mcp-configs", "pass", f"{total} MCP entries resolve")
 
 
@@ -528,7 +528,7 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
         report.add("mcp-launch", "warn",
                    f"{len(undated)} npx or uvx server(s) have no date, so a new install"
                    f" resolves their dependencies as of that day: {_shown(undated, 6)} — give"
-                   " the fragment a `_resolve_as_of` (library/mcp/README.md), or for a shipped"
+                   " the fragment a `_resolve_as_of` (library/connectors/README.md), or for a shipped"
                    " one apply the update that dates it")
     if local and not npx and not undated:
         report.add("mcp-launch", "pass",
@@ -540,11 +540,13 @@ def _never_added(fleet: FleetConfig, paths: Paths) -> list[str]:
     """Bots the team's fleet.yaml names that the applied configuration does not hold, without the one an
     unfinished update is adding now. Raises when fleet.yaml cannot be read."""
     from .config import load_fleet
+    from .git_update import added_bot
     from .planned_restart import _running_update
 
     declared, _ = load_fleet(paths.fleet_yaml)
-    adding = (_running_update(paths.root).get("addition_scope") or {}).get("bot")
-    return [bot for bot in declared.bots if bot not in fleet.bots and bot != adding]
+    adding = added_bot(_running_update(paths.root)) or {}
+    return [bot for bot in declared.bots if bot not in fleet.bots
+            and (fleet.name, bot) != (adding.get("fleet"), adding.get("name"))]
 
 
 def _never_added_remedy(fleet: FleetConfig, added: list[str]) -> str:
@@ -840,6 +842,256 @@ def _not_recorded(planned, run) -> str:
     for bot, key in sorted(planned.pairs - {(r.bot, r.key) for r in run.results}):
         by_key.setdefault(key_label(key), []).append(bot)
     return _listed("not in this record", by_key) if by_key else ""
+
+
+def _off_and_on(name: str, several: bool = False) -> str:
+    """The documented way back for a job that is gone from the scheduler: an update installs one that is turned on."""
+    off, on = "turn it off in fleet.yaml", "turn it on again"
+    if name == "code-audit-sweep":
+        off += " (`fleet.sweep.enabled: false`)"
+    elif name.startswith("briefing-"):
+        off, on = "take its slot out of the bot's `briefing` in fleet.yaml", "put it back"
+    else:
+        off += f" (`defaults.jobs.{'NAME' if several else name}.enroll: false`)"
+    return f"{off}, `{APPLY_SETTINGS}`, {on}, `{APPLY_SETTINGS}`"
+
+
+def _job_state(units: list, linux: bool) -> str:
+    """How a timed job stands in the scheduler. `units` are its observed units: a service and its timer on Linux."""
+    shown = [dict(unit.properties) for unit in units]
+    masks = {item.get("UnitFileState") for item in shown if item.get("LoadState") == "masked"}
+    if masks:
+        return "masked" if masks == {"masked-runtime"} else "masked_for_good"
+    if any(not unit.installed for unit in units):
+        return "missing"
+    if any(saved.content != unit.generated.content for unit in units for saved in unit.installed):
+        return "differs"
+    main = dict(next((unit for unit in units if unit.declaration.source.suffix == ".timer"), units[0]).properties)
+    if linux:
+        enabled = main.get("UnitFileState") in {"enabled", "enabled-runtime"}
+        return "scheduled" if enabled and main.get("ActiveState") == "active" else "off"
+    if main.get("EnabledState") == "disabled":
+        return "off"
+    return "unloaded" if main.get("LoadState") == "unloaded" else "scheduled"
+
+
+def _job_line(state: str, names: list[str], observed: dict) -> str:
+    """The warning for the jobs that stand like this, with the command for it."""
+    if state in ("missing", "masked"):
+        ways: dict[str, list[str]] = {}
+        for name in names:
+            ways.setdefault(_off_and_on(name, len(names) > 1), []).append(name)
+        words = ("timed job(s) not scheduled: {0} — to get one back: {1}" if state == "missing"
+                 else "timed job(s) paused by a runtime mask: {0} — to lift it: {1}")
+        return "; ".join(words.format(", ".join(same), way) for way, same in ways.items())
+    if state == "masked_for_good":
+        return "timed job(s) masked on this computer: " + ", ".join(
+            f"{name} (`systemctl --user unmask "
+            f"{' '.join(sorted(unit.declaration.source.name for unit in observed[name]))}`, then {_off_and_on(name)})"
+            for name in names)
+    if state in ("off", "unloaded"):
+        each = []
+        for name in names:
+            main = next((unit for unit in observed[name] if unit.declaration.source.suffix == ".timer"),
+                        observed[name][0])
+            if state == "unloaded":
+                command = (f"`launchctl bootstrap {main.target.rsplit('/', 1)[0]} "
+                           f"{shlex.quote(main.installed[0].path)}`")
+            elif main.declaration.source.suffix == ".plist":
+                command = f"`launchctl enable {main.target}`, from the next login"
+            else:
+                command = f"`systemctl --user enable --now {main.declaration.source.name}`"
+            each.append(f"{name} ({command})")
+        words = "switched off on this computer" if state == "off" else "installed and not loaded"
+        return f"timed job(s) {words}: " + ", ".join(each)
+    files = [f"{name} (`diff {shlex.quote(saved.path)} {shlex.quote(str(unit.declaration.source))}`)"
+             for name in names for unit in observed[name] for saved in unit.installed
+             if saved.content != unit.generated.content]  # "differs": the state that is left
+    return ("timed job(s) whose installed file differs from the generated one, which an update with changes "
+            f"refuses: {', '.join(files)} — a person decides which is right")
+
+
+_NO_INSTALLED_BYTES = "loaded consumer lacks installed source bytes"  # the inventory's words for a file that is gone
+
+
+def _way_out(units: list) -> str:
+    """For a job whose file is gone while systemd still has it: what lets go of it, so that it reads as gone."""
+    timers = sorted(unit.declaration.source.name for unit in units if unit.declaration.source.suffix == ".timer")
+    failed = sorted(unit.declaration.source.name for unit in units
+                    if dict(unit.properties).get("ActiveState") == "failed")
+    steps = [f"`systemctl --user stop {' '.join(timers)}`"] if timers else []
+    steps += [f"`systemctl --user reset-failed {' '.join(failed)}`"] if failed else []
+    return ", ".join([*steps, "`systemctl --user daemon-reload`", "then run the doctor again"])
+
+
+def _gone_before(record: dict) -> set[str]:
+    """The unit files the unfinished update in ``record`` did not take away: gone or masked before it began.
+    Its `intent` for such a unit carries the kept mask, or has no installed file and is not an addition."""
+    consumers = record.get("consumers")
+    gone = set()
+    for item in consumers.values() if isinstance(consumers, dict) else ():
+        intent = item.get("intent") if isinstance(item, dict) else None
+        if not isinstance(intent, dict) or intent.get("kind") == "added":
+            continue
+        declaration = intent.get("declaration")
+        source = declaration.get("source") if isinstance(declaration, dict) else None
+        if isinstance(source, str) and (intent.get("preserved_mask") or not intent.get("installed")):
+            gone.add(Path(source).name)
+    return gone
+
+
+_UPDATE_OPEN_S = 3600  # one hour, as long as the fleet digest reads a stretch that names an update as normal
+
+
+def _began_stopping(record: dict) -> int | None:
+    """When the unfinished update in ``record`` began to stop the bots, in epoch seconds, by the updater's
+    own mark (`coverage.fenced`, which `host update history` reads too). None when that is not on record."""
+    coverage = record.get("coverage")
+    coverage = coverage if isinstance(coverage, dict) else {}
+    fenced = coverage.get("fenced") if coverage.get("request_id") == record.get("request_id") else None
+    at = fenced.get("at") if isinstance(fenced, dict) else None
+    return at if type(at) is int else None
+
+
+def check_update(paths: Paths, report: DoctorReport) -> None:
+    """One line for an update that has not finished: information for an hour from when it began to stop the
+    bots, then a warning. One that stopped half way keeps bots and jobs paused (#1003). Reads only."""
+    if paths.package.installation is None:
+        return
+    from . import planned_restart
+
+    record = planned_restart._running_update(paths.root)
+    if not record:
+        return
+    status = "`claudlobby host update status`"
+    began = _began_stopping(record)
+    if began is None:
+        if record.get("phase") == "prepare":
+            report.add("update", "pass", f"an update has not begun to stop the bots: {status}")
+        else:
+            report.add("update", "warn", f"an update has not finished, since when is not on record: {status}")
+        return
+    when = datetime.fromtimestamp(began, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = time.time() - began < _UPDATE_OPEN_S
+    report.add("update", "pass" if recent else "warn",
+               f"an update that began at {when} {'is under way' if recent else 'has not finished'}: {status}")
+
+
+def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Every timed job of this team that should run and does not, each with the command for its case (#1003, #839).
+
+    Judged on the settings that are applied: `manifest` says when fleet.yaml has changed since. Reads only.
+    """
+    if paths.package.installation is None:
+        return
+    import platform
+
+    from . import active_config, failed_units, planned_restart, supervision_inventory
+    from .config import _load_system_defaults
+    from .config_units import unit_declaration
+
+    prefix = f"{fleet.service_prefix}."
+    try:
+        snapshot = active_config.read_current_config(
+            paths.root, installation=paths.package.installation, revision=paths.package.source_revision)
+        placement = snapshot.get("supervision")
+        manager = placement["manager"] if placement else platform.system()
+        rows = [row for row in snapshot["units"] if row["platform"] == manager]
+        jobs: dict[str, list[dict]] = {}
+        for row in rows:
+            unit = Path(row["source"]).name
+            if (row["scope"] == "fleet" and row["fleet"] == fleet.name and not row["bot"]
+                    and not supervision_inventory.is_unit_template(unit)):
+                jobs.setdefault(Path(unit).stem.removeprefix(prefix), []).append(row)
+        declarations = tuple(unit_declaration(row) for row in rows)
+        shipped = set(_load_system_defaults()["defaults"]["jobs"])
+    except Exception:  # noqa: BLE001 — a health command says what it cannot read and goes on
+        report.add("jobs", "warn", "which timed jobs this team has, and whether they are scheduled, is not known: "
+                                   "the applied settings cannot be read")
+        return
+
+    on = sorted(name for name, units in jobs.items() if any(row["enroll"] for row in units))
+    off = ", ".join(sorted((shipped | set(jobs)) - set(on)))
+    try:
+        names = frozenset(Path(row["source"]).name for name in on for row in jobs[name])
+        units, issues = (), ()
+        if names:
+            adapter = supervision_inventory.Adapter(paths.package)
+            inventory = supervision_inventory.collect_enrollment(
+                paths.root, declarations, package=paths.package, only_names=names,
+                adapter=adapter.one_pass(adapter.read("svc_inventory_catalog")))  # the same reads, fewer processes
+            if inventory.manager != manager:
+                raise supervision_inventory.InventoryError("another service manager answered")
+            units, issues = inventory.units, tuple(str(issue) for issue in inventory.issues)
+    except Exception:  # noqa: BLE001
+        report.add("jobs", "warn", f"whether {len(on)} timed job(s) are scheduled is not known: "
+                                   "the scheduler cannot be read")
+        if off:
+            report.add("jobs", "pass", f"off in the settings: {off}")
+        return
+
+    failed: set[str] = set()
+    failed_timers: set[str] = set()
+    failures_unread = False
+    try:
+        listed = failed_units.read_failed_units(paths.root, adapter=supervision_inventory.Adapter(paths.package))
+        for unit in listed["units"]:
+            if (unit["scope"] == "fleet" and unit["fleet"] == fleet.name and unit["state"] == "failed"
+                    and unit["template"] is None):
+                stem = Path(unit["unit"]).stem if unit["surface"] == "systemd" else unit["unit"]
+                failed.add(stem.removeprefix(prefix))
+                if unit["surface"] == "systemd" and unit["unit"].endswith(".timer"):
+                    failed_timers.add(stem.removeprefix(prefix))
+    except Exception:  # noqa: BLE001
+        failures_unread = bool(on)
+
+    record = planned_restart._running_update(paths.root)
+    updating = bool(record) and record.get("phase") != "prepare"  # before that it has stopped nothing
+    gone_before = _gone_before(record) if updating else set()
+    observed, found, reasons, scheduled = {}, {}, {}, 0
+    for name in on:
+        members = {Path(row["source"]).name for row in jobs[name]}
+        observed[name] = [unit for unit in units if unit.declaration.source.name in members]
+        refused = [issue.split(": ", 1)[1] for issue in issues if issue.split(": ", 1)[0] in members]
+        state = (_job_state(observed[name], manager == "Linux")
+                 if len(observed[name]) == len(members) else "unjudged")
+        # An open update parks, masks, unloads and writes units itself: its doing until it ends, whatever
+        # the inventory says of them meanwhile. A job that was gone or masked before it began is not its doing.
+        paused = updating and state in {"masked", "unloaded", "differs", "missing"} and not members & gone_before
+        # Else a job that looks gone or parked may be one that systemd still has, which an update refuses:
+        # with an objection from the inventory it is not judged.
+        if refused and not paused and state in {"scheduled", "missing", "masked"}:
+            if state == "missing" and manager == "Linux" and _NO_INSTALLED_BYTES in refused:
+                refused = [f"its file is gone while systemd still has it: {_way_out(observed[name])}"]
+            state = "unjudged"
+        if paused:
+            found.setdefault("paused", []).append(name)
+        elif state == "scheduled":
+            scheduled += 1
+        elif not (state == "off" and name in failed_timers):  # a failed timer is named by its failure
+            found.setdefault(state, []).append(name)
+            if state == "unjudged":
+                reasons[name] = refused[0] if refused else "its generated file cannot be read"
+
+    if failed & set(on):
+        report.add("jobs", "warn", f"timed job(s) whose last run failed: {', '.join(sorted(failed & set(on)))} "
+                                   "(`claudlobby host supervision failed`)")
+    if failures_unread:
+        report.add("jobs", "warn", "whether the last run of a timed job failed is not known")
+    for state in ("missing", "off", "unloaded", "masked", "masked_for_good", "differs"):
+        if state in found:
+            report.add("jobs", "warn", _job_line(state, found[state], observed))
+    if "unjudged" in found:
+        report.add("jobs", "warn", "timed job(s) not judged: " + ", ".join(
+            f"{name} ({reasons[name]})" for name in found["unjudged"]))
+    # "0 scheduled" is no good news when some should run: then only what is off.
+    good = [f"{scheduled} timed job(s) scheduled"] if scheduled or not on else []
+    good += [f"off in the settings: {off}"] if off else []
+    if good:
+        report.add("jobs", "pass", "; ".join(good))
+    if "paused" in found:
+        report.add("jobs", "pass", f"paused for an update: {', '.join(found['paused'])} "
+                                   "(`claudlobby host update status`)")
 
 
 def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
@@ -1142,6 +1394,23 @@ def check_claudron(
         if cli_present and Path(vault).expanduser().is_dir():
             for row in _claudron_doctor(vault, migration_reader(vault)):
                 report.add(*row)
+
+
+def check_vault_key_files(fleet: FleetConfig, report: DoctorReport) -> None:
+    """Key and credential file names in the repository of a vault that the fleet's bots are wired to (#1968)."""
+    from . import vault_key_files
+
+    wired = {bot.claudron_vault_path for bot in fleet.bots.values() if bot.claudron_vault_path}
+    held = sorted(str(path) for path in {Path(vault).expanduser() for vault in wired} if path.is_dir())
+
+    def engine(vault: str):
+        if shutil.which("claudron") is None:
+            return None
+        _, _, data = _claudron_probe(vault, run=_run, timeout=10.0)
+        return (data or {}).get("engine_version")
+
+    for row in vault_key_files.rows(held, engine):
+        report.add("vault key files", *row)
 
 
 # ----------------------------------------------------------------------
@@ -1620,6 +1889,20 @@ def check_goal_binding(
 # ----------------------------------------------------------------------
 
 
+def check_job_runs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Whether the computer's and this team's daily and weekly jobs ran when they were planned (#1597)."""
+    if paths.package.installation is None:
+        return
+    from . import job_runs
+
+    try:
+        line = job_runs.summary(job_runs.survey(paths.root, paths.package, fleet.name))
+    except Exception:  # noqa: BLE001 — a health command says what it cannot read and goes on
+        line = ("warn", "whether timed jobs were missed is not known: the applied settings cannot be read")
+    if line:
+        report.add("job runs", *line)
+
+
 def run_doctor(fleet: FleetConfig, paths: Paths, *,
                delivery: bool = True, live: bool = False, claude=None) -> DoctorReport:
     """Run all doctor checks and return the report. Only ``live`` lets the
@@ -1659,8 +1942,12 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_npx_cache(paths, report)
     check_mcp_launch(fleet, paths, report)
     check_services(fleet, paths, report)
+    check_update(paths, report)
+    check_jobs(fleet, paths, report)
+    check_job_runs(fleet, paths, report)
     check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
+    check_vault_key_files(fleet, report)
     check_workstream_residual(fleet, paths, report)
     if claude is not None:
         claude.check_fleet(fleet, report, paths)

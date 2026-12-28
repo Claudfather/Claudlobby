@@ -225,7 +225,7 @@ def _prepare_initial_unit_directory(directory, manager, directories):
 
 
 def _added_fleets(record, rendered, current, package):
-    """The teams whose names this record's addition registers: the new ones, exactly its approved files and
+    """The teams whose names this record registers: an addition's new ones, exactly its approved files and
     none that is committed, or the committed team that gains exactly the approved bot."""
     bot = added_bot(record)
     if bot is not None:
@@ -234,7 +234,7 @@ def _added_fleets(record, rendered, current, package):
         before = (current["identities"] or {"fleets": {}})["fleets"].get(bot["fleet"], {"bots": {}})["bots"]
         if (team is None or set(rendered.fleets) != set(current["fleets"]) or bot["name"] in before
                 or set(team.bots) != {*before, bot["name"]}):
-            raise UpdateError("an addition brings only its own new bot to its team")
+            raise UpdateError("only the approved new bot may join its team")
         return [bot["fleet"]]
     manifests = record["addition_scope"]["manifests"]
     added = {name for name, path in rendered.effects["fleet_manifests"].items() if path in manifests}
@@ -263,18 +263,40 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     # Finalized before and stopped short of its next phase: what is asked of the `.env` levels was
     # asked then, and no later change of a switch refuses what was approved (#3401).
     approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
-    try:
-        rendered.check_inputs()
-    except ConfigInputChanged as exc:
-        if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
-            raise
-        raise MissionConflict(str(exc)) from exc
+
+    def check_inputs(*, final=False):
+        try:
+            rendered.check_inputs()
+            if existing and existing.get("awaiting_review"):
+                from .config import host_override_path
+                from .git_update import _held_switch_moved
+                from .paths import unnamed_team_files
+
+                # The file walk excludes switches. The switch check only knows the held fleets.
+                if final and _held_switch_moved(store, existing):
+                    del existing["awaiting_review"]
+                    store.save(existing)
+                    if existing.get("mission_edit") is not None:
+                        raise MissionConflict("a switch changed during review; preview the change again")
+                    raise UpdateError("a switch changed during review; continue to render again")
+                if os.path.abspath(host_override_path()) != rendered.effects.get("host_policy_path"):
+                    raise UpdateError("select the original host policy in effects.host_policy_path or decline the render")
+                if unnamed_team_files(store.root, rendered.effects["fleet_manifests"].values()):
+                    raise ConfigInputChanged("fleet declarations changed during review")
+        except ConfigInputChanged as exc:
+            if existing and existing.pop("awaiting_review", None):
+                store.save(existing)
+            if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
+                raise
+            raise MissionConflict(str(exc)) from exc
+
+    check_inputs()
     baseline = conversion_baseline(store, adapter.package) if existing is not None and existing.get('conversion_scope') else None
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
-    addition = existing is not None and existing.get("addition_scope") is not None
+    addition = existing is not None and (existing.get("addition_scope") is not None or added_bot(existing) is not None)
     if initialize or addition:
-        # A first install, or a new team: its identities do not exist yet. They are scanned at
+        # A first install, a new team or a new bot: its identities do not exist yet. They are scanned at
         # publication (_initialize_identities); an empty roster has none. Until then the candidate
         # binds none, and the committed teams' are proven unchanged here and again there.
         if initialize:
@@ -318,10 +340,22 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                                    identities=identities, supervision=placement)
     # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
     edit = existing.get("mission_edit") if existing and not approved else None
-    if edit and edit.get("kind") == "projects":
-        from .projects_edit import check_candidate
-        check_candidate(current, candidate, rendered, edit, package=adapter.package,
-                        candidate_source=existing.get("candidate_source"))
+    if edit and edit.get("kind") in {"projects", "settings", "bot"}:
+        if edit["kind"] == "projects":
+            from .projects_edit import check_candidate
+        elif edit["kind"] == "bot":
+            from .bot_edit import check_candidate
+        else:
+            from .settings_edit import check_candidate
+        try:
+            check_candidate(current, candidate, rendered, edit, package=adapter.package,
+                            candidate_source=existing.get("candidate_source"))
+        except MissionConflict:
+            # A re-render can see a changed switch before the final approval check.
+            # Invalidate a stale hold even when this proof refuses the edit first.
+            if existing.get("awaiting_review"):
+                check_inputs(final=True)
+            raise
     elif edit:
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, edit)
@@ -348,8 +382,13 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         scope = consumer_scope(rows)
-        record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
-                               scope=scope, request_id=request_id)
+        if existing and existing.get("awaiting_review"):
+            # The held request already owns its target. Check the inputs again after the inventory.
+            record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
+                                            check_review_inputs=check_inputs)
+        else:
+            record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
+                                   scope=scope, request_id=request_id)
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
                       sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows})
         store.save(record)
@@ -370,6 +409,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     if stops:
         record["coverage"]["stops"] = stops
     record["phase"] = "quiesce"
+    # The parent can be interrupted just after this write. Once quiescence
+    # begins it will never enter prepare again to clear a prior refusal.
+    if (record.get("stage_error") or {}).get("stage") == "prepare":
+        del record["stage_error"]
     store.save(record)
     return record
 
@@ -1225,7 +1268,7 @@ def publish_operation(store):
         complete_first_fleet_source(store.root)
         _initialize_identities(store, rendered)
         record = store.load()
-    elif record.get("addition_scope") is not None:
+    elif record.get("addition_scope") is not None or added_bot(record) is not None:
         # This computer's database exists: only the new names are registered.
         record.setdefault("initialization", {})
         store.save(record)
@@ -1491,6 +1534,33 @@ def _record_changed_teams(store, record, current):
 _BOTS = 3
 
 
+def _finish(store, record, adapter):
+    """Save that the update is done. Then put the notice of a restart in, or take it away, as this computer's settings
+    said when the update was prepared.
+
+    Only once everything is back: a first start that left something down can be started over, which refuses every
+    unit that the start's record doesn't name. `host update continue` or the next update does it then. And only after
+    "done" is saved, so that no cut leaves the job beside an unfinished start. A cut in between leaves a finished
+    update without its change to the job, and the record says so.
+
+    No bot needs this job. So a failure doesn't fail the update: the record says why, and the next update tries
+    again."""
+    record["phase"], wanted = "done", record.get("restart_notice")
+    if wanted is None or record["health_errors"]:  # None: prepared by a version without it
+        store.save(record)
+        return
+    record["restart_notice"] = {**wanted, "job": "failed: the update was cut off before that"}
+    store.save(record)
+    from .update_job import set_restart_notice
+    try:
+        said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
+                                  on=wanted["on"])
+    except Exception as exc:  # noqa: BLE001 - named in the record
+        said = "failed: " + _reason(record, exc)
+    record["restart_notice"] = {**wanted, "job": said}
+    store.save(record)
+
+
 def _place(key, row):
     """How long a bot's unit waits before it starts: a team's leads come first. The one that starts first is also the
     first to be watched, so the times on the record are close to those at which each was back, unless one before it
@@ -1566,6 +1636,5 @@ def restore_operation(store, adapter):
         record["restarted_notified"] = True
         store.save(record)  # the step below can be cut off as well, and they are told once
     _record_changed_teams(store, record, current)
-    record["phase"] = "done"
-    store.save(record)
+    _finish(store, record, adapter)
     return record

@@ -37,8 +37,7 @@ fleet:
     prefers_reduced_motion: true | false # settings.local prefersReducedMotion (default: true)
     expertise: [<list>]                 # appended to bot's expertise
     skills: [<list>]
-    mcp: [<list>]
-    integrations: [<list>]
+    connectors: [<list>]                # the services every bot works with
     guardrails: [<list>]
     protocols: [<list>]
     resources: [<list>]
@@ -98,8 +97,7 @@ fleet:
       effort: <effort>
       agent_cli: <agent_cli>
       skills: [<list>]                  # appended to defaults.skills
-      mcp: [<list>]
-      integrations: [<list>]            # auto-paired with mcp; an explicit list adds to it
+      connectors: [<list>]              # added to defaults.connectors
       guardrails: [<list>]
       protocols: [<list>]
       resources: [<list>]
@@ -281,6 +279,10 @@ fleet:
 
 Turn off a job that is on by default the same way, with `enroll: false`.
 
+A job's name holds its settings, written as lines under it. `claudlobby config validate`, `generate` and `host update apply` refuse a job written as anything else, such as `manager-checkin: true`, and name the team's file, the setting and what to write. A name with nothing after it is refused too, except where the team's default jobs are off (`system_defaults.timers: false` or `system_defaults: false`): there it does nothing and is only warned about.
+
+`enroll` is `true` or `false`, without quotes; leave the line out for the job's own default. `claudlobby config validate`, `generate` and `host update apply` refuse any other value, `null` included, and name the team's file, the setting and what to write. A refused update stops nothing, and the computer stays at its version until the line is fixed. Reading the file still works, so `status` and the other reads still answer.
+
 Either edit takes effect at the next `claudlobby host update apply`, which says what it turns off or on before anything stops. A job that is off here is turned off even when somebody installed it by hand, so set `enroll: true` for each such job that you want to keep. A job that is on here and that somebody removed by hand stays removed: to have it back, turn it off, update, turn it on and update again. See [A team's timed job, turned off or on](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on).
 
 #### Defaults: what a fleet gets without asking
@@ -322,7 +324,7 @@ Either edit takes effect at the next `claudlobby host update apply`, which says 
 
 Under an on-by-default rule the stamp matters most for the `0`: an off switch that cannot reach the door is not an off switch. Only an exact `0` disarms; an empty assignment (`export FLAG=`) wins at its tier but is not a `0`, so the door stays on. A disarmed door no-ops **loudly** in its log — a silent skip reads exactly like a broken timer.
 
-Host-scoped switches (`plane-daemon`, `plane-view`, `plane-owner`, `plane-prune`, `plane-expire`, `plane-host-probe`, `update-siblings`, `vault-sync`, `boot-capture`) are **not** reachable from `fleet.yaml` — host jobs bypass the fleet defaults merge. See [`system-yaml-schema.md`'s Defaults section](system-yaml-schema.md#defaults-the-rule).
+Host-scoped switches (`plane-daemon`, `plane-view`, `plane-owner`, `plane-prune`, `plane-expire`, `plane-host-probe`, `update-siblings`, `update-restart-notice`, `vault-sync`, `boot-capture`) are **not** reachable from `fleet.yaml` — host jobs bypass the fleet defaults merge. See [`system-yaml-schema.md`'s Defaults section](system-yaml-schema.md#defaults-the-rule).
 
 ### `fleet.manager` and `fleet.teams`
 
@@ -376,7 +378,8 @@ fleet:
                                             # Composes a SessionStart hook (matchers: startup, compact) running
                                             # `claudlobby brief --bot <id> --boot`: own dispatch lines (open/
                                             # overdue/orphaned, <=3 + disclosed overflow) + an empty-state line
-                                            # with provenance (never a bare zero) + the door line. Token-capped
+                                            # with provenance (never a bare zero) + the door line, and for a manager
+                                            # the bots with a note to leave them alone, when there is one. Token-capped
                                             # ~250, fail-open one-liner on door failure, explicit 10s timeout.
                                             # Compose-time gate: generate REFUSES if the installed CLI lacks
                                             # `brief --boot` (composed settings outlive installs). Rollout is
@@ -394,7 +397,7 @@ fleet:
 - **Slot values are systemd `OnCalendar`**, the same dialect as `fleet.sweep.schedule` — not 5-field cron. A 5-field cron value (`30 8 * * *`) is a **hard parse error** (the chain has no cron-translation layer).
 - Composed into the equipped bot's `bot.conf`: `BRIEFING_SLOTS` (space-separated slot names), `BRIEFING_SOURCES`, and one `BRIEFING_SECTIONS_<SLOT>` per slot that declares sections — **`<SLOT>` is upper-cased** (shell-var convention; the skill upper-cases the dispatched slot to read it). The `/briefing` skill falls back to sensible per-slot defaults when a var is unset, so equipping with zero personalization works.
 - **Enrollment** is owned by the Git update's native step. The unit set includes each declared `<prefix>.briefing-*` timer; taking a slot out of the file turns its timer off at the next update ([how](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on)). The updater does not disable unrelated timers.
-- The validator **warns** when a briefing-equipped bot has no `integrations`/`mcp` source coverage (sections that read external data would be empty).
+- The validator **warns** when a briefing-equipped bot has no `connectors` to read from (sections that read external data would be empty).
 
 ### `fleet.workstreams`
 
@@ -637,23 +640,27 @@ Subagent model preferences (`explore`, `plan`, `general`) control which model su
 
 List of skill basenames from `library/skills/`. Generator symlinks each into `runtime/bots/<name>/.claude/skills/`. Bot accumulates `defaults.skills` + bot-level (deduped, in order).
 
-### `bots.<name>.mcp` and `bots.<name>.integrations`
+### `bots.<name>.connectors`
 
-`mcp:` lists MCP fragments from `library/mcp/`. The generator merges them into `.mcp.json`.
-
-For a bot that needs **multiple instances** of the same server (e.g. two Notion workspaces), use the mapping form with an `instances:` list instead of a bare string:
+The services the bot works with, by their folder in [`library/connectors/`](../library/connectors/README.md). A connector gives the bot what the service has: its MCP server, merged into `.mcp.json`; its guide, in `CLAUDE.md`; and the keys and permissions both need.
 
 ```yaml
-mcp:
-  - notion:
-      instances: [default, work]
+connectors:
+  - posthog                               # the server and the guide
+  - vercel                                # a guide alone: the bot uses the CLI
+  - gws: {instances: [personal, work]}    # one server for each account, and the guide
+  - notion: {server: false}               # the guide without the server
 ```
 
-This emits one `.mcp.json` server per instance — `notion` (the `default`) and `notion-work` — and namespaces each instance's env-var placeholders by an uppercased prefix: the `default` instance keeps `NOTION_` (so it reads `NOTION_TOKEN`), while `work` becomes `NOTION_WORK_` (so it reads `NOTION_WORK_TOKEN`). Set one env var per instance in `.env`. Parsed by `config.py` (`_parse_mcp_list` → `McpEntry`); placeholder resolution lives in `claudlobby/mcp_resolve.py`. See the Notion integration guide for a worked example.
+A bot has the team's connectors (`defaults.connectors`) and its own. When both name a service, the bot has its server if one of the two lines gives it, with the `instances:` of the team's line when that one does. `config validate` names a line that another one overrules (`connector-overruled`): accounts that the bot doesn't get, or `server: false` for a service whose server the bot gets from the team all the same. The order of a list means nothing. An entry that can't be read is refused, with its place in the list. When a service has a guide, its server never comes without it.
 
-`integrations:` lists usage docs from `library/integrations/`. By default, integrations are **auto-paired with mcp** — listing `mcp: [github]` automatically pulls in `library/integrations/github.md` (when it exists). An explicit `integrations:` list adds to the auto-paired docs; it never replaces them.
+**Several accounts of one service.** Each name in `instances:` gives one server in `.mcp.json`. For `notion: {instances: [default, work]}` they are `notion` and `notion-work`. Each has keys of its own: `default` keeps the service's prefix (`NOTION_TOKEN`), and `work` has `NOTION_WORK_` (`NOTION_WORK_TOKEN`). Set each in `.env`. The [Notion guide](integrations/notion-integration.md) shows a whole example.
 
-An integration can also bring skills and protocols, through `requires:` in its frontmatter ([library/integrations/README.md](../library/integrations/README.md)). A bot that equips the integration composes with them as if it had declared them, and loses them when the integration goes, unless it declares them itself.
+**A fleet's own files.** A server or a guide of the fleet's own (`library/mcp/<name>.json`, `library/integrations/<name>.md` in its overlay) is listed by its name in the same way, and replaces the shipped half of that name. A guide in a folder is `dir/name`, and `dir/` stands for every guide in that folder.
+
+**What a connector brings along.** A guide can bring skills and protocols, through `requires:` in its `connector.yaml`. The bot composes with them as if it had declared them, and loses them when the connector goes, unless it declares them itself.
+
+**The two older lists.** Before `connectors:` there were two: `mcp:` for a service with its server and its guide, and `integrations:` for a guide alone. A file that has them works as before: `mcp: [notion]` is `connectors: [notion]`, and `integrations: [notion]` is `- notion: {server: false}`. One bot, or `defaults:`, has either the one list or the older two: with both, the file is refused and the message says which key to move. An older list with nothing in it, such as `mcp: []`, may stay.
 
 ### `bots.<name>.heavy_slot` / `fleet.defaults.heavy_slot`
 
@@ -749,7 +756,7 @@ To arm one canary bot, write the host's list and check it with `python3 "$CLAUDL
 
 This key does nothing now (#3399). Every bot's local MCP servers start through the connector launcher, which runs an exactly pinned `npx` server, or a dated exact `uvx` pin, from the copy `host cache warm` installs under `$CLAUDLOBBY_ROOT/state/mcp/` (for its fragment's `_resolve_as_of` date when it has one), whichever bot runs it. A fleet file that still sets the key loads, and `config validate` reports it as `retired-key`. Remove it.
 
-How a server starts, what the launcher checks first, and what it reports are in [`library/mcp/README.md`](../library/mcp/README.md#how-a-local-server-starts).
+How a server starts, what the launcher checks first, and what it reports are in [`library/connectors/README.md`](../library/connectors/README.md#how-a-local-server-starts).
 
 ### `bots.<name>.guardrails` / `protocols` / `resources` / `lessons` / `principles` / `permissions` / `post_actions`
 
@@ -887,7 +894,7 @@ The composed env vars, and what each does:
 | `FLEET_PULSE_ESCALATION_STATE_DIR` | _(unset)_ | From `escalation_state_dir`: the escalation chat's declared sender — the channel state dir of a bot that is a **member** of that chat (`~` and `$HOME/` are expanded at generate time, because a unit does not expand them). An escalation chat is by design nobody's own group chat, so no bot can be matched to it; this is its only partner. `claudlobby config validate` warns when the chat is set without it. |
 | `FLEET_PULSE_ESCALATION_THRESHOLD` | `2` | Number of distinct bots that must hit the same critical event within the window to trigger escalation. |
 | `FLEET_PULSE_ESCALATION_WINDOW` | `10` | Lookback window, in minutes, for counting affected bots. |
-| `FLEET_PULSE_RENOTIFY_AFTER_S` | `21600` (6h) | Age at which a debounce marker re-fires, so an unresolved episode is not announced once and then silent forever (#831). The overdue page does not use it: each overdue assignment pages once, and `task recheck` re-asks about it once a day (#2457), so a fleet that sets `TASK_RECHECK_ENABLED=0` gets the one page and no reminder after it. `0` disables the re-fire. |
+| `FLEET_PULSE_RENOTIFY_AFTER_S` | `21600` (6h) | Age at which a debounce marker re-fires, so an unresolved episode is not announced once and then silent forever (#831). A notice that comes again says how often it came and how long the problem has lasted (#1089). The overdue page does not use it: each overdue assignment pages once, and `task recheck` re-asks about it once a day (#2457), so a fleet that sets `TASK_RECHECK_ENABLED=0` gets the one page and no reminder after it. `0` disables the re-fire. |
 | `FLEET_PULSE_REARM_WINDOW_S` | _(lib-common default)_ | Bounds debounce re-arming during a known crashloop. `0` disables the bound. |
 | `FLEET_PULSE_STOPPED_REMIND_DAYS` | `3` | From `stopped_remind_days`: a bot stopped through `bot stop` raises no alert, and its manager gets one reminder push once it has been stopped this many days, then one every as many days again (#2243). `0` turns the reminder off. |
 
@@ -925,6 +932,8 @@ Sandbox network and filesystem allowlists, written to `settings.local.json`. Mer
 - `network_allowed_domains` — hostnames the bot may access (e.g., `api.github.com`, `"*.anthropic.com"`)
 - `filesystem_allow_write` — additional writable paths beyond the bot directory
 - `auto_allow_bash` — skip Bash tool permission prompts when running in sandbox mode
+
+Both lists are written to the bot's settings whether the sandbox is on or off. With `enabled` off or not set they are not applied, unless the computer's managed settings turn the sandbox on. `claudlobby config validate` says so in a `note:` line, which never changes its exit status. Before you turn the sandbox on, check that the lists name everything the bot needs. The lists cover hosts and folders only. The sandbox also keeps commands from Unix sockets, which `claudlobby message send` needs to reach another bot's tmux, so try it with one bot first. In the permission mode `bypassPermissions` Claude Code connects to a host that is not listed without asking, so there the network list alone is no limit.
 
 ### `fleet.defaults.projects` / `bots.<name>.projects`
 
@@ -1157,7 +1166,7 @@ Boolean. `false` means the bot doesn't use the connections, such as Gmail or Goo
 
 `true` does not turn connections on: Claude Code obeys a `disableClaudeAiConnectors: true` from any settings file, so if the person's own settings have it, they stay off for the bot as well.
 
-`gmail` and `google-calendar` in `library/integrations/` need these connections. `config validate` refuses a bot that lists one while its value is `false`. The skills `emails`, `calendar` and `network` name the same tools; a bot that has one of them is not refused, so give it another way to that data. Connections the team file sets up itself (`mcp:`) are not affected.
+`gmail` and `google-calendar` in `library/connectors/` need these connections. `config validate` refuses a bot that lists one while its value is `false`. The skills `emails`, `calendar` and `network` name the same tools; a bot that has one of them is not refused, so give it another way to that data. The servers that the team file sets up itself are not affected.
 
 ### `bots.<name>.prompt_suggestions`
 
@@ -1242,7 +1251,7 @@ The compositor auto-derives permission entries in `settings.local.json` from sev
 |--------|-------------------|
 | **Guardrails** | `library/guardrails/<name>.md` frontmatter can declare the same `permissions: { allow_all, allow, deny, bash_allow }` shape as expertise — guardrails are usually deny-only (their rare allows merge alongside expertise's). |
 | **Expertise profiles** | `library/expertise/<name>.md` frontmatter can declare `permissions: { allow_all, allow, deny, bash_allow }`. Merged across all expertise files. |
-| **MCP permission contracts** | `library/mcp/<name>.json` `_permissions_contract.tools` field lists tool names → generates `mcp__<server>__<tool>` allow patterns. |
+| **MCP servers** | `server.tools` in `library/connectors/<name>/connector.yaml`: `read_only` lists tool names → generates `mcp__<server>__<tool>` allow patterns; `all` → `mcp__<server>__*`. |
 | **Channel plugins** | Bots with a Telegram handle get allow rules for `mcp__plugin_telegram_telegram__*` tools. |
 | **Skills** | Each skill generates `Skill(<name>)` and `Skill(<name>:*)` allow patterns, plus any `tool_grants` (Bash/MCP/bare tools) the skill's own frontmatter declares. |
 | **Configured session resume** | The built-in resume default or `bots.<name>.env.SESSION_RESUME_COMMAND` naming a selected plugin Skill or equipped local Skill derives only `Skill(name)`. This grants the whole Skill (all its modes), not just resume arguments or underlying tools. Empty/native/opaque entries derive no new grant. Runtime-only `.env` overrides require explicit `tool_permissions.allow` for a different Skill; deny/ask policy remains authoritative. |
@@ -1301,7 +1310,7 @@ The generator assembles `runtime/bots/<name>/CLAUDE.md` in this exact order:
 11. **Commands that need root** — `## Commands that need root`, on a worker only (a bot its fleet does not name as manager): the commands its settings deny and what to do when the deny refuses one (#2464). Fixed in the template; its size, its remedy's commands and its reach are pinned by `tests/test_worker_root_steps.py`.
 12. **Team roster** — `## Fleet You Manage` table for managers (auto-generated from `teams`), then, for the fleet manager, `## Workstreams` and `## Projects` (when the fleet has projects).
 13. **Resources** — `## Resources` section, each `library/resources/<name>.md` concatenated.
-14. **Integrations** — `## Integrations` section (auto-paired with mcp by default).
+14. **Integrations** — `## Integrations` section: the guide of each connector, in the order of the names.
 15. **Principles** — `## Principles` section.
 16. **Permissions** — `## Permissions` section.
 17. **Protocols** — `## Protocols` section.
@@ -1347,9 +1356,9 @@ rung reports the state of a checkout claudlobby does not own.
 - **Hard fail** — bot's `expertise:` list is empty or references missing files
 - **Hard fail** — `fleet.yaml` itself is invalid YAML or missing required keys
 - **Hard fail** — a bot's `agent_cli:` is not `claude` (`execution adapter not shipped`, until #2149)
-- **Hard fail** — a bot lists an integration that needs its Claude account's connections, such as `gmail`, while its `account_connectors` is `false`
+- **Hard fail** — a bot lists a connector that needs its Claude account's connections, such as `gmail`, while its `account_connectors` is `false`
 - **Hard fail** — a leftover `runtime:` key (bot or `defaults:`) whose value is not the bot's `agent_cli` (warn, `retired-key`, when it matches)
-- **Warn** — bot references a `skill` / `mcp` / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)
+- **Warn** — bot references a `skill` / connector / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)
 - **Warn** — the fleet's own copy of a shared skill lacks entries of the shared skill's `tool_grants`, `ask_grants` or `deny_grants` (`skill-grants`). The copy replaces the shared skill whole, so its bots do not get them from the skill
 - **Warn** — MCP fragment references an env var (`${FOO}`) that's not set in the current environment
 - **Warn** — `voice:` path doesn't resolve
@@ -1357,6 +1366,7 @@ rung reports the state of a checkout claudlobby does not own.
 - **Warn** — `teams.<X>.workers` references a bot not defined in `bots:`
 - **Warn** — `claudron_vault_path` is set but the `claudron` CLI is not on PATH, the path is not a full one, or it does not resolve to a vault
 - **Warn** — `fleet.sweep.audit_types` names a type the `code-audit-sweep` skill does not run (`audit-type`): the line names the type that replaced a renamed name, or else the closest type when one is close, and no type when neither applies; `data-model` and its old name `data-model-audit` are named as a lens that runs only by hand
+- **Warn** — a key that nothing reads, such as a misspelled one (`unknown-key`). The line names the place, the key and a close name when there is one, never the value; a key that is no plain name is shown cut. It also names a key that only a bot reads when it stands under `defaults:`, and a fleet key written outside `fleet:`. The removed field `bench` is left alone. Not checked: the names in maps such as `env` and `mounts`, what is inside one entry of the older `mcp` list, of `tools`, `external_paths`, `hooks` or `plugins.marketplaces`, the other keys of `scope`, the entries of `defaults.jobs`, and other top-level keys, which may hold a YAML anchor. A block kept only for its anchor belongs above `fleet:`, since under `fleet:` it is named
 
 Generate proceeds through warnings. Pass `--strict` to make warnings errors (CI use).
 
@@ -1411,7 +1421,7 @@ fleet:
       expertise: [orchestration]
       mission: "Run the fleet day-to-day; flag anything that needs the human within 5 minutes."
       skills: [dispatch, fleet-status, lifecycle, prs]
-      mcp: [github, notion]
+      connectors: [github, notion]
       protocols: [dispatch]
       telegram:
         handle: my_lead_bot
@@ -1421,7 +1431,7 @@ fleet:
     eng-1:
       expertise: [software-engineering]
       mission: "Implement features and fix bugs. Branch + PR; tests pass before report-back."
-      mcp: [github]
+      connectors: [github]
       telegram:
         handle: my_eng_1_bot
         token_env: TELEGRAM_TOKEN_ENG1

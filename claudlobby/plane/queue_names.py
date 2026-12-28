@@ -9,8 +9,12 @@ message its transmissions name:
 
     <time_ns>-<lead event>.np.batch         staged, no transmission in it
     <time_ns>-<lead event>.m<hex>.batch     staged, every transmission names msg_<hex>
-    <lead event>.np.json                    the same two in the spool
-    <lead event>.m<hex>.json
+    <lead event>.np.<said>.json             the same two in the spool
+    <lead event>.m<hex>.<said>.json
+
+`<said>` names what a spool entry says (ingest.said_key): the same event again takes the
+place of the entry that waits, and another one under the same ID waits beside it. An older
+version's name has none.
 
 A temp stage (`.<name>.<pid>.tmp`) and a spool entry a drain has claimed
 (`<name>.inflight.<pid>.<hex>`) carry the name they were written for. A name
@@ -28,14 +32,16 @@ import re
 
 #: The tag in a name, for a grammar that accepts one (the `plane spool` door).
 TAG = r"\.(?:np|m[0-9a-f]{32})"
+#: What a spool entry says, in its name. An older version's name has none.
+SAID = r"(?:\.[0-9a-f]{16})?"
 
 _MESSAGE = re.compile(r"msg_([0-9a-f]{32})")
 _LEAD = r"ev_[0-9a-f]{32}"
 _TAGGED = re.compile(
     rf"\d+-{_LEAD}\.(np|m[0-9a-f]{{32}})\.batch"                         # a staged batch
     rf"|\.\d+-{_LEAD}\.(np|m[0-9a-f]{{32}})\.batch\.\d+\.tmp"            # its temp, or an orphan
-    rf"|{_LEAD}\.(np|m[0-9a-f]{{32}})\.json"                             # a spool entry
-    rf"|{_LEAD}\.(np|m[0-9a-f]{{32}})\.json\.inflight\.\d+\.[0-9a-f]+")  # one a drain has claimed
+    rf"|{_LEAD}\.(np|m[0-9a-f]{{32}}){SAID}\.json"                       # a spool entry
+    rf"|{_LEAD}\.(np|m[0-9a-f]{{32}}){SAID}\.json\.inflight\.\d+\.[0-9a-f]+")  # one a drain has claimed
 
 
 def name_tag(events) -> str:

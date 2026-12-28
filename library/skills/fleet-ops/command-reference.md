@@ -29,6 +29,11 @@ On `task reviews`: `data.prs[].opened_by` is the bot (`bot:FLEET/NAME`) whose re
 `gh pr create` opened the PR, and null when no record of this computer names one: a person,
 another computer or another tool opened it.
 
+`claudlobby --json brief --start` makes the brief's reads, checks and refusals and gives an answer of limited size,
+for a session that has just started: whole counts, the most urgent rows, and beside each list that is cut
+the command that lists all of it. `claudlobby --json workstream list` lists every open task of each workstream,
+and the command given for the computer's alerts is the operator's. `--boot` and `--usage-since` do not go with it.
+
 On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
 workstream), and the text view groups the open tasks by workstream.
@@ -63,6 +68,13 @@ null whenever `tokens` is. `claudlobby --json bot session BOT` reads
 the selected private session and native enrollment; it does not inspect another
 process by name. Use `claudlobby --json bot logs BOT` or the manager's
 `claudlobby --json fleet logs` for bounded file tails.
+
+Each bot there also has `process`, null with no session listed: `age_secs`, how long
+the session's process has run; `resident_kib` and `swapped_kib`, the memory of it and
+the processes below it (`swapped_kib` is null on a Mac); `reason`, why there is no age
+or size. `idle_cpu_pct` is the percent of one core that process alone took between two
+idle looks of keepalive with no turn between, read at `idle_cpu_at`; null until there
+is such a reading.
 
 `claudlobby --json fleet utilization` says who got the fleet's work: for each bot,
 over the last 24 hours and the last 7 days, the tasks it got, how they ended, the
@@ -109,6 +121,16 @@ re-enrollment. A bot with nothing running stops in the same call. Read
 that ending. There is no time limit. Do not repeat the command: `bot status
 WORKER` shows the wait. Until it is down, new messages to it are refused and
 nothing restarts it.
+
+With `--fresh`, `start` and `restart` begin a new session, and `data.saved_handoff`
+says what it gets of the last one: `read`, it is told to read the saved handoff;
+`too_old`, `no_command` or `none`, nothing; `unknown`, not checked.
+`data.saved_handoff_age_s` is the handoff's age.
+
+A refusal with `data.left_alone` (`until`, `by`, `reason`) means a note keeps the
+bot from being started, stopped, restarted or compacted until then; nothing was
+done. `by` and `reason` are null for a note that can't be read. `fleet status`
+shows the note (`left_alone`).
 
 `--now` stops the bot at once, even in the middle of a step, also while a plain
 stop is waiting. Use it when the bot must be down before your next command, and
@@ -287,6 +309,11 @@ claudlobby --json assignment deliver ASSIGNMENT_ID --text 'Instructions for this
 
 Use `--file FILE` in place of `--text` to send instructions already in a UTF-8 file.
 
+`data.checkout` is there when nothing was fetched for 3 days or more into the worker's
+checkouts of the task's repository under its `projects/`: the newest (`folder`,
+`branch`, `detached`), `checkouts`, `not_fetched_since`, `days` and `note`. Without
+it, that is not so or could not be told.
+
 ```bash
 claudlobby --json assignment accept ASSIGNMENT_ID --request-id ACCEPT_UUID
 claudlobby --json assignment progress ASSIGNMENT_ID --summary "Started the review" --request-id PROGRESS_UUID
@@ -363,6 +390,15 @@ claudlobby --json message reply MESSAGE_ID --text "The requested answer" --reque
 claudlobby --json request show REPLY_UUID
 ```
 
+`message send` and `message reply` take `--when-idle [MINUTES]` too (120 without a
+number, at most 1440). For a recipient that is not free the answer reads
+`delivery=held` with `held_for`, `held_until` and `waiting_before`; the message goes
+in once when it is free, and `message receipt` and `request show` have it under
+`waiting`. If it does not go in, the framework tries for a day to tell the sender why.
+
+`message show` tells the bot that sent a message, and an operator, the request ID it
+was sent with: `data.message.request_id`, null where none is recorded.
+
 ## Orientation reads
 
 `bot show BOT` answers what a bot has at hand: its role and manager, the `role` its
@@ -381,7 +417,7 @@ four times as long; read it to compare rule sets, not to learn the equipment.
 `bot show BOT` also gives `claude_md_size`: the size in characters of the CLAUDE.md
 a fresh compose writes, beside the 150,000 warning line, the five largest parts
 (one row each, in the order `columns` names), `rest` (the template and the fleet
-configuration), `unattributed` (library text it does not hold as written, normally
+configuration), `unattributed` (source text it does not hold as written, normally
 0), and `installed_matches` for the installed file, `null` when there is no
 readable installed file. `--parts` lists every part, and also `not_found`. A
 compose that fails reads `unknown` with its reason.

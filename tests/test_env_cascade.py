@@ -425,7 +425,7 @@ def test_every_cascade_tier_is_declarable(tier: str) -> None:
     from claudlobby.validator import _env_contract_errors
 
     errs = _env_contract_errors({"TOK": {"secret": True, "default_tier": tier}}, "f")
-    hard = [e for e in errs if "unknown default_tier" in e]
+    hard = [e for e in errs if "unknown level" in e]
     assert not hard, errs
 
 
@@ -439,7 +439,7 @@ def test_an_unknown_tier_is_rejected() -> None:
     from claudlobby.validator import _env_contract_errors
 
     errs = _env_contract_errors({"TOK": {"secret": True, "default_tier": "flete"}}, "f")
-    assert any("unknown default_tier" in e for e in errs), errs
+    assert any("unknown level 'flete' (`default_tier` in a fleet's own file)" in e for e in errs), errs
     assert any("fleet" in e for e in errs), "should suggest the near miss"
 
 

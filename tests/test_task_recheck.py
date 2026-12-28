@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
+import shlex
 import sqlite3
 from uuid import uuid4
 
@@ -235,6 +237,15 @@ def test_uncertain_digest_holds_new_uuid_and_escalated_work_is_waiting(active, m
     assert "1 task(s) held for uncertain prior delivery" in plain
     assert first["request_id"] in plain and "request show" in plain
     assert "1 escalated task(s) waiting on a human" in plain
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(root))
+    for scope in ([], ["--root", str(root)], ["--fleet", "example"], ["--root", str(root), "--fleet", "example"]):
+        ask = [*scope, "task", "recheck", "--max-age-h", "0", "--dry-run", "--request-id", str(uuid4())]
+        cli = shlex.join(["claudlobby", *scope])
+        hint = f"inspect {cli} fleet inbox, then {cli} task question show EVENT_ID"
+        assert main(ask) == 0
+        assert f"waiting on a human; {hint}\n" in capsys.readouterr().out
+        assert main(["--json", *ask]) == 0
+        assert json.loads(capsys.readouterr().out)["data"]["selection_notes"][-1].endswith(hint)
     assert len(calls) == 1
     with sqlite3.connect(db_file(root)) as conn:
         assert conn.execute("SELECT COUNT(*) FROM ingest_ledger").fetchone()[0] == before
@@ -332,10 +343,10 @@ def test_git_recheck_preview_and_uncertain_original_request_are_not_retargeted(a
     active_config.publish_current_config(changed, installation=package.installation,
                                          expected_previous=snapshot['fingerprint'])
     # Provenance changes do not replace the original same-party native request.
-    # Its unverified notification remains unknown and cannot license a resend.
+    # Its notification still reads as submitted and unverified, and cannot license a resend.
     recovered = _recheck(capsys, root, request_id, expected=5)
     assert recovered['error']['code'] == 'notification_failed'
-    assert recovered['data']['replayed'] and recovered['data']['notification'] == 'unknown'
+    assert recovered['data']['replayed'] and recovered['data']['notification'] == 'submitted'
     assert read_request(root, fleet_uid, request_id) == original and len(calls) == 1
 
 

@@ -560,6 +560,27 @@ dedupe on `event_id` — a batch that mixes duplicates and new rows is REFUSED
 Exit 0 means committed or already present, while exit 6 means durably spooled
 and still pending. Conditional writes can use `--require-commit` to refuse
 spooling; an uncertain commit must be reconciled by event ID before retrying.
+
+An event whose ID is already stored is compared with the stored row, which stays
+as it is:
+
+- **It says the same:** `duplicate`, a success. The times may differ (when it
+  happened, was seen and was stored), and so may the schema version and the
+  import batch. A registry snapshot is compared by what it describes and the
+  state it holds, not by the scan it came from.
+- **It says something else:** a contract violation (exit 2) that names the
+  fields that differ, as the stored row calls them, and never what they hold. An entry that waited in the spool
+  or among the staged batches goes into quarantine with that reason.
+- **Something cannot be compared:** `duplicate`, and the outcome's `detail` says
+  what: a row that was pruned, a text the capture policy left out, or a detail
+  that a row from an older version does not have.
+
+The details of a `system` event are no conflict. Whoever reports one occurrence
+twice under one ID may have read something else the second time: the first
+report stays, and `detail` says so when what is stored of the two differs.
+Details longer than the record keeps are cut, and what lies behind the cut is
+not compared.
+
 The hot bash path uses `claudlobby/_runtime_scripts/plane-emit.sh` and its
 stdlib socket client. A daemon acknowledgement distinguishes committed or
 duplicate (exit 0) from spooled (exit 6). A socket miss, timeout, invalid
@@ -597,8 +618,8 @@ Daemon replay uses the normal `emit_batch()` owner, at most 200 batches or
 Each staged batch and each spool entry is named for the message its
 transmissions name (`plane/queue_names.py`, #2430). `<time_ns>-<lead event>.np.batch`
 holds no transmission, and `<time_ns>-<lead event>.m<hex>.batch` holds
-transmissions of `msg_<hex>` only; the spool's are `<lead event>.np.json` and
-`<lead event>.m<hex>.json`. A name with no tag says nothing: an older writer's,
+transmissions of `msg_<hex>` only; the spool's are `<lead event>.np.<said>.json` and
+`<lead event>.m<hex>.<said>.json`. A name with no tag says nothing: an older writer's,
 a batch whose transmissions name several messages, or one nested deeper than the
 name walk reaches (about 340 levels, where json reads about 990; #2446). Replay takes
 the batches whose names leave room for a transmission first, oldest first among them,
@@ -616,6 +637,15 @@ interval drain. (An interval drain within the 30 seconds tries the entry first, 
 retry then passes over it.) A receipt check does not read the quarantine, so a spooled
 proof's receipt reads absent after a fault of about 30 to 40 minutes, where it took 40
 to 50 (#2460). Other spooled work waits for the interval.
+
+`<said>` in a spool entry's name is a hash of what its events say, by the comparison
+that a stored ID gets (above): without the times, and without the details of a `system`
+event. The same event sent again therefore replaces the entry that waits. It keeps that
+entry's waiting time and its count of failed drains, so it still goes into quarantine at
+five. An event that says something else under the same ID waits beside the first. The
+drain stores the one that has waited longer, and then judges the other like any event
+whose ID is already stored. An entry that an older version wrote has no `<said>` in its
+name and is read as before.
 
 Invalid capture configuration or an existing identity-parent conflict leaves
 batches pending for later repair instead of quarantining them. An interrupted stage's
@@ -696,7 +726,7 @@ program keeps refusing.
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
 | `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
-| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
+| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. With more than eight they take turns: first those not asked about yet for their current assignment, then the one whose last ask is the longest ago. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
 
 Dormancy is a compose-time fact where the composer can make it one (an unarmed
 `unit: service` job composes NO units) and a self-gate where it cannot (host
@@ -718,6 +748,9 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
 - **`brief`** (`claudlobby/brief.py`) — the fleet's one read door; its
   `degraded[]` envelope says which sections were LABELED or OMITTED and why
   (an unreachable source is never an empty answer — `source_state.py`).
+  A manager's full brief also says how each bot of the team stands (BOTS,
+  `brief_bots.py`): the facts of `fleet status`, a note to leave a bot alone
+  among them, read after the brief has closed its look at the plane.
 - **`plane view`** (`view.py`, the `[plane-ui]` extra) — this computer's local
   reads, as JSON on localhost and with no page: read-only by construction
   (`mode=ro` + `query_only`, no non-GET route), the channel threaded by work item,
@@ -824,8 +857,11 @@ bookkeeping surface to reconcile.
    `source_ref = task-recheck:<task_id>:<current_assignment_id|queued>:<request_id>`,
    so there is no timer state file to lose. Each named row has a committed
    communication fact, but only the primary digest has a physical transmission;
-   the other rows have no individual delivery proof. A known failed send is
-   eligible on the next tick. A submitted digest holds rows for the repeat
+   the other rows have no individual delivery proof. One message names at most
+   eight rows, and with more of them they take turns: first those not asked about
+   yet for their current assignment, then the one whose last ask is the longest
+   ago. A known failed send is eligible on the next tick, and counts as an ask
+   for its turn. A submitted digest holds rows for the repeat
    window; an uncertain attempt or missing readable receipt holds them for
    inspection rather than implying delivery. Replaying the same request UUID
    never sends again.

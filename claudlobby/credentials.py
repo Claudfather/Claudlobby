@@ -12,8 +12,8 @@ THIS MODULE ANSWERS TWO OF THE THREE SHAPES, AND SAYS SO IN ITS OUTPUT.
     shape 1  declared, no value          -> OK / FAIL   (soundly decidable here)
     shape 2  value, no equipped consumer -> OK / FAIL   (soundly decidable here)
     shape 3  declaration and consumer
-             name DIFFERENT keys         -> UNKNOWN, unless a consumer contract
-                                            is published
+             name DIFFERENT keys         -> UNKNOWN: no consumer publishes
+                                            what it reads
 
 Shape 3 is deliberately NOT attempted, and the reason is a rule this repo
 already holds: *consume siblings by contract, never by assertion*. Discovering
@@ -23,8 +23,8 @@ its source. That is right today and silently wrong the next time the plugin
 changes its read path, with no signal at the moment it turns wrong. It would
 reproduce this issue's own defect one level up.
 
-So shape 3 resolves only where the CONSUMER declares what it reads. Until that
-contract exists, every integration reports:
+So shape 3 could resolve only where the CONSUMER declares what it reads. Nothing
+does, so every integration reports:
 
     UNKNOWN - no consumer contract published for <integration>
 
@@ -51,23 +51,20 @@ upstream.
 
 NO VALUE IS EVER EMITTED here. Presence, emptiness and tier are facts about a
 credential; the credential itself is not, and this output goes into PR bodies
-and chat. One door shows more: ``connector keys`` prints a key's last four
-characters (``shown_ending``), to a person's own terminal only, so they can tell
-one key from another. A pipe, a file, ``--json`` and a bot get "set".
+and chat. Two doors show more, a key's last four characters (``shown_ending``),
+so a person can tell one key from another: ``connector keys``, to that person's
+own terminal, and the key window (``key_window.py``), to the page they typed it
+in. A pipe, a file, ``--json`` and a bot get "set".
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import connectors
 from .dotenv import read as read_env_file
-
-# Frontmatter key a consumer would use to declare what it actually READS —
-# the seam shape 3 closes through. Nothing publishes it yet, which is precisely
-# what UNKNOWN reports. Named here so the reconciler consumes a contract rather
-# than inventing one, and so the other half of #1104 has a target to fill.
-CONSUMER_CONTRACT_KEY = "consumer_contract"
 
 
 @dataclass
@@ -95,47 +92,6 @@ class Finding:
 # ----------------------------------------------------------------------
 # Declaration side
 # ----------------------------------------------------------------------
-
-
-def parse_frontmatter_block(text: str, key: str) -> dict:
-    """Pull one nested mapping out of a library file's YAML frontmatter.
-
-    Hand-rolled rather than pulling yaml in, matching `dotenv.py`'s reasoning:
-    the shape is fixed and shallow (`key:` then indented `VAR:` then indented
-    attributes). A malformed block yields {} rather than raising — one bad
-    integration file must not take out the whole inventory, and the file is
-    reported as contributing nothing rather than silently as contributing
-    correctly.
-    """
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}
-    front = text[3:end]
-
-    out: dict[str, dict] = {}
-    in_block = False
-    current: str | None = None
-    for raw in front.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip())
-        stripped = raw.strip()
-
-        if indent == 0:
-            in_block = stripped.rstrip(":") == key and stripped.endswith(":")
-            current = None
-            continue
-        if not in_block:
-            continue
-        if indent == 2 and stripped.endswith(":"):
-            current = stripped[:-1].strip()
-            out[current] = {}
-        elif indent >= 4 and current and ":" in stripped:
-            attr, _, value = stripped.partition(":")
-            out[current][attr.strip()] = value.strip()
-    return out
 
 
 class DeclarationsUnreadable(RuntimeError):
@@ -292,6 +248,18 @@ def shown_ending(value: str) -> str:
     return f"ending in {value[-4:]}" if len(value) >= 12 and not value.endswith("----") else "set"
 
 
+def shown_address(value: str) -> str:
+    """An address as a person's own terminal shows it, so that they see where a key goes: its computer in full, and no
+    password. What follows a ``?`` can be a key too, and with an ``@`` in the path, or a ``:`` before no port, the rest can
+    be half a password."""
+    scheme, host, path, more = re.match(r"((?:[^/?#]*://)?)([^/?#]*)([^?#]*)(.?)", value, re.S).groups()
+    _login, at, host = host.rpartition("@")
+    if "@" in path or not re.fullmatch(r"(\[[^]]*\]|[^:]*)(:\d*)?", host):
+        name, port, _rest = host.partition(":")
+        host, path, more = f"{name}{port or '/'}...", "", ""
+    return scheme + "...@" * bool(at) + host + (path if len(path) <= 60 else f"{path[:60]}...") + "?..." * bool(more)
+
+
 def unset(res) -> str | None:
     """Why a value a bot needs cannot work, from its resolution (an
     `env_tiers.Resolution`, or None): "missing" when no level sets it, "empty"
@@ -337,8 +305,8 @@ def declared_for_fleet(fleet, paths) -> tuple[Declared, set[str]]:
     projects = getattr(fleet, "projects", None) or {}
     for bot_name in sorted(bots):
         bot = bots[bot_name]
-        for name in getattr(bot, "integrations", []) or []:
-            integrations.add(name)
+        equipped = getattr(bot, "connectors", [])
+        integrations |= {entry.name for entry in equipped} - {entry.name for entry, _ in connectors.wired(paths, equipped)}
         needs = declared_by_bot(bot_name, bot, paths, projects=projects)
         found.unread |= getattr(needs, "unread", {})
         for req in needs:
@@ -439,11 +407,8 @@ def _own_way(var: str, bot_name: str, bot, needs, values) -> str | None:
     return None
 
 
-def reconcile(
-    paths, fleet, library_dir: Path | None = None
-) -> tuple[list[Finding], dict]:
+def reconcile(paths, fleet) -> tuple[list[Finding], dict]:
     """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN."""
-    library_dir = Path(library_dir or paths.base_library)
     declarations, integrations = declared_for_fleet(fleet, paths)
 
     label, visible, resolutions = resolved_view(paths)
@@ -552,30 +517,8 @@ def reconcile(
             )
         )
 
-    # ---- shape 3: UNKNOWN unless a consumer contract exists -----------
-    for name in sorted(integrations):
-        path = library_dir / "integrations" / f"{name}.md"
-        contract = {}
-        if path.is_file():
-            contract = parse_frontmatter_block(
-                path.read_text(encoding="utf-8", errors="replace"),
-                CONSUMER_CONTRACT_KEY,
-            )
-        if contract:
-            findings.append(
-                Finding(
-                    3,
-                    "OK",
-                    name,
-                    f"consumer contract published: {', '.join(sorted(contract))}",
-                )
-            )
-        else:
-            findings.append(
-                Finding(
-                    3, "UNKNOWN", name, f"no consumer contract published for {name}"
-                )
-            )
+    # ---- shape 3: UNKNOWN: nothing says what a consumer reads ----------
+    findings += [Finding(3, "UNKNOWN", name, f"no consumer contract published for {name}") for name in sorted(integrations)]
 
     scope = {
         "fleet_visible_tier": label,
@@ -586,7 +529,7 @@ def reconcile(
         # fragment's name without being equipped with it (#2968).
         "mcp_equipped": sorted({d.source for d in declarations if d.kind == "mcp"}
                                & {entry.name for bot in getattr(fleet, "bots", {}).values()
-                                  for entry in getattr(bot, "mcp", []) or []}),
+                                  for entry in getattr(bot, "connectors", []) if entry.server}),
         "declarations": len(declarations),
     }
     return findings, scope

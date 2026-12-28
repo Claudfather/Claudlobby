@@ -179,10 +179,10 @@ def _body(path) -> str:
 def _report(args, url) -> None:
     """File the reviewed report through the command a bot files it with by hand."""
     from . import message_write, task_write
+    from ..review_queries import verdict_on
 
     given = {"seed": args.seed, "root": args.root, "fleet": args.fleet, "json": args.json, "request_id": args.request_id,
-             "summary": f"Reviewed {args.repo}#{args.pr} at {args.commit}: "
-                        + ("approved" if args.approve else "asked for changes"),
+             "summary": f"{verdict_on(args.approve, args.commit)}, the review of {args.repo}#{args.pr}",
              "pr": [f"https://github.com/{args.repo}/pull/{args.pr}"], "pr_role": "reviewed", "artifact": [url],
              "issue": [], "skill": None, "percent": None, "retry_uncertain": False}
     if args.assignment:

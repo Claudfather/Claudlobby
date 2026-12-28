@@ -22,74 +22,7 @@ _EXITS = {"internal_error": 1, "selection_defect": 1, "invalid_argument": 2, "no
           "total_failure": 3, "downgrade": 4, "migration_required": 7,
           "release_mismatch": 7, "timeout": 8,
           "receipt_unobservable": 9, "receipt_mismatch": 10, "recording_degraded": 11}
-_PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", "status"): "host.status",
-           ("host", "list"): "host.list", ("host", "spec"): "host.spec",
-           ("host", "add"): "host.add", ("host", "operator-stdio"): "host.operator-stdio",
-           ("library", "list"): "library.list", ("library", "create"): "library.create",
-           ("host", "env", "tiers"): "host.env.tiers", ("host", "cache", "warm"): "host.cache.warm",
-           ("host", "usage-reading", "record"): "host.usage-reading.record",
-           ("host", "usage-reading", "show"): "host.usage-reading.show",
-           ("host", "job", "list"): "host.job.list", ("host", "job", "show"): "host.job.show",
-           ("host", "job", "run"): "host.job.run",
-           ("host", "supervision", "reap-orphans"): "host.supervision.reap-orphans",
-           ("host", "supervision", "failed"): "host.supervision.failed",
-           ("host", "credentials", "reconcile"): "host.credentials.reconcile",
-           ("host", "credentials", "check"): "host.credentials.check",
-           ("host", "channels", "check"): "host.channels.check",
-           ("host", "channels", "approve"): "host.channels.approve",
-           ("host", "github-app", "setup"): "host.github-app.setup",
-           ("host", "github-app", "token"): "host.github-app.token",
-           ("host", "repos", "pull"): "host.repos.pull",
-           ("host", "update", "runtime"): "host.update.runtime",
-           ("host", "update", "siblings"): "host.update.siblings",
-           ("host", "update", "history"): "host.update.history",
-           ("host", "setup"): "host.setup", ("host", "doctor"): "host.doctor", ("fleet", "setup"): "fleet.setup", ("fleet", "add"): "fleet.add",
-           ("host", "activate"): "host.activate", ("host", "repair-start"): "host.repair-start",
-           ("host", "repair-after-reset"): "host.repair-after-reset",
-           ("host", "abort-adoption"): "host.abort-adoption",
-           ("config", "bots"): "config.bots",
-           ("config", "validate"): "config.validate",
-           ("config", "plan"): "config.plan", ("config", "explain"): "config.explain",
-           ("config", "diff"): "config.diff", ("migration", "plan"): "migration.plan",
-           ("migration", "status"): "migration.status",
-           **{("migration", name): f"migration.{name}" for name in
-              ("workstreams", "workstream-backfill")},
-           ("fleet", "reports", "submit"): "fleet.reports.submit",
-           ("fleet", "reports", "list"): "fleet.reports.list",
-           ("fleet", "reports", "ack"): "fleet.reports.ack",
-           ("checkin", "list"): "checkin.list", ("checkin", "show"): "checkin.show",
-           ("checkin", "record"): "checkin.record",
-           ("checkin", "selection", "verify"): "checkin.selection.verify",
-           ("checkin", "selection", "focus-refs"): "checkin.selection.focus-refs"}
-_PUBLIC.update({(domain, verb): f"{domain}.{verb}" for domain, verbs in (
-    ("canary", ("up", "down", "list", "servers", "crash", "clear", "tick")),
-    ("context", ("show",)), ("bot", ("list", "show", "capabilities", "status", "session", "logs", "usage", "start", "stop", "restart", "handoff", "interrupt", "compact", "move", "add", "create", "remove")),
-    ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move", "pause", "resume")), ("project", ("list", "show", "merge", "look", "bring-back", "take-latest")),
-    ("task", ("list", "show", "reviews", "review", "admit", "assign", "withdraw", "reassign", "escalate", "nudge", "move",
-              "feedback")),
-    ("assignment", ("show", "deliver", "reschedule", "accept", "progress", "block", "return", "complete", "fail")),
-    ("message", ("show", "receipt", "wait", "send", "reply")),
-    ("request", ("show", "pending")),
-    ("workstream", ("list", "show", "open", "progress", "renew", "block", "unblock", "close", "prune")),
-    ("event", ("list", "show"))) for verb in verbs})
-_PUBLIC.update({("bot", "automation", action): f"bot.automation.{action}"
-                for action in ("status", "pause", "resume", "record")})
-_PUBLIC.update({("task", "permission", action): f"task.permission.{action}"
-                for action in ("request", "show", "check", "approve", "decline", "revoke")})
-_PUBLIC.update({("task", "question", action): f"task.question.{action}" for action in ("show", "answer", "withdraw")})
-_PUBLIC.update({("connector", "keys", action): f"connector.keys.{action}" for action in ("set", "remove", "list", "test")})
-_PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
-                for action in ("create", "inspect", "restore")})
-_PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
-                for action in ("status", "connect", "disconnect", "initialize", "confirm", "revoke", "serve", "bind-source",
-                               "allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                               "allow-feedback", "revoke-feedback", "allow-answers", "revoke-answers",
-                               "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
-_PUBLIC.update({("plane", action): f"plane.{action}" for action in
-                ("doctor", "emit", "emit-batch", "expire", "status", "spool", "prune", "registry")})
-_PUBLIC.update({("config", "mission", action): f"config.mission.{action}"
-                for action in ("read", "history", "preview", "recompose", "status")})
-_invocation = ContextVar("public_cli_invocation", default=(None, False))
+_invocation = ContextVar("public_cli_invocation", default=None)  # the parser and the line that it is reading
 
 
 @dataclass(frozen=True)
@@ -233,28 +166,28 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
     return status
 
 
-def _command_from_argv(tokens: list[str]) -> str | None:
-    """Recognize only literal grammar, skipping values of existing root options."""
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if token in ("--root", "--fleet", "--host"):
-            index += 2
+def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[str], str, bool]:
+    """The registered command that ``tokens`` begin with: its words, its name, and whether it answers in JSON.
+
+    Read from the parsers themselves, and only once there is an error to word. No words: the line
+    names no command, or a private one."""
+    words, rest = [], iter(tokens)
+    for token in rest:
+        if token.startswith("-"):
+            options = parser._option_string_actions
+            option = options.get(token) or next(
+                (options[name] for name in options if token.startswith("--") and name.startswith(token)), None)
+            if option is not None and option.nargs != 0:
+                next(rest, None)
             continue
-        if token.startswith(("--root=", "--fleet=", "--host=")) or token in (
-                "--seed", "-v", "--verbose", "--json"):
-            index += 1
-            continue
-        if token in {part[0] for part in _PUBLIC}:
-            return _PUBLIC.get(tuple(tokens[index:index + 3]),
-                               _PUBLIC.get(tuple(tokens[index:index + 2]), token))
-        return None
-    return None
+        group = next((action for action in parser._actions if isinstance(action, argparse._SubParsersAction)), None)
+        if group is None or token not in group.choices or token.startswith("_"):
+            break
+        words.append(token)
+        parser = group.choices[token]
+    return (words, parser.get_default("public_command") or ".".join(words),
+            "--json" in tokens or parser.get_default("json") is True)
 
-
-
-_PUBLIC.update({("host", "owner", action): "host.owner." + action
-                for action in ("allow-setup", "setup-status", "revoke-setup")})
 
 class SingleSelector(argparse.Action):
     """An explicit destination must be unambiguous, even with equals syntax."""
@@ -269,7 +202,7 @@ class ResultArgumentParser(argparse.ArgumentParser):
     """Structured syntax errors for migrated routes, argparse behavior elsewhere."""
     def parse_args(self, args=None, namespace=None):
         tokens = list(sys.argv[1:] if args is None else args)
-        reset = _invocation.set((_command_from_argv(tokens), "--json" in tokens))
+        reset = _invocation.set((self, tokens))
         try:
             return super().parse_args(tokens, namespace)
         finally:
@@ -283,13 +216,14 @@ class ResultArgumentParser(argparse.ArgumentParser):
         return given, rest
 
     def error(self, message):
-        command, json_output = _invocation.get()
-        if command is None:
+        reading = _invocation.get()
+        words, command, json_output = _named_by(*reading) if reading else ([], "", False)
+        if not words:
             return super().error(message)
         # argparse's message can quote arbitrary argument values. Fixed wording
         # and an exact help route preserve the syntax contract without leaking.
         result = CommandResult(False, command, None, None, {}, CommandError(
             "invalid_argument", "invalid argument: command syntax",
-            hint=f"inspect claudlobby {command.replace('.', ' ')} --help"))
+            hint=f"inspect claudlobby {' '.join(words)} --help"))
         emit(result, json_output=json_output)
         self.exit(2)

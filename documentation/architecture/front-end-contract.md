@@ -4,6 +4,9 @@ What a browser may ask a computer, and what comes back, with an example of every
 screen on the examples first and connect it later. Claudlobby answers and serves no page; the website
 owns every screen and needs only what is here.
 
+The one exception is [the window that takes a key](#the-window-that-takes-a-key). The computer serves that itself, and the
+website only opens it.
+
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
@@ -75,6 +78,7 @@ services and Tailscale are invented, and only the step that looks at them is rea
 | A question nobody can answer now | `a-team-that-keeps-no-words-is-stopped` in `reads/waiting`; `not-proven` and `start-the-team-first` in `actions/answer` |
 | A waiting approval | `a-team-at-work` in `reads/waiting`; `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
 | A key that doesn't work, or a job that failed | `one-key-that-two-teams-use` in `reads/keys`; `jobs-that-failed` in `reads/jobs` |
+| A team's keys, also those that work | `others` in `one-key-that-two-teams-use` and `every-key-works` in `reads/keys` |
 | Whether the keys and the jobs are well can't be told | `one-key-that-two-teams-use` (`unsure`), `a-check-that-is-off` and `a-team-it-cannot-read-in-full` in `reads/keys`; `it-cannot-tell` in `reads/jobs` |
 
 Four rules follow from them:
@@ -96,12 +100,12 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | Read | Takes | Limits | The same on the command line |
 | --- | --- | --- | --- |
 | `summary` | nothing | counts nothing: `counts` is null | none; `plane status --json` comes nearest, with counts |
-| `overview` | nothing | one row for each team | none; `fleet list` and `fleet status` come nearest |
+| `overview` | nothing | one row for each team; 2,000 characters of its mission, then `mission_more` | none; `fleet list` and `fleet status` come nearest, and `config mission read` for a mission |
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
-| `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
+| `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards; with one team's first page its open `goals`, 20 of its newest 100, each with its newest 200 open tasks, then `more_goals` | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
-| `keys` | `fleet` | 100, oldest first, then `more`; no next page | `connector keys list`, one team at a time |
+| `keys` | `fleet` | 100 that don't work, oldest first, then `more`; 100 others, by service, then `more_others`; no next page | `connector keys list`, one team at a time |
 | `jobs` | nothing | none | `host supervision failed`, which lists bots too |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; an assignment's `brief` that no longer fits is null; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
@@ -141,24 +145,39 @@ though it can't be approved. Showing a request does not mean that this road can 
 run, and a question the [`answer` action](#answering-a-question).
 
 **`keys` and `jobs` are what a person has to put right on the computer.** Their `data` never has a value or a part of
-one, a line of a log or a path. A row goes away by itself once the thing works again.
-- A row of `keys` is one key in one `place`: `computer` for what every team there reads, `team`, or `bot`. `place_bot`
-  names that bot, and is null when several bots each have one of their own that fails. `teams` are those that have it from
+one, a line of a log or a path. A problem's row goes away by itself once the thing works again. `keys` also lists the keys
+without a problem, in `others`.
+- A row of `problems` is one key in one `place`: `computer` for what every team there reads, `team`, or `bot`. `place_bot`
+  names that bot, and is null when several bots each have one of their own. `teams` are those that have it from
   there, with the bots that need it. `since` is when it was found. `id` names the row: the key and where it is set, and the
   team unless it is one problem for all of them. It can change when `why` does.
 - `why` says what is wrong by the newest answer: the provider refuses the key (`rejected`), the key can't do what the bots need
   (`lacks_permission`), there is none (`missing`), or another setting that goes with it is wrong (`other_value`).
   `fix_key` is the one to change: the key itself, but for `other_value`. Two of them are no key: `github-sign-in`, the computer's
   own sign-in to GitHub, and `alert-chat`, the chat that a team's alerts can't reach.
-- `help` says what a person does. `set_key` has the `command`; it asks for the value in a terminal of the person's own, so
-  no screen takes a key. `sign_in_github` has one too. `change_shared_file`, `change_team_file` and `change_bot_file` name
+- `help` says what a person does. `set_key` has the `command`, which asks for the value in a terminal of the person's own, and
+  `window`, the row that [the computer's own window](#the-window-that-takes-a-key) opens for. No screen of the website takes a
+  key. `window` is null with every other code. An older computer leaves it out: show the command there. `sign_in_github` has a
+  `command` too. `change_shared_file`, `change_team_file` and `change_bot_file` name
   the kind of file, with no command: [Replace a key](../runbooks/replace-a-key.md) has the steps. A Telegram token that nothing
   sets has `change_bot_file` with the place `team`. `alert_chat` has no command either.
-- It shows what the last check recorded. That runs hourly, so a key changed in a file stays listed until the next one, or until
+- A row of `others` has the same `id`, `service`, `key`, `place`, `place_bot`, `teams` and `help`, which here says how a person
+  replaces the key. `state` is what the last answer said: `fails` (and that isn't on record as a problem yet: `help` names what
+  to change), `no_answer` (the provider gave none), `works`, or `not_tested` (nothing tests such a key). Where the bots or teams
+  of one row got different answers, it is the first of these in this order. `checked_at` is when that answer came, or the
+  newest of equal ones.
+- A key that is a problem in one of the teams asked about is only in `problems`. Some values are tested only as a part of another
+  key, such as a GitHub App's ID with its private key: they have no row. Of the two that are no key, `github-sign-in` has the
+  command that signs in anew, and a working `alert-chat` has nothing to replace: a team's settings file names that chat.
+- An older computer leaves `others` and `more_others` out: that is "can't tell", never "no keys".
+- For a `place` of `computer`, say on the row that replacing the key replaces it for every team on that computer. Asked for one
+  team, `teams` has that team alone.
+- `keys` shows what the last check recorded. That runs hourly, so a key changed in a file stays listed until the next one, or until
   `claudlobby --fleet TEAM host credentials check`. A key set with the command is tested at once.
 - `checks` has a row for each team. `hourly` says whether its check is switched on, or null when that can't be told.
   `checked_at` is when all its keys were last checked, or null when that isn't on record; a team without any key has none
-  either. `unsure` is how many keys have no row and no answer that they work: the provider gave none, or there is no check for such a key.
+  either. `unsure` is how many keys are not in `problems` and have no answer that they work. `others` says which they are. A
+  bot's tool whose keys can't be told is counted too, and has no row.
 - `unread` names each team with a record that isn't in the expected shape. Nothing of that record is shown.
 - Say "every key works" only when `problems` and `unread` are empty, `more` is false, and each team has `hourly` true, `unsure` 0
   and a `checked_at` of the last few hours. Say nothing otherwise, or say what can't be told.
@@ -201,7 +220,8 @@ not when that was recorded. A task ends once, so it is in the list once.
   in the last two means that no report can be shown, never that there were no links. A bot wrote them and any kind of address is
   possible: make a link only of one that starts with `https://`.
 - `review` has `by_alias`, `verdict` (`approve`, `changes` or `unclear`), `at` and the `commit` judged last. Only a review
-  by a bot called exactly `reviewer`, on this task, is found. So null never means that nobody checked: another bot may
+  by a bot that checks the team's work, on this task, is found: one with the role `reviewer`, or one called `reviewer`
+  that has no role of its own. So null never means that nobody checked: another bot may
   have, or the team keeps its words private. With null, say nothing. Nothing records which commit the task ended with, so
   say "checked by", never that the finished work is what was checked.
 - **Finished is what the bot says,** not that it is right or that it is live.
@@ -360,6 +380,42 @@ something about it: `answer_empty`, `answer_too_long`, `answer_not_allowed_chara
 `code` `answers_not_allowed`: say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
 Taking messages back for a team takes answers back with them; answers can also be taken back alone. A 403 without a `code` is as for a message.
 
+## The window that takes a key
+
+A person types a key in a window that their own computer serves, so no page of the website can read it. The website opens
+the window and learns nothing from it. The examples are in `actions/key-window`.
+
+1. **The app asks for a pass at the press:** `POST /api/owner/connected/key-window`, with the headers of an action and the row
+   from `keys`, a key's `help.window`, sent back as it came. To paste several keys at once, send the team with `bot` and
+   `key` null, or one bot's name and `key` null.
+2. **`/workspace` opens the tab and sends the pass.** The app can't: its frame may neither open a tab nor send a form. It hands
+   over the pass and which saved computer it is for, and never an address. `/workspace` looks up that computer's address. It
+   opens a new tab at the person's press and, once the pass is there, sends a form into it: `POST https://COMPUTER/key/open`
+   with the one field `pass`. The form goes under `strict-origin`, since the computer wants the website's address as the
+   `Origin`. When no pass comes, `/workspace` closes the tab.
+3. **A pass opens one window, once, within `expires_in` seconds.** A newer one for the same row ends the one before. A pass
+   that opens nothing gets a page that says so and sends the person back to the app. Loading the window again counts as a
+   second use.
+4. **Read `keys` again when the person comes back to the app.** The window tells the website nothing, also not that it was
+   closed.
+
+It works only on a device in the person's own Tailscale: a session over the website's page gets no pass, and the computer's
+address can't be reached from there either. Say so before the press. No permission is asked for beside the session. The
+person says yes once for each save, in the window, which also names the bots that restart.
+
+| Answer | Means |
+| --- | --- |
+| 200 | `pass`, for `/workspace` alone. Keep it nowhere. |
+| 400 `invalid_request` | The row is not one of the three fields in their form. |
+| 403 `denied` | The session has ended, or the device isn't on Tailscale. An older computer answers this too, so go by `help.window`. |
+| 503 `unavailable` | The computer can't say right now. Press again. |
+
+A pass is given for any row of that form. Whether the window can take the key it says itself: it takes no key that is a
+file, none that every team on the computer reads, and none that no bot needs. There it names the command.
+
+At the computer's own screen a person can open the same window with `claudlobby connector keys set --window`. The website has
+no part in that.
+
 ## Setup operations
 
 `POST /api/owner/connected/setup/OPERATION`, JSON up to 32 KiB, with exactly the fields listed. 15 seconds
@@ -427,7 +483,8 @@ unhealthy, the computer's owner or its link changed since the start, or the team
 those three the goal can only be written as a message. After a start with no goal is finished late, invite the person to write first: the
 lead may no longer open the conversation. Only `failed` is an ending (what to offer then: above); no run on its own goes on from
 it: `host update continue` on the computer can. `planning` and `planned` come before the yes.
-`team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds
+`team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`; `overview` says more of it
+([Changing a team's projects](#changing-a-teams-projects)). An approval in `requests` holds
 no reason, scope or review: those are only on the card of an answer run.
 Neither `requests` nor `requests_waiting` holds an approval whose task has ended or gone to another bot: nobody can
 approve it then. `answerable: false` is left for one that can't be answered from here, such as a merge into a project the
@@ -436,7 +493,7 @@ team doesn't have.
 ## Runs
 
 What the session may not do, the person starts with a press, and the website's page runs it over its own
-connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
+connection. All but `run_team`, `settings` and `add_bot` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
@@ -446,13 +503,15 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
-| `project` | `intent` (`add_project`, `new_project` or `remove_project`), `fleet` (up to 64 letters, digits, `-` and `_`, a letter or digit first), `name` (up to 40: lower-case letters, digits and `-`, a letter first) | Adds a repository the computer already has, starts a new one under a free name, or takes a project off. Every bot on the computer restarts. | every 30 seconds, 5 in 10 minutes |
+| `project` | `intent` (`add_project`, `new_project` or `remove_project`), `fleet` (up to 64 letters, digits, `-` and `_`, a letter or digit first), `name` (up to 40: lower-case letters, digits and `-`, a letter first) | Adds a repository the computer already has, starts a new one under a free name, or takes a project off. Every running bot on the computer restarts. See [Changing a team's projects](#changing-a-teams-projects). | every 30 seconds, 5 in 10 minutes |
 | `run_team`, which no page sends yet | `fleet` (as for `project`), `do` (`stop`, `stop_now`, `keep` or `start`) | Stops one whole team, takes its stop back, or starts it again. See [Stopping a team and starting it again](#stopping-a-team-and-starting-it-again). | |
+| `settings`, which no page sends yet | `fleet` (as for `project`), `target` (`team`, or `bot:` and a bot's name), `set` (one or more of `mission`, `name`, `voice` and `model`) | Changes what a team or one of its bots is called, its mission, and how a bot talks and thinks. Every bot on the computer restarts. See [Changing a team or a bot](#changing-a-team-or-a-bot). | |
+| `add_bot`, which no page sends yet | `fleet` (as for `project`), `bot` (one bot, chosen as for a team a person put together) | Adds one bot to a team that runs already. Every bot on the computer restarts, and the new one starts with them. See [One more bot for a team](#one-more-bot-for-a-team). | |
 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
-- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project` or `run_team`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
+- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away; `change_settings`, `add_bot` and a project's card stay open until then, because there is more to read. Where a person gave names, the cards of `answer`, `project`, `run_team`, `settings` and `add_bot` also have `names`: what they called the `teams`, by alias, and the `bots`, by `fleet/bot`, that the card names. The short names stay in every other key. A name that another team there, or another bot of the team, goes by too is left out, and the key is missing where there is none.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project`, `run_team`, `settings` or `add_bot`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
@@ -461,7 +520,7 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update can close itself:** it was refused while it was being prepared, or its wait for the bots ran out. Nothing was stopped, and the update before it is on record again. The page learns it by sending `closed_version`: `an-update-closed-itself` in `runs/check`, `refused-and-closed` and `that-one-was-closed` in `runs/update`. Every value: [Asking about an update that closed itself](owner-ssh-carrier.md#asking-about-an-update-that-closed-itself).
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
-- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. No command matches `link` or `project`.
+- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. `config mission preview` and `recompose` match `mission`. No command matches `link` or `project`.
 
 ### Stopping a team and starting it again
 
@@ -512,6 +571,117 @@ has the cards, the answers and one whole exchange.
   `use_full_guide` for a start with no binding, `installation_changed` once the update has moved the computer on. An
   update that stopped halfway is `busy` until somebody finishes it; `fleet stop` in a terminal still works.
 - **An older version** doesn't know `run_team` and refuses the start as `invalid_request`.
+
+### Changing a team or a bot
+
+`settings` carries `{"fleet", "target", "set"}`, and everything in `set` changes together, with one yes and one restart.
+`runs/settings` has the card, the endings, and what `overview` says while a change runs, after it, and after one that
+could not start.
+
+| In `set` | Of | Is |
+| --- | --- | --- |
+| `mission` | a team, a bot | one paragraph, up to 2,000 characters; a bot's is its job |
+| `name` | a team, a bot | what people see: up to 60 characters for a team and 40 for a bot, by the rules of [a team a person put together](#a-team-a-person-put-together); commands, files and messages between bots keep the short name |
+| `voice` | a bot | one of the voices a team can be put together with, or null for none |
+| `model` | a bot | `haiku`, `sonnet`, `opus` or `fable` |
+
+- **The card is `change_settings`.** `changes` has each field that changes, with `old` and `new`. What is set so already
+  is left out. `old` is "" for no mission and null for no name, voice or model; a mission's is cut to 2,000 characters when its
+  `more` is true. A voice that isn't one of ours, or a model with another name, comes as the team file has it, and a bot
+  without a model of its own has its team's. Check that every `new` is what the person asked for, a name without the spaces at its ends. `bots` are the bots on the computer that
+  restart, this team's first, each with its `fleet` and its `step`: `running`, `none` or `cant_tell`. A bot somebody
+  stopped isn't among them and stays stopped. One that is down though nobody stopped it is among them.
+- **What a bot may do stays.** Its rights, its tools and its hooks are compared, and so is how it starts, apart from the
+  model. A change that would touch them is refused.
+- **The answer is `settings_changing`** with a `request_id`, as soon as the computer has taken the change on. It then waits
+  until every bot has finished its step. Until all are back, an approval, a stop or another change is refused as `busy`.
+- **Go by `overview`.** A team's `mission` is the saved one: "" for none, null when nobody can tell. `settings_change` is
+  the last change of the team or of one of its bots, with its `request_id`, its `target` and `set`: `changing`,
+  `done`, `refused` or `failed`. It is null once another update has taken its place, and beside a `mission` that is null. `refused` means that nothing was
+  stopped or changed; `busy` names the bots that were at work for the whole wait. The same can be sent again.
+  `failed` means that its run ended before it was through, or that a bot isn't well after it: the computer takes no other
+  change before `host update continue`. Which bots are back is in `presence`. A mission changed with
+  `claudlobby config mission` shows here too.
+- **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `busy` while an update
+  hasn't ended; `goal_unsent`; `mission_text` for anything but one paragraph that can be seen, with nothing but
+  plain spaces at its ends; `team_file_edited` when the team file has changes that were never applied; `no_bot`;
+  `name_text` for a name that is too long or doesn't read as one; `name_reads_as_person` for a bot called like the person;
+  `same_name` when another team there, or another bot of the team, is called so or has it as its short name;
+  `already_set` when nothing is left to change, also when only the spaces at a mission's ends differ; `not_editable` when
+  it can only be changed on the computer, or would change nothing about the bot; `too_many_bots` for more than 64.
+- **The form is checked with the start.** An unknown field or value, `voice` or `model` for a team, nothing in `set`, an
+  empty text, or a mission over 2,000 Unicode code points (an emoji can be several, and JavaScript's `length` counts
+  differently) refuses the whole start as `invalid_request`.
+- **Refused after it:** `preview_lapsed` when something changed since the card, as when another bot runs now that would
+  restart too; `goal_unsent` or `already_set` when that came about since; `busy` when an update began; `needs_update` when
+  the change was refused twice in a row because something else on that computer isn't in use yet: `host update apply`
+  puts it in use. Nothing was changed. `change_unconfirmed` says that the computer took the change on and nobody can say
+  more: go by `overview`.
+- **Longer lines:** this start may be 32,768 bytes, and its card 131,072.
+- **An older version** doesn't know `settings` and refuses the start as `invalid_request`. Its `overview` has no
+  `settings_change`. Some take `mission` with `{"fleet", "target", "text"}` in its place, and have `mission_change`.
+
+### One more bot for a team
+
+`add_bot` carries `{"fleet", "bot"}`: one bot for a team that runs already, with one yes and one restart. `runs/add-bot`
+has the card, the endings, and what `overview` says while the bot joins, after it, and after one that could not start.
+
+- **Which teams take one:** `takes_bot` in `overview` is `yes`, or says why not. `works_alone`: one bot by itself, with
+  nobody to lead another. `one_job`: its bots all work on one thing, and aren't told how to share several jobs.
+  `made_another_way`: a bot of it wasn't chosen in the workspace. `full`: it has 16 bots. Null when nobody can tell.
+- **The bot** is chosen as for [a team a person put together](#a-team-a-person-put-together) and has every field but `id`:
+  `from` (one of the bots that can be added one by one, the marks that begin with `cast.`), `name`, `voice`, `model`, and
+  `job`, which is "" for every bot but `cast.nova`. The computer gives it a short name that no bot of the team ever had. It
+  comes out as if it had been on the team from the start, and gets the team's projects.
+- **The card is `add_bot`,** made from the finished team. `bot` is one row as on the card of a new team. Check that `fleet`
+  and the bot's `from`, `shown`, `voice` and `model` are what the person asked for, and `job` where `own_job` is true.
+  `can`, `asks_first` and `connected` are about this bot alone; `nobody_checks` and `nobody_changes` about the whole team with
+  it. `others` has each bot that may do more from then on, with what, in `can`: the team's `lead`, who may start, stop and look
+  after the new one. `bots` are those that restart, as on [a change of a team's card](#changing-a-team-or-a-bot).
+- **What the others may do** is compared before and after, and so are their hooks and how they start. A change refuses when
+  the card would have no words for a difference. Each of them also gets the new bot's own folder closed to it.
+- **A team's file can give its bots more** than a team made in the workspace has: a connection, a hook, a plugin or another
+  rule that allows something. The card has no words for that either, so such a team refuses with `permissions`, though
+  `takes_bot` is `yes`. `claudlobby bot add` on the computer takes the bot.
+- **The answer is `bot_joining`** with a `request_id`, and the computer then does as after a change of the team itself.
+  Nothing of the bot is there before the others have stopped. Stopping the team while it still waits for them doesn't take the
+  new bot back: it starts, and the others stay stopped.
+- **Go by `overview`.** A team's `bot_change` is the last bot that joined it, with the `request_id`, its short name in `bot`,
+  the `name` that people see, and `state` and `busy` as in `settings_change`.
+- **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`, `busy`, `goal_unsent`,
+  `team_file_edited`, `name_text`, `name_reads_as_person`, `same_name` and `too_many_bots` as for a change of a team;
+  `team_stopped` when the team's lead doesn't run; the reason in `takes_bot`; `job_text` for a job that is missing, over 300
+  characters or not one paragraph that can be seen; `bot_waiting` while a bot waits for a Claude usage limit and
+  `bot_signed_out` while one is signed out of Claude, because it could not come back; `recording_off`, `telegram`,
+  `permissions` and `not_editable` when the team's file or settings need somebody at the computer.
+- **The form is checked with the start,** as for a change of a team: every field is there, `from` is one of those marks, and
+  `name` isn't empty.
+- **Refused after it:** `preview_lapsed`, also when the lead was stopped since; `goal_unsent`, `busy`, `bot_waiting`,
+  `bot_signed_out`, `needs_update` and `change_unconfirmed` as there.
+- **Not checked:** whether the computer has the memory for one more bot. An idle one took about 300 MB on a small computer.
+- **Longer lines:** as for a change of a team.
+- **An older version** doesn't know `add_bot` and refuses the start as `invalid_request`. Its `overview` has no `takes_bot`.
+
+### Changing a team's projects
+
+`project` carries `{"intent", "fleet", "name"}`, one project at a time. `runs/project` has the card and the endings.
+
+- **The card is named after the intent.** It has the project's `name` and `origin`, the team's `projects` after the change,
+  and `bots`: those that restart, as on [a change of a team's card](#changing-a-team-or-a-bot). Check that `name` and `fleet` are what the
+  person asked for.
+- **What can be added:** `setup/projects` lists in `local` the repositories in `~/claudfather-projects` that a team can be
+  given, and `add_project` takes one of them; `new_project` takes a name that is still free. A team keeps at least one
+  project, and one without any can't get its first here (`not_a_project_team`).
+- **The answer is `projects_changing`** with a `request_id`, and the computer then does as after a change of the team itself.
+- **Go by `overview`.** A team's `projects_change` is the last change of its projects, with its `request_id`, its `name`,
+  `does` (`add`, also for a new one, or `remove`), and `state` and `busy` as in `settings_change`. In `setup/projects`,
+  `change` has the `request_id`, `state` and `busy`, with a `line` for `failed`; its `state` is `none` without a change and
+  `unknown` where `overview` has null for the team's `mission` too.
+- **Refused after it:** as after that card, and `copy_differs`, `project_in_use`, `project_unavailable`, `unreadable`,
+  `goal_unsent` or `needs_update`. With `ready_` before the word a new repository is made, or an added one prepared, and the
+  team's projects are as they were. `change_unconfirmed` never has it.
+- **An older version** has `restart` on the card in place of `bots`, and the card lapses after 5 minutes. It has no
+  `projects_change` in `overview` and no `busy` in `setup/projects`.
 
 ### A team a person put together
 
@@ -577,7 +747,7 @@ or are one look at something that moves. Every example file lists its own under 
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
 | a thread's task | Found by following replies back. |
 | busy percentages, `idle_since` | Added up from heartbeats. `idle_since` is null unless the last one was idle. |
-| `review.verdict` | Read off the first line of the reviewer's newest report that names this commit. |
+| `review.verdict` | Read off the first line of a checker's newest report that names this commit. Of several checkers the one that asks for changes goes first, else the newest. On an approval card the bot that asks for the merge never counts. |
 | `copies` | A look at the bot's own folder, at that moment. |
 | `bots` counts | They include names nobody declared. |
 | `answerable` | Whether a card could be shown when asked, true or false. The answer run checks again. |
@@ -597,6 +767,13 @@ a bot that is `down`, whose look may only have failed, and one with typed text o
 the bot left running in the background doesn't count here. If somebody pressed Escape in the bot's own window, it reads
 `running` until its next step ends. A bot interrupted by command reads `cant_tell` until its next step ends. One that shows
 a suggested prompt in its box reads `cant_tell` too. A computer that doesn't send the field can't tell.
+
+`step_input_at` is when input last reached the open step, by the computer's clock, in UTC with milliseconds, whoever or
+whatever it came from: a person, another bot or the computer itself. It is null unless `step` is `running`, and also when
+the newest input belongs to a step that is over or the time can't be right. It says neither which message that was nor
+that the bot answers it. So say that a bot is writing to somebody only while its step is `running`, their message was
+sent before that time and has reached the bot, and the bot hasn't answered it. With null, or without the field, say
+nothing.
 
 **Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
 asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is
@@ -628,10 +805,21 @@ these two back), `running` (it had no stop) or `refused` (a bot asked, and a per
 a stopping team is started, kept running or added, its lead keeps running too; the answer to that start or cancel names
 it in `lead_kept`.
 
+What a team works toward is `goals`, with the first page of `tasks` when one team is named: the goals that somebody
+opened by name and that are still open, newest first. Each has its `id`, its `title` (300 characters), `by_alias` (who
+set it), how many `tasks` it holds, how many of them are `done` (completed; a cancelled or failed one counts only among
+its `tasks`) and `open_task_ids`. A goal closes by itself once every task in it has ended, also while the lead still
+plans more. One that never got a task stays until somebody closes it: its lead, or a person with
+`claudlobby workstream close ID --status abandoned`. `more_goals` says that there may be others: the read looks at the
+100 newest goals, open or closed. `goals` is null when they can't be read, which isn't the same as none; the field is
+missing on a second page, without a team, and from an earlier version. `tasks/ID` has the one `goal` that its task is
+part of, with `id` and `title`: also once that goal is closed, and null for a task that is part of none. Only an
+earlier version leaves it out.
+
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
-`workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
-groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
+`workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so read `goals`
+and `goal` for what somebody set on purpose, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
 
 Who leads a team is `manager`, on each bot in `inventory` and once in `equipment` and `org`: the bot its own team's file names,
 which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
@@ -655,8 +843,20 @@ the whole text isn't on record, or that it didn't fit; the task's `title` still 
 offers an update. Null means that the computer doesn't know it, and one that was not updated leaves the field out: both are
 "can't tell", never "up to date". The answer says nothing about newer versions; which one is offered is the page's to know.
 
+`host.claude` in `overview` is how Claude is signed in on this computer: `state` and `can_replace` as `setup/state` tells them
+in `provider`, for a page whose session can't ask that one. `can_replace` is always there, true or false. Null means that the
+computer can't tell, and one that was not updated leaves the field out: both are "can't tell", never "linked". It doesn't say
+which account it is, or how far a sign-in that is under way has come.
+
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
+
+`merged_last`, on each project in `inventory`, is the last branch that this team merged into the project's `main` with
+`claudlobby project merge`: `at`, `branch`, `task_id`, and `task_title`, cut after 300 letters and null when it isn't on record.
+It is what was merged last, not what `main` holds now. Show it, and decide nothing by it. Null means that this computer has no
+such merge to tell: there was none, branches are merged on GitHub, without this computer, or the newest record can't be read. So
+don't say "nothing was merged yet"; where `repos` names a repository on GitHub (`owner/name`), say that what is merged there
+can't be told here. When several teams share a project, each team's row has its own last merge.
 
 `reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
 was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one
@@ -692,6 +892,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `presence`'s `step` | `running`, `none`, `cant_tell` |
 | a check-in's `action` | `ask`, `nothing`, *`dispatch`* |
 | `host.version` in `overview` | a commit, *null*: can't tell |
+| `host.claude` in `overview` | null: can't tell; or its `state`, which has the values of `provider.state` in `setup/state` |
 | `live_poll` in `overview` | `ok`, *`degraded`*, *`unavailable`* |
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
@@ -705,8 +906,9 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
 | a key problem's `why` | `rejected`, *`lacks_permission`*, `missing`, *`other_value`* |
-| a key problem's `place` | `computer`, `team`, *`bot`* |
-| a key problem's `help.code` | `set_key`, `change_shared_file`, *`change_team_file`*, *`change_bot_file`*, *`sign_in_github`*, *`alert_chat`* |
+| a key's `place` | `computer`, `team`, *`bot`* |
+| a key's `help.code` | `set_key`, `change_shared_file`, *`change_team_file`*, *`change_bot_file`*, *`sign_in_github`*, *`alert_chat`* |
+| the `state` of a key in `others` | `works`, `no_answer`, `not_tested`, *`fails`* |
 | a team's `hourly` in `keys` | true, false, *null*: can't tell |
 | a job's `help.code` | `show_failed` |
 | `stopping` | null, `waiting`, `unreadable` |
@@ -720,9 +922,12 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
 | `team.start.down` | the names of the bots found down (also those stopped on purpose), or *null* when nobody can say. A bot nobody has looked at yet, or whose folder can't be read, is not named, so an empty list doesn't say that all are up |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
-| a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
+| a `projects_change`'s `does` | `add`, `remove` |
+| a `settings_change`'s, a `projects_change`'s or a `bot_change`'s `state` | `changing`, `done`, `refused`, *`failed`* |
+| a project change's `state` | `none` (null in `setup/state` and `overview`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
-| a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*: why its projects can't be changed here |
+| a team's `takes_bot` | `yes`, *`works_alone`*, *`one_job`*, *`made_another_way`*, *`full`*, *null* (nobody can tell): why the workspace can't add a bot to it |
+| a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*, *`team_file_elsewhere`* (its file isn't in the folder that the workspace changes): why its projects can't be changed here |
 | a project's `why` | null, `github_project`, *`project_has_bar`*: why it can't be taken off here |
 | an answer card's `review.state`, `review.verdict` | `found`, *`none`*; `approve`, *`changes`*, *`unclear`*, *null* when there is none |
 | a request's `kind` | `merge`, `deploy`, `delete`, *`spend`* |

@@ -263,22 +263,31 @@ class TestFindingMessages:
 class TestAgainstTheShippedLibrary:
     """Structural, plus the one guard the module docstring names."""
 
+    @staticmethod
+    def _rows():
+        from claudlobby import connectors
+        from claudlobby.paths import Paths
+        from tests.package_fixtures import source_package
+
+        found = connectors.servers(Paths(root=REPO_ROOT, package=source_package()))
+        return g.declared_packages([(server.file, server.entries) for server in found])
+
     def test_no_shipped_fragment_launches_an_unpinned_npx_package(self):
         # #1890: an unversioned `npx -y <pkg>` runs whatever the registry serves
         # at boot on every bot equipping the fragment, and an unscoped name
         # nobody owns can be claimed by anyone (printify-mcp was one). #1058's
         # own predicate, over the whole shipped library.
-        rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])
+        rows = self._rows()
         unpinned = {f.fragment for f in mp.pinning_findings(rows) if f.runtime == "npx"}
         # No allowance: the one exception, spotify.json, named a package npm
         # does not have and was removed under fork F15 (#3495).
         assert unpinned == set(), sorted(unpinned)
 
     def test_every_shipped_fragment_is_readable_by_the_grammar(self):
-        rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])
+        rows = self._rows()
         assert rows, "positive control: the shared library declares packages"
         for frag, server, runtime, spec, bare, pinned, argv in rows:
-            assert Path(frag).is_file()
+            assert frag == f"{server}/connector.yaml"
             assert runtime in g.WARM_RUNTIMES
             assert spec and bare
             assert isinstance(pinned, bool)
@@ -286,7 +295,7 @@ class TestAgainstTheShippedLibrary:
 
 class TestTheRungIsAWarningNeverAnError:
     def _fleet(self, tmp_path, fragments: dict[str, dict]):
-        from claudlobby.config import BotConfig, FleetConfig, McpEntry
+        from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 
         mcp_dir = tmp_path / "library" / "mcp"
         mcp_dir.mkdir(parents=True)
@@ -296,7 +305,7 @@ class TestTheRungIsAWarningNeverAnError:
             bot_id="alpha",
             name="alpha",
             expertise=["software-engineering"],
-            mcp=[McpEntry(name=n) for n in fragments],
+            connectors=[ConnectorEntry(name=n) for n in fragments],
         )
         return FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}
@@ -348,7 +357,7 @@ class TestTheRungIsAWarningNeverAnError:
         from claudlobby.paths import Paths
 
         # No native directory or library — the grammar cannot load at all.
-        bot = BotConfig(bot_id="alpha", name="alpha", expertise=["x"], mcp=[])
+        bot = BotConfig(bot_id="alpha", name="alpha", expertise=["x"], connectors=[])
         fleet = FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}
         )
@@ -364,7 +373,7 @@ class TestTheRungIsAWarningNeverAnError:
     def test_the_grammar_warning_carries_no_absolute_path(self, tmp_path):
         """Declaring MCP with no reachable grammar DOES warn — and the warning
         must not interpolate a filesystem path (see the regression above)."""
-        from claudlobby.config import BotConfig, FleetConfig, McpEntry
+        from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
         from claudlobby import validator
         from tests.package_fixtures import source_package
         from claudlobby.paths import Paths
@@ -375,7 +384,7 @@ class TestTheRungIsAWarningNeverAnError:
             json.dumps({"ghost": {"command": "npx", "args": ["-y", "ghost-pkg"]}})
         )
         bot = BotConfig(
-            bot_id="alpha", name="alpha", expertise=["x"], mcp=[McpEntry(name="ghost")]
+            bot_id="alpha", name="alpha", expertise=["x"], connectors=[ConnectorEntry(name="ghost")]
         )
         fleet = FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}

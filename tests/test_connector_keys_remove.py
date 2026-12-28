@@ -14,7 +14,7 @@ import signal
 
 import pytest
 
-from claudlobby import connector_changes, env_tiers, key_removal
+from claudlobby import connector_changes, env_tiers, key_removal, leave_alone
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.credentials import Declared
@@ -764,6 +764,14 @@ def test_a_stopping_bot_is_not_offered_a_restart(crew, remove):  # noqa: F811
     out, shown = remove("yes", "yes")[1:]
     assert "  Stopping   tester reads the change at the next start after the stop\n" in shown and crew.restarts == ["lead", "writer"]
     assert "tester runs with the old key, and is stopping. It reads no key at its next start." in out
+
+
+def test_a_bot_that_is_left_alone_is_not_offered_a_restart(crew, remove):  # noqa: F811
+    note = leave_alone.leave(crew.paths.bot_runtime("tester"), by="operator", reason="a look", seconds=3600)
+    out, shown = remove("yes", "yes")[1:]
+    assert ("  Left alone tester is left alone for now and reads the change at its next restart after that\n" in shown
+            and crew.restarts == ["lead", "writer"])
+    assert f"tester runs with the old key, and is left alone until {note.end}. It reads no key at its next restart" in out
 
 
 def test_a_bot_that_gets_it_from_another_file_after_its_restart_is_named(crew, remove):  # noqa: F811

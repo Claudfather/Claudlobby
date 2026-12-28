@@ -32,7 +32,7 @@ import jinja2
 import yaml
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import defaults, dotenv, mcp_direct, tool_resolve
+from . import connectors, defaults, dotenv, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
@@ -45,10 +45,12 @@ from .config import (
     telegram_handle,
     DEFAULT_SESSION_RESUME_COMMAND,
     BotConfig,
+    ConnectorEntry,
     FleetConfig,
     declared_project_source,
     derived_project_sources,
     load_fleet,
+    composed_host_jobs,
     load_host_boot,
     load_host_jobs,
     load_host_unit_prefix,
@@ -81,7 +83,6 @@ from .loader import (
 from .mcp_resolve import (
     ExpandedMcp,
     expand_mcp_entries,
-    is_shipped_fragment,
     iter_operator_contract_vars,
     referenced_vars,
     resolve_placeholders,
@@ -179,11 +180,37 @@ def _compose_expertise(
 # ----------------------------------------------------------------------
 
 
+_BLOCK = re.compile(r" {0,3}<(?:[?!]|(?:script|pre|style|textarea)(?:[\s>]|$))", re.IGNORECASE)
+_FENCE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)")
+_TAG = re.compile(r" {0,3}</?[A-Za-z]")
+_ONE_LINE = re.compile(r"""[ ]{0,3}(?:\#{1,6}(?:\s|$)
+    |\[(?:[^\[\]\\]|\\.)+\]:\s*(?:<[^<>]*>|[^\s<]\S*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*$)""", re.VERBOSE)
+
+
+def _keeps_to_its_part(text: str) -> bool:
+    """Whether this text, as it was written, is one part of the file and no more."""
+    lines, opened, fenced, tagged = re.split(r"\r\n?|\n", text), None, False, False
+    for line in lines:
+        if opened is None and _BLOCK.match(line):
+            return False
+        tagged = tagged or opened is None and _TAG.match(line) is not None
+        if fence := _FENCE.match(line):
+            margin, marks, rest = fence.groups()
+            if opened is None:
+                opened = marks if marks[0] == "~" or "`" not in rest else None
+            elif marks.startswith(opened) and not rest.strip(" \t"):
+                opened = None
+            fenced = True
+            if margin and len(lines) > 1:  # it may belong to a list
+                return False
+    return opened is None and not (fenced and tagged) and not (len(lines) == 1 and _ONE_LINE.match(text))
+
+
 def _own_words(text: str) -> str:
-    """A mission or a job as its owner wrote it, as plain words in a bot's instructions.
+    """A mission or a job as its owner wrote it, as plain words in a bot's instructions, always kept to its own part.
 
     One with signs of markup stands in a code block. Any other stays as it is, so no other team's file changes."""
-    if "@" not in text and "<!--" not in text:
+    if "@" not in text and "<!--" not in text and _keeps_to_its_part(text):
         return text
     fence = "`" * max(3, 1 + max(map(len, re.findall("`+", text)), default=0))
     return f"{fence}\n{text}\n{fence}"
@@ -216,45 +243,21 @@ def _build_jinja_env(paths: Paths) -> jinja2.Environment:
 # ----------------------------------------------------------------------
 
 
-def _load_mcp_fragment(name: str, paths: Paths) -> dict | None:
-    """Load + JSON-parse an MCP fragment by name, or ``None`` if it is absent.
-
-    The single loader for a raw fragment dict — shared by :func:`compose_mcp_json`
-    (which wires the servers) and the L1 source guard (which classifies the
-    fragment's leaves before any output is written). Malformed JSON is a hard
-    error: a fragment that will not parse cannot compose."""
-    found = _find_mcp_fragment(name, paths)
-    return None if found is None else found[1]
-
-
-def _find_mcp_fragment(name: str, paths: Paths) -> tuple[Path, dict] | None:
-    """:func:`_load_mcp_fragment`, with the file it came from."""
-    frag_path = paths.find_library_file("mcp", name, ".json")
-    if frag_path is None:
-        return None
-    try:
-        return frag_path, json.loads(frag_path.read_text())
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
-        raise ValueError(f"invalid JSON in MCP fragment {frag_path}: {e}") from e
-
-
-def _mcp_identities_by_fragment(bot: BotConfig) -> dict[str, list[ExpandedMcp]]:
+def _mcp_identities_by_fragment(entries: list[ConnectorEntry]) -> dict[str, list[ExpandedMcp]]:
     """Keep empty declarations distinct from absent ones while grouping identities."""
-    identities: dict[str, list[ExpandedMcp]] = {entry.name: [] for entry in bot.mcp}
-    for identity in expand_mcp_entries(bot.mcp):
+    identities: dict[str, list[ExpandedMcp]] = {entry.name: [] for entry in entries}
+    for identity in expand_mcp_entries(entries):
         identities[identity.name].append(identity)
     return identities
 
 
 def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
-    """Every present MCP fragment for a bot, keyed by name — the ``{name: frag}``
+    """Every present MCP fragment for a bot, keyed by its file — the ``{file: frag}``
     dict the L1 source guard classifies. The one assembly point shared by
-    compose_bot, the validator, and freshbox (they import it from here, so the
-    fragment library layout stays a composer concern)."""
+    compose_bot, the validator, and freshbox."""
     return {
-        entry.name: frag
-        for entry in bot.mcp
-        if (frag := _load_mcp_fragment(entry.name, paths)) is not None
+        f"library/{'connectors' if server.shipped else 'mcp'}/{server.file}": server.document
+        for _entry, server in connectors.wired(paths, bot.connectors)
     }
 
 
@@ -275,52 +278,36 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
 
     launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
-    identities = _mcp_identities_by_fragment(bot)
-    for entry in bot.mcp:
-        found = _find_mcp_fragment(entry.name, paths)
-        if found is None:
-            continue
-        frag_path, frag = found
+    wired = connectors.wired(paths, bot.connectors)
+    identities = _mcp_identities_by_fragment([entry for entry, _server in wired])
+    for entry, server in wired:
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
-        contract = frag.pop("_env_contract", {})
-        global_binary = frag.pop("_global_binary", None)
-        as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
+        as_of = mcp_direct.fragment_as_of(server, paths)
         # The commands that resolve a package, so only they carry a date.
         dated_runtimes = grammar(paths).WARM_RUNTIMES if as_of else {}
-        wrapper = mcp_direct.fragment_wrapper(frag, paths, frag_path)
+        wrapper = mcp_direct.fragment_wrapper(server, paths)
         # Operator-supplied variables, by canonical name: composer-provided ones
         # (the install's own paths) are not the operator's to fill in.
         required = {
             var.canonical_name: var.required
-            for var in iter_operator_contract_vars(
-                contract, entry, shipped=is_shipped_fragment(frag_path, paths)
-            )
+            for var in iter_operator_contract_vars(server.keys, entry, shipped=server.shipped)
         }
-
-        # Find the server config (the non-underscore key)
-        server_key = None
-        server_config = None
-        for k, v in frag.items():
-            if not k.startswith("_") and isinstance(v, dict):
-                server_key = k
-                server_config = v
-                break
-        if server_key is None:
+        if server.wire is None:
             continue
 
         # Generate one server entry per instance
         for identity in instances:
             output_name = identity.output_name
 
-            instance_config = copy.deepcopy(server_config)
+            instance_config = copy.deepcopy(server.wire)
 
             # Resolve ${VAR} placeholders (instance-scoped vars get prefixed)
             for field in _MCP_VALUE_FIELDS:
                 if field in instance_config:
                     instance_config[field] = resolve_placeholders(
-                        instance_config[field], contract, entry, identity.instance
+                        instance_config[field], server.keys, entry, identity.instance
                     )
 
             command = instance_config.get("command")
@@ -336,8 +323,8 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
                     launch += ["--required", ",".join(must)]
                 # A dated server never runs a global binary (whatever version
                 # someone installed), so only an undated one names it.
-                if global_binary and command == "npx" and not as_of:
-                    launch += ["--binary", global_binary]
+                if server.global_binary and command == "npx" and not as_of:
+                    launch += ["--binary", server.global_binary]
                 # The day the pin was last checked (#3399, 1e): the launcher
                 # runs the copy installed as of that day.
                 if command in dated_runtimes:
@@ -354,67 +341,40 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     return merged
 
 
-def _load_mcp_contract(paths: Paths, name: str) -> dict | None:
-    """Load an MCP fragment's validated ``_permissions_contract``, or ``None`` when absent.
+def _granting_server(paths: Paths, name: str) -> connectors.Server | None:
+    """The server *name*, for the tools it grants, or ``None`` when there is none.
 
-    Missing fragment and malformed JSON (logged) both resolve to ``None`` so
-    callers treat the server as contract-less rather than failing compose.
+    Malformed JSON (logged) also reads as ``None``: a guide whose server the bot
+    doesn't run still composes. :func:`compose_mcp_json` refuses that fragment.
 
     A declared ``read_only_tools`` subset must sit inside the declared
     ``tools`` universe: an entry outside it is a typo or an upstream tool
     rename, and would silently grant a tool that does not exist — so every
-    reader gets the invariant checked here, at load, and compose fails loudly.
+    grant gets the invariant checked here, and compose fails loudly.
     """
-    frag_path = paths.find_library_file("mcp", name, ".json")
-    if frag_path is None:
+    server = connectors.find_server(paths, name)
+    if server is None:
         return None
     try:
-        frag = json.loads(frag_path.read_text())
-    except json.JSONDecodeError as exc:
-        _log.warning(
-            "skipping MCP permissions for %s: malformed JSON: %s", frag_path, exc
+        unknown = sorted(set(server.read_only or []) - set(server.tools))
+    except ValueError as exc:
+        if not isinstance(exc.__cause__, json.JSONDecodeError):
+            raise
+        _log.warning("skipping MCP permissions for %s: malformed JSON: %s", server.path, exc.__cause__)
+        return None
+    if unknown:
+        raise ValueError(
+            f"mcp fragment {name!r}: read_only_tools entries {unknown} are not in "
+            "the contract's tools list — declare the full tool universe in tools "
+            "and keep read_only_tools a subset of it."
         )
-        return None
-    contract = frag.get("_permissions_contract")
-    if contract:
-        unknown = sorted(
-            set(contract.get("read_only_tools") or []) - set(contract.get("tools", []))
-        )
-        if unknown:
-            raise ValueError(
-                f"mcp fragment {name!r}: read_only_tools entries {unknown} are not in "
-                "the contract's tools list — declare the full tool universe in tools "
-                "and keep read_only_tools a subset of it."
-            )
-    return contract
-
-
-def _mcp_deprecation(paths: Paths, name: str) -> str | None:
-    """The ``_deprecated`` note of MCP fragment *name*, or ``None`` when it is current.
-
-    A deprecated fragment still composes for a bot that lists it: its server is
-    wired, and its ``_permissions_contract`` still grants its reads and keeps its
-    writes prompting. The note names what to use instead, and ``config validate``
-    repeats it for the bots that list the fragment. A ``_deprecated`` key with no
-    note still marks the fragment. Malformed JSON reads as current, as it does for
-    :func:`_load_mcp_contract`; :func:`compose_mcp_json` refuses that fragment.
-    """
-    try:
-        frag = _load_mcp_fragment(name, paths)
-    except ValueError:
-        return None
-    if not isinstance(frag, dict) or "_deprecated" not in frag:
-        return None
-    note = frag["_deprecated"]
-    if isinstance(note, str) and note.strip():
-        return note.strip()
-    return "no replacement is named"
+    return server
 
 
 def _resolve_mcp_permissions(bot: BotConfig, paths: Paths) -> list[str]:
     """Resolve MCP permission patterns from fragment _permissions_contract fields.
 
-    For each MCP entry the bot uses, reads the fragment contract and generates
+    For each server the bot has, reads the fragment contract and generates
     permission patterns per instance:
 
     - ``read_only_tools`` declared — one exact ``mcp__<server>__<tool>`` entry
@@ -425,21 +385,21 @@ def _resolve_mcp_permissions(bot: BotConfig, paths: Paths) -> list[str]:
       This keeps settings.local.json compact and prevents staleness when the
       server adds new tools.
     """
-    identities = _mcp_identities_by_fragment(bot)
+    entries = [entry for entry, _server in connectors.wired(paths, bot.connectors)]
+    identities = _mcp_identities_by_fragment(entries)
     patterns: list[str] = []
-    for entry in bot.mcp:
+    for entry in entries:
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
-        contract = _load_mcp_contract(paths, entry.name)
-        if not contract:
+        server = _granting_server(paths, entry.name)
+        if server is None:
             continue
-        read_only = contract.get("read_only_tools")
         for identity in instances:
             output_name = identity.output_name
-            if read_only is not None:
-                patterns.extend(f"mcp__{output_name}__{tool}" for tool in read_only)
-            elif contract.get("tools"):
+            if server.read_only is not None:
+                patterns.extend(f"mcp__{output_name}__{tool}" for tool in server.read_only)
+            elif server.tools:
                 patterns.append(f"mcp__{output_name}__*")
     return patterns
 
@@ -463,13 +423,10 @@ def _assert_read_only_grants(name: str, tool_grants: list[str], paths: Paths) ->
     that genuinely needs a write tool gets it explicitly via fleet.yaml
     ``tool_permissions.allow``; that operator path is untouched here.
     """
-    contract = _load_mcp_contract(paths, name)
-    if not contract:
+    server = _granting_server(paths, name)
+    if server is None or server.read_only is None:
         return
-    read_only = contract.get("read_only_tools")
-    if read_only is None:
-        return
-    mirror = {f"mcp__{name}__{tool}" for tool in read_only}
+    mirror = {f"mcp__{name}__{tool}" for tool in server.read_only}
     extra = sorted(set(tool_grants) - mirror)
     if extra:
         raise ValueError(
@@ -501,17 +458,14 @@ def _assert_no_write_autoallows(
     read set. Runs before fleet.yaml ``tool_permissions.allow`` is appended — that layer
     is the operator's deliberate, auditable escape hatch and stays exempt.
     """
-    for entry in bot.mcp:
-        contract = _load_mcp_contract(paths, entry.name)
-        if not contract:
-            continue
-        read_only = contract.get("read_only_tools")
-        if read_only is None:
+    for entry, _server in connectors.wired(paths, bot.connectors):
+        granting = _granting_server(paths, entry.name)
+        if granting is None or granting.read_only is None:
             continue
         for instance in entry.instances:
             server = entry.output_name(instance)
             prefix = f"mcp__{server}__"
-            permitted = {f"{prefix}{tool}" for tool in read_only}
+            permitted = {f"{prefix}{tool}" for tool in granting.read_only}
             bad = sorted(
                 p
                 for p in allow_patterns
@@ -534,46 +488,41 @@ def _resolve_integration_grants(bot: BotConfig, paths: Paths) -> list[str]:
     Reads ``tool_grants`` frontmatter from each of the bot's effective
     integrations (see :func:`resolve_effective_integrations`) and expands it
     into settings.local.json allow entries. One rule produces three shapes,
-    keyed on whether a ``bot.mcp`` entry shares the integration's name (a
+    keyed on whether the bot's connector of that name has its server (a
     fragment-backed integration is named after its mcp server):
 
-    - **fragment-backed** with a matching ``bot.mcp`` entry — the
+    - **fragment-backed** with the server — the
       ``mcp__<name>__`` prefix is rewritten per instance (``default`` →
       ``mcp__<name>__``; named → ``mcp__<name>-<instance>__``), reproducing
       :func:`_resolve_mcp_permissions` output byte-for-byte;
-    - **fragment-backed equipped without a matching mcp entry** — the grant is
-      emitted literally (the default ``mcp__<name>__*``); the validator warns
-      that the paired server is not configured;
-    - **connector-backed** (no matching mcp entry, e.g. ``mcp__claude_ai_*``) —
+    - **fragment-backed without the server** (``server: false``) — the grant is
+      emitted literally (the default ``mcp__<name>__*``);
+    - **connector-backed** (no server, e.g. ``mcp__claude_ai_*``) —
       emitted literally;
     - **CLI-backed** (no ``tool_grants``) — nothing.
     """
-    from .loader import iter_integration_grants
-
     # Refuse ambiguous wiring before any grant is rewritten (#1808): _instance_rules
     # rewrites one entry at a time, so it cannot tell when two identities name one server.
-    expand_mcp_entries(bot.mcp)
+    expand_mcp_entries([entry for entry, _server in connectors.wired(paths, bot.connectors)])
     grants: list[str] = []
     # Folder-aware (dir/ expansion) so generate resolves the same grant set the
     # validator shape-checks — the reader is shared with validator.py.
-    for name, tool_grants in iter_integration_grants(
-        paths, resolve_effective_integrations(bot, paths)
-    ):
-        if not tool_grants:
+    for guide in connectors.guides(paths, resolve_effective_integrations(bot, paths)):
+        if not guide.tool_grants:
             continue
-        _assert_read_only_grants(name, tool_grants, paths)
-        grants.extend(_instance_rules(bot, name, tool_grants))
+        _assert_read_only_grants(guide.name, guide.tool_grants, paths)
+        grants.extend(_instance_rules(bot, guide.name, guide.tool_grants))
     return grants
 
 
 def _instance_rules(bot: BotConfig, name: str, rules: list[str]) -> list[str]:
     """``rules`` with each ``mcp__<name>__`` prefix rewritten per instance.
 
-    Applies when a ``bot.mcp`` entry shares the integration's name (``default`` ->
-    ``mcp__<name>__``; named -> ``mcp__<name>-<instance>__``); every other rule,
-    and every rule of an integration with no such entry, is kept as written.
+    ``default`` stays ``mcp__<name>__``, and a named one is ``mcp__<name>-<instance>__``.
+    Every other rule is kept as written, and so is each rule of a guide without a
+    server, which has no accounts.
     """
-    entry = next((e for e in bot.mcp if e.name == name), None)
+    entry = next((e for e in bot.connectors if e.name == name), None)
     if entry is None:
         return list(rules)
     prefix = f"mcp__{name}__"
@@ -597,13 +546,9 @@ def _resolve_integration_rules(bot: BotConfig, paths: Paths, key: str) -> list[s
     never matches fails open. The read-only contract does not apply: asking about
     or refusing a write tool is what these lists are for.
     """
-    from .loader import iter_integration_grants
-
     rules: list[str] = []
-    for name, declared in iter_integration_grants(
-        paths, resolve_effective_integrations(bot, paths), key=key
-    ):
-        rules.extend(_instance_rules(bot, name, declared))
+    for guide in connectors.guides(paths, resolve_effective_integrations(bot, paths)):
+        rules.extend(_instance_rules(bot, guide.name, getattr(guide, key)))
     return rules
 
 
@@ -1475,10 +1420,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # _shq sink rather than a double-quoted line that would execute on source.
     # Every non-anchor value stays _shq (byte-identical to before).
     from .path_audit import is_safe_anchored_path
+    from .shown_text import shown_key
 
     for k, v in bot.env.items():
         if not _SHELL_IDENT_RE.match(k):
-            raise ValueError(f"bot.env key {k!r} is not a valid shell identifier")
+            raise ValueError(f"bot {bot.bot_id!r}: env key {shown_key(k)!r} is not a valid shell identifier")
         rhs = f'"{v}"' if is_safe_anchored_path(v) else _shq(v)
         lines.append(f"export {k}={rhs}")
 
@@ -1488,12 +1434,12 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # closes → reject it loudly rather than bake it in. The path is emitted
     # double-quoted, so a shell metacharacter in the subpath would execute when
     # bot.conf is sourced — is_safe_relative_subpath closes that too (#731).
-    from .path_audit import is_safe_relative_subpath
+    from .path_audit import is_safe_relative_subpath, why_no_path
 
     for var, subpath in bot.secret_files.items():
         if not _SHELL_IDENT_RE.match(var):
             raise ValueError(
-                f"bot.secret_files key {var!r} is not a valid shell identifier"
+                f"bot {bot.bot_id!r}: secret_files key {shown_key(var)!r} is not a valid shell identifier"
             )
         if (
             subpath.startswith(("/", "~"))
@@ -1501,8 +1447,8 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
             or not is_safe_relative_subpath(subpath)
         ):
             raise ValueError(
-                f"bot.secret_files[{var!r}] must be a fleet-relative path of plain "
-                f"path segments, got {subpath!r} — no absolute/~ head, no '..', and "
+                f"bot {bot.bot_id!r}: secret_files[{shown_key(var)!r}] must be a fleet-relative path of plain "
+                f"path segments: {why_no_path(subpath)} — no absolute/~ head, no '..', and "
                 "no shell metacharacter (the composer anchors it on FLEET_ROOT and "
                 "emits it double-quoted; a $() or backtick would execute on source)"
             )
@@ -2264,45 +2210,19 @@ def resolve_effective_protocols(
             if defaults.available(name, facts) and name not in protocol_names:
                 protocol_names.append(name)
     # An integration brings the protocols its ``requires.protocols`` names, so
-    # one ``integrations:`` line equips them and deleting the line removes
+    # one ``connectors:`` line equips them and deleting the line removes
     # them. They join before the exclusions, which apply to them as they do
     # to a declared protocol.
-    for _name, requires in iter_library_requires(
-        paths, "integrations", resolve_effective_integrations(bot, paths)
-    ):
-        for required in requires.get("protocols", []):
+    for guide in connectors.guides(paths, resolve_effective_integrations(bot, paths)):
+        for required in guide.requires.get("protocols", []):
             if required not in protocol_names:
                 protocol_names.append(required)
     return defaults.resolve_exclusions(protocol_names, facts)
 
 
 def resolve_effective_integrations(bot: BotConfig, paths: Paths) -> list[str]:
-    """Return the list of integration names to use for a bot.
-
-    Returns the UNION of explicit ``bot.integrations`` and the auto-paired
-    mcp names (any MCP entry whose name has a matching integrations/<name>.md
-    file in the overlay or base library), with explicit integrations first and
-    order preserved. When ``bot.integrations`` is unset this is exactly the
-    auto-paired set.
-
-    The union is load-bearing: returning ``bot.integrations`` verbatim would
-    strip the mcp-derived permission grants the moment a bot sets integrations:
-    explicitly, because grant resolution keys off the effective-integration set.
-    Explicit connector integrations must be *additive* to the mcp-paired set,
-    never a replacement.
-    """
-    auto_paired = [
-        e.name
-        for e in bot.mcp
-        if paths.find_library_file("integrations", e.name, ".md") is not None
-    ]
-    if not bot.integrations:
-        return auto_paired
-    result = list(bot.integrations)
-    for name in auto_paired:
-        if name not in result:
-            result.append(name)
-    return result
+    """The entries of the bot's ``connectors`` that give it a guide, by name: ``name``, ``dir/name`` or ``dir/``."""
+    return [entry.name for entry in bot.connectors if connectors.guides(paths, [entry.name])]
 
 
 def resolve_effective_skills(
@@ -2353,10 +2273,9 @@ def resolve_effective_skills(
     protocol_names = resolve_effective_protocols(
         bot, fleet, paths, is_manager=is_manager
     )
-    integration_names = resolve_effective_integrations(bot, paths)
-    for _name, requires in (
-        *iter_library_requires(paths, "protocols", protocol_names),
-        *iter_library_requires(paths, "integrations", integration_names),
+    for requires in (
+        *(requires for _name, requires in iter_library_requires(paths, "protocols", protocol_names)),
+        *(g.requires for g in connectors.guides(paths, resolve_effective_integrations(bot, paths))),
     ):
         for required in requires.get("skills", []):
             if required not in skills:
@@ -2385,9 +2304,11 @@ def claude_md_items(
 
     return {
         "resources": _items(bot.resources, "resources"),
-        "integrations": _items(
-            resolve_effective_integrations(bot, paths), "integrations"
-        ),
+        # By name, so a guide that two entries name composes once.
+        "integrations": [_expand_item(item, ctx) for item in {
+            guide.name: guide.item
+            for guide in connectors.guides(paths, resolve_effective_integrations(bot, paths))
+        }.values()],
         "principles": _items(bot.principles, "principles"),
         "permissions": _items(bot.permissions, "permissions"),
         "protocols": _items(protocol_names, "protocols"),
@@ -3233,6 +3154,7 @@ def compose_settings_local(
     fleet: FleetConfig,
     paths: Paths,
     mcp_server_names: list[str] | None = None,
+    *, published=None,
 ) -> dict:
     """Generate .claude/settings.local.json with memory dir, sibling isolation, tools, sandbox, and hooks.
 
@@ -3331,9 +3253,10 @@ def compose_settings_local(
     # confidentiality. Every note is a place the set falls short, said here
     # on every generate and by freshbox and validate.
     if bot.isolation.shared_config:
-        from .isolation import layer0b
+        from .isolation import host_roster, layer0b
 
-        result = layer0b(bot, fleet, paths)
+        roster = host_roster(fleet, paths, home=Path.home(), published=published)
+        result = layer0b(bot, fleet, paths, roster=roster)
         for note in result.notes:
             _log.warning("bot %s: Layer 0b: %s", bot.bot_id, note)
         _append_unique(deny_patterns, result.deny)
@@ -3379,8 +3302,8 @@ def compose_settings_local(
     # is removed, and no integration is meant to cover them, so the gate skips it.
     deprecated = tuple(
         f"mcp__{entry.output_name(instance)}__"
-        for entry in bot.mcp
-        if _mcp_deprecation(paths, entry.name) is not None
+        for entry, server in connectors.wired(paths, bot.connectors)
+        if server.deprecated is not None
         for instance in entry.instances
     )
     _assert_grant_superset(
@@ -3737,6 +3660,7 @@ def render_bot_files(
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
     manifest_sha256: str | None = None,
+    published=None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3747,6 +3671,7 @@ def render_bot_files(
     from .path_audit import (
         _wiring_files, _without_deny_rules, assert_bot_sources, improper_fleet_paths,
     )
+    from .shown_text import shown_path
 
     bot_dir = paths.assert_writable(paths.bot_runtime(bot.bot_id))
     for name in (".claude", ".claude/skills", ".cli", ".cli/bin", "memory", "projects",
@@ -3763,7 +3688,7 @@ def render_bot_files(
         "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade,
                                                   manifest_sha256=manifest_sha256)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
-            compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"])),
+            compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"]), published=published),
             indent=2,
         ) + "\n"),
         f"{fleet.service_prefix}.{bot.bot_id}.service": RenderedFile(
@@ -3794,7 +3719,7 @@ def render_bot_files(
         if name == ".claude/settings.local.json":
             text = _without_deny_rules(text)
         for path, reason in improper_fleet_paths(text, bot, paths):
-            findings.append(f"  {name}: {path}\n      {reason}")
+            findings.append(f"  {name}: {shown_path(path)}\n      {reason}")
     if findings:
         raise ValueError(
             f"bot {bot.bot_id!r}: improper absolute fleet path(s) in rendered wiring:\n"
@@ -3954,7 +3879,7 @@ def _attaching_bots(fleet: FleetConfig, equipment: str) -> frozenset[str]:
 
     The spec's line is "a bot-level MCP declaration puts its var stub in that
     bot's .env". Read literally that keys on the SPELLING, and the spelling is
-    not what it is trying to distinguish — most fleets list `mcp: [github]`
+    not what it is trying to distinguish — most fleets list `connectors: [github]`
     under every bot rather than in `fleet.defaults`, which has identical scope
     and identical meaning. Taken literally the rule moves one fleet-tier stub
     into N per-bot stubs, each landing at the MOST specific tier there is,
@@ -3985,28 +3910,21 @@ def _attaching_bots(fleet: FleetConfig, equipment: str) -> frozenset[str]:
 
 def collect_env_contracts(fleet: FleetConfig, paths: Paths) -> list[EnvVar]:
     """Walk fleet config, collect all env var contracts. Instance-aware."""
-    from .loader import parse_frontmatter
-
     vars: dict[str, EnvVar] = {}
 
     seen_mcp: set[str] = set()
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
+        for entry, server in connectors.wired(paths, bot.connectors):
             if entry.name in seen_mcp:
                 continue
             seen_mcp.add(entry.name)
-            frag_path = paths.find_library_file("mcp", entry.name, ".json")
-            if frag_path is None:
-                continue
-            frag = json.loads(frag_path.read_text())
-            contract = frag.get("_env_contract", {})
             # Operator-facing vars only: the shared kernel skips
             # provided_by:composer (a composer-emitted var like CLAUDRON_VAULT_PATH
             # would otherwise scaffold a misleading empty .env stub and false-alarm
             # doctor) and applies instance naming — one home so validate + this
             # collection can never drift again (#568, finishes #233). Dedup by
             # canonical name and the .env description label are this consumer's job.
-            for cv in iter_operator_contract_vars(contract, entry):
+            for cv in iter_operator_contract_vars(server.keys, entry):
                 if cv.canonical_name in vars:
                     # FIRST-write-wins, keyed on canonical name, silently. Safe
                     # today because EnvVar carries no `secret`: what a skipped
@@ -4035,14 +3953,10 @@ def collect_env_contracts(fleet: FleetConfig, paths: Paths) -> list[EnvVar]:
         # Integration doc contracts
         integration_names = resolve_effective_integrations(bot, paths)
         for int_name in integration_names:
-            int_path = paths.find_library_file("integrations", int_name, ".md")
-            if int_path is None:
+            guide = connectors.find_guide(paths, int_name)
+            if guide is None:
                 continue
-            fm, _ = parse_frontmatter(int_path.read_text())
-            contract = fm.get("env_contract", {})
-            if not contract:
-                continue
-            for var_name, meta in contract.items():
+            for var_name, meta in guide.keys.items():
                 default_tier = meta.get("default_tier", "fleet")
                 if var_name not in vars:
                     vars[var_name] = EnvVar(
@@ -6107,7 +6021,7 @@ def _host_job_armed(name: str, cfg: dict) -> bool:
 
 
 def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
-                        cascade: dict | None = None) -> Path:
+                        cascade: dict | None = None, host_settings: tuple[dict, str] | None = None) -> Path:
     """Emit host-global singleton units from system.yaml ``host.jobs``.
 
     Host jobs are platform equipment with a default ``claudlobby-<name>``
@@ -6119,8 +6033,11 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
     root), only created when host jobs are declared. ``cascade`` is the host's
     resolved .env cascade, for a caller that already read it.
     """
-    host_jobs = load_host_jobs()
-    prefix = load_host_unit_prefix()
+    if host_settings is None:
+        host_jobs, prefix = load_host_jobs(), load_host_unit_prefix()
+    else:
+        jobs, prefix = host_settings
+        host_jobs = composed_host_jobs(jobs)
     host_override = (str(host_override_path().resolve())
                      if HOST_OVERRIDE_ENV in os.environ else None)
     base_dir = (
@@ -6374,7 +6291,8 @@ def _git_state(config_dir: Path, inputs: list[Path]) -> dict:
 
 
 def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
-                        declaration_digests: dict[str, str | None] | None = None) -> dict:
+                        declaration_digests: dict[str, str | None] | None = None,
+                        include_git: bool = True) -> dict:
     """Where this fleet's manifest came from, at the moment it was composed.
 
     Computed ONCE per generate (``compose_fleet`` threads nothing from it into
@@ -6383,8 +6301,8 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
     mid-run.
 
     Managed rendering supplies the captured fleet and projects digests.
-    A None digest means the declaration was absent at capture. Git state
-    still describes the checkout, independently of the staged declarations.
+    A None digest means the declaration was absent at capture. A render from
+    published declarations cannot attribute them to the current Git checkout.
 
     **BOUND — this is a compose-time SNAPSHOT, not an audit trail, and the
     difference decides what it can attribute.** The git half says what the
@@ -6426,7 +6344,7 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
         "composed_at": datetime.datetime.now(datetime.timezone.utc)
                                .replace(microsecond=0).isoformat(),
         "files": files,
-        "git": _git_state(config_dir, in_tree),
+        "git": _git_state(config_dir, in_tree) if include_git else None,
     }
 
 

@@ -25,9 +25,17 @@ import base64
 import binascii
 from datetime import datetime, timezone
 import json
+from pathlib import Path
+import re
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
+
+#: The fields whose words say most about an event: a row shows them first, in this order.
+_SAID_FIRST = ("reason", "cause", "error", "message", "detail", "state", "outcome")
+#: How long the last column of a plain row and one text in it may be, and how much of a text must still fit for
+#: it to be cut into what is left of the column.
+_COLUMN, _TEXT, _LEAST = 120, 60, 12
 
 
 def plane_events_conn(paths):
@@ -193,6 +201,129 @@ def _item(row: dict, fleet: str) -> dict:
             "detail_truncated": row["_truncated"]}
 
 
+def _plain(text: str) -> str:
+    """``text`` as a plain row shows it: one line with nothing hidden in it, the home folder as ``~``, and what
+    is shaped like a key as [redacted]."""
+    from ..git_update import _redacted
+    from ..shown_text import without_hidden
+
+    text = " ".join(without_hidden(" ".join(text.split())).split())
+    home = str(Path.home())
+    if home != "/":
+        text = re.sub(re.escape(home) + r"(?![\w-])", "~", text)
+    return _redacted(text)
+
+
+def _quoted(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False) if re.search(r'[ ="]', text) else text
+
+
+def _listed(entries: list[str], limit: int, unheld: int = 0) -> str:
+    """The first of ``entries`` that fit in ``limit`` and how many more there are, the ``unheld`` ones too, which
+    the event counted but does not hold. One text is a list of one."""
+    from ..finished_tasks import shortened
+
+    total = len(entries) + unheld
+    whole = ", ".join([*entries, f"{unheld} more"] if unheld else entries)
+    if len(whole) <= limit:
+        return whole
+    shown = []
+    for entry in entries:
+        if total == len(shown) + 1 or len(", ".join([*shown, entry, f"{total - len(shown) - 1} more"])) > limit:
+            break
+        shown.append(entry)
+    if shown:
+        return ", ".join([*shown, f"{total - len(shown)} more"])
+    more = f", {total - 1} more" if total > 1 else ""
+    return shortened(entries[0], max(1, limit - len(more))) + more
+
+
+def _fields(data: dict) -> list[tuple]:
+    """``(place, name, words, is_text)`` for each field a row can show: ``words(limit)`` is the value as written
+    there. A text is cleaned and masked alone, never together with its name, so that a name like ``pre_tokens``
+    hides no number."""
+    from ..finished_tasks import shortened
+    from ..git_update import _SECRET_SET
+
+    # A place orders the row. 0 to 6 are the fields said first, then: 7 numbers named as seconds, which say how
+    # long, 8 other texts and true/false, 9 lists of texts, 10 other numbers, 11 what is shown only as a size.
+    fields = []
+    for key, value in data.items():
+        if key == "request_id" or value is None or value == "":
+            continue
+        listed = isinstance(value, list) and bool(value) and all(isinstance(entry, str) for entry in value)
+        text = listed or isinstance(value, str)
+        if text:
+            entries = [said for said in map(_plain, value if listed else [value]) if said]
+            if not entries:
+                continue
+            # A short password has no shape to know it by: a text in a field named like a secret is never shown.
+            if _SECRET_SET.search(re.sub(r"\W+", "_", str(key)) + "=x"):
+                entries = ["[redacted]"]
+
+            total = data.get(f"{key}_total") if listed else None  # an emitter that caps its list states this
+            unheld = max(0, total - len(value)) if type(total) is int else 0
+
+            def words(limit, entries=entries, unheld=unheld):
+                return _quoted(_listed(entries, limit, unheld))
+            place = 9 if listed else 8
+        else:
+            if isinstance(value, (dict, list)):
+                of = "key" if isinstance(value, dict) else "item"
+                size = f"{len(value)} {of}{'' if len(value) == 1 else 's'}"
+                said, place = f"{{{size}}}" if of == "key" else f"[{size}]", 11
+            else:
+                said = json.dumps(value)
+                place = 8 if isinstance(value, bool) else 7 if str(key).endswith(("_s", "_seconds")) else 10
+
+            def words(limit, said=said):
+                return said
+        if key in _SAID_FIRST and place in (8, 10):
+            place = _SAID_FIRST.index(key)
+        fields.append((place, shortened(_plain(str(key)), _TEXT), words, text))
+    return sorted(fields, key=lambda field: field[0])
+
+
+def _account(data: dict) -> str:
+    """The last column of a plain row: what the event's data says, as ``name=value``. A text is cut before it is
+    quoted, so no quote is left open, and a last "…" says that fields were left out."""
+    fields = _fields(data)
+    column = ""
+    for at, (_, name, words, text) in enumerate(fields):
+        lead = f"{column} {_quoted(name)}=" if column else f"{_quoted(name)}="
+        room = _COLUMN - len(lead) - (2 if at + 1 < len(fields) else 0)
+        limit = _COLUMN if len(fields) == 1 else _TEXT
+        said = words(limit)
+        if len(said) > room:
+            if not text or column and room < _LEAST:
+                return f"{column} …"
+            limit = min(limit, room)
+            while len(said := words(limit)) > room and limit > 1:  # quotes and escapes take room too
+                limit = max(1, limit - (len(said) - room))
+        column = lead + said
+    return column
+
+
+def _line(item: dict, computer: bool, every: bool = False) -> str:
+    """One row of the plain list, ending in what the event's data says. The computer's rows show their data whole
+    (#2109), and a restart's row says who asked, and for which session (#1583)."""
+    from ..finished_tasks import shortened
+
+    columns = [item["event_id"], item["occurred_at"], *([item["fleet"]] if every else []), item["bot"],
+               item["type"], shortened(_plain(str(item["source"])), _TEXT)]
+    if item["detail_truncated"]:
+        columns.append("(truncated)")
+    elif computer:
+        columns.append(json.dumps(item["data"]))
+    elif item["type"] == "bot_restarted":
+        said = item["data"]
+        columns.append(" ".join(f"{word}={json.dumps(said[word]).strip(chr(34))}"
+                                for word in ("by", "fresh", "ready", "cause") if word in said))
+    elif account := _account(item["data"]):
+        columns.append(account)
+    return "\t".join(columns)
+
+
 def _not_declared(paths, fleet: str, bot: str) -> bool:
     """True only where the fleet's own manifest was read and has no such bot."""
     from ..context import load_context
@@ -203,11 +334,44 @@ def _not_declared(paths, fleet: str, bot: str) -> bool:
     return bot.lower() not in {name.lower() for name in declared}
 
 
-def _looked_at(paths, fleet: str, filters: dict) -> tuple[str, ...]:
+def _computer_events(paths) -> sqlite3.Connection:
+    """An open plane connection for a read that is not one fleet's, or a refusal: the events recorded for the
+    computer (fleet ``_host``), or every fleet's.
+
+    Only the operator reads them: a generated bot session is refused before anything is read.
+    """
+    from ..paths import load_lib_module
+    from .operator_context import require_operator_context
+
+    require_operator_context(paths.root)
+    pr = load_lib_module(paths.lib, "plane-readers.py")
+    if pr is None:
+        raise CommandFailure("unavailable", "selected Plane reader is unavailable", retryable=True)
+    try:
+        return pr.connect(str(paths.root))
+    except (pr.PlaneUnreachable, sqlite3.Error, OSError) as exc:
+        raise CommandFailure("unavailable", f"Plane events are unreachable: {exc}", retryable=True) from exc
+
+
+def _nowhere_declared(paths, recorded: list[str], bot: str) -> bool:
+    """True only where every recorded fleet is declared here, every team file was read, and none has the bot."""
+    from ..context import declared_paths, load_context
+    names, bots = set(), set()
+    try:
+        for one in declared_paths(paths.root, paths.package):
+            fleet = load_context(one).fleet
+            names.add(fleet.name)
+            bots.update(name.lower() for name in fleet.bots)
+    except Exception:  # a team file that cannot be read: say nothing about the bot
+        return False
+    return set(recorded) <= names and bot.lower() not in bots
+
+
+def _looked_at(paths, fleet: str | None, filters: dict, recorded: list[str] = ()) -> tuple[str, ...]:
     """What an empty list was searched for, so that it is not read as
     "nothing is recorded"."""
     bot, since = filters["bot"], filters["since"]
-    asked = [f"fleet {fleet}"]
+    asked = ["this computer" if fleet == "_host" else "all fleets" if fleet is None else f"fleet {fleet}"]
     if bot:
         asked.append(f"--bot {bot}")
     asked += [f"--{key} {filters[key]}" for key in ("type", "source") if filters[key] is not None]
@@ -217,7 +381,10 @@ def _looked_at(paths, fleet: str, filters: dict) -> tuple[str, ...]:
     lines = (f"Looked at: {'; '.join(asked)}.",)
     if bot and bot != "fleet":
         lines += ("--bot matches the bot an event is about, not a bot it only names.",)
-        if _not_declared(paths, fleet, bot):
+        if fleet is None:
+            if _nowhere_declared(paths, recorded, bot):
+                lines += ("No bot of that name in any fleet.",)
+        elif _not_declared(paths, fleet, bot):
             lines += ("No bot of that name in this fleet.",)
     return lines
 
@@ -233,6 +400,16 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("conflict", "seed configuration has no fleet event history")
     if args.event_action == "list" and not 1 <= args.limit <= 1000:
         raise CommandFailure("invalid_argument", "--limit must be from 1 to 1000")
+    computer = getattr(args, "host", False)
+    every = getattr(args, "all_fleets", False)
+    if every and args.fleet:
+        raise CommandFailure("invalid_argument", "--all-fleets reads every fleet: leave out --fleet")
+    if every and computer:
+        raise CommandFailure("invalid_argument", "--host and --all-fleets read different rows: leave out"
+                             " --all-fleets for the computer's, or --host for the fleets'")
+    if computer and (args.fleet or args.bot):
+        raise CommandFailure("invalid_argument", "--host reads what is recorded for this computer,"
+                             " which belongs to no fleet and no bot: leave out --fleet and --bot")
     typed = getattr(args, "since", None)
     since = None
     if typed:
@@ -242,7 +419,7 @@ def dispatch(args) -> CommandOutput:
             raise CommandFailure("invalid_argument", str(exc)) from exc
 
     try:
-        selected_fleet, _ = generated_selectors(fleet=args.fleet, seed=args.seed)
+        selected_fleet = None if computer or every else generated_selectors(fleet=args.fleet, seed=args.seed)[0]
         paths = resolve_paths(root=args.root, fleet=selected_fleet, seed=args.seed)
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", str(exc)) from exc
@@ -251,8 +428,8 @@ def dispatch(args) -> CommandOutput:
     except (FileNotFoundError, OSError, RuntimeError) as exc:
         raise CommandFailure("unavailable", "event root or installed package is unavailable",
                              retryable=True) from exc
-    fleet = selected_fleet or resolve_fleet_name(paths)
-    conn, note = plane_events_conn(paths)
+    fleet = "_host" if computer else None if every else selected_fleet or resolve_fleet_name(paths)
+    conn, note = (_computer_events(paths), None) if computer or every else plane_events_conn(paths)
     if conn is None:
         raise CommandFailure("unavailable", f"Plane events are unreachable: {note}", retryable=True)
     try:
@@ -281,19 +458,26 @@ def dispatch(args) -> CommandOutput:
         after = cursor[0] if cursor else None
         if cursor:
             since = cursor[1]
-        rows = pr.fleet_events(conn, fleet, since=since, bot=args.bot,
-                               event_type=args.type, source=args.source,
-                               critical_only=args.critical, descending=True,
-                               after=after, limit=args.limit + 1)
+        nothing = computer and conn.execute(pr.FLEET_UID_SQL, (fleet,)).fetchone() is None
+        asked = {"since": since, "bot": args.bot, "event_type": args.type, "source": args.source,
+                 "critical_only": args.critical, "after": after, "limit": args.limit + 1}
+        if every:
+            rows = pr.every_fleet_events(conn, **asked)
+        else:
+            rows = [] if nothing else pr.fleet_events(conn, fleet, descending=True, **asked)
         page = rows[:args.limit]
         next_cursor = (_cursor(scope, (page[-1]["_occurred_at"], page[-1]["_ingest_seq"]), since)
                        if len(rows) > args.limit else None)
         coverage = _events_coverage_line(conn, paths, typed)
-        items = [_item(row, fleet) for row in page]
-        lines = tuple(f"{item['event_id']}\t{item['occurred_at']}\t{item['bot']}\t{item['type']}\t{item['source']}"
-                      for item in items) or ("No events found.", *_looked_at(paths, fleet, filters))
+        items = [_item(row, row["_fleet"] if every else fleet) for row in page]
+        # Only the plain list has words to build: --json gives the data as recorded and loads no masker.
+        said = () if getattr(args, "json", False) else tuple(_line(item, computer, every) for item in items)
+        lines = said if items else ("No events found.", *_looked_at(
+            paths, fleet, filters, pr.recorded_fleets(conn) if every else ()))
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
+        if every:
+            lines += ("The computer's own events are not in this list: `claudlobby event list --host` shows them.",)
         lines += (coverage,)
         return CommandOutput({"items": items, "next_cursor": next_cursor, "coverage": coverage,
                               "fleet": fleet, "filters": filters,

@@ -45,6 +45,13 @@ setup_log_dir "$LOG"
 TS=$(ts_iso)
 FLEET="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
 
+# Each start of the computer goes on record once, with how the boot before it
+# ended (`claudlobby host boots` reads it). It records only, and a failure of
+# it is only logged. It runs as the check ends, however it ends: its reads can
+# take a while, and an alert does not wait for them. This trap replaces the
+# shared library's own, so it calls that one's cleanup.
+trap 'claudlobby_cli --root "$CLAUDLOBBY_ROOT" _host-boot-tick >>"$LOG" 2>&1 </dev/null || true; _lc_cleanup' EXIT
+
 # --- Probe 1: under-voltage / throttling (Raspberry Pi vcgencmd) --------------
 # get_throttled returns throttled=0xN. Bit 0 under-voltage NOW, 1 arm-freq-cap
 # NOW, 2 throttled NOW, 3 soft-temp-limit NOW; bits 16-19 are the same four as
@@ -52,7 +59,7 @@ FLEET="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
 undervoltage_report() {
     command -v vcgencmd >/dev/null 2>&1 || return 0
     local raw hex n parts mask label c
-    raw=$(vcgencmd get_throttled 2>/dev/null) || return 0
+    raw=$(trap - ERR; vcgencmd get_throttled 2>/dev/null) || return 0
     hex=${raw#*=}
     if [ -z "$hex" ]; then return 0; fi
     # Only decode a well-formed hex value, ANCHORED end-to-end. An unanchored
@@ -85,7 +92,7 @@ storage_report() {
     local since_args hits cnt rep
     since_args=(-k --no-pager)
     if [ -n "$SINCE" ]; then since_args+=(--since "$SINCE"); else since_args+=(-b 0); fi
-    hits=$(journalctl "${since_args[@]}" 2>/dev/null \
+    hits=$(trap - ERR; journalctl "${since_args[@]}" 2>/dev/null \
         | grep -iE 'blocked for more than [0-9]+ seconds|__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state|EXT4-fs error|I/O error' \
         | tail -8) || true
     if [ -z "$hits" ]; then return 0; fi

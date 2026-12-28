@@ -483,6 +483,25 @@ def test_an_answer_is_recorded_sent_once_and_shown(desk):
     assert "Open\\u001b[2J on Sundays?" in printed and "\x1b" not in printed
 
 
+@pytest.mark.parametrize("content", [None, b"", b"\xff\xfe made-up", b"a" * 20_000],
+                         ids=["missing", "empty", "not UTF-8", "too long"])
+def test_a_file_that_cannot_be_an_answer_is_an_input_error_and_changes_nothing(desk, tmp_path, content):
+    from claudlobby.__main__ import main
+    path = tmp_path / "private-name.txt"
+    if content is not None:
+        path.write_bytes(content)
+    says = ("The file given with --file is missing, is empty, is not UTF-8 text, or is too long for an answer.")
+    ask = ["task", "question", "answer", desk.id, "--file", str(path), "--request-id", str(uuid4())]
+    error = desk.call(*ask, expected=2)["error"]
+    assert (error["code"], error["message"]) == ("invalid_argument", says)
+    assert main(["--root", str(desk.root), *ask]) == 2
+    printed = desk.capsys.readouterr()
+    assert (printed.out, printed.err) == ("", says + "\n")
+    assert desk.events() == [] and desk.sent == [] and desk.shown == []
+    path.write_text("Yes, from the file.")
+    assert desk.call(*ask)["data"]["answer"] == "Yes, from the file."
+
+
 def test_an_answer_that_was_not_sent_goes_with_the_same_command_later(desk):
     desk.outcome, request_id = "failed", str(uuid4())
     assert desk.answer(request_id=request_id)["data"]["notified"] is False
@@ -782,7 +801,7 @@ def test_a_first_answer_needs_no_proof_about_earlier_ones_and_a_later_try_says_t
 def test_the_bot_named_is_the_one_the_message_went_to(desk, monkeypatch):
     desk.outcome, request_id = "failed", str(uuid4())
     desk.answer(request_id=request_id)
-    monkeypatch.setattr(application_questions, "bot_for", lambda ctx, question: "worker")
+    monkeypatch.setattr(application_questions, "recipient", lambda *args: "worker")
     from claudlobby.__main__ import main
     assert main(["--root", str(desk.root), "--fleet", "example", "task", "question", "answer", desk.id, "--text",
                  "Yes, until noon.", "--request-id", request_id]) == 0

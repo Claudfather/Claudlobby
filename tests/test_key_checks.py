@@ -27,7 +27,7 @@ from claudlobby import key_checks as kc
 from claudlobby import composer, tool_resolve
 from claudlobby.config import (BotConfig, FleetConfig, FleetPulseConfig, GitProject,
                                GithubAppConfig, TelegramConfig)
-from tests.fixtures.fake_provider import Estate, Fake, decl, endpoints, fake, table  # noqa: F401
+from tests.fixtures.fake_provider import LIBRARY, Estate, Fake, decl, endpoints, fake, table  # noqa: F401
 from tests.conftest import make_paths
 
 MARK = "LEAKMARK7f3a9c"
@@ -885,7 +885,7 @@ def test_declarations_that_cannot_be_read_stop_the_check(estate, monkeypatch):
 
 
 def test_the_shipped_table_loads_and_names_only_known_kinds():
-    rows = kc.load_table()
+    rows = kc.load_table(LIBRARY)
     assert {"github", "github-app", "railway"} <= set(rows)
     assert {row.check["kind"] for service in rows.values() for row in service.values() if row.check} <= kc.KINDS
 
@@ -971,7 +971,7 @@ def test_the_shipped_railway_rows_ask_what_each_token_can_answer(estate, fake):
 
     fake.on("POST", "/backboard/graphql/v2", fn=answer)
     fake.page("/railwaystatus", "railway-operational")
-    rows = kc.load_table()
+    rows = kc.load_table(LIBRARY)
     for row in rows["railway"].values():
         row.check["request"] = f"POST {fake.base}/backboard/graphql/v2"
         row.check["status_page"] = {"url": f"{fake.base}/railwaystatus", "component": "API"}
@@ -1070,15 +1070,15 @@ def library_paths(tmp_path, monkeypatch):
 
 
 ROSTERS = {
-    "mcp and integration": {"manager": {"mcp": ["github"]}, "worker": {"integrations": ["railway"]}},
+    "connectors only": {"manager": {"connectors": ["github"]}, "worker": {"connectors": ["railway"]}},
     "github_app only": {"manager": {"github_app": True}},
-    "github_app and the App fragment": {"manager": {"github_app": True, "mcp": ["github-app"]}},
+    "github_app and the App connector": {"manager": {"github_app": True, "connectors": ["github-app"]}},
     "git_credentials only": {"manager": {"git_credentials": {"Acme-Org": "ACME_PUSH_TOKEN"}}},
     "telegram token only": {"manager": {}, "worker": {"telegram": ("w_bot", "WORKER_TG_TOKEN")}},
     "all of them": {
-        "manager": {"github_app": True, "mcp": ["github"],
+        "manager": {"github_app": True, "connectors": ["github"],
                     "git_credentials": {"Acme-Org": "ACME_PUSH_TOKEN", "Gamma": "GITHUB_PAT"}},
-        "worker": {"integrations": ["railway"], "telegram": ("w_bot", "WORKER_TG_TOKEN"),
+        "worker": {"connectors": ["railway"], "telegram": ("w_bot", "WORKER_TG_TOKEN"),
                    "git_credentials": {"Beta": "BETA_PUSH_TOKEN"}}},
 }
 
@@ -1090,15 +1090,13 @@ def test_the_key_check_and_the_reconcile_read_one_walk(fake, library_paths, rost
     roster the check tests exactly the keys the reconcile counts, each for
     the bots that declare it. Here no level sets any, so each is missing and
     nothing is sent."""
-    from claudlobby.config import McpEntry
+    from claudlobby.config import ConnectorEntry
     from claudlobby.credentials import declared_for_fleet
 
     def equipment(spec):
         out = {"channels": []}
-        if "mcp" in spec:
-            out["mcp"] = [McpEntry(name) for name in spec["mcp"]]
-        if "integrations" in spec:
-            out["integrations"] = spec["integrations"]
+        if "connectors" in spec:
+            out["connectors"] = [ConnectorEntry(name) for name in spec["connectors"]]
         if spec.get("github_app"):
             out["github_app"] = GithubAppConfig()
         if "git_credentials" in spec:

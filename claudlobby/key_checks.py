@@ -1,7 +1,7 @@
 """The one module that contacts a provider to test a key (#3400).
 
 Everything that decides whether a key works is here: the table of checks in
-``key_checks.yaml`` and its kinds of request (``http``, ``graphql``,
+each service's ``connector.yaml`` and its kinds of request (``http``, ``graphql``,
 ``google``, ``snowflake`` and ``github``), each bot's Telegram token, the
 provider status pages, and the choice of the bot that sends the fleet's alerts.
 ``key_problems`` records what this module answers and decides who hears about
@@ -51,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from fnmatch import fnmatchcase
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 import json
 import os
@@ -65,11 +65,9 @@ import time
 from typing import Any, Callable
 import urllib.parse
 
-import yaml
-
-from . import dotenv, env_tiers, tool_resolve
+from . import connectors, dotenv, env_tiers, tool_resolve
 from .credentials import declared_and_resolved, unset
-from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, McpEntry, _own_chat,
+from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, ConnectorEntry, _own_chat,
                      alert_sender_candidates, telegram_channel_rel, telegram_handle)
 
 #: A refusal or an absence: the answers that open a problem.
@@ -86,7 +84,6 @@ ALERT_CHAT_LABEL = "The fleet's Telegram alert chat"
 #: The level of the row for a tool whose file cannot be read: which keys its bot needs for it is not known.
 TOOL_FILE = "tool.yaml"
 
-TABLE = Path(__file__).with_name("key_checks.yaml")
 #: One request's ordinary network timeout. A request that outlasts it is
 #: ``no_answer``; there is no limit on the run as a whole.
 TIMEOUT_S = 10
@@ -96,7 +93,7 @@ CLIENT_NAME = "key-check"
 #: Requests in flight at once.
 _WORKERS = 4
 _BODY_LIMIT = 1_000_000
-#: What a ``key_checks.yaml`` row's request can be.
+#: What a check's request can be.
 KINDS = frozenset({"http", "graphql", "google", "snowflake", "github"})
 _DEGRADED = frozenset({"degraded_performance", "partial_outage", "major_outage",
                        "under_maintenance"})
@@ -228,19 +225,18 @@ class Row:
     either: str = ""
 
 
-def load_table() -> dict[str, dict[str, Row]]:
-    """The table, by service and by each key's own short name."""
-    raw = yaml.safe_load(TABLE.read_text()) or {}
+def load_table(library: Path) -> dict[str, dict[str, Row]]:
+    """How each key is tested, by service and by the key's own short name, from the folders of the
+    install's ``library``."""
     table: dict[str, dict[str, Row]] = {}
-    for service, keys in raw.items():
-        for short, spec in (keys or {}).items():
-            check = dict(spec.get("check") or {})
-            why = " ".join(str(spec.get("not_checked") or "").split())
+    for service, keys in connectors.key_tests(library).items():
+        for short, spec in keys.items():
+            check, why = spec.get("check") or {}, " ".join(spec.get("not_checked", "").split())
             if bool(check) == bool(why) or (check and check.get("kind") not in KINDS):
-                raise ValueError(f"{TABLE}: {service}.{short} needs a check of a known kind, "
+                raise ValueError(f"{service}/connector.yaml: {short} needs a check of a known kind, "
                                  "or the reason it has none")
-            table.setdefault(service, {})[short] = Row(service, short, bool(spec.get("per_instance")),
-                                                       check, why, str(spec.get("either") or ""))
+            table.setdefault(service, {})[short] = Row(service, short, spec.get("scope") == "instance",
+                                                       check, why, spec.get("either", ""))
     return table
 
 
@@ -504,31 +500,39 @@ def _addressed(check: dict, values: dict[str, str]) -> dict[str, str]:
     return values
 
 
-def _row_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
-    """The addresses a check row contacts: a signing kind's token request,
-    each request it makes with these values (``_requests``) and its status
-    page. One that cannot be read, or is empty, is left out, and the row's own
-    test then says what is wrong."""
-    values = _addressed(check, values)
+def _hosts_of(*addresses: Callable[[], str]) -> tuple[str, ...]:
+    """The hosts of these, each once. One that cannot be read, or is empty, is
+    left out, and the row's own test then says what is wrong."""
     hosts: list[str] = []
-
-    def add(address: Callable[[], str]) -> None:
+    for address in addresses:
         try:
             host = _host(address())
         except (KeyError, TypeError, ValueError):
-            return
+            continue
         if host and host not in hosts:
             hosts.append(host)
+    return tuple(hosts)
 
-    add(lambda: _request_url({"request": check["token"]}, values)[1])
+
+def _key_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
+    """The addresses that a check row sends its key to, or what the key signs:
+    a signing kind's token request, and each request it makes with these
+    values (``_requests``)."""
+    values = _addressed(check, values)
     try:
         asks = _requests(check, values)
     except (KeyError, TypeError, ValueError):
         asks = {}
-    for request in ({} if isinstance(asks, Answer) else asks).values():
-        add(lambda: _request_url({"request": request}, values)[1])
-    add(lambda: str(check["status_page"]["url"]))
-    return tuple(hosts)
+    return _hosts_of(lambda: _request_url({"request": check["token"]}, values)[1],
+                     *(partial(lambda request: _request_url({"request": request}, values)[1], request)
+                       for request in ({} if isinstance(asks, Answer) else asks).values()))
+
+
+def _row_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
+    """The addresses a check row contacts: those that get its key, and its
+    status page."""
+    status = _hosts_of(lambda: str(check["status_page"]["url"]))
+    return tuple(dict.fromkeys((*_key_hosts(check, values), *status)))
 
 
 def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
@@ -993,6 +997,8 @@ class _Target:
     part_of: str | None = None
     #: The addresses its request may contact, the provider's status page included.
     hosts: tuple[str, ...] = ()
+    #: Those of them that get the key, or what it signs.
+    sent_to: tuple[str, ...] = ()
     #: The other values its check reads, set or not.
     reads: tuple[str, ...] = ()
     #: Those of them that it can do without.
@@ -1161,7 +1167,7 @@ def without_value(detail: str) -> set[str]:
 def _canonical(service: str, instance: str | None, short: str, per_instance: bool) -> str:
     if not per_instance:
         return short
-    return McpEntry(name=service).instance_prefix(instance or "default") + short
+    return ConnectorEntry(name=service).instance_prefix(instance or "default") + short
 
 
 def _row_for(table: dict[str, dict[str, Row]], service: str, name: str,
@@ -1233,16 +1239,19 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
                                          inputs["GITHUB_APP_INSTALLATION_ID"],
                                          inputs["GITHUB_APP_PRIVATE_KEY_PATH"])
         target.hosts = _github_hosts(session)
+        target.sent_to = target.hosts[:1]
     elif check["kind"] == "github":
         token = inputs[row.short]
         target.signature = ("github-token", token)
         target.run = lambda: _github_token(session, token)
         target.hosts = _github_hosts(session)
+        target.sent_to = target.hosts[:1]
     else:
         target.signature = (row.service, row.short, tuple(sorted(inputs.items())))
         target.run = lambda: _http_check(session, row, inputs)
         # The address from the other values only: the key never names a host.
-        target.hosts = _row_hosts(check, {k: v for k, v in inputs.items() if k != row.short})
+        others = {k: v for k, v in inputs.items() if k != row.short}
+        target.hosts, target.sent_to = _row_hosts(check, others), _key_hosts(check, others)
     return target
 
 
@@ -1297,7 +1306,7 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
     expected = bot.telegram.handle
     target.signature = ("telegram", token, expected)
     target.run = lambda: _telegram_token(session, token, expected)
-    target.hosts = (_host(session.endpoints.telegram),)
+    target.hosts = target.sent_to = (_host(session.endpoints.telegram),)
     return token, target
 
 
@@ -1532,7 +1541,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     started = time.monotonic()
     # The installed gh: a bot's own tools/gh answers with the bot's login.
     session = _Session(endpoints, tool_resolve.installed_program("gh") if gh is _FIND else gh)
-    table = load_table() if table is None else table
+    table = load_table(paths.base_library) if table is None else table
 
     targets: list[_Target] = []
     instead: dict[tuple[str, str], str] = {}

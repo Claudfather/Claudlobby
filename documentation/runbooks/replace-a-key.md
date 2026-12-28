@@ -75,7 +75,8 @@ Read the `Test` line first:
 
 Save keys that belong together, such as a client's ID and its secret, in one command: `connector keys set ID_NAME
 SECRET_NAME`. For a single key, a password manager's command can give the value instead of you: pipe its output in and add
-`--stdin`.
+`--stdin`. If you sit at the computer itself, `--window` opens a page in its browser that takes the key instead of the terminal.
+That page restarts the bots as well, so go on with step 5.
 
 ### 4. Restart the bots
 
