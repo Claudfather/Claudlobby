@@ -22,10 +22,13 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 RUNNING, NONE, CANT_TELL = "running", "none", "cant_tell"
 #: After any of these an input belongs to a step that is over: its end, a look that saw none, a start.
 _STEP_OVER = (".turn-ended", ".last-no-turn", ".spawn")
+#: Far longer than a start takes. lib-common.sh's bot_planned_restart gives an update's marker the same hour.
+_START_COUNTS_S = 3600
 #: The marks fleet-pulse.sh times a turn without a tool call from, by their names in its ``activity_stuck`` row.
 _TIMED_FROM = {"last_tool_call_epoch": ".last-tool-call", "last_no_turn_epoch": ".last-no-turn",
                "observed_since_epoch": ".observed-since", "spawn_epoch": ".spawn"}
@@ -147,12 +150,18 @@ def still_starting(root: Path, socket: str, session: str) -> bool:
     """Does a start still have its own first input to type, the resume command and the startup prompt?
 
     start-bot.sh names its process in this file from before a new session exists until both are in.
-    A start that died before it could remove the file counts for nothing."""
+    A start that died before it could remove the file counts for nothing. Another process can have its ID later,
+    so the file counts for ``_START_COUNTS_S`` at most. It stays as it is: the next start reads from it that this
+    one was cut off."""
     try:
-        os.kill(int((root / "state/pane-send" / f"{socket}--{session}.starting").read_text()), 0)
+        with open(root / "state/pane-send" / f"{socket}--{session}.starting") as mark:
+            process = int(mark.read())
+            # After the ID, and from the same open file: a start's ID never goes with an older mark's time.
+            age = time.time_ns() - os.fstat(mark.fileno()).st_mtime_ns
+        os.kill(process, 0)
     except (OSError, ValueError):
         return False
-    return True
+    return 0 <= age < _START_COUNTS_S * 10**9
 
 
 def _one_line(said: object) -> str:
