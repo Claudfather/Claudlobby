@@ -522,21 +522,23 @@ def read_raised_tasks(conn: sqlite3.Connection, *, fleet_uid: str) -> TaskSnapsh
     No other task is read, so a break in one is not named here: the read of the whole fleet names it. A raise
     counts for the task it names and for the task of the assignment it names, whoever recorded it, so that a
     broken link is an issue and never a question that is silently missing. So is a raise whose task is not on
-    record.
+    record. Once a raised task is on record, a task move that cannot be read still refuses this read, whatever
+    task it moved (``read_moves``).
     """
-    raises = _rows(conn, "SELECT work_item_id, assignment_id, fleet_uid FROM events"
-                         " WHERE kind='task' AND event='escalated'")
+    raises = _rows(conn, "SELECT work_item_id, assignment_id FROM events WHERE kind='task' AND event='escalated'")
     linked = _related(conn, "assignments", "assignment_id", {row["assignment_id"] for row in raises} - {None})
     named = {row["work_item_id"] for row in (*raises, *linked)}
     snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids=named)
-    on_record = {row["work_item_id"] for row in _related(conn, "work_items", "work_item_id", named)}
-    missing = {row["work_item_id"] for row in raises if row["fleet_uid"] == fleet_uid} - on_record
+    missing = named - {row["work_item_id"] for row in _related(conn, "work_items", "work_item_id", named)}
     if not missing:
         return snapshot
-    orphans = [row for row in _related(conn, "events", "work_item_id", missing, task_events=True)
-               if row["fleet_uid"] == fleet_uid]
+    # What the read of the whole fleet audits of a task that is not on record: its events, its assignments and theirs.
+    events = [row for row in _related(conn, "events", "work_item_id", missing, task_events=True)
+              if row["fleet_uid"] == fleet_uid]
+    assigned = [row for row in _related(conn, "assignments", "work_item_id", missing) if row["fleet_uid"] == fleet_uid]
+    history = _related(conn, "events", "assignment_id", [row["assignment_id"] for row in assigned], task_events=True)
     return replace(snapshot, issues=snapshot.issues + _reduce(
-        snapshot.schema_version, fleet_uid, [], [], {}, [], [], orphans, []).issues)
+        snapshot.schema_version, fleet_uid, [], [], {}, [], assigned, events, history).issues)
 
 
 def _reduce(version, fleet, rows, assignment_rows, known_assignments,

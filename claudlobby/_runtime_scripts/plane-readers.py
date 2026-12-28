@@ -1460,7 +1460,7 @@ def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[d
     listed too, so that the pulse keeps the marks of those it has paged. Only the
     tasks that were ever raised are read: a blocking reducer issue in one of them
     is unavailable evidence, never an empty page, and one in any other task has
-    no say here.
+    no say here, except a task move that cannot be read.
     """
     uid = fleet_uid(conn, fleet)
     states = _selected_package_module("task_state")

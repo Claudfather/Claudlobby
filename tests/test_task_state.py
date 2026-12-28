@@ -362,9 +362,22 @@ def _raise_on_a_task_that_is_not_on_record(conn):
     _event(conn, "wi_missing", None, "escalated")
 
 
+def _raise_on_a_task_that_is_not_on_record_and_was_handed_on(conn, assigned_to="wi_missing"):
+    _assignment(conn, "asg_first", assigned_to)
+    _event(conn, "wi_missing", "asg_first", "escalated")
+    _event(conn, "wi_missing", "asg_first", "reassigned")
+    _assignment(conn, "asg_second", assigned_to)  # nothing has happened to it yet
+
+
+def _raise_that_names_an_assignment_of_a_second_task_that_is_not_on_record(conn):
+    _raise_on_a_task_that_is_not_on_record_and_was_handed_on(conn, assigned_to="wi_missing_too")
+
+
 @pytest.mark.parametrize("broken", [
     _raise_of_another_team, _raise_of_no_team, _a_break_beside_the_raise,
-    _raise_that_names_another_tasks_assignment, _raise_on_a_task_that_is_not_on_record])
+    _raise_that_names_another_tasks_assignment, _raise_on_a_task_that_is_not_on_record,
+    _raise_on_a_task_that_is_not_on_record_and_was_handed_on,
+    _raise_that_names_an_assignment_of_a_second_task_that_is_not_on_record])
 def test_a_raise_whose_own_history_is_broken_says_so_as_the_whole_read_does(conn, broken):
     broken(conn)
 
