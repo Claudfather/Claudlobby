@@ -61,7 +61,7 @@ def _at(phase, *done, field=None):
     return record
 
 
-def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere")):
+def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere"), *, final_json=False):
     """What a person reads while the update goes through `frames`: (exit status, what is printed, what is on stderr)."""
     left = iter(frames)
 
@@ -75,7 +75,7 @@ def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere")):
     monkeypatch.setattr(updater, "_status_now", lambda *_args: {})
     monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: True)
     code = updater._follow_progress(SimpleNamespace(data_root=root), SimpleNamespace(
-        expected_request=REQUEST, watch=True, json=False), stay=True)
+        expected_request=REQUEST, watch=True, json=final_json), stay=True, final_only=final_json)
     return code, *capsys.readouterr()
 
 
@@ -152,6 +152,12 @@ def test_a_good_end_also_says_what_was_left_behind(terminal, monkeypatch, capsys
 def test_a_good_end_that_was_seen_is_told_even_when_the_record_cannot_be_read_again(terminal, monkeypatch, capsys):
     code, out, _ = _follows(monkeypatch, capsys, [_frame(_done(), "inactive")], record=None)
     assert code == 0 and _lines(out)[-1].startswith("The update is done, and all that it had to start is running.")
+
+
+def test_settings_json_waits_without_printing_intermediate_frames(monkeypatch, capsys, terminal):
+    frames = [_frame(_progress_record()), _frame(_done(), "inactive")]
+    assert _follows(monkeypatch, capsys, frames, final_json=True) == (0, "", "")
+    assert terminal.waits == [2]
 
 
 def _bad(kind):

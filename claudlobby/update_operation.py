@@ -267,6 +267,63 @@ def _check_selection(record, rendered, current, candidate):
     check_publication_targets(rendered, current)
 
 
+def _settings_review(record, current, candidate, rendered, rows, package):
+    """Project only public choices. The declarations and generated files stay in the protected render."""
+    from .active_config import snapshot_context
+    from .config_evidence import compare_settings
+    from .config_install import change_effect
+    from .known_values import KNOWN_EFFORTS, is_known_model
+
+    basis = record["publication_basis"]
+    comparison = compare_settings(basis["settings"], rendered.effects["settings_proof"])
+    if "unknown" in comparison.values():
+        raise UpdateError("cannot verify all settings for review")
+    categories = [k for k, value in comparison.items() if value == "changed"]
+    if rendered.effects["restart_notice"] != basis["restart_notice"]:
+        categories.append("restart_notice")
+    if current["fleets"].keys() != candidate["fleets"].keys() or current["identities"] != candidate["identities"]:
+        raise UpdateError("use team and member setup for roster changes")
+    changes, leads = [], {}
+    for fleet, previous in sorted(current["fleets"].items()):
+        old = snapshot_context(rendered.data_root, fleet, previous, bot=None, package=package).fleet
+        new = context_from_plan(rendered, fleet, package=package).fleet
+        leads[fleet] = old.manager
+        if old.bots.keys() != new.bots.keys():
+            raise UpdateError("use member setup for roster changes")
+        for name, before in sorted(old.bots.items()):
+            after = new.bots[name]
+            public = {"model", "effort", "guardrails", "permissions", "tool_permissions"}
+
+            def show(key, left, right, *, count=False):
+                if left != right:
+                    if count:
+                        left, right = len(left), len(right)
+                    changes.append(dict(fleet=fleet, bot=name, setting=key, before=left, after=right))
+
+            for bot in (before, after):
+                if (bot.model and not is_known_model(bot.model)) or (bot.effort and bot.effort not in KNOWN_EFFORTS):
+                    raise UpdateError("cannot verify model or effort for review")
+            show("model", before.model, after.model)
+            show("effort", before.effort, after.effort)
+            for key in ("guardrails", "permissions"):
+                show(key, getattr(before, key), getattr(after, key), count=True)
+            for key in ("allow", "deny"):
+                show(key, getattr(before.tool_permissions, key), getattr(after.tool_permissions, key), count=True)
+            if any(getattr(before, key) != getattr(after, key) for key in vars(before).keys() - public):
+                changes.append(dict(fleet=fleet, bot=name, setting="private"))
+        if previous != candidate["fleets"][fleet]:
+            changes.append(dict(fleet=fleet, setting="declarations"))
+    if any(r.get("switch") or r.get("kind") == "added" for r in rows):
+        categories.append("enrollment")
+    if not categories and not changes and any(
+            Path(c.target).name != "composed.json" and c.after["kind"] != "directory"
+            and change_effect(c) != "unchanged" for c in rendered.changes):
+        categories.append("output_drift")
+    services = [dict(unit=r["target"], state=r["disposition"], switch=r.get("switch"),
+                     restore=_restore_turn(r)) for r in sorted(rows, key=lambda r: _stop_order(r["target"], r, leads))]
+    return dict(changes=changes, categories=categories, services=services)
+
+
 def _check_connectors(store, record, rendered):
     """Read the selected release's launch rules without installing or warming its connectors."""
     from .config_evidence import verify_connector_selection
@@ -440,8 +497,11 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             raise UpdateError("a software update cannot change native enrollment")
         if typed or existing and existing.get("awaiting_review"):
             # The held request already owns its target. Check the inputs again after the inventory.
+            review = {}
+            if existing.get("update_intent") == "settings":
+                review["settings_review"] = _settings_review(existing, current, candidate, rendered, rows, adapter.package)
             record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
-                                            check_review_inputs=check_inputs)
+                                            check_review_inputs=check_inputs, **review)
         else:
             record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
                                    scope=scope, request_id=request_id)
@@ -471,6 +531,20 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         del record["stage_error"]
     store.save(record)
     return record
+
+
+def _stop_order(key, row, managers):
+    declaration = row.get("declaration") or {}
+    lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
+    return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
+            5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
+
+
+def _restore_turn(row):
+    if row.get("switch") == "off":  # after all running units, timer before its service
+        return 5 if row["target"].endswith(".timer") else 6
+    return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
+            else 1 if _owner(row) else 2)
 
 
 def _schedule(row):
@@ -1149,11 +1223,7 @@ def _quiesce(store, adapter):
     # that dispatches and escalates never watches its teammates go one by one.
     _mark_restarting(record)
     def order(key):
-        row = record["consumers"][key]["intent"]
-        declaration = row.get("declaration") or {}
-        lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
-        return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
-                5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
+        return _stop_order(key, record["consumers"][key]["intent"], managers)
     # What an earlier run stopped stays stopped, except on a Mac that has started again since.
     for key in sorted((key for key, item in store.load()["consumers"].items()
                        if item.get("stop") and item["intent"].get("manager") == "Darwin"), key=order):
@@ -1775,11 +1845,7 @@ def restore_operation(store, adapter):
             store.save(record)
         _not_asked_yet(store)
     def turn(key):
-        row = record["consumers"][key]["intent"]
-        if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
-            return 5 if key.endswith(".timer") else 6
-        return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
-                else 1 if _owner(row) else 2)
+        return _restore_turn(record["consumers"][key]["intent"])
     keys = sorted(record["consumers"], key=lambda key: (turn(key), _place(key, record["consumers"][key]["intent"]), key))
     for which, keys in groupby(keys, key=turn):
         keys = list(keys)

@@ -804,6 +804,8 @@ def _review_effects(record, fingerprint, scope):
     """Bind the ordered native plan (including parking) to this exact render."""
     effects = [record["update_intent"], record["source_receipt"], record["publication_basis"], fingerprint,
                [[target, scope[target]] for target in record["service_order"]]]
+    if "settings_review" in record:
+        effects.append(record["settings_review"])
     return _digest(json.dumps(effects, sort_keys=True, separators=(",", ":")).encode())
 
 
@@ -897,6 +899,10 @@ def _check_dispatch_decision(store, record):
     raise UpdateError(reason)
 
 
+class SettingsDeclined(UpdateError):
+    """The operator ended an unconsented proposal and cleanup succeeded."""
+
+
 def _decline_promotion(store, record):
     """End this unconsented operation. An interruption resumes the same refusal."""
     if "declined_render" not in record:
@@ -904,7 +910,7 @@ def _decline_promotion(store, record):
         store.save(record)
     _finish_refusal(store, record)
     cleanup_candidate(store)
-    raise UpdateError("operator declined the candidate render; no update dispatched")
+    raise SettingsDeclined("operator declined the candidate render; no update dispatched")
 
 
 def _validate(installation, record):
@@ -1354,7 +1360,7 @@ class UpdateStore:
         self.save(record)
         return record
 
-    def finalize_prepare(self, *, config_fingerprint, scope, check_review_inputs=None):
+    def finalize_prepare(self, *, config_fingerprint, scope, check_review_inputs=None, settings_review=None):
         """Bind reviewed render/scope once; dependencies alone never authorize stop."""
         self._assert_locked()
         record = self.load()
@@ -1377,6 +1383,8 @@ class UpdateStore:
                     _decline_promotion(self, record)
                 raise
             record["service_order"] = list(scope)
+            if intent == "settings" and settings_review is not None:
+                record["settings_review"] = settings_review
             effects = _review_effects(record, config_fingerprint, scope)
             if record.get("awaiting_review") and record.get("review_effects") != effects:
                 _decline_promotion(self, self.load())
@@ -2340,6 +2348,8 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
                 raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
             if stage == "prepare" and record.get("awaiting_review"):
+                if record.get("update_intent") == "settings" and not record.get("settings_confirmation"):
+                    raise UpdateError("review the held changes with claudlobby config apply")
                 raise UpdateError(f"application stage prepare refused while render {record['awaiting_review']} "
                                   "is held for canary review. Inspect host update status --full for the cause.")
             raise UpdateError(f"application stage {stage} refused; continue the retained operation") from (
@@ -4042,8 +4052,11 @@ def review_settings(installation, request_id, effects, *, approve):
         _authorize_operator(store)
         if not approve:
             _decline_promotion(store, record)
+        if not record.get("settings_review") or len(json.dumps(record["settings_review"])) > _PROGRESS_BYTES - 1024:
+            raise UpdateError("cannot verify the complete settings review")
         record["settings_confirmation"] = effects
         store.save(record)
+        return record
 
 
 def _original_worker(store, record):
@@ -4993,6 +5006,11 @@ def stopped_view(record):
         return None
     if _notice_incomplete(record):
         return {"message": _restart_notice_failed(record), "next": f"{_CONTINUE} --expected-request {record['request_id']}"}
+    if record.get("settings_review") and record.get("awaiting_review"):
+        if record.get("settings_confirmation"):
+            return {"message": "Settings confirmed. Check independent canary approval and the original request.",
+                    "next": f"{_CONTINUE} --expected-request {record['request_id']}"}
+        return {"message": "Settings need review. Nothing has stopped.", "next": "claudlobby config apply"}
     error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
     ended = outcome.get("result") in {"unfinished", "refused"}
     if words := changed_words(record):
@@ -6523,7 +6541,7 @@ def _add_now(installation, frame):
 _STAY_LOOKS = 20
 
 
-def _follow_progress(installation, args, *, stay=False):
+def _follow_progress(installation, args, *, stay=False, final_only=False):
     """Print what the update does until it ends. `stay`: for a person whose `apply` or `continue` waits for its end, in
     plain words, and with more patience when a busy computer does not answer."""
     expected = args.expected_request
@@ -6553,11 +6571,14 @@ def _follow_progress(installation, args, *, stay=False):
             away = _add_now(installation, frame)
             again = args.watch and (active or 0 < failures < (_STAY_LOOKS if stay else 3))
             change = _progress_change(frame)
+            if final_only and not again:
+                return _last_words(installation, frame, away)[1]
             if args.json:
-                line = json.dumps(frame, separators=(",", ":"), allow_nan=False)
-                if len(line) + 1 > _PROGRESS_BYTES:
-                    raise UpdateError("progress exceeds its output limit")
-                print(line, flush=True)
+                if not final_only:
+                    line = json.dumps(frame, separators=(",", ":"), allow_nan=False)
+                    if len(line) + 1 > _PROGRESS_BYTES:
+                        raise UpdateError("progress exceeds its output limit")
+                    print(line, flush=True)
             elif stay and not again:
                 said, code = _last_words(installation, frame, away)
                 # Not wrapped, so that a person can copy the command.
@@ -6911,6 +6932,156 @@ def tell_restart(installation):
         return bool(_notify(store, subject, lambda record: _restart_text(store.root, record)))
 
 
+def _settings_hold(installation):
+    """Prepare under the existing lock, then release it before asking a person."""
+    with UpdateStore(installation) as store:
+        original = store.load()
+        if original and original.get("update_intent") == "settings" and original.get("awaiting_review"):
+            _authorize_operator(store)
+            held = original
+        else:
+            try:
+                _prepare_update_locked(store, update_intent="settings")
+            except UpdateError:
+                held = store.load()
+                if (not held or held.get("update_intent") != "settings" or not held.get("awaiting_review")
+                        or original and held["request_id"] == original["request_id"]):
+                    raise
+            else:
+                raise UpdateError("settings were not held for review")
+        review = held.get("settings_review")
+        if not review or closing_update(store, held):
+            raise UpdateError("no verified settings review")
+        if not review["categories"] and not review["changes"]:
+            _note_closing(store, held, "Settings are unchanged. Nothing was stopped.", by_itself=True)
+            close_untouched_update(store)
+            return held, None
+        return held, review
+
+
+def _settings_result(args, outcome, code, message, *, next_step=None, **details):
+    if args.json:
+        data = dict(result_version=1, intent="settings", outcome=outcome, request_id=args.expected_request,
+                    revision=args.revision, next=next_step, **details)
+        print(json.dumps(data, separators=(",", ":")))
+    elif message:
+        print(message)
+        if code and args.expected_request:
+            print(f"Request {args.expected_request}")
+    return code
+
+
+def _show_settings(held, review):
+    print(f"Software stays at {held['target']}. Request {held['request_id']}.")
+    for change in review["changes"]:
+        who = change["fleet"] + ("/" + change["bot"] if "bot" in change else "")
+        field = change["setting"]
+        if "before" in change:
+            count = "" if field in ("model", "effort") else " count"
+            print(f"{who}  {field}{count}  {change['before'] if change['before'] is not None else 'default'}"
+                  f" -> {change['after'] if change['after'] is not None else 'default'}")
+        else:
+            print(f"{who}  {field} changed")
+    print("Changed groups: " + ", ".join(review["categories"]))
+    print("Service plan in stop order. Only running bots restart.")
+    for row in review["services"]:
+        effect = f", switch {row['switch']}" if row["switch"] else ""
+        print(f"  {row['unit']}  {row['state']}{effect}")
+    print("Restore groups (inactive units stay inactive unless enabled):")
+    for group in sorted({row["restore"] for row in review["services"]}):
+        print("  " + ", ".join(r["unit"] for r in review["services"] if r["restore"] == group))
+    print(f"Review the protected files under state/update-work/render against state/config.json. "
+          f"Inspect paths with claudlobby config diff {held['awaiting_review']}.")
+    if "promotion" in held:
+        print("This installation also requires independent canary approval.")
+
+
+def _settings_cli(installation, argv, *, deciding):
+    parser = argparse.ArgumentParser(prog="claudlobby", allow_abbrev=False,
+        description="Review local settings on the installed version. A pipe or --json leaves changes pending.")
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--json", action="store_true")
+    for word in (("host", "update", "continue") if deciding else ("config", "apply")):
+        parser.add_argument(word, choices=[word])
+    if deciding:
+        parser.add_argument("--expected-request", required=True, metavar="UUID")
+        choice = parser.add_mutually_exclusive_group(required=True)
+        choice.add_argument("--approve", metavar="REVIEW")
+        choice.add_argument("--decline", metavar="REVIEW")
+    args = parser.parse_args(argv)
+    if Path(args.root) != installation.data_root or any(
+            sum(a.partition("=")[0] == key for a in argv) > 1
+            for key in ("--root", "--expected-request", "--approve", "--decline")):
+        parser.error("use one local installation and one exact decision")
+    args.revision = approve = None
+    if deciding:
+        effects, approve = args.approve or args.decline, args.approve is not None
+        if not _canonical_request_id(args.expected_request) or not effects or not _SHA.fullmatch(effects):
+            parser.error("a settings decision needs a request UUID and its review digest")
+    else:
+        args.expected_request = None
+    try:
+        if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
+                                             "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT")):
+            raise UpdateError("settings require an operator")
+        if not deciding:
+            held, review = _settings_hold(installation)
+            args.expected_request, args.revision = held["request_id"], held["target"]
+            if review is None:
+                return _settings_result(args, "unchanged", 0, "Settings are unchanged. Nothing was stopped.")
+            effects = held["review_effects"]
+            if len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
+                return _settings_result(args, "refused", 6, "Review exceeds the display limit. Use the original request "
+                                        "to decline it and review fewer changes.", next_step="decline", review=effects)
+            answer = None
+            if not args.json:
+                _show_settings(held, review)
+                if sys.stdin and sys.stdin.isatty() and sys.stdout.isatty():
+                    try:
+                        answer = input("Reviewed the protected changes and ready to apply them? [y/N] ").strip().lower()
+                    except EOFError:
+                        pass
+            if answer not in ("y", "yes", "n", "no", ""):
+                return _settings_result(args, "review_needed", 6,
+                    f"Nothing stopped. After review, run claudlobby host update continue "
+                    f"--expected-request {args.expected_request} --approve {effects} or use --decline instead.",
+                    next_step="review", review=effects, render=held["awaiting_review"],
+                    canary_required="promotion" in held, **review)
+            approve = answer in ("y", "yes")
+        confirmed = review_settings(installation, args.expected_request, effects, approve=approve)
+        args.revision = confirmed["target"]
+        result = apply_or_continue(installation, expected_request_id=args.expected_request)
+        if not result.get("job"):
+            raise UpdateError("inspect the original request")
+        args.watch = True
+        code = _follow_progress(installation, args, stay=True, final_only=True)
+        if code == 0:
+            return _settings_result(args, "applied", 0, "Settings applied. Software stayed at " + args.revision + ".")
+        outcome = {7: "conflict", 130: "interrupted"}.get(code, "incomplete")
+        return _settings_result(args, outcome, code, "Inspect claudlobby host update status --progress.",
+                                next_step="inspect")
+    except SettingsDeclined:
+        return _settings_result(args, "declined" if approve is False else "stale", 6,
+                                "Proposal closed. Settings remain pending. Review again with claudlobby config apply.",
+                                next_step="review")
+    except NotContinuable:
+        return _settings_result(args, "conflict", 7, "Check the original request with claudlobby host update status.",
+                                next_step="inspect")
+    except KeyboardInterrupt:
+        return _settings_result(args, "interrupted", 130, "Inspect the original request with claudlobby host update status.",
+                                next_step="inspect")
+    except (UpdateError, OSError, ValueError):
+        if args.revision and approve:
+            with suppress(*_READ_ERRORS):
+                record = read_update(installation)
+                if record["request_id"] == args.expected_request and record.get("awaiting_review") and "promotion" in record:
+                    return _settings_result(args, "canary_required", 6,
+                        "Verify the independent canary decision before continuing the original request.",
+                        next_step="review_canary")
+        return _settings_result(args, "refused", 6, "Check the review and claudlobby host update status before continuing.",
+                                next_step="inspect")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     directory = Path(__file__).absolute().parent.parent
@@ -6929,7 +7100,11 @@ def main(argv=None):
         os.umask(0o077)
         tell_restart(installation)
         return 0
-    if namespace["_update_route"](argv) == "mission":
+    route = namespace["_update_route"](argv)
+    if route == "settings" or (route == "host" and any(
+            arg.partition("=")[0] in ("--approve", "--decline") for arg in argv)):
+        return _settings_cli(installation, argv, deciding=route == "host")
+    if route == "mission":
         return _mission_status_cli(installation, argv)
     if any(argv[i:i + 3] == ["host", "update", "plan"] for i in range(len(argv))):
         return _plan_cli(installation, argv)
@@ -7018,7 +7193,14 @@ def main(argv=None):
         if stays:
             return _stay(installation, args, result)
         if "update" in result:
-            result = {**result, "update": _legacy_record(result["update"])}
+            record = result["update"]
+            if record and record.get("settings_review"):
+                # A pinned recovery of the new operation must not expose the candidate declarations.
+                result = {"request_id": record["request_id"], "phase": record["phase"],
+                          "revision": record["target"], "intent": "settings", "result_version": 1,
+                          "dispatch": (result.get("job") or {}).get("dispatch", result.get("dispatch"))}
+            else:
+                result = {**result, "update": _legacy_record(record)}
     print(json.dumps(result, sort_keys=True))
     return 0
 

@@ -1637,8 +1637,12 @@ def _update_route(argv: list[str]) -> str | None:
             if (argument == "host" and next(iterator, None) == "update"
                     and next(iterator, None) not in {"runtime", "siblings", "history"}):
                 return "host"
-            if argument == "config" and next(iterator, None) == "mission" and next(iterator, None) == "status":
-                return "mission"
+            if argument == "config":
+                action = next(iterator, None)
+                if action == "apply":
+                    return "settings"
+                if action == "mission" and next(iterator, None) == "status":
+                    return "mission"
             break
     return None
 
