@@ -417,6 +417,26 @@ def test_a_question_that_cannot_be_read_waits_and_leaves_the_others_alone(estate
     assert _inbox_waits(asked) == {asked.id}
 
 
+def _break(asked, task_id):
+    """A record of another team in the history of ``task_id``, which no reader can place."""
+    _act(asked.lead.root, task_id, None, "nudged", "2026-10-11T00:00:00Z", fleet="elsewhere")
+    assert task_id in {issue.task_id for issue in read_tasks(
+        asked.conn, fleet_uid=asked.lead.fleet_uid).blockers}  # the read of the whole team names it
+
+
+def test_a_broken_history_counts_only_in_a_task_that_was_raised(estate):  # noqa: F811
+    asked = Asked(*estate)
+    root = asked.lead.root
+    _break(asked, tasks.admit(asked.lead, str(uuid4()), title="Nobody raised this one").task_id)
+    assert _reader(root) == {asked.id: True}
+
+    _break(asked, asked.task.task_id)
+
+    r = subprocess.run([sys.executable, "-S", "-E", str(LIB / "plane-lookup.py"), "--root", str(root),
+                        "--escalated", "--fleet", "example"], capture_output=True, text=True, timeout=60)
+    assert (r.returncode, r.stdout) == (3, "") and "unreachable, not empty" in r.stderr
+
+
 def _files(root):
     """Every file under ``root``, with what a write would change. SQLite's shared-memory file is its own."""
     return {str(path): (path.stat().st_size, path.stat().st_mtime_ns)
@@ -469,6 +489,16 @@ def test_a_question_ended_before_the_tick_pages_nobody(tmp_path, estate, *, scra
     _tick(asked, libdir, scratch_plane_env)
     assert len(_escalation_pages(capture)) == 1, _pages(capture)
     assert _seen(asked.lead.root, "example") == {waiting}
+
+
+@needs_tmux
+def test_a_broken_history_in_a_task_nobody_raised_hides_no_question(tmp_path, estate, *, scratch_plane_env):  # noqa: F811
+    asked, capture, libdir = _question_scene(tmp_path, estate)
+    _break(asked, tasks.admit(asked.lead, str(uuid4()), title="Nobody raised this one").task_id)
+    _tick(asked, libdir, scratch_plane_env)
+    assert len(_escalation_pages(capture)) == 1, _pages(capture)
+    assert not [page for page in _pages(capture) if "escalated-task reader" in page]
+    assert _seen(asked.lead.root, "example") == {asked.id}
 
 
 @needs_tmux
