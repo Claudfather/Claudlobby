@@ -332,6 +332,13 @@ _UNSUBMITTED = {
 _NOT_SEEN = b" could not be read after the Enter, so whether it took the text is not known\n"
 
 
+def typed_unconfirmed(status: str, native_returncode: int | None) -> bool:
+    """Did this ``unknown`` send type its text? With rc 3 it withheld its Enter (#1236); with rc 0 it pressed Enter,
+    and nobody could read the pane after it. The text can be in, or go in yet, so its owner waits for the receipt and
+    looks at the box again (#2105), as after a ``submitted`` one."""
+    return status == "unknown" and native_returncode in (0, 3)
+
+
 def send(package: PackageResources, destination: TransportDestination, *, message_id: str | None,
          body: str, timeout: float = 30, runner=None, lease=None,
          idle_only: bool = False, repeatable: bool = False) -> TransportOutcome:
