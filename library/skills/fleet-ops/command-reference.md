@@ -389,7 +389,7 @@ four times as long; read it to compare rule sets, not to learn the equipment.
 `bot show BOT` also gives `claude_md_size`: the size in characters of the CLAUDE.md
 a fresh compose writes, beside the 150,000 warning line, the five largest parts
 (one row each, in the order `columns` names), `rest` (the template and the fleet
-configuration), `unattributed` (library text it does not hold as written, normally
+configuration), `unattributed` (source text it does not hold as written, normally
 0), and `installed_matches` for the installed file, `null` when there is no
 readable installed file. `--parts` lists every part, and also `not_found`. A
 compose that fails reads `unknown` with its reason.
