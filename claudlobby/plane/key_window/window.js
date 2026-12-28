@@ -134,7 +134,7 @@ function code(notice) {
     token = told.token;
     act("open");
   }
-  draw("Type the code from your terminal", p({class: "lead"}, "It's in the terminal where you ran the command. If you ran none, close this page."), notice,
+  draw("Type the code from your terminal", p({class: "lead"}, "It’s in the terminal where you ran the command. If you ran none, close this page."), notice,
     el("div", {class: "field"}, el("label", {for: "code"}, "Code"), typed), go(press), small("To stop, press Ctrl-C in the terminal."), FOOT());
   typed.focus();
 }
@@ -341,6 +341,8 @@ function saved(state) {
 function stopped(title, ...words) {
   draw(title, ...words, go(button("Try again", () => act("open"), {class: "primary"}), notNow()), FOOT());
 }
+/** What the process ended with. The app's window can begin another one, and the command's ends with it. */
+const gone = (title, words) => isHere ? over(title, words, AGAIN) : stopped(title, p(words));
 const working = (title, ...words) => draw(title, el("div", {class: "busy"}), el("div", {role: "status"}, ...each(words, one => p(one))), FOOT());
 
 const VIEWS = {
@@ -358,8 +360,8 @@ const VIEWS = {
     if (state.is_saved) draw("Saved, but something went wrong after that", p(`It is in its file. ${IT} couldn’t say how the bots stand.`), ...more, go(close("Close this window", {class: "primary"})), FOOT());
     else stopped("Something went wrong", p("Nothing was saved."), ...more);
   },
-  lost: state => stopped("It stopped before the end", p(state.may_be_saved ? fate : "Nothing was saved.")),
-  forgotten: () => stopped("What you typed is forgotten", p(`${IT} keeps it for 15 minutes, and nothing was saved in that time.`)),
+  lost: state => gone("It stopped before the end", state.may_be_saved ? fate : "Nothing was saved."),
+  forgotten: () => gone("What you typed is forgotten", `${IT} keeps it for 15 minutes, and nothing was saved in that time.`),
   unopened: () => stopped(`${IT} didn’t get that`, p("Nothing was changed.")),
   busy: () => again("Other key windows are in use", `${IT} takes only a few at a time. Close another one, or try again in a few minutes.`),
   too_long: () => again("That is too long", "None of it was read. Paste fewer keys at a time."),

@@ -346,7 +346,7 @@ def test_the_code_is_asked_for_first_and_gives_the_page_its_token():
     [asks, typed, ready], asked = shown([OPENED, READY], *LET_IN, token="", host=HERE)
     assert (asks["title"], asks["focus"]) == ("Type the code from your terminal", "code")
     assert [asks["buttons"], typed["buttons"]] == [[["Go on", False]], [["Go on", True]]]
-    _says(asks, "It's in the terminal where you ran the command. If you ran none, close this page.",
+    _says(asks, "It’s in the terminal where you ran the command. If you ran none, close this page.",
           "To stop, press Ctrl-C in the terminal.")
     assert ready["title"] == "A new key for Linear" and CODE not in json.dumps(ready)
     assert [(one["path"], one["body"], one["headers"]["X-Key-Window"]) for one in asked] == [
@@ -388,6 +388,18 @@ def test_when_the_command_has_ended_the_page_does_not_go_on_asking():
                      {"press": "Check the key"}, {}, {"press": "Save"}, {}, token="", host=HERE)
     assert [view["title"] for view in views[5:]] == ["Linear accepts this key", "No answer from this computer",
                                                      "Linear accepts this key"]
+
+
+@pytest.mark.parametrize("state, says", [
+    ({"state": "forgotten"}, "nothing was saved in that time."),
+    ({"state": "lost", "may_be_saved": False}, "Nothing was saved."),
+    ({"state": "lost", "may_be_saved": True}, "It may have been saved.")])
+def test_here_nothing_is_offered_once_the_process_has_ended(state, says):
+    """The command ends with it, so that a press could only find nobody there."""
+    checked = [OPENED, READY, CHECKED, state]
+    views, _ = shown(checked, *LET_IN, _type(NEW_KEY), {"press": "Check the key"}, {"press": "Save"}, token="", host=HERE)
+    assert views[-1]["buttons"] == [] and views[-1]["waits"] == []
+    _says(views[-1], says, "To add a key, run the command again.")
 
 
 def test_here_it_speaks_of_this_computer_in_every_state():

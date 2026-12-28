@@ -178,6 +178,14 @@ def test_what_is_no_code_is_refused(door, content):
     door.let_in()
 
 
+def test_a_request_that_never_ends_is_refused(door, monkeypatch):
+    async def is_late(*_a):
+        raise TimeoutError
+
+    monkeypatch.setattr(key_page, "body", is_late)
+    _is_refused(door.send(OPEN_PATH, {"code": door.window.code}), 400)
+
+
 @pytest.mark.parametrize("asked", [{"step": "stop"}, {"step": "open", "is_admitted": True}, {"step": "enter", "values": {}},
                                    {"step": "state"}, {"step": "end", "seen": 1}])
 def test_the_steps_are_those_of_the_other_door(door, asked):
@@ -258,6 +266,23 @@ def test_it_is_served_on_this_computer_alone_and_only_as_long_as_the_command_wan
     assert {*threading.enumerate()} <= threads
     with pytest.raises(ConnectionRefusedError):
         HTTPConnection(window.authority, timeout=10).request("GET", OPEN_PATH)
+    assert "".join(capfd.readouterr()) == ""
+
+
+def test_a_request_that_goes_wrong_shows_nothing_on_the_terminal_and_the_next_one_is_answered(monkeypatch, capfd):
+    process = Process(Path("/nowhere"))
+    monkeypatch.setattr(process, "ask", lambda _step, **given: int(given["text"]))  # whose error has the text
+    with served(process) as window:
+        connection, token = HTTPConnection(window.authority, timeout=10), None
+        for path, body, status in ((OPEN_PATH, {"code": window.code}, 200), (WINDOW_PATH, {"step": "paste", "text": "a-key"}, 500),
+                                   (WINDOW_PATH, {"step": "end"}, 200)):
+            connection.request("POST", path, json.dumps(body), {
+                "Origin": f"http://{window.authority}", "Content-Type": "application/json", "X-Key-Window": token or ""})
+            answer = connection.getresponse()
+            said = answer.read().decode()
+            assert answer.status == status and "a-key" not in said
+            token = token or json.loads(said)["token"]
+            connection.close()
     assert "".join(capfd.readouterr()) == ""
 
 

@@ -67,7 +67,7 @@ class KeyWindowHere:
             response = await self._answer(scope, receive, told)
         except AccessDenied:
             response = JSONResponse({"state": "denied"}, 403, headers=HEADERS)
-        except InvalidRequest:
+        except (InvalidRequest, TimeoutError):
             response = JSONResponse({"state": "invalid_request"}, 400, headers=HEADERS)
         await response(scope, receive, send)
         self._has = told.get("at", self._has)
@@ -126,7 +126,8 @@ def served(process: KeyProcess) -> Iterator[KeyWindowHere]:
         except OSError as exc:
             raise NotServed from exc
         window = KeyWindowHere(process, listener.getsockname()[1])
-        server = uvicorn.Server(uvicorn.Config(window, lifespan="off", ws="none", log_config=None, log_level="error",
+        # No error of a request goes to the terminal, since its text can hold a value. The page hears that nothing came back.
+        server = uvicorn.Server(uvicorn.Config(window, lifespan="off", ws="none", log_config=None, log_level="critical",
                                                access_log=False, proxy_headers=False, server_header=False,
                                                timeout_graceful_shutdown=2))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, name="key-window", daemon=True)
