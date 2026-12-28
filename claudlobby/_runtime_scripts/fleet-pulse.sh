@@ -175,10 +175,10 @@ _held_push_floor_holds() {
 # Returns the push's delivery verdict, which debounce_notify reads (#900: a send
 # that reached nobody must not buy the window): 0 submitted; 3 typed and not
 # submitted (#1236), or not typed because the box held text, showed a menu or
-# the floor is fresh; 1 not sent; 4 not typed because the manager has no
-# session, and nothing else. A non-zero leaves the alert's window open. No
-# manager configured returns 0: there is nobody to send to. With nobody there
-# _NOTICE_LOST is 1, so the notice does not count (episode_open).
+# could not be read, or the floor is fresh; 1 not sent; 4 not typed because the
+# manager has no session, and nothing else. A non-zero leaves the alert's window
+# open. No manager configured returns 0: there is nobody to send to. With nobody
+# there _NOTICE_LOST is 1, so the notice does not count (episode_open).
 notify_manager() {
     _claudlobby_sweep_current
     local bot_dir="$1" msg="$2" target="" mgr="" mgr_socket="" rc=0 floor marker pane box_ticks
@@ -218,8 +218,9 @@ notify_manager() {
         0) rm -f "$marker" ;;
         3) printf '%s' "$_mgr_token" > "$marker" 2>/dev/null || true ;;
         # pane_send_verified's 4: nothing typed, because a menu opened or text
-        # landed in the box since the capture above (#2326). Not taken, as for
-        # those checks, so 3, and 4 keeps its one meaning (#997).
+        # landed in the box since the capture above (#2326), or the pane could not
+        # be read. Not taken, as for those checks, so 3, and 4 keeps its one
+        # meaning (#997).
         4) rc=3 ;;
     esac
     return "$rc"

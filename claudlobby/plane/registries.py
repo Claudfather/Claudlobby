@@ -248,8 +248,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "send_blind": "notice",
     "send_blind_recovered": "notice",
     # #1236: a send that was not submitted. The box never showed the typed
-    # payload, so the Enter was withheld (payload-not-shown), or it still showed
-    # it after the last Enter (payload-still-in-box). The text is in the box, or
+    # payload (payload-not-shown) or could not be read (recipient-unreadable), so
+    # the Enter was withheld, or it still showed the payload after the last Enter
+    # (payload-still-in-box). The text is in the box, or
     # may still land there, unsubmitted.
     "send_unsubmitted": "notice",
     # #2105: a CLI delivery the receiver had not submitted after the receipt wait,

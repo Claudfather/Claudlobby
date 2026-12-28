@@ -187,6 +187,21 @@ def test_a_window_at_no_such_screen_is_logged_as_before(tmp_path, bot):
         "t STARTUP — NOT SENT: the input box already held text, or a menu held the screen; no payload or Enter was sent"]
 
 
+def test_a_start_whose_window_cannot_be_read_ends_and_says_so(tmp_path, bot):
+    """The session is there and its window gives no answer: the prompt is not typed blind, and the start ends."""
+    (tmp_path / "home/window").unlink()
+    r = shell(tmp_path, bot, f"""set -euo pipefail; true
+        {ERRORS} install_error_trap "$2"
+        emit_fleet_event() {{ echo "$1 $3"; }}; ts_iso() {{ echo t; }}
+        trap 'echo "ended $?"; exit 0' EXIT
+        _startup_send "$2" b1 b1 "$2/logs/startup.log" 1 startup STARTUP "carry on"
+        echo "went on" """)
+    assert r.stdout.splitlines() == ['send_miss {"session":"b1","reason":"recipient-unreadable"}', "ended 1"]
+    assert (bot / "logs/startup.log").read_text() == (
+        "t STARTUP — NOT SENT: the screen could not be read twice; nothing was typed\n")
+    assert "send-keys" not in (tmp_path / "home/tmux").read_text()
+
+
 LOG_WAIT = CLOCK + f'wait_bridge_ready "$2" 7 {FENCE} || echo "$? $WAIT_BRIDGE_READY_OUTCOME"'
 
 
