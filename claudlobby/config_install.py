@@ -523,12 +523,16 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
             raise ConfigInstallError("configuration publication changed which path is authored")
         if target in expected:
             change = expected[target]
-            if row["before"] != change.before or row["after"] != _desired(change.after):
+            if (row["before"] != change.before or row["after"] != _desired(change.after)
+                    or row["ensure"] is not (change.after["kind"] == "directory")):
                 raise ConfigInstallError("configuration publication bytes changed")
         elif (not row["ensure"] or row["before"]["node"] != {"kind": "absent"}
                 or row["after"] != {"kind": "directory", "mode": 0o755, "entries": {}}
                 or not any(Path(item).is_relative_to(target) and item != target for item in expected)):
             raise ConfigInstallError("configuration publication includes an unowned parent")
+        if "work" in row and (row["work"]["original"] != row["before"]["node"]
+                              or row["work"]["desired"] != row["after"]):
+            raise ConfigInstallError("configuration replacement differs from its reviewed bytes")
     for digest in journal["blobs"]:
         _blob(directory, digest)
     journal = {**journal, "_plan": plan, "_persist": persist}

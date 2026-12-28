@@ -330,6 +330,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                     _check_connectors(store, existing, rendered)
                 _check_declarations(store, rendered)
                 if typed and final:
+                    if read_current_config(store.root, installation=store.installation) != current:
+                        raise ConfigInputChanged("the selected publication changed during preparation")
                     rendered.check_inputs()
         except ConfigInputChanged as exc:
             if existing and existing.pop("awaiting_review", None):
@@ -617,13 +619,15 @@ def verify_prepared_update(store, adapter):
         rows = freeze_service_intent(current, adapter, Path(placement["directory"]),
                                      candidate_snapshot=candidate, rendered=rendered)
         _verify_native_scope(record, rows, "native service intent changed since approval")
-        _check_declarations(store, rendered)
-        rendered.check_inputs()
     if read_registry_identity_bindings(rendered, package=adapter.package) != candidate["identities"]:
         raise UpdateError("registered identities changed since approval")
     store.verify_dependencies()
     _check_connectors(store, record, rendered)
     verify_publication(rendered, store, applied=False)
+    if not stops_begun(record):
+        # The inventory and connector probes can outlast a declaration edit.
+        _check_declarations(store, rendered)
+        rendered.check_inputs()
 
 
 def _fleets(root, record, package):
@@ -1389,13 +1393,16 @@ def publish_operation(store):
     restore_private_modes(store.installation)
     install_launcher(store.installation, interpreter=interpreter)
     install_updater(store.installation, interpreter=interpreter)
-    edited = record.get("mission_edit") or added_bot(record)
-    verify = (lambda: verify_authored_publication(rendered, store)) if edited else None
-    if typed:
-        def verify():
+
+    def verify():
+        if typed:
             verify_publication(rendered, store, applied=True)
+        else:
+            verify_authored_publication(rendered, store)
+
+    edited = record.get("mission_edit") or added_bot(record)
     publish_current_config(record["candidate_config"], installation=store.installation,
-                           expected_previous=record["previous_config"], before_replace=verify)
+                           expected_previous=record["previous_config"], before_replace=verify if typed or edited else None)
     if typed:
         # An interrupted replace may already have committed the snapshot. The idempotent
         # return skips before_replace, so prove the live generation before lifting the fence.

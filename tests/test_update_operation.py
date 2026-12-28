@@ -613,6 +613,87 @@ def test_mission_resume_preserves_a_new_edit_after_publication(tmp_path, monkeyp
     assert manifest.read_bytes() == (later if snapshot_committed else reviewed)
 
 
+@pytest.mark.parametrize("cut", ["before", "after", "restoring"])
+def test_software_publication_keeps_later_edits_and_refuses_changed_access(initial_store, monkeypatch, cut):
+    """A lost commit reply skips before_replace. The saved journal must still match the live files."""
+    import sys
+    from claudlobby import active_config, config_install, config_evidence
+    from claudlobby.config_plan import ConfigPlanBuilder, _digest, _json
+
+    store, root = initial_store, initial_store.root
+    manifest, projects, access = root / "fleet.yaml", root / "projects.yaml", root / "access.json"
+    manifest.write_text("pending model")
+    access.write_bytes(b"approved access")
+    access.chmod(0o600)
+    builder = ConfigPlanBuilder(root, ("sample",), effects={})
+    builder.input(access)
+    builder.file(access, access.read_bytes(), mode=0o600)
+    sources = {}
+    for name, path, published in (("fleet", manifest, "published model"), ("projects", projects, None)):
+        builder.input(path)
+        sources[name] = {"path": str(path), "sha256": builder.published_input(path, published)[1]}
+    proof = dict.fromkeys(config_evidence._CATEGORIES, "1" * 64)
+    proof["declarations"] = _digest(_json({"sample": sources}))
+    basis = {"publication": "previous", "revision": "a" * 40, "settings": proof, "restart_notice": False}
+    builder.effects.update(update_intent="software", published_review=basis, settings_proof=proof,
+                           restart_notice=False, bot_paths={"sample/bot": ["bot", str(access)]},
+                           fleet_sources={"sample": sources}, fleet_manifests={"sample": str(manifest)})
+    rendered = builder.freeze("b" * 40)
+    monkeypatch.setattr(active_config, "_validate_snapshot", lambda *_: {})
+    candidate = active_config.snapshot_from_plan(rendered, store.installation, rendered.revision, supervision={})
+    previous = dict(candidate, revision=basis["revision"], fingerprint=basis["publication"])
+    active_config.publish_current_config(previous, installation=store.installation, expected_previous=None)
+    store.record.update(phase="environment", maintenance=True, git_complete=True, initialize=False,
+                        update_intent="software", publication_basis=basis, before=basis["revision"],
+                        target=rendered.revision, candidate_config=candidate, previous_config=previous["fingerprint"],
+                        config_fingerprint=rendered.fingerprint, host_interpreter=sys.executable,
+                        dependencies={"environment_complete": True})
+    monkeypatch.setattr(operation, "_schema", lambda *_: store.record["sql_schema"])
+    monkeypatch.setattr(operation, "_head", lambda *_: rendered.revision)
+    monkeypatch.setattr(operation, "_check_connectors", lambda *_: None)
+    monkeypatch.setattr(operation, "install_launcher", lambda *_a, **_k: None)
+    monkeypatch.setattr(operation, "install_updater", lambda *_a, **_k: None)
+    monkeypatch.setattr(operation, "restore_private_modes", lambda *_: None)
+    config_install.prepare_publication(rendered, store)
+    manifest.write_text("another edit")
+    projects.write_text("another project")
+    save = store.save
+
+    def interrupt(value):
+        if value["phase"] == "restore":
+            raise InterruptedError("lost reply")
+        save(value)
+
+    with monkeypatch.context() as patch:
+        if cut == "before":
+            patch.setattr(operation, "install_updater", lambda *_a, **_k: access.write_bytes(b"other"))
+            with pytest.raises(config_install.ConfigInstallError, match="foreign configuration"):
+                operation.publish_operation(store)
+        elif cut == "after":
+            patch.setattr(store, "save", interrupt)
+            with pytest.raises(InterruptedError):
+                operation.publish_operation(store)
+        else:
+            operation.publish_operation(store)
+    access.write_bytes(b"other")
+    pending = store.load()
+    assert pending["maintenance"] is (cut != "restoring")
+    with pytest.raises(config_install.ConfigInstallError, match="foreign configuration"):
+        if cut == "restoring":
+            operation.restore_operation(store, None)
+        else:
+            operation.publish_operation(store)
+    assert access.read_bytes() == b"other" and store.load() == pending
+    assert active_config.read_current_config(root, installation=store.installation) == (
+        previous if cut == "before" else candidate)
+    access.write_bytes(b"approved access")
+    result = operation.publish_operation(store)
+    assert result["phase"] == "restore" and not result["maintenance"]
+    assert result["request_id"] == pending["request_id"]
+    assert result["candidate_config"]["fleets"]["sample"]["fleet"] == "published model"
+    assert manifest.read_text() == "another edit" and projects.read_text() == "another project"
+
+
 def test_failed_consumer_keeps_committed_configuration_and_other_consumers_restore(monkeypatch):
     data = record()
     data.update(phase="restore", config_committed=True)
@@ -1047,6 +1128,72 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     bound = {**resident, "parking_request": "same-request"}
     assert result["consumers"]["existing.service"]["intent"] == bound
     assert result["scope"] == operation.consumer_scope([bound, added])
+
+
+@pytest.mark.parametrize("drift", ["switch", "sibling", "publication", "enrollment", "order", "intent"])
+def test_software_publication_checks_even_without_a_review_hold(initial_store, monkeypatch, drift):
+    from claudlobby import config, config_evidence, git_update
+    from claudlobby.config_plan import ConfigPlanBuilder
+
+    store = initial_store
+    placement = store.record["candidate_config"]["supervision"]
+    proof = dict.fromkeys(config_evidence._CATEGORIES, "1" * 64)
+    basis = {"publication": "previous", "revision": "a" * 40, "settings": proof, "restart_notice": False}
+    rendered = ConfigPlanBuilder(store.root, effects={
+        "update_intent": "software", "published_review": basis, "restart_notice": False, "settings_proof": proof,
+        "fleet_manifests": {}, "fleet_sources": {}, "bot_paths": {},
+        "host_policy_path": os.path.abspath(config.host_override_path())}).freeze("b" * 40)
+    store.record = {"phase": "prepare", "target": rendered.revision, "request_id": "request", "finalized": False,
+                    "before": basis["revision"], "publication_basis": basis, "update_intent": "software"}
+    previous = {"fingerprint": "previous", "revision": basis["revision"], "units": [], "identities": None,
+                "fleets": {}, "owned_outputs": [], "supervision": placement}
+    candidate = dict(previous, revision=rendered.revision, fingerprint="candidate")
+    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    monkeypatch.setattr(operation, "_schema", lambda *_: 14)
+    monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
+    monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: previous)
+    monkeypatch.setattr(operation, "read_registry_identity_bindings", lambda *_a, **_k: None)
+    monkeypatch.setattr(operation, "snapshot_from_plan", lambda *_a, **_k: candidate)
+    monkeypatch.setattr(operation, "_check_connectors", lambda *_: None)
+    monkeypatch.setattr(git_update, "_held_switch_moved", lambda *_: drift == "switch")
+    rows = [{"target": key, "manager": "Linux", "installed": []} for key in ("b.service", "a.service")]
+    if drift == "enrollment":
+        rows[0]["switch"] = "off"
+
+    def freeze(*_a, **_k):
+        if drift == "sibling":
+            _write(store.root / "local/new/fleet.yaml", "fleet: new")
+        if drift == "publication":
+            monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: candidate)
+        return rows
+
+    def finalize(*, scope, config_fingerprint, check_review_inputs):
+        check_review_inputs(final=True)
+        return dict(store.record, scope=scope, config_fingerprint=config_fingerprint, finalized=True,
+                    service_order=list(scope))
+
+    monkeypatch.setattr(operation, "freeze_service_intent", freeze)
+    store.finalize_prepare, store.prepare_dependencies = finalize, lambda **_: None
+    if drift in {"order", "intent"}:
+        result = operation.prepare_operation(store, rendered, adapter, Path(placement["directory"]), Path("/python"),
+                                             "request")
+        assert result["service_order"] == ["b.service", "a.service"]
+        operation.verify_prepared_update(store, adapter)
+        if drift == "order":
+            rows.reverse()
+        else:
+            rows[0]["switch"] = "off"
+        with pytest.raises(UpdateError, match="native service intent"):
+            operation.verify_prepared_update(store, adapter)
+    else:
+        reason = {"switch": "a switch changed", "sibling": "fleet declarations changed",
+                  "publication": "selected publication changed",
+                  "enrollment": "native enrollment"}[drift]
+        with pytest.raises((UpdateError, operation.ConfigInputChanged), match=reason):
+            operation.prepare_operation(store, rendered, adapter, Path(placement["directory"]), Path("/python"),
+                                        "request")
+        assert not store.record["finalized"] and "publication" not in store.record
 
 
 def test_initialize_preserves_canonical_owner_preparation(initial_store):
