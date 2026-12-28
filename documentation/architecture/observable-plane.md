@@ -577,7 +577,9 @@ as it is:
 
 The details of a `system` event are no conflict. Whoever reports one occurrence
 twice under one ID may have read something else the second time: the first
-report stays, and `detail` says that the two differ.
+report stays, and `detail` says so when what is stored of the two differs.
+Details longer than the record keeps are cut, and what lies behind the cut is
+not compared.
 
 The hot bash path uses `claudlobby/_runtime_scripts/plane-emit.sh` and its
 stdlib socket client. A daemon acknowledgement distinguishes committed or
@@ -616,8 +618,8 @@ Daemon replay uses the normal `emit_batch()` owner, at most 200 batches or
 Each staged batch and each spool entry is named for the message its
 transmissions name (`plane/queue_names.py`, #2430). `<time_ns>-<lead event>.np.batch`
 holds no transmission, and `<time_ns>-<lead event>.m<hex>.batch` holds
-transmissions of `msg_<hex>` only; the spool's are `<lead event>.np.json` and
-`<lead event>.m<hex>.json`. A name with no tag says nothing: an older writer's,
+transmissions of `msg_<hex>` only; the spool's are `<lead event>.np.<said>.json` and
+`<lead event>.m<hex>.<said>.json`. A name with no tag says nothing: an older writer's,
 a batch whose transmissions name several messages, or one nested deeper than the
 name walk reaches (about 340 levels, where json reads about 990; #2446). Replay takes
 the batches whose names leave room for a transmission first, oldest first among them,
@@ -635,6 +637,15 @@ interval drain. (An interval drain within the 30 seconds tries the entry first, 
 retry then passes over it.) A receipt check does not read the quarantine, so a spooled
 proof's receipt reads absent after a fault of about 30 to 40 minutes, where it took 40
 to 50 (#2460). Other spooled work waits for the interval.
+
+`<said>` in a spool entry's name is a hash of what its events say, by the comparison
+that a stored ID gets (above): without the times, and without the details of a `system`
+event. The same event sent again therefore replaces the entry that waits. It keeps that
+entry's waiting time and its count of failed drains, so it still goes into quarantine at
+five. An event that says something else under the same ID waits beside the first. The
+drain stores the one that has waited longer, and then judges the other like any event
+whose ID is already stored. An entry that an older version wrote has no `<said>` in its
+name and is read as before.
 
 Invalid capture configuration or an existing identity-parent conflict leaves
 batches pending for later repair instead of quarantining them. An interrupted stage's

@@ -47,7 +47,7 @@ def _selected_package_module(name: str):
     import importlib
     import sys
 
-    if name not in {"report_payload", "task_queries", "task_state"}:
+    if name not in {"report_payload", "task_queries", "task_questions", "task_state"}:
         raise PlaneUnreachable("unsupported native package reader")
     native = os.path.dirname(os.path.realpath(__file__))
     if (os.path.basename(native) != "_runtime_scripts"
@@ -1450,23 +1450,35 @@ def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str]
 
 
 # --- the OPEN escalations of a fleet ------------------------------------------
-def escalated_rows(conn: sqlite3.Connection, fleet: str) -> list[dict]:
-    """Canonical open raises, including queued work with no assignment yet.
+def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[dict]:
+    """Canonical open raises, including queued work with no assignment yet, each
+    with whether it still ``waits`` for a person.
 
-    The Task reducer and query own lifecycle and escalation selection. A
+    The Task reducer and query own lifecycle and escalation selection, and
+    ``task_questions`` owns whether a question was answered or taken back: the
+    inbox's own decision. A raise whose end cannot be read waits. Ended ones are
+    listed too, so that the pulse keeps the marks of those it has paged. A
     blocking reducer issue is unavailable evidence, never an empty page.
     """
     uid = fleet_uid(conn, fleet)
+    states = _selected_package_module("task_state")
     queries = _selected_package_module("task_queries")
+    waiting = set()
     try:
-        page = queries.list_task_escalations(conn, fleet_uid=uid)
+        snapshot = states.read_tasks(conn, fleet_uid=uid)
+        page = queries.task_escalations_from_snapshot(snapshot)
+        if any(issue.blocking for issue in page.issues):
+            raise PlaneUnreachable("task escalation state has unresolved blocking history")
+        if page.items:  # a fleet with nothing raised loads and reads no more
+            questions = _selected_package_module("task_questions")
+            found, _unread = questions.waiting_questions(conn, snapshot, root=os.path.realpath(root))
+            waiting = {item.event_id for item in found}
     except ValueError as exc:
         raise PlaneUnreachable(f"task escalation state unreadable: {exc}") from exc
-    if any(issue.blocking for issue in page.issues):
-        raise PlaneUnreachable("task escalation state has unresolved blocking history")
     return [{"event_id": item.event_id, "assignment_id": item.assignment_id,
              "task_id": item.task_id, "by": item.by or "-",
-             "occurred_at": item.occurred_at, "question": item.question or ""}
+             "occurred_at": item.occurred_at, "question": item.question or "",
+             "waits": item.event_id in waiting}
             for item in page.items]
 
 

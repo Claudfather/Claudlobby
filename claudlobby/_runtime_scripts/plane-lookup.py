@@ -354,15 +354,17 @@ def _checkin_quiet(a) -> int:
 
 def _escalated(a) -> int:
     """`--escalated --fleet F`: `<event_id> <task_id> <by> <occurred_at>
-    <question>` per OPEN escalation, oldest first, TAB-separated so a question
-    containing spaces survives the read; newlines are stripped for the same
-    reason. Empty = nothing escalated (rc 0); unreachable = rc 3."""
+    <waits> <question>` per OPEN escalation, oldest first, TAB-separated so a
+    question containing spaces survives the read; newlines are stripped for the
+    same reason. `waits` is 0 once a person answered the question or it was taken
+    back, else 1; it stands before the question, which can be empty. Empty =
+    nothing escalated (rc 0); unreachable = rc 3."""
     def fn(pr, conn):
-        for row in pr.escalated_rows(conn, a.fleet):
+        for row in pr.escalated_rows(conn, a.fleet, root=a.root):
             question = " ".join((row["question"] or "").split())
             by = " ".join((row["by"] or "-").split()) or "-"
-            print("\t".join((row["event_id"], row["task_id"], by,
-                             row["occurred_at"], question)))
+            print("\t".join((row["event_id"], row["task_id"], by, row["occurred_at"],
+                             "1" if row["waits"] else "0", question)))
         return 0
     return _with_plane(a.root, fn)
 
