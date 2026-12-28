@@ -5315,12 +5315,12 @@ def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(
                 from CatalogChanged(_CATALOG_MOVED)
     monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
     monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {
-        "supervision": {"directory": "/native"}, "revision": before})
+        "supervision": {"directory": "/native"}, "revision": before, "fingerprint": "a" * 64, "fleets": {}})
     with UpdateStore(installation) as store:
         package = SimpleNamespace(installation=installation, source_revision=before)
         if gate == "settles":
             assert update_entry._authorize_current(store, installation, package) == {
-                "directory": "/native", "revision": before}
+                "directory": "/native", "revision": before, "publication": "a" * 64, "has_fleets": False}
             assert len(calls) == 2 and waits == [1.0]
         else:
             with pytest.raises(CommandFailure) as refused:

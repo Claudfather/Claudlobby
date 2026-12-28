@@ -294,7 +294,7 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
     if placement is None:
         raise UpdateError("current configuration has no committed native placement")
     result = {"directory": placement["directory"], "revision": snapshot["revision"],
-              "publication": snapshot["fingerprint"]}
+              "publication": snapshot["fingerprint"], "has_fleets": bool(snapshot["fleets"])}
     if record and record.get("declined_render") and record.get("publication_basis"):
         from .supervision_inventory import Adapter
         from .update_job import observe_restart_notice

@@ -2442,7 +2442,9 @@ def prepare_candidate_render(store, *, interpreter):
     if record.get("update_intent"):
         if _held_switch_moved(store, record):
             raise UpdateError("settings changed during preparation")
-        return record
+        if record["update_intent"] == "software":
+            _tell_warnings(store)
+        return store.load()
     if record.get("mission_edit") is not None:
         return record  # It changes no server and no switch, and a person is waiting for it.
     # A download can outlast an input of the render, such as a bot's access.json, which the
@@ -2540,6 +2542,8 @@ def _held_switch_moved(store, record):
                                  source=source, python=_candidate_python(store, record))
     except _READ_ERRORS as exc:
         if _unopened(exc):
+            if record.get("update_intent") == "software" and not record.get("awaiting_review"):
+                raise UpdateError(_unread(exc)) from None  # no second render on the preservation path
             return True  # The new render will name the unreadable file.
         raise UpdateError("could not verify the held render's switches; continue to retry") from exc
 
@@ -4291,11 +4295,15 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 target = _head(installation)
             if from_prepared_remote:
                 named = target is not None
+                # A declined first proposal can have no candidate snapshot. The
+                # current application alone can confirm an empty installation.
+                fleet_apply = (not software and not conversion and authorized.get("has_fleets") is not False
+                               and (record is not None or authorized.get("has_fleets")))
                 target = (_fetch_prepared_target(installation, target, tested_only=True) if software
                           else _fetch_prepared_target(installation, target))
                 if software:
                     _source_receipt(installation, expected=receipt)
-                elif record and not conversion and _pending_files(record.get("candidate_config")) != 0:
+                elif fleet_apply and _pending_files((record or {}).get("candidate_config")) != 0:
                     raise UpdateError("pending or unknown settings: use claudlobby update for software or "
                                       "claudlobby config apply for edits")
                 if (not update_intent and not named and not conversion and settled_update(record)
@@ -4306,10 +4314,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                     if (why := _something_to_do(store)) is None:
                         return record
                     _say(f"{why} So the update goes on.")
-                # Preserve the setup workflow before a computer has its first team.
-                # Once a fleet is published, even an explicit restart must prove
-                # that the candidate retains its settings.
-                if not software and record and not conversion and record["candidate_config"]["fleets"]:
+                if fleet_apply:
                     update_intent, receipt = "software", _source_receipt(installation)
             if update_intent and (not record or not (settled_update(record) or record.get("declined_render"))):
                 raise UpdateError("the installed publication cannot be verified")

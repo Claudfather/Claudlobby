@@ -474,6 +474,7 @@ class Case:
                     "directory": snapshot["supervision"]["directory"],
                     "revision": snapshot["revision"],
                     "publication": snapshot["fingerprint"],
+                    "has_fleets": bool(snapshot["fleets"]),
                 }
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
