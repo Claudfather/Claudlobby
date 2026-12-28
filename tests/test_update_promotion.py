@@ -753,7 +753,7 @@ def test_a_withdrawn_choice_cannot_return_before_dispatch(tmp_path, monkeypatch,
     assert read_update(case.installation)["request_id"] != request and case.dispatches == runs
 
 
-@pytest.mark.parametrize("cut", ["pending", "worker", "scope"])
+@pytest.mark.parametrize("cut", ["pending", "worker", "scope", "waiting", "receipt", "source", "delayed"])
 def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatch, cut):
     from claudlobby import update_operation
 
@@ -769,18 +769,55 @@ def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatc
     def resume():
         return git_update.apply_or_continue(case.installation, expected_request_id=request)
 
+    saved = []
+
     def cut_before_start(*args):
+        saved.extend(args)
         raise InterruptedError("before native start")
 
-    if cut == "pending":
+    if cut in {"pending", "receipt", "delayed"}:
         with monkeypatch.context() as patch:
             patch.setattr(git_update, "_run_dispatched", cut_before_start)
             with pytest.raises(InterruptedError, match="before native start"):
                 resume()
         assert read_update(case.installation)["job_dispatch"]["state"] == "pending"
+        if cut == "delayed":
+            resume()
+            runs.append(request)
+            with pytest.raises(UpdateError, match="dispatch"):
+                git_update._run_dispatched(*saved)
+        if cut == "receipt":
+            receipt = case.installation.directory / "preparation.json"
+            before = receipt.read_bytes()
+            receipt.unlink()
+            with pytest.raises(UpdateError, match="receipt"):
+                resume()
+            assert case.dispatches == runs
+            receipt.write_bytes(before)
         _decline(directory, held)
         with pytest.raises(UpdateError, match="declined"):
             resume()
+        with pytest.raises(UpdateError, match="closed|dispatch"):
+            git_update._run_dispatched(*saved)
+    elif cut in {"waiting", "source"}:
+        resume()
+        runs.append(request)
+        path = (case.installation.directory / "preparation.json" if cut == "source"
+                else Path(read_update(case.installation)["candidate_config"]["fleets"]["web-app"]["manifest"]))
+        before = path.read_bytes()
+
+        def edit_during_wait(*_):
+            if cut == "source":
+                path.write_text(json.dumps(dict(json.loads(before), ref="some-other-ref")))
+            else:
+                path.write_bytes(before + b"\n# edited during the idle wait\n")
+            return True
+
+        with monkeypatch.context() as patch:
+            patch.setattr(update_operation, "_wait_for_all", edit_during_wait)
+            with pytest.raises(ValueError, match="changed|differs"):
+                case.run_job()
+        path.write_bytes(before)
     elif cut == "worker":
         resume()
         _decline(directory, held)

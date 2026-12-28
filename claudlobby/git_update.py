@@ -3343,7 +3343,9 @@ def _dispatch_update_job(store):
     if observed["state"] not in {"inactive", "failed"}:
         raise UpdateError("independent updater job is not enrolled and inactive")
     if prior and record.get("update_intent") and untouched_update(record):
-        # A pending handoff can outlive the caller that was to start the worker.
+        # A pending handoff can outlive the original approval and source.
+        _application_stage(store, "check-inputs")
+        record = store.load()
         _check_dispatch_decision(store, record)
     # A run that was killed could tell no one. The dispatch after it records its event (#3529).
     killed = (deepcopy(record) if (prior or {}).get("state") == "entered" and not record.get("job_outcome")
@@ -3356,7 +3358,8 @@ def _dispatch_update_job(store):
     if killed is not None:
         _record_event("host_update_stopped", store, killed,
                       (stopped_view(killed) or _ended_silently(killed))["message"])
-    return None, (jobs, installation, adapter, directory, record["updater_job"]["target"])
+    attempt = record["job_dispatch"]["attempt"] if record.get("update_intent") else None
+    return None, (jobs, installation, adapter, directory, record["updater_job"]["target"], attempt)
 
 
 def _canonical_request_id(value):
@@ -4299,9 +4302,6 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
             return {"update": record, "dispatch": "prepared"}
         if record.get("update_intent") and record["phase"] == "quiesce" and not record.get("job_dispatch"):
             try:
-                if _source_receipt(installation) != record["source_receipt"]:
-                    _note_closing(store, record, "Installation source changed before dispatch.", refused=True)
-                    raise UpdateError("installation source changed before dispatch")
                 _application_stage(store, "check-inputs")
                 _check_dispatch_decision(store, record)
             except ValueError:
@@ -4470,11 +4470,19 @@ def _dispatch_locked(store, record):
 
 
 def _run_dispatched(installation, dispatch, dispatched_request_id):
-    """Start the frozen dispatch with the update lock released."""
-    # The native job may acquire update.lock immediately. Never hold it while
-    # starting or waiting for the manager's acknowledgement.
-    jobs, independent, adapter, directory, native_target = dispatch
-    outcome = jobs.run_update_job(independent, adapter, directory, native_target=native_target)
+    """Never let a delayed caller start a different request or repeat a consumed attempt."""
+    jobs, independent, adapter, directory, native_target, attempt = dispatch
+    # Typed starts serialize the check and the nonblocking manager request.
+    # The worker waits for this lock. We never wait for worker entry here.
+    with UpdateStore(installation) if attempt is not None else nullcontext() as store:
+        if store is not None:
+            record = store.load()
+            _require_expected_request(record, dispatched_request_id, store.state)
+            if closing_update(store, record) or record.get("job_dispatch") != {"state": "pending", "attempt": attempt}:
+                raise UpdateError("update dispatch is no longer pending")
+            if untouched_update(record):
+                _check_dispatch_decision(store, record)
+        outcome = jobs.run_update_job(independent, adapter, directory, native_target=native_target)
     latest = read_update(installation)
     _require_expected_request(latest, dispatched_request_id)
     return {"update": latest, "job": outcome}
@@ -5460,9 +5468,11 @@ def _run_native_update(installation):
                 raise UpdateError("independent native job has no retained binding")
             jobs.verify_update_job_runner(independent, adapter, Path(record["native_install_directory"]),
                                           native_target=binding["target"])
+            dispatch = record.get("job_dispatch")
+            if record.get("update_intent") and dispatch and dispatch["state"] != "pending":
+                return record  # a duplicate manager start cannot consume the same attempt twice
             speaks = proven = True
             _check_bound_job(store, jobs, independent, adapter)
-            dispatch = record.get("job_dispatch")
             if dispatch is None or dispatch["state"] not in {"pending", "entered", "finished"}:
                 raise UpdateError("native updater lacks its original dispatch intent")
             record["job_dispatch"] = {**dispatch, "state": "entered"}

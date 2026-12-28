@@ -629,6 +629,11 @@ def test_software_publication_keeps_later_edits_and_refuses_changed_access(initi
     builder = ConfigPlanBuilder(root, ("sample",), effects={})
     builder.input(access)
     builder.file(access, access.read_bytes(), mode=0o600)
+    # An unrelated mount can have the same leaf name as the channel file.
+    mount = root / "mounts/access.json"
+    mount.parent.mkdir()
+    mount.symlink_to(manifest)
+    builder.symlink(mount, manifest)
     sources = {}
     for name, path, published in (("fleet", manifest, "published model"), ("projects", projects, None)):
         builder.input(path)
@@ -711,6 +716,23 @@ def test_software_publication_keeps_later_edits_and_refuses_changed_access(initi
     assert result["phase"] == "restore" and not result["maintenance"]
     if cut == "restoring":
         assert installation._check_maintenance(store.installation, native=True)["request_id"] == pending["request_id"]
+        assert mount.is_symlink()
+        if intent == "settings":
+            store.record.update(phase="done", health_errors={"bot": "readiness pending"})
+
+        def competing_save(*_):
+            access.write_bytes(b"competing save")
+            (root / "state/update.json").write_text(json.dumps(dict(store.load(), schema=1)))
+            with pytest.raises(installation.FencedError, match="channel access changed"):
+                installation._check_maintenance(store.installation, native=True)
+
+        monkeypatch.setattr(operation, "_ask_first_services", competing_save)
+        monkeypatch.setattr(operation, "_record_changed_teams", lambda *_: None)
+        monkeypatch.setattr(operation, "_resume_restarted", lambda *_: None)
+        with pytest.raises(config_install.ConfigInstallError, match="foreign configuration"):
+            operation.restore_operation(store, None)
+        assert store.load()["phase"] == "restore" and store.load()["request_id"] == pending["request_id"]
+        assert access.read_bytes() == b"competing save"
     assert result["request_id"] == pending["request_id"]
     assert result["candidate_config"]["fleets"]["sample"]["fleet"] == "published model"
     assert manifest.read_text() == "another edit" and projects.read_text() == "another project"

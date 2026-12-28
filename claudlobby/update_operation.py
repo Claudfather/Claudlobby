@@ -658,7 +658,10 @@ def _verify_prepared_update(store, adapter):
         enrolled = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
         if enrolled is not record["publication_basis"]["restart_notice"]:
             raise ConfigInputChanged("restart notice enrollment changed since review")
-        # The inventory and connector probes can outlast a declaration edit.
+        # A pending launch or idle wait can outlast the original source receipt.
+        from .git_update import _source_receipt
+        if _source_receipt(store.installation) != record["source_receipt"]:
+            raise ConfigInputChanged("installation source changed since approval")
         _check_declarations(store, rendered)
         rendered.check_inputs()
         if untouched_update(record):
@@ -1125,14 +1128,18 @@ def _quiesce(store, adapter):
             conversion_baseline(store, adapter.package)
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
-    if not stops_begun(record):
+    if "update_intent" in record:
+        # An observed change permanently invalidates this approval, even if
+        # the original bytes are put back before the next continuation.
+        verify_prepared_update(store, adapter)
+        if not stops_begun(record) and _wait_for_all(store, adapter):
+            verify_prepared_update(store, adapter)
+    elif not stops_begun(record):
         # A first install has no bot to wait for, and a conversion's bots still run the older version.
         if record.get("initialize", False) or record.get("conversion_scope") is not None:
             _refuse_a_change(store, adapter)
         else:
             _settle(store, adapter)
-    if "update_intent" in record:
-        verify_prepared_update(store, adapter)
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a
@@ -1761,6 +1768,10 @@ def restore_operation(store, adapter):
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
     if record["phase"] == "done":
+        if record.get("update_intent"):
+            # Re-enter native admission checks before retrying a failed start.
+            record["phase"] = "restore"
+            store.save(record)
         _not_asked_yet(store)
     def turn(key):
         row = record["consumers"][key]["intent"]
@@ -1792,5 +1803,7 @@ def restore_operation(store, adapter):
         record["restarted_notified"] = True
         store.save(record)  # the step below can be cut off as well, and they are told once
     _record_changed_teams(store, record, current)
+    if record.get("update_intent"):
+        _check_committed(store, record)
     _finish(store, record, adapter)
     return record
