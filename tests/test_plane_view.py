@@ -1734,6 +1734,34 @@ def _canonical_delivery(root: Path, h: str, *, tx_state: str | None,
     return "asg_" + stem
 
 
+@pytest.mark.parametrize("receipt", ["delivered", "altered", None])
+@pytest.mark.parametrize("before", [(), ("failed",)], ids=["first try", "after a failed one"])
+def test_a_receipt_tells_where_nobody_saw_the_message_go_in(tmp_path, before, receipt):
+    """An attempt nobody could follow to its end is recorded as unknown. Once the bot's receipt reads delivered, the board
+    treats the assignment as after a submitted send: nothing at first, and later that the bot is quiet. Without such a
+    receipt it stays what it was."""
+    from datetime import datetime, timedelta, timezone
+
+    wire = "sha256:" + "a" * 64
+    old = (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat()
+    for tag, at in (("d1", None), ("d2", old)):
+        _dispatch(tmp_path, tag, expected_by=FUTURE, tx_state=None, at=at)
+        facts = [("failed", {})] * len(before) + [("unknown", {"wire_sha256": wire, "wire_bytes": 9})]
+        if receipt:
+            facts.append(("received", {"received_bytes": 9, "received_sha256":
+                                       wire if receipt == "delivered" else "sha256:" + "b" * 64}))
+        emit_batch(tmp_path, [{"event_type": "transmission", "emitter": "t", "fleet": "f", "payload": {
+            "msg_id": "msg_" + tag * 16, "attempt_no": number, "carrier": "tmux", "destination": "ramanujan",
+            "state": state, **proof}} for number, (state, proof) in enumerate(facts, 1)])
+    rows = _tasks(tmp_path)
+    trouble = ["send_failed"] if before else ["never_activated"]
+    arrived = receipt == "delivered"
+    assert rows["asg_" + "d1" * 16]["attention_reason"] == ([] if arrived else trouble)
+    assert rows["asg_" + "d2" * 16]["attention_reason"] == (["stale_task"] if arrived else trouble)
+    threads = TestClient(create_app(tmp_path, package=source_package())).get("/api/channel").json()["data"]["threads"]
+    assert [thread["delivered"] for thread in threads] == [arrived] * 2
+
+
 def test_board_joins_canonical_task_delivery_not_only_dispatch_msg_id(tmp_path):
     """S5a-05: canonical delivery never writes assignments.dispatch_msg_id, so
     its failed send must still raise send_failed and fill the delivery field;
