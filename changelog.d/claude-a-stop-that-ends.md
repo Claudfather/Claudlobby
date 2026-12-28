@@ -1,0 +1,3 @@
+### Fixed — a stop ends although other Claude sessions wait for their person
+
+`bot stop`, `fleet stop` and an update wait until a bot has nothing running. They read that from the line under the bot's box, where Claude Code counts what still runs, such as "1 shell". On a computer where background sessions of the same login wait for their person, Claude Code also shows "← 1 agent" there, on every bot. That was taken for the bot's own work, so a stop never ended, although `--now` worked. The item with the arrow no longer counts. "1 shell", "2 background tasks" and "1 agent" without the arrow still do.
