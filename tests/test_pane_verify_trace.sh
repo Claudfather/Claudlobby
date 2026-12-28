@@ -170,6 +170,21 @@ for f in fold-wrapped.txt fold-tall.txt; do
     assert_eq "$f: held, for the trace and for the predicate" "held held" \
         "$(_pane_trace_candidate "$pane" "$payload") $real"
 done
+# An empty box holds nothing, whatever its hint or the line under it says. Text
+# typed in the form of a hint is held.
+rule=$(printf '\342\224\200%.0s' 1 2 3 4 5 6 7 8)
+printf '%s\n' '> Try "fix the short tests"' "$rule" "  footer" > "$TMPD/hint.txt"
+printf '%s\n' "> " "$rule" "  fix the short tests" > "$TMPD/under.txt"
+while IFS='|' read -r f payload want; do
+    pane=$(cat "$TMPD/$f")
+    if pane_holds_unsubmitted "$pane" "$payload"; then real=held; else real=not-held; fi
+    assert_eq "$f, $payload: $want, for the trace and for the predicate" "$want" \
+        "$(_pane_trace_candidate "$pane" "$payload") $real"
+done <<'EOF'
+hint.txt|fix the short tests|empty-box not-held
+under.txt|fix the short tests|empty-box not-held
+hint.txt|Try "fix the short tests"|held held
+EOF
 
 echo
 echo "TOTAL=$TOTAL PASS=$PASS FAIL=$FAIL"
