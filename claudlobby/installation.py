@@ -1277,11 +1277,13 @@ def sweep_roster(installation, snapshot, *, native_fleet=None):
             fields = {}
             for key, value in re.findall(
                     rb"(?m)^(?:export )?(BOT_SERVICE|BOT_ID|FLEET_NAME|TMUX_SOCKET|MANAGER_TMUX(?:_SOCKET)?)=(.*)$", raw):
-                if key in fields:
-                    raise ValueError()
                 if len(value) >= 2 and value[:1] in (b'"', b"'") and value[-1:] == value[:1]:
                     value = value[1:-1]
-                fields[key] = value.decode()
+                # The composer may repeat a bot env setting. The first assignment
+                # read by bot_conf_get and the last one sourced by bash must agree.
+                normalized = value.decode()
+                if fields.setdefault(key, normalized) != normalized:
+                    raise ValueError()
             label = fields.get(b"BOT_SERVICE", "")
             if label and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@:-]*", label):
                 raise ValueError()

@@ -147,6 +147,32 @@ def test_native_environment_refuses_foreign_git_config_before_child(git_native):
                                current=replace(current, config_fingerprint='f' * 64))
 
 
+@pytest.mark.parametrize("configured", ["manager", "stale"])
+def test_sweep_requires_repeated_manager_settings_to_agree(git_native, configured):
+    from claudlobby import active_config
+    from claudlobby.composer import compose_bot_conf
+    from claudlobby.config_plan import path_state
+    from claudlobby.installation import InstallationError, sweep_roster
+
+    root, package, snapshot = git_native
+    context = resolve_active_context(root=root, fleet="example", package=package)
+    worker = replace(context.fleet.bots["worker"], env={"MANAGER_TMUX": configured})
+    conf = context.paths.bot_runtime("worker") / "bot.conf"
+    conf.write_text(compose_bot_conf(worker, context.fleet, context.paths, cascade={}))
+    assert conf.read_text().count("export MANAGER_TMUX=") == 2
+    # Commit the new digest so refusal can only come from the settings themselves.
+    output = next(row for row in snapshot["owned_outputs"] if row["target"] == str(conf))
+    output["state"] = path_state(conf)["node"]
+    previous = snapshot["fingerprint"]
+    snapshot["fingerprint"] = active_config._fingerprint(snapshot)
+    active_config.publish_current_config(snapshot, installation=package.installation, expected_previous=previous)
+    if configured == "stale":
+        with pytest.raises(InstallationError, match="roster"):
+            sweep_roster(package.installation, snapshot)
+    else:
+        assert sweep_roster(package.installation, snapshot).teams["example"] == (root, ("manager", "worker"))
+
+
 def test_pulse_refuses_changed_manager_configuration_before_both_workers(git_native, monkeypatch):
     from claudlobby import fleet_pulse
 
