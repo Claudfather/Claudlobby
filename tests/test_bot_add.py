@@ -198,7 +198,11 @@ def test_what_the_bot_may_do_is_checked_again_on_the_final_render(tmp_path, monk
     _refused("plan_changed", bot_add.start_bot, package, "web-app", content, review)
     # The refusal closed its own record: the last update is the one on record, and nothing waits.
     after = read_update(case.installation)
-    after.pop("render_retirement")  # which files of its render went, noted before the addition began
+    retirement = after.pop("render_retirement")
+    proof = after.pop("retired_basis")
+    assert proof["publication"] == record["candidate_config"]["fingerprint"]
+    assert proof["request_id"] == record["request_id"]
+    assert proof["render"] == retirement["fingerprint"] == record["config_fingerprint"]
     assert _state(case) == before and after == record
     assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
 

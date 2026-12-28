@@ -197,6 +197,44 @@ def test_host_plan_probes_shared_vault_once_and_refreshes_next_request(staging_c
         assert all(argv[-1] == str(vault) for argv in calls)
 
 
+@pytest.mark.parametrize("change", ["account", "override", "missing", "installed"])
+def test_restore_requires_the_selected_account_and_installed_plugins(staging_case, change):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    text = manifest.read_text().replace("  manager:", "  plugins: {include_defaults: false, additional: [example@test]}\n  manager:")
+    if change == "account":
+        text = text.replace("additional: [example@test]", "additional: []").replace(
+            "    primary-manager:", "    primary-manager:\n      env: {CLAUDE_CONFIG_DIR: other}")
+    else:
+        if change == "override":
+            text = text.replace("    primary-manager:", '    primary-manager:\n      env: {FLEET_PLUGINS_REQUIRED: ""}')
+        folder = Path.home() / ".claude"
+        location = folder / "example"
+        _write(folder / "plugins/installed_plugins.json", json.dumps({"plugins": {
+            "example@test": [{"scope": "user", "installPath": str(location)}]}}))
+        if change != "missing":
+            _write(location / ".claude-plugin/plugin.json", '{"name": "example"}')
+    manifest.write_text(text)
+
+    def render():
+        return config_staging.render_git_configuration([case.paths], revision=case.package.source_revision,
+                                                       update_intent="settings")
+
+    if change == "installed":
+        level = case.paths.bot_runtime("primary-manager") / ".env"
+        _write(level, "EXAMPLE_KEY=first\n")
+        plan = render()
+        level.write_text("EXAMPLE_KEY=unrelated\n")
+        plan.check_inputs()
+        level.write_text("export CLAUDE_CONFIG_DIR='another'\n")
+        with pytest.raises(ConfigInputChanged, match="CLAUDE_CONFIG_DIR"):
+            plan.check_inputs()
+    else:
+        refusal = {"account": "CLAUDE_CONFIG_DIR", "override": "FLEET_PLUGINS_REQUIRED", "missing": "plugin"}
+        with pytest.raises(PlanError, match=refusal[change]):
+            render()
+
+
 def test_selected_account_plugins_are_frozen_as_plan_input(staging_case):
     account = Path.home() / ".claude" / "settings.json"
     _write(account, json.dumps({"enabledPlugins": {"telegram@claude-plugins-official": True}}))
@@ -1546,6 +1584,19 @@ def test_software_update_uses_published_declarations(staging_case, monkeypatch, 
     source.write_text(pending + "# later save\n")
     with pytest.raises(ConfigInputChanged, match="input changed"):
         plan.check_fresh()
+
+
+def test_settings_refuse_an_unverifiable_mount_before_publication(staging_case):
+    paths = staging_case.paths
+    parent = _write(Path.home() / "not-a-folder", "ordinary file")
+    source = paths.fleet_yaml
+    source.write_text(source.read_text().replace(
+        "  manager:", "  plugins: {include_defaults: false}\n  manager:").replace(
+        "primary-worker:\n", f"primary-worker:\n      mounts: {{files: '{parent}/reports'}}\n"))
+    with pytest.raises(ConfigInputChanged, match="mount destination"):
+        config_staging.render_git_configuration([paths], revision=staging_case.package.source_revision,
+                                                update_intent="settings")
+    assert not (paths.bot_runtime("primary-worker") / "mounts/files").is_symlink()
 
 
 @pytest.mark.parametrize("retarget", ["before", "outside", "after", "dangling"])

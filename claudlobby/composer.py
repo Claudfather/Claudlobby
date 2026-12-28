@@ -630,6 +630,15 @@ def _channel_plugins(channels: list[str]) -> list[str]:
     return plugins
 
 
+def required_plugins(bot: BotConfig, fleet: FleetConfig) -> list[str]:
+    """Fleet declarations followed by this bot's additional channel plugins."""
+    required = list(fleet.plugins.required)
+    for ref in _channel_plugins(bot.channels):
+        if ref not in required:
+            required.append(ref)
+    return required
+
+
 def account_dir(bot: BotConfig, fleet: FleetConfig) -> str:
     """The Claude config dir *bot* runs with, as the manifest spells it (often
     ``~/.claude``): its account's dir, else the fleet's default account. One
@@ -1385,14 +1394,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # Plugin sync — restore third-party plugins on session start. Union the
     # plugins this bot's channels pin (see _channel_plugins) so a cold box
     # installs them alongside the fleet's declared plugins.
-    plugins_required = list(fleet.plugins.required)
+    plugins_required = required_plugins(bot, fleet)
     if fleet.plugins.startup_policy not in ("manage", "verify-existing"):
         raise ValueError("plugins.startup_policy must be manage or verify-existing")
     if fleet.plugins.startup_policy == "verify-existing":
         lines.append("export FLEET_PLUGIN_STARTUP_POLICY=verify-existing")
-    for _chan_plugin in _channel_plugins(bot.channels):
-        if _chan_plugin not in plugins_required:
-            plugins_required.append(_chan_plugin)
     if plugins_required:
         if fleet.plugins.startup_policy == "manage":
             lines.append('export CLAUDE_CODE_SYNC_PLUGIN_INSTALL="1"')

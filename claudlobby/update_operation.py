@@ -11,6 +11,7 @@ import ast
 import base64
 import hashlib
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -27,10 +28,11 @@ from pathlib import Path
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
                                   preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
-from .config_install import prepare_publication, apply_publication, verify_authored_publication
+from .config_install import (prepare_publication, apply_publication, check_publication_targets,
+                             PublicationConflict, verify_authored_publication, verify_publication)
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
+from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
                          record_coverage, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
                          waited_words)
@@ -244,6 +246,47 @@ def _added_fleets(record, rendered, current, package):
     return sorted(added)
 
 
+def _check_selection(record, rendered, current, candidate):
+    """An approval covers one purpose and one published generation."""
+    from .config_evidence import compare_settings
+
+    intent, basis = record["update_intent"], record.get("publication_basis")
+    if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
+            or basis.get("publication") != current["fingerprint"]
+            or basis.get("revision") != current["revision"] or record["before"] != current["revision"]
+            or current["supervision"] != candidate["supervision"]):
+        raise UpdateError("the update differs from its selected publication")
+    if intent == "software":
+        if (rendered.effects.get("published_review") != basis
+                or rendered.effects["restart_notice"] is not basis["restart_notice"]
+                or any(current[key] != candidate[key] for key in ("fleets", "units", "identities"))):
+            raise UpdateError("a software update must keep the published settings and native enrollment")
+        compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True)
+    elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
+        raise UpdateError("a settings update must use this revision and the reviewed settings")
+    check_publication_targets(rendered, current)
+
+
+def _check_connectors(store, record, rendered):
+    """Read the selected release's launch rules without installing or warming its connectors."""
+    from .config_evidence import verify_connector_selection
+    from .git_update import _candidate_revision
+    from .standalone.resources import get_resources
+
+    source = store.work / ("candidate-" + record["request_id"])
+    if record.get("candidate_source") != str(source) or source.resolve() != source:
+        raise UpdateError("candidate source ownership changed")
+    _candidate_revision(store, source)
+    verify_connector_selection(rendered, get_resources(installation=store.installation, checkout=source, limit=None))
+
+
+def _check_declarations(store, rendered):
+    from .paths import unnamed_team_files
+
+    if unnamed_team_files(store.root, rendered.effects["fleet_manifests"].values()):
+        raise ConfigInputChanged("fleet declarations changed during review")
+
+
 def prepare_operation(store, rendered, adapter, install_directory, interpreter, request_id, *, initialize=False):
     """Prepare immutable inputs/dependencies; explicit initialization writes no schema here."""
     store._assert_locked()
@@ -263,26 +306,34 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     # Finalized before and stopped short of its next phase: what is asked of the `.env` levels was
     # asked then, and no later change of a switch refuses what was approved (#3401).
     approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
+    typed = existing is not None and existing["phase"] == "prepare" and "update_intent" in existing
+    if typed and (initialize or any(existing.get(key) is not None for key in
+                                   ("mission_edit", "addition_scope", "conversion_scope"))):
+        raise UpdateError("an update cannot combine a settings choice with another operation")
 
     def check_inputs(*, final=False):
         try:
             rendered.check_inputs()
-            if existing and existing.get("awaiting_review"):
+            if typed or existing and existing.get("awaiting_review"):
                 from .config import host_override_path
                 from .git_update import _held_switch_moved
-                from .paths import unnamed_team_files
 
                 # The file walk excludes switches. The switch check only knows the held fleets.
-                if final and _held_switch_moved(store, existing):
-                    del existing["awaiting_review"]
-                    store.save(existing)
+                if final and not approved and _held_switch_moved(store, existing):
+                    if existing.pop("awaiting_review", None):
+                        store.save(existing)
                     if existing.get("mission_edit") is not None:
                         raise MissionConflict("a switch changed during review; preview the change again")
                     raise UpdateError("a switch changed during review; continue to render again")
                 if os.path.abspath(host_override_path()) != rendered.effects.get("host_policy_path"):
                     raise UpdateError("select the original host policy in effects.host_policy_path or decline the render")
-                if unnamed_team_files(store.root, rendered.effects["fleet_manifests"].values()):
-                    raise ConfigInputChanged("fleet declarations changed during review")
+                if typed:
+                    _check_connectors(store, existing, rendered)
+                _check_declarations(store, rendered)
+                if typed and final:
+                    if read_current_config(store.root, installation=store.installation) != current:
+                        raise ConfigInputChanged("the selected publication changed during preparation")
+                    rendered.check_inputs()
         except ConfigInputChanged as exc:
             if existing and existing.pop("awaiting_review", None):
                 store.save(existing)
@@ -338,6 +389,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         raise UpdateError("native install directory differs from committed placement")
     candidate = snapshot_from_plan(rendered, store.installation, rendered.revision,
                                    identities=identities, supervision=placement)
+    if typed:
+        _check_selection(existing, rendered, current, candidate)
     # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
     edit = existing.get("mission_edit") if existing and not approved else None
     if edit and edit.get("kind") in {"projects", "settings", "bot"}:
@@ -382,7 +435,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         scope = consumer_scope(rows)
-        if existing and existing.get("awaiting_review"):
+        if typed and existing["update_intent"] == "software" and any(
+                row.get("kind") == "added" or row.get("switch") for row in rows):
+            raise UpdateError("a software update cannot change native enrollment")
+        if typed or existing and existing.get("awaiting_review"):
             # The held request already owns its target. Check the inputs again after the inventory.
             record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
                                             check_review_inputs=check_inputs)
@@ -525,22 +581,91 @@ def check_conversion_before_retirement(store, adapter):
     rendered.check_inputs()
     rows = freeze_service_intent(None, adapter, Path(record["native_install_directory"]),
                                  candidate_snapshot=record["candidate_config"], rendered=rendered, baseline=baseline)
+    _verify_native_scope(record, rows, "sealed conversion native intent changed since preview; original selector retained")
+
+
+# systemd appends the last invocation to ExecStart. A timer tick can change
+# this suffix during the idle wait without changing the approved command.
+_LAST_RUN = re.compile(
+    r" ; start_time=\[[^\]\n]*\] ; stop_time=\[[^\]\n]*\] ; pid=\d+ ; code=[\w()]+ ; status=[\w/+-]+ \}\Z")
+
+
+def _same_scheduled_command(before, after):
+    first, last = _LAST_RUN.search(before), _LAST_RUN.search(after)
+    return first is not None and last is not None and before[:first.start()] == after[:last.start()]
+
+
+def _verify_native_scope(record, rows, refusal):
     # Scheduled one-shots can finish while legacy EX drains. Use exactly the
     # stop owner's state rule, then compare every other binding byte unchanged.
     from copy import deepcopy
+    changed = ConfigInputChanged if "update_intent" in record else UpdateError
     rows = deepcopy(rows)
     for row in rows:
         original = record["consumers"].get(row["target"], {}).get("intent")
         if original is not None and original.get("scheduled") and row.get("scheduled"):
             if not native_state_matches(original, row["saved_native"]):
-                raise UpdateError("sealed conversion native intent changed since preview; original selector retained")
+                raise changed(refusal)
             row["saved_native"] = original["saved_native"]
             row["restore_native"] = original["restore_native"]
-            row["properties"] = [(key, dict(original["properties"])[key] if key == "ActiveState" else value)
-                                 for key, value in row["properties"]]
+            previous = dict(original["properties"])
+            row["properties"] = list(row["properties"])
+            for index, (key, value) in enumerate(row["properties"]):
+                if key == "ActiveState" or (
+                        key == "ExecStart" and row.get("manager") == "Linux" and "update_intent" in record
+                        and _same_scheduled_command(previous.get(key, ""), value)):
+                    row["properties"][index] = (key, previous[key])
     rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
-    if consumer_scope(rows) != record["scope"]:
-        raise UpdateError("sealed conversion native intent changed since preview; original selector retained")
+    if consumer_scope(rows) != record["scope"] or (
+            "update_intent" in record and [row["target"] for row in rows] != record["service_order"]):
+        raise changed(refusal)
+
+
+def verify_prepared_update(store, adapter):
+    """Recheck the frozen choice before dispatch and again after the common idle wait."""
+    try:
+        _verify_prepared_update(store, adapter)
+    except (ConfigInputChanged, UnitDriftError, PublicationConflict, SourceChanged):
+        from .git_update import _note_closing
+        record = store.load()
+        if record.get("update_intent") and untouched_update(record, dispatched="job_dispatch" in record):
+            _note_closing(store, record, "Reviewed inputs changed before stopping services.", refused=True)
+        raise
+
+
+def _verify_prepared_update(store, adapter):
+    record = _operation(store, "quiesce")
+    if "update_intent" not in record:
+        return
+    rendered = read_rendered(store.root, record["config_fingerprint"])
+    current = read_current_config(store.root, installation=store.installation, revision=record["before"])
+    candidate, placement = record["candidate_config"], current["supervision"]
+    _check_selection(record, rendered, current, candidate)
+    if not stops_begun(record):
+        manager, domain, *_ = _catalog(adapter.catalog())
+        if (manager, domain) != (placement["manager"], placement["domain"]):
+            raise ConfigInputChanged("native manager differs from the reviewed placement")
+        rows = freeze_service_intent(current, adapter, Path(placement["directory"]),
+                                     candidate_snapshot=candidate, rendered=rendered)
+        _verify_native_scope(record, rows, "native service intent changed since approval")
+    if read_registry_identity_bindings(rendered, package=adapter.package) != candidate["identities"]:
+        raise ConfigInputChanged("registered identities changed since approval")
+    store.verify_dependencies()
+    _check_connectors(store, record, rendered)
+    verify_publication(rendered, store, applied=False)
+    if not stops_begun(record):
+        from .standalone.update_job import observe_restart_notice
+        enrolled = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
+        if enrolled is not record["publication_basis"]["restart_notice"]:
+            raise ConfigInputChanged("restart notice enrollment changed since review")
+        # A pending launch or idle wait can outlast the original source receipt.
+        from .git_update import _source_receipt
+        _source_receipt(store.installation, expected=record["source_receipt"])
+        _check_declarations(store, rendered)
+        rendered.check_inputs()
+        if untouched_update(record):
+            from .git_update import _check_dispatch_decision
+            _check_dispatch_decision(store, record)
 
 
 def _fleets(root, record, package):
@@ -1001,7 +1126,15 @@ def _quiesce(store, adapter):
             conversion_baseline(store, adapter.package)
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
-    if not stops_begun(record):
+    if "update_intent" in record:
+        # An observed change permanently invalidates this approval, even if
+        # the original bytes are put back before the next continuation.
+        verify_prepared_update(store, adapter)
+        if not stops_begun(record):
+            _wait_for_all(store, adapter)
+            # The first look probes every bot, even when none was busy.
+            verify_prepared_update(store, adapter)
+    elif not stops_begun(record):
         # A first install has no bot to wait for, and a conversion's bots still run the older version.
         if record.get("initialize", False) or record.get("conversion_scope") is not None:
             _refuse_a_change(store, adapter)
@@ -1229,13 +1362,21 @@ def _drop_mode_bits(top, mask):
                 os.close(fd)
 
 
+def _check_committed(store, record):
+    current = read_current_config(store.root, installation=store.installation, revision=record["target"])
+    if current != record["candidate_config"]:
+        raise UpdateError("committed configuration differs from update")
+    if "update_intent" in record:
+        rendered = read_rendered(store.root, record["config_fingerprint"])
+        verify_publication(rendered, store, applied=True, committed=True)
+    return current
+
+
 def publish_operation(store):
     """Commit the effective snapshot before native restoration is admitted."""
     record = _operation(store, "environment", "publish", "commit", "restore")
     if record["phase"] == "restore":
-        current = read_current_config(store.root, installation=store.installation, revision=record["target"])
-        if current != record["candidate_config"]:
-            raise UpdateError("committed configuration differs from update")
+        _check_committed(store, record)
         return record
     if (not record["maintenance"] or not record["git_complete"]
             or not record["dependencies"].get("environment_complete")
@@ -1251,6 +1392,19 @@ def publish_operation(store):
     if record.get('conversion_scope') is not None:
         assert_conversion_retired(store)
     rendered = read_rendered(store.root, record['config_fingerprint'])
+    typed = "update_intent" in record
+    if typed:
+        store.verify_dependencies()
+        _check_connectors(store, record, rendered)
+        current = read_current_config(store.root, installation=store.installation)
+        candidate = record["candidate_config"]
+        if snapshot_from_plan(rendered, store.installation, record["target"], identities=current["identities"],
+                              supervision=current["supervision"]) != candidate:
+            raise UpdateError("the update no longer matches its approved configuration")
+        if record["phase"] == "commit":
+            verify_publication(rendered, store, applied=True, committed=current == candidate)
+        if current != candidate or record["phase"] != "commit":
+            _check_selection(record, rendered, current, candidate)
     if record['phase'] in {'environment', 'publish'}:
         record["phase"] = "publish"
         store.save(record)
@@ -1282,10 +1436,20 @@ def publish_operation(store):
     restore_private_modes(store.installation)
     install_launcher(store.installation, interpreter=interpreter)
     install_updater(store.installation, interpreter=interpreter)
+
+    def verify():
+        if typed:
+            verify_publication(rendered, store, applied=True)
+        else:
+            verify_authored_publication(rendered, store)
+
     edited = record.get("mission_edit") or added_bot(record)
-    verify = (lambda: verify_authored_publication(rendered, store)) if edited else None
     publish_current_config(record["candidate_config"], installation=store.installation,
-                           expected_previous=record["previous_config"], before_replace=verify)
+                           expected_previous=record["previous_config"], before_replace=verify if typed or edited else None)
+    if typed:
+        # An interrupted replace may already have committed the snapshot. The idempotent
+        # return skips before_replace, so prove the live generation before lifting the fence.
+        _check_committed(store, record)
     record = store.load()
     record.update(phase="restore", maintenance=False, config_committed=True)
     record_coverage(record, "committed")
@@ -1553,7 +1717,7 @@ def _finish(store, record, adapter):
     from .standalone.update_job import set_restart_notice
     try:
         said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
-                                  on=wanted["on"])
+                                  on=wanted["on"], preserve=record.get("update_intent") == "software")
     except Exception as exc:  # noqa: BLE001 - named in the record
         said = "failed: " + _reason(record, exc)
     record["restart_notice"] = {**wanted, "job": said}
@@ -1598,12 +1762,16 @@ def _ask_bots(store, adapter, current, keys):
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
-    current = read_current_config(store.root, installation=store.installation, revision=record["target"])
-    if not record.get("config_committed") or current != record["candidate_config"]:
+    if not record.get("config_committed"):
         raise UpdateError("restore requires the exact committed configuration")
+    current = _check_committed(store, record)
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
     if record["phase"] == "done":
+        if record.get("update_intent"):
+            # Re-enter native admission checks before retrying a failed start.
+            record["phase"] = "restore"
+            store.save(record)
         _not_asked_yet(store)
     def turn(key):
         row = record["consumers"][key]["intent"]
@@ -1635,5 +1803,7 @@ def restore_operation(store, adapter):
         record["restarted_notified"] = True
         store.save(record)  # the step below can be cut off as well, and they are told once
     _record_changed_teams(store, record, current)
+    if record.get("update_intent"):
+        _check_committed(store, record)
     _finish(store, record, adapter)
     return record

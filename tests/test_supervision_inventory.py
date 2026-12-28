@@ -1324,7 +1324,7 @@ def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, j
             path.chmod(0o644)
         if manager == "Linux":
             obs.properties[job.installed.name] = {"Id": job.target, "LoadState": "loaded", "ActiveState": "inactive",
-                "UnitFileState": "static", "FragmentPath": str(job.installed),
+                "UnitFileState": "enabled" if word == NOTICE else "static", "FragmentPath": str(job.installed),
                 "WorkingDirectory": str(installation.directory),
                 "Environment": "", "ExecStart": f"{{ path={executable} ; argv[]={executable} {word} ; }}",
                 "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": ""}
@@ -1344,9 +1344,10 @@ def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, j
         if command[0] == "systemctl":
             assert manager == "Linux"
             job = jobs[command[-1]]
+            file_state = obs.properties[job.target]["UnitFileState"]
             return subprocess.CompletedProcess(command, 0,
                 f"Id={job.target}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n"
-                f"UnitFileState=static\nFragmentPath={job.installed}\nControlGroup=\nMainPID=0\nControlPID=0\n", "")
+                f"UnitFileState={file_state}\nFragmentPath={job.installed}\nControlGroup=\nMainPID=0\nControlPID=0\n", "")
         if command[0] == "launchctl":
             assert manager == "Darwin"
             return subprocess.CompletedProcess(command, 0, {"manageruid": domain.split("/")[1],

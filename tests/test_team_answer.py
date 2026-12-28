@@ -128,10 +128,17 @@ class Team:
     def review(self, task, text, bot="reviewer", reassign=True):
         """The task goes to ``bot``, which reports ``text``; the lead then takes it back."""
         assigned = tasks.reassign(self.lead, str(uuid4()), task.task_id, bot_id=bot, reason="Review it")
-        who = self.reviewer if bot == "reviewer" else self.engineer
+        who = replace(self.lead, caller=self.lead.bots[bot])
         tasks.progress(who, str(uuid4()), assigned.assignment_id, ReportPayload("progress", summary=text),
                        route=_manager_route(who))
         return assigned
+
+    def join(self, bot, role):
+        """One more bot, with this role in the team's settings."""
+        actor = tasks.TaskActor(resolve_party(self.conn, "bot:example/" + bot, now="2026-12-12T00:00:00Z",
+                                              fleet_uid=self.lead.fleet_uid), "bot:example/" + bot)
+        self.lead.context.fleet.bots[bot] = BotConfig(bot, bot, [], role=role)
+        self.lead, self.human = (replace(ctx, bots={**ctx.bots, bot: actor}) for ctx in (self.lead, self.human))
 
     def report(self, task, text):
         """The reviewer's next report on the assignment it holds."""
@@ -221,6 +228,57 @@ def test_a_note_without_a_clear_verdict_is_unclear_and_the_newest_report_wins(te
     team.report(task, "APPROVE " + commit + "\n" + "z" * 600)
     review = team.plan(permission).card["review"]
     assert review["verdict"] == "approve" and len(review["text"]) == 400
+
+
+def test_a_checker_counts_by_its_role_whatever_it_is_called(team):
+    del team.lead.context.fleet.bots["reviewer"]
+    team.join("prue", "reviewer")
+    team.join("remy", "adviser")
+    task = team.task()
+    commit = team.commit("task/shop-page")
+    team.review(task, f"APPROVE {commit} looks fine to me", bot="remy")
+    permission = team.ask_merge(task, "task/shop-page", commit)
+    assert team.plan(permission).card["review"]["state"] == "none"
+    team.review(task, f"APPROVE {'0' * 40} was the one before", bot="prue")
+    permission = team.ask_merge(task, "task/shop-page", commit)
+    assert team.plan(permission).card["review"]["state"] == "none"
+    team.review(task, f"APPROVE {commit} - static pages match the brief", bot="prue")
+    review = team.plan(team.ask_merge(task, "task/shop-page", commit)).card["review"]
+    assert (review["state"], review["by"], review["verdict"]) == ("found", "prue", "approve")
+    assert review["text"] == f"APPROVE {commit} - static pages match the brief"
+
+
+def test_of_two_checkers_the_one_that_asks_for_changes_is_told_until_it_agrees(team):
+    team.join("prue", "reviewer")
+    team.join("rhea", "reviewer")
+    task = team.task()
+    commit = team.commit("task/shop-page")
+
+    def told(bot, words):
+        team.review(task, words.format(commit), bot=bot)
+        review = team.plan(team.ask_merge(task, "task/shop-page", commit)).card["review"]
+        return review["by"], review["verdict"]
+    assert told("rhea", "APPROVE {}") == ("rhea", "approve")
+    assert told("prue", "CHANGES {} one price is wrong") == ("prue", "changes")
+    assert told("rhea", "APPROVE {} still fine") == ("prue", "changes")
+    assert told("prue", "APPROVE {} fixed") == ("prue", "approve")
+    assert told("rhea", "I looked at {} again") == ("rhea", "unclear")
+
+
+def test_the_bot_that_asks_for_the_merge_is_no_checker_of_it(team):
+    team.lead.context.fleet.bots["manager"] = replace(team.lead.context.fleet.bots["manager"], role="reviewer")
+    task = team.task()
+    commit = team.commit("task/shop-page")
+    team.review(task, f"APPROVE {commit}", bot="manager")
+    permission = team.ask_merge(task, "task/shop-page", commit)
+    assert team.plan(permission).card["review"]["state"] == "none"
+
+
+@pytest.mark.parametrize(("role", "state"), [(None, "found"), ("worker", "found"), ("reviewer", "found"), ("engineer", "none")])
+def test_a_bot_called_reviewer_counts_unless_it_was_given_another_role(team, role, state):
+    team.lead.context.fleet.bots["reviewer"] = BotConfig("reviewer", "reviewer", [], role=role)
+    _, _, permission = _merge_request(team, "APPROVE {commit}")
+    assert team.plan(permission).card["review"]["state"] == state
 
 
 def test_a_fleet_without_a_reviewer_bot_reads_none(team):

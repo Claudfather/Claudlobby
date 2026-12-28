@@ -145,6 +145,11 @@ render. ``state/heavy-slot/run-lines`` sets the values and bounds of the stop li
 every plain ``run`` is watched by, on by default at 3800 MiB and off only by the
 line ``stop = off`` (``name = value``; RUN_LINES), and a file it cannot read, or
 whose values break its bounds, refuses every plain run.
+``state/heavy-slot/hold`` is a host hold (#2160), which the operator sets with
+``claudlobby host hold set`` and which ends by itself: while it stands, the hook
+refuses every run of a heavy tool, a targeted one too, and ``run`` refuses at 75,
+both with one sentence that names only when it ends. A file that does not read
+holds until 60 minutes after its own time. A run under way is left alone.
 ``state/heavy-slot/render-record`` is the render
 profile's record of kills and hold lifts, one JSON object per line; a file it
 cannot read refuses every render too. The environment's HEAVY_SLOT_TICKET_IDLE_S overrides
@@ -174,12 +179,14 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
 EX_TEMPFAIL = 75  # every slot is taken, or a render's start line does not hold: retry later
 EX_STOPPED = 79  # the wrapper stopped its job at a stop line (or a render at its time limit)
@@ -1008,6 +1015,28 @@ def heavy_family(argv: List[str]) -> bool:
     return _classify(_toks(argv), lenient=True) is not None
 
 
+def _held_label(args: List[Tok]) -> Optional[str]:
+    """What a host hold refuses of one command (#2160): what the slot gates, and the
+    test and build runs it lets through, which name their files or watch. A question
+    about a tool (its version, its help, a list of its tests) is no run."""
+    label = _classify(args, lenient=False)
+    if label:
+        return label
+    label = _classify(args, lenient=True)
+    if label is None or not (label in ("pytest", "vitest")
+                             or label.split()[-1].startswith(("test", "build"))):
+        return None
+    job = _strip_runners(args)
+    words = {a.value for a in job}
+    if words & {"--version", "--help", "-h"}:
+        return None
+    if label == "vitest":
+        names = [(_base(a) or "").split("@")[0] for a in job]
+        if "-v" in words or any(a == "vitest" and b in ("list", "init") for a, b in zip(names, names[1:])):
+            return None
+    return label
+
+
 # --- the rewrite ---------------------------------------------------------------
 
 def _shell_string(words: List[Word]) -> Optional[Word]:
@@ -1042,7 +1071,8 @@ def _flock_c_string(words: List[Word]) -> Optional[Word]:
 
 
 def _insertions(command: str, base: int = 0, ctx: Tuple[str, ...] = (),
-                labels: Optional[List[str]] = None) -> List[Tuple[int, Tuple[str, ...]]]:
+                labels: Optional[List[str]] = None,
+                held: bool = False) -> List[Tuple[int, Tuple[str, ...]]]:
     """Where the wrapper goes: (offset of each heavy command's first word, the
     tuple of enclosing `bash -c` quote characters from outermost to innermost).
     `labels`, when given, gets each heavy command's label, in command order.
@@ -1086,7 +1116,7 @@ def _insertions(command: str, base: int = 0, ctx: Tuple[str, ...] = (),
                 (raw[0] == raw[-1] == "'" and "'" not in inner)
                 or (raw[0] == raw[-1] == '"' and not any(ch in inner for ch in '\\$`"')))
             if maps:  # the string's value is its text, so offsets carry over
-                out += _insertions(inner, base + string.start + 1, ctx + (raw[0],), labels)
+                out += _insertions(inner, base + string.start + 1, ctx + (raw[0],), labels, held)
             elif _HEAVY_WORD.search(raw):
                 raise Unsure("a shell -c string the matcher cannot map")
             continue
@@ -1098,11 +1128,12 @@ def _insertions(command: str, base: int = 0, ctx: Tuple[str, ...] = (),
                     (raw[0] == raw[-1] == "'" and "'" not in inner)
                     or (raw[0] == raw[-1] == '"' and not any(ch in inner for ch in '\\$`"')))
                 if maps:
-                    out += _insertions(inner, base + fstr.start + 1, ctx + (raw[0],), labels)
+                    out += _insertions(inner, base + fstr.start + 1, ctx + (raw[0],), labels, held)
                 elif _HEAVY_WORD.search(raw):
                     raise Unsure("a flock -c string the matcher cannot map")
                 continue
-        label = _classify([Tok(w.value, w.raw) for w in words], lenient=False)
+        tokens = [Tok(w.value, w.raw) for w in words]
+        label = _held_label(tokens) if held else _classify(tokens, lenient=False)
         if label:
             out.append((base + first.start, ctx))
             if labels is not None:
@@ -1130,11 +1161,13 @@ def _escape_for_ctx(wrapper: str, ctx: Tuple[str, ...]) -> str:
     return w
 
 
-def gate(command: str, wrapper: str, labels: Optional[List[str]] = None) -> Optional[str]:
+def gate(command: str, wrapper: str, labels: Optional[List[str]] = None,
+         held: bool = False) -> Optional[str]:
     """The command with `wrapper` in front of each heavy command in it, or
     None when there is none; `labels`, when given, gets each one's label, as the
-    wrapper's record names it. Raises Unsure for a construct it does not parse."""
-    points = sorted(set(_insertions(command, labels=labels)), reverse=True)
+    wrapper's record names it. `held`: a host hold stands, so a run the slot lets
+    through counts too. Raises Unsure for a construct it does not parse."""
+    points = sorted(set(_insertions(command, labels=labels, held=held)), reverse=True)
     if not points:
         return None
     for p, ctx in points:
@@ -1163,9 +1196,15 @@ def _root() -> Path:
     return Path(env)
 
 
-def slot_dir() -> Path:
-    d = os.environ.get("HEAVY_SLOT_DIR")
-    return Path(d) if d else _root() / "state" / "heavy-slot"
+def slot_dir(root: Optional[Path] = None) -> Path:
+    """The host's slot directory: under `root` where a command was given one, else
+    as the environment names it."""
+    if root is None:
+        d = os.environ.get("HEAVY_SLOT_DIR")
+        if d:
+            return Path(d)
+        root = _root()
+    return root / "state" / "heavy-slot"
 
 
 def slot_count(d: Path):
@@ -1184,6 +1223,136 @@ def slot_count(d: Path):
     if not 1 <= n <= 8:
         return 1, f"default: {f} holds {n}, outside 1-8"
     return n, str(f)
+
+
+# --- the host hold (#2160) -----------------------------------------------------
+# One file the operator sets (`claudlobby host hold set`): while it stands, no new
+# heavy run starts that asks this host's slot. It ends by itself. The reader and the
+# writer of the file are both here, and the two commands load them.
+
+HOLD_FILE = "hold"
+HOLD_TIME = "%Y-%m-%dT%H:%M:%SZ"
+HOLD_DEFAULT_MIN = 60  # a hold's length where none is named, and an odd file's
+HOLD_MAX_MIN = 1440
+HOLD_AHEAD_S = 300  # a clock may be set back this far; a time further ahead has not come yet
+HOLD_MAX_BYTES = 8192
+
+
+class Hold(NamedTuple):
+    standing: bool  # the clock is inside it
+    until: float  # when it ends
+    entry: Optional[dict]  # reason, set_by, set_at, until; None for a file that does not read
+
+
+def _read_hold(f: Path) -> Optional[dict]:
+    """The file's four fields, or None for anything else. It is opened only as a
+    regular file, and read no further than HOLD_MAX_BYTES."""
+    try:
+        fd = os.open(f, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, HOLD_MAX_BYTES + 1)
+        if len(raw) > HOLD_MAX_BYTES:
+            return None
+        rec = json.loads(raw.decode("utf-8"))
+        entry = {"reason": rec["reason"], "set_by": rec["set_by"]}
+        for key in ("set_at", "until"):
+            entry[key] = float(calendar.timegm(time.strptime(rec[key], HOLD_TIME)))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+    if not (isinstance(entry["reason"], str) and isinstance(entry["set_by"], str) and entry["set_by"]
+            and 0 < entry["until"] - entry["set_at"] <= HOLD_MAX_MIN * 60):
+        return None
+    return entry
+
+
+def host_hold(d: Path, now: Optional[float] = None) -> Optional[Hold]:
+    """The hold in `d` as every door reads it, or None where there is no file. A file
+    that does not read (empty, not this JSON, a folder, a link, a pipe) holds until
+    HOLD_DEFAULT_MIN after its own time: someone meant a hold, and a mistake does not
+    last. A time further ahead of the clock than HOLD_AHEAD_S has not come yet."""
+    f = d / HOLD_FILE
+    try:
+        found = os.lstat(f)
+    except OSError:
+        return None  # no file, or a folder that cannot be looked into: no time to end a hold by
+    now = time.time() if now is None else now
+    entry = _read_hold(f) if stat.S_ISREG(found.st_mode) else None
+    since, until = ((found.st_mtime, found.st_mtime + HOLD_DEFAULT_MIN * 60) if entry is None
+                    else (entry["set_at"], entry["until"]))
+    return Hold(since - HOLD_AHEAD_S <= now < until, until, entry)
+
+
+def write_host_hold(d: Path, reason: str, by: str, minutes: int, now: float) -> float:
+    """Put a hold in place, whole or not at all: a reader finds the old file or the
+    new one. Returns when it ends."""
+    since = int(now)
+    until = since + minutes * 60
+    rec = {"reason": reason, "set_by": by, "set_at": _now_iso(since), "until": _now_iso(until)}
+    d.mkdir(parents=True, exist_ok=True)
+    fd, scrap = tempfile.mkstemp(prefix=HOLD_FILE + ".", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(scrap, d / HOLD_FILE)
+    except BaseException:
+        os.unlink(scrap)
+        raise
+    return until
+
+
+def hold_when(epoch: float, now: float) -> str:
+    """A hold's time as a person reads it: the clock, with the date on another day."""
+    try:
+        at, today = time.localtime(epoch), time.localtime(now)
+    except (OverflowError, ValueError, OSError):
+        return "?"
+    return time.strftime("%H:%M" if at[:3] == today[:3] else "%Y-%m-%d %H:%M", at)
+
+
+def _refuse_held(hold: Hold, shape: str, profile: Optional[str] = None) -> str:
+    """Record a run a host hold refused and give its text: our words and a time made
+    here. Nothing from the file goes into either."""
+    data = {"where": "host_hold", "shape": shape, "until": _now_iso(hold.until)}
+    if profile:
+        data["profile"] = profile
+    _emit("heavy_slot_refused", data)
+    return (f"heavy-slot: NOT RUN: a host hold on heavy jobs stands until "
+            f"{hold_when(hold.until, time.time())}, so nothing was started.")
+
+
+def _plain(text: str) -> str:
+    """Free text from the hold file as one line a terminal can take."""
+    return "".join(c if c.isprintable() else " " for c in text)[:COMMAND_CAP]
+
+
+def _hold_status(hold: Optional[Hold], operator: bool, disabled: bool,
+                 now: float) -> Tuple[Optional[dict], str]:
+    """(what `status --json` holds of the host hold, its line). The reason, who set it
+    and since when are for the operator only."""
+    if hold is None:
+        return None, ""
+    entry = hold.entry
+    info = {"standing": hold.standing, "readable": entry is not None, "until": _now_iso(hold.until)}
+    told = ""
+    if operator and entry is not None:
+        info.update(reason=entry["reason"], set_by=entry["set_by"], set_at=_now_iso(entry["set_at"]))
+        told = (f", set by {_plain(entry['set_by'])} at {hold_when(entry['set_at'], now)}: "
+                f"{_plain(entry['reason'])}")
+    if not hold.standing:
+        if hold.until <= now:
+            return info, f"host hold: ended at {hold_when(hold.until, now)}{told}"
+        return info, f"host hold: dated ahead of this clock, so it does not stand yet{told}"
+    odd = "" if entry is not None else " (the hold file does not read)"
+    off = "; the hook is off, so only an explicit run is held" if disabled else ""
+    return info, f"HOST HOLD: no new heavy run starts until {hold_when(hold.until, now)}{odd}{told}{off}"
 
 
 def boot_id() -> str:
@@ -4420,6 +4589,13 @@ def _syntax_ok(command: str) -> bool:
         return False
 
 
+def _deny(reason: str) -> str:
+    """The hook's answer that stops a tool call before it runs."""
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                              "permissionDecision": "deny",
+                                              "permissionDecisionReason": reason}})
+
+
 def cmd_hook() -> int:
     try:
         payload = json.loads(sys.stdin.read())
@@ -4435,23 +4611,24 @@ def cmd_hook() -> int:
     d = slot_dir()
     if (d / "disabled").exists():
         return 0
+    hold = host_hold(d)
+    held = hold is not None and hold.standing
     wrapper = shlex.quote(str(Path(__file__).resolve())) + " run --"
     labels: List[str] = []
     try:
-        rewritten = gate(command, wrapper, labels)
+        rewritten = gate(command, wrapper, labels, held=held)
     except Unsure as why:
         _emit("heavy_slot_unparsed", {"reason": str(why), "shape": _shape_text(command)})
         return 0
     if rewritten is None:
         return 0
+    if held:  # nothing is rewritten and the slot is not asked
+        print(_deny(_refuse_held(hold, _shape_text(command))))
+        return 0
     n, _ = slot_count(d)
     got, slots, mine, order, why, _ = _decide(d, n, labels[0], take=False)
     if got is None:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": _refuse(d, "hook", _shape_text(command), n, slots,
-                                                mine, order, why)}}))
+        print(_deny(_refuse(d, "hook", _shape_text(command), n, slots, mine, order, why)))
         return 0
     if not _syntax_ok(rewritten) and _syntax_ok(command):
         _emit("heavy_slot_unparsed", {"reason": "the rewrite does not parse",
@@ -4630,6 +4807,14 @@ def cmd_run(args: List[str]) -> int:
               f"on Linux only, as a render runs on Linux only (this host: {sys.platform})",
               file=sys.stderr)
         return EX_REFUSED
+    if profile == "render" or heavy_family(argv):
+        try:
+            hold = host_hold(slot_dir())
+        except NoDataRoot:
+            hold = None  # no host state to read; the run is refused for that further on
+        if hold is not None and hold.standing:  # before anything starts, the render's proxy too
+            print(_refuse_held(hold, shape, profile), file=sys.stderr)
+            return EX_TEMPFAIL
     if profile == "render" or browser:
         # A render, or a browser the hook sent through plain run: held to its page.
         try:
@@ -4979,8 +5164,10 @@ def cmd_status(args: List[str]) -> int:
     except LinesError as e:
         run_info = {"error": str(e)}
         run_line = f"run line: NOT ARMED: {e}, so every plain heavy run refuses"
+    # A bot session is told apart as lift-hold tells it: by the bot's name in its environment.
+    host, host_line = _hold_status(host_hold(d, now), not _identity()[1], disabled, now)
     if "--json" in args:
-        print(json.dumps({"dir": str(d), "slots_configured": n, "source": source,
+        print(json.dumps({"dir": str(d), "slots_configured": n, "source": source, "host_hold": host,
                           "disabled": disabled, "queue_off": queue_off,
                           "queue_lock_held": lock_held, "ticket_idle_s": idle,
                           "slots": [{"slot": s, "held": h, "record": _public(r)} for s, h, r in slots],
@@ -4993,6 +5180,8 @@ def cmd_status(args: List[str]) -> int:
     if disabled:
         print(f"DISABLED: {d / 'disabled'} exists, so the hook passes every call through; "
               "remove it to gate again")
+    if host_line:
+        print(host_line)
     if queue_off:
         print(f"QUEUE OFF: {d / 'no-queue'} exists, so every caller decides on the slots "
               "alone; remove it to queue again")

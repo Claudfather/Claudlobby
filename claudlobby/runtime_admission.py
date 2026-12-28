@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,38 @@ if TYPE_CHECKING:
     from .standalone.installation import Installation
 
 RESIDENT_UNIT_PHASES = {"plane-daemon": "ingest"}
+
+
+def verify_required_plugins(account: Path, required, directory: Path) -> None:
+    """Use the same read-only account and artifact check at preparation and startup."""
+    if not required:
+        return
+    ref = None
+    try:
+        plugins = json.loads((account / "plugins/installed_plugins.json").read_bytes())["plugins"]
+        if not isinstance(plugins, dict):
+            raise ValueError()
+        for ref in required:
+            entries = plugins.get(ref)
+            if not isinstance(entries, list):
+                raise ValueError()
+            available = False
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError()
+                scope = entry.get("scope")
+                if scope != "user" and not (scope in ("project", "local") and entry.get("projectPath") == str(directory)):
+                    continue
+                location = entry.get("installPath")
+                if isinstance(location, str) and Path(location).is_absolute():
+                    manifest = json.loads((Path(location) / ".claude-plugin/plugin.json").read_bytes())
+                    if isinstance(manifest, dict) and manifest.get("name") == ref.split("@", 1)[0]:
+                        available = True
+            if not available:
+                raise ValueError()
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        name = f" {ref}" if isinstance(ref, str) and re.fullmatch(r"[\w-]+@[\w-]+", ref) else ""
+        raise ValueError(f"required plugin{name} unavailable for the selected account") from exc
 
 
 def wrap_unit_argv(environment: dict[str, str], *, unit: str, phase: str,

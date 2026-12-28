@@ -4,6 +4,7 @@ It is on by default and switched off in this host's own settings, like the other
 unit in or takes it away, so off means that the unit is gone and stays gone."""
 import json
 import os
+import plistlib
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ import pytest
 from claudlobby import (composer, config_staging, git_update as updater, host_job_operations, nothing_to_do, update_entry,
                         update_operation)
 from claudlobby.standalone import update_job
-from claudlobby.standalone.supervisor import ExecStart, PropertyRead, SupervisorRefused, UnitState
+from claudlobby.standalone.supervisor import ExecStart, JobEffect, PropertyRead, SupervisorRefused, UnitState
 from claudlobby.__main__ import main
 from claudlobby.config import load_all_host_jobs, load_host_jobs
 from claudlobby.git_update import UpdateError
@@ -121,15 +122,18 @@ class Computer:
         return ExecStart(str(self.updater), (str(self.updater), self.job.word), False)
 
     def unit_state(self, file, target):
-        return UnitState("enabled", "loaded", "inactive")
+        if not self.job.installed.exists():
+            return UnitState("not-found", "not-found", "inactive")
+        return UnitState("enabled" if self.wanted.is_symlink() else "disabled", "loaded", "inactive")
 
     def properties(self, target):
         assert target == self.job.target
         there = self.job.installed.is_file()
+        enrollment = "enabled" if self.wanted.is_symlink() else "disabled"
         argv = [str(self.updater), self.job.word]
         props = "\n".join(f"{key}={value}" for key, value in {
             "Id": self.job.target, "LoadState": "loaded" if there else "not-found", "ActiveState": "inactive",
-            "UnitFileState": "enabled" if there else "", "FragmentPath": self.job.installed if there else "",
+            "UnitFileState": enrollment if there else "", "FragmentPath": self.job.installed if there else "",
             "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": "",
             "WorkingDirectory": self.installation.directory if there else "", "Environment": "",
             "ExecStart": f"{{ path={argv[0]} ; argv[]={' '.join(argv)} ; }}" if there else ""}.items())
@@ -138,6 +142,9 @@ class Computer:
 
     def set(self, on):
         return update_job.set_restart_notice(self.installation, self, self.units, on=on)
+
+    def observe(self):
+        return update_job.observe_restart_notice(self.installation, self, self.units)
 
     def told(self):
         """What the service manager was told since the last look."""
@@ -166,6 +173,108 @@ def test_on_puts_the_unit_in_for_the_next_start_of_the_computer(computer):
     before = [path.stat().st_ino for path in computer.files()]
     assert computer.set(True) == "in place"
     assert [path.stat().st_ino for path in computer.files()] == before, "a second update writes nothing anew"
+    assert computer.told() == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_cut_after_writing_the_file_leaves_a_disabled_unit_to_reconcile(computer, on):
+    assert computer.observe() is False
+    update_job._publish_missing(computer.job.installed, computer.job.content)
+    assert computer.observe() is None and not computer.wanted.is_symlink() and computer.told() == []
+    computer.set(on)
+    assert computer.observe() is on and computer.job.installed.exists() is on
+    assert computer.wanted.is_symlink() is on
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_lost_reply_after_the_native_change_never_repeats_it(computer, monkeypatch, on):
+    computer.set(not on)
+    computer.told()
+    change = computer.set_restart_notice
+
+    def lose_reply(*args, **kwargs):
+        assert change(*args, **kwargs).outcome == ("enabled" if on else "removed")
+        return JobEffect(True, None)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(computer, "set_restart_notice", lose_reply)
+        with pytest.raises(UpdateError, match="outcome unknown"):
+            computer.set(on)
+    assert computer.told() and computer.observe() is on
+    assert computer.set(on) == ("in place" if on else "off")
+    assert computer.told() == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_an_acknowledgement_without_the_effect_is_incomplete(computer, monkeypatch, on):
+    computer.set(not on)
+    acknowledged = JobEffect(True, "enabled" if on else "removed")
+    monkeypatch.setattr(computer, "set_restart_notice", lambda *_args, **_kwargs: acknowledged)
+    with pytest.raises(UpdateError, match="did not reach"):
+        computer.set(on)
+    assert computer.observe() is (None if on else True)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_software_never_repairs_late_notice_drift(computer, on):
+    computer.set(not on)
+    computer.told()
+    with pytest.raises(UpdateError, match="enrollment changed"):
+        update_job.set_restart_notice(computer.installation, computer, computer.units, on=on, preserve=True)
+    assert computer.told() == [] and computer.observe() is not on
+
+
+@pytest.mark.parametrize("state", ["enabled-runtime", "enabled"])
+def test_unproved_or_changing_enablement_never_licenses_removal(computer, monkeypatch, state):
+    update_job._publish_missing(computer.job.installed, computer.job.content)
+    properties = computer.properties
+
+    def conflicting(target):
+        answer = properties(target)
+        return answer._replace(stdout=answer.stdout.replace("disabled", state))
+
+    monkeypatch.setattr(computer, "properties", conflicting)
+    if state == "enabled-runtime":
+        monkeypatch.setattr(computer, "unit_state", lambda *_: UnitState(state, "loaded", "inactive"))
+    with pytest.raises(UpdateError, match="enablement"):
+        computer.set(False)
+    assert computer.files() and computer.told() == []
+
+
+def test_a_missing_file_does_not_prove_the_job_is_gone(computer, monkeypatch):
+    monkeypatch.setattr(computer, "unit_state", lambda *_: UnitState("enabled", "loaded", "inactive"))
+    with pytest.raises(UpdateError, match="absence"):
+        computer.set(False)
+    assert computer.told() == []
+
+
+def test_launchd_needs_the_right_loaded_registration_and_no_disabled_override(computer, monkeypatch):
+    from tests.test_supervision_inventory import observed_print
+
+    domain = f"gui/{os.getuid()}"
+    job = update_job.update_job_definition(computer.installation, manager="Darwin", domain=domain,
+                                           install_directory=computer.units, word=update_job.RESTART_NOTICE)
+    update_job._publish_missing(job.installed, job.content)
+    source = {**plistlib.loads(job.content), "EnvironmentVariables": {}}
+    listing = f"manager\tDarwin\ndomain\t{domain}\ndirectory\t{computer.units}\nPID\tStatus\tLabel\n"
+    disabled = {}
+    state = UnitState("unchanged", "unloaded", "inactive")
+    monkeypatch.setattr(computer, "catalog", lambda: listing)
+    monkeypatch.setattr(computer, "disabled", lambda _: disabled, raising=False)
+    monkeypatch.setattr(computer, "unit_state", lambda *_: state)
+    assert computer.observe() is None
+    listing += f"-\t0\t{job.installed.stem}\n"
+    state = UnitState("unchanged", "loaded", "inactive")
+    printed = observed_print(job.target, source, job.installed, active=False).replace("gui/501 [", domain + " [")
+    monkeypatch.setattr(computer, "properties", lambda _: PropertyRead(0, printed, ""))
+    assert computer.observe() is True
+    printed = printed.replace(job.word, "_run")
+    with pytest.raises(UpdateError, match="verified"):
+        computer.set(False)
+    disabled[job.installed.stem] = "disabled"
+    with pytest.raises(UpdateError, match="disabled native override"):
+        computer.set(True)
+    assert job.installed.read_bytes() == job.content and computer.told() == []
 
 
 def test_off_takes_the_unit_away_and_a_later_update_leaves_it_away(computer):
@@ -353,9 +462,15 @@ def test_an_update_that_left_a_unit_down_leaves_the_notice_as_it_was(tmp_path, m
     assert record["health_errors"] == {} and notice.exists() is then
 
 
-def test_a_run_that_is_cut_off_before_the_notice_leaves_a_finished_update(tmp_path, monkeypatch):
-    """What puts it in then is the next update, and `host update apply` begins one for it."""
-    case, notice, _request = _set_up(tmp_path, monkeypatch)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_run_that_is_cut_off_before_the_notice(tmp_path, monkeypatch, legacy):
+    """Old records retry on the next update. New ones keep the request until the job is confirmed."""
+    case, notice, request = _set_up(tmp_path, monkeypatch)
+    if legacy:
+        path = case.root / "state/update.json"
+        old = json.loads(path.read_bytes())
+        del old["notice_recovery"]
+        path.write_text(json.dumps(old))
 
     class Cut(BaseException):
         pass
@@ -367,6 +482,15 @@ def test_a_run_that_is_cut_off_before_the_notice_leaves_a_finished_update(tmp_pa
         with pytest.raises(Cut):
             case.run_job()
     record = updater.read_update(case.installation)
+    if not legacy:
+        assert not updater.healthy_done(record) and not notice.exists()
+        assert "notice is incomplete" in updater._restart_notice_failed(record)
+        with pytest.raises(updater.UpdateError, match="original request"):
+            updater.apply_or_continue(case.installation, target=case.add_target())
+        assert updater.read_update(case.installation) == record
+        done = updater.apply_or_continue(case.installation, expected_request_id=request)["update"]
+        assert updater.healthy_done(done) and notice.is_file() and done["request_id"] == request
+        return
     assert updater.healthy_done(record) and not notice.exists()
     assert updater._restart_notice_failed(record).endswith(
         "could not be put in: the update was cut off before that. The next update tries again.")

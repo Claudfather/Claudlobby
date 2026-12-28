@@ -15,17 +15,40 @@ import threading
 import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
+                         _notice_incomplete, healthy_done,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .standalone.installation import read_installation
 
 
-def _retire_completed_render(store):
+def _retire_completed_render(store, adapter=None, *, require_basis=False):
     """Persist exact cleanup intent before removing completed owned render files."""
     store._assert_locked()
     record = store.load()
-    if record is None or record["phase"] != "done" or record.get("health_errors"):
+    if record is None or _pending(record):
         raise UpdateError("pending update render must be retained")
+    # Save this generation's evidence in the same write as the retirement
+    # intent. An interrupted retirement must never depend on a deleted blob.
+    # An earlier stage error cannot confer proof, even when retirement clears it.
+    if (healthy_done(record) and not record.get("render_retirement")
+            and (store.work / "render").exists() and adapter is not None):
+        from .active_config import read_current_config
+        from .config_plan import read_rendered
+        from .config_staging import _publication_basis
+        from .standalone.update_job import observe_restart_notice
+
+        rendered = read_rendered(store.root, record["config_fingerprint"])
+        proof = rendered.effects.get("settings_proof")
+        previous_notice = record.get("restart_notice") or {}
+        if proof and all(proof.values()) and (require_basis or previous_notice.get("job") in {"off", "in place"}):
+            current = read_current_config(store.root, installation=store.installation)
+            enrolled = observe_restart_notice(store.installation, adapter, Path(record["native_install_directory"]))
+            record["retired_basis"] = _publication_basis(
+                store.installation, current, record, restart_notice_enrolled=enrolled)
+    if require_basis:
+        basis = record.get("retired_basis" if record.get("config_committed") else "publication_basis")
+        if not basis:
+            raise UpdateError("published settings unknown: no verified previous render")
     _retire_render(store, record, record["config_fingerprint"], "completed")
 
 
@@ -221,6 +244,20 @@ def _authorize_conversion(store, package):
                                  'evidence': baseline.evidence}}
 
 
+def _verify_notice(store, record, current):
+    """An interrupted last effect belongs to the exact committed generation."""
+    from .config_plan import read_rendered
+
+    rendered = read_rendered(store.root, record["config_fingerprint"])
+    if (not record.get("finalized") or not record.get("git_complete") or record["maintenance"]
+            or record.get("candidate_config") != current or rendered.revision != current["revision"]
+            or record["target"] != current["revision"] or not record.get("job_dispatch")
+            or record["native_install_directory"] != current["supervision"]["directory"]
+            or rendered.effects["restart_notice"] is not record["restart_notice"].get("on")
+            or any(row.get("restore_error") for row in record["consumers"].values())):
+        raise UpdateError("cannot verify the original restart notice choice and committed generation")
+
+
 def _authorize_current(store, installation, package, *, mission_owner=False):
     """The current application's operator gate, then its committed native placement.
 
@@ -244,6 +281,9 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
         from .commands.operator_context import require_operator_context
         require_operator_context(store.root)
     snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
+    record = store.load()
+    if _notice_incomplete(record):
+        _verify_notice(store, record, snapshot)
     placement = snapshot.get("supervision")
     if placement is None:
         raise UpdateError("current configuration has no committed native placement")
@@ -256,7 +296,7 @@ def _authorize(store, installation, package, record, proposed, args):
     from .command_result import CommandFailure
     if record is not None:
         _check_initialization_intent(record, proposed)
-    pending = _pending(record)
+    pending = _pending(record) and not _notice_incomplete(record)
     scope = proposed if proposed is not None else (record.get('initialization_scope') if pending else None)
     try:
         if args.convert_sealed or pending and record.get('conversion_scope') is not None:
@@ -303,6 +343,10 @@ def _render_candidate(store, record, package):
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
     options, warnings = {}, []
+    if intent := record.get("update_intent"):
+        options["update_intent"] = intent
+        if intent == "software":
+            options["published_review"] = record["publication_basis"]
     if record.get("mission_edit"):
         kind = record["mission_edit"].get("kind")
         if kind == "projects":
@@ -412,6 +456,7 @@ def main(argv=None):
     parser.add_argument("request_id")
     parser.add_argument("runtime_fd", type=int, nargs="?")
     parser.add_argument("--mission-owner", action="store_true")
+    parser.add_argument("--require-basis", action="store_true")
     parser.add_argument("--initialization-scope")
     parser.add_argument("--convert-sealed", action="store_true")
     args = parser.parse_args(argv)
@@ -468,12 +513,13 @@ def main(argv=None):
         if args.stage == "retire-render" and record["phase"] == "quiesce":
             _retire_closed_update(store)
             return 0
+        from .supervision_inventory import Adapter
         if args.stage == "retire-render":
             from .update_services import retire_native_parking
-            _retire_completed_render(store)
+            _retire_completed_render(store, Adapter(get_resources(limit=None, installation=installation)),
+                                     require_basis=args.require_basis)
             retire_native_parking(store, store.load())
             return 0
-        from .supervision_inventory import Adapter
         from . import update_operation
         if args.stage == "render":
             _render_candidate(store, record, get_resources(limit=None, installation=installation, checkout=source))
@@ -490,7 +536,11 @@ def main(argv=None):
         elif args.stage == "conversion-check":
             update_operation.check_conversion_before_retirement(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "check-inputs":
-            update_operation.look_again(store, Adapter(get_resources(limit=None, installation=installation)))
+            adapter = Adapter(get_resources(limit=None, installation=installation))
+            if record.get("update_intent"):
+                update_operation.verify_prepared_update(store, adapter)
+            else:
+                update_operation.look_again(store, adapter)
         elif args.stage == "quiesce":
             update_operation.quiesce_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiet":

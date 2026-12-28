@@ -96,7 +96,7 @@ from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import crews, fleet_of, qualified, qualified_labels
-from .mission_read import NOT_TOLD, missions
+from .mission_read import NOT_TOLD, missions, team_checkers
 from .inventory import short_alias as _short
 from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
@@ -1504,12 +1504,12 @@ def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: 
 
 
 def _fetch_finished(conn: sqlite3.Connection, since: str | None, state: str, fleet: str | None = None,
-                    cursor: str | None = None) -> dict:
+                    cursor: str | None = None, *, checkers=dict) -> dict:
     """What one team or all of them finished at or after ``since``, newest first (``finished_tasks``)."""
     fleet = _fleet_scope(conn, fleet)
     fleets = {uid: alias for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL) if fleet is None or alias == fleet}
     try:
-        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor)
+        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor, checkers=checkers)
     except TaskQueryError as exc:
         raise TaskDetailError("invalid", str(exc)) from exc
     return {"finished": list(page.items), "since": since, "state": state, "more": page.next_cursor is not None,
@@ -2486,7 +2486,8 @@ def create_app(
     def finished(since: str | None = None, state: str = "completed", fleet: str | None = None,
                  cursor: str | None = None):
         """What the teams finished since the moment the caller names, all of them or one."""
-        return JSONResponse(envelope(lambda c: _fetch_finished(c, since, state, fleet, cursor), snapshot=True))
+        return JSONResponse(envelope(lambda c: _fetch_finished(
+            c, since, state, fleet, cursor, checkers=lambda: team_checkers(root, paths.package.installation)), snapshot=True))
 
     @app.get("/api/keys")
     def keys(fleet: str | None = None):
