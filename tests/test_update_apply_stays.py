@@ -217,6 +217,8 @@ def test_a_run_that_left_no_reason_still_says_what_is_down_and_names_the_way_on(
     record["job_dispatch"]["state"] = "entered"
     frame = _frame(record, "inactive", repeated=True)
     assert (frame["state"], frame["stopped"]) == (kind, None)
+    lost = updater._ended_silently(dict(record, update_intent="settings"))
+    assert lost["next"] == f"{CONTINUE} --expected-request {record['request_id']}"
     code, out, _ = _follows(monkeypatch, capsys, [frame], record)
     assert code == 6 and out.count(CONTINUE) == 1
     if kind == "health_issues":

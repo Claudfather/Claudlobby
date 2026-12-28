@@ -783,9 +783,10 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
         def interrupt(_store):
             raise KeyboardInterrupt
         patch.setattr(git_update, "close_untouched_update", interrupt)
-        assert run("config", "apply")[0] == 130
+        code, interrupted = run("config", "apply")
     closing = read_update(case.installation)["request_id"]
-    assert closing != request
+    assert code == 130 and interrupted["request_id"] == closing and closing != request
+    assert interrupted["revision"] == previous["revision"] and interrupted["next"] == "inspect"
     receipt = git_update._read_closed(case.root / "state", closing)
     assert git_update._closing_view(receipt)["next"].endswith("--expected-request " + closing)
     code, closed = run("host", "update", "continue", "--expected-request", closing)
@@ -989,11 +990,23 @@ def test_settings_hold_requires_exact_choice_and_cannot_advance_code(tmp_path, m
     git_update.review_settings(case.installation, request, held["review_effects"], approve=True)
     git_update.apply_or_continue(case.installation, expected_request_id=request)
     assert case.dispatches == runs + [request]
+
+    # A later edit after services have stopped belongs to the next review.
+    from claudlobby import update_operation
+    publish = update_operation.apply_publication
+    later = pending + b"\n# next proposal\n"
+
+    def edit_after_stops(plan, store):
+        assert store.load()["maintenance"]
+        manifest.write_bytes(later)
+        return publish(plan, store)
+
+    monkeypatch.setattr(update_operation, "apply_publication", edit_after_stops)
     assert git_update.healthy_done(case.run_job())
     current = read_current_config(case.root, installation=case.installation)
     assert current["revision"] == original["revision"]
     assert current["fleets"]["web-app"]["fleet"] == pending.decode()
-    assert manifest.read_bytes() == pending
+    assert manifest.read_bytes() == later
 
 
 def test_late_canary_enrollment_sticks_to_confirmed_settings(tmp_path, monkeypatch):

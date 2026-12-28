@@ -1453,7 +1453,7 @@ def _check_committed(store, record):
         raise UpdateError("committed configuration differs from update")
     if "update_intent" in record:
         rendered = read_rendered(store.root, record["config_fingerprint"])
-        verify_publication(rendered, store, applied=True, committed=True)
+        verify_publication(rendered, store, applied=True)
     return current
 
 
@@ -1487,7 +1487,7 @@ def publish_operation(store):
                               supervision=current["supervision"]) != candidate:
             raise UpdateError("the update no longer matches its approved configuration")
         if record["phase"] == "commit":
-            verify_publication(rendered, store, applied=True, committed=current == candidate)
+            verify_publication(rendered, store, applied=True)
         if current != candidate or record["phase"] != "commit":
             _check_selection(record, rendered, current, candidate)
     if record['phase'] in {'environment', 'publish'}:

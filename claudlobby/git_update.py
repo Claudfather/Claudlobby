@@ -2069,7 +2069,7 @@ def _ended_silently(record):
              + (", and the computer has restarted since." if _restarted(record) else "."))
     return {"message": unhealthy_words(record, also=f"The last run stopped too, {ended}")
                        or f"The update stopped during {record['phase']}, {ended}" + _bring_back(record),
-            "next": _CONTINUE}
+            "next": _continue_command(record)}
 
 
 def _status_now(installation, record):
@@ -6978,12 +6978,13 @@ def tell_restart(installation):
         return bool(_notify(store, subject, lambda record: _restart_text(store.root, record)))
 
 
-def _settings_hold(installation):
-    """Prepare under the existing lock, then release it before asking a person."""
+def _settings_hold(installation, args):
+    """Bind the reply to the request under lock, before any interruption or closure can restore its predecessor."""
     with UpdateStore(installation) as store:
         original = store.load()
         if original and original.get("update_intent") == "settings" and original.get("awaiting_review"):
             _authorize_operator(store)
+            args.expected_request, args.revision = original["request_id"], original["target"]
             review = original.get("settings_review")
             if not review or closing_update(store, original):
                 raise UpdateError("no verified settings review")
@@ -6991,12 +6992,17 @@ def _settings_hold(installation):
                 return original, review
             # An interrupted empty hold cannot certify that today's inputs are unchanged.
             _close_empty_review(store, original)
+            original = store.load()
+            args.expected_request = args.revision = None
         try:
             _prepare_update_locked(store, update_intent="settings")
-        except UpdateError:
+        except (UpdateError, KeyboardInterrupt) as error:
             held = store.load()
-            if (not held or held.get("update_intent") != "settings" or not held.get("awaiting_review")
+            if (not held or held.get("update_intent") != "settings"
                     or original and held["request_id"] == original["request_id"]):
+                raise
+            args.expected_request, args.revision = held["request_id"], held["target"]
+            if isinstance(error, KeyboardInterrupt) or not held.get("awaiting_review"):
                 raise
         else:
             raise UpdateError("settings were not held for review")
@@ -7078,8 +7084,7 @@ def _settings_cli(installation, argv, *, deciding):
         if _generated_caller():
             raise UpdateError("settings require an operator")
         if not deciding:
-            held, review = _settings_hold(installation)
-            args.expected_request, args.revision = held["request_id"], held["target"]
+            held, review = _settings_hold(installation, args)
             if review is None:
                 return _settings_result(args, "unchanged", 0, "Settings are unchanged. Nothing was stopped.")
             effects = held["review_effects"]
