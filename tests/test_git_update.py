@@ -4141,6 +4141,22 @@ def test_failure_before_retirement_never_records_a_successor(update, rollover, m
     assert path_state(rendered.directory) == original
 
 
+def test_failed_publication_proof_leaves_the_predecessor_healthy(update, rollover, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, _, _, _ = update
+    rendered, done, saves = rollover
+    with UpdateStore(installation) as store:
+        with monkeypatch.context() as patch:
+            patch.setattr(updater, "_run_stage", lambda *args, **kwargs:
+                          subprocess.CompletedProcess([], 1, "", "notice observation unavailable"))
+            with pytest.raises(UpdateError, match="notice observation unavailable"):
+                updater._application_stage(store, "retire-render", require_basis=True)
+        assert store.load() == done and not saves and rendered.directory.exists()
+        updater._application_stage(store, "retire-render", require_basis=True)
+        assert updater.healthy_done(store.load()) and not rendered.directory.exists()
+
+
 @pytest.mark.parametrize("lost_reply", [False, True], ids=["before-save", "lost-reply"])
 def test_only_the_first_successor_save_binds_the_next_request(update, rollover, monkeypatch, lost_reply):
     from claudlobby import git_update as updater
