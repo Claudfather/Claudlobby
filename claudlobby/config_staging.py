@@ -5,9 +5,9 @@ Callers supply the host's exact fleet Paths, including external declarations;
 the updater reconciles that coverage with native consumers. Source authoring,
 enrollment and registry receipts remain with their canonical owners.
 
-A render reads the `.env` levels for its on/off switches alone. It records what
-those resolved to and never the files, so a key can be saved or removed at any
-moment of an update (#3401).
+A render records effective switches, never the contents of an environment file.
+A typed restore also checks that no level overrides its launch settings.
+Credential values remain live (#3401).
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ from . import claudron_compat, dotenv, env_tiers
 from . import composer as compose
 from .active_config import read_current_config
 from .config import decode_fleet_snapshot, host_jobs_snapshot, host_override_path, host_unit_name
-from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError, RenderedConfiguration
+from .config_plan import (ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError,
+                          RenderedConfiguration, check_launch_overrides)
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, unnamed_team_files
@@ -329,10 +330,13 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     guard_manifests = []
     source_digests = {}
     accounts = {}
+    restore_levels = set()
     levels, tier_order = {}, {}
 
     def resolve(paths, name=None, bots=()):
         tiers = _tiers(paths, name, bots)
+        if update_intent is not None and name is not None:
+            restore_levels.update(str(tier.path) for tier in tiers if tier.path is not None)
         tier_order[name or ""] = [(tier.tier, str(tier.path)) for tier in tiers]
         levels[name] = _levels(tiers, "host" if name is None else "fleet")
 
@@ -371,8 +375,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             builder.input(account)
             if update_intent is not None:
                 directory = paths.bot_runtime(bot.bot_id)
-                if "CLAUDE_CONFIG_DIR" in bot.env or "CLAUDE_CONFIG_DIR" in bot.secret_files:
-                    raise PlanError("set the bot account through accounts instead of overriding CLAUDE_CONFIG_DIR")
+                check_launch_overrides(bot.env)
+                check_launch_overrides(bot.secret_files)
+                restore_levels.add(str(directory / ".env"))
                 accounts[str(directory)] = str(account)
                 try:
                     verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
@@ -425,7 +430,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         "switches": {"host": switches.pop(None), "fleets": switches},
     }
     if update_intent is not None:
-        builder.effects.update(update_intent=update_intent, restore_accounts=accounts)
+        builder.effects.update(update_intent=update_intent, restore_accounts=accounts,
+                               restore_levels=sorted(restore_levels))
     committed_trees = {}
     if edited_path is not None:
         builder.effects["authored_edit"] = str(edited_path)

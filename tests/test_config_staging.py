@@ -197,7 +197,7 @@ def test_host_plan_probes_shared_vault_once_and_refreshes_next_request(staging_c
         assert all(argv[-1] == str(vault) for argv in calls)
 
 
-@pytest.mark.parametrize("change", ["account", "missing", "installed"])
+@pytest.mark.parametrize("change", ["account", "override", "missing", "installed"])
 def test_restore_requires_the_selected_account_and_installed_plugins(staging_case, change):
     case = staging_case
     manifest = case.paths.fleet_yaml
@@ -206,11 +206,13 @@ def test_restore_requires_the_selected_account_and_installed_plugins(staging_cas
         text = text.replace("additional: [example@test]", "additional: []").replace(
             "    primary-manager:", "    primary-manager:\n      env: {CLAUDE_CONFIG_DIR: other}")
     else:
+        if change == "override":
+            text = text.replace("    primary-manager:", '    primary-manager:\n      env: {FLEET_PLUGINS_REQUIRED: ""}')
         folder = Path.home() / ".claude"
         location = folder / "example"
         _write(folder / "plugins/installed_plugins.json", json.dumps({"plugins": {
             "example@test": [{"scope": "user", "installPath": str(location)}]}}))
-        if change == "installed":
+        if change != "missing":
             _write(location / ".claude-plugin/plugin.json", '{"name": "example"}')
     manifest.write_text(text)
 
@@ -219,9 +221,17 @@ def test_restore_requires_the_selected_account_and_installed_plugins(staging_cas
                                                        update_intent="settings")
 
     if change == "installed":
-        assert render().effects["update_intent"] == "settings"
+        level = case.paths.bot_runtime("primary-manager") / ".env"
+        _write(level, "EXAMPLE_KEY=first\n")
+        plan = render()
+        level.write_text("EXAMPLE_KEY=unrelated\n")
+        plan.check_inputs()
+        level.write_text("export CLAUDE_CONFIG_DIR='another'\n")
+        with pytest.raises(ConfigInputChanged, match="CLAUDE_CONFIG_DIR"):
+            plan.check_inputs()
     else:
-        with pytest.raises(PlanError, match="CLAUDE_CONFIG_DIR" if change == "account" else "plugin"):
+        refusal = {"account": "CLAUDE_CONFIG_DIR", "override": "FLEET_PLUGINS_REQUIRED", "missing": "plugin"}
+        with pytest.raises(PlanError, match=refusal[change]):
             render()
 
 

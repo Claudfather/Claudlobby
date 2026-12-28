@@ -533,6 +533,21 @@ def test_unreadable_bot_level_during_review_keeps_the_team_running(tmp_path, mon
     assert case.native.states == states and case.dispatches == runs
 
 
+def test_software_refuses_bot_account_override_before_dispatch(tmp_path, monkeypatch):
+    from claudlobby.config_plan import ConfigInputChanged
+
+    case, _ = _enrolled_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    target = case.add_target()
+    level = case.root / "local/web-app/runtime/bots/engineer/.env"
+    level.write_text("export CLAUDE_CONFIG_DIR='another'\n")
+    runs, states = list(case.dispatches), dict(case.native.states)
+    with pytest.raises(ConfigInputChanged, match="CLAUDE_CONFIG_DIR"):
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    assert case.dispatches == runs and case.native.states == states
+    assert not read_update(case.installation)["maintenance"]
+
+
 def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatch):
     from claudlobby.active_config import read_current_config
 

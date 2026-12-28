@@ -1661,6 +1661,18 @@ def _restoring_settings(record):
         record["phase"] == "restore" or record["phase"] == "done" and record.get("health_errors"))
 
 
+def mount_destination(source: Path) -> dict | None:
+    """Resolve only the link destination. Mounted files remain mutable and private."""
+    try:
+        try:
+            return {"resolved": str(source.resolve(strict=True)), "present": True}
+        except FileNotFoundError:
+            # The composer supports dangling mounts, including a missing leaf under an alias.
+            return {"resolved": str(source.resolve()), "present": False}
+    except (OSError, RuntimeError):
+        return None
+
+
 def _restored_start(installation, record, directory, environment):
     """Verify the specific bot's selected account and published files before launch."""
     render = installation.data_root / "state/update-work/render/render.json"
@@ -1699,6 +1711,11 @@ def _restored_start(installation, record, directory, environment):
         elif kind == "symlink":
             if not path.is_symlink() or os.readlink(path) != expected["target"]:
                 raise FencedError("bot link changed during restore")
+            if path.parent == directory / "mounts":
+                source = expected["target"]
+                destination = plan["effects"]["mount_sources"][source]
+                if destination is None or mount_destination(Path(source)) != destination:
+                    raise FencedError("mount destination changed during restore")
         elif kind != "absent" or path.is_symlink() or path.exists():
             raise FencedError("bot settings changed during restore")
 

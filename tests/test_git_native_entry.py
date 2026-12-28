@@ -444,7 +444,7 @@ read -r finish
 
 @pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
                                  "pane", "other_account", "missing_env", "missing_conf", "missing_tier",
-                                 "skill", "link", "flags", "alias", "plugins", "lost_plugin"])
+                                 "skill", "link", "mount", "flags", "alias", "plugins", "lost_plugin"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
 
@@ -477,6 +477,14 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     builder.input(account)
     if cut == "other_account":
         builder.input(default)
+    if cut == "mount":
+        source = directory / "source"
+        source.symlink_to(trust)
+        mount = directory / "mounts/files"
+        mount.parent.mkdir()
+        mount.symlink_to(source)
+        builder.mount(mount, source)
+        snapshot["owned_outputs"].append({"target": str(mount), "state": {"kind": "symlink", "target": str(source)}})
     rendered = builder.freeze(snapshot["revision"])
     settings = directory / ".claude/settings.local.json"
     settings.parent.mkdir()
@@ -554,6 +562,9 @@ seed_claude_profile "$BOT_DIR"
             plugin.unlink()
         elif cut == "skill":
             skill.write_bytes(b"changed")
+        elif cut == "mount":
+            source.unlink()
+            source.symlink_to(settings)
         elif cut == "link":
             link_path.unlink()
             link_path.symlink_to(settings)
