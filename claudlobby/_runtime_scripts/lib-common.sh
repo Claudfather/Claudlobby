@@ -3439,6 +3439,8 @@ pane_input_region() {
 # still pending" is "is it visible" asked of the box alone. Delegating rather than
 # repeating the match keeps one home for what counts as the payload — the literal
 # text or the collapsed-paste placeholder — so the two can never disagree about it.
+# An empty box is asked first (_pane_box_is_empty): it holds nothing, whatever its
+# hint or the lines under it say.
 # ── #1236 verify-tick instrumentation ────────────────────────────────────────
 # INSTRUMENT ONLY. Nothing below changes a single decision pane_send_verified
 # makes; it records why the decision came out the way it did.
@@ -3471,7 +3473,7 @@ pane_input_region() {
 # reconstruction that drifts from the decision it explains is worse than none.
 #
 #   no-region      no prompt glyph at all: the box is not drawn yet
-#   empty-box      glyph present, nothing after it
+#   empty-box      glyph present, nothing or only a hint after it
 #   below-floor    text present, ALL of it under the floor
 #   not-substring  text at or over the floor, none of it part of the payload
 #   held           the predicate sees the payload
@@ -3492,6 +3494,7 @@ _pane_trace_candidate() {
         fi
         return 0
     fi
+    if _pane_box_is_empty "$region" "$payload"; then printf 'empty-box'; return 0; fi
     if _pane_shows_paste "$region"; then printf 'held'; return 0; fi
     [ -n "$payload" ] || { printf 'no-payload'; return 0; }
     floor=$_PANE_MIN_VISIBLE_MATCH
@@ -3536,7 +3539,8 @@ EOF
 # the strand suppressed and implicated timing, when the instrument caused it.
 #
 # So the tick does the cheapest thing that loses no information: dump the raw
-# frame. Derive any fields offline from those bytes. No forks, no subshells,
+# frame, as the look got it from pane_capture. Derive any fields offline from
+# those bytes. No forks, no subshells,
 # no command substitution: those are what cost the 202ms.
 _pane_verify_trace() {
     [ -n "${PANE_VERIFY_TRACE:-}" ] || return 0
@@ -3550,6 +3554,7 @@ pane_holds_unsubmitted() {
     region=$(pane_input_region "$1")
     # No prompt line in view: a box taller than the pane (#2669).
     [ -n "$region" ] || { pane_box_end_shows_payload "$1" "$2"; return; }
+    _pane_box_is_empty "$region" "$2" && return 1
     pane_shows_payload "$region" "$2"
 }
 
@@ -3709,6 +3714,32 @@ _pane_shows_paste() {
     printf '%s\n' "$1" | LC_ALL=C awk -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
         { gsub(/[ \t\r]/, ""); gsub("\302\240", ""); text = text $0 }
         END { exit (index(text, marker) ? 0 : 1) }'
+}
+
+# _pane_box_is_empty <region> <payload>
+# Returns 0 when the input box (pane_input_region's output) is empty: its line
+# holds only a hint, which pane_capture prints as Try "...", or nothing at all
+# with the rule under the box right below it. Such a box shows no payload,
+# whatever its hint or the lines under it say.
+#
+# The box's rule starts in column 0 and the rows typed into a box are indented,
+# so a payload that begins with a blank line, or a rule of its own, is no empty
+# box. A region that begins with an indented row begins inside a payload, where a
+# wrap put the prompt sign, so it is never an empty box (as _held_box_region reads
+# it). A payload that itself begins with Try " looks like a hint here, so for it
+# only a bare box is empty, and the rest is compared as any text is. No fork:
+# this runs on every look of every send.
+_pane_box_is_empty() {
+    local text="${1%%$'\n'*}"
+    text="${text//$'\302\240'/ }"
+    case "$text" in [[:space:]]*) return 1 ;; esac
+    case "$text" in '❯'*) text="${text#❯}" ;; *) text="${text#>}" ;; esac
+    text="${text#"${text%%[![:space:]]*}"}"
+    case "$text" in
+        '') case "${1#*$'\n'}" in '─'*) return 0 ;; esac ;;
+        'Try "'*'"') case "${2#"${2%%[![:space:]]*}"}" in 'Try "'*) ;; *) return 0 ;; esac ;;
+    esac
+    return 1
 }
 
 pane_shows_payload() {
@@ -3914,7 +3945,8 @@ _pane_leave_mode() {
 # The gate between the keystrokes and the Enter (#1236): poll until the input
 # box shows the END of the payload (pane_shows_payload_end). rc 0 = shown, so
 # the Enter may go; rc 1 = not shown within the budget, or the pane could not
-# be read, so the Enter must be withheld.
+# be read, so the Enter must be withheld. An empty box shows nothing: neither
+# its hint nor the lines under it count (_pane_box_is_empty).
 #
 # Why the Enter waits. A TUI that has not yet read the keystrokes reads them and
 # the Enter in ONE read, and Claude Code keeps that CR in the box as an invisible
@@ -3951,10 +3983,10 @@ _pane_await_payload_shown() {
     while [ "$tick" -lt "$ticks" ]; do
         [ "$tick" -eq 0 ] || sleep "$_PANE_VERIFY_POLL_S"
         tick=$((tick + 1))
-        pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 1
+        pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 1
         # No box at all (a blank pane has not drawn yet): nothing to rule on,
         # keep waiting. Blankness by builtin first, as pane_await_input_box
-        # does, so a pre-draw wait pays no fork per tick.
+        # does, so a pre-draw wait pays for its capture alone.
         case "$pane" in *[![:space:]]*) ;; *) continue ;; esac
         region=$(pane_input_region "$pane")
         if [ -z "$region" ]; then
@@ -3962,7 +3994,9 @@ _pane_await_payload_shown() {
             pane_box_end_shows_payload "$pane" "$text" && return 0
             continue
         fi
-        pane_shows_payload_end "$region" "$text" && return 0
+        if ! _pane_box_is_empty "$region" "$text" && pane_shows_payload_end "$region" "$text"; then
+            return 0
+        fi
         # The pre-draw repair is ruled ONCE, on the first frame with a box, as
         # it was when it ran after the Enter: the whole-frame scan costs forks
         # per line, and the same frame keeps giving the same answer.
@@ -4403,7 +4437,7 @@ _pane_send_verified_locked() {
         while [ "$tick" -lt "$limit" ]; do
             sleep "$_PANE_VERIFY_POLL_S"
             tick=$((tick + 1))
-            pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 0
+            pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 0
             # #1236: record the tick before deciding, so the tracer sits outside
             # the decision entirely and cannot contribute to it.
             # The knob is tested at the CALL SITE, not only inside the tracer, and
@@ -4591,7 +4625,8 @@ END {
 # draws in the empty input box stands in Try "...", the form pane_is_held knows
 # an empty box by. Every capture whose frame reaches pane_is_held or
 # pane_box_end_held goes through here: a hint whose words no list holds read as
-# typed text, and every message to that pane was refused.
+# typed text, and every message to that pane was refused. So do the looks of a
+# send, before its Enter and after it (_pane_box_is_empty).
 #
 # A hint is faint (SGR 2) and typed text is not, so the last prompt line counts
 # as a hint only when all its text is faint and the prompt sign itself is not;
@@ -6466,38 +6501,19 @@ boot_send_settled() {
 # Refuse unavailable evidence; never call the plugin manager or seed stamps.
 plugin_verify_required() {
     local python="${1:?}" required="${2-}" bot_dir="${3:?}"
-    "$python" -I -B - "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$required" "$bot_dir" <<'PY'
-import json
+    [ -n "$required" ] || return 0
+    "$python" -I -B - "${BASH_SOURCE[0]%/*}/../.." "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$required" "$bot_dir" <<'PY'
 from pathlib import Path
 import sys
 
-account, required, bot_dir = sys.argv[1:]
-if not required.split():
-    sys.exit(0)
+source, account, required, bot_dir = sys.argv[1:]
+sys.path.insert(0, source)
+from claudlobby.runtime_admission import verify_required_plugins
+
 try:
-    plugins = json.loads((Path(account) / "plugins/installed_plugins.json").read_bytes())["plugins"]
-    if not isinstance(plugins, dict):
-        raise ValueError()
-    for ref in required.split():
-        entries = plugins.get(ref)
-        if not isinstance(entries, list) or not entries:
-            raise ValueError()
-        available = False
-        for entry in entries:
-            if not isinstance(entry, dict):
-                raise ValueError()
-            scope = entry.get("scope")
-            if scope != "user" and not (scope in ("project", "local") and entry.get("projectPath") == bot_dir):
-                continue
-            location = entry.get("installPath")
-            if isinstance(location, str) and Path(location).is_absolute():
-                manifest = json.loads((Path(location) / ".claude-plugin/plugin.json").read_bytes())
-                if isinstance(manifest, dict) and manifest.get("name") == ref.split("@", 1)[0]:
-                    available = True
-        if not available:
-            raise ValueError()
-except (OSError, ValueError, TypeError, KeyError):
-    print("start-bot: verify-existing requires readable installed plugins for this account; no plugins changed, launch refused", file=sys.stderr)
+    verify_required_plugins(Path(account), required.split(), Path(bot_dir))
+except ValueError:
+    print("start-bot: required plugins unavailable for this account; no plugins changed, launch refused", file=sys.stderr)
     sys.exit(3)
 PY
 }
@@ -8620,6 +8636,8 @@ seed_account_onboarding() {
 # in Claude's own files. Never fatal: a start that could enter nothing says so on
 # stderr and goes on.
 seed_claude_profile() {
+    # A restore resumes an established session without modifying its account.
+    [ -z "${_sb_restore_account:-}" ] || return 0
     seed_permission_consent
     seed_workspace_trust "$1"
     seed_account_onboarding

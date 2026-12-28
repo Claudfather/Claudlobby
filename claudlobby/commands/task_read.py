@@ -127,8 +127,11 @@ def _read(args) -> CommandOutput:
                 raise CommandFailure("invalid_argument", "--as-of and --since can't be used together")
             if args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
+                from ..review_queries import checkers
+                roles = {bot: config.role for bot, config in destination.fleet.bots.items()}
                 page = list_finished(conn, fleets={bindings["fleet_uid"]: destination.fleet.name}, since=args.since,
                                      state=args.state, bot_uid=bot_uid,
+                                     checkers=lambda: {destination.fleet.name: checkers(roles)},
                                      limit=PAGE if args.limit is None else args.limit, cursor=args.cursor)
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"], "bot": args.bot,
                         "since": args.since, "items": list(page.items), "next_cursor": page.next_cursor,

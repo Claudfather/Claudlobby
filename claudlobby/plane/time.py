@@ -77,7 +77,10 @@ def first_row_since(conn: sqlite3.Connection, moment: datetime) -> int:
     a day behind, or several such jumps), and rows recorded with a wrong time
     themselves, after a day in which nothing was recorded.
     """
-    since = (moment - CLOCK_SPARE).astimezone(timezone.utc).isoformat()
+    try:
+        since = (moment - CLOCK_SPARE).astimezone(timezone.utc).isoformat()
+    except OverflowError:
+        return 1  # the calendar has no day before *moment*
 
     def reached(written: str) -> bool:
         return written >= since

@@ -1,0 +1,3 @@
+### Fixed — a send never takes a hint or the footer for its message
+
+`pane_send_verified` types a message into a bot's input box, looks whether the box shows it, presses Enter, and looks whether it is gone. Both looks read the plain screen from the prompt line down, so a faint suggestion in the box, or a line under it, could stand for the message when it had the same words: the Enter went out before the message had arrived and the send could end as submitted, or a good Enter was followed by more and the send ended as not submitted. Both looks now read the screen as `pane_capture` gives it, and a box that holds only a hint, or nothing, shows no message. Nothing changes for a message that is in the box.

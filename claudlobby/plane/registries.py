@@ -506,6 +506,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # Each start of the computer, with how the boot before it ended (host_boot_record, #1644, #995). An event of
     # no team. Kept for good: one row a boot.
     "host_rebooted": "notice",
+    # The operator holds new heavy runs, or lifts the hold (`host hold`, #2160). Events of no team, kept for good.
+    "host_hold_set": "notice",
+    "host_hold_lifted": "notice",
 }
 
 # ---------------------------------------------------------------------------
@@ -562,3 +565,26 @@ METRIC_NAMES: dict[str, dict] = {
                                      " at fault and its problem; never a value"
                                      " (key_problems, #3400)"},
 }
+
+# ---------------------------------------------------------------------------
+# Where an event of each family is stored. Here, on the standard library alone,
+# because a reader with no installed packages needs both.
+# ---------------------------------------------------------------------------
+
+#: Families with a table of their own; every other family lands in `events`.
+#: Public: the trust surface derives its emitter-coverage roster from it (a
+#: hand-list drifted at birth, #1393).
+CONSTRUCT_TABLES = {
+    "communication": "communications",
+    "work_item": "work_items",
+    "assignment": "assignments",
+    "workstream": "workstreams",
+    "registry_snapshot": "registry_snapshots",
+    "metric_sample": "metric_samples",
+}
+
+#: Wire family -> physical events.kind where the two DIFFER, the spec-ruling-#8
+#: fact (`workstream_event` is the one suffixed wire name) declared ONCE. The
+#: insert mapping, duplicate-replay verification and request proof read it; F4
+#: was a second site missing the mapping.
+WIRE_TO_KIND: dict[str, str] = {"workstream_event": "workstream"}
