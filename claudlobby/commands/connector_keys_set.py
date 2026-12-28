@@ -1,4 +1,5 @@
-"""`connector keys set`: keys for a team, or for one bot, at a person's terminal (#3401).
+"""`connector keys set`: keys for a team, or for one bot, at a person's terminal (#3401), or with `--window` in a page of
+this computer's own browser (`connector_keys_window`).
 
 The operation is `connector_changes`, and the terminal, the restarts and how each bot stands afterwards are those of
 `connector_keys`. Each value is typed there without being shown. That of one key can come from standard input or from a
@@ -27,6 +28,15 @@ def ask_and_save(args) -> CommandOutput:
            f"{KEY_TYPED}")
     if any(one.startswith("-") or "=" in one for one in names):
         refuse_words(args, names, "names of keys, and only --bot, --stdin, --file and --json besides", why)
+    if args.window:
+        if read or len(names) > 1:
+            refuse_words(args, (), "one key's name or none with --window, and only --bot and --json besides",
+                         "with a name the page asks for that key, and without one it takes a list of them")
+        from .connector_keys_window import ask_in_a_window
+
+        return ask_in_a_window(args, names)
+    if not names:
+        refuse_words(args, (), "the name of each key, or --window to paste several in your browser", KEY_TYPED)
     if read and (len(names) > 1 or args.stdin and args.file is not None):
         refuse_words(args, (), "one key's name with --stdin or --file, and one of those two", KEY_TYPED)
     return at_a_terminal(args, partial(begin_set, names=names), partial(_save, read=read, file=args.file), piped=args.stdin,

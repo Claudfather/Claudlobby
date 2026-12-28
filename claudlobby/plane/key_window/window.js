@@ -3,9 +3,14 @@
 "use strict";
 {
 const main = document.getElementById("window");
-const mark = document.querySelector("meta[name=key-window]"), token = mark.content;
+const mark = document.querySelector("meta[name=key-window]");
+let token = mark.content;
 mark.remove();
-const PC = location.hostname.split(".")[0];
+/** Whether the key command opened it, on the computer's own screen (key_window_here.py). */
+const isHere = location.hostname === "127.0.0.1";
+/** The computer that has the keys, and the same where a sentence begins with it. */
+const PC = isHere ? "this computer" : location.hostname.split(".")[0], IT = isHere ? "This computer" : PC;
+const AGAIN = isHere ? "To add a key, run the command again." : "To add a key, press Add key in the app again.";
 document.title = `Add a key on ${PC}`;
 
 /** What `open` gave: whom the window is for, and which keys it takes. */
@@ -70,7 +75,8 @@ const UNDER_WAY = new Set(["started", "checking", "saving", "restarting"]);
 
 /** It takes along nothing that another web app on this computer has left in the browser: the door refuses a request with that. */
 async function post(body, more = {}) {
-  const answer = await fetch("/key/window", {method: "POST", cache: "no-store", credentials: "omit", body: JSON.stringify(body),
+  const answer = await fetch(token ? "/key/window" : "/key/open", {method: "POST", cache: "no-store", credentials: "omit",
+    body: JSON.stringify(body),
     headers: {"Content-Type": "application/json", "X-Key-Window": token}, ...more});
   if (answer.status === 403) return {state: "ended"};
   if (answer.status === 400) return {state: "unopened"};
@@ -83,9 +89,11 @@ async function act(name, given = {}) {
   step = name;
   isWaiting = true;
   show({state: "started", step});
-  let told = await post({step, ...given}).catch(() => null);
+  let told = await post({step, ...given}).catch(() => null), isSilent = false;
   while (!isOver) {
-    show(told ?? {state: "offline"});
+    // The command that serves a window here is gone when it is silent twice.
+    show(told ?? {state: isHere && isSilent ? "ended" : "offline"});
+    isSilent = !told;
     if (!isWaiting) return;
     if (!told) await new Promise(done => setTimeout(done, 2000));
     // After a break it is not known what arrived, so the state is asked for whichever it is.
@@ -96,7 +104,7 @@ async function act(name, given = {}) {
 /** End the window: here at once, and on the computer, which forgets what was typed. A save that has begun goes on. */
 function leave() {
   if (isOver) return;
-  post({step: "end"}, {keepalive: true}).catch(() => {});
+  if (token) post({step: "end"}, {keepalive: true}).catch(() => {});
   over("This window is closed", fate, "You can close this tab.");
 }
 
@@ -111,6 +119,25 @@ function over(title, ...words) {
 
 const PLAIN = {autocomplete: "off", spellcheck: "false", autocorrect: "off", autocapitalize: "off", writingsuggestions: "false"};
 const KIND = {key: "Key", address: "Address", value: "Value"};
+
+/** On the computer's own screen: the code shows that the person has its terminal too, and gets the page its token. */
+function code(notice) {
+  const typed = el("input", {...PLAIN, id: "code", type: "text", input: () => { press.disabled = !typed.value.trim(); },
+    keydown: event => event.key === "Enter" && !press.disabled && send()});
+  const press = button("Go on", send, {class: "primary", disabled: true});
+  async function send() {
+    press.disabled = true;  // a second one would be refused, for a code opens once
+    const told = await post({code: typed.value}).catch(() => null);
+    if (isOver) return;
+    if (told?.state === "wrong_code") return code(box("failed", p(el("b", "That isn’t the code.")), p("Look at the terminal, and type it again.")));
+    if (!told?.token) return show({state: "ended"});
+    token = told.token;
+    act("open");
+  }
+  draw("Type the code from your terminal", p({class: "lead"}, "It’s in the terminal where you ran the command. If you ran none, close this page."), notice,
+    el("div", {class: "field"}, el("label", {for: "code"}, "Code"), typed), go(press), small("To stop, press Ctrl-C in the terminal."), FOOT());
+  typed.focus();
+}
 
 /** The fields for one key and for what is checked with it. Only what the person changed is sent. */
 function form(notice) {
@@ -143,7 +170,7 @@ function form(notice) {
     about.length ? el("details", el("summary", "What is this, and where do I get one?"), each(about, one => p(one.about))) : "",
     page.keys.map((key, at) => el("div", {class: "field"}, el("label", {for: inputs[at].id}, KIND[key.kind], " ", el("code", key.name)), inputs[at],
       key === first ? "" : each(key.services.filter(one => one.about), one => small(one.about)),
-      key.goes_to.length ? small(`${PC} sends it only to ${and(key.goes_to)}, to check it.`)
+      key.goes_to.length ? small(`${IT} sends it only to ${and(key.goes_to)}, to check it.`)
         : key === first ? small(`Nothing here can check it, so ${PC} sends it nowhere.`) : "")),
     tooLong, go(check, notNow()), FOOT());
 }
@@ -300,7 +327,7 @@ function oldOne(key) {
     return el("details", el("summary", `Keep the old key for now${which}`), el("ul", each(key.keep_the_old_one, why => el("li", sentence(why)))));
   }
   return [p(`No bot here has the old key any more${which}. If nothing else uses it, you can delete it at ${called(key)}.`),
-    key.not_looked_in.length ? small(`${PC} couldn’t look at: ${key.not_looked_in.join("; ")}.`) : ""];
+    key.not_looked_in.length ? small(`${IT} couldn’t look at: ${key.not_looked_in.join("; ")}.`) : ""];
 }
 
 function saved(state) {
@@ -314,30 +341,32 @@ function saved(state) {
 function stopped(title, ...words) {
   draw(title, ...words, go(button("Try again", () => act("open"), {class: "primary"}), notNow()), FOOT());
 }
+/** What the process ended with. The app's window can begin another one, and the command's ends with it. */
+const gone = (title, words) => isHere ? over(title, words, AGAIN) : stopped(title, p(words));
 const working = (title, ...words) => draw(title, el("div", {class: "busy"}), el("div", {role: "status"}, ...each(words, one => p(one))), FOOT());
 
 const VIEWS = {
   ready: state => { page = state; enter(); },
   started: () => step === "save" ? working("Saving…") : working("One moment…", step === "open" ? "" : "Nothing is saved yet."),
-  checking: () => working("Asking whether it works…", `${PC} asks the service. Nothing is saved yet.`),
+  checking: () => working("Asking whether it works…", `${IT} asks the service. Nothing is saved yet.`),
   saving: () => working("Saving…"),
   restarting: state => working("Saved", `${state.bot} restarts with it now.`),
-  offline: () => working(`No answer from ${PC}`, step === "save" ? `${fate} This window goes on asking.` : "This window goes on asking. Is Tailscale on, and the computer awake?"),
+  offline: () => working(`No answer from ${PC}`, step === "save" ? `${fate} This window goes on asking.` : `This window goes on asking.${isHere ? "" : " Is Tailscale on, and the computer awake?"}`),
   found, choose, checked, saved, refused,
   closed: state => draw("This window can’t take it", ...each(state.left ?? [], one => p(el("b", one.name), `: ${sentence(one.why)}`)),
     state.why ? p(sentence(state.why)) : "", hint(state.hint), go(close("Close this window", {class: "primary"})), FOOT()),
   failed: state => {
     const more = [small(sentence(state.why)), state.hint ? p("This says more, in a terminal: ", el("code", state.hint)) : ""];
-    if (state.is_saved) draw("Saved, but something went wrong after that", p(`It is in its file. ${PC} couldn’t say how the bots stand.`), ...more, go(close("Close this window", {class: "primary"})), FOOT());
+    if (state.is_saved) draw("Saved, but something went wrong after that", p(`It is in its file. ${IT} couldn’t say how the bots stand.`), ...more, go(close("Close this window", {class: "primary"})), FOOT());
     else stopped("Something went wrong", p("Nothing was saved."), ...more);
   },
-  lost: state => stopped("It stopped before the end", p(state.may_be_saved ? fate : "Nothing was saved.")),
-  forgotten: () => stopped("What you typed is forgotten", p(`${PC} keeps it for 15 minutes, and nothing was saved in that time.`)),
-  unopened: () => stopped(`${PC} didn’t get that`, p("Nothing was changed.")),
-  busy: () => again("Other key windows are in use", `${PC} takes only a few at a time. Close another one, or try again in a few minutes.`),
+  lost: state => gone("It stopped before the end", state.may_be_saved ? fate : "Nothing was saved."),
+  forgotten: () => gone("What you typed is forgotten", `${IT} keeps it for 15 minutes, and nothing was saved in that time.`),
+  unopened: () => stopped(`${IT} didn’t get that`, p("Nothing was changed.")),
+  busy: () => again("Other key windows are in use", `${IT} takes only a few at a time. Close another one, or try again in a few minutes.`),
   too_long: () => again("That is too long", "None of it was read. Paste fewer keys at a time."),
-  not_now: state => again(`${PC} can’t do that right now`, "It may be updating itself. Try again in a minute.", state.before),
-  ended: () => over("This window has ended", fate, "To add a key, press Add key in the app again."),
+  not_now: state => again(`${IT} can’t do that right now`, "It may be updating itself. Try again in a minute.", state.before),
+  ended: () => over("This window has ended", fate, AGAIN),
 };
 
 /** The view that a press came from, with why nothing came of it. What was typed is gone, so that is asked for again. */
@@ -372,7 +401,8 @@ function show(state) {
 
 addEventListener("pagehide", leave);
 // One that the browser shows again from its memory has ended when it went away.
-addEventListener("pageshow", event => event.persisted && over("This window has ended", "To add a key, press Add key in the app again."));
+addEventListener("pageshow", event => event.persisted && over("This window has ended", AGAIN));
 if (token) act("open");
-else over("This link no longer opens the window", "Each link works once, and only for a moment. No key was changed.", "Press Add key in the app again.");
+else if (isHere) code("");
+else over("This link no longer opens the window", "Each link works once, and only for a moment. No key was changed.", AGAIN);
 }

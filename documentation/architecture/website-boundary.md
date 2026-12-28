@@ -9,9 +9,9 @@ public pages, the account and every screen a person uses. The line between them:
   [front-end contract](front-end-contract.md), with an example of every answer.
 
 **One window is the exception: the one that takes a key.** A person types or pastes a key there, and it goes from their
-browser straight to their computer, so no page of the website can read it. The computer serves that window itself, the
-website only opens it, and no other secret and no other screen has a page here
-([how it opens](front-end-contract.md#the-window-that-takes-a-key)).
+browser straight to their computer, so no page of the website can read it. The computer serves that window itself, and the
+website only opens it. At the computer's own screen `connector keys set --window` opens it too. No other secret and no other
+screen has a page here ([how it opens](front-end-contract.md#the-window-that-takes-a-key)).
 
 Every action a screen offers is one from that list, the same one a person could type.
 Each computer keeps its own records; the browser combines them. Running Claudlobby from

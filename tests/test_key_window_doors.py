@@ -22,7 +22,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 pytest.importorskip("fastapi")
 from claudlobby.key_window import KeyWindow
-from claudlobby.plane import owner_key_window as keys
+from claudlobby.plane import key_page, owner_key_window as keys
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.key_process import KeyProcess
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess
@@ -173,9 +173,10 @@ def test_the_window_hands_each_step_to_its_process(service):
 
 
 def test_the_steps_are_those_of_the_window_with_what_each_takes():
-    assert {name: [*takes] for name, takes in keys._STEPS.items()} == {
+    assert {name: [*takes] for name, takes in key_page.STEPS.items()} == {
         name: [*inspect.signature(getattr(KeyWindow, name)).parameters][1:] for name in vars(KeyWindow) if not name.startswith("_")}
-    assert {*inspect.signature(KeyProcess).parameters} == {"root", *Row._fields}
+    # What the app names can't say that the process is admitted.
+    assert {*inspect.signature(KeyProcess).parameters} - {*Row._fields} == {"root", "is_admitted"}
 
 
 # --- who gets a pass ---------------------------------------------------------------------
@@ -393,7 +394,7 @@ def test_what_is_no_step_is_refused_before_the_process_hears_of_it(service, aske
 def test_no_name_in_a_request_becomes_one_in_the_program(service):
     """The process takes the step by its name."""
     token, process = service.begin()
-    others = {*dir(KeyWindow(service.store.root, FLEET)), *dir(process), *dir(KeyProcess)} - {*keys._STEPS, "end", "state"}
+    others = {*dir(KeyWindow(service.store.root, FLEET)), *dir(process), *dir(KeyProcess)} - {*key_page.STEPS, "end", "state"}
     assert len(others) > 40
     for step in others:
         for given in ({}, {"number": 1}):
@@ -404,7 +405,7 @@ def test_no_name_in_a_request_becomes_one_in_the_program(service):
 @pytest.mark.parametrize("too_long", [True, False])
 def test_a_list_above_the_fixed_size_is_refused_whole(service, monkeypatch, too_long):
     token, process = service.begin()
-    text = "A" * (keys.MOST_BYTES - len(json.dumps({"step": "paste", "text": ""})) + too_long)
+    text = "A" * (key_page.MOST_BYTES - len(json.dumps({"step": "paste", "text": ""})) + too_long)
     answer = service.ask(token, "paste", text=text)
     if too_long:
         assert (answer.status_code, answer.json()) == (200, {"state": "too_long", "most": 512 * 1024})
@@ -569,8 +570,10 @@ def test_a_request_for_the_state_waits_for_the_next_one_and_holds_nothing_meanwh
     assert [_answer(one) for one in asyncio.run(go())] == [{"state": "checked", "at": 2}] * 3
 
 
-def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monkeypatch):
-    monkeypatch.setattr(keys, "WAIT_SECONDS", 0.2)
+@pytest.mark.parametrize("wait, whole", [(0.2, 15), (60, 1.5)], ids=["its own wait", "the time of a request"])
+def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monkeypatch, wait, whole):
+    monkeypatch.setattr(key_page, "WAIT_SECONDS", wait)
+    monkeypatch.setattr(keys.KeyWindowHTTP, "response_seconds", lambda *_a: whole)
     token, _process = service.begin()
     assert service.ask(token, "state", seen=1).json() == {"state": "started", "step": "open", "at": 1}
 
@@ -580,23 +583,23 @@ def test_a_request_for_the_state_gives_the_same_one_after_a_while(service, monke
 
 def test_every_answer_of_the_window_has_the_same_strict_headers(service):
     value, (token, _process) = service.a_pass(bot="writer"), service.begin()
-    files = {path: service.client.get(path, headers=_named({"Content-Type": None})) for path in keys._FILES}
+    files = {path: service.client.get(path, headers=_named({"Content-Type": None})) for path in key_page.FILES}
     for path, answer in files.items():
         name = path.rpartition("/")[2]
         assert (answer.status_code, answer.text) == (200, (Path(keys.__file__).with_name("key_window") / name).read_text())
-        assert answer.headers["content-type"].startswith(keys._FILES[path])
+        assert answer.headers["content-type"].startswith(key_page.FILES[path])
         for refused in (service.client.post(path), service.client.get(path + "?a"),
                         service.client.get(path, headers={"Host": "x"})):
             assert (refused.status_code, refused.json()) == (403, {"state": "denied"})
     answers = [service.send(value), service.send(value), service.ask(token), service.ask("x"), service.ask(token, "x")]
     assert [one.status_code for one in answers] == [200, 403, 200, 403, 400]
     for answer in (*answers, *files.values()):
-        assert {name: answer.headers.get(name) for name in keys._HEADERS} == keys._HEADERS
+        assert {name: answer.headers.get(name) for name in key_page.HEADERS} == key_page.HEADERS
         assert {"set-cookie", "location", "access-control-allow-origin"}.isdisjoint(answer.headers)
-    policy = dict(rule.split(" ", 1) for rule in keys._HEADERS["Content-Security-Policy"].split("; "))
+    policy = dict(rule.split(" ", 1) for rule in key_page.HEADERS["Content-Security-Policy"].split("; "))
     assert policy == {"default-src": "'none'", "script-src": "'self'", "style-src": "'self'", "connect-src": "'self'",
                       "form-action": "'none'", "base-uri": "'none'", "frame-ancestors": "'none'"}
-    assert {name: value for name, value in keys._HEADERS.items() if name != "Content-Security-Policy"} == {
+    assert {name: value for name, value in key_page.HEADERS.items() if name != "Content-Security-Policy"} == {
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
 

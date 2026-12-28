@@ -412,6 +412,9 @@ person says yes once for each save, in the window, which also names the bots tha
 A pass is given for any row of that form. Whether the window can take the key it says itself: it takes no key that is a
 file, none that every team on the computer reads, and none that no bot needs. There it names the command.
 
+At the computer's own screen a person can open the same window with `claudlobby connector keys set --window`. The website has
+no part in that.
+
 ## Setup operations
 
 `POST /api/owner/connected/setup/OPERATION`, JSON up to 32 KiB, with exactly the fields listed. 15 seconds
