@@ -5,6 +5,9 @@ What counts is run for real: the bot's composed settings are sourced as at a sta
 ``gh`` wrapper are asked for each owner. Every other login lies ready beside the right one, so that any use of it shows:
 a computer that is signed in, both of gh's variables, the App and two keys. Each value says whose it is. The gh program
 and what mints for the App are stand-ins. Nothing reaches GitHub.
+
+Every push of anybody runs this file. So a bot is composed once and asked for everything in one go, and a table is one test
+that names the rows it finds wrong.
 """
 
 from __future__ import annotations
@@ -26,9 +29,15 @@ from tests.conftest import _write_exec, load_lib_module, make_paths
 NATIVE = Path(__file__).parents[1] / "claudlobby" / "_runtime_scripts"
 MAIN, OTHER = {"key": "MAIN_KEY"}, {"key": "OTHER_KEY"}
 PORT_443, GIST = "ssh://git@" + "ssh.github.com:443/", "git@" + "gist.github.com:"
+HTTPS, *SSH = WAYS = "https://github.com/", "git@github.com:", "ssh://git@github.com/", PORT_443
 KEYS = ("MAIN_KEY", "OTHER_KEY", "GH_TOKEN", "GITHUB_TOKEN")
 WHO, APPS = {"slug": "my-app", "bot_user_id": 123}, "123+my-app[bot]@users.noreply.github.com"
 
+SSH_FOR_HTTPS = """
+[url "git@github.com:"]
+	insteadOf = https://github.com/
+	pushInsteadOf = https://github.com/
+"""
 _GH = """#!/bin/bash
 has="${GH_TOKEN:-${GITHUB_TOKEN:-computer}}"
 case "$1 $2" in
@@ -46,27 +55,39 @@ def _fleet(root: Path, bot: dict, defaults: dict, team: str = "crew"):
     return load_fleet(file)[0]
 
 
+@pytest.fixture(scope="module")
+def programs(tmp_path_factory) -> Path:
+    """The stand-ins. They are written once, because a Mac looks at every new program before its first start."""
+    root = tmp_path_factory.mktemp("programs")
+    native, real = root / "native", root / "real"
+    native.mkdir()
+    real.mkdir()
+    _write_exec(real / "gh", _GH)
+    _write_exec(real / "ask", "#!/bin/bash\necho asked\n")
+    _write_exec(native / "mint-github-token.sh", "#!/bin/bash\n[ -z \"$NO_TOKEN\" ] && echo app\n")
+    _write_exec(native / "git-credential-github-app", """#!/bin/bash
+[ -z "$NO_TOKEN" ] || { echo quit=1; exit; }
+grep -qx host=github.com && printf 'username=x\\npassword=app\\n'
+""")
+    (native / "gh-command.py").symlink_to(NATIVE / "gh-command.py")
+    return root
+
+
 class Signs:
     """A bot whose files are composed from ``bot`` and ``defaults``, and what its ``gh`` and ``git`` sign in with."""
 
-    def __init__(self, root: Path, monkeypatch, bot: dict, defaults: dict, team: str, persons: str | None):
+    def __init__(self, root: Path, programs: Path, monkeypatch, bot: dict, defaults: dict, team: str, persons: str | None):
         root.mkdir()
         fleet, paths = _fleet(root, bot, defaults, team), make_paths(root)
+        native, real = programs / "native", programs / "real"
         self.home, self.bot_dir = root / "home", paths.bot_runtime("writer")
-        native, real = root / "native", root / "real"
-        for folder in (self.home, native, real, self.bot_dir / "tools"):
-            folder.mkdir(parents=True)
-        _write_exec(real / "gh", _GH)
-        _write_exec(native / "mint-github-token.sh", "#!/bin/bash\necho app\n")
-        _write_exec(native / "git-credential-github-app",
-                    "#!/bin/bash\ngrep -qx host=github.com && printf 'username=x\\npassword=app\\n'\n")
-        _write_exec(real / "ask", "#!/bin/bash\necho asked\n")
-        (native / "gh-command.py").symlink_to(NATIVE / "gh-command.py")
-        person = self.home / "person.gitconfig"
-        person.write_text("[user]\n\tname = Person\n\temail = person@example.com\n"
-                          + (f"[credential]\n\thelper = !{real}/gh auth git-credential\n" if persons is None else persons))
+        self.home.mkdir()
+        (self.bot_dir / "tools").mkdir(parents=True)
+        self.person = self.home / "person.gitconfig"
+        self.person.write_text("[user]\n\tname = Person\n\temail = person@example.com\n"
+                               + (f"[credential]\n\thelper = !{real}/gh auth git-credential\n" if persons is None else persons))
         monkeypatch.setattr(composer, "_resolve_gh_executable", lambda: str(real / "gh"))
-        monkeypatch.setattr(composer, "_operator_gitconfig", lambda: person)
+        monkeypatch.setattr(composer, "_operator_gitconfig", lambda: self.person)
         self.bot = fleet.bots["writer"]
         self.conf = composer.compose_bot_conf(self.bot, fleet, paths)
         baked = replace(paths, package=replace(paths.package, native=native))
@@ -81,7 +102,7 @@ class Signs:
         self.env = {
             **{name: name for name in KEYS}, "HOME": str(self.home), "BOT_DIR": str(self.bot_dir),
             "CLAUDLOBBY_NATIVE_DIR": str(native), "PATH": f"{real}:/usr/bin:/bin:/usr/sbin:/sbin", "GIT_CONFIG_SYSTEM": "/dev/null",
-            "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": str(real / "ask"), "GIT_CONFIG_GLOBAL": str(person)}
+            "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": str(real / "ask"), "GIT_CONFIG_GLOBAL": str(self.person)}
 
     def run(self, command: str, stdin: str = "", cwd: Path | None = None) -> subprocess.CompletedProcess:
         """``command`` in the bot's shell, as it is after a start: the keys' files first, then ``bot.conf``."""
@@ -89,26 +110,35 @@ class Signs:
             ["/bin/bash", "-c", f'. "$BOT_DIR/bot.conf"; export CLAUDLOBBY_NATIVE_DIR="{self.env["CLAUDLOBBY_NATIVE_DIR"]}"\n'
              + command], input=stdin, env=self.env, cwd=cwd or self.home, capture_output=True, text=True)
 
-    def gh(self, owner: str) -> str:
-        return self.run(f"gh pr list -R {owner}/site").stdout.strip()
+    def gh(self, *owners: str) -> dict[str, str]:
+        """The login of a ``gh`` call about a repository of each owner."""
+        said = self.run("".join(f'echo "$(gh pr list -R {owner}/site)"\n' for owner in owners)).stdout
+        return dict(zip(owners, said.splitlines(), strict=True))
 
-    def git(self, owner: str, host: str = "github.com") -> str:
-        """The password that git has for a repository, as it would for a push. Without one it asks."""
-        out = self.run("git credential fill", f"protocol=https\nhost={host}\npath={owner}/site.git\n\n").stdout
-        return "".join(line.partition("=")[2] for line in out.splitlines() if line.startswith("password="))
+    def git(self, *owners: str, host: str = "github.com") -> dict[str, str]:
+        """The password that git has for a repository of each owner, as for a push. Without one it asks."""
+        said = self.run("".join(
+            f"printf 'protocol=https\\nhost={host}\\npath={owner}/site.git\\n\\n' | git credential fill"
+            f" | sed -n 's/^password=/{owner} /p'\n" for owner in owners)).stdout
+        return dict.fromkeys(owners, "") | dict(line.split() for line in said.splitlines())
 
-    def addresses(self, url: str) -> set[str]:
-        """Where git goes for a remote with this address: to fetch and to push."""
-        said = self.run(f"rm -rf at && git init -q at && git -C at remote add origin {url} && git -C at remote -v").stdout
-        return {line.split()[1] for line in said.splitlines()}
+    def goes(self, *addresses: str) -> dict[str, str]:
+        """Where git goes for a remote with each address: to fetch and to push, and it has to be one place."""
+        remotes = "".join(f'[remote "{n}"]\n\turl = {address}\n' for n, address in enumerate(addresses))
+        said = self.run("rm -rf at && git init -q at && cat >> at/.git/config && git -C at remote -v", remotes).stdout
+        places: dict[str, set[str]] = {address: set() for address in addresses}
+        for line in said.splitlines():
+            n, place, _way = line.split()
+            places[addresses[int(n)]].add(place)
+        return {address: " or ".join(sorted(its)) for address, its in places.items()}
 
 
 @pytest.fixture
-def signs(tmp_path, monkeypatch):
+def signs(tmp_path, programs, monkeypatch):
     def compose(bot: dict | None = None, *, defaults: dict | None = None, line=None, team: str = "crew",
                 persons: str | None = None) -> Signs:
         given = {**(bot or {}), **({"connectors": [{"github": line}]} if line is not None else {})}
-        return Signs(tmp_path / f"at-{len(list(tmp_path.iterdir()))}", monkeypatch, given, defaults or {}, team, persons)
+        return Signs(tmp_path / f"at-{len(list(tmp_path.iterdir()))}", programs, monkeypatch, given, defaults or {}, team, persons)
     return compose
 
 
@@ -139,56 +169,46 @@ LINES = {
 @pytest.mark.parametrize("line, wants", LINES.values(), ids=LINES)
 def test_gh_and_git_sign_in_with_the_login_that_the_line_names(signs, line, wants):
     bot = signs(line=line)
-    assert {owner: (bot.gh(owner), bot.git(owner)) for owner in wants} == {
-        owner: (login, login) for owner, login in wants.items()}
+    assert (bot.gh(*wants), bot.git(*wants)) == (wants, wants)
+    # A gist has the usual login, or none: an App has no gists.
+    usual = wants["Any"]
+    assert bot.git("someone", host="gist.github.com") == {"someone": "asked" if usual == "app" else usual}
+
+    def places(kept) -> dict[str, str]:
+        """A token signs in over HTTPS alone. With this computer's sign-in an address stays as it is written."""
+        return {f"{way}{owner}/x": f"{way if login == 'computer' else HTTPS}{owner}/x"
+                for owner, login in wants.items() for way in (kept if login == "computer" else WAYS)}
+
+    goes = {**places(WAYS), f"{GIST}abc.git": f"{GIST if usual == 'computer' else 'https://gist.github.com/'}abc.git"}
+    assert bot.goes(*goes) == goes
+    # So it is beside a person who takes SSH for HTTPS. For this computer's sign-in that rule is the person's own business.
+    bot.person.write_text(SSH_FOR_HTTPS)
+    assert bot.goes(*places(SSH)) == places(SSH)
 
 
-@pytest.mark.parametrize("persons", ["", """
-[url "git@github.com:"]
-	insteadOf = https://github.com/
-	pushInsteadOf = https://github.com/
-"""], ids=["plain", "a person who takes SSH for HTTPS"])
-@pytest.mark.parametrize("line, wants", LINES.values(), ids=LINES)
-def test_an_address_becomes_https_where_a_token_signs_in(signs, line, wants, persons):
-    bot = signs(line=line, persons=persons)
-    ways = "https://github.com/", "git@github.com:", "ssh://git@github.com/", PORT_443
-    for owner, login in wants.items():
-        for way in ways[1:] if login == "computer" else ways:
-            assert bot.addresses(f"{way}{owner}/x") == {f"{way if login == 'computer' else ways[0]}{owner}/x"}
-
-
-@pytest.mark.parametrize("line, wants", [({"login": MAIN}, "MAIN_KEY"), ({"login": "app"}, "asked"),
-                                         ({"login": "computer", "owners": {"OneOrg": MAIN}}, "computer")])
-def test_a_gist_has_the_usual_login_or_none(signs, line, wants):
-    bot = signs(line=line)
-    assert bot.git("someone", "gist.github.com") == wants
-    assert bot.addresses(f"{GIST}abc.git") == {f"{GIST if wants == 'computer' else 'https://gist.github.com/'}abc.git"}
-
-
-@pytest.mark.parametrize("line", [{"login": "computer"}, {"login": "computer", "owners": {"OneOrg": "computer"}}])
-def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs, line):
-    bot = signs(line=line)
-    assert bot.gitconfig is None and "GIT_CONFIG_GLOBAL" not in bot.conf
+def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs):
+    for line in {"login": "computer"}, {"login": "computer", "owners": {"OneOrg": "computer"}}:
+        bot = signs(line=line)
+        assert (bot.gitconfig, "GIT_CONFIG_GLOBAL" in bot.conf) == (None, False), line
 
 
 def test_gh_signs_in_for_git_where_the_person_has_nothing_else(signs):
     bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}}, persons="")
-    assert (bot.git("Any"), bot.git("OneOrg")) == ("computer", "app")
+    assert bot.git("Any", "OneOrg") == {"Any": "computer", "OneOrg": "app"}
 
 
 def test_a_line_without_a_login_changes_nothing(signs):
     plain, none = signs({"connectors": ["github"]}), signs({})
     assert named(plain.bot) is None and plain.gitconfig is None
-    assert plain.gh("Any") == none.gh("Any") == "GH_TOKEN" and "unset GH_TOKEN" not in plain.conf
+    assert plain.gh("Any") == none.gh("Any") == {"Any": "GH_TOKEN"} and "unset GH_TOKEN" not in plain.conf
 
 
 def test_gh_takes_the_owner_of_the_checkout_that_it_runs_in(signs):
     bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}})
     here = bot.home / "site"
-    bot.run(f"git init -q {here} && git -C {here} remote add origin git@github.com:oneorg/site.git")
-    assert bot.run("gh pr list", cwd=here).stdout.strip() == "app"
-    assert bot.run("gh pr list -R Third/site", cwd=here).stdout.strip() == "computer"
-    assert bot.run("GH_REPO=OneOrg/site gh run list").stdout.strip() == "app"
+    said = bot.run(f"git init -q {here} && git -C {here} remote add origin git@github.com:oneorg/site.git\n"
+                   f"(cd {here} && gh pr list; gh pr list -R Third/site); GH_REPO=OneOrg/site gh run list").stdout
+    assert said.split() == ["app", "computer", "app"]
 
 
 def test_the_owner_of_a_checkout_is_not_guessed_where_git_does_not_answer(monkeypatch):
@@ -213,33 +233,24 @@ def test_the_owner_of_a_checkout_that_git_cannot_read_is_not_guessed(tmp_path):
 
 
 @pytest.mark.parametrize("team, said", [("crew", "crew"), ("the \\ writer's", """'the \\ writer'"'"'s'""")])
-@pytest.mark.parametrize("line, owner, whose", [
-    ({"login": MAIN}, "Any", "MAIN_KEY has no value here, and it is the GitHub login of this bot."),
-    ({"login": "computer", "owners": {"OneOrg": MAIN}}, "OneOrg",
-     "MAIN_KEY has no value here, and it is the GitHub login of this bot for OneOrg."),
-])
-def test_a_key_without_a_value_stops_both_and_says_how_to_set_it(signs, line, owner, whose, team, said):
-    bot = signs(line=line, team=team)
-    bot.env["MAIN_KEY"] = ""
-    gh = bot.run(f"gh pr list -R {owner}/site")
-    git = bot.run("git credential fill", f"protocol=https\nhost=github.com\npath={owner}/site.git\n\n")
-    for ran in (gh, git):
-        assert ran.returncode and not ran.stdout
-        assert f"{whose} A person sets it with: claudlobby --fleet {said} connector keys set MAIN_KEY\n" in ran.stderr
+def test_a_key_without_a_value_stops_both_and_says_how_to_set_it(signs, team, said):
+    bot = signs(line={"login": MAIN, "owners": {"OneOrg": OTHER}}, team=team)
+    bot.env |= {"MAIN_KEY": "", "OTHER_KEY": ""}
+    for owner, key, whose in ("Any", "MAIN_KEY", "this bot"), ("OneOrg", "OTHER_KEY", "this bot for OneOrg"):
+        gh = bot.run(f"gh pr list -R {owner}/site")
+        git = bot.run("git credential fill", f"protocol=https\nhost=github.com\npath={owner}/site.git\n\n")
+        for ran in (gh, git):
+            assert ran.returncode and not ran.stdout, ran.args
+            assert (f"{key} has no value here, and it is the GitHub login of {whose}. "
+                    f"A person sets it with: claudlobby --fleet {said} connector keys set {key}\n") in ran.stderr
 
 
-def test_an_app_that_gives_no_token_stops_both(signs):
+def test_an_app_that_gives_no_token_stops_both_and_so_does_a_call_whose_owner_cannot_be_told(signs):
     bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}})
-    native = Path(bot.env["CLAUDLOBBY_NATIVE_DIR"])
-    _write_exec(native / "mint-github-token.sh", "#!/bin/bash\nexit 1\n")
-    _write_exec(native / "git-credential-github-app", "#!/bin/bash\necho quit=1\n")
+    bot.env["NO_TOKEN"] = "1"
     assert bot.run("gh pr list -R OneOrg/site").returncode == 1
-    assert (bot.gh("OneOrg"), bot.git("OneOrg"), bot.gh("Any"), bot.git("Any")) == ("", "", "computer", "computer")
-
-
-def test_a_call_whose_owner_cannot_be_told_does_not_run(signs):
-    bot = signs(line={"login": "computer", "owners": {"OneOrg": "app"}})
-    (Path(bot.env["CLAUDLOBBY_NATIVE_DIR"]) / "gh-command.py").unlink()
+    assert (bot.gh("OneOrg", "Any"), bot.git("OneOrg", "Any")) == ({"OneOrg": "", "Any": "computer"},) * 2
+    bot.env = {**bot.env, "NO_TOKEN": "", "CLAUDLOBBY_NATIVE_DIR": str(bot.home)}  # where no gh-command.py is
     ran = bot.run("gh pr list -R OneOrg/site")
     assert ran.returncode == 1 and not ran.stdout and "it could not be told whose repository this is about" in ran.stderr
 
@@ -264,12 +275,11 @@ def test_git_names_the_key_that_github_refused(signs):
 def test_a_commit_has_the_apps_name_where_the_app_signs_in(signs, line, projects, ours, theirs):
     project = {"projects": [{"name": "site", "origin": {"github": "OneOrg/site"}}]} if projects else {}
     bot = signs({"github_app": WHO, **project}, line=line)
-    for owner, email in (("OneOrg", ours), ("Third", theirs)):
-        here = bot.home / owner
-        bot.run(f"git init -q {here} && git -C {here} remote add origin git@github.com:{owner}/site.git")
-        assert bot.run("git config user.email", cwd=here).stdout.strip() == email
-        bot.run(f"git -C {here} remote set-url origin {PORT_443}{owner}/site.git")
-        assert bot.run("git config user.email", cwd=here).stdout.strip() == email
+    wants = {f"{way}{owner}/site.git": email for owner, email in (("OneOrg", ours), ("Third", theirs)) for way in SSH[::2]}
+    said = bot.run("git init -q at && cd at && cp .git/config ../plain\n" + "".join(
+        f"cp ../plain .git/config && printf '[remote \"origin\"]\\n\\turl = {address}\\n' >> .git/config && git config user.email\n"
+        for address in wants)).stdout
+    assert dict(zip(wants, said.splitlines(), strict=True)) == wants
 
 
 # --- how the line is read --------------------------------------------------------
@@ -295,25 +305,30 @@ def test_a_line_with_a_login_brings_no_github_server(tmp_path):
     assert not entry.server and entry.login == COMPUTER
 
 
-@pytest.mark.parametrize("line", [
-    {"login": "App"}, {"login": None}, {"login": {"key": "not a name"}}, {"login": {"key": "KEY", "more": 1}}, {"login": ["app"]},
-    {"login": "app", "server": True}, {"login": "app", "instances": ["work"]}, {"owners": {}}, {"owners": ["OneOrg"]},
-    {"owners": {"One/Org": "app"}}, {"owners": {'x"': "app"}}, {"owners": {"-x": "app"}}, {"owners": {3: "app"}},
-    {"owners": {"One\n": "app"}}, {"owners": {"OneOrg": "computer", "oneorg": "app"}},
-    {"owners": {"OneOrg": {"key": "GH_TOKEN"}}}, {"owners": {"OneOrg": {"key": "GITHUB_TOKEN"}}},
-])
-def test_a_line_that_cannot_be_meant_so_is_refused(tmp_path, line):
-    with pytest.raises(ValueError, match="bot 'writer': entry 1 of `connectors:`"):
-        _read(tmp_path, {"connectors": [{"github": line}]})
+def _refusal(tmp_path, bot: dict, defaults: dict | None = None) -> str:
+    """What a settings file with these lines is refused with, or that it isn't."""
+    try:
+        return f"not refused: {_read(tmp_path, bot, defaults).connectors}"
+    except ValueError as refused:
+        return str(refused)
 
 
-@pytest.mark.parametrize("token", ["ghp_madeupmadeup0001", "github_pat_madeup0002", "gho_madeup0003"])
-@pytest.mark.parametrize("where", ["login", "owner"])
-def test_a_token_in_the_line_is_refused_and_not_repeated(tmp_path, token, where):
-    line = {"login": {"key": token}} if where == "login" else {"login": "app", "owners": {"OneOrg": {"key": token}}}
-    with pytest.raises(ValueError, match="never the key itself") as refused:
-        _read(tmp_path, {"connectors": [{"github": line}]})
-    assert "madeup" not in str(refused.value)
+def test_a_line_that_cannot_be_meant_so_is_refused(tmp_path):
+    lines = (
+        {"login": "App"}, {"login": None}, {"login": {"key": "not a name"}}, {"login": {"key": "KEY", "more": 1}},
+        {"login": ["app"]}, {"login": "app", "server": True}, {"login": "app", "instances": ["work"]}, {"owners": {}},
+        {"owners": ["OneOrg"]}, {"owners": {"One/Org": "app"}}, {"owners": {'x"': "app"}}, {"owners": {"-x": "app"}},
+        {"owners": {3: "app"}}, {"owners": {"One\n": "app"}}, {"owners": {"OneOrg": "computer", "oneorg": "app"}},
+        {"owners": {"OneOrg": {"key": "GH_TOKEN"}}}, {"owners": {"OneOrg": {"key": "GITHUB_TOKEN"}}})
+    said = [(line, _refusal(tmp_path, _line(**line))) for line in lines]
+    assert [(line, its) for line, its in said if "bot 'writer': entry 1 of `connectors:`" not in its] == []
+
+
+def test_a_token_in_the_line_is_refused_and_not_repeated(tmp_path):
+    said = [(token, _refusal(tmp_path, _line(**line)))
+            for token in ("ghp_madeupmadeup0001", "github_pat_madeup0002", "gho_madeup0003")
+            for line in ({"login": {"key": token}}, {"login": "app", "owners": {"OneOrg": {"key": token}}})]
+    assert [(token, its) for token, its in said if "never the key itself" not in its or "madeup" in its] == []
 
 
 def test_two_lines_that_name_a_login_are_refused(tmp_path):
@@ -321,18 +336,14 @@ def test_two_lines_that_name_a_login_are_refused(tmp_path):
         _read(tmp_path, {"connectors": [{"github": {"login": "app"}}, {"github": {"owners": {"OneOrg": "computer"}}}]})
 
 
-@pytest.mark.parametrize("older, names", [
-    ({"git_credentials": {"OneOrg": "MAIN_KEY"}}, "`git_credentials:`"),
-    ({"github_app": {**WHO, "orgs": ["OneOrg"]}}, "`orgs:` of `github_app:`"),
-    ({"connectors": ["github-app"]}, "the connector `github-app`"),
-])
-@pytest.mark.parametrize("of", ["bot", "team"])
-def test_an_older_setting_beside_the_line_is_refused(tmp_path, older, names, of):
+def test_an_older_setting_beside_the_line_is_refused(tmp_path):
     line = _line(login="app")
-    bot, team = ({**older, "connectors": [*older.get("connectors", []), *line["connectors"]]}, {}) if of == "bot" else (line, older)
-    with pytest.raises(ValueError, match="bot 'writer': its `github` line names its GitHub login") as refused:
-        _read(tmp_path, bot, team)
-    assert names in str(refused.value)
+    for older, names in (({"git_credentials": {"OneOrg": "MAIN_KEY"}}, "`git_credentials:`"),
+                         ({"github_app": {**WHO, "orgs": ["OneOrg"]}}, "`orgs:` of `github_app:`"),
+                         ({"connectors": ["github-app"]}, "the connector `github-app`")):
+        both = {**older, "connectors": [*older.get("connectors", []), *line["connectors"]]}
+        for its in _refusal(tmp_path, both), _refusal(tmp_path, line, older):
+            assert "bot 'writer': its `github` line names its GitHub login" in its and names in its
 
 
 def test_a_key_that_the_line_names_is_one_that_the_bot_needs(tmp_path):
@@ -368,8 +379,8 @@ def test_what_the_older_settings_say_is_what_the_bot_signs_in_with(signs, settin
     assert (of_gh(bot.bot), of_git(bot.bot)) == (gh, git)
     bot.env |= {"GH_TOKEN": "", "GITHUB_TOKEN": ""}  # which come first by these settings
     for its, asked in ((gh, bot.gh), (git, bot.git)):
-        for owner, login in {"Any": its.usual, **its.apart}.items():
-            assert asked(owner) == (login.key or login.kind)
+        wants = {owner: login.key or login.kind for owner, login in {"Any": its.usual, **its.apart}.items()}
+        assert asked(*wants) == wants
 
 
 # --- whose repository a gh call is about ----------------------------------------------
@@ -463,27 +474,37 @@ CALLS = {
 }
 
 
-@pytest.mark.parametrize("args, whose", [(args, whose) for whose, calls in CALLS.items() for args in calls])
-def test_the_owner_of_a_call_is_the_one_it_is_about(monkeypatch, args, whose):
-    reader = load_lib_module("gh-command")
-    monkeypatch.setattr(reader, "_owner_here", lambda here, env_repo: "HereOrg")
-    assert reader.owner(reader.read(args.split()), "/any", None) == whose
+GRAPHQL = {
+    "OneOrg": [
+        ['query={repository(owner:"OneOrg",name:"x"){id}}'],
+        ["query=query($o:String!,$n:String!){repository(owner: $o, name: $n){id}}", "o=OneOrg", "n=x"],
+        ['query={user(login:"someone"){id} repository(owner:"OneOrg",name:"x"){id}}'],
+        ['query={organization(login:"OneOrg"){id}}'],
+        ["query=@q.graphql", "owner=OneOrg"],
+    ],
+    "HereOrg": [
+        ["query=query($owner:String!){repository(owner:$owner,name:$name){id}}", "owner={owner}"],
+        ["query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}", "id=PRRT_x"],
+    ],
+}
 
 
-@pytest.mark.parametrize("fields, whose", [
-    (['query={repository(owner:"OneOrg",name:"x"){id}}'], "OneOrg"),
-    (["query=query($o:String!,$n:String!){repository(owner: $o, name: $n){id}}", "o=OneOrg", "n=x"], "OneOrg"),
-    (['query={user(login:"someone"){id} repository(owner:"OneOrg",name:"x"){id}}'], "OneOrg"),
-    (['query={organization(login:"OneOrg"){id}}'], "OneOrg"),
-    (["query=@q.graphql", "owner=OneOrg"], "OneOrg"),
-    (["query=query($owner:String!){repository(owner:$owner,name:$name){id}}", "owner={owner}"], "HereOrg"),
-    (["query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}", "id=PRRT_x"], "HereOrg"),
-])
-def test_a_graphql_call_is_about_the_owner_it_names_or_the_repository_here(monkeypatch, fields, whose):
+def _wrong(monkeypatch, calls: dict[str, list]) -> list[tuple]:
+    """The calls that are taken for another's than they are: each with the owner that it is about and the one that was said."""
     reader = load_lib_module("gh-command")
     monkeypatch.setattr(reader, "_owner_here", lambda here, env_repo: "HereOrg")
-    args = ["api", "graphql", *(word for field in fields for word in ("-f", field))]
-    assert reader.owner(reader.read(args), "/any", None) == whose
+    said = [(args, whose, reader.owner(reader.read(args), "/any", None)) for whose, its in calls.items() for args in its]
+    return [(args, whose, its) for args, whose, its in said if its != whose]
+
+
+def test_the_owner_of_a_call_is_the_one_it_is_about(monkeypatch):
+    assert _wrong(monkeypatch, {whose: [args.split() for args in calls] for whose, calls in CALLS.items()}) == []
+
+
+def test_a_graphql_call_is_about_the_owner_it_names_or_the_repository_here(monkeypatch):
+    assert _wrong(monkeypatch, {
+        whose: [["api", "graphql", *(word for field in fields for word in ("-f", field))] for fields in calls]
+        for whose, calls in GRAPHQL.items()}) == []
 
 
 def test_outside_a_checkout_a_call_is_about_no_owner(tmp_path):
@@ -492,7 +513,7 @@ def test_outside_a_checkout_a_call_is_about_no_owner(tmp_path):
     assert reader.owner(reader.read(["pr", "list"]), str(tmp_path), "OneOrg/x") == "OneOrg"
 
 
-@pytest.mark.parametrize("remotes, whose", [
+CHECKOUTS = [
     ({"origin": "https://github.com/OneOrg/x.git"}, "OneOrg"),
     ({"origin": "https://user@github.com:443/OneOrg/x"}, "OneOrg"),
     ({"origin": "git@github.com:OneOrg/x.git"}, "OneOrg"),
@@ -513,10 +534,17 @@ def test_outside_a_checkout_a_call_is_about_no_owner(tmp_path):
     ({"origin": "../OneOrg/x"}, ""),
     ({"origin": "file:///OneOrg/x.git"}, ""),
     ({}, ""),
-])
-def test_a_checkout_is_the_owners_whose_repository_gh_takes_there(tmp_path, remotes, whose):
+]
+
+
+def test_a_checkout_is_the_owners_whose_repository_gh_takes_there(tmp_path):
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
-    for name, value in remotes.items():
-        key = f"remote.{name.removeprefix('mark ')}.gh-resolved" if name.startswith("mark ") else f"remote.{name}.url"
-        subprocess.run(["git", "-C", tmp_path, "config", key, value], check=True)
-    assert load_lib_module("gh-command")._owner_here(str(tmp_path), None) == whose
+    config, reader, wrong = tmp_path / ".git" / "config", load_lib_module("gh-command"), []
+    plain = config.read_text()
+    for remotes, whose in CHECKOUTS:
+        config.write_text(plain + "".join(
+            f'[remote "{name.removeprefix("mark ")}"]\n\t{"gh-resolved" if name.startswith("mark ") else "url"} = {value}\n'
+            for name, value in remotes.items()))
+        if (said := reader._owner_here(str(tmp_path), None)) != whose:
+            wrong.append((remotes, whose, said))
+    assert wrong == []
