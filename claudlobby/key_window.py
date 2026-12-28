@@ -162,7 +162,7 @@ class KeyWindow:
     def save(self, number: int) -> dict:
         """Save what the last check was about, unless something of it has changed since. Then restart the bots that use it."""
         def step() -> dict:
-            self._say({"state": "saving", "number": self._number})
+            self._tell("saving")
             changes, facts = self._checked.changes, self._checked.facts
             changes.look()
             now = self._begin()
@@ -192,6 +192,10 @@ class KeyWindow:
             self.state = {"state": "failed", "why": why, "hint": f"claudlobby --fleet {self.fleet} connector keys list"}
         self.state |= {"number": self._number, "is_saved": self.is_done}
         return self.state
+
+    def _tell(self, state: str, **more: str) -> None:
+        """How far a step is that is still under way."""
+        self._say({"state": state, **more, "number": self._number, "is_saved": self.is_done})
 
     def _is_at(self, number: int, *states: str) -> bool:
         return self.state.get("state") in states and number == self._number
@@ -279,7 +283,7 @@ class KeyWindow:
             goes_to = _goes_to(changes.keys, self._reading)
             if not {host for hosts in goes_to.values() for host in hosts} <= self._shown:
                 return self._found(changes, goes_to)
-            self._say({"state": "checking", "number": self._number})
+            self._tell("checking")
             changes.test()
             if refused := self._refused(changes):
                 for name, detail in refused.items():
@@ -341,7 +345,7 @@ class KeyWindow:
                 break
             changes.look()  # the one before can have taken minutes, and a bot can start or be stopped in them
             if bot in _to_restart(changes)["now"]:
-                self._say({"state": "restarting", "number": self._number, "bot": bot})
+                self._tell("restarting", bot=bot)
                 changes.restart(bot)
         changes.look()
         done = {"state": "saved", "left": self._left, "restarts": _to_restart(changes),

@@ -12,8 +12,10 @@ document.title = `Add a key on ${PC}`;
 let page = null;
 /** The step of the last press, whether it is still under way, and the state on the page as text. */
 let step = "", isWaiting = false, onPage = "";
+const UNCHANGED = "No key was changed.", IS_SAVED = "What you entered is saved.",
+  PERHAPS = "It may have been saved. Look at the list of keys and at your bots.";
 /** What became of the keys, as far as the page knows, and whether the window has ended. */
-let fate = "No key was changed.", isOver = false;
+let fate = UNCHANGED, isOver = false;
 
 // --- words and elements -----------------------------------------------------------------
 
@@ -94,7 +96,7 @@ async function act(name, given = {}) {
 function leave() {
   if (isOver) return;
   post({step: "end"}, {keepalive: true}).catch(() => {});
-  over("This window is closed", isWaiting && step === "save" ? `${PC} still saves what you said yes to.` : fate, "You can close this tab.");
+  over("This window is closed", fate, "You can close this tab.");
 }
 
 /** The last thing that the page says. Nothing typed is left in it. */
@@ -227,7 +229,7 @@ function found(state, notice) {
   draw(state.changed ? "Something changed since the check" : page.key ? "Look where it goes" : `${count(keys)} found`,
     p({class: "lead"}, `For ${whose()}, on ${PC}.`), notice,
     state.changed ? p("So nothing was saved. Look at it, and check it again.") : "",
-    p(`Next, ${PC} asks each service whether its key works. A key goes to its own service and nowhere else.`),
+    p(`Next, ${PC} asks each service whether its key works. Each one goes only to the address that stands with it.`),
     el("ul", {class: "rows"}, each(keys, key => row(key, p(`${KIND[key.kind]} ${key.shown}, for ${and(key.bots)}.`),
       key.goes_to.length ? p(`Goes to ${and(key.goes_to)}.`) : small("Nothing here can check it, so it is sent nowhere."),
       key.replaces && !key.saved_already ? small("It takes the place of the one there is.") : "", reach(key)))),
@@ -312,7 +314,6 @@ function stopped(title, ...words) {
   draw(title, ...words, go(button("Try again", () => act("open"), {class: "primary"}), notNow()), FOOT());
 }
 const working = (title, ...words) => draw(title, el("div", {class: "busy"}), el("div", {role: "status"}, ...each(words, one => p(one))), FOOT());
-const PERHAPS = "It may have been saved. Look at the list of keys and at your bots.";
 
 const VIEWS = {
   ready: state => { page = state; enter(); },
@@ -320,7 +321,7 @@ const VIEWS = {
   checking: () => working("Asking whether it works…", `${PC} asks the service. Nothing is saved yet.`),
   saving: () => working("Saving…"),
   restarting: state => working("Saved", `${state.bot} restarts with it now.`),
-  offline: () => working(`No answer from ${PC}`, step === "save" ? `${PERHAPS} This window goes on asking.` : "This window goes on asking. Is Tailscale on, and the computer awake?"),
+  offline: () => working(`No answer from ${PC}`, step === "save" ? `${fate} This window goes on asking.` : "This window goes on asking. Is Tailscale on, and the computer awake?"),
   found, choose, checked, saved, refused,
   closed: state => draw("This window can’t take it", ...each(state.left ?? [], one => p(el("b", one.name), `: ${sentence(one.why)}`)),
     state.why ? p(sentence(state.why)) : "", hint(state.hint), go(close("Close this window", {class: "primary"})), FOOT()),
@@ -329,7 +330,7 @@ const VIEWS = {
     if (state.is_saved) draw("Saved, but something went wrong after that", p(`It is in its file. ${PC} couldn’t say how the bots stand.`), ...more, go(close("Close this window", {class: "primary"})), FOOT());
     else stopped("Something went wrong", p("Nothing was saved."), ...more);
   },
-  lost: state => stopped("It stopped before the end", p(state.may_be_saved ? PERHAPS : "Nothing was saved.")),
+  lost: state => stopped("It stopped before the end", p(state.may_be_saved ? fate : "Nothing was saved.")),
   forgotten: () => stopped("What you typed is forgotten", p(`${PC} keeps it for 15 minutes, and nothing was saved in that time.`)),
   unopened: () => stopped(`${PC} didn’t get that`, p("Nothing was changed.")),
   busy: () => again("Other key windows are in use", `${PC} takes only a few at a time. Close another one, or try again in a few minutes.`),
@@ -359,10 +360,10 @@ function show(state) {
   const text = JSON.stringify(state);
   if (text === onPage) return;
   onPage = text;
-  // One that ended, or that nobody hears from, says nothing of a save that had begun.
-  if (step === "save" && (["ended", "offline"].includes(state.state) || state.may_be_saved)) fate = PERHAPS;
-  else if (state.is_saved !== undefined) fate = state.is_saved ? "What you entered is saved." : "No key was changed.";
   isWaiting = UNDER_WAY.has(state.state) || state.state === "offline";
+  // What came of a save is known once the computer has said so. Until then, and when it can't say, it may be there.
+  if (state.is_saved) fate = IS_SAVED;
+  else if (fate !== IS_SAVED) fate = step === "save" && (isWaiting || state.state === "ended" || state.may_be_saved) ? PERHAPS : UNCHANGED;
   (VIEWS[state.state] ?? VIEWS.unopened)(state, "");
 }
 

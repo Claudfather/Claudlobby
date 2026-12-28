@@ -89,9 +89,10 @@ class KeyProcess:
 
     def stop(self) -> None:
         """Have it end, since the service does: now, or once a save that is under way has the file and its record. It hears
-        the same when the service is gone."""
+        the same when the service is gone. The signal is for one that has only begun to start, and does not read yet."""
         with self._lock:
             self._is_ending = True
+        self._process.terminate()
         try:
             self._process.stdin.close()
         except OSError:

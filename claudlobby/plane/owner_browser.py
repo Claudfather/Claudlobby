@@ -2,10 +2,11 @@
 
 Requires a trusted identity verifier and configured external HTTPS origin. This
 module authenticates nobody itself. Each door admits its own requests; the
-backend/proxy trust boundary and local confirmation remain caller-owned. Only
-the fixed line at ``/owner`` is public. An address with no door, whatever it
-carries, gets one fixed refusal. The one page here is the window that takes a
-key (``owner_key_window``): every other screen is the website's.
+backend/proxy trust boundary and local confirmation remain caller-owned. Public
+are only the fixed line at ``/owner`` and the page of the window that takes a key,
+with its program and its look: the same for everybody, and of no use without a
+pass (``owner_key_window``). Every other screen is the website's. An address with
+no door, whatever it carries, gets one fixed refusal.
 """
 
 from __future__ import annotations

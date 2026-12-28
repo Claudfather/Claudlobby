@@ -436,6 +436,53 @@ def test_a_page_that_goes_away_ends_its_window(service):
     assert service.ask(token).status_code == 403 and service.ask(token, "end").status_code == 403
 
 
+@pytest.mark.parametrize("how", ["it went away", "a newer one", "the service stops"])
+def test_a_step_that_was_on_its_way_when_the_window_ended_starts_nothing(service, how):
+    """A process without a window could be ended by nobody, and its row would count as taken."""
+    windows, whose = service.windows, service.connected.binding
+    token = service.open()
+    window = windows.of(token, whose)
+    newer = None
+    if how == "it went away":
+        windows.end(token)
+    elif how == "a newer one":
+        newer = service.open()
+    else:
+        windows.stop()
+    with pytest.raises(AccessDenied):
+        windows.ask(window, "open", {})
+    assert service.made == [] and windows._processes == {}
+    if newer:
+        assert service.ask(newer).json()["state"] == "started"
+
+
+def test_no_request_holds_up_the_others_while_a_process_starts(service, monkeypatch):
+    """The service has one loop for all of its doors. Whatever can wait for a process that starts does so on a thread."""
+    on_the_loop = {}
+
+    def watched(name: str):
+        method = getattr(service.windows, name)
+
+        def call(*given):
+            try:
+                asyncio.get_running_loop()
+                on_the_loop[name] = True
+            except RuntimeError:
+                on_the_loop.setdefault(name, False)
+            return method(*given)
+        return call
+
+    names = ("new_pass", "open", "of", "ask", "end")
+    for name in names:
+        monkeypatch.setattr(service.windows, name, watched(name))
+    service.ask(service.begin()[0], "end")
+    assert on_the_loop == dict.fromkeys(names, False)
+    del on_the_loop["end"]
+    token, _process = service.begin()
+    service.person[0] = NEXT_OWNER
+    assert service.ask(token, "state", seen=0).status_code == 403 and not on_the_loop["end"]
+
+
 def test_the_service_itself_keeps_no_pass_and_no_token(service):
     value, (token, _process) = service.a_pass(bot="writer"), service.begin()
     kept = repr((service.windows._passes, service.windows._windows, service.windows._processes))

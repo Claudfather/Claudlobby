@@ -220,6 +220,16 @@ def test_it_ends_at_once_when_it_saves_nothing(start, how, during):
     assert state == {"state": "lost", "may_be_saved": False} if during == "check" else state["state"] == "checked"
 
 
+def test_one_that_does_not_read_yet_ends_at_once_too(start, monkeypatch):
+    """Until then its window's row would count as taken, for a person who opens the same one again."""
+    begin = KeyProcess.__init__
+    monkeypatch.setattr(KeyProcess, "__init__", lambda self, *given, **more: (
+        monkeypatch.setattr(key_process, "_ENTRY", f"import time\ntime.sleep({10 * WAIT_S})\n"), begin(self, *given, **more))[1])
+    held = start()
+    held.process.end()
+    held.ended()
+
+
 def _tell(held: Held, how: str) -> None:
     os.kill(held.pid, getattr(signal, how)) if how.startswith("SIG") else getattr(held.process, how)()
 

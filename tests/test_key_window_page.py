@@ -260,7 +260,8 @@ def test_how_each_bot_stands(standing, says):
 def test_every_way_a_bot_can_stand_and_every_state_has_its_words():
     """The page falls back on one general line, so a new one would not be seen to lack its own."""
     source = {module: Path(module.__file__).read_text() for module in (key_window, key_process, owner_key_window)}
-    states = {name for text in source.values() for name in re.findall(r'"state": "(\w+)"', text)} | {"closed", "refused"}
+    told = re.findall(r'(?:"state": |_tell\()"(\w+)"', "".join(source.values()))
+    states = {*told, "closed", "refused"}
     views = PROGRAM.partition("const VIEWS = {")[2].partition("\n};")[0]
     has = {*re.findall(r"^  (\w+): ", views, re.M), *re.search(r"^  (found, .*),$", views, re.M)[1].split(", ")}
     assert states - {"denied"} == has - {"offline", "unopened"}  # those two are the page's own
@@ -358,10 +359,16 @@ def test_no_field_that_is_taken_off_the_page_still_has_what_was_typed(does):
     assert views[1]["fields"]["text"]["value"] == NEW_KEY and views[2]["taken"] == []
 
 
-def test_leaving_during_a_save_does_not_say_that_it_stops():
-    views, _ = shown([READY, CHECKED, {"state": "saving"}], _type(NEW_KEY), {"press": "Check the key"}, {"press": "Save"},
-                     {"page": "pagehide"})
-    _says(views[4], f"{PC} still saves what you said yes to.")
+@pytest.mark.parametrize("told, says", [
+    (["never"], "It may have been saved."), ([{"state": "saving", "is_saved": False}], "It may have been saved."),
+    ([{"state": "restarting", "bot": "tester", "is_saved": True}], "What you entered is saved."),
+    ([{"state": "restarting", "bot": "tester", "is_saved": True}, "gone"], "What you entered is saved."),
+    ([{"state": "not_now", "before": CHECKED}], "No key was changed.")])
+def test_leaving_after_save_was_pressed_says_as_much_as_is_known(told, says):
+    """The word that the page goes can get there before the press for the save, which is then dropped."""
+    views, _ = shown([READY, CHECKED, *told], _type(NEW_KEY), {"press": "Check the key"}, {"press": "Save"}, {"page": "pagehide"})
+    assert views[4]["title"] == "This window is closed"
+    _says(views[4], says)
 
 
 def test_a_page_that_the_browser_shows_again_from_its_memory_has_ended():

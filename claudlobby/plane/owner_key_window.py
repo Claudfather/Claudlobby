@@ -69,7 +69,7 @@ class Row(NamedTuple):
     key: str | None
 
 
-@dataclass
+@dataclass(eq=False)
 class _Window:
     row: Row
     #: The owner and the link to the website, as they were at its pass.
@@ -82,7 +82,8 @@ def _digest(value: str) -> bytes:
 
 
 class KeyWindows:
-    """The passes, the windows and their processes. ``start`` stands for ``KeyProcess`` and ``now`` for the clock."""
+    """The passes, the windows and their processes. ``start`` stands for ``KeyProcess`` and ``now`` for the clock. Each of
+    these can wait for a process that starts, so the service's own loop calls none of them but ``stop``."""
 
     def __init__(self, root: Path, *, start: Callable[..., KeyProcess] = KeyProcess, now: Callable[[], float] = time.monotonic):
         self._root, self._start, self._now, self._lock = root, start, now, threading.Lock()
@@ -124,8 +125,10 @@ class KeyWindows:
     def ask(self, window: _Window, step: str, given: dict[str, Any]) -> bool:
         """Have the window's process take a step, and start one when it takes the first. False when too many are at work."""
         with self._lock:
+            if window not in self._windows.values():  # it ended while this request was on its way
+                raise AccessDenied("key_window_denied")
             process = window.process
-            if (process is None or not process.is_running) and step in _BEGIN and not self._is_stopping:
+            if (process is None or not process.is_running) and step in _BEGIN:
                 self._processes = {row: one for row, one in self._processes.items() if one.is_running}
                 if window.row in self._processes or len(self._processes) >= MOST_PROCESSES:
                     return False
@@ -203,7 +206,8 @@ class KeyPassHTTP(_KeyDoor):
         payload = await asyncio.wait_for(_json(receive, 1024), 5)
         if payload.keys() != {"fleet", "bot", "key"} or not _is_row(**payload):
             raise InvalidRequest
-        return {"version": 1, "pass": self.windows.new_pass(Row(**payload), whose), "expires_in": PASS_SECONDS}, 200
+        value = await self._blocking(self.windows.new_pass, Row(**payload), whose)
+        return {"version": 1, "pass": value, "expires_in": PASS_SECONDS}, 200
 
 
 class KeyWindowHTTP(_KeyDoor):
@@ -243,7 +247,7 @@ class KeyWindowHTTP(_KeyDoor):
             raise AccessDenied("key_window_denied")
         whose = await self._whose(scope)
         name, _, value = (await _body(receive, 64) or b"").decode("ascii", "replace").partition("=")
-        token = self.windows.open(value, whose) if name == "pass" else None
+        token = await self._blocking(self.windows.open, value, whose) if name == "pass" else None
         if token is None:
             raise AccessDenied("key_window_denied")
         return {"token": token}, 200
@@ -253,9 +257,9 @@ class KeyWindowHTTP(_KeyDoor):
         if _header(scope, b"origin") != "https://" + self.authority or not _is_json(scope):
             raise AccessDenied("key_window_denied")
         try:
-            window = self.windows.of(token, await self._whose(scope))
+            window = await self._blocking(self.windows.of, token, await self._whose(scope))
         except AccessDenied:  # the page hears that it has ended, so it does
-            self.windows.end(token)
+            await self._blocking(self.windows.end, token)
             raise
         if window is None:
             raise AccessDenied("key_window_denied")
@@ -265,7 +269,7 @@ class KeyWindowHTTP(_KeyDoor):
         asked = _read(raw)
         step = asked.pop("step", None)
         if step == "end" and not asked:
-            self.windows.end(token)
+            await self._blocking(self.windows.end, token)
             return {"state": "ended"}, 200
         if step == "state" and asked.keys() == {"seen"} and type(asked["seen"]) is int:
             return await self._told(window, asked["seen"]), 200
