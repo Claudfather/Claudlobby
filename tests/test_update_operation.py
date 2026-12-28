@@ -1505,6 +1505,31 @@ def test_conversion_last_check_reuses_original_evidence_and_native_scope(monkeyp
     assert store.history == []  # Inspection cannot replace the original operation.
 
 
+@pytest.mark.parametrize("change", [None, "argument", "ignore_errors", "extra"])
+def test_scheduled_linux_command_survives_a_tick_between_approval_and_stop(change):
+    prefix = "{ path=/bin/job ; argv[]=/bin/job pulse ; ignore_errors=no"
+    before = prefix + " ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+    after = prefix + " ; start_time=[Mon 09:00 UTC] ; stop_time=[Mon 09:01 UTC] ; pid=23 ; code=exited ; status=0 }"
+    if change == "argument":
+        after = after.replace("pulse", "other")
+    elif change == "ignore_errors":
+        after = after.replace("errors=no", "errors=yes")
+    elif change == "extra":
+        after += " " + before
+    original = {"target": "pulse.service", "manager": "Linux", "scheduled": True,
+                "saved_native": "static loaded inactive", "restore_native": "static loaded inactive",
+                "properties": [["ExecStart", before]]}
+    frozen = dict(request_id="same", scope=operation.consumer_scope([original]), update_intent="software",
+                  consumers={"pulse.service": {"intent": original}}, service_order=["pulse.service"])
+    rows = [dict(original, properties=(("ExecStart", after),))]
+    if change:
+        with pytest.raises(UpdateError, match="changed"):
+            operation._verify_native_scope(frozen, rows, "changed")
+    else:
+        operation._verify_native_scope(frozen, rows, "changed")
+    assert rows[0]["properties"][0][1] == after
+
+
 @pytest.mark.parametrize("state", ["enabled loaded inactive", "disabled loaded inactive"])
 def test_conversion_last_check_allows_scheduled_finish_but_preserves_enrollment(monkeypatch, state):
     from claudlobby.update_services import consumer_scope

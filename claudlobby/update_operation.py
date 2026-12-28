@@ -11,6 +11,7 @@ import ast
 import base64
 import hashlib
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -583,6 +584,17 @@ def check_conversion_before_retirement(store, adapter):
     _verify_native_scope(record, rows, "sealed conversion native intent changed since preview; original selector retained")
 
 
+# systemd appends the last invocation to ExecStart. A timer tick can change
+# this suffix during the idle wait without changing the approved command.
+_LAST_RUN = re.compile(
+    r" ; start_time=\[[^\]\n]*\] ; stop_time=\[[^\]\n]*\] ; pid=\d+ ; code=[\w()]+ ; status=[\w/+-]+ \}\Z")
+
+
+def _same_scheduled_command(before, after):
+    first, last = _LAST_RUN.search(before), _LAST_RUN.search(after)
+    return first is not None and last is not None and before[:first.start()] == after[:last.start()]
+
+
 def _verify_native_scope(record, rows, refusal):
     # Scheduled one-shots can finish while legacy EX drains. Use exactly the
     # stop owner's state rule, then compare every other binding byte unchanged.
@@ -595,8 +607,13 @@ def _verify_native_scope(record, rows, refusal):
                 raise UpdateError(refusal)
             row["saved_native"] = original["saved_native"]
             row["restore_native"] = original["restore_native"]
-            row["properties"] = [(key, dict(original["properties"])[key] if key == "ActiveState" else value)
-                                 for key, value in row["properties"]]
+            previous = dict(original["properties"])
+            row["properties"] = list(row["properties"])
+            for index, (key, value) in enumerate(row["properties"]):
+                if key == "ActiveState" or (
+                        key == "ExecStart" and row.get("manager") == "Linux" and "update_intent" in record
+                        and _same_scheduled_command(previous.get(key, ""), value)):
+                    row["properties"][index] = (key, previous[key])
     rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
     if consumer_scope(rows) != record["scope"] or (
             "update_intent" in record and [row["target"] for row in rows] != record["service_order"]):
