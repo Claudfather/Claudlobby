@@ -844,7 +844,8 @@ def settings_without_text(bot: BotConfig) -> list[SourceFinding]:
     """The names and values of ``env`` and ``secret_files`` that YAML doesn't read as a text: a number, or nothing."""
     return [
         SourceFinding(
-            bot.bot_id, f"bots.{bot.bot_id}.{setting}.{shown_path(str(name))}", "", "", reason, shown_shape(held)
+            bot.bot_id, f"bots.{bot.bot_id}.{setting}.{shown_path(str(name))}", "", "", reason,
+            "a mapping" if isinstance(held, dict) else shown_shape(held),  # an entry's keys are not named
         )
         for setting, table in (("env", bot.env), ("secret_files", bot.secret_files))
         for name, value in table.items()
@@ -1005,6 +1006,8 @@ def assert_bot_sources(
     """Fail loudly if any source value carries an unanchored, undeclared absolute
     path — the source-side half of the guard, run before any output is written so
     a failing bot leaves no partial wiring behind."""
+    if bot.env_refusal:  # its env was loaded empty: composing would leave it out
+        raise ValueError(bot.env_refusal)
     findings = audit_bot_sources(bot, fleet, paths, fragments)
     if findings:
         raise source_findings_error(bot.bot_id, findings)
