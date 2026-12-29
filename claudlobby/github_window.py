@@ -59,8 +59,11 @@ class GithubWindow(Window):
 
     def open(self, again: bool = False) -> dict:
         """What the page says and asks for before GitHub. A team that has an App gets no second one: ``look`` says how that one
-        stands. The person can begin ``again`` while it is on no account, as when it was made for the wrong one."""
+        stands. The person can begin ``again`` while it is on no account, as when it was made for the wrong one. A key that
+        waits to be saved comes before all of that."""
         def step() -> dict:
+            if self._new:
+                return self._save()
             changes = self._begin()
             if self._app and not (again and self._can_be_new):
                 return {"state": "waits", "team": self.fleet, "app": None}
@@ -187,15 +190,16 @@ class GithubWindow(Window):
         return self._link(app, there, reached) if there else self._waits(app)
 
     def _place(self, app: App) -> Installation | None:
-        """The one account that the App is on. Once one is saved it is that one, or the App's owner, who took it off and put it
-        on again. Whether the team is to work on any other account is asked by the command."""
+        """The one account that the App is on. Once one is saved it is that one, and any other is asked for by the command."""
         had = saved(self._changes).installation
         its = [one for one in app.installations if one.number == had] or app.installations
         can = [one for one in its if not one.suspended]
-        if len(can) > 1 or can and had not in (None, can[0].number) and can[0].account.lower() != app.owner.lower():
-            where = "several accounts" if len(can) > 1 else "another account than before"
-            raise CommandFailure("conflict", f"{app.name} is on {where}, and which one {self.fleet} works on is for the command",
-                                 hint=self._command)
+        if len(can) > 1:
+            raise CommandFailure("conflict", f"{app.name} is on several accounts, and which of them {self.fleet} works on is for "
+                                             "the command", hint=self._command)
+        if can and had not in (None, can[0].number):
+            raise CommandFailure("conflict", f"{app.name} was taken off the account where {self.fleet} had it, and whether it is "
+                                             f"to work on {can[0].account} now is for the command", hint=self._command)
         return can[0] if can else None
 
     def _waits(self, app: App | None = None) -> dict:

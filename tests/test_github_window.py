@@ -251,7 +251,7 @@ def test_a_key_that_the_disk_refuses_is_kept_until_it_is_saved(crew, fake, githu
         state = one.made(CODE, "acme")
         assert (state["state"], state["is_saved"]) == ("unsaved", False) and "No space left" in state["why"]
         assert state["command"] == f"claudlobby --fleet {FLEET} connector link github --existing"
-        assert one.look()["state"] == "unsaved" and one.keep()["state"] == "unsaved"
+        assert [getattr(one, step)()["state"] for step in ("look", "keep", "open", "look")] == ["unsaved"] * 4
         patch.setattr(github_window, "begin_link", full)  # and whatever else goes wrong
         assert one.keep()["state"] == "unsaved"
     assert crew.level.read_text() == had and _copies(crew) == copies and not one.window.is_done
@@ -330,8 +330,7 @@ def test_what_github_or_the_settings_say_meanwhile(crew, fake, github, page, cas
 
 
 @pytest.mark.parametrize("now, comes_to", [
-    ([("acme", 888)], "linked"), ([("else", 888)], "closed"), ([("acme", 777, True), ("else", 888)], "waits"),
-    ([("else", 888), ("acme", 777)], "linked")])
+    ([("else", 888)], "closed"), ([("acme", 777, True), ("else", 888)], "waits"), ([("else", 888), ("acme", 777)], "linked")])
 def test_a_team_changes_to_no_other_account_unasked(crew, github, page, now, comes_to):  # noqa: F811
     _means_the_app(crew, "writer")
     one = _made(page)
@@ -344,12 +343,9 @@ def test_a_team_changes_to_no_other_account_unasked(crew, github, page, now, com
     one.open()
     state = one.look()
     assert (state["state"], state.get("account", "acme")) == (comes_to, "acme")
-    if now == [("acme", 888)]:  # its owner took it off and put it on again
-        assert read(crew.level)[INSTALLATION] == "888" and crew.restarts == ["writer"]
-    else:
-        assert crew.level.read_text() == before and crew.restarts == []
+    assert crew.level.read_text() == before and crew.restarts == []
     if comes_to == "closed":
-        assert "another account than before" in state["why"] and state["hint"]
+        assert "taken off the account where crew had it" in state["why"] and "to work on else now" in state["why"] and state["hint"]
     assert state.get("suspended", ["acme"]) == ["acme"]
 
 
