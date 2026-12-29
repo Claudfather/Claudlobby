@@ -166,27 +166,34 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
     return status
 
 
-def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[str], str, bool]:
-    """The registered command that ``tokens`` begin with: its words, its name, and whether it answers in JSON.
+def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[str], str, bool, str | None]:
+    """The registered command that ``tokens`` begin with: its words, its name, whether it answers in JSON, and the
+    first option after its last word that does not belong there.
 
     Read from the parsers themselves, and only once there is an error to word. No words: the line
     names no command, or a private one."""
-    words, rest = [], iter(tokens)
+    words, stray, rest = [], None, iter(tokens)
     for token in rest:
         if token.startswith("-"):
             options = parser._option_string_actions
-            option = options.get(token) or next(
-                (options[name] for name in options if token.startswith("--") and name.startswith(token)), None)
-            if option is not None and option.nargs != 0:
+            typed, given, _ = token.partition("=")
+            option = options.get(typed) or next(
+                (options[name] for name in options if typed.startswith("--") and name.startswith(typed)), None)
+            if option is None:
+                word = token == "-" or parser._negative_number_matcher.match(token)
+                stray = stray or (None if word else typed)
+                if word or " " in token:
+                    break  # argparse takes it for a word
+            elif option.nargs != 0 and not given:
                 next(rest, None)
             continue
         group = next((action for action in parser._actions if isinstance(action, argparse._SubParsersAction)), None)
         if group is None or token not in group.choices or token.startswith("_"):
             break
         words.append(token)
-        parser = group.choices[token]
+        parser, stray = group.choices[token], None
     return (words, parser.get_default("public_command") or ".".join(words),
-            "--json" in tokens or parser.get_default("json") is True)
+            "--json" in tokens or parser.get_default("json") is True, stray)
 
 
 _SYNTAX = "command syntax"  # the reason where the registered names can't tell one
@@ -248,23 +255,30 @@ def _one_of(parser: argparse.ArgumentParser, action: argparse.Action, words: lis
 
 def _left_over(reading: _Reading, words: list[str]) -> _Reason:
     """Nothing took it: an option that stands in the wrong place, one that is not registered, or a word."""
+    options = [name for name in (token.partition("=")[0] for token in reading.left)
+               if name.startswith("-") and name != "-" and " " not in name
+               and not reading.parser._negative_number_matcher.match(name)]
+    return _misplaced(reading, words, options) if options else _Reason("there is a word too many")
+
+
+def _misplaced(reading: _Reading, words: list[str], options: list[str]) -> _Reason:
+    """Where the first registered one of ``options`` belongs, or that the command has none of them."""
+    if not words:
+        return _Reason("there is an option before the command that does not belong there")
     parsers = [reading.parser]
     for word in words:
         group = next(action for action in parsers[-1]._actions if isinstance(action, argparse._SubParsersAction))
         parsers.append(group.choices[word])
-    options = [name for name in (token.partition("=")[0] for token in reading.left)
-               if name.startswith("-") and name != "-" and " " not in name
-               and not reading.parser._negative_number_matcher.match(name)]
     for name in options:
+        if "--" in reading.tokens and name in parsers[-1]._option_string_actions:
+            return _Reason(_SYNTAX)  # it can stand in its own place, behind a `--` that made a word of it
         for depth, parser in enumerate(parsers):
             if name in parser._option_string_actions:
                 place = f"before `{words[depth]}`" if depth < len(words) else f"after `{' '.join(words)}`"
                 return _about(parser._option_string_actions[name], f"belongs {place}")
             if name.startswith("--") and any(known.startswith(name) for known in parser._option_string_actions):
                 return _Reason(_SYNTAX)  # a short form in the wrong place: its whole name would complete what was typed
-    if options:
-        return _Reason(f"there is an option that `{' '.join(words)}` does not have")
-    return _Reason("there is a word too many")
+    return _Reason(f"there is an option that `{' '.join(words)}` does not have")
 
 
 class SingleSelector(argparse.Action):
@@ -337,11 +351,13 @@ class ResultArgumentParser(argparse.ArgumentParser):
         super()._check_value(action, value)
         self._note()
 
-    def _reason(self, reading, words):
+    def _reason(self, reading, words, stray):
         if reading.left:
             return _left_over(reading, words)
         if reading.noted and reading.noted[0] is self:
             _, action, said = reading.noted
+            if stray and isinstance(action, argparse._SubParsersAction):
+                return _misplaced(reading, words, [stray])
             return _about(action, said) if said else _one_of(self, action, words)
         if getattr(sys.exc_info()[1], "argument_name", None):  # about one argument, and its value was read
             for group in self._mutually_exclusive_groups:
@@ -353,6 +369,8 @@ class ResultArgumentParser(argparse.ArgumentParser):
             return _Reason(_SYNTAX)
         if reading.unclear is self:
             return _Reason("an option is shortened so that more than one fits")
+        if not reading.taken:
+            return _Reason(_SYNTAX)  # nothing is noted, not even the command: this argparse goes another way
         absent = [action for action in self._actions if action.required and action not in reading.taken]
         if len(absent) == 1 and absent[0].choices is not None and not absent[0].option_strings:
             return _one_of(self, absent[0], words)
@@ -366,10 +384,15 @@ class ResultArgumentParser(argparse.ArgumentParser):
 
     def error(self, message):
         reading = _invocation.get()
-        words, command, json_output = _named_by(reading.parser, reading.tokens) if reading else ([], "", False)
-        if not words:
+        words, command, json_output, stray = (
+            _named_by(reading.parser, reading.tokens) if reading else ([], "", False, None))
+        if not words:  # no command to point at: argparse's form, and its own words for a first word that is no command
+            noted = reading and reading.parser is self and reading.noted
+            if noted and (stray or not isinstance(noted[1], argparse._SubParsersAction)) or (
+                    reading and reading.unclear is self and not noted):
+                message = self._reason(reading, words, stray)
             return super().error(message)
-        reason = message if isinstance(message, _Reason) else self._reason(reading, words)
+        reason = message if isinstance(message, _Reason) else self._reason(reading, words, stray)
         result = CommandResult(False, command, None, None, {}, CommandError(
             "invalid_argument", f"invalid argument: {reason}",
             hint=f"inspect claudlobby {' '.join(words)} --help"))

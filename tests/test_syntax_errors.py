@@ -18,6 +18,7 @@ from claudlobby.__main__ import _CliParser, _run
 
 VALUE = "made-up-value-7"
 KEY = "Zq7Xw9Vk3Jp5Tb8Nd2"  # a made-up key: no three characters in a row of it stand in a word of ours
+STRAY = "there is an option before the command that does not belong there"
 TWICE = [f"--fleet={VALUE}", "--fleet", VALUE]
 
 
@@ -126,10 +127,14 @@ ONE_TASK = "wi_" + "1" * 32
     (f"task list --fleet {KEY}", 2, "--fleet belongs before `task`"),
     (f"task list --fleet={KEY}", 2, "--fleet belongs before `task`"),
     (f"--state={KEY} task list", 2, "--state belongs after `task list`"),
+    (f"task --fleet {KEY} list", 1, "--fleet belongs before `task`"),
+    (f"task --made-up {KEY} list", 1, "there is an option that `task` does not have"),
+    (f"task permission -5 {KEY}", 2, f"after `task permission` comes one of: {DECISIONS}"),
     # a short form
     (f"task list --s {KEY}", 2, "an option is shortened so that more than one fits"),
     # where the parser's names can't tell, or would name what the help leaves out
     (f"task list --fle {KEY}", 2, "command syntax"),
+    (f"bot compact {KEY} -- --cancel", 2, "command syntax"),
     ("host owner api", 3, "command syntax"),
     ("host owner setup --stdio --stdio-status", 3, "command syntax"),
 ])
@@ -176,11 +181,22 @@ def test_a_group_names_the_words_that_its_help_page_lists(cli, capsys):
 
 def _wrong_lines(cli):
     """Lines with the key in each place where a mistake can stand, for every public command."""
+    for flag in ("--made-up", "--reason", "-x", f"--{KEY}", f"--fleet {KEY}"):
+        for rest in ([], ["task", "list"]):
+            yield [flag, KEY, *rest]
+            yield [f"{flag}={KEY}", KEY, *rest]
+            yield [f"{flag}={KEY} {KEY}", *rest]
+            yield ["--fleet", KEY, flag, f"{KEY} {KEY}", *rest]
+    for short in ("--json=", "--seed=", "--h=", "--h", "-h", "--fleet=x --fleet="):
+        yield [*f"{short}{KEY}".split(), "--fleet"]
+        yield [*f"{short}{KEY}".split(), "no-command"]
     for words, parser in _commands(cli):
         if parser.get_default("public_command") is None:
             continue
         if len(words) > 1:
             yield [*words[:-1], KEY]
+            yield [*words[:-1], "--reason", KEY, words[-1]]
+            yield [*words[:-1], f"--reason={KEY} {KEY}", words[-1]]
         for left in (KEY, f"--{KEY}", f"--{KEY}={KEY}", f"-{KEY}", f"--json{KEY}", f"--json={KEY}", f"--fleet={KEY}"):
             yield [*words, left]
             yield [*words, *[KEY] * 6, left]
@@ -245,10 +261,31 @@ def test_what_stands_before_the_command_is_not_taken_for_it(cli, capsys, before)
 
 @pytest.mark.parametrize("asked", [[], ["--json"]], ids=["as text", "as JSON"])
 def test_a_first_word_that_is_no_command_stays_with_argparse(cli, capsys, asked):
-    """The one place where a typed word is repeated. It stands where the command's name belongs, so it is
-    no value of an option or an argument, and whoever mistyped a name has to see which one."""
-    out, err = _refused(cli, capsys, [*asked, VALUE, "--made-up=another-value"])
-    assert out == "" and f"error: argument cmd: invalid choice: '{VALUE}'" in err and "another-value" not in err
+    """The one place where a typed word is repeated, so that whoever mistyped a command's name sees which one. It is
+    repeated only where nothing before it could have taken it for a value."""
+    out, err = _refused(cli, capsys, [*asked, "--fleet", KEY, VALUE, "--made-up=another-value"])
+    assert out == "" and f"error: argument cmd: invalid choice: '{VALUE}'" in err
+    assert KEY not in err and "another-value" not in err
+
+
+@pytest.mark.parametrize("line, reason", [
+    (["--made-up", VALUE, "task", "list"], STRAY), (["--reason", VALUE, "task", "list"], STRAY),
+    (["--json", "--fleet", VALUE, "-x", VALUE], STRAY), ([f"--reason={VALUE} and more", "task", "list"], STRAY),
+    ([f"--json={VALUE}", "no-command"], "--json takes no value"), (["--fleet"], "--fleet lacks its value"),
+    ([f"--h={VALUE}"], "an option is shortened so that more than one fits"),
+], ids=lambda given: " ".join(given) if isinstance(given, list) else "")
+def test_a_line_that_names_no_command_is_refused_with_registered_names_too(cli, capsys, line, reason):
+    out, err = _refused(cli, capsys, line)
+    assert out == "" and err.startswith("usage: claudlobby ") and err.endswith(f"\nclaudlobby: error: {reason}\n")
+    assert VALUE not in err
+
+
+def test_nothing_is_called_missing_where_argparse_takes_values_in_another_way(cli, capsys, monkeypatch):
+    """The arguments that a line gave are noted in one of argparse's own steps, which a later Python can leave out."""
+    monkeypatch.delattr(command_result.ResultArgumentParser, "_get_values")
+    words = ("message", "reply")
+    assert _refused(cli, capsys, [*words, VALUE, "--text", VALUE]) == _says(
+        "message.reply", words, "command syntax", in_json=False)
 
 
 def test_a_private_command_and_a_line_without_one_stay_with_argparse(cli, capsys):
