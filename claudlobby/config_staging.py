@@ -256,6 +256,8 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
     if (installation is None or installation.data_root != root
             or package.source_revision != revision or package.artifact_id):
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
+    if rewritten and published_review is not None:
+        raise PlanError("software updates cannot write declarations")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
     _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
                           validation_warning=validation_warning, declaration_edit=declaration_edit,
@@ -301,7 +303,8 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
                           published_review=None, update_intent=None, rewritten=None, as_it_was=False):
     """Render the managed Git candidate using final runtime paths. With ``as_it_was`` the teams are read from the
-    ``rewritten`` files' bytes of now, and all else is as with the new ones: what differs then is what a bot gets."""
+    ``rewritten`` files' bytes of now, and all else is as with the new ones: what differs then is what a bot gets.
+    With ``published_review`` too, both are only compared: a software update writes no such file."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
     manifests = {paths.fleet_yaml.resolve() for paths in fleet_paths}
@@ -361,7 +364,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             original, replacement = edits[paths.fleet_yaml]
             if fleet_content != original:
                 raise ConfigInputChanged("the reviewed declaration changed during rendering")
-            fleet_digest = builder.edit_declaration(paths.fleet_yaml, original, replacement)
+            if published is None:
+                fleet_digest = builder.edit_declaration(paths.fleet_yaml, original, replacement)
             fleet_content = original if as_it_was else replacement
         elif fleet_content is None:
             if edited_path is not None:
@@ -513,7 +517,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         builder.effects["settings_sources"] = sorted(authored | nested | copied_voices)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
-    if published is not None:
+    if published is not None and not rewritten:
         if any(item["path"] in builder.changes for pair in builder.effects["fleet_sources"].values()
                for item in pair.values()):
             raise PlanError("software updates cannot write declarations")

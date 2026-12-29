@@ -3240,8 +3240,9 @@ def _settings_files(record):
                     + ("You said yes to what that changed." if agreed else "Nothing changed for a bot."))
         if row.get("kept") and os.path.lexists(row["kept"]):
             said.append(f"The file from before is beside it: {Path(row['kept']).name}.")
-    said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`: {_short_paths(record, why)}. "
-             "Both forms are read." for path, why in sorted((record.get("lists_kept") or {}).items())]
+    said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`"
+             + (f": {_short_paths(record, why)}" if why else "") + ". Both forms are read."
+             for path, why in sorted((record.get("lists_kept") or {}).items())]
     return " ".join(said) or None
 
 
@@ -7680,6 +7681,7 @@ def _software_cli(installation, argv):
                     f'{row["verified"]}/{row["expected"]} fleets for {name}' for name, row in sorted(jobs.items())) + "."
             elif schedules["restored"]:
                 message += " Job results unverified. Check claudlobby host update status --progress."
+            message = " ".join(filter(None, (message, _settings_files(done))))
         return result("current" if current else "updated", 0, message, **details)
     except KeyboardInterrupt:
         return result("interrupted", 130, "Interrupted. Check the original request.", "inspect", reason="interrupted")
@@ -7692,6 +7694,10 @@ def _software_cli(installation, argv):
             args.expected_request = (record or {}).get("request_id")
             return result("incomplete", 6, "Check the previous worker outcome.",
                           "inspect", reason="outcome_unverified")
+        closed = _read_closed(installation.data_root / "state", args.expected_request)
+        if closed and "`connectors:`" in closed["reason"]:  # what the one list would change, or why nobody can tell
+            return result("refused", 6, _closed_words(closed), "retry_after_resolution",
+                          reason="needs_yes" if closed.get("needs_yes") else "settings_unknown")
         if "tested version" in str(error):
             reason, message = "tested_version_unavailable", "Check the tested version and the prepared source."
         elif "custom source" in str(error):

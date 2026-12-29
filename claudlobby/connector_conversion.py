@@ -5,6 +5,10 @@ memory by the same code, once from the file as it is and once as it would be, an
 equal. Where something differs, the person sees all of it at the terminal and is asked once. Without a yes the update
 closes itself before it stops a bot, so this computer stays on its version.
 
+``claudlobby update`` writes no settings file (#3440), so it only makes the comparison, from the published text: an edit that
+waits neither counts nor is lost. Where nothing changes for a bot, the file stays as it is and the version is taken. Where
+something would, the update closes itself in the same way and names ``claudlobby host update apply``, which asks.
+
 An update that carries a change a person approved, that of ``config apply`` included, rewrites nothing: they approved that
 change alone. Neither does the one that brings this file, because until the new version is in place the old one reads the
 settings, and it passes over ``connectors:``.
@@ -23,6 +27,7 @@ import tempfile
 from pathlib import Path
 
 from . import connectors
+from .active_config import read_current_config
 from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError
 from .config_staging import _render_configuration
 from .connector_lists import CannotRewrite, rewritten
@@ -40,11 +45,14 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
             or record.get("update_intent") == "settings"
             or not (store.installation.source / "claudlobby/connector_conversion.py").is_file()):
         return {}
-    files, kept = {}, {}
+    files, kept, teams, basis = {}, {}, {}, None
+    if record.get("update_intent") == "software":
+        teams, basis = read_current_config(store.root, installation=store.installation)["fleets"], record["publication_basis"]
+    published = {team["manifest"]: team["fleet"].encode() for team in teams.values()}
     for paths in fleet_paths:
         path = paths.fleet_yaml
         try:
-            old = path.read_bytes()
+            old = published[str(path)] if basis else path.read_bytes()
             new = rewritten(old, lambda name: connectors.find_server(paths, name) is not None)
             if new is None:
                 continue
@@ -63,15 +71,22 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
     names = _named([os.path.relpath(path, store.root) for path in files])
     while True:
         try:
-            was, now = _both(fleet_paths, files, store.root, package)
+            was, now = _both(fleet_paths, files, store.root, package, basis)
         except _Before:
             return {}  # The update's own render refuses the teams as they are, and says why.
         except (ConfigInputChanged, LevelUnopened):
             raise
         except PlanError as exc:
-            raise UpdateError(f"it puts one list, `connectors:`, into {names}, and nobody can tell whether that changes "
-                              f"something for a bot. Until that can be told, {_STAYS}. The reason: "
-                              + " ".join(str(exc).split())) from exc
+            raise UpdateError(f"nobody can tell whether one list, `connectors:`, in {names} changes something for a bot. "
+                              f"Until that can be told, {_STAYS}. The reason: " + " ".join(str(exc).split())) from None
+        if basis:
+            if was != now:
+                record["needs_yes"] = True
+                store.save(record)
+                raise UpdateError(f"one list, `connectors:`, in {names} would change {_for_whom(store, teams, was, now)}. "
+                                  "To see it and answer, run claudlobby host update apply in a terminal on this computer.")
+            record["lists_kept"] = {**kept, **dict.fromkeys(map(str, files))}
+            return {}
         if was == now or _agreed(store, record, files, names, was, now):
             return files
 
@@ -93,12 +108,13 @@ class _Before(PlanError):
     """The teams can't be rendered as they are."""
 
 
-def _both(fleet_paths, files, root, package) -> tuple[dict, dict]:
-    """What an update would write with the ``files`` as they are, and with them rewritten, out of the same other files."""
+def _both(fleet_paths, files, root, package, basis=None) -> tuple[dict, dict]:
+    """What an update would write with the ``files`` as they are, and with them rewritten, out of the same other files.
+    ``basis``: of a software update, which reads what is published."""
     def render(as_it_was):
         return _render_configuration(fleet_paths, ConfigPlanBuilder(root, effects={}), root=root, package=package,
                                      log=lambda _message: None, validation_warning=lambda _row: None,
-                                     declaration_edit=None, rewritten=files, as_it_was=as_it_was)
+                                     declaration_edit=None, published_review=basis, rewritten=files, as_it_was=as_it_was)
 
     while True:
         try:
@@ -126,6 +142,20 @@ def _made(builder) -> dict[str, tuple]:
                 content = json.dumps({**json.loads(content), "composed_at": None}, sort_keys=True, indent=2).encode()
             made[path] = (one["kind"], one.get("mode"), content)
     return made
+
+
+def _for_whom(store, teams, was, now) -> str:
+    """The first files that differ, each with its bot."""
+    folders = {Path(team["manifest"]).parent / "runtime/bots": name for name, team in teams.items()}
+    said = []
+    for target in sorted(path for path in was.keys() | now.keys() if was.get(path) != now.get(path)):
+        folder = next((one for one in folders if Path(target).is_relative_to(one)), None)
+        if folder is None:
+            said.append(os.path.relpath(target, store.root))
+        else:
+            bot, *file = Path(target).relative_to(folder).parts
+            said.append(f"{'/'.join(file)} for {folders[folder]}/{bot}")
+    return _named(said)
 
 
 def _agreed(store, record, files, names, was, now) -> bool:

@@ -2,13 +2,14 @@
 one yes where one would (#2156)."""
 
 from contextlib import contextmanager
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from claudlobby import config_install as install, connector_conversion as conversion, git_update as updater, update_operation
-from claudlobby.active_config import snapshot_from_plan
+from claudlobby.active_config import publish_current_config, snapshot_from_plan
 from claudlobby.commands import connector_keys
 from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError
 from claudlobby.config_staging import render_git_configuration
@@ -23,6 +24,8 @@ from tests.test_config_install import _file, _publication_store
 from tests.test_config_staging import _write, staging_case  # noqa: F401 — a computer whose teams render for real
 from tests.test_git_update import update  # noqa: F401 — real managed checkout and dependency lock
 from tests.test_update_changed_file import _Cut, _closed, _running, _view
+from tests.test_update_later_version import _update
+from tests.test_update_operation import _reads_the_levels, _recorded_source
 
 TEAM = "    # What the whole team works with\n    mcp:\n      - posthog  # numbers\n      - gws: {instances: [work, home]}\n"
 BOT = "      integrations: [linear, posthog, style]\n"
@@ -109,6 +112,15 @@ def test_every_file_of_every_bot_is_as_before_and_nobody_is_asked(case, monkeypa
     assert str(path) not in {row["target"] for row in committed["owned_outputs"]}
 
 
+def test_a_rewritten_file_is_no_generated_file_for_the_next_software_update(case, tmp_path):
+    """That one compares the settings with what is published, and has nothing to rewrite any more."""
+    files = _files(case)
+    outputs = _published(case, rewritten=files)[0].effects["settings_proof"]["outputs"]
+    (case.root / "state/update-work/render").rename(tmp_path / "rewritten")
+    case.paths.fleet_yaml.write_bytes(files[case.paths.fleet_yaml][1])
+    assert outputs is not None and _published(case)[0].effects["settings_proof"]["outputs"] == outputs
+
+
 @pytest.mark.parametrize("own", [
     {"mission_edit": {"kind": kind}} for kind in (None, "projects", "settings", "bot", "off")] + [
     {"addition_scope": {"manifests": {}}}, {"initialization_scope": {}, "conversion_scope": {"selection": "x"}},
@@ -175,6 +187,51 @@ def test_all_teams_are_compared_at_once_and_asked_about_once(case, monkeypatch):
     assert "other-worker/CLAUDE.md" in shown and "primary-worker" not in shown
 
 
+def _put_in_use(case, *others):
+    """The teams as they are now are what is published, and the record of a ``claudlobby update`` after it."""
+    installation = case.package.installation
+    plan = render_git_configuration([case.paths, *others], revision=case.package.source_revision)
+    _write(case.root / "state/host-uid", "host_" + "1" * 32 + "\n").chmod(0o600)
+    fleets = {name: {"fleet_uid": f"fleet_{number:032}", "manager": f"{name}-manager", "manager_uid": f"actor_{number:032}",
+                     "bots": {f"{name}-manager": f"actor_{number:032}", f"{name}-worker": f"actor_{number + 5:032}"}}
+              for number, name in enumerate(plan.fleets)}
+    current = snapshot_from_plan(
+        plan, installation, plan.revision, identities={"schema": 1, "host_uid": "host_" + "1" * 32, "fleets": fleets},
+        supervision={"manager": "Linux", "domain": "", "directory": str(case.root.parent / "units")})
+    publish_current_config(current, installation=installation, expected_previous=None)
+    return {"update_intent": "software",
+            "publication_basis": {"publication": current["fingerprint"], "revision": current["revision"]}}
+
+
+@pytest.mark.parametrize("would_change", ["what is published", "an edit that waits"])
+def test_claudlobby_update_compares_what_is_published_and_writes_no_file(case, monkeypatch, would_change):
+    """One team that would change holds the whole computer, whatever the other's lists are. An edit neither counts nor is lost."""
+    from tests.test_config_staging import _fleet
+    lists = ["      integrations: style\n", "      integrations: [style]\n"]
+    if would_change == "an edit that waits":
+        lists.reverse()
+    other = _with(SimpleNamespace(paths=_fleet(case.root, case.root / "local/other", "other", case.package)),
+                  team="", bot=lists[0]).paths
+    record = _put_in_use(case, other)
+    other.fleet_yaml.write_text(other.fleet_yaml.read_text().replace(*lists))
+    files, asked = {path: path.read_bytes() for path in (case.paths.fleet_yaml, other.fleet_yaml)}, _asks(monkeypatch, "yes")
+    if would_change == "what is published":
+        with pytest.raises(UpdateError) as caught:
+            _files(case, record, other)
+        assert str(caught.value) == (
+            "one list, `connectors:`, in fleet.yaml and local/other/fleet.yaml would change CLAUDE.md for other/other-worker. "
+            "To see it and answer, run claudlobby host update apply in a terminal on this computer.")
+        assert record["needs_yes"] is True
+    else:
+        assert _files(case, record, other) == {} and "needs_yes" not in record
+        assert _said(record, case.root) == " ".join(
+            f"<data root>/{name} keeps its two lists, `mcp:` and `integrations:`. Both forms are read."
+            for name in ("fleet.yaml", "local/other/fleet.yaml"))
+    assert asked.asked == 0 and {path: path.read_bytes() for path in files} == files
+    with pytest.raises(PlanError, match="software updates cannot write declarations"):
+        _published(case, published_review=record["publication_basis"], rewritten={case.paths.fleet_yaml: (b"", b"")})
+
+
 def test_teams_that_cannot_be_rendered_as_they_are_say_so_themselves(case):
     path = case.paths.fleet_yaml
     path.write_text(path.read_text().replace("expertise: [stage-role]", "expertise: [nowhere]"))
@@ -194,8 +251,8 @@ def test_a_comparison_that_cannot_be_made_changes_nothing(case, monkeypatch):
     with pytest.raises(UpdateError) as caught:
         _files(case, record)
     assert str(caught.value) == (
-        "it puts one list, `connectors:`, into fleet.yaml, and nobody can tell whether that changes something for a bot. Until "
-        "that can be told, this computer stays on its version and gets no later updates, security fixes included. The reason: "
+        "nobody can tell whether one list, `connectors:`, in fleet.yaml changes something for a bot. Until that can be told, "
+        "this computer stays on its version and gets no later updates, security fixes included. The reason: "
         "bot primary-worker: something is wrong")
     assert record == {}
 
@@ -518,16 +575,19 @@ def _settings(case):
 
 
 def _on_a_computer(monkeypatch, line=None):
-    """That computer, its file and what is in it. ``line`` is written in for the first bot, and is in use already."""
+    """That computer, its file and what is in it. ``line`` is written in for the first bot and in use already, and the
+    computer can take ``claudlobby update``."""
     case = put_back("converts", _converts, monkeypatch)
     path = _settings(case)
     if line:
+        _reads_the_levels(monkeypatch)
         text = path.read_text()
         first = next(one for one in text.splitlines() if one.strip().startswith("expertise:"))
         path.write_text(text.replace(first, f"{first[:len(first) - len(first.lstrip())]}{line}\n{first}", 1))
         with monkeypatch.context() as patch:
             patch.setattr(conversion, "rewritten_files", lambda *_args: {})
             assert case.update(case.add_target("With the line"))["phase"] == "done"
+        _recorded_source(case, case.root.parent)
     monkeypatch.setattr(updater, "_fetch_prepared_target", lambda _installation, asked: asked)
     return case, path, path.read_bytes()
 
@@ -540,7 +600,12 @@ def _apply_to(case, target):
 
 
 def test_an_update_rewrites_the_file_and_says_where_the_old_one_is(monkeypatch, capsys):
-    case, path, before = _on_a_computer(monkeypatch, "mcp: [posthog]  # numbers")
+    case, path, before = _on_a_computer(monkeypatch, "integrations: [linear]  # tasks")
+    # ``claudlobby update`` takes the version and leaves the file.
+    case.later = case.add_target("Without the file")
+    code, said = _update(case, monkeypatch, capsys)
+    assert code == 0 and path.read_bytes() == before and updater._head(case.installation) == case.later
+    assert said.endswith("/fleet.yaml keeps its two lists, `mcp:` and `integrations:`. Both forms are read.\n")
     assert _apply_to(case, case.add_target())["phase"] == "done" and _running(case)
     assert path.read_bytes() == rewritten(before, lambda _name: True) != before
     assert path.with_name("fleet.yaml.before-connectors").read_bytes() == before
@@ -550,9 +615,10 @@ def test_an_update_rewrites_the_file_and_says_where_the_old_one_is(monkeypatch, 
         "<data root>/local/web-app/fleet.yaml has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
         "Nothing changed for a bot. The file from before is beside it: fleet.yaml.before-connectors.")
     assert f"claudlobby update: {said}\n" in "".join(capsys.readouterr())
-    # What the update wrote is what is in use, so it is nobody's edit: the next one goes through.
+    # What the update wrote is what is in use, so it is nobody's edit, and ``claudlobby update`` goes on as well.
     assert changed_teams(_config(case)) == [] and updater._pending_files(_config(case)) == 0
-    assert _apply_to(case, case.add_target("The next one"))["phase"] == "done"
+    case.later = case.add_target("The next one")
+    assert _update(case, monkeypatch, capsys)[0] == 0 and updater._head(case.installation) == case.later
     assert updater._settings_files(read_update(case.installation)) is None
 
 
@@ -582,25 +648,49 @@ def test_a_file_saved_while_the_bots_go_down_is_an_edit_that_waits(monkeypatch):
     assert path.with_name("fleet.yaml.before-connectors").read_bytes() == edited
 
 
-def test_without_a_yes_nothing_changes_and_with_it_the_update_goes_through(monkeypatch):
+@pytest.mark.parametrize("answer", [None, "no", "yes, and then cut off"])
+def test_until_the_question_is_settled_no_command_takes_a_later_version(monkeypatch, capsys, answer):
     case, path, before = _on_a_computer(monkeypatch, "integrations: linear")
     stands, config, states = read_update(case.installation), _config(case), dict(case.native.states)
-    later = case.add_target()
-    for answer in (None, "no"):
+    case.later = case.add_target()
+    if answer == "yes, and then cut off":
+        def cut(*_args, **_options):
+            raise KeyboardInterrupt
+        _asks(monkeypatch, "yes")
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(updater, "prepare_application_operation", cut)
+            updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
+        code, said = _update(case, monkeypatch, capsys, "--json")
+        assert (code, json.loads(said)["reason"]) == (7, "another_request")
+    else:
         _asks(monkeypatch, answer)
         with pytest.raises(UpdateError) as caught:
-            updater.apply_or_continue(case.installation, target=later, from_prepared_remote=True)
-        assert not isinstance(caught.value, EditsPending)
+            updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
         said = str(caught.value)
-        assert said.startswith(f"The update to {later} needs your yes: ") and "security fixes included" in said
-        assert "claudlobby host update apply" in said and said.endswith("Nothing was stopped, and the update was closed.")
+        assert not isinstance(caught.value, EditsPending) and "security fixes included" in said
+        assert "claudlobby host update apply" in said and said in _view(case)["closed"]["message"]
+        asked = _asks(monkeypatch, "yes")  # ``claudlobby update`` asks nobody
+        code, said = _update(case, monkeypatch, capsys)
+        assert code == 6 and asked.asked == 0 and said.startswith(
+            f"The update to {case.later} needs your yes: one list, `connectors:`, in local/web-app/fleet.yaml would change ")
+        assert "for web-app/" in said and "run claudlobby host update apply in a terminal on this computer." in said
+        code, said = _update(case, monkeypatch, capsys, "--json")
+        assert (code, json.loads(said)["reason"]) == (6, "needs_yes")
         _closed(case, stands)
-        assert _config(case) == config and case.native.states == states and path.read_bytes() == before
-        assert not path.with_name("fleet.yaml.before-connectors").exists() and said in _view(case)["closed"]["message"]
-    notes = [updater._read_closed(case.root / "state", note.stem) for note in (case.root / "state/closed-updates").glob("*.json")]
-    assert notes and all(note["needs_yes"] for note in notes)
-    _asks(monkeypatch, "yes")
-    assert _apply_to(case, later)["phase"] == "done" and path.read_bytes() == rewritten(before, lambda _name: True) != before
+        notes = [json.loads(note.read_text()) for note in (case.root / "state/closed-updates").glob("*.json")]
+        assert len(notes) == 3 and all(note["needs_yes"] for note in notes)
+    assert _config(case) == config and case.native.states == states and path.read_bytes() == before
+    assert not path.with_name("fleet.yaml.before-connectors").exists()
+    if answer is None:
+        def fails(*_args):
+            raise PlanError("something is wrong")
+        monkeypatch.setattr(conversion, "_both", fails)
+        code, said = _update(case, monkeypatch, capsys, "--json")
+        assert (code, json.loads(said)["reason"]) == (6, "settings_unknown")
+        assert "The reason: something is wrong." in _view(case)["closed"]["message"]
+        return _closed(case, stands)
+    _asks(monkeypatch, None if answer == "yes, and then cut off" else "yes")
+    assert _apply_to(case, case.later)["phase"] == "done" and path.read_bytes() == rewritten(before, lambda _name: True) != before
     assert "You said yes to what that changed." in updater._settings_files(read_update(case.installation))
 
 
