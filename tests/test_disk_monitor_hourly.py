@@ -3,7 +3,7 @@ that, and the folders measured once a day. The disk is made up: a stand-in for `
 
 import os
 import re
-from datetime import datetime, timezone
+import time
 
 import pytest
 
@@ -15,8 +15,9 @@ DAY = 86400
 
 
 def _clock(hour):
-    """A time zone in which it is this hour now."""
-    return f"AAA{datetime.now(timezone.utc).hour - hour:+d}"
+    """A time zone in which it is half past this hour now."""
+    west = int(time.time()) % DAY - hour * 3600 - 1800
+    return f"AAA{'-' if west < 0 else '+'}{abs(west) // 3600}:{abs(west) // 60 % 60:02}:{abs(west) % 60:02}"
 
 
 @pytest.fixture
@@ -117,26 +118,46 @@ def test_on_a_full_disk_the_alert_goes_out_once_a_day(tmp_path, look):
     assert again.endswith(" (threshold 90%)")
 
 
-def test_the_folders_are_measured_once_a_day_in_the_first_look_after_five(tmp_path, look):
-    root = _signal_root(tmp_path)
+def _measured(root, hours):
+    """The folders were last measured so many hours ago."""
     (root / "state").mkdir(exist_ok=True)
-    (root / FOLDERS).write_text("2000-01-02 05:01\n")
-    log = _log(root)
-
-    def looks(hour):
-        _, done = look(root, 50, hour=hour)
-        return log.read_text().count(" BOT DATA SIZES:"), done.stdout
-
-    said = "disk-monitor: the folders were last measured on {} at {}; their sizes are in " + f"{log}\n"
-    assert looks(3) == (0, said.format("2000-01-02", "05:01"))
-    assert looks(5) == (1, "")
-    day, at = (root / FOLDERS).read_text().split()
-    assert day != "2000-01-02"
-    assert looks(12) == (1, said.format(day, at))
-    assert log.read_text().count(" OK — disk usage at 50% on /") == 3
+    (root / FOLDERS).write_text(f"{int(time.time() - hours * 3600)} 2000-01-02 05:01\n")
 
 
-@pytest.mark.parametrize("text", [None, "", "words\n", "2000-01-02\n"], ids=["none", "empty", "words", "no-time"])
+@pytest.mark.parametrize("hour, hours, due", [
+    (5, 0.4, False), (5, 0.6, True), (12, 7.4, False), (12, 7.6, True), (4, 23.4, False), (4, 23.6, True),
+    (0, 19.4, False), (3, -1, True),
+], ids=["today-0506", "today-0454", "noon-0506", "noon-0454", "before-five-0506", "before-five-0454", "midnight-0506",
+        "a-time-ahead"])
+def test_the_folders_are_measured_where_the_last_time_was_before_the_last_five(tmp_path, look, hour, hours, due):
+    root = _signal_root(tmp_path)
+    _measured(root, hours)
+    _, done = look(root, 50, hour=hour)
+    log = _log(root).read_text()
+    assert log.count(" OK — disk usage at 50% on /") == 1 and log.count(" BOT DATA SIZES:") == due, log
+    kept = (root / FOLDERS).read_text().split()
+    if due:
+        assert done.stdout == ""
+        assert abs(int(kept[0]) - time.time()) < 300 and kept[1] != "2000-01-02" and kept[2] == f"{hour:02}:30"
+    else:
+        assert done.stdout == ("disk-monitor: the folders were last measured on 2000-01-02 at 05:01; "
+                               f"their sizes are in {_log(root)}\n")
+        assert kept[1:] == ["2000-01-02", "05:01"]
+
+
+def test_a_daily_look_before_five_measures_the_folders_each_day(tmp_path, look):
+    """A `schedule` of one's own at 03:30. A second run in the same night, by hand, measures nothing."""
+    root = _signal_root(tmp_path)
+    for day in (1, 2, 3):
+        for hour in (3, 4):
+            look(root, 50, hour=hour)
+            assert _log(root).read_text().count(" BOT DATA SIZES:") == day
+        at, rest = (root / FOLDERS).read_text().split(" ", 1)
+        (root / FOLDERS).write_text(f"{int(at) - DAY} {rest}")
+
+
+@pytest.mark.parametrize("text", [None, "", "words\n", "2000-01-02 05:01\n"],
+                         ids=["none", "empty", "words", "no-seconds"])
 def test_with_no_time_on_record_the_folders_are_measured_at_any_hour(tmp_path, look, text):
     root = _signal_root(tmp_path)
     (root / "state").mkdir(exist_ok=True)
@@ -144,7 +165,7 @@ def test_with_no_time_on_record_the_folders_are_measured_at_any_hour(tmp_path, l
         (root / FOLDERS).write_text(text)
     look(root, 50, hour=3)
     assert " BOT DATA SIZES:" in _log(root).read_text()
-    assert re.fullmatch(r"\d{4}-\d\d-\d\d 0[34]:\d\d\n", (root / FOLDERS).read_text())
+    assert re.fullmatch(r"\d+ \d{4}-\d\d-\d\d 03:3\d\n", (root / FOLDERS).read_text())
 
 
 def test_a_run_for_one_fleet_measures_its_folders_each_time_and_leaves_the_record(tmp_path, look):

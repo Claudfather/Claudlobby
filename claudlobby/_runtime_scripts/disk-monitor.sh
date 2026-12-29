@@ -115,20 +115,26 @@ else
     log_line "$TS OK — disk usage at ${USAGE}% on $MOUNT"
 fi
 
-# The folders, once a day. The time is kept before they are measured: without it each run would measure them.
+# The folders, once a day: where they were last measured before the last 05:00, or at a time still ahead (the clock was
+# set back). So a job with a daily hour of its own measures them at each run, whatever the hour. The time is kept before
+# they are measured: without it each run would measure them.
 FOLDERS="$CLAUDLOBBY_ROOT/state/disk-monitor-folders.txt"
 if [ -z "$FLEET" ]; then
     [ -z "$LOG_LOST" ] || finish    # their report would be lost too
     MEASURED=""
     if [ -f "$FOLDERS" ] && [ -r "$FOLDERS" ]; then IFS= read -r MEASURED <"$FOLDERS" || true; fi
-    AT=$(date '+%Y-%m-%d %H:%M')
-    HOUR="${AT#* }"
-    if [[ "$MEASURED" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]] \
-            && { [ "${MEASURED% *}" = "${AT% *}" ] || [ "$((10#${HOUR%:*}))" -lt 5 ]; }; then
-        echo "disk-monitor: the folders were last measured on ${MEASURED% *} at ${MEASURED#* }; their sizes are in $LOG"
-        finish
+    AT=$(date '+%s %Y-%m-%d %H:%M:%S')
+    CLOCK="${AT##* }"
+    SINCE_FIVE=$(((10#${CLOCK%%:*} + 19) % 24 * 3600 + 10#${CLOCK:3:2} * 60 + 10#${CLOCK:6}))
+    if [[ "$MEASURED" =~ ^([1-9][0-9]{0,11})\ ([0-9]{4}-[0-9]{2}-[0-9]{2})\ ([0-9]{2}:[0-9]{2})$ ]]; then
+        AGE=$((${AT%% *} - BASH_REMATCH[1]))
+        if [ "$AGE" -ge 0 ] && [ "$AGE" -le "$SINCE_FIVE" ]; then
+            echo "disk-monitor: the folders were last measured on ${BASH_REMATCH[2]} at ${BASH_REMATCH[3]};" \
+                "their sizes are in $LOG"
+            finish
+        fi
     fi
-    if ! { [ ! -d "$FOLDERS" ] && (printf '%s\n' "$AT") >"$FOLDERS.new" \
+    if ! { [ ! -d "$FOLDERS" ] && (printf '%s\n' "${AT%:*}") >"$FOLDERS.new" \
             && mv -f "$FOLDERS.new" "$FOLDERS"; } 2>/dev/null; then
         rm -f "$FOLDERS.new" || true
         FOLDERS_LOST=1
