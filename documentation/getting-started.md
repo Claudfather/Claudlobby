@@ -6,7 +6,7 @@ Prepare one managed Git checkout and Python environment, then prepare the first 
 
 Use a local operator terminal outside a bot or managed-service context. Choose the OS user deliberately: bots inherit its files, credentials and permissions. Read the [safety model](../README.md#safety-model).
 
-Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, Claude Code, and a working native **user** manager (launchd on macOS or systemd user services on Linux). On Debian, creating a venv may require the administrator-provided `python3-venv` package. Unattended Linux operation also needs administrator-configured user lingering. Setup installs none of those prerequisites and never invokes `sudo`.
+Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, Claude Code, and a working native **user** manager (launchd on macOS or systemd user services on Linux). On Debian, creating a venv may require the administrator-provided `python3-venv` package. Unattended Linux operation also needs administrator-configured user lingering. Setup installs none of those prerequisites and never invokes `sudo`. If setup stops, or macOS asks a question, see [Help with setup](runbooks/setup-troubleshooting.md).
 
 ### Prove the Python executable once
 
@@ -139,4 +139,4 @@ A message is not a task. To see your team's open tasks:
 "$CLI" --root "$DATA" --fleet example task list
 ```
 
-With none open, it prints `task.list: complete`. With `--state all`, the list has the finished tasks too.
+With none open, it prints `No open tasks in fleet example.` With `--state all`, the list has the finished tasks too.

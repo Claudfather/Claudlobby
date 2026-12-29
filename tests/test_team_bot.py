@@ -28,6 +28,7 @@ from claudlobby.stdio_json import wire
 from claudlobby.team_add import TeamAddRefused
 from claudlobby.team_from_choices import one_more
 from tests.test_add_team_or_bot import _Killed, _native, _publication, _second
+from tests.test_projects_edit import from_git_checkouts
 from tests.test_team_answer import tmp_path  # noqa: F401
 from tests.test_team_projects import Channel
 from tests.test_team_run import Channel as StartChannel
@@ -163,6 +164,17 @@ def test_a_bot_joins_on_one_card(join):
     join.refuses("same_name", "sol")
     join.refuses("declined", "Max", cards=1, decline=True)
     assert {row["bot"] for row in join.channel.scopes[0]["bots"]} == {"dee", "rhea", "zoe", "sol"}
+
+
+def test_a_bot_joins_whatever_the_modes_of_the_two_checkouts(join, tmp_path, monkeypatch):  # noqa: F811
+    """The installed checkout is its owner's alone, and an update renders from one with its caller's umask. A new bot has no
+    published skills whose modes would stay, and what it gets is the same from both."""
+    case = join.computer.case
+    _, outcomes = from_git_checkouts(case, case.native.package, tmp_path / "checkouts", monkeypatch, bot_edit)
+    join()
+    assert join.work()["phase"] == "done" and outcomes and not any(outcomes)
+    skills = _kept(join)["sol", ".claude/skills"]["files"].values()
+    assert skills and {file["mode"] for file in skills} <= {0o644, 0o755}
 
 
 def test_a_bot_joins_while_another_team_starts_after_it(join):

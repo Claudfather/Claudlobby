@@ -2,6 +2,7 @@
 
 import builtins
 from dataclasses import asdict
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -1026,3 +1027,101 @@ def test_task_show_keeps_its_first_line_the_prefix_note_the_pull_requests_and_it
     assert set(data) >= {"fleet", "manager", "task", "events", "pull_requests"}
     assert data["task"]["task_id"] == TASK_HEX and len(data["events"]) == 1
 
+
+
+def _listed(capsys, root, *argv):
+    """The lines `task list` prints for a person."""
+    assert main(["--root", str(root), "task", "list", *argv]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def _example(active):
+    """The made-up fleet's uid and its worker's."""
+    from claudlobby.activation_identity import read_current_identity_bindings
+
+    root, host = active
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    return root, bindings["fleet_uid"], bindings["bots"]["worker"]
+
+
+SINCE = ("--state", "completed", "--since", "2026-09-11T00:00:00+02:00")
+
+
+def test_an_empty_task_list_says_that_there_is_none_and_of_what(active, capsys):
+    root, _, _ = _example(active)
+
+    assert _listed(capsys, root) == ["No open tasks in fleet example."]
+    assert _listed(capsys, root, "--state", "open") == ["No open tasks in fleet example."]
+    assert _listed(capsys, root, "--state", "all") == ["No task in fleet example matches --state all."]
+    assert _listed(capsys, root, "--bot", "worker") == ["No open task in fleet example matches --bot worker."]
+    assert _listed(capsys, root, "--state", "blocked", "--bot", "worker") == [
+        "No task in fleet example matches --state blocked --bot worker."]
+    assert _listed(capsys, root, *SINCE) == [
+        "No task in fleet example matches --state completed --since 2026-09-11T00:00:00+02:00."]
+    assert _listed(capsys, root, *SINCE, "--bot", "worker") == [
+        "No task in fleet example matches --state completed --bot worker --since 2026-09-11T00:00:00+02:00."]
+    with sqlite3.connect(db_file(root)) as conn:  # as-of needs a record that says when it starts
+        conn.execute("INSERT INTO ingest_ledger (event_id, family, ingested_at) VALUES ('ledger_start', 'events', "
+                     "'2026-09-01T00:00:00Z')")
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:00Z'")
+    moment = datetime.now(timezone.utc).isoformat()
+    assert _listed(capsys, root, "--as-of", moment) == [f"No open task in fleet example matches --as-of {moment}."]
+
+
+def test_an_empty_later_page_says_that_there_is_no_further_task(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+    with conn:
+        for name in ("first", "second"):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+    page = _call(capsys, root, "task", "list", "--limit", "1")["data"]
+    [rest] = {"wi_first", "wi_second"} - {item["task_id"] for item in page["items"]}
+    with conn:  # it ends between the two reads
+        _assignment(conn, "asg_rest", rest, fleet_uid=fleet_uid)
+        _event(conn, rest, "asg_rest", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps({"summary": "Done."}))
+
+    assert _listed(capsys, root, "--limit", "1", "--cursor", page["next_cursor"]) == [
+        "No further open task in fleet example."]
+
+
+def test_an_empty_task_list_claims_no_none_where_a_part_could_not_be_read(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+
+    def unjudged(name):
+        """A finish written by a version nobody knows: the task's state can't be told."""
+        with conn:
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            _event(conn, f"wi_{name}", f"asg_{name}", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+                   detail=json.dumps({"summary": "Done."}))
+            conn.execute("UPDATE events SET emitter='claudlobby.tasks.v9', occurred_at='2026-09-12T08:00:00+00:00' "
+                         "WHERE work_item_id=?", (f"wi_{name}",))
+
+    unjudged("one")
+    assert len(_call(capsys, root, "task", "list")["data"]["issues"]) == 1
+    assert _listed(capsys, root) == ["No open tasks in fleet example. The record also has 1 issue (--json)."]
+    assert _call(capsys, root, "task", "list", *SINCE)["data"]["unread"] == ["example"]
+    assert _listed(capsys, root, *SINCE) == [
+        "Some of this team's tasks could not be read, so more may have ended than are listed."]
+    unjudged("two")
+    assert _listed(capsys, root, "--state", "blocked") == [
+        "No task in fleet example matches --state blocked. The record also has 2 issues (--json)."]
+
+
+def test_an_empty_task_list_prints_the_json_and_exit_status_it_did(active, capsys):
+    root, _, _ = _example(active)
+
+    assert main(["--root", str(root), "--json", "task", "list"]) == 0
+    out = capsys.readouterr().out
+    result = json.loads(out)
+    data = result["data"]
+    assert out == json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n"
+    assert {key: result[key] for key in ("command", "error", "ok", "request_id", "schema_version")} == {
+        "command": "task.list", "error": None, "ok": True, "request_id": None, "schema_version": 1}
+    assert sorted(data) == ["bot", "config_fingerprint", "events", "fleet", "issues", "items", "manager",
+                            "next_cursor", "source_revision"]
+    assert (data["bot"], data["events"], data["fleet"], data["issues"], data["items"], data["next_cursor"]) == (
+        None, [], "example", [], [], None)
+    assert not any(word in out for word in ("No open", "No task", "matches"))

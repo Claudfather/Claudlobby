@@ -42,6 +42,7 @@ def _copies(source):
     return [names for _, names in sorted(found, key=lambda row: row[0])]
 
 
+@pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
 def test_each_copy_matches_the_home_and_no_other_file_keeps_one():
     found = {}
     for folder in ("claudlobby", "harness"):
