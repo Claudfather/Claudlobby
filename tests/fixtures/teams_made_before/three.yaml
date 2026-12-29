@@ -1,0 +1,129 @@
+fleet:
+  name: zoe-s-shop
+  manager: dee
+  service_prefix: com.claudlobby.zoe-s-shop
+  accounts:
+    default: /home/someone/account
+  plugins:
+    include_defaults: false
+    additional: []
+    startup_policy: verify-existing
+  defaults:
+    account: default
+    model: sonnet
+    channels: []
+    mcp: []
+    account_connectors: false
+    remote_control: false
+    permission_mode: auto
+    dangerously_skip_permissions: false
+    guardrails:
+    - task-scoped-effects
+    - no-push-main
+    - no-destructive-git
+    - pii-protection
+    - no-fabrication
+    - confirm-before-send
+    protocols:
+    - report-back
+    - context-management
+    projects:
+    - name: zoe-s-shop
+      origin:
+        local: HOME/claudfather-projects/zoe-s-shop.git
+      merge: ask
+    tool_permissions:
+      allow:
+      - Read(./projects/**)
+      deny:
+      - Bash(gh auth *)
+      - Read(/HOME/.config/gh/**)
+      - Edit(/HOME/.config/gh/**)
+    jobs:
+      manager-checkin:
+        enroll: true
+      reload-fleet:
+        enroll: false
+  teams:
+    team:
+      manager: dee
+      workers:
+      - ivo-o-hara-jr
+      - prue
+  bots:
+    dee:
+      expertise:
+      - project-team
+      - specialist-team
+      startup_prompt: 'Read current CLAUDE.md and /fleet-ops, confirm context and
+        read your brief once. Wait for an explicit delivered human request or canonical
+        assignment. Do not admit work from a mission or seek work. Your person calls
+        you "Dée". You lead the team "Zoë''s shop". Its mission is in your instructions.
+        Do not start on it by yourself. Before you wait, once: greet the person who
+        started the team in one or two short, plain sentences in your own words. Say
+        who you are, name the team, and ask them what they want the team to do first.
+        If a name has an apostrophe or a quote mark, leave that mark out. Send it
+        with claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout
+        600000 ms), where TEXT is your greeting on one line, under 500 characters,
+        in single quotes, with no apostrophes or quote marks inside it (write what
+        is, not the short form). If the command answers opening_format, rewrite the
+        greeting by that rule and run it once more. If a message from them has already
+        reached you, or the command answers already_opened or not_a_goalless_start,
+        skip this. Their answer reaches you as an explicit delivered human request;
+        acknowledge it and admit only what they ask for, as your team rules say.'
+      model: sonnet
+      manages:
+      - ivo-o-hara-jr
+      - prue
+      skills:
+      - dispatch
+      - fleet-status
+      protocols:
+      - inbound-acknowledgment
+      - dispatch
+      - fleet-observability
+      tool_permissions:
+        deny:
+        - Edit(./projects/**)
+        allow:
+        - Bash(claudlobby --json message open --text *)
+      mission: Take the owner's requests, hand out the work, keep it moving, and bring
+        back the calls that need them.
+      display_name: Dée
+      made_from: cast.dee
+    ivo-o-hara-jr:
+      expertise:
+      - project-team
+      - specialist-team
+      - job-builder
+      role: engineer
+      startup_prompt: Read current CLAUDE.md and /fleet-ops, confirm context and read
+        your brief once. Wait for an explicit assignment; do not admit or seek tasks.
+      reports_to: dee
+      tool_permissions:
+        allow:
+        - Edit(./projects/**)
+      mission: Build features and fix bugs, with the tests passing.
+      display_name: Ivo O'Hara Jr.
+      made_from: cast.ivo
+      model: sonnet
+    prue:
+      expertise:
+      - project-team
+      - specialist-team
+      - job-reviewer
+      role: reviewer
+      startup_prompt: Read current CLAUDE.md and /fleet-ops, confirm context and read
+        your brief once. Wait for an explicit assignment; do not admit or seek tasks.
+      reports_to: dee
+      tool_permissions:
+        deny:
+        - Edit
+        - Write
+        - NotebookEdit
+      mission: Check each change and each draft before the owner sees it.
+      display_name: Prue
+      made_from: online-store.reviewer
+      model: sonnet
+  display_name: Zoë's shop
+  mission: Sell tea.

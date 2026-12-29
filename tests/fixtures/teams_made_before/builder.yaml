@@ -1,0 +1,108 @@
+fleet:
+  name: zoe-s-shop
+  manager: ivo-o-hara-jr
+  service_prefix: com.claudlobby.zoe-s-shop
+  accounts:
+    default: /home/someone/account
+  plugins:
+    include_defaults: false
+    additional: []
+    startup_policy: verify-existing
+  defaults:
+    account: default
+    model: sonnet
+    channels: []
+    mcp: []
+    account_connectors: false
+    remote_control: false
+    permission_mode: auto
+    dangerously_skip_permissions: false
+    guardrails:
+    - task-scoped-effects
+    - no-push-main
+    - no-destructive-git
+    - pii-protection
+    - no-fabrication
+    - confirm-before-send
+    protocols:
+    - context-management
+    tool_permissions:
+      deny:
+      - Bash(gh auth *)
+      - Read(/HOME/.config/gh/**)
+      - Edit(/HOME/.config/gh/**)
+      allow:
+      - Read(./projects/**)
+    jobs:
+      manager-checkin:
+        enroll: false
+      task-recheck:
+        enroll: false
+      reload-fleet:
+        enroll: false
+    projects:
+    - name: zoe-s-shop
+      merge: ask
+      origin:
+        local: HOME/claudfather-projects/zoe-s-shop.git
+  teams:
+    team:
+      manager: ivo-o-hara-jr
+      workers: []
+  bots:
+    ivo-o-hara-jr:
+      expertise:
+      - solo-team
+      - solo-project
+      - job-builder
+      startup_prompt: 'Read current CLAUDE.md and /fleet-ops, confirm context and
+        read your brief once. Wait for an explicit delivered human request. Do not
+        admit work from a mission or seek work. Your person calls you "Ivo O''Hara
+        Jr.". You work alone, as the team "Zoë''s shop". Its mission is in your instructions.
+        Do not start on it by yourself. Before you wait, once: greet the person who
+        started the team in one or two short, plain sentences in your own words. Say
+        who you are, name the team, and ask them what they want you to do first. If
+        a name has an apostrophe or a quote mark, leave that mark out. Send it with
+        claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000
+        ms), where TEXT is your greeting on one line, under 500 characters, in single
+        quotes, with no apostrophes or quote marks inside it (write what is, not the
+        short form). If the command answers opening_format, rewrite the greeting by
+        that rule and run it once more. If a message from them has already reached
+        you, or the command answers already_opened or not_a_goalless_start, skip this.
+        Their answer reaches you as an explicit delivered human request; acknowledge
+        it and admit only what they ask for, as your rules say.'
+      protocols:
+      - inbound-acknowledgment
+      tool_permissions:
+        allow:
+        - Edit(./projects/**)
+        - Bash(claudlobby --json message open --text *)
+        deny:
+        - CronCreate
+        - ScheduleWakeup
+        - Bash(claudlobby message send *)
+        - Bash(claudlobby * message send *)
+        - Bash(sudo *)
+        - Bash(/usr/bin/sudo *)
+        - Bash(/bin/sudo *)
+        - Bash(sudoedit *)
+        - Bash(/usr/bin/sudoedit *)
+        - Bash(/bin/sudoedit *)
+        - Bash(su *)
+        - Bash(/usr/bin/su *)
+        - Bash(/bin/su *)
+        - Bash(pkexec *)
+        - Bash(/usr/bin/pkexec *)
+        - Bash(/bin/pkexec *)
+        - Bash(doas *)
+        - Bash(/usr/bin/doas *)
+        - Bash(/bin/doas *)
+        - Bash(run0 *)
+        - Bash(/usr/bin/run0 *)
+        - Bash(/bin/run0 *)
+      mission: Build features and fix bugs, with the tests passing.
+      display_name: Ivo O'Hara Jr.
+      made_from: cast.ivo
+      model: sonnet
+  display_name: Zoë's shop
+  mission: Sell tea.

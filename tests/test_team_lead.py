@@ -37,7 +37,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_task_write_cli import _call
 from tests.test_team_answer import Team, permissions, tasks, tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, TEAM, _kept, _rules, joining
-from tests.test_team_from_choices import SEATS, SHIPPED, WENT_ON, _choices, _marks, made  # noqa: F401
+from tests.test_team_from_choices import SEATS, SHIPPED, _choices, _marks, made, made_before, went_on  # noqa: F401
 from tests.test_team_from_choices import _rules as rules_of
 from tests.test_team_projects import Channel
 from tests.test_team_run_choices import computer  # noqa: F401
@@ -145,20 +145,28 @@ BEGAN += ["If your person gave you and the team names, your instructions say the
 WAITS = " Before you wait, once: "
 
 
-@pytest.mark.parametrize("went_on", [
-    None, WENT_ON.replace("they want you to do", "they want the team to do").replace("as your rules say", "as your team rules say")],
-    ids=["today", "before"])
+@pytest.mark.parametrize("then", [None, went_on("three")], ids=["today", "before"])
 @pytest.mark.parametrize("words", BEGAN)
-def test_the_first_words_of_any_version_go_to_the_new_lead_in_todays(made, words, went_on):  # noqa: F811
+def test_the_first_words_of_any_version_go_to_the_new_lead_in_todays(made, words, then):  # noqa: F811
     marks = _marks("online-store")
     was = made(_choices(marks, team="online-store"))[0].content
 
     def older(team):
         first, _, rest = team["bots"]["pat0"]["startup_prompt"].partition(WAITS)
-        assert rest != went_on
+        assert rest != then
         start = first[:first.index("Your person" if "Your person calls you" in first else "If your person")]
-        team["bots"]["pat0"]["startup_prompt"] = f"{start}{words}{WAITS}{went_on or rest}"
+        team["bots"]["pat0"]["startup_prompt"] = f"{start}{words}{WAITS}{then or rest}"
     assert _led(made, _changed(was, older), "pat1") == made(_choices(marks, team="online-store", lead=1))[0].content
+
+
+def test_a_team_that_an_earlier_version_made_gets_another_lead(made):  # noqa: F811
+    """Its lead was told to leave the apostrophe of a name out. The file comes out as that of the team made today with this lead."""
+    whole = _choices(["cast.dee", "cast.ivo", "online-store.reviewer"], name="Zoë's shop", lead=1)
+    for bot, name in zip(whole["bots"], ("Dée", "Ivo O'Hara Jr.", "Prue")):
+        bot["name"] = name
+    today, _, paths = made(whole)
+    after = _led(made, made_before(made, "three"), "ivo-o-hara-jr")
+    assert after == today.content and _as_made(made, after, paths)
 
 
 def test_what_a_person_chose_stays_with_each_bot(made):  # noqa: F811
