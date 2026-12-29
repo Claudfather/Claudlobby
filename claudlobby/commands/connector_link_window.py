@@ -17,6 +17,8 @@ from .connector_keys_window import WindowHere, on_this_screen
 _GUIDE = "documentation/runbooks/github-app-setup.md"
 #: While one of these lasts, an App can be there that is not saved.
 _FETCHES = frozenset({"fetching", "saving", "restarting"})
+#: For a process that has told nothing. The first one is asked at once, so its page came back from GitHub, and took no step.
+_CAME_BACK = {"state": "started", "step": "made"}
 
 
 def link_in_a_window(args) -> CommandOutput:
@@ -53,7 +55,7 @@ class _Window(WindowHere):
     @property
     def last(self) -> dict:
         """The state, or the one before it when it only says that nothing came of a step."""
-        return self.state.get("before") or self.state
+        return self.state.get("before", self.state) or _CAME_BACK
 
     @property
     def command(self) -> str:
@@ -74,10 +76,12 @@ def _end(window: _Window) -> CommandOutput:
     if state["state"] == "not_made":
         raise CommandFailure("unavailable", f"the key of the new App did not come: {state['why']}; nothing was changed",
                              hint=at_github)
-    if state.get("may_be_saved") or state["state"] in {*_FETCHES, "started", "failed"}:
-        why = f" ({state['why']})" if state.get("why") else ""
-        raise CommandFailure("unavailable", f"the window stopped before its end{why}, so an App may be saved here or not", hint=(
+    if state.get("may_be_saved") or state["state"] in {*_FETCHES, "started"}:
+        raise CommandFailure("unavailable", "the window stopped before its end, so an App may be saved here or not", hint=(
             f"`{window.command}` shows the one that is saved. If it shows none, {at_github}"))
+    if state["state"] == "failed" and state["is_saved"]:
+        raise CommandFailure("unavailable", f"the App is saved, but then something went wrong: {state['why']}",
+                             hint=f"how it stands: `{window.command}`")
     app = state.get("app")
     linked = state if state["state"] == "linked" else {}
     data = {"fleet": window.fleet, "is_saved": bool(state.get("is_saved")), "app": app and {

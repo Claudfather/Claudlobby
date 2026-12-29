@@ -558,6 +558,51 @@ def test_where_all_was_there_already_nothing_is_said_to_be_saved():
         f"{KEY} was there already, in /made-up/.env.", f"How the bots stand: {LIST}")
 
 
+class _Runs:
+    """A process as `_wait` has it. ``left`` is how often it says that it runs, before it ends by itself."""
+
+    def __init__(self, left: int, *, stop=lambda: None):
+        self.left, self.stop, self.was_ended = left, stop, False
+
+    @property
+    def is_running(self) -> bool:
+        self.left -= 1
+        return self.left >= 0
+
+    def end(self) -> None:
+        self.left, self.was_ended = 0, True
+
+
+def test_a_page_that_comes_back_while_it_is_asked_for_is_waited_for():
+    """Its process is another one than the one that was asked first, and by then it is not away any more."""
+    second = _Runs(3)
+    window = SimpleNamespace(process=_Runs(0), is_done=False, state={})
+
+    class Door:
+        @property
+        def is_away(self) -> bool:
+            window.process = second
+            return False
+
+    connector_keys_window._wait(None, window, Door())
+    assert second.left < 0 and not second.was_ended
+
+
+def test_ctrl_c_also_ends_what_a_page_begins_at_that_moment():
+    second = _Runs(5)
+
+    class Asked(_Runs):
+        @property
+        def is_running(self) -> bool:
+            raise KeyboardInterrupt
+
+    window = SimpleNamespace(is_done=False, state={})
+    window.process = Asked(1, stop=lambda: setattr(window, "process", second))
+    with pytest.raises(KeyboardInterrupt):  # since nothing was saved
+        connector_keys_window._wait(None, window, SimpleNamespace(is_away=False, give_up=lambda: None))
+    assert window.process is second and second.was_ended
+
+
 def test_what_goes_wrong_after_the_save_does_not_unsay_it():
     ended = SimpleNamespace(fleet=FLEET, bot=None, level="fleet", path="/made-up/.env", is_done=True, state={
         "state": "failed", "why": "KeyError", "is_saved": True})

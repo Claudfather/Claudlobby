@@ -490,6 +490,7 @@ def test_the_page_goes_to_github_and_comes_back_to_a_window_of_its_own(service, 
     ({"back": "A" * 43}, 403), ({"back": "x"}, 403), ({"back": ""}, 403), ({"method": "POST"}, 403), ({"method": "HEAD"}, 403),
     ({"Host": "another.example.test"}, 403), ({"Authorization": "Bearer x"}, 403), ({"Sec-Fetch-Dest": "iframe"}, 403),
     ({"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}, 403), ({"query": "state={}"}, 400), ({"query": "code=x"}, 400),
+    ({"query": "state={}&else=x"}, 400),
     ({"query": "code=x&state={0}&state={0}"}, 400), ({"query": "code=x&state={}&account=else"}, 400), ({"query": "{}"}, 400),
     ({"query": "code=x&state={}&"}, 400), ({"query": "code=x&state={}é"}, 403)], ids=str)
 def test_what_does_not_bring_back_what_the_page_took_along_opens_nothing(service, change, status):

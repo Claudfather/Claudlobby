@@ -433,13 +433,13 @@ let isLeaving = false;
 const LOOK_AGAIN_MS = 5000;
 const APP_IS_SAVED = "The App is saved. Open the window again to see how it stands.",
   KEY_IS_GONE = "The key of the new App was not saved, and it is gone with this window. GitHub gives it to nobody again. On the App’s page it can make another one.",
-  MAY_BE_THERE = "There may be a new App at GitHub that can’t be used here. Open the window again: it shows the one that is saved. Delete one at GitHub only if it is not that one.";
+  MAY_BE_THERE = "If an App is saved here, the window shows it when you open it again. Any other new one at GitHub for this team can’t be used here, and you can delete it there.";
 
 /** What came of it as far as the page knows. An App at GitHub without its key here is of no use, so that is never kept quiet. */
 function fateOfLink(state) {
   const was = state.before ?? state;
   if (was.state === "unsaved") return KEY_IS_GONE;
-  if (["made", "keep"].includes(step) && (isWaiting || state.state === "not_made" || !was.is_saved)) return MAY_BE_THERE;
+  if (["made", "keep"].includes(step) && (!was.is_saved || ["fetching", "not_made"].includes(was.state))) return MAY_BE_THERE;
   return was.is_saved || step === "look" ? APP_IS_SAVED : UNCHANGED;
 }
 

@@ -270,6 +270,7 @@ def test_nothing_but_what_the_page_took_along_brings_it_back(github, query, chan
     answer = github.come_back(query.format(back), **change)
     assert answer.status_code == 403 and back not in answer.text and token_in(answer.text) == "" and github.begun == []
     assert github.come_back(f"code=x&state={back}").status_code == 200
+    assert github.process.end_as == ["end"]  # also when the page before could not say that it went
 
 
 def test_who_waits_for_the_page_does_so_for_an_hour_or_until_the_person_is_back_at_the_terminal(github, monkeypatch):
@@ -282,6 +283,7 @@ def test_who_waits_for_the_page_does_so_for_an_hour_or_until_the_person_is_back_
     assert github.window.is_away and not github.window.is_left
     clock[0] += 0.1
     assert not github.window.is_away and github.window.is_left
+    assert github.come_back(f"code=x&state={back}").status_code == 403 and github.begun == []
     clock[0] -= 1
     github.window.give_up()
     assert github.window.is_left and github.come_back(f"code=x&state={back}").status_code == 403 and github.begun == []

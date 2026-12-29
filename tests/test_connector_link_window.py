@@ -112,11 +112,21 @@ def test_it_waits_while_the_page_is_at_github_and_ctrl_c_ends_that(window, progr
         assert page.ask(OPEN_PATH)[0] == 200
         _interrupt()
 
-    status, out, _shown, page = window(person, link=True)
+    status, out, shown, page = window(person, link=True)
+    assert "The save has begun" not in shown
     assert status == 0 and out.startswith(f"The page did not come back from GitHub. If you made an App there, {AT_GITHUB}")
     assert out.endswith(f"\n{NOTHING}\n")
     with pytest.raises(ConnectionRefusedError):
         page.ask(OPEN_PATH)
+
+
+def test_a_page_that_comes_back_and_goes_at_once_leaves_a_word_of_the_app(window, program):  # noqa: F811
+    def person(page: Page) -> None:
+        _and_back(page)
+        page.step("end")
+
+    status, out, _shown, _page = window(person, link=True)
+    assert status == 6 and "an App may be saved here or not" in out and AT_GITHUB in out
 
 
 def test_it_waits_no_longer_than_a_page_can_be_there(window, program, monkeypatch):  # noqa: F811
@@ -168,7 +178,8 @@ def _ended(state: dict) -> _Window:
     ({"state": "started", "step": "made"}, True), ({"state": "fetching", "is_saved": False}, True),
     (UNSAVED, True), (NOT_MADE, True),
     ({"state": "not_now", "before": UNSAVED}, True), ({"state": "not_now", "before": READY}, False),
-    ({"state": "forgotten", "before": {}}, False), (WAITS, True), (LINKED, True), (LOST, True),
+    ({"state": "forgotten", "before": READY}, False), ({}, True), ({"state": "forgotten", "before": {}}, True),
+    (WAITS, True), (LINKED, True), (LOST, True),
     ({"state": "lost", "may_be_saved": False}, False), ({"state": "closed", "why": "x", "is_saved": False}, False)], ids=str)
 def test_whatever_can_have_left_an_app_somewhere_is_told_also_after_ctrl_c(state, is_done):
     assert _ended(state).is_done is is_done
@@ -176,7 +187,8 @@ def test_whatever_can_have_left_an_app_somewhere_is_told_also_after_ctrl_c(state
 
 @pytest.mark.parametrize("state, says", [
     (READY, [NOTHING]),
-    ({"state": "forgotten", "before": {}}, [NOTHING]),
+    ({"state": "forgotten", "before": READY}, [NOTHING]),
+    ({"state": "failed", "why": "KeyError", "is_saved": False}, [NOTHING]),
     (WAITS, [f"{FLEET} has the App crew-bots, and its key is on this computer.",
              f"It reaches nothing yet. Choose its repositories at {APP['install_page']}, then run `{COMMAND}` again."]),
     ({**WAITS, "app": None}, [f"{FLEET} has a GitHub App, and its key is on this computer.", f"How it stands: `{COMMAND}`"]),
@@ -201,7 +213,8 @@ def test_the_end_says_what_there_is_now(state, says):
     (NOT_MADE, "did not come: GitHub: HTTP 404; nothing was changed", AT_GITHUB),
     (LOST, "an App may be saved here or not", f"`{COMMAND}` shows the one that is saved. If it shows none, {AT_GITHUB}"),
     ({"state": "fetching", "is_saved": False}, "an App may be saved here or not", AT_GITHUB),
-    ({"state": "failed", "why": "KeyError", "is_saved": True}, "before its end (KeyError)", AT_GITHUB)])
+    ({"state": "failed", "why": "KeyError", "is_saved": True}, "the App is saved, but then something went wrong: KeyError",
+     f"how it stands: `{COMMAND}`")])
 def test_an_app_that_may_be_at_github_for_nothing_is_never_kept_quiet(state, says, does):
     with pytest.raises(CommandFailure) as failed:
         _ended(state).end()

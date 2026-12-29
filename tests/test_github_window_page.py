@@ -165,7 +165,7 @@ def test_a_return_that_is_loaded_again_asks_for_nothing_and_has_nobody_delete_th
         told = back([], link="", account="", token="", search=search, host=host)
         [view] = told["views"]
         assert told["asked"] == [] and told["address"] == "/key/return" and view["title"] == "This page opens once"
-        _says(view, "Open the window again: it shows the one that is saved.", "Delete one at GitHub only if it is not that one.",
+        _says(view, "If an App is saved here, the window shows it when you open it again.", MAY_BE,
               "To go on, run the command again." if host == HERE else "To go on, open the window for GitHub in the app again.")
         assert view["fields"] == {} and CODE not in json.dumps(view)
 
@@ -274,9 +274,11 @@ def test_a_press_for_another_app_waits_for_what_this_computer_knows_of_the_one_t
     assert [one.get("again", one["step"]) for one in _steps(told)] == [False, "look", "look", False, "look", True]
     assert told["views"][-1]["title"] == f"Give {FLEET} its own name on GitHub"
     chosen = {**WAITS, "can_begin_again": False}
-    told = there([HAS_ONE, wrong, chosen, chosen, "never"], {}, {"press": "Start again"}, {})
+    told = there([HAS_ONE, wrong, chosen, WAITS, "never"], {}, {"press": "Start again"}, {})  # which that ends
     assert [one["step"] for one in _steps(told)] == ["open", "look", "look", "look", "look"]
     assert told["views"][2]["title"] == "Choose its repositories" and told["views"][2]["waits"] == [5000]
+    told = there([HAS_ONE, wrong, "never"], {}, {"press": "Start again"}, {})
+    assert [one["step"] for one in _steps(told)] == ["open", "look", "look"]  # nothing else while that look lasts
 
 
 @pytest.mark.parametrize("change, title, says", [
@@ -309,7 +311,7 @@ def test_a_process_that_slept_is_followed_by_another_one():
 
 
 NOTHING, SAVED = "Nothing was changed.", "The App is saved."
-MAY_BE, GONE = "There may be a new App at GitHub that can’t be used here.", "GitHub gives it to nobody again."
+MAY_BE, GONE = "Any other new one at GitHub for this team can’t be used here", "GitHub gives it to nobody again."
 
 
 @pytest.mark.parametrize("told, says", [
@@ -325,6 +327,8 @@ def test_leaving_says_what_became_of_the_app(told, says):
     ([{"state": "fetching", "is_saved": True}, "never"], MAY_BE), ([{"state": "saving", "is_saved": False}, "never"], MAY_BE),
     ([{"state": "busy"}, "never"], MAY_BE), ([NOT_MADE], MAY_BE), ([{**NOT_MADE, "is_saved": True}], MAY_BE), ([UNSAVED], GONE),
     ([WAITS, "never"], SAVED), ([{"state": "lost", "may_be_saved": True}], MAY_BE),
+    ([{"state": "saving", "is_saved": True}, "never"], SAVED),
+    ([{"state": "restarting", "bot": "x", "is_saved": True}, "never"], SAVED),
     ([{"state": "failed", "why": "KeyError", "is_saved": False}], MAY_BE),
     ([{"state": "failed", "why": "KeyError", "is_saved": True}], SAVED),
     ([{"state": "closed", "why": "x", "hint": COMMAND, "team": FLEET, "is_saved": True}], SAVED)])

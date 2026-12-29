@@ -67,6 +67,7 @@ class Slow:
     def __init__(self, root, fleet, *, say, leave, **_row):
         self.folder, self.say, self.leave = root, say, leave
         self.is_done, self.state = False, {"state": "found", "number": 1}
+        self.is_saved = True  # as with an App that is on no account yet
 
     def _at(self, name: str) -> None:
         (self.folder / name).touch()
@@ -356,7 +357,7 @@ def test_each_state_has_a_number_of_its_own_so_that_a_page_misses_none(start):
 
 def test_what_goes_wrong_or_is_printed_in_it_is_told_without_its_words(start, capfd):
     held = start()
-    assert held.go_through("paste", text=NEW_KEY) == {"state": "failed", "why": "RuntimeError", "is_saved": False}
+    assert held.go_through("paste", text=NEW_KEY) == {"state": "failed", "why": "RuntimeError", "is_saved": True}
     assert held.go_through("check", number=1)["state"] == "checked"  # and the pipe is still in order
     assert NEW_KEY not in "".join(capfd.readouterr())
 

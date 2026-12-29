@@ -205,7 +205,7 @@ class _Work:
         except AccessDenied:  # also while an update is under way. What this step brought is gone, what one before it did is not
             return {"state": "not_now", "before": window.state}
         except Exception as exc:  # noqa: BLE001 - its text can hold a value, and the page has to hear that it went wrong
-            return {"state": "failed", "why": type(exc).__name__, "is_saved": window.is_done}
+            return {"state": "failed", "why": type(exc).__name__, "is_saved": window.is_saved}
 
     def _listen(self) -> None:
         for line in self._asked:

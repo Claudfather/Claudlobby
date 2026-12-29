@@ -51,7 +51,7 @@ class GithubWindow(Window):
         super().__init__(root, fleet, say, leave)
 
     @property
-    def _is_saved(self) -> bool:
+    def is_saved(self) -> bool:
         """Whether the App that this is about is saved: with a new one that is not, no earlier one counts."""
         return self._app is not None and self._new is None
 

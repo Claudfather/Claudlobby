@@ -158,8 +158,12 @@ def _wait(terminal, window: WindowHere, door) -> None:
     goes on to its end, without further restarts after Ctrl-C."""
     closed: list[bool] = []
 
+    def goes_on() -> bool:
+        # The process is asked for twice, since a page that comes back in between has another one.
+        return window.process.is_running or (door.is_away or window.process.is_running)
+
     def ended() -> None:
-        while window.process.is_running or door.is_away:
+        while goes_on():
             if closed:
                 door.give_up()
                 window.process.end()
@@ -168,8 +172,8 @@ def _wait(terminal, window: WindowHere, door) -> None:
         try:
             ended()
         except KeyboardInterrupt:
-            door.give_up()
             window.process.stop()
+            closed.append(True)  # also for a page that is at GitHub, or that came back at this moment
             if window.is_done and window.state.get("state") in _UNDER_WAY:
                 terminal.say("The save has begun, so it is finished first.")
             ended()
