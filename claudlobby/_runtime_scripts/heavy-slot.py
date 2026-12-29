@@ -20,7 +20,9 @@ runs a headless render through its render profile:
 ``run -- ARGV``
     The wrapper. It takes a slot with a non-blocking flock on
     ``state/heavy-slot/slot-N.lock``, writes the holder into that file, runs
-    the job, and writes the release. The kernel drops a flock the moment its
+    the job, and writes the release. It takes what the hook sends and, when
+    asked, a type check or a lint, which the hook leaves alone (#2043). The
+    kernel drops a flock the moment its
     holder dies (kill, tool timeout, OOM, host reset), so a dead holder can
     never wedge the slot. Its record stays, marked unreleased, and the next
     holder reports it: a different boot id means the job was running when the
@@ -652,7 +654,13 @@ _PNPM_INSTALL = {"install", "i", "add", "update", "up", "upgrade", "rebuild", "r
 _PNPM_VALUE = {"--filter", "-F", "-C", "--dir", "--workspace-dir"}
 _YARN_INSTALL = {"install", "add", "upgrade", "up"}
 _YARN_NOT_A_JOB = {"why", "info", "list", "ls", "config", "cache", "remove", "dev", "start",
-                   "serve", "lint", "outdated", "audit", "init"}
+                   "serve", "outdated", "audit", "init"}
+#: A type check or a lint (#2043): tools, and package scripts, each also with ``:`` and more after it.
+_CHECKS = {"tsc", "vue-tsc", "eslint"}
+_CHECK_SCRIPTS = ("lint", "typecheck", "type-check", "check-types")
+#: The options with which one of them checks nothing: a watcher never ends, the others answer a
+#: question or set a project up. Without their dashes and in small letters, as tsc reads its own.
+_NO_CHECK = {"watch", "w", "version", "v", "help", "h", "init", "showconfig", "print-config"}
 _PIP_VALUE = {"--log", "--proxy", "--timeout", "--retries", "--cache-dir", "--python"}
 _UV_VALUE = {"--project", "--directory", "--python", "-p", "--config-file",
              "--cache-dir", "--color", "--index", "--default-index", "--index-url"}
@@ -785,8 +793,28 @@ def _vitest(args: List[Tok], lenient: bool) -> Optional[str]:
     return None if pos else "vitest"  # a positional is a filter: a targeted run
 
 
+def _check(label: str, args: List[Tok], lenient: bool) -> Optional[str]:
+    """The label of a type check or a lint for somebody who asks for the slot
+    (``lenient``), and none for the hook, which leaves these alone (#2043)."""
+    if not lenient:
+        return None
+    names = {a.value.split("=", 1)[0].lstrip("-").lower()
+             for a in args if a.value and a.value.startswith("-")}
+    return None if names & _NO_CHECK else label
+
+
+def _is_check_script(name: str) -> bool:
+    return name.split(":", 1)[0] in _CHECK_SCRIPTS and "watch" not in name
+
+
 def _script(pm: str, name: Optional[str], rest: List[Tok], lenient: bool) -> Optional[str]:
-    """A package script: heavy when it is a test or build script."""
+    """A package script: heavy when it is a test or build script, or when it is
+    a type check or a lint that somebody asks for."""
+    if name is not None and _is_check_script(name):
+        if pm == "npm":  # before `--`, `-w` names npm's workspace and never reaches the script
+            own = next((i for i, a in enumerate(rest) if a.value == "--"), len(rest))
+            rest = [a for a in rest[:own] if not (a.value or "").startswith("-w")] + rest[own:]
+        return _check(f"{pm} {name}", rest, lenient)
     if name is None or not (name in ("test", "build") or name.startswith(("test:", "build:"))):
         return None
     if lenient:
@@ -860,7 +888,7 @@ def _pnpm(args: List[Tok], lenient: bool) -> Optional[str]:
         return _classify(rest[_skip_opts(rest, 0, set()):], lenient, allow_pm=False)
     if sub == "dlx":
         return _npx(rest, lenient)
-    if sub.startswith(("test", "build")):
+    if sub.startswith(("test", "build")) or _is_check_script(sub):
         return _script("pnpm", sub, rest, lenient)
     return _classify(args[i:], lenient, allow_pm=False)  # `pnpm vitest` runs a bin
 
@@ -884,7 +912,7 @@ def _yarn(args: List[Tok], lenient: bool) -> Optional[str]:
         return _classify(rest, lenient, allow_pm=False)
     if sub == "dlx":
         return _npx(rest, lenient)
-    if sub.startswith(("test", "build")):
+    if sub.startswith(("test", "build")) or _is_check_script(sub):
         return _script("yarn", sub, rest, lenient)
     return _classify(args[i:], lenient, allow_pm=False)  # `yarn vitest` runs a bin
 
@@ -973,7 +1001,11 @@ def _classify(args: List[Tok], lenient: bool, allow_pm: bool = True) -> Optional
     if b == "vitest":
         return _vitest(rest, lenient)
     if b == "next":
+        if rest and rest[0].value == "lint":
+            return _check("next lint", rest[1:], lenient)
         return "next build" if rest and rest[0].value == "build" else None
+    if b in _CHECKS:
+        return _check(b, rest, lenient)
     if b == "playwright":
         return _playwright(rest, lenient)
     if b in _CHROMIUM:
@@ -1010,8 +1042,10 @@ def heavy_family(argv: List[str]) -> bool:
     """Whether the wrapper may run argv. It checks the TOOL, never whether a
     run is targeted: the hook decided with the command as written, and after
     the shell expands it the two must never disagree in the direction of
-    refusing a job the hook sent. A shell is never a heavy tool, so the
-    wrapper's path cannot become a way to run anything else."""
+    refusing a job the hook sent. The wrapper knows a tool by its file name,
+    and a shell's name is never on the list. What that tool loads, its
+    configuration or the package's script, is the project's, as in a run
+    without the slot."""
     return _classify(_toks(argv), lenient=True) is not None
 
 
@@ -4887,10 +4921,10 @@ def cmd_run(args: List[str]) -> int:
             return admitted
         lines, start = admitted
     elif not heavy_family(argv):
-        print(f"heavy-slot: NOT RUN: `{shape}` is not a heavy job, so the slot does not run it; "
-              "run it directly (#1686)", file=sys.stderr)
+        print(f"heavy-slot: NOT RUN: `{shape}` is not on the slot's list of heavy jobs, "
+              "so the slot does not run it; run it directly (#1686)", file=sys.stderr)
         _emit("heavy_slot_refused", {"where": "family", "shape": shape,
-                                     "why": "not a heavy job (#1686)"})
+                                     "why": "not on the slot's list of heavy jobs (#1686)"})
         return EX_REFUSED
     d = slot_dir()
     stop_lines = lines_from = None
