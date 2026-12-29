@@ -29,7 +29,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_answer import tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, _kept, _known, _nothing_of, joining
 from tests.test_team_bot import _rules as rules_on_disk
-from tests.test_team_from_choices import CAST, SEATS, _choices, _rules, made  # noqa: F401
+from tests.test_team_from_choices import CAST, SEATS, _choices, _rules, made, made_before  # noqa: F401
 from tests.test_team_grows import SHARES, STEP, _about, _up, _whole
 from tests.test_team_lead import _decide, _sends_meanwhile, team  # noqa: F401
 from tests.test_team_run_choices import bot, choices, computer  # noqa: F401
@@ -123,6 +123,19 @@ def test_every_bot_that_works_alone_can_be_led_and_each_rule_that_changes_is_on_
         # Every rule of the longest line is one that this bot loses, and the greeting is all that goes without a line.
         lost = before[0] - after[0]
         assert bot_edit._LED_LESS[0][1] <= lost and OPENING_RULE in lost and (MERGE in lost) is builds
+
+
+def test_a_bot_that_an_earlier_version_made_gets_its_first_colleague(made):  # noqa: F811
+    """It was told to leave the apostrophe of a name out. The file is that of the team made today with this lead."""
+    whole = _choices(["cast.ivo", "cast.dee"], name="Zoë's shop", lead=1)
+    whole["bots"][0]["name"], whole["bots"][1]["name"] = "Ivo O'Hara Jr.", "Dée"
+    today, _, paths = made(whole)
+    before, projects = made_before(made, "builder"), Path.home().resolve() / "claudfather-projects"
+    assert takes_bot(yaml.safe_load(before)["fleet"]) == "needs_lead"
+    joins = {key: value for key, value in whole["bots"][1].items() if key != "id"}
+    file = one_more(joins, made.package).grown(before, "dee", today.names.project, made.package, projects, True)
+    assert yaml.safe_load(file) == yaml.safe_load(today.content)
+    assert as_made(made.folder / "fleet.yaml", file, paths, made.package, projects)
 
 
 CONF = b"BOOT_PRIORITY=1\nexport MANAGER_TMUX=a\nexport MANAGER_TMUX_SOCKET=b\n"
