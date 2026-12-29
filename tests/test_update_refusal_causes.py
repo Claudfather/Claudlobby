@@ -352,8 +352,7 @@ def test_of_two_anchors_of_one_length_the_same_one_is_named_whichever_comes_firs
 
 # ---------------------------------------------------------------- operator hints name the Git update door
 
-HINT_SOURCES = ("ignition.py", "doctor.py", "validator.py", "switches.py", "_runtime_scripts/install-bot.sh",
-                "_runtime_scripts/install-bot-systemd.sh",
+HINT_SOURCES = ("ignition.py", "doctor.py", "validator.py", "switches.py",
                 "_runtime_scripts/reconcile-fleet.sh", "_runtime_scripts/gh-mention-guard.sh")
 
 

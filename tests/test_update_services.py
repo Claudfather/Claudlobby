@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby.standalone.supervisor import UnitState
+from claudlobby.standalone.supervisor import ActivationResult, SupervisorRefused, UnitState
 from claudlobby import leave_alone
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
@@ -814,10 +814,10 @@ def test_on_a_mac_the_stop_would_refuse_what_the_update_refuses_at_its_beginning
             services.quiesce_consumer(store, row["target"], native)
         return
     # A timed job passes the comparison, and then the pause itself takes no such state.
-    script = Path(services.__file__).parent / "_runtime_scripts/supervisor.sh"
-    asked = subprocess.run(["bash", "-c", '. "$0"; _OS=Darwin; _svc_activation_saved "$1"', str(script),
-                            row["restore_native"]], capture_output=True, text=True)
-    assert asked.returncode == 3, asked.stderr
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(SupervisorRefused, match="invalid saved state"):
+        NativeAdapter(tmp_path, runner=lambda *a, **kw: pytest.fail("asked launchd")).activation_pause(
+            tmp_path / "example.plist", row["target"], row["restore_native"], "88")
 
 
 @pytest.mark.parametrize("frozen,observed,remedy", [
@@ -1562,6 +1562,8 @@ def test_independent_absence_refuses_a_bad_placement(tmp_path, placement):
 import signal
 import socket
 import subprocess
+import sys
+from tests.test_supervisor_same_result import GUI, JOB, SERVICE, SHOWN, setup_manager, trace
 from claudlobby.standalone import supervision_runtime as runtime
 from claudlobby.supervision_inventory import Adapter as NativeAdapter
 
@@ -1599,59 +1601,24 @@ def _runtime_bash(script, *args, env=None):
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-def test_native_exact_start_refuses_active_or_foreign_before_effect(tmp_path, manager):
+def test_native_exact_start_refuses_active_or_foreign_before_effect(tmp_path, monkeypatch, manager):
     file = tmp_path / ("worker.service" if manager == "Linux" else "worker.plist")
     file.write_text("candidate bytes\n")
-    target = "worker.service" if manager == "Linux" else "gui/501/worker"
-    script = r'''
-. "$1/supervisor.sh"
-_OS="$2"; file="$3"; target="$4"; mode="$5"; trace="$6"; native_state="$7"
-printf '%s' initial > "$native_state"
-systemctl() {
-    printf '%s\n' "$*" >> "$trace"
-    case "$2" in
-        show)
-            phase=$(cat "$native_state"); load=loaded; active=inactive; enabled=disabled; fragment="$file"
-            if [ "$mode" = refuse ]; then fragment=/foreign.service
-            elif [ "$phase" = initial ]; then load=masked; enabled=masked-runtime; fragment=/dev/null
-            elif [ "$phase" = started ]; then active=active; fi
-            printf 'Id=%s\nLoadState=%s\nActiveState=%s\nSubState=dead\nUnitFileState=%s\nFragmentPath=%s\nControlGroup=\nMainPID=0\nControlPID=0\n' \
-                "$target" "$load" "$active" "$enabled" "$fragment" ;;
-        unmask) printf '%s' unmasked > "$native_state" ;;
-        start) printf '%s' started > "$native_state" ;;
-    esac
-}
-launchctl() {
-    printf '%s\n' "$*" >> "$trace"
-    case "$1" in
-        manageruid) echo 501 ;; managername) echo Aqua ;;
-        list)
-            printf 'PID Status Label\n'
-            if [ "$mode" = refuse ] || [ "$(cat "$native_state")" = started ]; then
-                printf '123 0 worker\n'
-            fi ;;
-        bootstrap) printf '%s' started > "$native_state" ;;
-    esac
-}
-svc_activation_start "$file" "$target"
-'''
-    trace, native_state = tmp_path / "calls", tmp_path / "state"
-    refused = _runtime_bash(script, NATIVE, manager, file, target, "refuse", trace, native_state)
-    assert refused.returncode == 3
-    assert "start " not in trace.read_text() and "bootstrap " not in trace.read_text()
-    trace.write_text("")
-    started = _runtime_bash(script, NATIVE, manager, file, target, "allow", trace, native_state)
-    assert started.returncode == 0, started.stderr
-    assert started.stdout.strip() == "start-requested"
-    calls = trace.read_text()
+    target = SERVICE[1] if manager == "Linux" else JOB[1]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = NativeAdapter(tmp_path)
     if manager == "Linux":
-        assert "--user unmask --runtime worker.service" in calls
-        assert calls.index("unmask") < calls.index("--user start worker.service")
+        inactive = SHOWN.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")
+        setup_manager(tmp_path, {"show": inactive, "daemon-reload": ""})  # foreign fragment
+        assert adapter.activation_start(file, target).returncode == 3
     else:
-        assert f"bootstrap gui/501 {file}" in calls
-    assert "enable" not in calls and "restart" not in calls and "install" not in calls
+        setup_manager(tmp_path, GUI)
+        with pytest.raises(SupervisorRefused):
+            adapter.activation_start(file, target)
+    assert not any(word in {"start", "bootstrap", "kickstart"} for call in trace(tmp_path) for word in call)
     assert file.read_text() == "candidate bytes\n"
-
+    # The successful unmask/start and bootstrap traces are pinned by test_activation.
 
 
 def _native_confirm_cli(bot, tmpdir, *, observations=None):
@@ -1945,50 +1912,39 @@ def test_darwin_bot_pause_binds_private_server_and_pending_retry_never_resends(t
 
 
 @pytest.mark.parametrize("defect", [None, "label", "file", "private-stop-failure"])
-def test_darwin_pause_shell_unloads_before_exact_private_stop(tmp_path, defect):
-    import subprocess
-    script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/supervisor.sh"
-    trace = tmp_path / "trace"
-    body = r'''
-set -euo pipefail
-. "$1"
-_OS=Darwin
-loaded=loaded
-_svc_activation_saved() { :; }
-svc_activation_assert_external() {
-    printf 'external\n' >> "$TRACE"
-    SVC_ACT_LOAD="$loaded"
-    SVC_ACT_ACTIVE=inactive
-    SVC_ACT_GROUP=""
-}
-_svc_activation_read() { SVC_ACT_LOAD="$loaded"; SVC_ACT_ACTIVE=inactive; }
-launchctl() {
-    [ "$1" = bootout ] && [ "$2" = gui/123/example ] || return 99
-    printf 'bootout\n' >> "$TRACE"
-    loaded=unloaded
-}
-svc_activation_stop_private_server() {
-    [ "$loaded" = unloaded ] || return 98
-    [ "$1" = /owned/bot ] && [ "$2" = example ] && [ "$3" = /owned/tmp ] && [ "$4" = retired ] || return 97
-    printf 'private-stop\n' >> "$TRACE"
-    [ "$DEFECT" != private-stop-failure ] || return 3
-}
-file=/owned/example.plist
-label=example
-[ "$DEFECT" != file ] || file=/owned/foreign.plist
-[ "$DEFECT" != label ] || label=foreign
-svc_activation_pause "$file" gui/123/example 'unchanged loaded inactive' 123 bot-owned /owned/bot "$label" /owned/tmp
-'''
-    outcome = subprocess.run(["/bin/bash", "-c", body, "pause-contract", str(script)],
-                             env={"PATH": "/usr/bin:/bin", "TRACE": str(trace), "DEFECT": defect or ""},
-                             capture_output=True, text=True, timeout=10)
-    observed = trace.read_text().splitlines() if trace.exists() else []
-    if defect in {"label", "file"}:
-        assert outcome.returncode == 3 and observed == []
-    else:
-        assert observed == ["external", "bootout", "private-stop"], outcome.stderr
-        assert outcome.returncode == (3 if defect else 0), outcome.stderr
+def test_darwin_pause_unloads_before_exact_private_stop(tmp_path, monkeypatch, defect):
+    from claudlobby.standalone.supervisor_lifecycle import PrivateServer
 
+    file = tmp_path / ("foreign.plist" if defect == "file" else "worker.plist")
+    label = "foreign" if defect == "label" else "worker"
+    setup_manager(tmp_path, {**GUI, "print": "", "bootout": "", "after_bootout": "PID Status Label\n"})
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    calls = []
+
+    def external(*args, **kwargs):
+        calls.append("external")
+        return [0]
+
+    def stop(server, read, *, retired):
+        assert retired and server == PrivateServer(tmp_path / "bot", "worker", str(tmp_path))
+        actions = [command[1] for command in trace(tmp_path)]
+        assert actions.count("bootout") == 1 and actions[-1] == "list"
+        calls.append("private-stop")
+        return ActivationResult(True, 3 if defect else 0)
+
+    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", external)
+    monkeypatch.setattr(PrivateServer, "stop", stop)
+    pause = NativeAdapter(tmp_path).activation_pause
+    args = (file, JOB[1], "unchanged loaded active", "88", "bot-owned", tmp_path / "bot", label, tmp_path)
+    if defect in {"label", "file"}:
+        with pytest.raises(SupervisorRefused):
+            pause(*args)
+        assert calls == [] and trace(tmp_path) == []
+    else:
+        result = pause(*args)
+        assert result.attempted and result.returncode == (3 if defect else 0)
+        assert calls == ["external", "private-stop"]
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -2058,26 +2014,18 @@ def test_deenrolled_bot_freeze_requires_positive_private_endpoint_quiet(tmp_path
 
 
 @pytest.mark.parametrize("state", ["masked-runtime", "masked"])
-def test_conversion_resume_preserves_observed_mask_without_start_or_unmask(tmp_path, state):
-    """Pi's parked quiet bots stay down; the old restart intent grants no start."""
-    unit = tmp_path / "worker.service"
+def test_conversion_resume_preserves_observed_mask_without_start_or_unmask(tmp_path, monkeypatch, state):
+    """A saved mask gives no permission to start even if the old restart intent remains."""
+    unit = tmp_path / SERVICE[1]
     unit.write_text("[Service]\nExecStart=/bin/true\n")
-    trace = tmp_path / "calls"
-    script = r'''
-. "$1/supervisor.sh"
-_OS=Linux; file="$2"; target=worker.service; saved="$3 masked inactive"; trace="$4"
-mask="$3"
-systemctl() {
-    printf '%s\n' "$*" >> "$trace"
-    [ "$2" = show ] || return 3
-    printf 'Id=worker.service\nLoadState=masked\nActiveState=inactive\nSubState=dead\nUnitFileState=%s\nFragmentPath=/dev/null\nControlGroup=\nMainPID=0\nControlPID=0\n' "$mask"
-}
-svc_activation_resume "$file" "$target" "$saved"
-'''
-    result = _runtime_bash(script, NATIVE, unit, state, trace)
-    assert result.returncode == 0, result.stderr
-    calls = trace.read_text().splitlines()
-    assert calls and all(call.startswith("--user show ") for call in calls)
+    shown = SHOWN.replace("loaded", "masked").replace("enabled", state).replace(SERVICE[0], "/dev/null")
+    setup_manager(tmp_path, {"show": shown.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")})
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    result = NativeAdapter(tmp_path).activation_resume(unit, unit.name, f"{state} masked inactive")
+    assert not result.attempted and result.returncode == 0
+    calls = trace(tmp_path)
+    assert calls and all(call[:3] == ["systemctl", "--user", "show"] for call in calls)
     assert unit.read_text() == "[Service]\nExecStart=/bin/true\n"
 
 

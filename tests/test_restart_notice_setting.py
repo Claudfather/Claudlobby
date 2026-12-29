@@ -328,30 +328,32 @@ def test_its_verbs_touch_no_other_unit(computer, tmp_path, on):
     assert computer.told() == []
 
 
-@pytest.mark.parametrize("loaded", [False, True])
-def test_on_a_mac_the_agent_is_taken_in_once_and_taken_out(tmp_path, monkeypatch, loaded):
-    from claudlobby.standalone.supervisor_launchd import Launchd
-    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Launchd)
-    label, domain = "com.claudlobby.update.restart.0123456789abcdef", f"gui/{os.getuid()}"
-    file, log = tmp_path / f"{label}.plist", []
+@pytest.mark.parametrize("manager,loaded", [("Linux", False), ("Darwin", False), ("Darwin", True)])
+def test_restart_notice_matches_the_recorded_manager_calls(tmp_path, monkeypatch, manager, loaded):
+    import sys
+    from tests.test_supervisor_same_result import FIXTURE, GUI, setup_manager, trace
+
+    records = json.loads((FIXTURE / "restart-notice.json").read_text())
+    label = "com.claudlobby.update.restart.0123456789abcdef"
+    file = tmp_path / (label + (".service" if manager == "Linux" else ".plist"))
     file.write_text("fixture")
-
-    def run(command, **kwargs):
-        assert command[0] == "launchctl"
-        listing = "PID\tStatus\tLabel\n" + (f"-\t0\t{label}\n" if loaded else "")
-        text = {"manageruid": str(os.getuid()), "managername": "Aqua", "list": listing}.get(command[1])
-        if text is None:
-            log.append(" ".join(command[1:]))
-        return subprocess.CompletedProcess(command, 0, text or "", "")
-
-    adapter = Adapter(source_package(), runner=run)
-    assert adapter.set_restart_notice(file, f"{domain}/{label}", on=True).outcome == "enabled"
-    assert log == ([] if loaded else [f"bootstrap {domain} {file}"])
-    assert file.exists()
-    log.clear()
-    assert adapter.set_restart_notice(file, f"{domain}/{label}", on=False).outcome == "removed"
-    assert log == ([f"bootout {domain}/{label}"] if loaded else [])
-    assert not file.exists()
+    if manager == "Linux":
+        target = file.name
+        state = {"daemon-reload": "", "enable": "", "disable": ""}
+    else:
+        target = f"gui/501/{label}"
+        listing = "PID Status Label\n" + (f"- 0 {label}\n" if loaded else "")
+        state = {**GUI, "list": listing, "bootstrap": "", "bootout": ""}
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    monkeypatch.setenv("PATH", str(tmp_path))
+    adapter = Adapter(source_package())
+    for on in (True, False):
+        setup_manager(tmp_path, state)
+        expected = records[f"{manager}-{loaded}-{on}"]
+        result = adapter.set_restart_notice(file, target, on=on)
+        assert expected["status"] == 0 and result.outcome == expected["stdout"].strip()
+        assert file.exists() == expected["file_present"] == on
+        assert [[word.replace(str(tmp_path), "{root}") for word in cmd] for cmd in trace(tmp_path)] == expected["argv"]
 
 
 # --- the update that carries it out -----------------------------------------------------

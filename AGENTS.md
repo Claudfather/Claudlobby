@@ -52,7 +52,6 @@ One line per script, for routing; operators use the public CLI. **Before changin
 **Bot lifecycle and supervision**
 - `start-bot.sh` — launch a bot's tmux session on its own socket and wait until ready
 - `bot-subreaper.py` — each bot session's child subreaper, which adopts its orphans
-- `spin-up-bot.sh` — enroll a bot as a supervised service, then start it (idempotent)
 - `spin-down-bot.sh` — full teardown for canary/throwaway bots; `--purge` also deletes the bot dir
 - `pre-stop-handoff.sh` — asks a running session to save its handoff, for `bot handoff`
 - `keepalive.sh` — per-bot watchdog: restarts a dead session and records heartbeat samples
@@ -62,14 +61,11 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `usage-limit-hook.sh` — StopFailure/Stop hook: records a usage-limit stop
 - `keepalive-all.sh` — run keepalive for every bot
 - `reconcile-fleet.sh` — audit supervision state: healthy, orphan, missing, unsupervised-down, unbound
-- `supervisor.sh` — systemd/launchd adapter; the one door for new `systemctl`/`launchctl` calls
-- `bot-unit-owner.py` — reads a unit's working directory for the adapter without running it
+- `supervisor.sh` — watchdog, teardown and session helpers. New native service calls belong in the standalone Python platform adapters
 - `runtime-admission.sh` — startup and watchdog installation check, and the current update fence
 - `rolling-restart.sh` — restart bots one at a time, each gated on a fresh Telegram `BRIDGE_READY`
 - `weekly-worker-restart.sh` — weekly lossless restart of workers (not managers) onto the staged binary (opt-in)
 - `reload-fleet.sh` — daily plugin refresh for the selected fleet, then marks running bots for an idle `/reload` (no restart; never changes authored config)
-- `install-bot.sh` — bot service enrollment (launchd)
-- `install-bot-systemd.sh` — bot service enrollment (systemd)
 
 **Shared helpers and query doors**
 - `lib-common.sh` — one door each for pane sends (`pane_send_verified`), fleet events (`emit_fleet_event`), switches (`switch_is_on`); `declared_bots_strict` where empty would license a write
@@ -167,7 +163,7 @@ The website owns every screen and the rules for it. What Claudlobby answers must
 ## Preinstall boundary
 
 `claudlobby/preinstall/linux-system-v1.sh` is the sole root-native exception to the
-bot `supervisor.sh` door: a pinned standalone stdlib bundle cannot execute an
+bot supervisor boundary: a pinned standalone stdlib bundle cannot execute an
 ordinary-user installation as root. Its fixed Ubuntu24 apt/system-manager/linger
 operations, its one fixed `/usr/sbin/useradd` call that creates the team account
 `claudlobby` (run once, before apt, with a uid the bundle computes itself), and native

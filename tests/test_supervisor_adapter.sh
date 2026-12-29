@@ -10,24 +10,12 @@
 # Hermetic: fake `systemctl`, `launchctl`, `uname` and `tmux` sit on a
 # prepended PATH and log their argv to a shared file (tmux gets its own,
 # TMUX_LOG, so a positive check there and a negative check on FAKE_LOG never
-# have to untangle each other's lines); `uname` is faked (not just $_OS
-# reassigned) because svc_enroll forks real child scripts
-# (install-bot-systemd.sh / install-bot.sh) that call detect_os fresh in
-# their own process -- an in-process $_OS override would not reach them, but
-# a faked `uname` on the inherited PATH does, so re-running detect_os after
-# flipping FAKE_UNAME keeps parent and child agreeing about the platform.
+# have to untangle each other's lines).
 # `tmux` is faked via TMUX_BIN, exported before lib-common.sh is sourced,
 # since lib-common.sh resolves $_TMUX_BIN once at source time and TMUX_BIN
 # short-circuits that resolution directly rather than depending on PATH
 # search order. HOME is redirected so systemd-user-unit / LaunchAgent paths
-# never touch the real host. svc_enroll's own contract test additionally
-# points $_SUPERVISOR_LIB_DIR (supervisor.sh's own sibling-script lookup,
-# deliberately NOT $CLAUDLOBBY_ROOT -- see the comment beside it in
-# claudlobby/_runtime_scripts/supervisor.sh) at a scratch tree holding FAKE install-bot-systemd.sh /
-# install-bot.sh stand-ins, never the real ones: the real install-bot.sh
-# shells out to the absolute, un-fakeable /bin/launchctl bootstrap, and
-# actually bootstrapping a LaunchAgent on the machine running this suite is
-# exactly the kind of real side effect a hermetic test must never risk.
+# never touch the real host.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,17 +52,6 @@ cat > "$T/bin/systemctl" <<'EOF'
 printf '%s\n' "$*" >> "$FAKE_LOG"
 if [ "$*" = "--user show --property=UnitPath --value" ]; then
     printf '%s\n' "$HOME/units"
-    exit 0
-fi
-# svc_inventory_failed: FAKE_LISTED is list-units' rows (printf %b), and each
-# unit shown by name prints a failed block.
-if [ "$1" = "--user" ] && [ "$2" = "list-units" ]; then
-    printf '%b' "${FAKE_LISTED:-}"
-    exit "${FAKE_LISTED_EXIT:-0}"
-fi
-if [ "$1" = "--user" ] && [ "$2" = "show" ] && [ "$3" = "--property=Id,ActiveState,SubState,Result,ExecMainStatus" ]; then
-    shift 4
-    for _u in "$@"; do printf 'Result=exit-code\nId=%s\nActiveState=failed\nSubState=failed\n\n' "$_u"; done
     exit 0
 fi
 if [ "$1" = "--user" ] && [ "$2" = "show" ]; then
@@ -156,9 +133,7 @@ export TMUX_BIN="$T/bin/tmux"
 # since it inspects the suite's captured output from OUTSIDE this process.
 type svc_kick svc_disenroll >/dev/null 2>&1 || { echo "FAIL: adapter verbs missing after source"; exit 1; }
 
-as_os() {  # as_os <Linux|Darwin|SunOS> -- flips the fake uname AND re-derives
-           # $_OS via the real detect_os, so parent process and any forked
-           # child (install-bot*.sh) agree on the platform.
+as_os() {  # Select the platform through detect_os.
     export FAKE_UNAME="$1"
     detect_os
 }
@@ -341,48 +316,6 @@ svc_kick "$BOT3" before_kick "" "" || rc=$?
 assert_eq "explicit empty identity never re-reads bot.conf" "0" "$SVC_KICK_SELECTED"
 assert_eq "explicit empty identity leaves native command untouched" "" "$(cat "$FAKE_LOG")"
 
-echo "=== supervisor.sh contract -- svc_enroll (dispatch only, stubbed installers) ==="
-
-# The REAL install-bot-systemd.sh / install-bot.sh are deliberately never
-# exercised here (see file header) -- only that svc_enroll dispatches to the
-# right one, by name, with the bot_dir argument.
-SCRATCH_LIB="$T/scratch-lib"
-mkdir -p "$SCRATCH_LIB"
-cat > "$SCRATCH_LIB/install-bot-systemd.sh" <<EOF
-#!/bin/bash
-printf 'install-bot-systemd.sh %s\n' "\$*" >> "$FAKE_LOG"
-exit 0
-EOF
-cat > "$SCRATCH_LIB/install-bot.sh" <<EOF
-#!/bin/bash
-printf 'install-bot.sh %s\n' "\$*" >> "$FAKE_LOG"
-exit 0
-EOF
-chmod +x "$SCRATCH_LIB/install-bot-systemd.sh" "$SCRATCH_LIB/install-bot.sh"
-
-BOT4="$T/bots/delta"
-write_bot_conf "$BOT4" "svc-delta" "delta"
-
-reset_fakes
-as_os Linux
-( _SUPERVISOR_LIB_DIR="$SCRATCH_LIB" svc_enroll "$BOT4" )
-assert_contains "Linux enroll: calls install-bot-systemd.sh with the bot dir" \
-    "install-bot-systemd.sh $BOT4" "$(cat "$FAKE_LOG")"
-
-reset_fakes
-as_os Darwin
-( _SUPERVISOR_LIB_DIR="$SCRATCH_LIB" svc_enroll "$BOT4" )
-assert_contains "Darwin enroll: calls install-bot.sh with the bot dir" \
-    "install-bot.sh $BOT4" "$(cat "$FAKE_LOG")"
-
-reset_fakes
-as_os SunOS
-set +e
-( _SUPERVISOR_LIB_DIR="$SCRATCH_LIB" svc_enroll "$BOT4" ) 2>/dev/null; rc=$?
-set -e
-assert_eq "Other OS: svc_enroll rc 2" "2" "$rc"
-assert_eq "Other OS: neither installer invoked" "" "$(cat "$FAKE_LOG")"
-
 echo "=== supervisor.sh contract -- svc_disenroll ==="
 
 BOT5="$T/bots/echo"
@@ -441,23 +374,6 @@ svc_disenroll "$BOT5" reaper_log "" "$T/bin/launchctl"
 assert_contains "empty label wins before unsupported OS" "callback:BOT_SERVICE unset — no supervised unit to remove" "$(cat "$FAKE_LOG")"
 assert_eq "unsupported empty label invokes no supervision action" "2" "$(wc -l < "$FAKE_LOG" | tr -d ' ')"
 echo ""
-echo "=== selected bot lifecycle refuses a foreign installed definition ==="
-reset_fakes
-as_os Linux
-source_unit="$T/generated/svc-owned.service"
-installed_unit="$HOME/.config/systemd/user/svc-owned.service"
-mkdir -p "${source_unit%/*}"
-printf '%s\n' 'selected release unit' > "$source_unit"
-printf '%s\n' 'foreign unit' > "$installed_unit"
-set +e
-svc_bot_enroll_exact "$source_unit" "$installed_unit" svc-owned.service; enroll_rc=$?
-svc_bot_disenroll_exact "$source_unit" "$installed_unit" svc-owned.service "$BOT" svc-owned "$T"; stop_rc=$?
-set -e
-assert_eq "start refuses to replace a foreign unit" "3" "$enroll_rc"
-assert_eq "stop refuses to remove a foreign unit" "3" "$stop_rc"
-assert_eq "foreign installed bytes survive both requests" "foreign unit" "$(cat "$installed_unit")"
-assert_eq "refused lifecycle invoked no native manager action" "" "$(cat "$FAKE_LOG")"
-
 echo "=== selected bot start observes the current private session first ==="
 reset_fakes
 as_os Linux
@@ -477,44 +393,11 @@ assert_eq "exact active launchd job without a socket stays unknown" "unknown" \
 assert_eq "failed exact native read without a socket stays unknown" "unknown" \
     "$(FAKE_LIST_EXIT=3 svc_bot_session_observe "$BOT" svc-alpha "$T" "$installed" "$target")"
 
-echo "=== selected bot stop cleans a stale private socket only after retirement ==="
-as_os Darwin
-BOTX="$T/bots/xray"
-write_bot_conf "$BOTX" "svc-xray" "xray"
-# This fixture exercises a real absolute Unix-socket probe. Pytest's nested
-# TMPDIR can exceed sun_path; use an owned short root just as real tmux needs.
-XTMP="$(mktemp -d /tmp/cl-supervisor.XXXXXX)"
-trap 'rm -rf "$T" "$XTMP"' EXIT
-xsocket="$XTMP/tmux-$(id -u)/svc-xray"
-mkdir -p "$XTMP/tmux-$(id -u)" "$T/generated"
-python3 -c 'import socket,sys; server = socket.socket(socket.AF_UNIX); server.bind(sys.argv[1]); server.close()' "$xsocket"
-xsource="$T/generated/svc-xray.plist"
-xinstalled="$HOME/Library/LaunchAgents/svc-xray.plist"
-printf '%s\n' 'selected release plist' > "$xsource"
-stop_xray() {  # stop_xray [VAR=value...] -- exact inactive launchd job, stale or live socket
-    reset_fakes
-    cp "$xsource" "$xinstalled"
-    printf 'TMUX_SOCKET=svc-xray\n' > "$BOTX/.tmux-env"
-    set +e
-    xout=$(export "$@" FAKE_STATE=inactive
-           svc_bot_disenroll_exact "$xsource" "$xinstalled" "gui/$(id -u)/svc-xray" \
-               "$BOTX" svc-xray "$XTMP" 2>/dev/null); xrc=$?
-    set -e
-}
-stop_xray FAKE_TMUX_NO_SERVER="$xsocket"
-assert_eq "stale socket after bootout: stop succeeds" "0" "$xrc"
-assert_contains "stale socket after bootout: effect reported" "effect-attempted" "$xout"
-assert_eq "stale socket after bootout: .tmux-env removed" "false" "$([ -f "$BOTX/.tmux-env" ] && echo true || echo false)"
-assert_eq "stale socket after bootout: no kill-server" "0" "$(grep -c kill-server "$TMUX_LOG" || true)"
-stop_xray FAKE_TMUX_SESSIONS=xray
-assert_eq "live exact private server after bootout: stop succeeds" "0" "$xrc"
-assert_contains "live exact private server after bootout: server killed" "-L svc-xray kill-server" "$(cat "$TMUX_LOG")"
-stop_xray FAKE_TMUX_SESSIONS=xray-and-another
-assert_eq "live private server with another session: stop refuses" "3" "$xrc"
-assert_eq "live private server with another session: .tmux-env kept" "true" "$([ -f "$BOTX/.tmux-env" ] && echo true || echo false)"
-stop_xray FAKE_TMUX_NO_SERVER="$T/elsewhere/svc-xray"
-assert_eq "no-server text for another socket: stop refuses" "3" "$xrc"
-assert_eq "no-server text for another socket: .tmux-env kept" "true" "$([ -f "$BOTX/.tmux-env" ] && echo true || echo false)"
+# A changed bot.conf may not authorize a stop on the frozen socket.
+write_bot_conf "$T/identity-bot" "foreign" "other"
+rc=0
+svc_activation_stop_private_server "$T/identity-bot" worker "$T" retired || rc=$?
+assert_eq "foreign socket stays untouched" "3" "$rc"
 reset_fakes
 
 # A scoped read narrows both systemd listings. Ordinary inventory keeps all units.
@@ -527,41 +410,6 @@ for names in "" "a.service b.service"; do
     assert_eq "Linux catalog loaded filter: $names" \
         "--user list-units --all --no-legend --no-pager --plain${names:+ $names}" "$(sed -n '3p' "$FAKE_LOG")"
 done
-
-# svc_inventory_failed (#2532): the failed-units read. Linux lists the units
-# failed or between states and shows each by name; Darwin prints the catalog's
-# launchctl list. Each starts with the catalog's manager line and reads only.
-reset_fakes
-as_os Linux
-rc=0; out=$(export FAKE_LISTED='a.service loaded failed failed A\nb.timer loaded activating start start B\n'; svc_inventory_failed) || rc=$?
-assert_eq "Linux failed read: rc 0" "0" "$rc"
-assert_eq "Linux failed read: the manager line, then a block per listed unit" \
-    "$(printf 'manager\tLinux\nResult=exit-code\nId=a.service\nActiveState=failed\nSubState=failed\n\nResult=exit-code\nId=b.timer\nActiveState=failed\nSubState=failed')" "$out"
-assert_contains "Linux failed read: lists the units failed or between states" \
-    "--user list-units --all --no-legend --no-pager --plain --full --state=failed,activating,deactivating,reloading" "$(cat "$FAKE_LOG")"
-assert_contains "Linux failed read: shows the listed units by name" \
-    "--user show --property=Id,ActiveState,SubState,Result,ExecMainStatus -- a.service b.timer" "$(cat "$FAKE_LOG")"
-reset_fakes
-rc=0; out=$(svc_inventory_failed) || rc=$?
-assert_eq "Linux failed read, nothing listed: rc 0" "0" "$rc"
-assert_eq "Linux failed read, nothing listed: the manager line alone" "$(printf 'manager\tLinux')" "$out"
-assert_eq "Linux failed read, nothing listed: shows nothing" "0" "$(grep -c -- '--user show' "$FAKE_LOG" || true)"
-reset_fakes
-rc=0; (export FAKE_LISTED_EXIT=1; svc_inventory_failed) >/dev/null || rc=$?
-assert_eq "Linux failed read: a list that fails refuses (rc 3)" "3" "$rc"
-reset_fakes
-as_os Darwin
-rc=0; out=$(svc_inventory_failed) || rc=$?
-assert_eq "Darwin failed read: rc 0" "0" "$rc"
-assert_eq "Darwin failed read: the manager line, then launchctl list" \
-    "$(printf 'manager\tDarwin\nPID\tStatus\tLabel\n123\t0\tsvc-alpha')" "$out"
-reset_fakes
-rc=0; (export FAKE_LIST_EXIT=1; svc_inventory_failed) >/dev/null || rc=$?
-assert_eq "Darwin failed read: a list that fails refuses (rc 3)" "3" "$rc"
-as_os SunOS
-rc=0; svc_inventory_failed >/dev/null || rc=$?
-assert_eq "Other OS: svc_inventory_failed rc 3" "3" "$rc"
-reset_fakes
 
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # A suite that ran zero assertions and never touched FAIL would otherwise

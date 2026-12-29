@@ -580,11 +580,8 @@ DOES_NOT_ASK = {  # why, and the places
         "git_update.py: _continue_notice",
         *(f"standalone/update_job.py: {name}" for name in ("prepare_update_job", "set_restart_notice", "run_update_job"))],
     "it names a stop or a start and does neither": ["_runtime_scripts/fleet-memory-check.sh: (top)"],
-    "a script that a person runs": ["_runtime_scripts/spin-up-bot.sh: _spin_up_bot",
-                                    "_runtime_scripts/spin-down-bot.sh: (top)"],
-    "a part of the start itself": [f"_runtime_scripts/{name}: (top)" for name in (
-        "start-bot.sh", "install-bot.sh", "install-bot-systemd.sh")],
-    "a session that has no service yet": ["_runtime_scripts/reconcile-fleet.sh: (top)"],
+    "a script that a person runs": ["_runtime_scripts/spin-down-bot.sh: (top)"],
+    "a part of the start itself": ["_runtime_scripts/start-bot.sh: (top)"],
 }
 
 

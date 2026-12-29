@@ -669,8 +669,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     with no file, whose quiet proof fails and whose cgroup still holds processes
     after a recorded stop, is a temporary issue, not a consumer without its
     bytes. Without it that unit keeps the old refusal: this module reads no stop
-    record itself, because the updater imports a retained copy of it that holds
-    only what ``git_update._JOB_SUPPORT`` names.
+    record itself. The lifecycle caller supplies the stop evidence for this installation.
     """
     data_root = data_root.resolve(strict=True)
     historical_identity = None

@@ -15,13 +15,8 @@
 #
 # Usage: reconcile-fleet.sh <fleet-name> [--enroll]
 #   (no flag) : AUDIT — reports supervision state and writes nothing at all.
-#   --enroll  : auto-enroll orphans by calling spin-up-bot.sh on each, AND apply
-#               the fleet-state prune. The prune deletes rows belonging to other
-#               fleets on this host, because state/fleet-state.json is a single
-#               host-shared file — so it belongs behind an explicit flag.
-#              Deliberately NOT extended to unsupervised-down: reviving a bot
-#              that was taken down on purpose needs an intent signal this script
-#              cannot see. Do not "fix" the asymmetry without one.
+#   --enroll  : legacy flag for the fleet-state prune only. Both modes
+#               leave sessions alone. Use fleet reconcile for orphan repair.
 set -euo pipefail
 
 FLEET="${1:?Usage: reconcile-fleet.sh <fleet-name> [--enroll]}"
@@ -111,6 +106,9 @@ fi
 echo "Fleet: $FLEET"
 echo "  ✓ healthy:  ${healthy:-(none)}"
 echo "  ⚠ orphan:   ${orphan:-(none)}"
+if [ -n "$orphan" ]; then
+    printf '    For the repair command for each orphan, run claudlobby --root %q --fleet %q fleet reconcile\n' "$CLAUDLOBBY_ROOT" "$FLEET"
+fi
 echo "  ⚠ missing:  ${missing:-(none)}"
 echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for a changed setting: claudlobby host update apply)"
 echo "  ↻ restarting: ${restarting:-(none)}   ← restarting for an update; back on its own (nothing to start)"
@@ -240,21 +238,4 @@ fi
 if [ -x "$LIB_DIR/check-npx-cache.sh" ]; then
     echo
     "$LIB_DIR/check-npx-cache.sh" --fleet "$FLEET" || true
-fi
-
-# Enroll orphans if requested
-if [ "$ENROLL" = "--enroll" ] && [ -n "${orphan// /}" ]; then
-    echo
-    echo "Enrolling orphans via spin-up-bot.sh..."
-    for b in $orphan; do
-        bot_dir="$RUNTIME_DIR/$b"
-        if [ -d "$bot_dir" ]; then
-            echo "→ $b"
-            _osock=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null || true)
-            bot_tmux "$_osock" kill-session -t "$b" 2>/dev/null || true
-            "$LIB_DIR/spin-up-bot.sh" "$bot_dir"
-        else
-            echo "→ $b SKIPPED (no runtime dir at $bot_dir; compose it with claudlobby host update apply)"
-        fi
-    done
 fi

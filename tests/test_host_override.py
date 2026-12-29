@@ -364,39 +364,6 @@ def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path
     assert calls == []
 
 
-@pytest.mark.parametrize("platform,suffix,target,invocation", [
-    ("Linux", ".service", "claudlobby-fixture.service", "--user start claudlobby-fixture.service"),
-    ("Darwin", ".plist", "gui/501/claudlobby-fixture", "kickstart gui/501/claudlobby-fixture"),
-])
-def test_native_host_job_run_requests_loaded_inactive_unit_only(tmp_path, platform, suffix, target, invocation):
-    unit = tmp_path / ("claudlobby-fixture" + suffix)
-    unit.write_text("private unit")
-    calls = tmp_path / "native-calls"
-    script = '''
-        . "$1"
-        _OS="$PLATFORM"
-        _svc_activation_read() { SVC_ACT_LOAD=loaded; SVC_ACT_ACTIVE="$JOB_STATE"; }
-        systemctl() { printf '%s\\n' "$*" >> "$CALLS"; }
-        launchctl() { printf '%s\\n' "$*" >> "$CALLS"; }
-        svc_host_job_run_exact "$2" "$3"
-    '''
-    import os
-    for state, expected_rc in (("inactive", 0), ("active", 3)):
-        result = subprocess.run(["/bin/bash", "-c", script, "job-test",
-                                 str(Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/supervisor.sh"),
-                                 str(unit), target],
-                                env={**os.environ, "JOB_STATE": state, "CALLS": str(calls),
-                                     "PLATFORM": platform},
-                                text=True, capture_output=True)
-        assert result.returncode == expected_rc
-        if state == "inactive":
-            assert result.stdout == "invoking\nrun-requested\n"
-            assert calls.read_text() == invocation + "\n"
-        else:
-            assert result.stdout == ""
-            assert calls.read_text() == invocation + "\n"
-
-
 def test_host_job_run_refuses_generated_caller_and_retired_pull_root(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("BOT_ID", "worker")
     assert main(["--root", str(tmp_path), "host", "job", "run", "plane-prune", "--json"]) == 4

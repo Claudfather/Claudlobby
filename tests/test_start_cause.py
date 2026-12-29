@@ -5,16 +5,14 @@ start-bot.sh records one `bot_session_started` per session it starts, with
 its own fixed environment, so the CLAUDLOBBY_START_CAUSE of whoever asked for
 the start never reaches it that way: the supervisor verb that starts the unit
 writes the cause, with this boot's ID, into data/.start-cause just before its
-start call and removes it if that call fails (_svc_noted_start), and
-start-bot.sh takes it from there (start_cause_take). The note loads
-lib-common.sh for its boot-ID reader, because the native adapter sources
-supervisor.sh alone; the adapter's way is tested here too. With no cause, a systemd
-retry records `retry`, a start under a new boot ID records `boot`, and any
-other start `unattributed`.
+start call and removes it if that call fails. Both the typed supervisor
+and svc_kick leave notes for start-bot.sh (start_cause_take). With no
+cause, a systemd retry records `retry`, a start under a new boot ID records
+`boot`, and any other start `unattributed`.
 
-Boot IDs come from `host_boot_id`, the one reader; it is stubbed here except
-where the real reader is the subject. NRestarts comes from a `systemctl` stub
-on PATH. Each caller's cause is pinned where that caller is driven: keepalive
+The typed supervisor's boot ID must match the shell's `host_boot_id`.
+NRestarts comes from a `systemctl` stub on PATH. Each caller's cause is
+pinned where that caller is driven: keepalive
 in tests/test_supervisor_lifecycle.sh, the rolling and weekly restarts in
 tests/test_rolling_restart.sh, `bot start` and `bot restart` in
 tests/test_bot_operations.py, and the host update's restore in
@@ -33,7 +31,9 @@ import subprocess
 import pytest
 
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from claudlobby.standalone.supervision_inventory import Adapter
 from tests.conftest import constructed_env
+from tests.test_supervisor_same_result import GUI, JOB, SERVICE, SHOWN, setup_manager
 
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "claudlobby" / "_runtime_scripts"
@@ -299,39 +299,14 @@ class TestTheDoorNotesTheCause:
         assert not (bot / "data/.start-cause").exists()
 
 
-# A systemctl that records each call with what the unit's start-bot.sh would
-# read at that moment, and answers $FAIL to the call that starts the unit.
-TRACED_SYSTEMCTL = """
+# The watchdog still uses svc_kick. Capture the note at its restart call.
+KICK = """
 systemctl() {
     printf '%s|%s\\n' "$*" "$(cat "$BOT/data/.start-cause" 2>/dev/null)" >> "$TRACE"
-    case "$*" in *daemon-reload*|*unmask*) return 0 ;; esac
     return "$FAIL"
 }
+CLAUDLOBBY_START_CAUSE=watchdog svc_kick "$BOT" "" fixture-worker worker >/dev/null
 """
-
-# Each verb that starts a bot's unit: the call, the cause it carries, and the
-# systemctl call that starts the unit. Native reads are stubbed to the state
-# that leads to that call.
-STARTING_VERBS = {
-    "svc_kick": (
-        'CLAUDLOBBY_START_CAUSE=watchdog svc_kick "$BOT" "" fixture-worker worker >/dev/null',
-        "watchdog", "--user restart fixture-worker.service"),
-    "svc_bot_enroll_exact": (
-        'svc_inventory_state() { printf "enabled loaded inactive\\n"; }\n'
-        'svc_bot_enroll_exact "$UNITS/fixture-worker.service" "$INSTALLED/fixture-worker.service" '
-        'fixture-worker.service "$BOT" operator',
-        "operator", "--user enable --now fixture-worker.service"),
-    "svc_activation_start": (
-        "_svc_activation_read() { SVC_ACT_FILE_STATE=enabled SVC_ACT_LOAD=loaded SVC_ACT_ACTIVE=inactive; }\n"
-        'svc_activation_start "$INSTALLED/fixture-worker.service" fixture-worker.service "$BOT" update >/dev/null',
-        "update", "--user start fixture-worker.service"),
-    "svc_activation_resume": (
-        "_svc_activation_read() { SVC_ACT_FILE_STATE=enabled SVC_ACT_LOAD=loaded SVC_ACT_ACTIVE=active; }\n"
-        'svc_activation_resume "$INSTALLED/fixture-worker.service" fixture-worker.service '
-        '"enabled loaded active" "$BOT" update',
-        "update", "--user start fixture-worker.service"),
-}
-
 
 # As the native adapter runs a verb (supervision_inventory.Adapter.call):
 # supervisor.sh alone, without lib-common.sh, where the boot-ID reader and the
@@ -350,61 +325,50 @@ def _adapter(tmp_path: Path, script: str, **env) -> subprocess.CompletedProcess:
                           cwd=tmp_path, capture_output=True, text=True, timeout=60)
 
 
-def _starting(tmp_path: Path, script: str, *, fail: int, adapter: bool = False,
-              **kwargs) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
+def _kick(tmp_path: Path, *, fail: int, adapter: bool = False,
+          **kwargs) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
     bot = _bot(tmp_path)
-    units, installed = tmp_path / ".config/systemd/user", tmp_path / "installed"
+    units = tmp_path / ".config/systemd/user"
     units.mkdir(parents=True)
-    installed.mkdir()
-    for directory in (units, installed):
-        (directory / "fixture-worker.service").write_text("[Service]\n")
+    (units / "fixture-worker.service").touch()
     trace = tmp_path / "trace"
-    env = dict(BOT=bot, TRACE=trace, FAIL=str(fail), UNITS=units, INSTALLED=installed,
-               XDG_RUNTIME_DIR=tmp_path / "run")
+    env = dict(BOT=bot, TRACE=trace, FAIL=str(fail))
     if adapter:
         # The stubbed systemd paths, on any host; the note still reads this
         # host's own boot ID.
-        proc = _adapter(tmp_path, "_OS=Linux\n" + TRACED_SYSTEMCTL + script, **env)
+        proc = _adapter(tmp_path, "_OS=Linux\n" + KICK, **env)
     else:
-        proc = _bash(tmp_path, TRACED_SYSTEMCTL + script, **env, **kwargs)
+        proc = _bash(tmp_path, KICK, **env, **kwargs)
     return proc, bot, trace.read_text().splitlines()
 
 
-@pytest.mark.parametrize("verb", list(STARTING_VERBS))
 @pytest.mark.parametrize("fail", [0, 1], ids=["started", "failed"])
-def test_the_call_that_starts_the_unit_notes_its_cause_and_drops_it_if_that_call_fails(tmp_path, verb, fail):
-    script, cause, start = STARTING_VERBS[verb]
-    proc, bot, calls = _starting(tmp_path, script, fail=fail)
+def test_svc_kick_notes_its_cause_and_drops_it_if_the_restart_fails(tmp_path, fail):
+    proc, bot, calls = _kick(tmp_path, fail=fail)
     assert proc.returncode == fail, proc.stderr
-    # The note stands when systemctl is asked to start the unit, and not before.
-    assert calls[-1] == f"{start}|{cause} {BOOT}"
-    assert all(call.endswith("|") for call in calls[:-1]), calls
+    assert calls == [f"--user restart fixture-worker.service|watchdog {BOOT}"]
     if fail:
         # A start that did not happen leaves no note for a later start in this
         # boot to take as its own.
         assert not (bot / "data/.start-cause").exists()
     else:
         # The unit's start-bot.sh takes it (start_cause_take).
-        assert (bot / "data/.start-cause").read_text() == f"{cause} {BOOT}\n"
+        assert (bot / "data/.start-cause").read_text() == f"watchdog {BOOT}\n"
     assert "start cause" not in proc.stderr
 
 
 @pytest.mark.skipif(HOST not in ("Linux", "Darwin"), reason="a supported host")
-@pytest.mark.parametrize("verb", list(STARTING_VERBS))
-def test_as_the_native_adapter_runs_it_the_note_carries_this_boot(tmp_path, verb):
-    # bot start, bot restart and the host update run these verbs through the
-    # adapter, which never loads lib-common.sh: the note loads it for itself.
+def test_svc_kick_without_lib_common_preloaded_notes_this_boot(tmp_path):
     boot = _bash(tmp_path, "host_boot_id", os_name=HOST, boot=None).stdout
     assert boot
-    script, cause, start = STARTING_VERBS[verb]
-    proc, bot, calls = _starting(tmp_path, script, fail=0, adapter=True)
+    proc, bot, calls = _kick(tmp_path, fail=0, adapter=True)
     assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
-    assert calls[-1] == f"{start}|{cause} {boot}"
-    assert (bot / "data/.start-cause").read_text() == f"{cause} {boot}\n"
+    assert calls == [f"--user restart fixture-worker.service|watchdog {boot}"]
+    assert (bot / "data/.start-cause").read_text() == f"watchdog {boot}\n"
 
 
 def test_no_boot_id_is_said_and_the_start_goes_on_without_a_note(tmp_path):
-    proc, bot, calls = _starting(tmp_path, STARTING_VERBS["svc_kick"][0], fail=0, boot="")
+    proc, bot, calls = _kick(tmp_path, fail=0, boot="")
     assert proc.returncode == 0, proc.stderr
     assert calls[-1] == "--user restart fixture-worker.service|"
     assert "start cause watchdog not recorded: no boot ID" in proc.stderr
@@ -421,14 +385,69 @@ def test_a_lib_common_that_does_not_load_is_said_and_never_stops_the_start(tmp_p
     assert not (bot / "data/.start-cause").exists()
 
 
-def test_a_start_that_names_no_cause_notes_nothing(tmp_path):
-    script = ('svc_inventory_state() { printf "enabled loaded inactive\\n"; }\n'
-              'svc_bot_enroll_exact "$UNITS/fixture-worker.service" "$INSTALLED/fixture-worker.service" '
-              "fixture-worker.service")
-    proc, bot, calls = _starting(tmp_path, script, fail=0)
-    assert proc.returncode == 0, proc.stderr
-    assert calls[-1] == "--user enable --now fixture-worker.service|"
-    assert not (bot / "data/.start-cause").exists()
+@pytest.mark.skipif(HOST not in ("Linux", "Darwin"), reason="a supported host")
+@pytest.mark.parametrize("verb,cause", [
+    ("bot_enroll", "operator"), ("bot_enroll", ""),
+    ("activation_start", "update"), ("activation_resume", "update"),
+])
+@pytest.mark.parametrize("fail", [0, 1], ids=["started", "failed"])
+def test_the_call_that_starts_the_unit_notes_its_cause_and_drops_it_if_that_call_fails(
+        tmp_path, monkeypatch, capsys, verb, cause, fail):
+    bot = _bot(tmp_path)
+    note = bot / "data/.start-cause"
+    boot = _bash(tmp_path, "host_boot_id", os_name=HOST, boot=None).stdout
+    assert boot
+    if HOST == "Linux":
+        target = SERVICE[1]
+        file = tmp_path / target
+        active = SHOWN.replace(SERVICE[0], str(file))
+        inactive = active.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")
+        action = "enable" if verb == "bot_enroll" else "start"
+        state = {"show": inactive, "daemon-reload": "", "unmask": "", action: "", "after_start": active}
+        start = ["systemctl", "--user", action, *(["--now"] if action == "enable" else []), target]
+        saved = "enabled loaded active"
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    else:
+        target = JOB[1]
+        file = tmp_path / "worker.plist"
+        action = "bootstrap"
+        state = {**GUI, "list": "PID Status Label\n", action: "", "after_bootstrap": GUI["list"]}
+        start = ["launchctl", action, target.rsplit("/", 1)[0], str(file)]
+        saved = "unchanged loaded active"
+        monkeypatch.delenv("SYSCTL_BIN", raising=False)
+    file.touch()
+    if fail:
+        state["fail"] = action
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    expected = f"{cause} {boot}\n" if cause else None
+    calls = []
+
+    def run(argv, **kwargs):
+        assert argv[0] in ("systemctl", "launchctl") or argv == ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]
+        # Resume also checks state after starting. Earlier calls must see no note.
+        if argv == start:
+            assert (note.read_text() if note.exists() else None) == expected
+        elif start not in calls:
+            assert not note.exists()
+        calls.append(argv)
+        return Adapter._run(argv, **kwargs)
+
+    adapter = Adapter(tmp_path, runner=run)
+    args = (str(bot), cause) if cause else ()
+    if verb == "bot_enroll":
+        source = tmp_path / "source" / file.name
+        source.parent.mkdir()
+        source.touch()
+        result = adapter.bot_enroll(source, file, target, *args)
+    elif verb == "activation_start":
+        result = adapter.activation_start(file, target, *args)
+    else:
+        result = adapter.activation_resume(file, target, saved, *args)
+    assert result.attempted and result.returncode == fail
+    assert calls.count(start) == 1
+    assert (note.read_text() if note.exists() else None) == (None if fail else expected)
+    assert "start cause" not in capsys.readouterr().err
 
 
 def test_a_user_manager_that_does_not_answer_is_no_script_error(tmp_path):

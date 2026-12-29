@@ -203,65 +203,6 @@ def test_forward_movement_before_start_never_licenses_a_launch(fixture, monkeypa
     assert native.calls == ["enroll_update_job"]
 
 
-@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-def test_native_run_never_restarts_active_and_uses_only_exact_target(tmp_path, manager):
-    script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/supervisor.sh"
-    label = "com.claudlobby.update." + "a" * 16
-    installed = tmp_path / (label + (".service" if manager == "Linux" else ".plist"))
-    installed.write_text("fixed fixture")
-    target = installed.name if manager == "Linux" else f"gui/{os.getuid()}/{label}"
-    # Shell functions replace every native binary before any adapter verb runs.
-    command = '''set -euo pipefail
-. "$1"
-_OS="$2"; file="$3"; target="$4"; trace="$5"
-_svc_inventory_domain() { return 0; }
-_svc_activation_read() { SVC_ACT_LOAD=loaded; SVC_ACT_ACTIVE="$active"; }
-systemctl() { printf 'systemctl %s\\n' "$*" >> "$trace"; }
-launchctl() { printf 'launchctl %s\\n' "$*" >> "$trace"; }
-active=active
-svc_update_job_run_exact "$file" "$target"
-[ ! -s "$trace" ]
-active=inactive
-svc_update_job_run_exact "$file" "$target"
-'''
-    trace = tmp_path / "trace"
-    outcome = subprocess.run(["/bin/bash", "-c", command, "test-update-job", str(script), manager,
-                              str(installed), target, str(trace)], env=constructed_env(), capture_output=True, text=True, timeout=10)
-    assert outcome.returncode == 0, outcome.stderr
-    assert outcome.stdout.splitlines() == ["already-running", "run-requested"]
-    actions = trace.read_text()
-    assert "restart" not in actions and "bootout" not in actions and "-k " not in actions
-    assert ("start --no-block" in actions) if manager == "Linux" else ("kickstart " in actions)
-
-
-@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-def test_native_enrollment_does_not_execute_job(tmp_path, manager):
-    script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/supervisor.sh"
-    label = "com.claudlobby.update." + "b" * 16
-    installed = tmp_path / (label + (".service" if manager == "Linux" else ".plist"))
-    installed.write_text("fixture")
-    target = installed.name if manager == "Linux" else f"gui/{os.getuid()}/{label}"
-    command = '''set -euo pipefail
-. "$1"
-_OS="$2"; file="$3"; target="$4"; trace="$5"
-_svc_inventory_domain() { return 0; }
-loaded=unloaded
-_svc_activation_read() { SVC_ACT_LOAD="$loaded"; SVC_ACT_ACTIVE=inactive; }
-systemctl() { printf 'systemctl %s\\n' "$*" >> "$trace"; loaded=loaded; }
-launchctl() { printf 'launchctl %s\\n' "$*" >> "$trace"; loaded=loaded; }
-svc_update_job_enroll_exact "$file" "$target"
-'''
-    trace = tmp_path / "trace"
-    outcome = subprocess.run(["/bin/bash", "-c", command, "test-update-enroll", str(script), manager,
-                              str(installed), target, str(trace)], env=constructed_env(),
-                             capture_output=True, text=True, timeout=10)
-    assert outcome.returncode == 0, outcome.stderr
-    assert outcome.stdout.strip() == "enrolled"
-    actions = trace.read_text()
-    assert " start " not in actions and "kickstart" not in actions and "enable" not in actions and "bootout" not in actions
-    assert ("daemon-reload" in actions) if manager == "Linux" else ("bootstrap " in actions)
-
-
 def test_runner_membership_uses_native_ancestry_and_refuses_external(fixture, monkeypatch):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)

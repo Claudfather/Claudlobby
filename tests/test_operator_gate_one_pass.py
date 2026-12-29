@@ -1,18 +1,14 @@
 """The operator gate's one-pass read asks the same native questions as the unit-by-unit read, in a few processes.
 
-Each pair of runs below reads the same fixture twice: once unit by unit, as the gate read before, and once in one
-pass (``Adapter.one_pass``, ``svc_activation_assert_external_each``). The answers must be identical; only the
-number of processes may differ.
+Each pair of runs reads the same fixture unit by unit and in one pass (``Adapter.one_pass``, ``caller_statuses``).
+The answers must be identical. Only the number of processes may differ.
 """
 
 import json
 import os
 import plistlib
-import shutil
 import subprocess
-import sys
 import threading
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,14 +18,15 @@ import pytest
 from claudlobby import supervision_inventory as inventory
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands.operator_context import require_operator_context
+from claudlobby.standalone import supervisor_caller
 from claudlobby.supervision_inventory import Adapter, collect_enrollment
 from claudlobby.standalone.supervisor import PropertyRead
+from claudlobby.standalone.unit_owner import Ownership
 from tests.package_fixtures import source_package
 from tests.settle_clock import settle_clock
 from tests.test_supervision_inventory import (
     Observations, _git_inventory_with_independent_updater, _launchd_batch)
 
-NATIVE = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
 GHOST = {"LoadState": "not-found", "ActiveState": "inactive", "UnitFileState": "", "FragmentPath": "",
          "WorkingDirectory": "", "Environment": "", "DropInPaths": "", "NeedDaemonReload": "no",
          "Triggers": "", "TriggeredBy": ""}
@@ -47,7 +44,7 @@ class Manager(Observations):
         self.external = {}
         self.spawns = []
         self.arrive = None
-        self.each = True  # False: a library without svc_activation_assert_external_each
+        self.each = True  # False makes RecordedAdapter request each answer separately.
 
     def runner(self, command, **kwargs):
         function, args = command[5], command[6:]
@@ -306,27 +303,40 @@ def test_a_batch_block_that_is_no_whole_unit_read_leaves_that_unit_to_be_read_al
     assert obs.spawns == ["batch", "svc_inventory_properties"]  # the second unit was read alone
 
 
-def test_one_pass_owner_reader_is_the_release_reader_with_the_shell_statuses(tmp_path):
-    """In this process, the selected release's bot-unit-owner.py answers as the shell function answers."""
-    unit = tmp_path / "worker.service"
-    owner = tmp_path / "bot"
+@pytest.mark.parametrize("suffix", [".service", ".plist"])
+def test_one_pass_owner_reader_preserves_the_installer_verdicts(tmp_path, suffix):
+    owner = tmp_path / "bot with spaces"
     owner.mkdir()
-    shell = ShellCallers(source_package())
-    one_pass = shell.one_pass("")
-    contents = {"owned": f"[Service]\nWorkingDirectory={owner}\n", "other": "[Service]\nWorkingDirectory=/elsewhere\n",
-                "none": "[Service]\nExecStart=/bin/true\n", "ambiguous": "[Service]\n[Service]\n", "missing": None}
-    for label, content in contents.items():
-        unit.unlink(missing_ok=True)
-        if content is not None:
-            unit.write_text(content)
-        native = shell.call("svc_bot_unit_owned_by", unit, owner)
-        local = one_pass.unit_owner(unit, owner)
-        assert local == native.returncode, label
-        assert local == {"owned": 0, "other": 1, "none": 2}.get(label, 3)
+    unit = tmp_path / ("worker" + suffix)
+    reader = Adapter(source_package()).one_pass("")
+    assert reader.unit_owner(unit, owner) is Ownership.UNKNOWN
+    if suffix == ".service":
+        cases = [
+            (f"[Service]\nWorkingDirectory={owner}\n", Ownership.OWNED),
+            ("[Service]\nWorkingDirectory=/elsewhere\n", Ownership.FOREIGN),
+            ("[Service]\nExecStart=/bin/true\n", Ownership.NO_DIRECTORY),
+            ("[Service]\n[Service]\n", Ownership.UNKNOWN),
+            (f'[Service]\nWorkingDirectory="{owner}"\n', Ownership.UNKNOWN),
+            (f"[Service]\nWorkingDirectory={owner}/%n\n", Ownership.UNKNOWN),
+            (f"[Service]\nEnvironment=VALUE=first \\\nWorkingDirectory={owner}\n", Ownership.NO_DIRECTORY),
+            (f"[Unit]\nWorkingDirectory={owner}\n[Service]\n", Ownership.NO_DIRECTORY),
+        ]
+    else:
+        cases = [(plistlib.dumps(values).decode(), result) for values, result in (
+            ({"WorkingDirectory": str(owner)}, Ownership.OWNED),
+            ({"WorkingDirectory": "/elsewhere"}, Ownership.FOREIGN),
+            ({}, Ownership.UNKNOWN),
+            ({"WorkingDirectory": "relative"}, Ownership.UNKNOWN),
+        )]
+        duplicate = cases[0][0].replace("</dict>", f"<key>WorkingDirectory</key><string>{owner}</string></dict>")
+        cases.append((duplicate, Ownership.UNKNOWN))
+    for content, expected in cases:
+        unit.write_text(content)
+        assert reader.unit_owner(unit, owner) is expected
+        assert reader.unit_owner(unit, owner, data=content.encode()) is expected
 
 
-# The shell layer: svc_activation_assert_external_each against svc_activation_assert_external, through the real
-# supervisor.sh, with a stand-in manager and a stand-in kernel ancestry check.
+# Compare the adapter's individual and batch caller checks with a stand-in manager and kernel.
 
 SYSTEMCTL = """#!/bin/bash
 printf 'systemctl %s\\n' "$*" >> "$UNITS/calls"
@@ -352,26 +362,7 @@ case "$1" in
 esac
 """
 
-# The shell and the in-process check both consume this synthetic kernel response.
-CALLER = """import json, os, sys
-def each(caller, checks, *, run=None):
-    with open(os.environ["CALLER_ANSWERS"]) as src:
-        answers = json.load(src)
-    with open(os.environ["UNITS"] + "/calls", "a") as log:
-        log.write("caller each " + " ".join([caller, *checks]) + "\\n")
-    return [answers.get(m + ' ' + t, 3) for m, t in zip(checks[::2], checks[1::2])]
-
-if __name__ == "__main__":
-    if sys.argv[1] == "each":
-        sys.stdout.write("".join(f"{rc}\\n" for rc in each(sys.argv[2], sys.argv[3:])))
-    else:
-        sys.exit(each(sys.argv[2], [sys.argv[1], sys.argv[3]])[0])
-"""
-
-
-class ShellCallers(Adapter):
-    """Keep the original shell available only as a parity oracle."""
-    _FUNCTIONS = Adapter._FUNCTIONS | {"svc_bot_unit_owned_by", "svc_activation_assert_external", "svc_activation_assert_external_each"}
+LAUNCHD_ANSWERS = {"launchd 600: 600 700": 1, "launchd -: 600 700": 0}
 
 
 def _show(target, fragment, *, load="loaded", active="active", sub="running", state="enabled",
@@ -383,36 +374,34 @@ def _show(target, fragment, *, load="loaded", active="active", sub="running", st
     return "\n".join(lines) + "\n"
 
 
-def _native(tmp_path, monkeypatch, system):
+def _native(tmp_path, monkeypatch, system, answers=None):
     from claudlobby.standalone.supervisor_launchd import Launchd
     from claudlobby.standalone.supervisor_systemd import Systemd
     monkeypatch.setattr("claudlobby.standalone.supervisor.select", Launchd if system == "Darwin" else Systemd)
-    native = tmp_path / "native"
-    native.mkdir()
-    for name in ("supervisor.sh", "bot-unit-owner.py"):
-        shutil.copy2(NATIVE / name, native / name)
-    (native.parent / "standalone").mkdir()
-    (native.parent / "standalone/supervisor_caller.py").write_text(CALLER)
-    checker = {"__name__": "fixture"}
-    exec(CALLER, checker)
-    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", checker["each"])
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name, text in (("systemctl", SYSTEMCTL), ("launchctl", LAUNCHCTL), ("uname", f"#!/bin/sh\necho {system}\n")):
+    for name, text in (("systemctl", SYSTEMCTL), ("launchctl", LAUNCHCTL)):
         (tools / name).write_text(text)
         (tools / name).chmod(0o755)
     units = tmp_path / "units"
     units.mkdir()
     monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
     monkeypatch.setenv("UNITS", str(units))
-    monkeypatch.setenv("CALLER_ANSWERS", str(tmp_path / "answers.json"))
-    return Adapter(replace(source_package(), native=native)), units
+
+    def each(caller, checks, *, run=None):
+        assert answers is not None, "unexpected caller check"
+        with (units / "calls").open("a") as log:
+            log.write("caller each " + " ".join([caller, *checks]) + "\n")
+        return [answers.get(f"{mode} {target}", 3) for mode, target in zip(checks[::2], checks[1::2])]
+
+    monkeypatch.setattr(supervisor_caller, "each", each)
+    return Adapter(source_package()), units
 
 
 def _linux_units(units):
-    """(file, target) pairs, their stand-in states, and the kernel answers: every shape the verb reads."""
+    """(file, target) pairs and their stand-in states for every shape the adapter reads."""
     other = units.parent / "other"
-    pairs, answers = [], {"cgroup /user.slice/a.service": 0, "cgroup /user.slice/b.service": 1, "unit e.service": 0}
+    pairs = []
     shapes = {
         "a.service": dict(group="/user.slice/a.service", main=10),       # external, by its control group
         "b.service": dict(group="/user.slice/b.service", main=11),       # hosts the caller
@@ -423,6 +412,11 @@ def _linux_units(units):
         "g.service": dict(ident="g-renamed.service"),                    # an alias
         "h.service": dict(active="inactive", sub="dead"),                # stopped
         "i.service": dict(group="/user.slice/i.service", main=13),       # the kernel cannot say
+        # An activating service needs a queued restart and no PID to use the unit name.
+        "queued.service": dict(active="activating", sub="auto-restart"),
+        "ours.service": dict(active="activating", sub="auto-restart"),
+        "live.service": dict(active="activating", sub="auto-restart", main=42),
+        "starting.service": dict(active="activating", sub="running"),
     }
     for target, shape in shapes.items():
         installed = units / target
@@ -430,29 +424,27 @@ def _linux_units(units):
         shape.setdefault("fragment", str(installed))
         (units / f"{target}.show").write_text(_show(target, **shape))
         pairs.append((str(installed), target))
-    return pairs, answers
+    return pairs
 
 
 def _compare(adapter, units, pairs, caller="4242"):
-    shell = ShellCallers(adapter.package)
-    prior = shell.call("svc_activation_assert_external_each", caller, *(part for pair in pairs for part in pair))
-    assert prior.returncode == 0
-    expected = [int(rc) for rc in prior.stdout.splitlines()]
     (units / "calls").write_text("")
     alone = [adapter.caller_status(file, target, caller) for file, target in pairs]
     alone_calls = (units / "calls").read_text().splitlines()
     (units / "calls").write_text("")
     batch = adapter.caller_statuses(caller, pairs)
     batch_calls = (units / "calls").read_text().splitlines()
-    assert list(batch) == alone == expected
+    assert list(batch) == alone
     return alone, alone_calls, batch_calls
 
 
 @pytest.mark.parametrize("variant", ["one-show", "show-refuses-a-batch", "a-target-the-read-refuses", "no-kernel-answer",
                                      "embedded-blank-line", "empty-block"])
-def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_path, monkeypatch, variant):
-    adapter, units = _native(tmp_path, monkeypatch, "Linux")
-    pairs, answers = _linux_units(units)
+def test_systemd_caller_statuses_match_single_unit_answers(tmp_path, monkeypatch, variant):
+    answers = {"cgroup /user.slice/a.service": 0, "cgroup /user.slice/b.service": 1, "unit e.service": 0,
+               "unit queued.service": 0, "unit ours.service": 1, "unit live.service": 0, "unit starting.service": 0}
+    adapter, units = _native(tmp_path, monkeypatch, "Linux", answers)
+    pairs = _linux_units(units)
     if variant == "show-refuses-a-batch":
         (units / "refuse-batch").write_text("")
     if variant == "a-target-the-read-refuses":
@@ -465,19 +457,19 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
         show.write_text(show.read_text() + "\nId=h.service\nLoadState=loaded\n")
     if variant == "empty-block":
         (units / "h.service.show").write_text("")  # one block per unit, but this one is empty
-    (tmp_path / "answers.json").write_text(json.dumps(answers))
     alone, alone_calls, batch_calls = _compare(adapter, units, pairs)
     if variant == "no-kernel-answer":
         # An unreadable process never proves membership or operator authority.
-        assert alone == [3, 3, 3, 0, 3, 3, 3, 0, 3]
+        assert alone == [3, 3, 3, 0, 3, 3, 3, 0, 3, 3, 3, 3, 3]
     else:
-        expected = [0, 1, 3, 0, 0, 3, 3, 0, 3]
+        expected = [0, 1, 3, 0, 0, 3, 3, 0, 3, 0, 1, 3, 3]
         if variant == "embedded-blank-line":
             expected[3] = 3  # the read of that unit alone refuses its blank line
         if variant == "empty-block":
             expected[7] = 3  # and an empty read
-        assert alone[:9] == expected
-        assert alone[9:] == ([3] if variant == "a-target-the-read-refuses" else [])
+        if variant == "a-target-the-read-refuses":
+            expected.append(3)
+        assert alone == expected
     shows = [call for call in batch_calls if call.startswith("systemctl ")]
     kernel = [call for call in batch_calls if call.startswith("caller ")]
     assert len(kernel) == 1 and kernel[0].startswith("caller each 4242 ")
@@ -589,25 +581,21 @@ def test_partial_launchd_batch_does_not_satisfy_a_gate(target):
         adapter.one_pass("").prefetch_launchd("gui/501", {"one.plist"}, set())
 
 
-def test_each_launchd_job_gets_the_status_svc_activation_assert_external_gives_it(tmp_path, monkeypatch):
-    adapter, units = _native(tmp_path, monkeypatch, "Darwin")
+def test_launchd_caller_statuses_match_single_job_answers(tmp_path, monkeypatch):
+    adapter, units = _native(tmp_path, monkeypatch, "Darwin", LAUNCHD_ANSWERS)
     pairs = []
     for label in ("com.example.a", "com.example.b", "com.example.c"):
         installed = units / f"{label}.plist"
         installed.write_text("<plist/>\n")
         pairs.append((str(installed), f"gui/501/{label}"))
     pairs.append((str(units / "wrong.plist"), "gui/501/com.example.d"))  # the read refuses it
-    (tmp_path / "answers.json").write_text(json.dumps({
-        "launchd 600: 600 700": 1, "launchd -: 600 700": 0}))
     alone, _, batch_calls = _compare(adapter, units, pairs)
     assert alone == [1, 0, 0, 3]
     assert len([call for call in batch_calls if call.startswith("caller ")]) == 1
 
 
 def test_forecast_asks_one_fresh_launchd_list_for_all_caller_predicates(tmp_path, monkeypatch):
-    adapter, units = _native(tmp_path, monkeypatch, "Darwin")
-    (tmp_path / "answers.json").write_text(json.dumps({
-        "launchd 600: 600 700": 1, "launchd -: 600 700": 0}))
+    adapter, units = _native(tmp_path, monkeypatch, "Darwin", LAUNCHD_ANSWERS)
     gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.catalog())
     gate.catalog()
     pairs = [(str(units / f"com.example.{name}.plist"), f"gui/501/com.example.{name}") for name in "abc"]
@@ -633,7 +621,7 @@ def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_pat
     from claudlobby.commands.operator_context import _external_statuses
 
     adapter, directory = _native(tmp_path, monkeypatch, "Darwin")
-    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", lambda *a, **kw: answers)
+    monkeypatch.setattr(supervisor_caller, "each", lambda *a, **kw: answers)
     gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.catalog())
     gate.catalog()
     units = [SimpleNamespace(installed=[SimpleNamespace(path=directory / (label + ".plist"))],
@@ -644,22 +632,14 @@ def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_pat
     assert (directory / "calls").read_text().splitlines().count("launchctl list") == 1
 
 
-# The kernel layer: supervisor_caller.py's each answers each predicate as main does.
-
-def _caller_module():
-    """supervisor_caller.py's functions, sharing one namespace a test can patch."""
-    namespace = {"__name__": "supervisor_caller"}
-    path = NATIVE.parent / "standalone/supervisor_caller.py"
-    exec(compile(path.read_bytes(), str(path), "exec"), namespace)
-    return namespace
-
-
+# Kernel predicates in request order. The last two columns give cgroup and unit verdicts.
 CGROUPS = {
-    "worker": "0::/user.slice/worker.service/child\n",
-    "escaped": "0::/user.slice/worker\\x2dother.service\n",
-    "v1": "12:cpu:/x\n1:name=systemd:/user.slice/worker.service\n",
-    "none": "12:cpu:/x\n",
-    "broken": "garbage\n",
+    "worker": ("0::/user.slice/worker.service/child\n", [1, 0, 3], [1, 0, 3, 0]),
+    "escaped": ("0::/user.slice/worker\\x2dother.service\n", [0, 0, 3], [3, 3, 3, 3]),
+    "v1": ("12:cpu:/x\n1:name=systemd:/user.slice/worker.service\n", [1, 0, 3], [1, 0, 3, 0]),
+    "none": ("12:cpu:/x\n", [3, 3, 3], [3, 3, 3, 3]),
+    "broken": ("garbage\n", [3, 3, 3], [3, 3, 3, 3]),
+    "unreadable": (None, [3, 3, 3], [3, 3, 3, 3]),
 }
 PREDICATES = [("launchd", "600:600 799"), ("launchd", "799:600 799"), ("launchd", "-:799"), ("launchd", "bad"),
               ("cgroup", "/user.slice/worker.service"), ("cgroup", "/user.slice/work"), ("cgroup", "/"),
@@ -667,46 +647,41 @@ PREDICATES = [("launchd", "600:600 799"), ("launchd", "799:600 799"), ("launchd"
               ("unit", "worker-other.service"), ("other", "x")]
 
 
-@pytest.mark.parametrize("cgroup", sorted(CGROUPS) + ["unreadable"])
-def test_each_kernel_predicate_answers_as_main_answers_it(cgroup):
-    module = _caller_module()
+@pytest.mark.parametrize("cgroup", sorted(CGROUPS))
+def test_kernel_membership_for_individual_and_batched_predicates(cgroup, monkeypatch):
+    text, groups, units = CGROUPS[cgroup]
+    expected = [1, 0, 3, 3, *groups, *units, 3]
 
     def read_text(self):
-        if cgroup == "unreadable":
+        if text is None:
             raise OSError("unreadable")
-        return CGROUPS[cgroup]
+        return text
+
+    monkeypatch.setattr(supervisor_caller, "ancestry", lambda pid: [100, 600])
     with patch.object(Path, "read_text", read_text):
-        module["ancestry"] = lambda pid: [100, 600]
-        alone = [module["main"](mode, "100", target) for mode, target in PREDICATES]
-        together = module["each"]("100", [part for pair in PREDICATES for part in pair])
-    assert together == alone
-    assert set(alone) <= {0, 1, 3} and 3 in alone
+        for pair, answer in zip(PREDICATES, expected, strict=True):
+            assert supervisor_caller.each("100", list(pair)) == [answer]
+        assert supervisor_caller.each("100", [part for pair in PREDICATES for part in pair]) == expected
 
 
-def test_each_kernel_predicate_is_unknown_when_the_ancestry_moves_or_cannot_be_read():
-    module = _caller_module()
+def test_each_kernel_predicate_is_unknown_when_the_ancestry_moves_or_cannot_be_read(monkeypatch):
     chains = iter([[100, 600], [100, 600]])
-    module["ancestry"] = lambda pid: next(chains)
+    monkeypatch.setattr(supervisor_caller, "ancestry", lambda pid: next(chains))
     checks = ["launchd", "600:600", "launchd", "799:600 799"]
-    assert module["each"]("100", checks) == [1, 0]
+    assert supervisor_caller.each("100", checks) == [1, 0]
     chains = iter([[100, 600], [100, 1]])
-    assert module["each"]("100", checks) == [3, 3]
+    assert supervisor_caller.each("100", checks) == [3, 3]
     chains = iter([[100, 600], [100, 1]])
-    assert module["main"]("launchd", "100", "600:600") == 3
+    assert supervisor_caller.each("100", checks[:2]) == [3]
 
     def unreadable(pid):
         raise ValueError("incomplete process ancestry")
-    module["ancestry"] = unreadable
-    assert module["each"]("100", checks) == [3, 3]
+    monkeypatch.setattr(supervisor_caller, "ancestry", unreadable)
+    assert supervisor_caller.each("100", checks) == [3, 3]
 
 
-def test_the_kernel_check_prints_one_status_per_predicate():
-    script = str(NATIVE.parent / "standalone/supervisor_caller.py")
-    result = subprocess.run([sys.executable, script, "each", "1", "launchd", "600:600", "unit", "x.service"],
-                            capture_output=True, text=True, check=False)
-    assert (result.returncode, result.stdout) == (0, "3\n3\n")  # pid 1 is no ordinary caller
-    result = subprocess.run([sys.executable, script, "each", "1", "launchd"], capture_output=True, text=True)
-    assert (result.returncode, result.stdout) == (3, "")
+def test_pid_one_is_unknown_for_every_predicate():
+    assert supervisor_caller.each("1", ["launchd", "600:600", "unit", "x.service"]) == [3, 3]
 
 
 # The gate: the same outcome, read unit by unit or in one pass, and a bounded number of processes per read.

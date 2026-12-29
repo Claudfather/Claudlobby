@@ -1,10 +1,8 @@
-#!/usr/bin/env python3
 """Kernel membership predicates for the supervisor adapter: 0 external, 1 member, 3 unknown."""
 
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 
 def ancestry(pid: int, *, run=None) -> list[int]:
@@ -86,19 +84,8 @@ def _member(mode: str, target: str, chain: list[int], groups: dict) -> bool:
     return result
 
 
-def main(mode: str, caller: str, target: str) -> int:
-    try:
-        chain = ancestry(int(caller))
-        result = _member(mode, target, chain, {})
-        if ancestry(int(caller)) != chain:
-            raise ValueError("process ancestry changed during observation")
-        return int(result)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 3
-
-
 def each(caller: str, checks: list[str], *, run=None) -> list[int]:
-    """``main`` for each (mode, target) pair in CHECKS, in order, reading the caller's ancestry once.
+    """Return the membership verdict for each (mode, target) pair in order.
 
     The ancestry is read before the first predicate and again after the last; if it
     changed, or cannot be read, every answer is 3. Each process's control groups are
@@ -133,11 +120,3 @@ def each(caller: str, checks: list[str], *, run=None) -> list[int]:
     except (OSError, ValueError, subprocess.SubprocessError):
         return [3] * len(pairs)
     return results
-
-
-if __name__ == "__main__":
-    if len(sys.argv) >= 5 and sys.argv[1] == "each" and len(sys.argv) % 2 == 1:
-        # each CALLER MODE TARGET [MODE TARGET]...: one status line per pair, in order.
-        sys.stdout.write("".join(f"{status}\n" for status in each(sys.argv[2], sys.argv[3:])))
-        sys.exit(0)
-    sys.exit(main(*sys.argv[1:]) if len(sys.argv) == 4 else 3)

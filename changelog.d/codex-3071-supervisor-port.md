@@ -3,3 +3,5 @@
 Fleet status, doctor, bot operations and managed updates now share a Python adapter for systemd and launchd. The updater retains a verified copy of the supervisor code so it can resume the original request across a checkout change. Job removal checks the installed definition and process identity before stopping a service.
 
 When a ready bot has lost its service, `fleet reconcile` now shows the repair command. Run `bot start NAME --adopt` to checkpoint that bot and return it to supervision with its session intact. On macOS, a full socket queue no longer counts as proof that the bot stopped.
+
+The legacy bot installers have been removed. The old reconcile script’s `--enroll` option still prunes fleet state and leaves running sessions alone. Software-only updates verify the launcher from the installed revision, including after a rollback to the earlier layout.

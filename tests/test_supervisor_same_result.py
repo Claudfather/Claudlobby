@@ -1,8 +1,10 @@
-"""Record with python -m tests.test_supervisor_same_result in a prepared export."""
+"""Record remaining shell operations with python -m tests.test_supervisor_same_result.
+
+Records for retired operations are frozen at the last revision with those verbs.
+"""
 
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,7 +42,7 @@ def trace(root):
     return [json.loads(line) for line in (root / "trace").read_text().splitlines()]
 
 
-def record_shell(root, manager, state, verb="svc_inventory_failed", *args):
+def record_shell(root, manager, state, verb, *args):
     setup_manager(root, state)
     run = subprocess.run(["/bin/bash", "-c", '_OS=$1; . "$2" || exit 99; shift 2; "$@"',
                           "baseline", manager, str(SHELL), verb, *args], text=True, capture_output=True,
@@ -48,15 +50,7 @@ def record_shell(root, manager, state, verb="svc_inventory_failed", *args):
                               "CLAUDLOBBY_NATIVE_PYTHON": sys.executable,
                               "XDG_RUNTIME_DIR": str(root / "run")}, timeout=30)
     assert json.loads((root / "state.json").read_text()) == state
-    record = {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
-    if verb in {"svc_inventory_properties", "svc_inventory_launchd_batch"}:
-        record["stderr"] = run.stderr
-    return record
-
-
-@pytest.mark.parametrize("case", CASES)
-def test_shell_record_is_current(tmp_path, case):
-    assert record_shell(tmp_path, *CASES[case]) == json.loads(RECORD.read_text())[case]
+    return {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -84,15 +78,25 @@ def test_failed_unit_read(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
-@pytest.mark.parametrize("manager,state", [
-    ("Linux", {"daemon-reload": ""}),
-    ("Linux", {"daemon-reload": "unexpected reply\n"}),
-    ("Linux", {"fail": "daemon-reload"}),
-    ("Darwin", {}),
+# The two shell reload callers had different acknowledgements for the same native call.
+JOB_EFFECTS = json.loads((FIXTURE / "job-effects.json").read_text())
+LIFECYCLE = json.loads((FIXTURE / "lifecycle.json").read_text())
+
+
+def portable_trace(root):
+    return [[word.replace(str(root), "{root}") for word in argv] for argv in trace(root)]
+
+
+@pytest.mark.parametrize("manager,case,state", [
+    ("Linux", "silent", {"daemon-reload": ""}),
+    ("Linux", "output", {"daemon-reload": "unexpected reply\n"}),
+    ("Linux", "error", {"fail": "daemon-reload"}),
+    ("Darwin", "silent", {}),
 ])
-def test_manager_reload(tmp_path, monkeypatch, manager, state):
-    activation = record_shell(tmp_path, manager, state, "svc_activation_reload")
-    job = record_shell(tmp_path, manager, state, "svc_job_reload")
+def test_manager_reload(tmp_path, monkeypatch, manager, case, state):
+    expected = JOB_EFFECTS[f"{manager}-reload-{case}"]
+    activation = expected["svc_activation_reload"]
+    job = expected["svc_job_reload"]
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -144,7 +148,6 @@ STATE_CASES = {
 def test_unit_state(tmp_path, monkeypatch, case):
     manager, state, unit = STATE_CASES[case]
     expected = json.loads(STATE_RECORD.read_text())[case]
-    assert record_shell(tmp_path, manager, state, "svc_inventory_state", *unit) == expected
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -170,7 +173,7 @@ def test_activation_snapshot(tmp_path, monkeypatch, case):
         if case == "unrestorable":
             shown = shown.replace("enabled", "indirect")
         state = {"show": shown}
-    expected = record_shell(tmp_path, manager, state, "svc_activation_snapshot", str(file), target)
+    expected = LIFECYCLE["snapshot-" + case]
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -204,7 +207,6 @@ STOPPED_READS = {"cgroup_members": "stopped_members", "quiet": "observe_quiet"}
 def test_stopped_unit(tmp_path, monkeypatch, verb, case):
     manager, state, unit = STOPPED_CASES[case]
     expected = json.loads((FIXTURE / f"{verb}.json").read_text())[case]
-    assert record_shell(tmp_path, manager, state, f"svc_activation_{verb}", *unit) == expected
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -237,6 +239,16 @@ def test_stopped_service_counts_its_subtree(tmp_path, monkeypatch):
     (group / "cgroup.procs").write_text("12\n")
     (group / "child/cgroup.procs").write_text("13\n14\n")
     assert read(*SERVICE) == 3
+    # After removal systemd can still report the service's original group.
+    removed = INACTIVE.replace("loaded", "not-found").replace(SERVICE[0], "")
+    setup_manager(tmp_path, {"show": removed.replace("ControlGroup=", "ControlGroup=/worker")})
+    (group / "child/cgroup.procs").write_text("")
+    assert read(*SERVICE) == 1
+    (group / "cgroup.procs").write_text("")
+    assert read(*SERVICE) == 0
+    setup_manager(tmp_path, {"fail": "show"})
+    with pytest.raises(SupervisorRefused):
+        read(*SERVICE)
 
 
 def test_quiet_keeps_original_cgroup_when_systemd_collects_the_unit(tmp_path, monkeypatch):
@@ -313,7 +325,8 @@ INVENTORY = {
 def test_inventory(tmp_path, monkeypatch, verb, case):
     manager, state, args = INVENTORY[verb][case]
     expected = json.loads((FIXTURE / f"{verb}.json").read_text())[case]
-    assert record_shell(tmp_path, manager, state, f"svc_inventory_{verb}", *args) == expected
+    if verb == "catalog":  # spin-down-bot.sh still calls this one
+        assert record_shell(tmp_path, manager, state, "svc_inventory_catalog", *args) == expected
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("HOME", "/fixture")
@@ -357,15 +370,13 @@ def updater_observation(root, case):
     else:
         file.touch()
     state = {**EXEC_STATE, "fail": "ExecStart"} if case == "unavailable" else EXEC_STATE
-    return manager, state, "svc_update_job_exec", str(file), target
+    return manager, state, str(file), target
 
 
 @pytest.mark.parametrize("case", EXEC_CASES)
 def test_updater_exec(tmp_path, monkeypatch, case):
     expected = json.loads(EXEC_RECORD.read_text())[case]
-    observation = updater_observation(tmp_path, case)
-    assert record_shell(tmp_path, *observation) == expected
-    manager, state, _, file, target = observation
+    manager, state, file, target = updater_observation(tmp_path, case)
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -410,10 +421,8 @@ def _compare_job(root, monkeypatch, manager, operation, active, fail):
         state = {**GUI, "list": header if operation == "enroll" else listing, "after_bootstrap": listing,
                  "bootstrap": "", "kickstart": "", "fail": "kickstart" if fail else None}
     adapter = Adapter(root)
-    verb, run = {"host": ("svc_host_job_run_exact", adapter.run_host_job),
-                 "run": ("svc_update_job_run_exact", adapter.run_update_job),
-                 "enroll": ("svc_update_job_enroll_exact", adapter.enroll_update_job)}[operation]
-    expected = record_shell(root, manager, state, verb, str(file), target)
+    run = {"host": adapter.run_host_job, "run": adapter.run_update_job, "enroll": adapter.enroll_update_job}[operation]
+    expected = JOB_EFFECTS[f"{manager}-{operation}-{active}-{fail or 'ok'}"]
     setup_manager(root, state)
     monkeypatch.setenv("PATH", str(root))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -427,7 +436,9 @@ def _compare_job(root, monkeypatch, manager, operation, active, fail):
         assert result.attempted == (active != "active")
         assert result.invoked == (operation != "enroll" and active != "active" and fail != "reset-failed")
         assert result.outcome == (None if fail else expected["stdout"].splitlines()[-1])
-    assert trace(root) == expected["argv"]
+    commands = portable_trace(root)
+    assert commands == expected["argv"]
+    assert json.loads((root / "state.json").read_text()) == state
     assert file.read_text() == "owned fixture"
 
 
@@ -459,10 +470,9 @@ def test_activation(tmp_path, monkeypatch, manager, initial, saved):
         state = {**GUI, "list": listing[initial], "kickstart": "", "bootstrap": "", "after_bootstrap": GUI["list"]}
     file.touch()
     adapter = Adapter(tmp_path)
-    verb, run = (("svc_activation_start", adapter.activation_start) if saved is None
-                 else ("svc_activation_resume", adapter.activation_resume))
     args = (str(file), target) if saved is None else (str(file), target, saved)
-    expected = record_shell(tmp_path, manager, state, verb, *args)
+    run = adapter.activation_start if saved is None else adapter.activation_resume
+    expected = LIFECYCLE[f"{manager}-{initial}-{saved}"]
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -474,7 +484,7 @@ def test_activation(tmp_path, monkeypatch, manager, initial, saved):
     else:
         assert result.returncode == expected["status"]
         attempted = result.attempted
-    assert trace(tmp_path) == expected["argv"]
+    assert portable_trace(tmp_path) == expected["argv"]
     assert attempted == any(arg in ("daemon-reload", "unmask", "start", "bootstrap", "kickstart")
                             for call in expected["argv"] for arg in call)
 
@@ -484,9 +494,6 @@ def test_activation(tmp_path, monkeypatch, manager, initial, saved):
     ("Darwin", "unloaded"), ("Darwin", "inactive"), ("Darwin", "active"),
 ])
 def test_bot_lifecycle(tmp_path, monkeypatch, manager, initial):
-    """Use the same definition and manager replies for both implementations."""
-    for command in ("cp", "cmp", "rm", "id", "readlink"):
-        (tmp_path / command).symlink_to(shutil.which(command))
     file = tmp_path / ("worker.service" if manager == "Linux" else "worker.plist")
     source = tmp_path / "source" / file.name
     source.parent.mkdir()
@@ -509,10 +516,9 @@ def test_bot_lifecycle(tmp_path, monkeypatch, manager, initial):
                  "bootstrap": "", "kickstart": ""}
     enroll = (str(source), str(file), target)
     remove = (*enroll, str(bot), "worker", str(tmp_path))
-    started = record_shell(tmp_path, manager, state, "svc_bot_enroll_exact", *enroll)
-    assert started["status"] == 0 and file.read_bytes() == source.read_bytes()
-    ended = record_shell(tmp_path, manager, stopped, "svc_bot_disenroll_exact", *remove)
-    assert ended["status"] == 0 and not file.exists()
+    started = LIFECYCLE[f"enroll-{manager}-{initial}"]
+    ended = LIFECYCLE[f"disenroll-{manager}"]
+    assert started["status"] == ended["status"] == 0
 
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
@@ -520,12 +526,18 @@ def test_bot_lifecycle(tmp_path, monkeypatch, manager, initial):
     setup_manager(tmp_path, state)
     result = adapter.bot_enroll(*enroll)
     assert result.attempted and result.returncode == 0 and file.read_bytes() == source.read_bytes()
-    assert trace(tmp_path) == started["argv"]
+    assert portable_trace(tmp_path) == started["argv"]
     setup_manager(tmp_path, stopped)
     file.write_text("foreign")
     with pytest.raises(SupervisorRefused):
+        adapter.bot_enroll(*enroll)
+    with pytest.raises(SupervisorRefused):
         adapter.bot_disenroll(*remove)
-    assert trace(tmp_path) == [] and file.read_text() == "foreign"
+    # launchd checks the caller's domain before accepting a file for enrollment.
+    domain = [["launchctl", "manageruid"], ["launchctl", "managername"]]
+    assert trace(tmp_path) == (domain if manager == "Darwin" else [])
+    assert file.read_text() == "foreign"
+    setup_manager(tmp_path, stopped)
     file.write_bytes(source.read_bytes())
     (bot / ".tmux-env").touch()
     result = adapter.bot_disenroll(*remove)
@@ -585,26 +597,9 @@ def test_pause_only_stops_an_external_callers_frozen_bot(tmp_path, monkeypatch, 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        records = {case: record_shell(Path(directory), *args) for case, args in CASES.items()}
-        RECORD.write_text(json.dumps(records, indent=2) + "\n")
-        states = {case: record_shell(Path(directory), manager, state, "svc_inventory_state", *unit)
-                  for case, (manager, state, unit) in STATE_CASES.items()}
-        STATE_RECORD.write_text(json.dumps(states, indent=2) + "\n")
-        for verb, cases in INVENTORY.items():
-            records = {case: record_shell(Path(directory), manager, state, f"svc_inventory_{verb}", *args)
-                       for case, (manager, state, args) in cases.items()}
-            (FIXTURE / f"{verb}.json").write_text(json.dumps(records, indent=2) + "\n")
-        for verb in STOPPED_READS:
-            records = {case: record_shell(Path(directory), manager, state, f"svc_activation_{verb}", *unit)
-                       for case, (manager, state, unit) in STOPPED_CASES.items()}
-            (FIXTURE / f"{verb}.json").write_text(json.dumps(records, indent=2) + "\n")
-
-        records = {}
-        for case in EXEC_CASES:
-            root = Path(directory) / case
-            root.mkdir()
-            records[case] = record_shell(root, *updater_observation(root, case))
-        EXEC_RECORD.write_text(json.dumps(records, indent=2) + "\n")
+        catalog = {case: record_shell(Path(directory), manager, state, "svc_inventory_catalog", *args)
+                   for case, (manager, state, args) in CATALOG_CASES.items()}
+        (FIXTURE / "catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
 
 
 @pytest.mark.parametrize("manager,case", [
@@ -614,7 +609,6 @@ if __name__ == "__main__":
 def test_exact_job_stop(tmp_path, monkeypatch, manager, case):
     from tests.test_supervision_inventory import observed_print
 
-    (tmp_path / "cmp").symlink_to(shutil.which("cmp"))
     if manager == "Linux":
         target = "worker.timer" if case == "timer" else SERVICE[1]
         file = tmp_path / target
@@ -636,8 +630,8 @@ def test_exact_job_stop(tmp_path, monkeypatch, manager, case):
     source.write_text("owned")
     file.write_bytes(source.read_bytes())
     expected = 600 if case == "pid-changed" else 0
-    before = record_shell(tmp_path, manager, state, "svc_job_witness", str(file), target)
-    stop = record_shell(tmp_path, manager, state, "svc_job_stop_exact", str(source), str(file), target, str(expected))
+    recorded = json.loads((FIXTURE / "job-stop.json").read_text())[f"{manager}-{case}"]
+    before, stop = recorded["svc_job_witness"], recorded["svc_job_stop_exact"]
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
     adapter = Adapter(tmp_path)
@@ -656,6 +650,16 @@ def test_exact_job_stop(tmp_path, monkeypatch, manager, case):
         adapter.stop_job(source, file, target, expected)
     assert trace(tmp_path) == []
     source.write_text("owned")
+    if manager == "Linux" and case == "service":
+        from claudlobby.standalone.supervisor import Caller
+        from claudlobby.standalone.supervisor_systemd import Systemd
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Systemd, "callers", lambda *_: (Caller.MEMBER,))
+            with pytest.raises(SupervisorRefused, match="external caller"):
+                adapter.stop_job(source, file, target, expected)
+        assert trace(tmp_path) == before["argv"]
+        setup_manager(tmp_path, state)
     if manager == "Linux" and case == "pid-changed":
         # The shell ignored the expected PID on Linux. Keep the captured process
         # binding on both platforms so a stale observation cannot stop a successor.
@@ -675,4 +679,41 @@ def test_exact_job_stop(tmp_path, monkeypatch, manager, case):
         assert result.confirmed == (case != "unknown-after-bootout")
         assert stop["stdout"] == "effect-attempted\n" + ("stopped\n" if result.confirmed else "")
     assert trace(tmp_path) == stop["argv"]
+    assert file.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("unloads", [True, False])
+def test_running_job_waits_for_launchd_without_repeating_bootout(tmp_path, monkeypatch, unloads):
+    from types import SimpleNamespace
+    from claudlobby.standalone import supervisor_launchd
+    from claudlobby.standalone.supervisor import Caller
+    from tests.test_supervision_inventory import observed_print
+
+    file, target = tmp_path / "worker.plist", JOB[1]
+    source = tmp_path / "generated" / file.name
+    source.parent.mkdir()
+    for path in (source, file):
+        path.write_text("owned")
+    spec = {"Label": "worker", "ProgramArguments": ["/bin/true"],
+            "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
+    printed = observed_print(target, spec, file).replace("properties = <redacted>", "properties = inferred program")
+    header = "PID Status Label\n"
+    loaded = header + "710 0 worker\n"
+    listings = iter([loaded, loaded, loaded, header] if unloads else [])
+    calls = []
+
+    def run(argv, **kwargs):
+        assert argv[0] == "launchctl"
+        calls.append(argv[1:])
+        text = next(listings, loaded) if argv[1] == "list" else {**GUI, "print": printed, "bootout": ""}[argv[1]]
+        return subprocess.CompletedProcess(argv, 0, text, "")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(supervisor_launchd, "time", SimpleNamespace(sleep=lambda _: None))
+    monkeypatch.setattr(supervisor_launchd.Launchd, "callers", lambda *_: (Caller.EXTERNAL,))
+    result = Adapter(tmp_path, runner=run).stop_job(source, file, target, 710)
+    assert result.attempted and result.confirmed is unloads
+    assert calls.count(["bootout", target]) == 1 and calls.count(["list"]) >= 4
+    if not unloads:
+        assert result.returncode == 3 and "did not unload" in result.stderr
     assert file.read_bytes() == source.read_bytes()

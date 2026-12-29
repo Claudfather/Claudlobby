@@ -1618,48 +1618,6 @@ def test_hosted_recorder_requires_the_exact_native_policy(tmp_path, case):
     assert darwin_native_children_owned(frame, target) is (case == "captured")
 
 
-@pytest.mark.parametrize("policy", ["oneshot", "keepalive", "abandon", "keepalive-abandon"])
-def test_darwin_job_child_policy_imports_exact_source_in_isolated_child(tmp_path, policy):
-    """A managed dependency-only interpreter has no editable core .pth file."""
-    import sysconfig
-    import venv
-    from tests.conftest import constructed_env
-
-    environment = tmp_path / "dependencies"
-    venv.EnvBuilder(with_pip=False, symlinks=True).create(environment)
-    python = environment / "bin/python"
-    site = Path(subprocess.check_output([str(python), "-I", "-c",
-        "import sysconfig;print(sysconfig.get_path('purelib'))"], text=True).strip())
-    for entry in Path(sysconfig.get_path("purelib")).iterdir():
-        if entry.suffix == ".pth" or entry.name.startswith(("claudlobby", "__editable__")):
-            continue
-        (site / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
-    absent = subprocess.run([str(python), "-I", "-c", "import claudlobby"], capture_output=True)
-    assert absent.returncode != 0 and b"No module named 'claudlobby'" in absent.stderr
-    target = "gui/501/fixture"
-    source = {"Label": "fixture", "ProgramArguments": ["/bin/true"],
-              "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
-    observed = observed_print(target, source, tmp_path / "fixture.plist", active=False)
-    capture = json.loads((FIXTURES / "launchctl-job-child-policy-native.json").read_text())
-    properties = capture["true_system"] if policy == "abandon" else capture["false_gui"][0]
-    if policy.startswith("keepalive"):
-        # Live recorder property grammar, retained 2026-11-13; no native identifiers.
-        properties = "keepalive | runatload | inferred program"
-        if policy == "keepalive-abandon":
-            properties += " | abandon process group"
-    observed = observed.replace("\tproperties = <redacted>", "\tproperties = " + properties)
-    frame = tmp_path / "native-frame"; frame.write_text(observed)
-    native = source_package().native
-    result = subprocess.run(["/bin/bash", "-c",
-        'set -euo pipefail; . "$1/supervisor.sh"; _OS=Darwin; '
-        'frame="$2"; launchctl() { cat "$frame"; }; '
-        '_svc_job_child_policy "$3"',
-        "policy-test", str(native), str(frame), target],
-        env=constructed_env(CLAUDLOBBY_NATIVE_PYTHON=str(python)), capture_output=True, text=True)
-    assert result.returncode == (3 if "abandon" in policy else 0), result.stderr
-    assert "ModuleNotFoundError" not in result.stderr
-
-
 @pytest.mark.parametrize("seen", ["second-list", "print", "both"])
 def test_a_declared_launchd_job_that_moves_during_the_read_is_a_catalog_change(tmp_path, seen):
     """#3646: a declared job that starts or exits between the reads proves nothing either way, so a

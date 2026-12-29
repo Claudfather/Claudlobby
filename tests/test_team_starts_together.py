@@ -1,7 +1,7 @@
 """On Linux `fleet start` asks for every bot's start first and then waits for them (fleet_operations.py).
 
 The first half is the sweep over stand-ins for a bot's two halves. The second is one real bot of the fake
-computer of tests/test_bot_operations.py. tests/test_activation_supervisor.sh has the systemd calls, and
+computer of tests/test_bot_operations.py. tests/test_supervisor_same_result.py has the systemd calls, and
 harness/job-switch-canary.py a stop that meets real units on their way up.
 """
 import json

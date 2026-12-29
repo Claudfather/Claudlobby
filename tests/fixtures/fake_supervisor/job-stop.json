@@ -1,0 +1,30 @@
+{
+  "Linux-service": {
+    "svc_job_witness": {"status": 0, "stdout": "pid\t0\ngroup\t\n", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "show", "--property=KillMode,KillSignal,SendSIGKILL", "worker.service"]]},
+    "svc_job_stop_exact": {"status": 0, "stdout": "effect-attempted\nstopped\n", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "show", "--property=KillMode,KillSignal,SendSIGKILL", "worker.service"], ["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "disable", "--now", "worker.service"]]}
+  },
+  "Linux-timer": {
+    "svc_job_witness": {"status": 0, "stdout": "pid\t0\ngroup\t\n", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.timer"]]},
+    "svc_job_stop_exact": {"status": 0, "stdout": "effect-attempted\nstopped\n", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.timer"], ["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.timer"], ["systemctl", "--user", "disable", "--now", "worker.timer"]]}
+  },
+  "Linux-abandoned": {
+    "svc_job_witness": {"status": 3, "stdout": "", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "show", "--property=KillMode,KillSignal,SendSIGKILL", "worker.service"]]},
+    "svc_job_stop_exact": {"status": 3, "stdout": "", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "show", "--property=KillMode,KillSignal,SendSIGKILL", "worker.service"]]}
+  },
+  "Linux-pid-changed": {
+    "svc_job_witness": {"status": 0, "stdout": "pid\t0\ngroup\t\n", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "show", "--property=KillMode,KillSignal,SendSIGKILL", "worker.service"]]},
+    "svc_job_stop_exact": {"status": 0, "stdout": "effect-attempted\nstopped\n", "argv": [["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "show", "--property=KillMode,KillSignal,SendSIGKILL", "worker.service"], ["systemctl", "--user", "show", "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID", "worker.service"], ["systemctl", "--user", "disable", "--now", "worker.service"]]}
+  },
+  "Darwin-idle": {
+    "svc_job_witness": {"status": 0, "stdout": "pid\t0\ngroup\t\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "print", "gui/501/worker"]]},
+    "svc_job_stop_exact": {"status": 0, "stdout": "effect-attempted\nstopped\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "print", "gui/501/worker"], ["launchctl", "print", "gui/501/worker"], ["launchctl", "bootout", "gui/501/worker"], ["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"]]}
+  },
+  "Darwin-pid-changed": {
+    "svc_job_witness": {"status": 0, "stdout": "pid\t0\ngroup\t\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "print", "gui/501/worker"]]},
+    "svc_job_stop_exact": {"status": 3, "stdout": "", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "print", "gui/501/worker"]]}
+  },
+  "Darwin-unknown-after-bootout": {
+    "svc_job_witness": {"status": 0, "stdout": "pid\t0\ngroup\t\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "print", "gui/501/worker"]]},
+    "svc_job_stop_exact": {"status": 3, "stdout": "effect-attempted\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "print", "gui/501/worker"], ["launchctl", "print", "gui/501/worker"], ["launchctl", "bootout", "gui/501/worker"], ["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"]]}
+  }
+}
