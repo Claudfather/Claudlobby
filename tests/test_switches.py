@@ -412,6 +412,65 @@ def test_the_resume_switch_without_a_team_is_unknown_and_without_the_levels_is_n
     assert not _state(_resolve(tmp_path), "keepalive-limit-resume").unknown, "it reads no .env level"
 
 
+_STAMP = "BOOT_CAPTURE_ENABLED"
+
+
+@pytest.mark.parametrize("own, shared, bot_env, armed", [
+    (None, None, None, []), ("1", None, None, ["a"]), (None, "1", None, ["a", "b"]), ("1", "0", None, []),
+    ("0", "1", None, ["a", "b"]), ("1", "", None, []), ("0", None, "1", ["a"]), (None, "1", "0", ["b"])])
+def test_the_boot_stamp_names_the_bots_that_have_it(tmp_path, own, shared, bot_env, armed):
+    """#4153: a start loads bot.conf and then the .env levels, so a level wins. The script's own functions say the same."""
+    bots = {name: {"expertise": ["software-engineering"], "env": {_STAMP: own} if name == "a" and own else {}}
+            for name in ("a", "b")}
+    (tmp_path / "fleet.yaml").write_text(yaml.safe_dump(
+        {"fleet": {"name": "sw-fleet", "service_prefix": "com.sw", "manager": "a", "bots": bots}}))
+    if shared is not None:
+        (tmp_path / ".env").write_text(f"{_STAMP}={shared}\n")
+    fleet, _ = load_fleet(tmp_path / "fleet.yaml")
+    paths = Paths(root=tmp_path, fleet_dir=tmp_path, package=source_package())
+    stamped = []
+    for name in ("a", "b"):
+        folder = paths.bot_runtime(name)
+        folder.mkdir(parents=True)
+        lines = [f"export CLAUDLOBBY_ROOT='{tmp_path}'", f"export FLEET_ROOT='{tmp_path}'", "export FLEET_NAME=sw-fleet",
+                 f"export BOT_DIR='{folder}'"]
+        if name == "a" and own:
+            lines.append(f"export {_STAMP}={own}")
+        (folder / "bot.conf").write_text("\n".join(lines) + "\n")
+        if name == "a" and bot_env is not None:
+            (folder / ".env").write_text(f"{_STAMP}={bot_env}\n")
+        subprocess.run(["bash", "-c", '. "$1/lib-common.sh"; load_bot_conf "$2"; source_env_tiered;'
+                        ' inject_stamp "$2" startup sending', "_", str(paths.lib), str(folder)],
+                       check=True, capture_output=True, env=constructed_env())
+        if (folder / "data" / ".inject").exists():
+            stamped.append(name)
+    st = _state(sw.resolve(paths, fleet), "boot-capture-stamp")
+    assert list(st.bots) == armed == stamped
+    assert st.on is bool(armed) and not st.unknown
+    text = sw.format_table([st])
+    assert (f"{len(armed)} of 2 bot(s): {', '.join(armed)}" if armed else "off (opt-in)") in text
+    decided = "a, b" if shared is not None else "a" if bot_env is not None else ""
+    assert (f"a .env sets {_STAMP} for {decided}, and that wins" in text) is bool(decided)
+
+
+@pytest.mark.parametrize("only_the_bots_own", [False, True])
+def test_the_boot_stamp_is_unknown_when_the_levels_cannot_be_read(tmp_path, monkeypatch, only_the_bots_own):
+    import claudlobby.env_tiers as et
+
+    real = et.read_tiers
+
+    def read(paths, bot_name=None, **kw):
+        if only_the_bots_own and bot_name is None:
+            return real(paths, **kw)
+        raise et.ResolverUnavailable("no resolver")
+
+    monkeypatch.setattr(et, "read_tiers", read)
+    rows = _resolve(tmp_path)
+    st = _state(rows, "boot-capture-stamp")
+    assert st.unknown and st.unknown_reason == "resolver" and st.bots == ()
+    assert not _state(rows, "keepalive-limit-resume").unknown
+
+
 def test_an_unreachable_resolver_says_so_rather_than_guessing(tmp_path,
                                                              monkeypatch):
     """Unreachable is not empty (source_state's rule). A table that quietly
