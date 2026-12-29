@@ -1055,12 +1055,13 @@ def _detail_attention(conn, task, asked, waiting=frozenset()):
 def _permission_attention(conn, root, task, requests=None):
     """Discovery only: decisions and authority remain in the permission owner. A request nobody can approve
     any more waits for nobody. An ended task never opens again, so nothing on it can. ``requests`` is what
-    ``read_task_requests`` read for a page of tasks."""
+    ``read_task_requests`` read for a page of tasks, by host and team."""
     if task.terminal_event is not None:
         return 0, False
     try:
         items, truncated = list_task_permissions(conn, task.task_id, root=root,
-            host_uid=task.host_uid, fleet_uid=task.fleet_uid, task=task, requests=requests)
+            host_uid=task.host_uid, fleet_uid=task.fleet_uid, task=task,
+            requests=(requests or {}).get((task.host_uid, task.fleet_uid)))
         pending = sum(item["state"] == "pending" and item["open"] for item in items)
         incomplete = truncated or any(item["state"] == "unavailable" for item in items)
     except (TaskQueryError, TaskStateError):
@@ -1310,8 +1311,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 reasons = _task_attention_reasons(arm, escalations.get(task_id))
                 pending, incomplete = (0, False)
                 if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                    pending, incomplete = _permission_attention(
-                        conn, root, task, requests.get((task.host_uid, task.fleet_uid)))
+                    pending, incomplete = _permission_attention(conn, root, task, requests)
                 attention += bool(reasons) or bool(task.blockers) or bool(pending) or incomplete
                 overdue += "overdue" in reasons
             return {"attention_count": attention, "overdue_count": overdue,
@@ -1392,7 +1392,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "nudged_by": nudge["nudged_by"] if nudge else None,
             }
             if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                _add_permission_attention(conn, root, task, card, requests.get((task.host_uid, task.fleet_uid)))
+                _add_permission_attention(conn, root, task, card, requests)
             cards.append(card)
         rendered_issues = [(_task_issue(issue) if not isinstance(issue, dict) else issue)
                            for issue in issues]

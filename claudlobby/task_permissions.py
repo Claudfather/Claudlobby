@@ -198,7 +198,9 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid, task=None
     """
     _id(task_id, ID_PATTERNS["work_item"], "task")
     task = (task or show_task(conn, task_id, fleet_uid=fleet_uid)).require_resolved()
-    found, histories = requests or read_task_requests(conn, [task_id], host_uid=host_uid, fleet_uid=fleet_uid)
+    if requests is None:
+        requests = read_task_requests(conn, [task_id], host_uid=host_uid, fleet_uid=fleet_uid)
+    found, histories = requests
     rows = found[task_id]
     items = []
     for row in rows[:WAITING_SCAN]:
