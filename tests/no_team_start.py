@@ -450,7 +450,7 @@ class Case:
         initialization=None,
         convert_sealed=False,
         mission_owner=False,
-        require_basis=False,
+        require_basis=None,
     ):
         """One application stage, as update_entry.main runs it, in this process."""
         store._assert_locked()
