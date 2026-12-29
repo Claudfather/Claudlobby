@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from dataclasses import dataclass, field
 
 #: Only branches pushed inside this window are candidates. Older ones are
@@ -90,7 +91,11 @@ class DeliveryFindings:
     no_pr: list[str] = field(default_factory=list)          # branch names
     stale_pr_head: list[str] = field(default_factory=list)  # "#N branch pr=.. ref=.."
     unchecked: list[str] = field(default_factory=list)      # branches past the cap
-    notes: list[str] = field(default_factory=list)          # why something was skipped
+    #: What this check could not establish, and why, one reason each. A required
+    #: check that did not finish is no clean answer, whatever else was found.
+    incomplete: list[str] = field(default_factory=list)
+    #: Asides that take nothing away from the answer.
+    notes: list[str] = field(default_factory=list)
     confirmations: int = 0
     pr_cap: int = DEFAULT_PR_CAP
     window_days: int = DEFAULT_WINDOW_DAYS
@@ -104,22 +109,20 @@ class DeliveryFindings:
     checked: bool = True
 
     @property
+    def complete(self) -> bool:
+        """The repo was reached and every required check on it finished."""
+        return self.checked and not (self.unchecked or self.incomplete)
+
+    @property
     def clean(self) -> bool:
-        """FULLY examined and found nothing.
+        """FULLY examined and found nothing. Absence of findings from a check
+        that did not run -- or did not finish -- is the one reading this rung
+        may never produce."""
+        return self.complete and not (self.no_pr or self.stale_pr_head)
 
-        Three things have to be true, and the second was missing when this
-        property was first written (review): the repo was reached at all, no
-        branch inside it went unchecked, and nothing was found. Absence of
-        findings from a check that did not run -- or did not finish -- is the
-        one reading this rung may never produce.
-
-        The partial case is the one that got away. `checked` was added for the
-        repo the run never reached, and the sibling state it created in the same
-        change -- reached, started, cut off part-way -- was left out, so a repo
-        with a list of branches it never looked at still rendered clean. One hole
-        closed and its twin opened in the same edit."""
-        return self.checked and not (self.no_pr or self.stale_pr_head
-                                     or self.unchecked)
+    def miss(self, reason: str) -> None:
+        if reason not in self.incomplete:
+            self.incomplete.append(reason)
 
     def bound_line(self) -> str:
         """The bounds, always, whatever the verdict (#1742)."""
@@ -130,13 +133,25 @@ class DeliveryFindings:
                 f"PR-list cap {self.pr_cap}",
                 f"{self.confirmations} exact confirmation(s)"]
         if self.unchecked:
-            bits.append(f"{len(self.unchecked)} branch(es) UNCHECKED (confirm cap "
-                        f"or time budget) — not a clean answer for those")
+            bits.append(f"{len(self.unchecked)} branch(es) UNCHECKED — not a clean "
+                        "answer for those")
+        if self.incomplete:
+            bits.append("NOT CHECKED: " + ", ".join(self.incomplete))
         return "; ".join(bits)
 
 
-def _sh(argv: list[str], cwd: str | None = None, timeout: float = 20.0
-        ) -> tuple[int, str]:
+def _spent(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _sh(argv: list[str], cwd: str | None = None, timeout: float = 20.0,
+        deadline: float | None = None) -> tuple[int, str]:
+    """One command, given no more time than the run has left. Past the deadline
+    it is not started, and answers like any other command that failed."""
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            return 127, ""
     try:
         p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                            timeout=timeout)
@@ -145,20 +160,22 @@ def _sh(argv: list[str], cwd: str | None = None, timeout: float = 20.0
         return 127, ""
 
 
-def _open_prs(repo: str) -> tuple[list[dict], str | None]:
+def _open_prs(repo: str, deadline: float | None = None) -> tuple[list[dict], str | None]:
     """Every OPEN pr with its head ref AND head oid — one call, both halves of
     the stale-head comparison."""
     rc, out = _sh(["gh", "pr", "list", "--repo", repo, "--state", "open",
-                   "--limit", "200", "--json", "number,headRefName,headRefOid"])
+                   "--limit", "200", "--json", "number,headRefName,headRefOid"],
+                  deadline=deadline)
     if rc != 0 or not out:
-        return [], f"could not list open PRs for {repo}"
+        return [], "open PRs could not be listed"
     try:
         return json.loads(out), None
     except json.JSONDecodeError:
-        return [], f"unreadable PR list for {repo}"
+        return [], "the open PR list could not be read"
 
 
-def _all_branch_refs(repo: str) -> tuple[dict[str, str], str | None]:
+def _all_branch_refs(repo: str, deadline: float | None = None
+                     ) -> tuple[dict[str, str], str | None]:
     """EVERY branch ref -> sha in ONE call.
 
     The obvious shape asks `git/ref/heads/<branch>` per open PR, and that makes
@@ -169,9 +186,10 @@ def _all_branch_refs(repo: str) -> tuple[dict[str, str], str | None]:
     once (147 refs, 1.0 s measured), so the comparison becomes O(1) in open PRs.
     """
     rc, out = _sh(["gh", "api", f"repos/{repo}/git/matching-refs/heads",
-                   "--jq", ".[] | [.ref, .object.sha] | @tsv"], timeout=30.0)
+                   "--jq", ".[] | [.ref, .object.sha] | @tsv"], timeout=30.0,
+                  deadline=deadline)
     if rc != 0 or not out:
-        return {}, f"could not read branch refs for {repo}"
+        return {}, "the branches on GitHub could not be read"
     refs: dict[str, str] = {}
     for line in out.splitlines():
         parts = line.split("\t")
@@ -180,11 +198,13 @@ def _all_branch_refs(repo: str) -> tuple[dict[str, str], str | None]:
     return refs, None
 
 
-def _branches_with_any_pr(repo: str, cap: int) -> tuple[set[str], str | None]:
+def _branches_with_any_pr(repo: str, cap: int, deadline: float | None = None
+                          ) -> tuple[set[str], str | None]:
     """Head refs of the most recent `cap` PRs, ANY state. Establishes has-PR
     only — never absence (see the module docstring)."""
     rc, out = _sh(["gh", "pr", "list", "--repo", repo, "--state", "all",
-                   "--limit", str(cap), "--json", "headRefName"])
+                   "--limit", str(cap), "--json", "headRefName"],
+                  deadline=deadline)
     if rc != 0 or not out:
         return set(), f"could not list PRs for {repo}"
     try:
@@ -193,13 +213,14 @@ def _branches_with_any_pr(repo: str, cap: int) -> tuple[set[str], str | None]:
         return set(), f"unreadable PR list for {repo}"
 
 
-def _has_pr_exactly(repo: str, branch: str) -> bool | None:
+def _has_pr_exactly(repo: str, branch: str, deadline: float | None = None
+                    ) -> bool | None:
     """THE exact membership test: uncapped, per branch. None = unreachable,
     which is reported as unchecked rather than resolved either way."""
     owner = repo.split("/", 1)[0]
     rc, out = _sh(["gh", "api",
                    f"repos/{repo}/pulls?head={owner}:{branch}&state=all",
-                   "--jq", "length"])
+                   "--jq", "length"], deadline=deadline)
     if rc != 0 or not out.isdigit():
         return None
     return int(out) > 0
@@ -222,57 +243,59 @@ def check_repo(repo: str, checkout: str, *, default_branch: str = "main",
     A repo reached with the shared deadline already spent returns immediately
     with `checked=False` and makes NO network calls: spending the network on a
     repo that cannot be finished buys nothing, and the honest answer for it is
-    that it was not looked at."""
-    import time as _time
-    _deadline = deadline if deadline is not None else _time.monotonic() + budget_s
+    that it was not looked at. One that the deadline stops part-way keeps what
+    it found and says what it did not get to: every command gets only the time
+    that is left, and none starts after it."""
+    shared = deadline is not None
+    if deadline is None:
+        deadline = time.monotonic() + budget_s
     # Only under a SHARED deadline: "reached with nothing left" is a whole-run
     # state. A standalone caller passing budget_s=0 gave THIS repo a degenerate
-    # clock, which is a different fact and keeps its existing behaviour -- every
-    # branch marked unchecked in the loop below.
-    if deadline is not None and _time.monotonic() > _deadline:
+    # clock, which is a different fact: a repo examined in part.
+    if shared and _spent(deadline):
         f = DeliveryFindings(pr_cap=pr_cap, window_days=window_days, checked=False)
         f.notes.append(f"{repo}: not checked — whole-run budget spent before "
                        "reaching it")
         return f
     f = DeliveryFindings(pr_cap=pr_cap, window_days=window_days)
 
+    def miss(reason: str) -> None:
+        f.miss(reason + (" (time budget spent)" if _spent(deadline) else ""))
+
     # --- half 2: an open PR whose head is behind its branch ref --------------
     # ONE call gives every open PR's head ref and oid; the branch's own tip comes
     # from the same list's ref name resolved against the remote, so the
     # comparison is between two values GitHub itself reports.
-    prs, note = _open_prs(repo)
-    if note:
-        f.notes.append(note)
-    all_refs, ref_note = _all_branch_refs(repo) if prs else ({}, None)
-    if ref_note:
-        f.notes.append(ref_note + " — stale-head half not run")
+    prs, note = _open_prs(repo, deadline)
+    all_refs, ref_note = _all_branch_refs(repo, deadline) if prs else ({}, None)
+    if note or ref_note:
+        miss(f"{note or ref_note}, so no PR head was compared with its branch")
+        prs = []
+    uncompared: list[str] = []
     for pr in prs:
         branch, head = pr.get("headRefName"), pr.get("headRefOid")
-        if not branch or not head:
-            continue
         ref = all_refs.get(branch)
-        if not ref:
-            if not ref_note:
-                f.notes.append(
-                    f"#{pr.get('number')} {branch}: no branch ref — unchecked "
-                    "(the branch may have been deleted)")
-            continue
-        if ref != head:
+        if not head or not ref:
+            uncompared.append(f"#{pr.get('number')}")
+        elif ref != head:
             f.stale_pr_head.append(
                 f"#{pr.get('number')} {branch}: PR head {head[:12]} != branch ref "
                 f"{ref[:12]} — rungs anchored to the PR head would verify the "
                 f"wrong commit")
+    if uncompared:
+        more = f" (+{len(uncompared) - 3} more)" if len(uncompared) > 3 else ""
+        f.miss(f"no branch in this repo to compare with PR {' '.join(uncompared[:3])}{more}")
 
     # --- half 1: a branch ahead of the default branch with no PR ------------
     if not checkout:
-        f.notes.append(f"{repo}: no local checkout — branch half not run")
+        f.miss("no local checkout, so no branch without a PR was looked for")
         return f
     rc, out = _sh(["git", "for-each-ref", "--format=%(refname:short) %(committerdate:unix)",
-                   f"refs/remotes/origin"], cwd=checkout)
+                   f"refs/remotes/origin"], cwd=checkout, deadline=deadline)
     if rc != 0:
-        f.notes.append(f"{repo}: could not enumerate branches — branch half not run")
+        miss("the checkout's branches could not be listed, so no branch without "
+             "a PR was looked for")
         return f
-    import time
     cutoff = time.time() - window_days * 86400
     recent: list[str] = []
     for line in out.splitlines():
@@ -285,35 +308,38 @@ def check_repo(repo: str, checkout: str, *, default_branch: str = "main",
             continue
         # Ahead of the default branch? Local, no network.
         rc2, cnt = _sh(["git", "rev-list", "--count",
-                        f"origin/{default_branch}..{name}"], cwd=checkout)
-        if rc2 != 0 or not cnt.isdigit() or int(cnt) == 0:
+                        f"origin/{default_branch}..{name}"], cwd=checkout, deadline=deadline)
+        if rc2 != 0 or not cnt.isdigit():
+            f.unchecked.append(short)
+            miss(f"branches could not be compared with origin/{default_branch}")
+            continue
+        if int(cnt) == 0:
             continue
         # Claudlobby's `tested` names the newest version that passed every test. It has a history
         # of its own and never gets a PR. A branch of that name with work on it shares main's.
-        if short == "tested" and _sh(["git", "merge-base", f"origin/{default_branch}", name], cwd=checkout)[0] == 1:
+        if short == "tested" and _sh(["git", "merge-base", f"origin/{default_branch}", name],
+                                     cwd=checkout, deadline=deadline)[0] == 1:
             continue
         recent.append(short)
 
-    known, note = _branches_with_any_pr(repo, pr_cap)
+    known, note = _branches_with_any_pr(repo, pr_cap, deadline)
     if note:
+        # Costs calls, not the answer: every branch is then confirmed by itself.
         f.notes.append(note)
-    apparent = [b for b in recent if b not in known]
-    for branch in apparent:
-        if _time.monotonic() > _deadline:
+    for branch in (b for b in recent if b not in known):
+        if _spent(deadline):
             f.unchecked.append(branch)
-            if not any("budget" in n for n in f.notes):
-                f.notes.append(
-                    f"{repo}: time budget spent PART-WAY THROUGH this repo — "
-                    "remaining branches UNCHECKED, not assumed clean")
+            miss("branches were left without a PR lookup")
             continue
         if f.confirmations >= confirm_cap:
             f.unchecked.append(branch)
+            f.miss(f"only {confirm_cap} branches get an exact PR lookup in one run")
             continue
         f.confirmations += 1
-        exact = _has_pr_exactly(repo, branch)
+        exact = _has_pr_exactly(repo, branch, deadline)
         if exact is None:
             f.unchecked.append(branch)
-            f.notes.append(f"{branch}: exact PR query unreachable — unchecked")
+            miss("an exact PR lookup did not answer")
         elif not exact:
             f.no_pr.append(branch)
     return f
