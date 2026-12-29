@@ -1,6 +1,7 @@
 """Read orientation from real composition without claiming live enforcement."""
 
 import builtins
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -603,3 +604,26 @@ def test_bot_show_still_answers_when_the_claude_md_render_fails(staging_case, mo
     assert detail["claude_md_size"]["state"] == "unknown"
     assert detail["claude_md_size"]["reason"].startswith("TemplateSyntaxError: ")
     assert detail["composed"]["files"]["CLAUDE.md"]["state"] == "absent"
+
+
+@pytest.mark.parametrize("applied", ["from another revision", "not there", "damaged"])
+def test_overview_reads_say_that_the_configuration_cannot_be_read(staging_case, monkeypatch, capsys, applied):
+    case = staging_case
+    package, path = case.package, case.root / "state/config.json"
+    if applied == "from another revision":
+        package = replace(package, source_revision="b" * 40)
+    elif applied == "not there":
+        path.unlink()
+    else:
+        path.write_bytes(b"not json")
+    monkeypatch.setattr(context, "get_resources", lambda: package)
+    said = "current configuration cannot be read; see claudlobby host update status"
+
+    for read in (("context", "show"), ("fleet", "show"), ("bot", "show", "primary-worker"),
+                 ("bot", "capabilities", "primary-worker"), ("project", "list"), ("project", "show", "any")):
+        assert main(["--root", str(case.root), "--json", *read]) == 4, read
+        result = json.loads(capsys.readouterr().out)
+        assert result["error"] == {"code": "conflict", "message": said, "retryable": False, "hint": None}, read
+    assert main(["--root", str(case.root), "fleet", "show"]) == 4
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", said + "\n")
