@@ -667,6 +667,7 @@ class TestThisRepo:
         urls = [r for r in refs if r.file == "claudlobby/claudron_compat.py" and r.kind == "url"]
         assert [CLAUDRON_INTEGRATION_URL.endswith("/" + r.path) for r in urls] == [True]
 
+    @pytest.mark.every_push(reason="it reads the whole repository, so no changed file names it")
     def test_the_boundary_spec_pointer_is_found_in_the_instruction_files(self, refs):
         sites = {r.file for r in refs if r.path == POINTER}
         assert {"CLAUDE.md", "AGENTS.md", "claudlobby/CLAUDE.md", "library/CLAUDE.md"} <= sites
