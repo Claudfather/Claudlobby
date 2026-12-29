@@ -62,6 +62,7 @@ fi
 
 AGENTS_DIR="$HOME/Library/LaunchAgents"
 failed=""
+failed_bots=() # the names in $failed
 paused=""
 attempted=0
 
@@ -100,6 +101,7 @@ for bot_dir in "${sweep_dirs[@]}"; do
             echo "$TS PAUSED — a host update's fence turned $bot_name away; it will be checked next sweep" >>"$LOG"
         else
             failed="${failed:+$failed, }$bot_name (exit $rc)"
+            failed_bots+=("$bot_name")
             echo "$TS ERROR — keepalive.sh failed for $bot_name (exit $rc)" >>"$LOG"
         fi
     fi
@@ -162,7 +164,7 @@ done
 alert_key=$(printf '%s' "$BOTS_DIR" | cksum | awk '{print $1}')
 alert_name="keepalive-admission-$alert_key"
 _keepalive_alert() {
-    emit_failure_alert "$BOTS_DIR" "keepalive_failed" "$1" || true
+    emit_failure_alert "$BOTS_DIR" "keepalive_failed" "$1" "${failed_bots[@]}" || true
     if [ "${_ALERT_DELIVERED:-0}" -eq 1 ] || [ "${_ALERT_TMUX_REACHED:-0}" -eq 1 ]; then
         echo "$TS ALERT — keepalive failure reached a fleet recipient" >>"$LOG"
     else

@@ -1524,7 +1524,8 @@ done
 # A send that reached nobody buys no window (#900): unless Telegram or the
 # manager's pane took it, no marker is written and the next sweep sends again.
 _keepalive_silent_page() {
-    emit_failure_alert "$BOTS_DIR" "keepalive_silent" "$1"
+    # shellcheck disable=SC2086  # one word for each bot
+    emit_failure_alert "$BOTS_DIR" "keepalive_silent" "$1" $_ks_names
     [ "${_ALERT_DELIVERED:-0}" -eq 1 ] || [ "${_ALERT_TMUX_REACHED:-0}" -eq 1 ]
 }
 _ks_named="$state_dir/${fleet}.keepalive_silent.named"
