@@ -960,7 +960,7 @@ def _validate_bots(
             if resolution is not None:
                 # bot.conf carries no CLAUDNA_HARVEST line while claudna.harvest is unset.
                 effect = ("reaches the bot, as claudna.harvest is unset"
-                          if key == "CLAUDNA_HARVEST" and bot.claudna.harvest is None
+                          if key == "CLAUDNA_HARVEST" and bot.claudna.harvest is None and key not in bot.env
                           else "is overridden by bot.conf")
                 finding = (f"{key} assigned in {resolution.tier} tier ({resolution.path}) {effect}; "
                            "use claudna: as the one knob")
