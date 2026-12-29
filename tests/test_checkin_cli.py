@@ -528,3 +528,18 @@ def test_checkin_reads_still_answer_a_record_with_values_of_another_kind(active,
         _call(capsys, root, *argv)
     assert _text(capsys, root, "checkin", "list")[0].split("\t")[2::2] == ["5", "['a']"]
     assert _text(capsys, root, "checkin", "show", checkin_id)[2:] == ["reason: 7", "why not ask: "]
+
+    broken = "ck_" + "f" * 32
+    emit_batch(root, [{"event_type": "system", "emitter": "checkin-record", "fleet": "example",
+                       "source_ref": f"checkin:{broken}", "occurred_at": datetime.now(timezone.utc).isoformat(),
+                       "payload": {"event": "checkin_decision", "subject_kind": "actor",
+                                   "subject": "bot:example/two\nnames",
+                                   "data": {"checkin_id": "two\nids", "action": "no\nthing", "project_key": "a\nb",
+                                            "rationale": "why\nso", "raise": {"decided": False, "reason": "a\nday",
+                                                                              "held": ["one\nmore"]}}}}])
+    newest = _text(capsys, root, "checkin", "list")[0].split("\t")
+    assert newest[:3] + newest[4:] == ["two\\nids", "bot:example/two\\nnames", "no\\nthing", "a\\nb", "—"]
+    first, second, *rest = _text(capsys, root, "checkin", "show", broken)
+    assert first == "two\\nids\tbot:example/two\\nnames\tno\\nthing"
+    assert second.split("\t")[1:] == ["project: a\\nb", "task: —"]
+    assert rest == ["reason: why\\nso", "why not ask: a\\nday", "held back: one\\nmore"]

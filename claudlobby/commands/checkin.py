@@ -112,27 +112,32 @@ def _scope(args):
     return destination, origin, selected, bindings
 
 
-def _task_of(link: dict) -> str:
-    return link["task_id"] or link["historical_task_reference"] or "unknown"
-
-
 def _said(value) -> str:
     """A value of a record on one line, empty where there is none. These lines are made for `--json` too, so a
     value of an unexpected kind has to be written, not to end the read."""
     return "" if value is None else visible(str(value))
 
 
+def _task_of(link: dict) -> str:
+    return _said(link["task_id"] or link["historical_task_reference"] or "unknown")
+
+
+def _who(row: dict, no_id: str) -> str:
+    """What a decision's line starts with: its ID, who made it and what was decided."""
+    return f"{_said(row['checkin_id'] or no_id)}\t{_said(row['actor'])}\t{_said(row['action'] or 'unknown')}"
+
+
 def _list_line(row: dict, clock) -> str:
     """One decision: its ID, who and what, then when, the project and the tasks that were given out."""
     tasks = ",".join(dict.fromkeys(map(_task_of, row["dispatches"])))
-    return (f"{row['checkin_id'] or '-'}\t{row['actor']}\t{row['action'] or 'unknown'}\t{clock(row['occurred_at'])}"
+    return (f"{_who(row, '-')}\t{clock(row['occurred_at'])}"
             f"\t{_said(row['project_key']) or '—'}\t{tasks or '—'}")
 
 
 def _show_lines(row: dict, checkin_id: str, clock) -> tuple[str, ...]:
     """One decision and why it was made. The words of a question to a person are no part of its record."""
     tasks = ",".join(f"{_task_of(link)} ({link['outcome']})" for link in row["dispatches"])
-    lines = (f"{row['checkin_id'] or checkin_id}\t{row['actor']}\t{row['action'] or 'unknown'}",
+    lines = (_who(row, checkin_id),
              f"when: {clock(row['occurred_at'])}\tproject: {_said(row['project_key']) or '—'}\ttask: {tasks or '—'}")
     if row["record"] is None:
         return (*lines, "No reason is recorded: this decision's record can't be read.")
