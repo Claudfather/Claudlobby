@@ -1991,6 +1991,16 @@ def _spawn_epoch(bot_dir: Path) -> int | None:
         return None
 
 
+def _overdue_dispatches(conn, pr, doors, fleet: str, bot: str, uids: list, now: int) -> list[int]:
+    """When each of the bot's open dispatches was sent that can be an orphan: the watchdog's clock calls it
+    overdue (the deadline in force, the expiry cap, the progress grace) and it has a legacy task ID. A task
+    given with `task assign` has none: it is in the bot's brief after a restart."""
+    return [sent for sent, _due, _late, task_id, _asg, verdict in pr.past_due_rows(
+        conn, fleet, bot, now=now, max_age=doors._resolve_max_age(),
+        progress_grace=doors._resolve_progress_grace(), entry={"uids": uids})
+        if verdict == "overdue" and task_id]
+
+
 def _epoch(iso: str | None) -> float | None:
     d = _parse_iso(str(iso)) if iso else None   # presence's parser, not an eighth
     return d.timestamp() if d else None
@@ -2023,8 +2033,10 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       Overdue is tasks with the deadline arm; `attention_truncated` discloses
       the same task cap as the board, without building its presentation.
       None + `attention_reason` when this fleet's task records cannot be read.
-    * `orphaned` — the watchdog's split (#835): an id'd overdue dispatch
-      older than the bot's `.spawn` was lost to a restart. It needs the
+    * `orphaned` — the watchdog's split (#835): an id'd dispatch that is
+      overdue by its clock (so not past the expiry cap, nor within the
+      progress grace) and older than the bot's `.spawn` was lost to a
+      restart. It needs the
       bot's DIRECTORY, so a fleet with none under the view's root reports
       None + a reason (UNKNOWN is not zero — #1014's rule). So does one
       whose overdue dispatch went to a bot whose folder nobody can open.
@@ -2047,7 +2059,6 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     phase = diagnostic.run if diagnostic is not None else lambda _name, fn: fn()
     root = paths.root
     now_dt = datetime.now(timezone.utc)
-    now = now_dt.isoformat()
     day_ago = (now_dt - timedelta(hours=24)).isoformat()
     try:
         capture = phase("capture_config", lambda: load_capture_config(root))
@@ -2062,6 +2073,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     records = phase("bot_directories", lambda: _bot_records(root, live, bot_dirs))
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
+    doors = phase("reader_module", lambda: load_lib_module(paths.lib, "dispatch-overdue.py"))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
     crew = phase("fleets", lambda: crews(conn))
     mission_of = phase("missions", lambda: missions(root, paths.package.installation))
@@ -2096,38 +2108,39 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         overdue = task_summary["overdue_count"]
         orphaned: int | None = 0
         orphaned_reason = None
-        fleet_dirs = {b: d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
-        fleet_shut = {b for fl_, b in shut if fl_ == alias}
+        fleet_dirs = {b.lower(): d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
+        fleet_shut = {b.lower() for fl_, b in shut if fl_ == alias}
         if not fleet_dirs:
             orphaned, orphaned_reason = None, (
                 "none of this fleet's bot folders can be opened" if fleet_shut else
                 "no bot directories for this fleet under the view's root —"
                 " orphan-ness compares a dispatch against the bot's .spawn")
+        elif pr is None or doors is None:
+            orphaned, orphaned_reason = None, (
+                "the install's watchdog scripts are unreadable, so nobody can tell which dispatches are overdue")
         else:
-            for uid, occurred, ref, _asg, expected_by, _set in open_rows:
-                if not (expected_by and expected_by < now):
+            # the watchdog's bot is its lower-cased name, with every identity that has it
+            now = int(now_dt.timestamp())
+            uids_of: dict = {}
+            for uid in uids:
+                uids_of.setdefault((_short(alias_of[uid]) or "").lower(), []).append(uid)
+            for bot in sorted({(_short(alias_of[uid]) or "").lower()
+                               for uid, _at, ref, _asg, expected_by, _set in open_rows
+                               if (pr._epoch(expected_by) or now) < now and pr._task_id(ref)}):
+                sent = _overdue_dispatches(conn, pr, doors, alias, bot, uids_of[bot], now)
+                if not sent:
                     continue
-                # only an id'd dispatch can orphan (the matcher's rule: an
-                # id-less one closes on ANY later terminal report)
-                idd = bool(ref) and ref.startswith("dispatch-log:") \
-                    and not ref.startswith("dispatch-log:sha:")
-                bot = _short(alias_of.get(uid)) or ""
                 bot_dir = fleet_dirs.get(bot)
                 try:
                     spawn = _spawn_epoch(bot_dir) if bot_dir else None
                     unopened = bot_dir is None and bot in fleet_shut
                 except OSError:  # its data folder
                     spawn, unopened = None, True
-                if idd and unopened:
+                if unopened:
                     orphaned, orphaned_reason = None, (
                         f"{bot}'s folder can't be opened, so nobody can tell whether a restart lost its dispatches")
                     break
-                da = _epoch(occurred)
-                # whole seconds on both sides, the matcher's comparison: a
-                # restart in the dispatch's own second is not an orphan
-                if idd and spawn is not None and da is not None \
-                        and spawn > int(da):
-                    orphaned += 1
+                orphaned += sum(spawn is not None and spawn > at for at in sent)
         newest = phase("newest_report", lambda: conn.execute(
             _NEWEST_REPORT_SQL, (f["uid"], alias)).fetchone())
         reports_24h = phase("reports_since", lambda: conn.execute(

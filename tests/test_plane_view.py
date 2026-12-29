@@ -15,6 +15,7 @@ import json
 import os
 import time
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from claudlobby.plane.emit_api import emit_batch  # noqa: E402
 from tests.package_fixtures import source_package  # noqa: E402
+from claudlobby.paths import load_lib_module  # noqa: E402
 from claudlobby.plane.view import create_app  # noqa: E402
 
 H = "a" * 32
@@ -1554,6 +1556,69 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
             for r in client.get("/api/overview").json()["data"]["fleets"]}
     assert rows["engineering"]["orphaned"] is None
     assert "none of this fleet's bot folders" in rows["engineering"]["orphaned_reason"]
+
+
+@pytest.mark.parametrize("case, sent, due, count", [
+    ("lost", 3, 2, 1),
+    ("lost, its deadline written in another zone", 3, 2, 1),
+    ("not due, its deadline written in another zone", 3, -2, 0),
+    ("past the cap", 25, 24, 0),
+    ("past the default cap, which is off", 25, 24, 1),
+    ("past a smaller cap", 3, 2, 0),
+    ("its bot reported lately", 3, 2, 0),
+    ("its bot reported an hour ago", 3, 2, 1),
+    ("its deadline was moved ahead", 3, 2, 0),
+    ("its moved deadline has passed", 30, 28, 1),
+    ("no deadline", 3, None, 0),
+    ("assigned as a task", 3, 2, 0),
+])
+def test_the_overview_counts_the_orphans_that_the_watchdog_counts(tmp_path, monkeypatch, case, sent, due, count):
+    now = datetime.now(timezone.utc)
+
+    def ago(hours, zone=timezone.utc):
+        return (now - timedelta(hours=hours)).astimezone(zone).isoformat()
+
+    monkeypatch.delenv("DISPATCH_PROGRESS_GRACE_S", raising=False)
+    monkeypatch.setenv("DISPATCH_OVERDUE_MAX_AGE_S",
+                       {"past the default cap, which is off": "0", "past a smaller cap": "3600"}.get(case, "86400"))
+    # a time east of UTC reads as later text than the same moment in UTC, a time west of it as earlier
+    zone = timezone(timedelta(hours=9 if due == 2 else -9)) if "another zone" in case else timezone.utc
+    task, assignment = "wi_" + "a" * 32, "asg_" + "a" * 32
+    worker, manager = "bot:engineering/one", "bot:engineering/mgr"
+    fact = {"emitter": "t", "fleet": "engineering"}
+    batch = [
+        {**fact, "event_type": "work_item", "occurred_at": ago(sent), "payload": {
+            "work_item_id": task, "title": "work", "created_by": manager, "workstream_id": "ws-test"}},
+        {**fact, "event_type": "assignment", "occurred_at": ago(sent), "payload": {
+            "assignment_id": assignment, "work_item_id": task, "assignee": worker, "assigned_by": manager,
+            **({} if due is None else {"expected_by": ago(due, zone)})},
+         **({} if case == "assigned as a task" else {"source_ref": "dispatch-log:t-1-aaaa"})}]
+    if "reported" in case:
+        batch.append({**fact, "event_type": "task", "occurred_at": ago(0.1 if "lately" in case else 1), "payload": {
+            "work_item_id": task, "assignment_id": assignment, "event": "progress", "actor": worker}})
+    if "moved" in case:
+        batch.append({**fact, "event_type": "task", "occurred_at": ago(2), "payload": {
+            "work_item_id": task, "assignment_id": assignment, "event": "deadline_changed", "actor": manager,
+            "by": manager, "reason": "More time", "deadline": ago(-5 if "ahead" in case else 1)}})
+    _full_capture(tmp_path)
+    initialize_plane(tmp_path)
+    emit_batch(tmp_path, batch, require_commit=True)
+    bots = tmp_path / "local/engineering/runtime/bots"
+    (bots / "one/data").mkdir(parents=True)
+    (bots / "one/bot.conf").write_text('export BOT_ID="one"\n')
+    (bots / "one/data/.spawn").write_text("")
+    started = now.timestamp() - (sent - 0.5) * 3600
+    os.utime(bots / "one/data/.spawn", (started, started))
+    package = source_package()
+
+    answer = TestClient(create_app(tmp_path, sampler=_TwinSampler(), package=package)).get("/api/overview").json()
+
+    row = next(row for row in answer["data"]["fleets"] if row["alias"] == "engineering")
+    assert (row["open"], row["orphaned"], row["orphaned_reason"]) == (1, count, None)
+    watchdog = load_lib_module(package.native, "dispatch-overdue.py")
+    found = watchdog.orphaned_all(int(now.timestamp()), watchdog._resolve_max_age(), str(bots),
+                                  fleet="engineering", root=str(tmp_path))
+    assert sum(map(len, found.values())) == count
 
 
 def test_overview_discloses_a_missing_live_poll_and_a_malformed_policy(tmp_path):
