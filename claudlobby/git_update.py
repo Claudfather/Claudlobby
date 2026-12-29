@@ -4381,10 +4381,21 @@ def _installed_software(store, record, authorized):
     tracked = _git(installation, "ls-tree", "--name-only", revision, "--", *launchers).stdout.decode().splitlines()
     if len(tracked) != 1 or tracked[0] not in launchers:
         raise UpdateError("managed revision must contain exactly one recognized launcher")
-    for target, name in ((installation.cli, tracked[0]), (installation.bin / "claudlobby-update", "claudlobby/git_update.py")):
-        source = installation.source / name
+    # A rollback to the flat layout keeps the original coordinator for this
+    # request's package snapshot, including status and completion verification.
+    # Only its exact Git bytes are valid, even after an interrupted restore.
+    quiet = record.get("quiet_support", {})
+    retained = (tracked[0] == "claudlobby/installation.py" and healthy_done(record)
+                and record["target"] == revision
+                and "__init__.py" in (record.get("job_support") or quiet.get("standalone", {})))
+    updater = "claudlobby/git_update.py"
+    for target, name in ((installation.cli, tracked[0]), (installation.bin / "claudlobby-update", updater)):
+        if name == updater and retained:
+            content = _git(installation, "cat-file", "blob", f"{record['before']}:{name}").stdout
+        else:
+            content = _plain(installation.source / name).read_bytes()
         if (not _plain(target).is_file() or not os.access(target, os.X_OK)
-                or target.read_bytes() != f"#!{authorized['interpreter']}\n".encode() + _plain(source).read_bytes()):
+                or target.read_bytes() != f"#!{authorized['interpreter']}\n".encode() + content):
             raise UpdateError("installed launcher or updater differs from the managed revision")
     return revision
 

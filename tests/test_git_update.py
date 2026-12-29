@@ -1230,6 +1230,19 @@ def observe_update_job(*args, native_target):
     assert json.loads(progress.stdout)["state"] == "healthy", (progress.stdout, progress.stderr)
     assert updater.read_bytes() == original
 
+    # Both completion verification and software-only selection have to recognize
+    # the coordinator kept for this request, but never a modified copy of it.
+    authorized = {"revision": target, "publication": SHA, "interpreter": str(interpreter)}
+    with UpdateStore(installation) as store:
+        record = store.load()
+        record["candidate_config"] = {"revision": target, "fingerprint": SHA}
+        verify = resumed["_installed_software"]
+        assert verify(store, record, authorized) == target
+        updater.write_bytes(original + b"# changed\n")
+        with pytest.raises(resumed["UpdateError"], match="launcher or updater differs"):
+            verify(store, record, authorized)
+        updater.write_bytes(original)
+
     # Stop at the first native call of the next request, on the flat revision.
     (installation.source / "templates/candidate.txt").write_text("next version\n")
     forward = commit("Apply the next revision")
