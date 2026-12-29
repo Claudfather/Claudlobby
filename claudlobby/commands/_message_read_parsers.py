@@ -21,13 +21,20 @@ def register_message_read_subparsers(sub):
     children = message.add_subparsers(dest="message_command", required=True)
     _route(children, "show", "message.show", "Show a permitted canonical message")
 
-    listing = children.add_parser("list", help="List permitted message metadata and receipts (JSON)")
-    listing.add_argument("--json", action="store_true", default=True, help="One schema-1 result object (default)")
-    listing.add_argument("--since", required=True, help="ISO timestamp with offset, or lookback such as 72h")
+    listing = children.add_parser("list", help="List permitted message metadata and receipts")
+    listing.description = (
+        "One line a message, tab-separated, newest first. The columns in order: ID, time, from, to, kind, receipt "
+        "observation, integrity verdict. The last two are the words of `message receipt`. The text of a message is "
+        "not shown.")
+    listing.add_argument("--json", action="store_true", help="One schema-1 result object")
+    listing.add_argument("--since", default="24h",
+                         help="ISO timestamp with offset, or lookback such as 72h (default: 24h; at most 7 days)")
     listing.add_argument("--until", help="Exclusive ISO end with offset (default: time of the first page)")
     listing.add_argument("--from", dest="sender", metavar="ACTOR", help="Match recorded sender")
     listing.add_argument("--to", dest="recipient", metavar="ACTOR", help="Match recorded destination")
     listing.add_argument("--kind", help="Match recorded message class")
+    listing.add_argument("--not-arrived", action="store_true",
+                         help="Only messages to a bot with no receipt on record")
     listing.add_argument("--limit", type=int, default=50, help="Page size from 1 to 100 (default: 50)")
     listing.add_argument("--cursor", help="Continue with data.next_cursor and the same window and filters")
     listing.set_defaults(func=_dispatch, public_command="message.list")
