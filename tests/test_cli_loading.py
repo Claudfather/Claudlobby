@@ -112,6 +112,40 @@ def test_help_needs_only_stdlib(argv, expected, tmp_path):
     assert expected in result.stdout
 
 
+def test_every_help_page_prints_on_a_narrow_terminal(tmp_path):
+    """Builds the pages and starts no command.
+
+    argparse wraps a usage line that is longer than the terminal is wide, and some versions
+    of Python fail in that step alone.
+    """
+    result = _run("""
+        import argparse
+        import os
+        from claudlobby.__main__ import main
+
+        def pages(parser, words=()):
+            yield words, parser
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for word, below in action.choices.items():
+                        yield from pages(below, (*words, word))
+
+        def every_page(parser, *args, **kwargs):
+            assert ('host', 'owner', 'setup') in dict(pages(parser))
+            os.environ['COLUMNS'] = '20'
+            for words, page in pages(parser):
+                try:
+                    page.format_help()
+                except Exception as failure:
+                    print(*words, type(failure).__name__)
+            sys.exit(0)
+
+        argparse.ArgumentParser.parse_args = every_page
+        main([])
+    """, tmp_path=tmp_path)
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr
+
+
 @pytest.mark.parametrize(("args", "examples"), [
     ((), ("Compositor for Claude Code agent fleets", "canary", "host list",
            "--host HOST bot list --running", "config bots", "message send --help")),
