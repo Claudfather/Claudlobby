@@ -71,13 +71,13 @@ class TestSetsPopulated:
         # code.claude.com/docs/en/model-config (read 2026-11-20): its aliases,
         # the Anthropic API IDs it names, and the harness's dated Haiku 4.5 pin.
         # The 5.6 IDs are from platform.claude.com/docs/en/models/overview
-        # (read 2026-12-29).
+        # (read 2026-12-29), and Sonnet 5.5 from that model's own page.
         # A bot pinning a current model must not trip the "not in known
         # models" warning (#771).
         assert KNOWN_MODELS == frozenset(
             {
                 "default", "best", "fable", "opus", "sonnet", "haiku", "opusplan",
-                "claude-opus-5-6", "claude-sonnet-5-6",
+                "claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5",
                 "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2",
                 "claude-fable-5-1", "claude-fable-5", "claude-opus-5", "claude-sonnet-5",
                 "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
@@ -390,7 +390,8 @@ class TestValidatorModelCheck:
     def test_current_full_id_pins_no_warning(self, tmp_path):
         # A bot pinning a current full model ID must not warn (#771).
         for i, model in enumerate(("claude-opus-5-6", "claude-sonnet-5-6",
-                                   "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2",
+                                   "claude-sonnet-5-5", "claude-opus-5-5",
+                                   "claude-haiku-5-5", "claude-fable-5-2",
                                    "claude-opus-4-8", "claude-sonnet-5")):
             sub = tmp_path / f"case{i}"
             sub.mkdir()

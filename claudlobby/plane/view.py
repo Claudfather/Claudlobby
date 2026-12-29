@@ -1706,7 +1706,7 @@ def _fetch_trust(conn: sqlite3.Connection, root: Path) -> dict:
             sidecar = f.with_name(f.name + ".reason")
             try:
                 # the door writes reason + newline — strip for display
-                reason = sidecar.read_text()[:300].strip()
+                reason = sidecar.read_text(encoding="utf-8", errors="replace")[:300].strip()
             except OSError:
                 reason = "(no reason recorded)"
             reasons.append({"event": f.name, "reason": reason})
