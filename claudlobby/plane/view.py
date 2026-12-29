@@ -63,7 +63,8 @@ from ..task_queries import TaskQueryError, read_instructions, task_board_candida
 from ..task_questions import waiting_questions
 from .question_reads import answered_by, room_answers, task_questions, waiting_answer_fields
 from ..task_permissions import (
-    EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions)
+    EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions,
+    read_task_requests)
 from ..task_recheck import digest_message_id
 
 try:  # §14: the optional local reads degrade without disabling the core ledger
@@ -1051,14 +1052,15 @@ def _detail_attention(conn, task, asked, waiting=frozenset()):
             "attention_act_reason": arm[lead + "_reason"] if lead and not escalation else None}
 
 
-def _permission_attention(conn, root, task):
+def _permission_attention(conn, root, task, requests=None):
     """Discovery only: decisions and authority remain in the permission owner. A request nobody can approve
-    any more waits for nobody. An ended task never opens again, so nothing on it can."""
+    any more waits for nobody. An ended task never opens again, so nothing on it can. ``requests`` is what
+    ``read_task_requests`` read for a page of tasks."""
     if task.terminal_event is not None:
         return 0, False
     try:
         items, truncated = list_task_permissions(conn, task.task_id, root=root,
-            host_uid=task.host_uid, fleet_uid=task.fleet_uid)
+            host_uid=task.host_uid, fleet_uid=task.fleet_uid, task=task, requests=requests)
         pending = sum(item["state"] == "pending" and item["open"] for item in items)
         incomplete = truncated or any(item["state"] == "unavailable" for item in items)
     except (TaskQueryError, TaskStateError):
@@ -1066,8 +1068,8 @@ def _permission_attention(conn, root, task):
     return pending, incomplete
 
 
-def _add_permission_attention(conn, root, task, card):
-    pending, incomplete = _permission_attention(conn, root, task)
+def _add_permission_attention(conn, root, task, card, requests=None):
+    pending, incomplete = _permission_attention(conn, root, task, requests)
     card["permission_pending"] = pending
     card["permission_incomplete"] = incomplete
     if pending:
@@ -1289,6 +1291,13 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "THEN json_extract(detail, '$.task_id') END IN ("
                 + ",".join("?" * len(selected)) + ")",
                 (PERMISSION_EMITTER, *permission_fleets, *selected))}
+        # One read of the records for each team on the page, not one for each task. An ended task needs none.
+        asking = {}
+        for task in tasks:
+            if task.terminal_event is None and (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
+                asking.setdefault((task.host_uid, task.fleet_uid), []).append(task.task_id)
+        requests = {(host, uid): read_task_requests(conn, ids_, host_uid=host, fleet_uid=uid)
+                    for (host, uid), ids_ in asking.items()}
         if summary_only:
             attention = overdue = 0
             for task_id, _uid in candidates:
@@ -1301,7 +1310,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 reasons = _task_attention_reasons(arm, escalations.get(task_id))
                 pending, incomplete = (0, False)
                 if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                    pending, incomplete = _permission_attention(conn, root, task)
+                    pending, incomplete = _permission_attention(
+                        conn, root, task, requests.get((task.host_uid, task.fleet_uid)))
                 attention += bool(reasons) or bool(task.blockers) or bool(pending) or incomplete
                 overdue += "overdue" in reasons
             return {"attention_count": attention, "overdue_count": overdue,
@@ -1382,7 +1392,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "nudged_by": nudge["nudged_by"] if nudge else None,
             }
             if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                _add_permission_attention(conn, root, task, card)
+                _add_permission_attention(conn, root, task, card, requests.get((task.host_uid, task.fleet_uid)))
             cards.append(card)
         rendered_issues = [(_task_issue(issue) if not isinstance(issue, dict) else issue)
                            for issue in issues]

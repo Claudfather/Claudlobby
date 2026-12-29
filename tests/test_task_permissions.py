@@ -1,5 +1,6 @@
 """Permission decisions over the existing real task and Plane fixtures."""
 
+from contextlib import closing
 from dataclasses import replace
 import json
 import os
@@ -9,6 +10,7 @@ import pytest
 
 from claudlobby import task_operations as tasks, task_permissions as permissions
 from claudlobby.plane import PLANE_SCHEMA_VERSION
+from claudlobby.plane.db import db_file
 from claudlobby.plane.identity import resolve_party
 from claudlobby.request_receipts import ReceiptConflict
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
@@ -582,7 +584,7 @@ def test_a_list_walks_the_records_the_same_few_times_however_many_requests_there
         """The reads of the events table that seek neither one event nor the few requests."""
         asked.clear()
         read()
-        assert any("LIMIT 1001" in sql for sql, _params in asked)
+        assert any("event='permission_requested'" in sql for sql, _params in asked)
         plans = [conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall() for sql, params in asked
                  if sql.startswith("SELECT") and "FROM events" in sql]
         return sum(not any("event_id=?" in row[-1] or "idx_events_permission_requests" in row[-1] for row in plan)
@@ -595,6 +597,47 @@ def test_a_list_walks_the_records_the_same_few_times_however_many_requests_there
     for _ in range(4):
         _decision(human, _request(worker, task))
     assert (walks(waiting), walks(of_task)) == one and one[0] == 1
+
+
+def test_a_page_of_tasks_reads_the_permission_records_once_and_answers_as_task_by_task(estate):
+    from claudlobby.plane import view
+    from claudlobby.task_queries import show_task
+
+    ctx, _conn, _worker, human, _task = _setup(estate)
+
+    def read(fetch):
+        with closing(view._ro_conn(db_file(ctx.root))) as conn:
+            asked = []
+            conn.set_trace_callback(asked.append)
+            answer = fetch(conn, "example", root=ctx.root)
+            return answer, sum("source_ref IN (SELECT value FROM json_each" in sql for sql in asked)
+
+    assert read(view._fetch_tasks)[1] == read(view._fetch_task_summary)[1] == 0, "nobody asked"
+    made = []
+    for size in (1, 10):
+        while len(made) < size:
+            task = tasks.admit(ctx, str(uuid4()), title=f"Task {len(made)}")
+            made.append((task, _request(ctx, task)))
+        for fetch in (view._fetch_tasks, view._fetch_task_summary):
+            assert read(fetch)[1] == 1
+    # Each task keeps its own answer: approved, declined, unproven, ended, and a second request.
+    _decision(human, made[0][1])
+    _decision(human, made[1][1], "decline")
+    lost = _decision(human, made[2][1])
+    (ctx.root / "state/requests" / ctx.fleet_uid / (lost.request_id + ".json")).unlink()
+    tasks.withdraw(ctx, str(uuid4()), made[3][0].task_id, reason="Not needed")
+    _request(ctx, made[4][0])
+    board, histories = read(view._fetch_tasks)
+    summary = read(view._fetch_task_summary)[0]
+    assert histories == 1 and summary["attention_count"] == board["attention_count"]
+    cards = {card["task_id"]: card for card in board["tasks"]}
+    assert [(cards[task.task_id]["permission_pending"], cards[task.task_id]["permission_incomplete"])
+            for task, _permission in made[:6]] == [(0, False), (0, False), (0, True), (0, False), (2, False), (1, False)]
+    with closing(view._ro_conn(db_file(ctx.root))) as conn:
+        for task, _permission in made:
+            alone = view._permission_attention(conn, ctx.root, show_task(conn, task.task_id, fleet_uid=ctx.fleet_uid))
+            card = cards[task.task_id]
+            assert (card["permission_pending"], card["permission_incomplete"]) == alone
 
 
 def test_older_requests_are_looked_at_once_and_only_for_one_with_no_answer(estate, monkeypatch):
