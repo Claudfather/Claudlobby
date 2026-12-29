@@ -22,8 +22,12 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
+from claudlobby.composer import compose_bot_conf
+from claudlobby.config import load_fleet
 from claudlobby.loader import parse_frontmatter
+from tests.conftest import make_paths
 
 REPO = Path(__file__).resolve().parents[1]
 NATIVE = REPO / "claudlobby" / "_runtime_scripts"
@@ -257,6 +261,39 @@ def test_a_listed_bot_author_is_kept_in_any_spelling(tmp_path, allowed):
         env={"ISSUE_INTAKE_TRUSTED_AUTHORS": f"someone-else, {allowed}"},
     )
     assert numbers(proc) == ([9] if allowed else [])
+
+
+_APP = {"slug": "fleet-bot", "bot_user_id": 7}
+_LISTED = "ISSUE_INTAKE_TRUSTED_AUTHORS"
+
+
+@pytest.mark.parametrize("defaults,bot,level,kept", [
+    pytest.param(_APP, {}, "", [9], id="the App alone"),
+    pytest.param(_APP, {"connectors": [{"github": {"login": "computer"}}]}, "", [9], id="a bot with another login"),
+    pytest.param(_APP, {}, "someone-else, app/other-app", [9, 10], id="a list in the team's .env"),
+    pytest.param(_APP, {"env": {_LISTED: "other-app[bot]"}}, "outside-user", [9, 10], id="a list of the bot's own"),
+    pytest.param(_APP, {"github_app": {"enabled": False}}, "", [], id="off for this bot"),
+    pytest.param({"orgs": ["example-org"]}, {}, "", [], id="an App without its name"),
+    pytest.param(None, {}, "someone-else, app/other-app", [10], id="no App"),
+])
+def test_an_issue_that_the_teams_own_app_filed_counts(tmp_path, defaults, bot, level, kept):
+    """As in a session: the team's .env first, then the bot's composed settings, then the intake. Another App's issue counts
+    only when a person listed it, and what a person listed is never lost."""
+    (tmp_path / "fleet.yaml").write_text(yaml.safe_dump({"fleet": {
+        "name": "crew", "manager": "writer", "service_prefix": "com.example.crew", "defaults": {"github_app": defaults},
+        "bots": {"writer": {"expertise": ["x"], **bot}}}}))
+    fleet = load_fleet(tmp_path / "fleet.yaml")[0]
+    (tmp_path / ".env").write_text(f'{_LISTED}="{level}"\n' if level else "")
+    (tmp_path / "bot.conf").write_text(compose_bot_conf(fleet.bots["writer"], fleet, make_paths(tmp_path)))
+    proc, _ = run(
+        tmp_path,
+        shell=f'set -a; . "{tmp_path}/.env"; . "{tmp_path}/bot.conf"; set +a; '
+              f'exec "{sys.executable}" "{INTAKE}" list --repo {SLUG} --json number',
+        issues=[issue(9, "fleet-bot[bot]", bot=True), issue(10, "other-app[bot]", bot=True), issue(11, "outside-user")],
+        roles={**ROLES, "other-app[bot]": "none"},
+        env={"BOT_DIR": str(tmp_path)},
+    )
+    assert sorted(numbers(proc)) == kept
 
 
 # --- the trust label -----------------------------------------------------------------

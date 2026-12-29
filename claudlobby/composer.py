@@ -1447,6 +1447,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
             pairs.append(f"{name}={src_type}:{src_repo}")
         lines.append(f"export FLEET_PLUGINS_MARKETPLACES={_shq(' '.join(pairs))}")
 
+    # The issue intake counts what the team's App filed as the team's own, whatever this bot signs in with (#3403). The App
+    # has a setting of its own: a person's list can stand in an .env level, and a list written here would take its place.
+    if bot.github_app and bot.github_app.slug:
+        lines.append(f"export ISSUE_INTAKE_TEAM_APP={_shq(bot.github_app.slug + '[bot]')}")
+
     # A well-formed anchored path (${FLEET_ROOT}/x, $BOT_DIR/y — anchor head, then
     # only path-safe segments) emits DOUBLE-quoted so the shell expands the
     # composer anchor at source time — mirrors the secret_files precedent below.
