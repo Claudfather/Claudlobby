@@ -2164,7 +2164,8 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
 
 #: What stands above the names that a person typed.
 NAMES_SAID = ("- **What people call you all:** People see the names below. Use them when you write to a person, "
-              "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
+              "and yours when you tell one who you are or sign a message: letter for letter, with every mark, also a dot at "
+              "the end. The short ones stay for everything else: commands, files, "
               "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
 
 
