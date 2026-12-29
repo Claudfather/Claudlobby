@@ -108,13 +108,13 @@ PY
 # print the source's branch it is compared with: the prepared one, or the default
 # branch when it was prepared from a commit or a tag. It borrows the
 # installation's objects, so the fetch brings only what is new and writes only
-# here. Exit 1: no usable record. Exit 2: the source did not answer.
+# here. Exit 1: the record or the installation's checkout cannot be read. Exit 2: the source did not answer.
 prepared_checkout() {
     local into="$1" code="$CLAUDLOBBY_INSTALLATION/src" source remote ref heads branch
     source=$(prepared_source) && [ -d "$code/.git" ] || return 1
     remote=${source%%$'\n'*} ref=${source#*$'\n'}
     ref=${ref#refs/heads/}
-    mkdir -p "$into" && git init --quiet "$into" 2>>"$LOG" || return 1
+    git init --quiet "$into" 2>>"$LOG" || return 1
     printf '%s\n' "$code/.git/objects" > "$into/.git/objects/info/alternates" || return 1
     git -C "$into" config remote.origin.url "$remote" || return 1
     # What it has already, so that the fetch does not bring the whole history.
@@ -149,8 +149,8 @@ if ! git -C "$CLAUDLOBBY_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
         unanswered=1
     elif [ "$rc" -ne 0 ]; then
         notify_currency "$name" "source_unknown" "unprepared" \
-            "$name on $host: the record of the source this installation came from cannot be read, so newer versions of it and of the tools beside it are not looked for — inspect claudlobby --root $CLAUDLOBBY_ROOT host update status"
-        log "[$name] SOURCE UNKNOWN (no usable preparation record in $CLAUDLOBBY_INSTALLATION) — nothing compared — ${_CURRENCY_OUTCOME:-suppressed}"
+            "$name on $host: the record of the source this installation came from, or its own checkout, cannot be read, so newer versions of it and of the tools beside it are not looked for — inspect claudlobby --root $CLAUDLOBBY_ROOT host update status"
+        log "[$name] SOURCE UNKNOWN (no usable preparation.json or src in $CLAUDLOBBY_INSTALLATION) — nothing compared — ${_CURRENCY_OUTCOME:-suppressed}"
         exit 0
     fi
 fi
