@@ -33,12 +33,12 @@ KNOWN_MODELS: frozenset[str] = frozenset(
         "sonnet",
         "haiku",
         "opusplan",
-        # Full model IDs. The 5.6 ones are from platform.claude.com/docs/en/
-        # models/overview (read 2026-12-29): opus and sonnet resolve to these
-        # models from Claude Code 2.1.354, but its page names no 5.6 ID ...
+        # Full model IDs. 5.6, from platform.claude.com/docs/en/models/overview
+        # (read 2026-12-29). opus and sonnet resolve to these models from Claude
+        # Code 2.1.354; its page names no 5.6 ID.
         "claude-opus-5-6",
         "claude-sonnet-5-6",
-        # ... the ones it does name for the current models, ...
+        # The current models' IDs that the Claude Code page names, ...
         "claude-opus-5-5",
         "claude-haiku-5-5",
         "claude-fable-5-2",
