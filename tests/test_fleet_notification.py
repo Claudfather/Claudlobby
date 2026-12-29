@@ -2,15 +2,16 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
+import inspect
 import shlex
 from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import fleet_notification as operation
+from claudlobby import fleet_notification as operation, message_transport
 from claudlobby.command_result import CommandFailure, execute
 from claudlobby.commands import fleet_notify
-from claudlobby.composer import compose_fleet_timers
+from claudlobby.composer import _JOB_FAILED_TIMEOUT_S, compose_fleet_timers
 from claudlobby.config import FLEET_PULSE_ENV_KEYS, FleetPulseConfig, load_fleet
 from claudlobby.plane.emit_api import validate_item
 from claudlobby.plane.migrations import DowngradeError
@@ -461,6 +462,35 @@ def test_a_manager_only_notice_reaches_the_lead_and_never_the_owners_chat(privat
     assert (result.telegram.status, result.telegram.reason) == ("unconfigured", "not_requested")
     assert "Your team is back." in (context.paths.root / "manager-capture").read_text()
     assert not (context.paths.root / "telegram-capture").exists()
+
+
+def _times_given(notify) -> dict[str, float]:
+    """How many seconds each channel of this alert was given."""
+    given = {}
+
+    def run(command, *, input, env, timeout):
+        given[command[9]] = timeout
+        return SimpleNamespace(returncode=0, stdout=b"recording-alert-v1\tsubmitted\t1\n")
+    notify(run)
+    return given
+
+
+def test_an_alert_gives_the_managers_pane_the_time_of_an_ordinary_message(private_alert):  # noqa: F811
+    context, package, manager, tier = private_alert
+    given = _times_given(lambda run: send_fleet_notification(
+        context, package, manager, message="FLEET ALERT [test]: check", event="test", request_id=REQUEST, at=AT,
+        trusted_tiers=tier, runner=run))
+    ordinary = inspect.signature(message_transport.send).parameters["timeout"].default
+    assert given == {"manager": pytest.approx(ordinary, abs=2), "telegram": pytest.approx(8, abs=2)}
+    # The unit that sends a failed job's alert must live long enough for both.
+    assert sum(given.values()) < _JOB_FAILED_TIMEOUT_S
+
+
+def test_the_alert_of_a_failed_recording_keeps_its_own_time(private_alert):  # noqa: F811
+    context, package, manager, tier = private_alert
+    given = _times_given(lambda run: notify_recording_degraded(
+        context, package, manager, request_id=REQUEST, component="message", at=AT, trusted_tiers=tier, runner=run))
+    assert given == {"manager": pytest.approx(8, abs=2), "telegram": pytest.approx(8, abs=2)}
 
 
 REPLY = "a made-up reply"

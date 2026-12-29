@@ -51,8 +51,9 @@ class _Box:
     press stands in for message_transport.press_held_enter (the native look),
     receipt for message_queries.receipt, which reads what the receiver submitted."""
 
-    def __init__(self, *, needs=1, verdict="text", match="text", before="empty"):
+    def __init__(self, *, needs=1, verdict="text", match="text", before="empty", comes_with=None):
         self.needs, self.verdict, self.match, self.before = needs, verdict, match, before
+        self.comes_with = comes_with  # the receipt is late: only this read of it finds it
         self.enters, self.expects, self.befores, self.waits = 0, [], [], []
 
     @property
@@ -81,7 +82,8 @@ class _Box:
         sender = MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid)
         peer = ctx.bots["worker"]
         recipient = MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid)
-        if self.submitted:
+        came = self.submitted if self.comes_with is None else len(self.waits) >= self.comes_with
+        if came:
             return ReceiptObservation(message_id, str(ctx.root), sender, recipient, "received",
                                       "delivered", 0, None, None)
         return ReceiptObservation(message_id, str(ctx.root), sender, recipient, "missing",
@@ -164,6 +166,49 @@ def test_no_enter_when_the_box_is_busy_menued_or_holds_other_text(active, monkey
     repair = out["data"]["enter_repair"]
     assert repair["pressed"] == 0 and repair["attempts"][0]["verdict"] == verdict
     assert repair["recording"] == "not_requested"
+
+
+@pytest.mark.parametrize("verdict", ["busy", "not-held"])
+def test_a_message_that_has_left_the_box_gets_a_second_wait_for_its_receipt(active, monkeypatch, capsys, verdict):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(verdict=verdict, comes_with=2)
+    _held(monkeypatch, box)
+    out = _send(capsys, root, expected=0)
+    assert out["data"]["delivery"] == "received"
+    assert box.waits == [10, 12] and box.enters == 0 and len(box.expects) == 1
+    repair = out["data"]["enter_repair"]
+    assert (repair["pressed"], repair["recording"]) == (0, "not_requested")
+    assert [look["verdict"] for look in repair["attempts"]] == [verdict]
+
+
+def test_a_message_that_leaves_the_box_with_the_first_enter_gets_it_too(active, monkeypatch, capsys):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(comes_with=3)
+    _held(monkeypatch, box)
+    out = _send(capsys, root, expected=0)
+    assert out["data"]["delivery"] == "received"
+    assert box.enters == 1 and len(box.expects) == 2
+    # As long as two Enters take, and no longer: the time a send from another computer gets counts on it.
+    assert box.waits == [10, 12, 12]
+
+
+@pytest.mark.parametrize("verdict", sorted(message_transport._VERDICTS - {"text", "chip", "tail"}))
+def test_only_a_message_that_has_left_the_box_is_waited_for_again(verdict):
+    waits, looks = [], []
+    missing = SimpleNamespace(receipt_observation="missing")
+
+    def press(package, destination, **options):
+        looks.append(options)
+        return SimpleNamespace(verdict=verdict, pressed=False, match=None, reason=None)
+
+    repair, observed = message_operations.repair_held_delivery(
+        SimpleNamespace(peer_destination=None), None, "msg_" + "e" * 32, first=missing, press=press,
+        observe=lambda wait: waits.append(wait) or missing,
+        record=lambda *args: pytest.fail("no Enter was pressed, so there is nothing to record"))
+    assert waits == ([message_operations._REPAIR_RECHECK_S] if verdict in ("busy", "not-held") else [])
+    assert len(looks) == 1 and repair.pressed == 0 and observed is missing
 
 
 def test_no_look_while_the_receipt_proof_is_still_queued(active, monkeypatch, capsys):
@@ -707,6 +752,7 @@ class _Repeated:
         self.root, host = active
         self.capsys, self.sends, self.befores, self.look = capsys, [], [], None
         self.received, self.waits = False, []
+        self.comes_with = None  # the receipt is late: only this read of it finds it
         self.outcomes = [TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)] * 2
         self.native_look = message_transport.press_held_enter
         monkeypatch.setattr(message_transport, "read_box", self.read_box)
@@ -762,7 +808,8 @@ class _Repeated:
         return ReceiptObservation(message_id, str(ctx.root),
                                   MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid),
                                   MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid),
-                                  *(("received", "delivered", 0, None, None) if self.received else
+                                  *(("received", "delivered", 0, None, None)
+                                    if self.received or len(self.waits) == self.comes_with else
                                     ("missing", "unconfirmed", 8, "timeout", None)))
 
     def run(self, *more, expected=5):
@@ -797,7 +844,16 @@ def test_without_that_receipt_it_looks_at_the_box_again_and_names_the_reason(way
     said = asked.run()
     assert (said["transport"], said["notification" if way == "report" else "delivery"]) == ("unknown", "unknown")
     assert said["reason" if way == "assignment-delivery" else "transport_reason"] == UNSEEN
-    assert asked.waits == [10] and asked.befores == ["empty"]
+    assert asked.waits == [10, 12] and asked.befores == ["empty"]
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_a_late_receipt_counts_once_the_text_has_left_the_box(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.comes_with = 2
+    said = asked.run(expected=0)
+    assert said["notification" if way == "report" else "delivery"] == "received"
+    assert asked.waits == [10, 12] and asked.befores == ["empty"] and len(asked.sends) == 1
 
 
 @pytest.mark.parametrize("way", _WAYS)
