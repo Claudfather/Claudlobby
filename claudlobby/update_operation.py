@@ -932,16 +932,18 @@ def _led_from_now(record):
     return {"fleet": edit["fleet"], "lead": edit["name" if joined else "lead"], "was": edit["was"], "joined": joined}
 
 
-def _new_lead(store, record, led, declared):
+def _new_lead(store, record, led, fleet):
     """What the bot that leads from now on reads first: that it does, and how much work is open. ``led`` is
-    ``_led_from_now``, ``declared`` the team. Without the record of the work, only the first."""
+    ``_led_from_now``, ``fleet`` its team as declared. Without the record of the work, only the first."""
     from .lead_edit import open_work
     from .planned_restart import called, first_lead, new_lead
-    says, was = first_lead if led["joined"] else new_lead, led["was"]
+    says = first_lead if led["joined"] else new_lead
+    was = led["was"]
     try:
         team = record["candidate_config"]["identities"]["fleets"][led["fleet"]]
         with closing(connect_ro(db_file(store.root))) as conn:
-            return says(was, open_work(conn, team["fleet_uid"], team["bots"][led["lead"]], team["bots"][was]), called(declared, was))
+            work = open_work(conn, team["fleet_uid"], team["bots"][led["lead"]], team["bots"][was])
+        return says(was, work, called(fleet, was))
     except Exception as exc:
         print(f"held-messages: the open work was not read ({type(exc).__name__})", file=sys.stderr, flush=True)
         return says(was, None)
