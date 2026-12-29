@@ -188,7 +188,7 @@ def test_manager_checkin_states_its_money_category():
     row = sw.by_key("manager-checkin")
     assert row.polarity == sw.OPT_IN
     assert row.why_opt_in.strip()
-    assert "one manager turn per idle beat" in row.why_opt_in
+    assert "a manager turn for each /checkin sent" in row.why_opt_in
     # `what` now NAMES the leaf-manager condition, not just "an idle manager
     # the compose equipped" — the equipment is no longer something a fleet
     # had to hand-declare to get.
