@@ -709,7 +709,9 @@ def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active,
 
     def listed(*argv):
         assert main(["--root", str(root), "task", "list", *argv]) == 0
-        return {line.split("\t")[0]: line for line in capsys.readouterr().out.splitlines()}
+        *rows, also = capsys.readouterr().out.splitlines()
+        assert also == "The record also has 1 issue (--json)."  # wi_two's
+        return {line.split("\t")[0]: line for line in rows}
 
     since = "since 2026-08-31 20:00 EDT"
     unheld = "since —\tdue —\tKeep my title"
@@ -1215,6 +1217,34 @@ def test_an_empty_task_list_claims_no_none_where_a_part_could_not_be_read(active
     unjudged("two")
     assert _listed(capsys, root, "--state", "blocked") == [
         "No task in fleet example matches --state blocked. The record also has 2 issues (--json)."]
+
+
+def test_a_task_list_with_tasks_also_says_that_the_record_has_issues(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+    with conn:
+        for name in ("first", "second"):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_first", "wi_first", fleet_uid=fleet_uid)
+        conn.execute("UPDATE assignments SET assignee_uid=?", (worker,))
+    shown = _listed(capsys, root)
+    assert [line.split("\t")[0] for line in shown] == ["wi_first", "wi_second"]  # a clean record: tasks only
+
+    with conn:  # a finish written by a version nobody knows: this task's state can't be told
+        _task(conn, "wi_odd", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_odd", "wi_odd", fleet_uid=fleet_uid)
+        _event(conn, "wi_odd", "asg_odd", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps({"summary": "Done."}))
+        conn.execute("UPDATE events SET emitter='claudlobby.tasks.v9' WHERE work_item_id='wi_odd'")
+    also = "The record also has 1 issue (--json)."
+
+    assert _listed(capsys, root) == [*shown, also]
+    assert _listed(capsys, root, "--bot", "worker") == [shown[0], also]  # the whole team's, whatever the filter
+    cursor = _call(capsys, root, "task", "list", "--limit", "1")["data"]["next_cursor"]
+    assert _listed(capsys, root, "--limit", "1") == [shown[0], also, f"next_cursor: {cursor}"]
+    assert _listed(capsys, root, "--limit", "1", "--cursor", cursor) == [shown[1], also]
+    assert _listed(capsys, root, "--merged") == [
+        "Tasks on this page: 2. With a pull request: 0. This is the last page.", also]
 
 
 def test_an_empty_task_list_prints_the_json_and_exit_status_it_did(active, capsys):

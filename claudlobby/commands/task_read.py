@@ -413,17 +413,18 @@ def _read(args) -> CommandOutput:
                 if moment is not None:
                     data.update(as_of=moment, record_starts=record_starts)
                 lines = _list_lines(conn, page.items, bindings["bots"], moment)
+                # The whole team's, on every page: a task that can't be resolved is in no state's list.
+                issues = len(page.issues)
+                also = (f"The record also has {issues} issue{'' if issues == 1 else 's'} (--json).",) if issues else ()
                 if args.merged:
                     from ..review_queries import task_report_pr_urls
                     pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                                for task in page.items}
-                elif page.next_cursor:
-                    lines += (f"next_cursor: {page.next_cursor}",)
-                elif not lines:
-                    none, issues = _none_listed(args, destination.fleet.name), len(page.issues)
-                    if issues:  # a task that can't be resolved is in no state's list
-                        none += f" The record also has {issues} issue{'' if issues == 1 else 's'} (--json)."
-                    lines = (none,)
+                else:
+                    lines = lines + also if lines else (
+                        " ".join((_none_listed(args, destination.fleet.name), *also)),)
+                    if page.next_cursor:
+                        lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
                 from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
                 task = show_task(conn, args.task_id, fleet_uid=bindings["fleet_uid"], prefix=True)
@@ -464,7 +465,7 @@ def _read(args) -> CommandOutput:
             lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
                            for pr in outcomes)
         elif args.public_command == "task.list" and args.merged:
-            lines = _keep_merged(data, page.items, lines, pr_urls)
+            lines = _keep_merged(data, page.items, lines, pr_urls) + also
             if page.next_cursor:
                 lines += (f"next_cursor: {page.next_cursor}",)
         selected.check(destination.paths.root, package=destination.paths.package,
