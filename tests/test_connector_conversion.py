@@ -224,9 +224,9 @@ def test_claudlobby_update_compares_what_is_published_and_writes_no_file(case, m
         assert record["needs_yes"] is True
     else:
         assert _files(case, record, other) == {} and "needs_yes" not in record
-        assert _said(record, case.root) == " ".join(
-            f"<data root>/{name} keeps its two lists, `mcp:` and `integrations:`. Both forms are read."
-            for name in ("fleet.yaml", "local/other/fleet.yaml"))
+        # The other file's edit waits, so nothing is said of its lists.
+        assert _said(record, case.root) == (
+            "<data root>/fleet.yaml keeps its two lists, `mcp:` and `integrations:`. Both forms are read.")
     assert asked.asked == 0 and {path: path.read_bytes() for path in files} == files
     with pytest.raises(PlanError, match="software updates cannot write declarations"):
         _published(case, published_review=record["publication_basis"], rewritten={case.paths.fleet_yaml: (b"", b"")})
@@ -648,21 +648,17 @@ def test_a_file_saved_while_the_bots_go_down_is_an_edit_that_waits(monkeypatch):
     assert path.with_name("fleet.yaml.before-connectors").read_bytes() == edited
 
 
-@pytest.mark.parametrize("answer", [None, "no", "yes, and then cut off"])
-def test_until_the_question_is_settled_no_command_takes_a_later_version(monkeypatch, capsys, answer):
+def test_until_the_question_is_settled_no_command_takes_a_later_version(monkeypatch, capsys):
+    """Not after no answer, a no, or a yes that was cut off. With the yes, the update goes through."""
     case, path, before = _on_a_computer(monkeypatch, "integrations: linear")
     stands, config, states = read_update(case.installation), _config(case), dict(case.native.states)
     case.later = case.add_target()
-    if answer == "yes, and then cut off":
-        def cut(*_args, **_options):
-            raise KeyboardInterrupt
-        _asks(monkeypatch, "yes")
-        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
-            patch.setattr(updater, "prepare_application_operation", cut)
-            updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
-        code, said = _update(case, monkeypatch, capsys, "--json")
-        assert (code, json.loads(said)["reason"]) == (7, "another_request")
-    else:
+
+    def nothing_changed():
+        assert _config(case) == config and case.native.states == states and path.read_bytes() == before
+        assert not path.with_name("fleet.yaml.before-connectors").exists()
+
+    for answer in (None, "no"):
         _asks(monkeypatch, answer)
         with pytest.raises(UpdateError) as caught:
             updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
@@ -674,22 +670,34 @@ def test_until_the_question_is_settled_no_command_takes_a_later_version(monkeypa
         assert code == 6 and asked.asked == 0 and said.startswith(
             f"The update to {case.later} needs your yes: one list, `connectors:`, in local/web-app/fleet.yaml would change ")
         assert "for web-app/" in said and "run claudlobby host update apply in a terminal on this computer." in said
-        code, said = _update(case, monkeypatch, capsys, "--json")
-        assert (code, json.loads(said)["reason"]) == (6, "needs_yes")
         _closed(case, stands)
-        notes = [json.loads(note.read_text()) for note in (case.root / "state/closed-updates").glob("*.json")]
-        assert len(notes) == 3 and all(note["needs_yes"] for note in notes)
-    assert _config(case) == config and case.native.states == states and path.read_bytes() == before
-    assert not path.with_name("fleet.yaml.before-connectors").exists()
-    if answer is None:
-        def fails(*_args):
-            raise PlanError("something is wrong")
-        monkeypatch.setattr(conversion, "_both", fails)
-        code, said = _update(case, monkeypatch, capsys, "--json")
-        assert (code, json.loads(said)["reason"]) == (6, "settings_unknown")
-        assert "The reason: something is wrong." in _view(case)["closed"]["message"]
-        return _closed(case, stands)
-    _asks(monkeypatch, None if answer == "yes, and then cut off" else "yes")
+        nothing_changed()
+    code, said = _update(case, monkeypatch, capsys, "--json")
+    assert (code, json.loads(said)["reason"]) == (6, "needs_yes")
+    notes = [json.loads(note.read_text()) for note in (case.root / "state/closed-updates").glob("*.json")]
+    assert len(notes) == 5 and all(note["needs_yes"] for note in notes)
+
+    def fails(*_args):
+        raise PlanError("something is wrong")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conversion, "_both", fails)
+        code, said = _update(case, patch, capsys, "--json")
+    assert (code, json.loads(said)["reason"]) == (6, "settings_unknown")
+    assert "The reason: something is wrong." in _view(case)["closed"]["message"]
+    _closed(case, stands)
+
+    def cut(*_args, **_options):
+        raise KeyboardInterrupt
+
+    _asks(monkeypatch, "yes")
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(updater, "prepare_application_operation", cut)
+        updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
+    code, said = _update(case, monkeypatch, capsys, "--json")
+    assert (code, json.loads(said)["reason"]) == (7, "another_request")
+    nothing_changed()
+    _asks(monkeypatch, None)  # The yes is kept.
     assert _apply_to(case, case.later)["phase"] == "done" and path.read_bytes() == rewritten(before, lambda _name: True) != before
     assert "You said yes to what that changed." in updater._settings_files(read_update(case.installation))
 

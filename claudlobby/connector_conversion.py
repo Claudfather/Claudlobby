@@ -34,6 +34,8 @@ from .connector_lists import CannotRewrite, rewritten
 from .git_update import UpdateError, _named
 from .plain_words import visible
 
+#: How the reason begins when the comparison can't be made. ``claudlobby update`` tells its closing from others by it.
+UNTOLD = "nobody can tell whether one list, `connectors:`"
 _STAYS = "this computer stays on its version and gets no later updates, security fixes included"
 
 
@@ -77,7 +79,7 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
         except (ConfigInputChanged, LevelUnopened):
             raise
         except PlanError as exc:
-            raise UpdateError(f"nobody can tell whether one list, `connectors:`, in {names} changes something for a bot. "
+            raise UpdateError(f"{UNTOLD}, in {names} changes something for a bot. "
                               f"Until that can be told, {_STAYS}. The reason: " + " ".join(str(exc).split())) from None
         if basis:
             if was != now:
@@ -85,7 +87,10 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
                 store.save(record)
                 raise UpdateError(f"one list, `connectors:`, in {names} would change {_for_whom(store, teams, was, now)}. "
                                   "To see it and answer, run claudlobby host update apply in a terminal on this computer.")
-            record["lists_kept"] = {**kept, **dict.fromkeys(map(str, files))}
+            # A file with an edit that waits can have other lists by now, and the update names it as waiting.
+            kept.update((str(path), None) for path, (old, _new) in files.items() if path.read_bytes() == old)
+            if kept:
+                record["lists_kept"] = kept
             return {}
         if was == now or _agreed(store, record, files, names, was, now):
             return files

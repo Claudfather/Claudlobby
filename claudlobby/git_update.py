@@ -7695,7 +7695,8 @@ def _software_cli(installation, argv):
             return result("incomplete", 6, "Check the previous worker outcome.",
                           "inspect", reason="outcome_unverified")
         closed = _read_closed(installation.data_root / "state", args.expected_request)
-        if closed and "`connectors:`" in closed["reason"]:  # what the one list would change, or why nobody can tell
+        from .connector_conversion import UNTOLD
+        if closed and (closed.get("needs_yes") or UNTOLD in closed["reason"]):
             return result("refused", 6, _closed_words(closed), "retry_after_resolution",
                           reason="needs_yes" if closed.get("needs_yes") else "settings_unknown")
         if "tested version" in str(error):
