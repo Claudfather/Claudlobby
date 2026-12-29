@@ -12,6 +12,7 @@ import sqlite3
 from ..command_result import CommandFailure, CommandOutput
 from ..finished_tasks import shortened
 from ..plain_words import visible
+from .task_read import _recorded_clock
 
 
 def _since(raw: str | None) -> str | None:
@@ -101,39 +102,22 @@ def _words(row: dict, limit: int | None = None) -> str:
     return visible(summary)
 
 
-def _clock():
-    """A recorded time as a person reads it: in this computer's zone, as `task list` writes one."""
-    from ..plain_words import local_zone, when
-    from ..plane.time import instant_key
-
-    try:
-        zone = local_zone()
-    except (OSError, ValueError):
-        zone = timezone.utc
-
-    def clock(recorded: str | None) -> str:
-        key = instant_key(recorded) if recorded else None
-        if key:
-            try:
-                return when(datetime.fromisoformat(key.replace("Z", "+00:00")), zone)
-            except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
-                pass
-        return visible(recorded) or "—"
-
-    return clock
+def _at(clock, recorded: str | None) -> str:
+    """A recorded time as ``clock`` writes it, and a dash where none is recorded."""
+    return clock(recorded) if recorded else "—"
 
 
 def _columns(row: dict, clock) -> tuple[str, ...]:
     """What a report's line starts with, here and in the inbox: ID, author, status and time."""
     return (visible(row["message_id"]), visible(row["author"]), visible(row["status"] or "unknown"),
-            clock(row.get("occurred_at")))
+            _at(clock, row.get("occurred_at")))
 
 
 def _line(row: dict, clock=None) -> str:
     """A report, tab-separated: ID, author, status, time, task, pull request and the whole summary."""
     task = row.get("task_id") or row.get("historical_task_reference")
     link = (row.get("evidence") or {}).get("pr_url")
-    return "\t".join((*_columns(row, clock or _clock()), visible(task) or "—", visible(link) or "—", _words(row)))
+    return "\t".join((*_columns(row, clock or _recorded_clock()), visible(task) or "—", visible(link) or "—", _words(row)))
 
 
 def _nothing(args, fleet: str) -> str:
@@ -152,7 +136,7 @@ def _nothing(args, fleet: str) -> str:
 def _page_lines(args, fleet: str, items: list, next_cursor: str | None, ack_cursor: str | None) -> tuple[str, ...]:
     """A page as text: its reports or that there are none, whether more follow, and, only where the page
     may be acknowledged, how. That acknowledgement reaches no report this read has not shown."""
-    clock = _clock()
+    clock = _recorded_clock()
     lines = tuple(_line(item, clock) for item in items) or (_nothing(args, fleet),)
     if next_cursor:
         again = ", or, once you have acknowledged, run the read again without one." if ack_cursor else ""

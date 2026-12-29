@@ -42,8 +42,8 @@ def dispatch(args) -> CommandOutput:
     from ..task_queries import TaskQueryError, read_instructions
     from ..task_state import TaskStateError
     from ..waiting_messages import message_ids
-    from .report_read import _clock, _columns, _words, _item as report_item
-    from .task_read import _list_lines, _task_page
+    from .report_read import _at, _columns, _words, _item as report_item
+    from .task_read import _list_lines, _recorded_clock, _task_page
 
     release_id = None
     try:
@@ -180,7 +180,7 @@ def dispatch(args) -> CommandOutput:
                 f"{f' event={issue.event_id}' if issue.event_id else ''}"
                 f"\t{'blocking' if issue.blocking else 'nonblocking'}"
                 for issue in page.issues)
-        clock = _clock()
+        clock = _recorded_clock()
         lines += tuple("report " + "\t".join((*_columns(row, clock), _words(row, SUMMARY))) for row in reports)
         lines += tuple(
             f"task escalation {row['task_id']}\tassignment={row['assignment_id'] or '-'}"
@@ -190,7 +190,7 @@ def dispatch(args) -> CommandOutput:
         lines += tuple(f"answer to {row['question_id']}\ttask={row['task_id']}\tsaved; "
                        + _ON_ITS_WAY.get(row["waits_for"], _ON_ITS_WAY[row["notified"]]).format(bot=row["bot"]) for row in on_their_way)
         lines += tuple(f"workstream wait {row['id']}\ton={visible(row['waiting_on']) or 'unknown'}"
-                       f"\tsince {clock(row['blocked_at'])}\tnote={visible(row['note'])}" for row in waits)
+                       f"\tsince {_at(clock, row['blocked_at'])}\tnote={visible(row['note'])}" for row in waits)
         lines += tuple(f"inbox {item.field} {item.mode}: {item.reason}" for item in degraded)
         if page.next_cursor:
             lines += (f"next_cursor: {page.next_cursor}",)
