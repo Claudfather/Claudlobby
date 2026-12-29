@@ -203,10 +203,7 @@ def test_a_finished_record_that_is_not_settled_is_not_looked_at(newest):
         record["config_committed"] = False
         store.save(record)
     assert not updater._pending(record) and record["target"] == newest.newest
-    dispatched = list(newest.dispatches)
-    with pytest.raises(updater.UpdateError, match="publication cannot be verified"):
-        _apply(newest)
-    assert newest.dispatches == dispatched
+    assert _apply(newest)["job"] == {"dispatch": "started"}
     assert newest.looks == []
 
 

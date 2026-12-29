@@ -178,7 +178,7 @@ def test_another_commit_closes_one_that_was_cut_off_and_starts(tmp_path, monkeyp
     result = updater.apply_or_continue(case.installation, target=other, from_prepared_remote=True)
     assert result["job"] == {"dispatch": "started"}
     record = read_update(case.installation)
-    assert record["update_intent"] == "software"
+    assert "update_intent" not in record and record["require_clean"] is True
     assert (record["target"], record["phase"]) == (other, "quiesce") and record["request_id"] != stood
     assert f"The stopped update to {later} is closed." in capsys.readouterr().err
     # The closed one still answers for itself.
