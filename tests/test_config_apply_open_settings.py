@@ -46,17 +46,20 @@ def _gone():
 class _Team:
     """A computer whose one team runs, with ``engineer`` set up as given."""
 
-    def __init__(self, tmp_path, monkeypatch, capsys, **engineer):
+    def __init__(self, tmp_path, monkeypatch, capsys, folder=None, **engineer):
         self.monkeypatch, self.capsys = monkeypatch, capsys
         self.case = case = _computer(tmp_path, monkeypatch, owner="on")
         _reads_the_levels(monkeypatch)
-        (path, raw), = _team(case).items()
+        raw, = _team(case).values()
         data = yaml.safe_load(raw)
         data["fleet"]["bots"]["engineer"].update(engineer)
-        _start(case, {path: yaml.safe_dump(data).encode()})
+        self.file = folder / "fleet.yaml" if folder else case.root / FILE
+        if folder:
+            folder.mkdir(parents=True)
+        _start(case, {str(self.file): yaml.safe_dump(data).encode()})
         assert updater.healthy_done(case.run_job())
         self.later, _ = _recorded_source(case, tmp_path)
-        self.file, self.runs = case.root / FILE, list(case.dispatches)
+        self.runs = list(case.dispatches)
         case.trace.clear()
         stage = updater._application_stage
 
@@ -121,7 +124,7 @@ class _Team:
 
 @pytest.fixture
 def team(tmp_path, monkeypatch, capsys):
-    return lambda **engineer: _Team(tmp_path, monkeypatch, capsys, **engineer)
+    return lambda **options: _Team(tmp_path, monkeypatch, capsys, **options)
 
 
 def test_a_flag_in_use_already_does_not_hold_back_another_edit(team):
@@ -156,10 +159,24 @@ def test_an_edit_that_brings_one_names_it_and_goes_through_on_a_yes(team, engine
     own.write_text(json.dumps({"mine": {"command": "python3", "args": ["${FLEET_ROOT}/private-words.py"]}}))
     at.edit(**engineer)
     code, review = at.apply()
-    assert code == 6 and review["outcome"] == "review_needed", review
+    assert code == 6 and review["outcome"] == "review_needed", review.get("why")
     assert review["gaps"] == [row] and "words" not in json.dumps(review)
     code, said = at.text()
     assert _line(row) in said and "words" not in said
+    at.approved(review)
+
+
+def test_a_team_kept_elsewhere_is_named_by_its_whole_path(team, tmp_path):
+    """No command starts a team outside the data folder. A computer that was converted can have one."""
+    at = team(folder=tmp_path / "vault/web-app")
+    own = at.file.parent / "library/mcp/mine.json"
+    own.parent.mkdir(parents=True)
+    own.write_text(json.dumps({"mine": {"command": "python3", "args": ["${FLEET_ROOT}/own.py"]}}))
+    at.edit(connectors=["mine"], extra_flags=FLAGS)
+    code, review = at.apply()
+    assert code == 6 and review["outcome"] == "review_needed", review.get("why")
+    assert review["gaps"] == [_row("connector mine", "new", "own_program", file=str(own)),
+                              _row("extra_flags", "new", "can_change_start", file=str(at.file))]
     at.approved(review)
 
 
