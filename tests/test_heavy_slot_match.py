@@ -311,6 +311,86 @@ class TestTheWrappersOwnCheck:
         assert not hs.heavy_family(argv)
 
 
+#: A type check or a lint (#2043): the slot runs it for somebody who asks, and the hook sends none.
+ASKED = [
+    "tsc",
+    "tsc --noEmit",
+    "tsc --build --force",
+    "./node_modules/.bin/tsc -p tsconfig.json",
+    "vue-tsc --noEmit",
+    "eslint .",
+    "eslint --fix src/a.ts",
+    "next lint",
+    "next lint --dir src",
+    "npx tsc --noEmit",
+    "npx eslint@9 .",
+    "npm exec -- tsc --noEmit",
+    "pnpm tsc",
+    "pnpm exec eslint .",
+    "yarn tsc --noEmit",
+    "yarn dlx eslint .",
+    "npm run lint",
+    "npm run lint:fix",
+    "npm run check-types -- --pretty",
+    "npm run typecheck -w packages/a",  # npm's own option: the workspace, no watcher
+    "pnpm lint",
+    "pnpm -r run typecheck",
+    "pnpm type-check:app",
+    "yarn lint",
+    "yarn run type-check",
+    "timeout 600 tsc --noEmit",
+    "env CI=1 npx eslint .",
+]
+NEITHER = [
+    # a watcher never ends, so it would keep the slot
+    "tsc --watch",
+    "tsc -w",
+    "tsc -Watch",
+    "npx vue-tsc --noEmit -w",
+    "npm run lint:watch",
+    "npm run typecheck -- --watch",
+    "npm run typecheck -- -w",
+    "pnpm typecheck -w",
+    # a question about the tool, or a project set up
+    "tsc --version",
+    "tsc -v",
+    "tsc --help",
+    "tsc --INIT",
+    "tsc --showConfig",
+    "eslint -h",
+    "eslint --init",
+    "eslint --print-config a.js",
+    "eslint --print-config=a.js",
+    "next lint --help",
+    "npm run lint -- --version",
+    # a name that does not say what it runs
+    "svelte-check",
+    "biome check .",
+    "npm run check",
+    "npm run verify",
+    "npm run linter",
+    "pnpm lint-staged",
+    # a shell or a privilege runner
+    "bash -c tsc",
+    "sudo eslint .",
+]
+
+
+@pytest.mark.parametrize("command", ASKED)
+def test_a_type_check_or_a_lint_is_accepted_when_asked(hs, command):
+    assert hs.heavy_family(command.split())
+
+
+@pytest.mark.parametrize("command", NEITHER)
+def test_a_watcher_a_question_or_an_unknown_name_is_refused(hs, command):
+    assert not hs.heavy_family(command.split())
+
+
+@pytest.mark.parametrize("command", ASKED + NEITHER)
+def test_the_hook_leaves_a_type_check_or_a_lint_alone(hs, command):
+    assert hs.gate(command, "W") is None
+
+
 # --- ravi #2015: the wrapper path may need quoting (a space or a single quote) ---
 
 import os      # noqa: E402
