@@ -286,7 +286,7 @@ def test_no_two_interval_units_on_the_host_start_in_the_same_second(host):
         for unit, lines in _interval_units(directory)
     ]
     host_jobs = [unit for unit, _ in _interval_units(timers["host"])]
-    assert host_jobs == ["claudlobby-host-health-check", HOST_PROBE]
+    assert host_jobs == ["claudlobby-disk-monitor", "claudlobby-host-health-check", HOST_PROBE]
     assert len(units) == 4 * len(EXPECTED) + len(host_jobs), [unit for unit, _ in units]
     for unit, lines in units:
         for second in _seconds_of_minute(_value(lines, "OnCalendar")):
@@ -409,16 +409,18 @@ def test_launchd_keeps_its_interval_and_has_no_slot(host):
 @pytest.mark.parametrize(
     "job,seconds,timer",
     [
-        # The host's 12 s band begins at :48. Its three jobs share it, the probe first.
-        ("host-health-check", 3600, ["OnCalendar=*-*-* *:19:56 UTC"]),
+        # The host's 12 s band begins at :48. Its four jobs share it, the probe first.
+        ("host-health-check", 3600, ["OnCalendar=*-*-* *:19:57 UTC"]),
+        # Early in the hour, so that what it measures once a day after 05:00 begins before the jobs of 05:15 on.
+        ("disk-monitor", 3600, ["OnCalendar=*-*-* *:05:54 UTC"]),
         # Two computers share the vault's remote, and a slot tells only one computer's units apart.
-        ("vault-sync", 900, ["OnCalendar=*-*-* *:04/15:52 UTC", "RandomizedDelaySec=120"]),
+        ("vault-sync", 900, ["OnCalendar=*-*-* *:04/15:51 UTC", "RandomizedDelaySec=120"]),
     ],
 )
 def test_the_host_jobs_that_repeat_within_a_day_do_so_on_both_systems(
     tmp_path, monkeypatch, job, seconds, timer
 ):
-    """launchd takes one time of day from a `schedule`, so with one these two ran there once a day."""
+    """launchd takes one time of day from a `schedule`, so with one these would run there once a day."""
     policy = tmp_path / "system.yaml"
     policy.write_text("host: {jobs: {vault-sync: {enroll: true}}}\n")
     monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(policy))

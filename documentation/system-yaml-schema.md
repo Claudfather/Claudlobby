@@ -210,7 +210,7 @@ the rendered table all read it that way.
 | `plane-prune` | `*-*-* 05:15:00` | true | 600s | *(absent — enrolled)* |
 | `plane-expire` | `*-*-* 05:30:00` | true | 600s | *(absent — enrolled)* |
 | `plane-host-probe` | every 60s | — | — | *(absent — enrolled)* |
-| `disk-monitor` | `*-*-* 05:00:00` | true | 600s | *(absent — enrolled)* |
+| `disk-monitor` | every 3600s | — | — | *(absent — enrolled)* |
 | `fleet-memory-check` | `*-*-* 05:30:00` | true | 600s | *(absent — enrolled)* |
 | `orphan-browser-reaper` | `*-*-* 05:45:00` | true | 600s | *(absent — enrolled)* |
 | `host-health-check` | every 3600s | — | — | *(absent — enrolled)* |

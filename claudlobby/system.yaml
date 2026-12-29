@@ -262,13 +262,16 @@ host:
       workspace_issuer: null
       workspace_origin: null
     # Disk pressure is a silent fleet-killer on small disks (the cheap-hardware
-    # north star): daily root-usage check, FLEET ALERT past the threshold.
+    # north star): root-usage check every hour, FLEET ALERT past the threshold,
+    # once an episode. It measures the bots' folders once a day, in its first run
+    # after 05:00: with the short startup_delay that begins, as a rule, before the
+    # daily jobs of 05:15 on. An `interval`: launchd would run an hourly `schedule`
+    # once a day.
     disk-monitor:
       script: "$CLAUDLOBBY_NATIVE_DIR/disk-monitor.sh"
-      schedule: "*-*-* 05:00:00"
+      interval: 3600
+      startup_delay: 60
       type: oneshot
-      persistent: true
-      randomized_delay: 600
     # OOM guard on constrained hosts: daily fleet RSS vs available-RAM check,
     # FLEET ALERT when the reserve floor is breached.
     fleet-memory-check:

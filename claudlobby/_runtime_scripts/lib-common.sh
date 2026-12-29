@@ -5302,8 +5302,11 @@ episode_said() {
     _episode_write "$1"
 }
 
+# In a subshell: the bash 3.2 of macOS keeps a text that printf could not write, as on
+# a full disk, and puts it in front of what the next $( ) reads. A notice goes out right
+# after this: it would find no chat, or end with these digits.
 _episode_write() {
-    { printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT" > "$1.since"; } 2>/dev/null || true
+    { (printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT") > "$1.since"; } 2>/dev/null || true
 }
 
 # --- Debounced notification ---------------------------------------------------
@@ -5446,7 +5449,7 @@ debounce_notify() {
         # condition, so a failure neither aborts a set -e caller nor fires its
         # ERR trap.
         if "$notify_fn" "$message"; then
-            printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            (trap - ERR; printf '%s|%s' "$recipient" "$new_rearm") >"$marker"      # why so: _episode_write
             [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi
