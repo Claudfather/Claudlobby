@@ -459,7 +459,13 @@ def _result(ctx, conn, receipt, replayed):
                                recipient_uid=receipt.intent.recipient_uid)
 
 
-def _commit(store, ctx, conn, receipt, raws, check_lock, *, admit_read=None, precondition=None):
+def _commit(store, ctx, conn, receipt, raws, check_lock, *, admit_read=None, precondition=None, read_task=True):
+    """Record ``raws``, prove them and keep the receipt; then read the task as it is now.
+
+    With ``read_task=False`` it ends at the receipt and returns nothing, for a
+    caller with an answer of its own: a task that cannot be read must not make
+    a recorded result look like a failure.
+    """
     from .plane.emit_api import emit_batch
     check_lock()
     store.begin_attempt()
@@ -501,7 +507,7 @@ def _commit(store, ctx, conn, receipt, raws, check_lock, *, admit_read=None, pre
                                      message_id=intent.message_id,
                                      recipient_uid=intent.recipient_uid,
                                      request_persisted=False) from exc
-        return _result(ctx, conn, receipt, False)
+        return _result(ctx, conn, receipt, False) if read_task else None
 
 
 def admit(ctx: TaskOperationContext, request_id: str, *, title: str, body: str | None = None,

@@ -303,7 +303,7 @@ def _record(ctx, request_id, question_id, event, semantics, data, allow, admit_r
                     data=dict(data, question_id=question_id, task_id=task_id, operation_request_id=request_id)), previous)
                 raw.update(emitter=EMITTER, source_ref=_REF + question_id)
                 receipt = _prepare(store, ctx, operation, semantic, (raw,), task_id)
-            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read)
+            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read, read_task=False)
             with _read_snapshot(conn, admit_read):
                 return QuestionResult(read(conn), False)
 
