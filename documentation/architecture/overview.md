@@ -188,7 +188,7 @@ The managed updater publishes the unit definitions and enrolls approved consumer
 
 Change role instructions, skills and policy in the library or private fleet overlay. Capture durable lessons in Claudron when configured. If an installed file has drifted, use `config diff --bot` to identify the changed output without exposing its contents, then carry any intended change back into the authored source. The next approved publication replaces owned artifacts and preserves mutable bot-owned state.
 
-An ordinary `host update apply` prepares and dispatches an update of a reviewed source and configuration. Inspect the operation with `host update status` and continue the original request after an interruption. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
+An ordinary `host update apply` prepares and dispatches an update to a reviewed source. `config apply` does the same for edited settings, at the installed version. Inspect the operation with `host update status` and continue the original request after an interruption. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
 
 ## The observable plane
 

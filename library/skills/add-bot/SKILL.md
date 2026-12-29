@@ -87,7 +87,7 @@ Guide the user through creating a Telegram bot:
 7. Add the token to the fleet's `.env` file as `TELEGRAM_TOKEN_<BOTNAME>` (uppercase, underscores)
 8. Disable group privacy: BotFather -> `/mybots` -> select bot -> Bot Settings -> Group Privacy -> Turn off
 9. Add the new bot to the fleet's Telegram group
-10. Set the bot's `channels` and `telegram` in the team's fleet.yaml, then the operator applies that with `host update apply`
+10. Set the bot's `channels` and `telegram` in the team's fleet.yaml, then the operator applies that with `claudlobby config apply`
 
 If the user does not have a Telegram token yet, that is fine. The bot works without Telegram.
 

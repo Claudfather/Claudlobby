@@ -12,7 +12,7 @@ install itself, which affects every fleet that install serves.
 
 Composed by the managed Git update — unconditionally, on every run, for any
 fleet (see [Composition & enrollment](#composition--enrollment)). After an edit of the host's override,
-`claudlobby host update apply` enrolls those host and fleet units together
+`claudlobby config apply` enrolls those host and fleet units together
 ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). A first fleet is prepared with `fleet setup --plan-only`, and ordinary
 `fleet setup` dispatches; see [Getting started](getting-started.md). Validation is partial; the fleet validator and host switch table cover different
 parts of the configuration. See [Validation & visibility](#validation--visibility).
@@ -242,7 +242,7 @@ systemd needs no equivalent because the journal already has it. The Git update
 enrolls the service through the native supervisor adapter; it has
 no `.timer` sibling. On macOS the same update enrolls the service plist.
 
-Arming (`enroll: true`, then `claudlobby host update apply`) uses the
+Arming (`enroll: true`, then `claudlobby config apply`) uses the
 managed Git updater. Removing an already-declared native consumer is currently
 refused; changing `enroll` to `false` is not a supported teardown recipe.
 
@@ -256,7 +256,7 @@ updater's own job, or takes it away (`set_restart_notice`,
 `claudlobby/update_job.py`), but only once everything is back: after an update
 that left something down, the unit stays as it was until `claudlobby host update
 continue` or the next update has brought it back. `enroll` is its only setting: `false`, then
-`claudlobby host update apply`, removes the unit, and no later update brings it
+`claudlobby config apply`, removes the unit, and no later update brings it
 back. No other job can have this unit. `claudlobby host job run` refuses it,
 because it runs by itself when the computer starts.
 
@@ -297,7 +297,7 @@ override instead, outside every tracked tree:
 host: { jobs: { claude-update: { enroll: false } } }
 ```
 
-then apply it with `claudlobby host update apply` and inspect it
+then apply it with `claudlobby config apply` and inspect it
 with `host update status` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)).
 `$CLAUDLOBBY_HOST_SYSTEM_YAML` names another file. `config.load_host_jobs` applies it:
 
@@ -583,7 +583,7 @@ Output locations:
 ## Changing a running fleet or host
 
 - **A `host:` override** is host-wide. Apply the reviewed change with
-  `claudlobby host update apply`; the update owns both composition and native
+  `claudlobby config apply`; the update owns both composition and native
   enrollment. See [Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery); after an interruption use `host update status` and
   `host update continue`.
 - **A `defaults:` edit** (hooks/observability/jobs) follows the same Git update
