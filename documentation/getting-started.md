@@ -96,3 +96,51 @@ Once the configuration is committed, see which keys the team's bots need and whi
 ```
 
 A key without a value says `Not set`, with the command that sets it. Type `"$CLI"` where that says `claudlobby`. That command asks for the value at your own terminal, and tests it with the provider where there is a test for it. It saves the key when you answer `yes`, and offers to restart the bots that need it. To put a new key in the place of an old one, follow [Replace a key](runbooks/replace-a-key.md).
+
+## 4. Write to your lead
+
+Your lead is the bot that `fleet.yaml` names as `manager`; `lead` below stands for its name. Look at the team first:
+
+```bash
+"$CLI" --root "$DATA" --fleet example fleet status
+```
+
+Each bot has a line, and the last line counts how many are up. Your lead is up when its own line shows `up` under `SVC` and no `down` under `TMUX`. Once it is, send it a first message that only asks a question:
+
+```bash
+"$CLI" --root "$DATA" --fleet example message send --to lead \
+  --text "Tell me what you can do, and which bots you lead. Send your answer as a message reply."
+```
+
+Type `yes` when it asks you to confirm. It then prints the message's ID, which begins with `msg_`, and `delivery=received`. If instead it ends with an error and a line that begins `Inspect`, don't send the message again: the command on that line shows what became of it.
+
+When that command shows `transport=failed`, the message was not sent, and a new send to your lead is refused while the old one is still pending. Once your lead is up, list the pending sends, then give that one up, with the long reference at the end of its line in place of `REF`:
+
+```bash
+"$CLI" --root "$DATA" request pending
+"$CLI" --root "$DATA" request pending --dismiss REF
+```
+
+Type `yes` when it asks, then send your message again. [Send a message and recover it](key-commands.md#send-a-message-and-recover-it) says more about pending sends.
+
+Wait for the answer, with your message's ID in place of `msg_...`:
+
+```bash
+"$CLI" --root "$DATA" --fleet example message wait msg_... --for reply --timeout 60
+```
+
+One wait lasts at most 60 seconds. `direct reply not observed` means that no reply has come yet: run the command again. If `fleet status` shows your lead idle and there is still no reply, write to it again and ask it to reply to your message.
+
+Once a reply has come, the command prints two IDs: yours, then the reply's. Read the reply with the second one:
+
+```bash
+"$CLI" --root "$DATA" --fleet example message show msg_...
+```
+
+A message is not a task. To see your team's open tasks:
+
+```bash
+"$CLI" --root "$DATA" --fleet example task list
+```
+
+With none open, it prints `task.list: complete`. With `--state all`, the list has the finished tasks too.

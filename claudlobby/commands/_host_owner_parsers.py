@@ -90,10 +90,6 @@ def register_host_owner(hosts):
     guided.add_argument("--project-directory")
     guided.add_argument("--account-directory", help="Claude profile directory; otherwise propose the operator's CLAUDE_CONFIG_DIR")
     guided.add_argument("--_finish-setup", dest="finish_setup",nargs=4,help=SUPPRESS)
-    mode = guided.add_mutually_exclusive_group()
-    mode.add_argument("--stdio", action="store_true", help=SUPPRESS)
-    mode.add_argument("--stdio-status", action="store_true", help=SUPPRESS)
-    mode.add_argument("--stdio-computer", action="store_true", help=SUPPRESS)
     guided.add_argument("--provider-signin", type=Path, help="Separately approve browser-mediated setup-token using this reviewed Claude executable")
     guided.add_argument("--managed-owner", action="store_true", help="Locally approve a managed connection service in this team's original Launch")
     for flag in ("origin", "workspace-issuer", "workspace-origin", "target-fleet", "repository"):
@@ -101,6 +97,12 @@ def register_host_owner(hosts):
     for flag in ("tailscale", "tailscale-socket", "socket", "install-directory"):
         guided.add_argument("--" + flag, type=Path)
     guided.add_argument("--json", action="store_true", help="Not supported for interactive setup")
+    # These stay last: before Python 3.11.9 and 3.12.3 argparse can't print the help of a command
+    # where a visible option follows a group whose options are all hidden.
+    mode = guided.add_mutually_exclusive_group()
+    mode.add_argument("--stdio", action="store_true", help=SUPPRESS)
+    mode.add_argument("--stdio-status", action="store_true", help=SUPPRESS)
+    mode.add_argument("--stdio-computer", action="store_true", help=SUPPRESS)
     guided.set_defaults(func=_dispatch, public_command="host.owner.setup")
     api = actions.add_parser("api")
     api.add_argument("--stdio", action="store_true", required=True, help=SUPPRESS)

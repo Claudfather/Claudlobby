@@ -73,6 +73,57 @@ def _assignment_show_data(view) -> dict:
             "events": _event_ledger(view.task)}
 
 
+def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
+    """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
+
+    Who reads "nobody" where an open task waits for somebody, "unknown" where the task is unresolved, so that
+    the record does not say, and "—" where it is finished.
+
+    Times are written as `host job status` writes them, in this computer's zone. A deadline is late at ``moment``,
+    the time `--as-of` asks about, or else now.
+    """
+    import json
+    from datetime import datetime, timezone
+
+    from ..plain_words import local_zone, when
+    from ..plane.time import instant_key
+
+    names = {uid: name for name, uid in bots.items()}
+    unnamed = sorted({task.current_assignment.assignee_uid for task in tasks if task.current_assignment} - set(names))
+    if unnamed:  # a person, or a bot that is no longer on the team
+        names.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM "
+                                  "json_each(?))", (json.dumps(unnamed),)).fetchall())
+    try:
+        zone = local_zone()
+    except (OSError, ValueError):
+        zone = timezone.utc
+    now = instant_key(moment or datetime.now(timezone.utc).isoformat())
+
+    def clock(recorded: str) -> str:
+        key = instant_key(recorded)
+        if key:
+            try:
+                return when(datetime.fromisoformat(key.replace("Z", "+00:00")), zone)
+            except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
+                pass
+        return visible(recorded)
+
+    lines = []
+    for task in tasks:
+        held = task.current_assignment
+        who = "unknown" if task.state is None else "nobody" if task.open else "—"
+        since = due = "—"
+        if held:
+            who = visible(names.get(held.assignee_uid, held.assignee_uid))
+            since = clock(held.occurred_at)
+            if held.expected_by is not None:
+                key = instant_key(held.expected_by)
+                due = clock(held.expected_by) + (" late" if key and key <= now else "")
+        lines.append("\t".join((task.task_id, task.state or "unresolved", who, f"since {since}", f"due {due}",
+                                visible(task.title))))
+    return tuple(lines)
+
+
 def _read(args) -> CommandOutput:
     from ..active_config import ActivationError
     from ..activation_identity import read_current_identity_bindings
@@ -154,8 +205,7 @@ def _read(args) -> CommandOutput:
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}
                 if moment is not None:
                     data.update(as_of=moment, record_starts=record_starts)
-                lines = tuple(f"{item.task_id}\t{item.state or 'unresolved'}\t{visible(item.title)}"
-                              for item in page.items)
+                lines = _list_lines(conn, page.items, bindings["bots"], moment)
                 if page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
