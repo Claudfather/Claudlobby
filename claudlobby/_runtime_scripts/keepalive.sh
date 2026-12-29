@@ -548,7 +548,8 @@ fi
 # leave the bot alone (`bot leave-alone`, #4075) ends it too: at once, or, for a
 # request made with --carry-on, once the bot's turn is over. A typed /compact runs
 # no UserPromptSubmit hook and no Stop (measured on 2.1.319), so the executor's own
-# send moves neither turn marker.
+# send moves neither turn marker. One that ends on an error runs StopFailure, which
+# writes data/.turn-ended (_compact_turn_since).
 #
 # A request made with --carry-on (#3779) is owed one line more: after the proof,
 # _compact_carry_on tells the bot to go on with its open work. The proof leaves
@@ -681,14 +682,18 @@ _compact_send_locked() {
     return "$rc"
 }
 
-# _compact_turn_since <epoch>: has a turn begun since then? One is open, or a
-# prompt or a turn's end was written then or later.
+# _compact_turn_since <epoch> [<end>]: has a turn begun since then? One is open, or
+# a prompt or a turn's end was written then or later. Where <end> is `unproven`, an
+# end on an error with no prompt before it is the /compact's own, so no turn's.
 _compact_turn_since() {
     local marker at
     [ ! -e "$BOT_DIR/data/.turn-open" ] || return 0
     for marker in .turn-input .turn-ended; do
         at=$(trap - ERR; stat_mtime "$BOT_DIR/data/$marker" 2>/dev/null) || continue
-        [ "$at" -lt "$1" ] || return 0
+        [ "$at" -ge "$1" ] || continue
+        if [ "$marker:${2:-}" = .turn-ended:unproven ] && [ -f "$BOT_DIR/data/$marker" ] \
+            && grep -q '^StopFailure ' "$BOT_DIR/data/$marker" 2>/dev/null; then continue; fi
+        return 0
     done
     return 1
 }
@@ -768,7 +773,7 @@ _compact_carry_on() {
         *) line="Your compaction was not done: you are left alone until $end. Carry on with your open work." ;;
     esac
     if [ "$note" = "$_COMPACT_CARRY" ]; then
-        if _compact_turn_since "$t0"; then
+        if _compact_turn_since "$t0" "$end"; then
             _compact_carry_end compaction_carry_on_skipped turn_since_compaction; return 0
         fi
         if stop_is_waiting "$TMUX_SOCKET"; then why="a stop is waiting"; else _compact_look || true; fi
