@@ -170,25 +170,38 @@ def read_permission(conn, permission_id, *, root, host_uid, fleet_uid):
             conn.rollback()
 
 
-def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
+def read_task_requests(conn, task_ids, *, host_uid, fleet_uid):
+    """What ``list_task_permissions`` reads of the fleet's records, for many tasks at once: each task's newest
+    request rows, one more than a list looks at, and what is on record under each of those it does look at."""
+    rows = {task_id: [] for task_id in task_ids}
+    for row in conn.execute(
+            "SELECT *, json_extract(detail, '$.task_id') AS asked_for FROM events WHERE kind='system' AND emitter=? "
+            "AND host_uid=? AND fleet_uid=? AND event='permission_requested' "
+            "AND detail_truncated=0 AND CASE WHEN json_valid(detail) "
+            "THEN json_extract(detail, '$.task_id') END IN (SELECT value FROM json_each(?)) ORDER BY ingest_seq DESC",
+            (EMITTER, host_uid, fleet_uid, json.dumps(list(rows)))):
+        if len(rows[row["asked_for"]]) <= WAITING_SCAN:
+            rows[row["asked_for"]].append(row)
+    refs = [row["source_ref"] for found in rows.values() for row in found[:WAITING_SCAN]]
+    return rows, _histories(conn, refs, host_uid=host_uid, fleet_uid=fleet_uid)
+
+
+def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid, task=None, requests=None):
     """Newest 50 proven requests for a task, with explicit scan truncation.
 
     Unproven generic events cannot hide another request by poisoning its list.
     A genuine request with ambiguous later history is shown as unavailable,
     never as an older approval. ``open`` is false on one whose work has ended or
-    moved on. The caller owns source admission and a snapshot.
+    moved on. The caller owns source admission and a snapshot. One that lists many
+    tasks passes the ``task`` and the ``requests`` (``read_task_requests``) that it
+    read in that snapshot, so the fleet's records are not walked for each task.
     """
     _id(task_id, ID_PATTERNS["work_item"], "task")
-    task = show_task(conn, task_id, fleet_uid=fleet_uid).require_resolved()
-    rows = conn.execute(
-        "SELECT * FROM events WHERE kind='system' AND emitter=? "
-        "AND host_uid=? AND fleet_uid=? AND event='permission_requested' "
-        "AND detail_truncated=0 AND CASE WHEN json_valid(detail) "
-        f"THEN json_extract(detail, '$.task_id') END=? ORDER BY ingest_seq DESC LIMIT {WAITING_SCAN + 1}",
-        (EMITTER, host_uid, fleet_uid, task_id),
-    ).fetchall()
-    refs = [row["source_ref"] for row in rows[:WAITING_SCAN]]
-    histories = _histories(conn, refs, host_uid=host_uid, fleet_uid=fleet_uid)
+    task = (task or show_task(conn, task_id, fleet_uid=fleet_uid)).require_resolved()
+    if requests is None:
+        requests = read_task_requests(conn, [task_id], host_uid=host_uid, fleet_uid=fleet_uid)
+    found, histories = requests
+    rows = found[task_id]
     items = []
     for row in rows[:WAITING_SCAN]:
         try:
@@ -462,7 +475,7 @@ def request_permission(ctx: TaskOperationContext, request_id: str, task_id: str,
                     permission_id=permission_id, task_id=task_id, assignment_id=aid,
                     scope=asdict(scope), reason=reason), previous)
                 receipt = _prepare(store, ctx, "task.permission.request", semantic, (raw,), task_id, aid)
-            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read)
+            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read, read_task=False)
             with _read_snapshot(conn, admit_read):
                 return PermissionResult(request_id, _read(ctx, conn, permission_id), False)
 
@@ -518,7 +531,7 @@ def decide_permission(ctx: TaskOperationContext, request_id: str, permission_id:
                          **runtime), previous)
                 receipt = _prepare(store, ctx, operation, semantic, (raw,), permission.task_id,
                                    permission.assignment_id)
-            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read)
+            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read, read_task=False)
             with _read_snapshot(conn, admit_read):
                 return PermissionResult(request_id, _read(ctx, conn, permission_id), False)
 

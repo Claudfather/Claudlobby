@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from xml.parsers.expat import ExpatError
-from zoneinfo import ZoneInfo
 
 from . import active_config, host_boot_record
+from .plain_words import local_zone, when as _when
 
 GRACE = timedelta(minutes=15)  # on top of a timer's random delay, before its planned run is judged
 _HOURLY = timedelta(hours=1)  # how long the computer can have gone on after the last thing on record
@@ -228,12 +228,6 @@ def show_units(units: list[str]) -> str:
     return done.stdout
 
 
-def local_zone():
-    """The computer's time zone, which timers run on. Not this process's `TZ`."""
-    with open("/etc/localtime", "rb") as handle:
-        return ZoneInfo.from_file(handle)
-
-
 def _families(rows: list[dict], fleet: str | None, packaged: tuple[str, ...]) -> list[tuple]:
     """(name, scope, fleet, stem, rows) for the computer's and the selected team's units."""
     found: dict[tuple, list[dict]] = {}
@@ -350,10 +344,6 @@ def payload(found: Survey, fleet: str | None) -> dict:
          "why": job.verdict.why, "planned": stamp(job.planned), "last_run": stamp(job.seen.started),
          "last_result": job.seen.result if job.seen.started and not job.seen.running_since else None}
         for job in found.jobs]}
-
-
-def _when(moment: datetime, zone) -> str:
-    return moment.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
 
 
 def _last_run(job: Job, found: Survey) -> str:

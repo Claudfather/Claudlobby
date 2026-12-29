@@ -388,8 +388,8 @@ def test_the_private_door_refuses_without_printing_a_path(tmp_path, capsys):
     assert (rc, lines) == (3, []) and "predecessor record is invalid" in err
 
 
-def _shell(tmp_path, *args, cli=None):
-    env = constructed_env(PATH="/usr/bin:/bin", HOME=str(tmp_path), TMPDIR=str(tmp_path))
+def _shell(tmp_path, *args, cli=None, path="/usr/bin:/bin"):
+    env = constructed_env(PATH=path, HOME=str(tmp_path), TMPDIR=str(tmp_path))
     if cli is not None:
         env["CLAUDLOBBY_CLI"] = str(cli)
     return subprocess.run(["/bin/bash", "-c", '. "$1"; shift; handoff_files "$@"', "_", str(LIB_COMMON), *args],
@@ -415,6 +415,21 @@ def test_the_shell_door_asks_the_cli_and_falls_back_to_the_per_directory_file(tm
     unanswered = _shell(tmp_path, "watch", str(bot), cli=tmp_path / "no-such-cli")
     assert unanswered.stdout.splitlines() == [legacy]
     assert "no answer from _handoff-files watch" in unanswered.stderr
+
+
+@pytest.mark.parametrize("asked, seconds", [(["watch"], "5"), (["resume", "a-session"], "30")], ids=["watch", "resume"])
+def test_the_question_of_a_fresh_start_may_take_longer(tmp_path, asked, seconds):
+    """A start asks once, and without an answer it judges .claude/session.md, which may be the wrong file."""
+    noted, bin_dir, cli = tmp_path / "noted", tmp_path / "bin", tmp_path / "cli"
+    bin_dir.mkdir()
+    count = f"""echo "$1" >> '{noted}'; shift; exec "$@\""""
+    for program, does in ((bin_dir / "timeout", count), (cli, "echo /its/own")):
+        program.write_text(f"#!/bin/sh\n{does}\n")
+        program.chmod(0o755)
+    action, *session = asked
+    answered = _shell(tmp_path, action, str(tmp_path / "bot"), *session, cli=cli, path=f"{bin_dir}:/usr/bin:/bin")
+    assert (answered.stdout, answered.stderr) == ("/its/own\n", "")
+    assert noted.read_text() == f"{seconds}\n"
 
 
 def test_the_shell_door_never_passes_on_a_line_that_is_not_a_path(tmp_path):

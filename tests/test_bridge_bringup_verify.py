@@ -34,8 +34,8 @@ def _verify(bot_dir: Path, *, state: str, timeout: int = 1):
         '. "$1"\n'
         # bridge_state stub: ignore the dir, print the fixed state, succeed only on up.
         'bridge_state() { printf "%s" "$STUB_STATE"; [ "$STUB_STATE" = up ] && return 0 || return 1; }\n'
-        # emit_failure_alert stub: record one line per escalation (capture the reason).
-        'emit_failure_alert() { printf "%s\\n" "$3" >> "$STUB_ALERTS"; }\n'
+        # emit_failure_alert stub: record one line per escalation (the reason, then the bots it is about).
+        'emit_failure_alert() { printf "%s | %s\\n" "$3" "${*:4}" >> "$STUB_ALERTS"; }\n'
         'bridge_bringup_verify "$2" "$3" "$4"\n'
     )
     # An up bridge is ready only once its channel decision reads registered
@@ -100,6 +100,13 @@ def test_no_bridge_marks_and_escalates(tmp_path):
     assert alerts == 1  # escalated once (tmux-first via emit_failure_alert)
 
 
+@pytest.mark.parametrize("state", ["no_bridge", "not_mine", "no_token"])
+def test_each_alert_is_raised_with_the_bots_name(tmp_path, state):
+    bot = _mk_bot(tmp_path)
+    assert _verify(bot, state=state)[2] == 1
+    assert (bot.parent / "alerts.log").read_text().endswith(" | b1\n")
+
+
 @pytest.mark.parametrize("heal", ["0", "1"], ids=["manual", "automatic"])
 def test_dark_poller_alert_matches_the_heal_setting(tmp_path, scratch_plane_env, heal):
     root = plane_root(tmp_path)
@@ -122,6 +129,7 @@ def test_dark_poller_alert_matches_the_heal_setting(tmp_path, scratch_plane_env,
     rows = [json.loads(line) for line in read_fleet_events(root).splitlines()]
     [alert] = [row for row in rows if row["type"] == "bridge_down"]
     reason = alert["data"]["reason"]
+    assert alert["data"]["bots"] == ["b1"]
     assert "b1 Telegram bridge down at bring-up" in reason
     if heal == "1":
         assert "keepalive will bounce" in reason

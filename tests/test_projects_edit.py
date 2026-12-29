@@ -765,10 +765,10 @@ def _bound(package, checkout):
                    system_yaml=checkout / "claudlobby/system.yaml")
 
 
-def from_git_checkouts(host, package, tmp_path, monkeypatch):
+def from_git_checkouts(host, package, tmp_path, monkeypatch, edit=edit):
     """Run the update stages as a computer does: the prepare stage from the installed checkout, the render
     from the candidate worktree (``_git_checkouts``). Returns the candidate package and each candidate
-    check's outcome, None or its refusal."""
+    check's outcome, None or its refusal; ``edit`` has the check of the change."""
     from claudlobby import update_entry
 
     installed, candidate = _git_checkouts(package, tmp_path / "package")

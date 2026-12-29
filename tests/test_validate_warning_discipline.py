@@ -608,6 +608,20 @@ class TestClaudnaWarnings:
         assert len(rows) == 1 and "fleet tier" in rows[0] and "claudna:" in rows[0]
         assert not any("CLAUDNA_SESSION_SUMMARY" in e for e in report.errors)
 
+    @pytest.mark.parametrize("claudna,said", [
+        ("", "reaches the bot, as claudna.harvest is unset"),
+        ("    claudna: {harvest: false}\n", "is overridden by bot.conf"),
+    ])
+    def test_a_tier_harvest_value_is_overridden_only_when_harvest_is_set(
+        self, fleet_dir, monkeypatch, claudna, said
+    ):
+        _env(monkeypatch)
+        if claudna:
+            _grow(fleet_dir, defaults=claudna)
+        (fleet_dir / ".env").write_text("CLAUDNA_HARVEST=1\n")
+        rows = _of(_validate(fleet_dir), "claudna-env")
+        assert len(rows) == 1 and said in rows[0]
+
     def test_bot_env_override_names_the_bot(self, fleet_dir, monkeypatch):
         _env(monkeypatch)
         p = fleet_dir / "fleet.yaml"

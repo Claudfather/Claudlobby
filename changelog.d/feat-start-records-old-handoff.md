@@ -1,0 +1,3 @@
+### Added — a start that finds its handoff too old says so in the events (#1638)
+
+A bot that starts a fresh session is told to read its saved handoff only while that is young enough, under a day old by default. When it was older, the bot started with nothing, and only a line in its own startup log said so. The start now also records the event `resume_skipped`, as it already did for a handoff that no command can read: the reason `too_old`, the handoff's path, and its age and the limit in seconds. `claudlobby event list` shows it. What a start does is unchanged, and it is no alert. A bot without a saved handoff still records nothing. Part of #1638.

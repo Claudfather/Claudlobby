@@ -37,7 +37,19 @@
 # which is what runs. A revision that cannot be read is said plainly
 # (source_unknown), with no count in its place.
 #
-# Quiet-failure discipline: an offline host or a non-git root logs + exits 0,
+# A managed installation keeps its data in a plain folder, with no Git in it.
+# Its code came from the source that its preparation record names, so that is
+# what the root is compared with (prepared_checkout), in a scratch checkout: the
+# installation's own is only read. Without that record there is nothing to
+# compare the root with, and no organization to know its siblings by; the
+# notice says so (source_unknown).
+#
+# Where such a computer is linked to the website, the website offers its updates,
+# and only versions it knows itself. A command for a newer one would put the
+# computer ahead of it, so the log says who offers them and no notice about the
+# root goes out. The siblings are looked at as everywhere.
+#
+# Quiet-failure discipline: an offline host or a root with neither logs + exits 0,
 # leaving a script_error breadcrumb on the plane — a missed nudge is
 # low-urgency and must never become alert noise. One repo's failure never
 # aborts the sweep.
@@ -70,19 +82,128 @@ setup_log_dir "$LOG"
 
 log() { printf '%s %s\n' "$(ts_iso)" "$*" >> "$LOG"; }
 
+# prepared_source
+# The source this installation was prepared from: its address on one line, its
+# ref on the next. git_update.py prepared_source is the rule; this reads the
+# same record for a comparison only, and nothing is installed from it.
+prepared_source() {
+    python3 -I -S - "$CLAUDLOBBY_INSTALLATION" "$CLAUDLOBBY_ROOT" <<'PY'
+import json
+import os
+import sys
+
+installation, root = map(os.path.realpath, sys.argv[1:3])
+try:
+    with open(os.path.join(installation, "preparation.json"), encoding="utf-8") as stream:
+        record = json.loads(stream.read(65537))
+    remote, ref = record["remote"], record["ref"]
+    if (record["complete"] is not True
+            or os.path.realpath(record["installation"]) != installation
+            or os.path.realpath(record["data_root"]) != root
+            or any(not text or not text.isprintable() or text.startswith("-") for text in (remote, ref))):
+        raise ValueError
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+print(remote, ref, sep="\n")
+PY
+}
+
+# website_offers_updates
+# Whether a website is linked to this computer: the newest owner grant is in
+# force (OwnerAccess.current_grant in plane/owner_access.py). `host owner status`
+# reads the same, but only from an operator shell, which a job is not. A link
+# that cannot be read counts as one: a missed notice costs less than a wrong one.
+website_offers_updates() {
+    local rc=0
+    python3 -I -S - "$CLAUDLOBBY_ROOT/state/plane/owner-access.db" <<'PY' || rc=$?
+import os
+import pathlib
+import sqlite3
+import sys
+
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(3)  # never linked
+try:
+    grants = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=5)
+    newest = grants.execute("SELECT active FROM grants ORDER BY revision DESC LIMIT 1").fetchone()
+except sqlite3.Error:
+    sys.exit(0)
+sys.exit(0 if newest and newest[0] else 3)
+PY
+    [ "$rc" -ne 3 ]
+}
+
+# prepared_checkout <folder>
+# Make a scratch checkout there to compare the installation with its source, and
+# print the source's branch it is compared with: the prepared one, or the default
+# branch when it was prepared from a commit or a tag. It borrows the
+# installation's objects, so the fetch brings only what is new and writes only
+# here. Exit 1: the record or the installation's checkout cannot be read. Exit 2: the source did not answer.
+prepared_checkout() {
+    local into="$1" code="$CLAUDLOBBY_INSTALLATION/src" source remote ref heads branch
+    source=$(trap - ERR; prepared_source) && [ -d "$code/.git" ] || return 1
+    remote=${source%%$'\n'*} ref=${source#*$'\n'}
+    ref=${ref#refs/heads/}
+    git init --quiet "$into" 2>>"$LOG" || return 1
+    printf '%s\n' "$code/.git/objects" > "$into/.git/objects/info/alternates" || return 1
+    git -C "$into" config remote.origin.url "$remote" || return 1
+    [ "$linked" = 0 ] || return 0 # no comparison: the address alone finds the siblings
+    # What it has already, so that the fetch does not bring the whole history.
+    git -C "$into" update-ref refs/running "$(trap - ERR; git -C "$code" rev-parse --verify HEAD 2>/dev/null)" 2>>"$LOG" || return 1
+    heads=$(trap - ERR; with_timeout 120 git -C "$into" ls-remote --symref origin HEAD "refs/heads/$ref" 2>>"$LOG") || return 2
+    branch=$(printf '%s\n' "$heads" | awk -F'\t' -v want="refs/heads/$ref" '
+        $2 == want { own = want }
+        $2 == "HEAD" && sub(/^ref: /, "", $1) { usual = $1 }
+        END { print own ? own : usual }')
+    branch=${branch#refs/heads/}
+    [ -n "$branch" ] || return 2
+    # `tested` by a pattern: another source has no such branch, and that is no failure.
+    git -C "$into" config --add remote.origin.fetch "+refs/heads/$branch:refs/remotes/origin/$branch"
+    git -C "$into" config --add remote.origin.fetch "+refs/heads/tested*:refs/remotes/origin/tested*"
+    printf '%s' "$branch"
+}
+
+host="$(hostname || echo unknown-host)"
+source_root="$CLAUDLOBBY_ROOT"
+prepared="" # the branch a plain data folder is compared with
+unanswered=0
+linked=0
 if ! git -C "$CLAUDLOBBY_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
-    log "SKIP — $CLAUDLOBBY_ROOT is not a git checkout"
-    exit 0
+    if [ -z "${CLAUDLOBBY_INSTALLATION:-}" ]; then
+        log "SKIP — $CLAUDLOBBY_ROOT is not a git checkout"
+        exit 0
+    fi
+    name=$(basename "$CLAUDLOBBY_ROOT")
+    if (trap - ERR; website_offers_updates 2>>"$LOG"); then
+        linked=1
+        log "[$name] the website offers this computer's updates — not compared here"
+        for marker in source_behind source_release_gap source_unknown; do currency_clear "$name" "$marker"; done
+    fi
+    source_root="$_LC_TMPDIR/source/$name" # its last part is the name in every notice
+    rc=0
+    prepared=$(trap - ERR; prepared_checkout "$source_root") || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        unanswered=1
+    elif [ "$rc" -ne 0 ] && [ "$linked" = 1 ]; then
+        log "[$name] SOURCE UNKNOWN (no usable preparation.json or src in $CLAUDLOBBY_INSTALLATION) — its siblings are not looked for"
+        exit 0
+    elif [ "$rc" -ne 0 ]; then
+        notify_currency "$name" "source_unknown" "unprepared" \
+            "$name on $host: the record of the source this installation came from, or its own checkout, cannot be read, so newer versions of it and of the tools beside it are not looked for — inspect claudlobby --root $CLAUDLOBBY_ROOT host update status"
+        log "[$name] SOURCE UNKNOWN (no usable preparation.json or src in $CLAUDLOBBY_INSTALLATION) — nothing compared — ${_CURRENCY_OUTCOME:-suppressed}"
+        exit 0
+    fi
 fi
 
 WATCHED=()
 while IFS= read -r _r; do
     [ -n "$_r" ] && WATCHED+=("$_r")
-done < <(discover_framework_checkouts)
+done < <(CLAUDLOBBY_ROOT="$source_root" discover_framework_checkouts)
 
 log "WATCHING ${#WATCHED[@]} repo(s): ${WATCHED[*]}"
-root_checkout=$(trap - ERR; git -C "$CLAUDLOBBY_ROOT" rev-parse --show-toplevel 2>/dev/null) || root_checkout="$CLAUDLOBBY_ROOT"
-host="$(hostname || echo unknown-host)"
+root_checkout=$(trap - ERR; git -C "$source_root" rev-parse --show-toplevel 2>/dev/null) || root_checkout="$source_root"
 
 # currency_outcome_phrase
 # Render the verdict notify_currency just recorded, for the audit log.
@@ -228,14 +349,17 @@ update_hint() {
         return 0
     fi
     commit=$(git -C "$1" rev-parse --verify --quiet "$2^{commit}" 2>/dev/null || true)
-    printf 'as the operator, claudlobby --root %s host update apply %s, then host update status (a pull of this checkout does not update what runs)' \
+    printf 'as the operator, claudlobby --root %s host update apply %s, then host update status' \
         "$CLAUDLOBBY_ROOT" "${commit:-FULL_COMMIT}"
+    [ -n "$prepared" ] || printf ' (a pull of this checkout does not update what runs)'
 }
 
 for repo in "${WATCHED[@]}"; do
     name=$(basename "$repo")
+    [ "$linked" = 0 ] || [ "$repo" != "$root_checkout" ] || continue
 
-    if ! with_timeout 120 git -C "$repo" fetch --quiet --tags origin 2>>"$LOG"; then
+    if { [ "$unanswered" = 1 ] && [ "$repo" = "$root_checkout" ]; } \
+            || ! with_timeout 120 git -C "$repo" fetch --quiet --tags origin 2>>"$LOG"; then
         log "[$name] FETCH FAILED — source currency unknown (nudge skipped)"
         emit_script_error "" "notify-behind.sh" 1 \
             "git fetch origin failed for $name — source currency unknown"
@@ -246,6 +370,7 @@ for repo in "${WATCHED[@]}"; do
     anchor=HEAD
     subject="$name on $host"
     if [ "$repo" = "$root_checkout" ]; then
+        branch="${prepared:-$branch}"
         running="$(running_revision || echo "unknown its reader did not run")"
         read -r verdict revision _ <<< "$running"
         if [ "$verdict" != running ]; then

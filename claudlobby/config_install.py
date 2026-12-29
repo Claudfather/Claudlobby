@@ -193,6 +193,17 @@ def _shared_outputs(plan):
     return shared
 
 
+def missing_review_output(plan, current):
+    """A changed output needs its verified old copy for comparison. An exact repair does not."""
+    published = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    for change in plan.changes:
+        old = published.get(change.target)
+        if old and old["kind"] not in ("directory", "absent") and old != change.after:
+            if change.before["node"] != _desired(old):
+                return True
+    return False
+
+
 def check_publication_targets(plan, current):
     """A software update cannot repair drift by overwriting someone's changed settings."""
     _shared_outputs(plan)
@@ -485,7 +496,7 @@ def _apply(directory, journal):
     _save(directory, journal)
 
 
-def _publication(plan: RenderedConfiguration, store, *, required: bool, committed=False):
+def _publication(plan: RenderedConfiguration, store, *, required: bool):
     """Bind recovery to the locked current update, never a nested journal."""
     operation = store.load()
     if (operation is None or store.root != plan.data_root
@@ -542,13 +553,17 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool, committe
     journal = {**journal, "_plan": plan, "_persist": persist}
     _check_rows(journal)
     if "update_intent" in plan.effects and operation["phase"] != "prepare":
-        # The journal has just checked each destination at its actual boundary, including
-        # shared inputs. Once stopping has begun, excluded edits stay on disk.
+        # The journal checks shared destinations. The last full pre-stop check in
+        # _verify_prepared_update binds the declarations. Later edits stay pending.
         omit = set(shared)
-        # Once the approved snapshot is committed, a later declaration edit
-        # belongs to the next review and must not strand stopped services.
-        if committed or plan.effects["update_intent"] == "software":
-            omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
+        omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
+        # Host jobs (including restart notice) were rendered from the same snapshot.
+        if plan.effects["update_intent"] == "settings":
+            omit.update(plan.effects.get("settings_sources", ()))
+            omit.add(plan.effects.get("host_policy_path"))
+        # Live inputs take precedence even when the same file also supplies copied settings.
+        for role in ("restore_accounts", "restore_charters"):
+            omit.difference_update(map(os.path.abspath, plan.effects.get(role, {}).values()))
         replace(plan, inputs={key: row for key, row in plan.inputs.items() if key not in omit},
                 changes=()).check_inputs()
     return directory, journal, persist
@@ -605,9 +620,9 @@ def apply_publication(plan: RenderedConfiguration, store) -> str:
     return journal["status"]
 
 
-def verify_publication(plan: RenderedConfiguration, store, *, applied: bool, committed=False) -> None:
+def verify_publication(plan: RenderedConfiguration, store, *, applied: bool) -> None:
     """The frozen render, journal and live outputs must agree on both sides of the commit."""
-    _, journal, _ = _publication(plan, store, required=True, committed=committed)
+    _, journal, _ = _publication(plan, store, required=True)
     expected = "applied" if applied else "prepared"
     if journal["status"] != expected or any(row["status"] != ("applied" if applied else "pending")
                                             or "work" in row for row in journal["rows"]):

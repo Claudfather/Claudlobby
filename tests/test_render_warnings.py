@@ -137,7 +137,6 @@ def case(tmp_path, monkeypatch):
     """A computer whose one team runs, and an update that publishes what its file says now."""
     case = _in_use(tmp_path, monkeypatch)
     case.newest = updater._head(case.installation)
-    monkeypatch.setattr(updater, "_fetch_prepared_target", lambda _installation, asked: asked)
     case.team = case.root / "local/web-app/fleet.yaml"
     return case
 
@@ -151,7 +150,8 @@ def _token_env(case, name):
 def _update(case, capsys):
     """The answer of a whole update, and what it said of the warnings."""
     capsys.readouterr()
-    answer = updater.apply_or_continue(case.installation, target=case.newest, from_prepared_remote=True)
+    # Exercise the authored render directly. An operator software update excludes these edits.
+    answer = updater.apply_or_continue(case.installation, target=case.newest)
     said = capsys.readouterr().err.splitlines()
     assert case.run_job()["phase"] == "done"
     capsys.readouterr()
@@ -190,6 +190,7 @@ def test_an_update_says_what_is_new_and_counts_the_rest(case, capsys):
 PASTED = "made_up_token_0123456789"
 
 
+@pytest.mark.every_push(reason="it guards that no token is shown")
 def test_a_token_pasted_in_place_of_its_name_is_in_no_line_and_no_list(case, capsys, monkeypatch):
     _token_env(case, PASTED)
     answer, said = _update(case, capsys)

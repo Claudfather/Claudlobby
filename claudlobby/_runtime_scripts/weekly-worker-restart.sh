@@ -115,7 +115,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
         skipped=$((skipped + 1))
     else
         log "RESTART FAILED: $bot_id (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)"
-        emit_failure_alert "$BOTS_DIR" "restart_failed" "worker $bot_id failed restart or bridge readiness on the weekly bounce (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)"
+        emit_failure_alert "$BOTS_DIR" "restart_failed" "worker $bot_id failed restart or bridge readiness on the weekly bounce (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)" "$bot_id"
         failed=$((failed + 1))
     fi
 done

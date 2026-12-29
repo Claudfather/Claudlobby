@@ -534,7 +534,14 @@ revision is not the one shown), `update_in_progress` (an unfinished record for
 another target, or a team preparation that no Launch dispatched),
 `already_current`, `needs_reset` (prepared but not started: an untouched
 computer or one partway through its cards), `not_forward` (the target is not a
-descendant of the installed revision) and `not_prepared`.
+descendant of the installed revision), `edits_pending` (team files have edits
+that are not in use yet) and `not_prepared`.
+
+`edits_pending` is the updater's exit 10, and only for edits that it counted: no
+new update was begun and no bot was stopped. `claudlobby config apply` on that
+computer shows the edits and asks before it uses them. When a team file cannot
+be read, nobody can tell whether there are edits, and the answer is
+`unavailable`, as it is from an updater that does not know this exit.
 
 `update-continue` runs `host update continue --expected-request <request_id>`.
 The updater holds the same id under its own lock and exits 7, before any

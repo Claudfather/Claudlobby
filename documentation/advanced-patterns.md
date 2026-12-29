@@ -126,7 +126,7 @@ the same request, never by sending a replacement.
 
 ### Resume on a fresh start
 
-Resume needs no separate wiring in the common case. When a session starts fresh, `claudlobby/_runtime_scripts/start-bot.sh` submits the configured session-resume command as its own submission, ahead of the authored startup prompt, behind two gates: the handoff must be fresh (~24h, else clean-start) **and** the command must actually resolve. The command is configuration — `SESSION_RESUME_COMMAND`, set empty to disable — so a fleet running without a session plugin is not fed an unresolvable keystroke on every fresh start. When either gate closes, `start-bot.sh` logs `RESUME SKIP` with the reason; an unresolved command also emits `resume_skipped`. This does not depend on the bot's `STARTUP_PROMPT` carrying a resume instruction.
+Resume needs no separate wiring in the common case. When a session starts fresh, `claudlobby/_runtime_scripts/start-bot.sh` submits the configured session-resume command as its own submission, ahead of the authored startup prompt, behind two gates: the handoff must be fresh (~24h, else clean-start) **and** the command must actually resolve. The command is configuration — `SESSION_RESUME_COMMAND`, set empty to disable — so a fleet running without a session plugin is not fed an unresolvable keystroke on every fresh start. When either gate closes, `start-bot.sh` logs `RESUME SKIP` with the reason and records the event `resume_skipped`, which `claudlobby event list` shows: `reason` is `too_old`, with the handoff's age and the limit in seconds (`age_s`, `limit_s`), or says why the command does not resolve. A bot without a saved handoff records nothing. The handoff is the one that the session before saved. A start that cannot find out within 30 seconds which file that is judges `.claude/session.md`, and `startup.log` says so. This does not depend on the bot's `STARTUP_PROMPT` carrying a resume instruction.
 
 `bot restart BOT --fresh` asks the same two gates while the old session still runs, and says what the new one will find: that it will be told to read the saved handoff and how old that is, or that it starts with nothing, and why. The line comes on stderr before the stop and again in the answer, where programs read it as `saved_handoff` (`read`, `too_old`, `no_command`, `none`, or `unknown` when it could not be checked) and `saved_handoff_age_s`. A bot that restarts itself gets it in the answer to its request.
 
@@ -192,9 +192,14 @@ claudlobby --fleet example --json message list --since 72h --from manager --kind
 claudlobby --json message list --since 30m --to manager
 ```
 
-Use an ISO timestamp with an offset for exact bounds. `--since` is inclusive,
-`--until` is exclusive and defaults to the first page's query time. The window
-is at most seven days. A bare bot name resolves in the selected fleet, and
+Without `--json` it prints one line per message, newest first and tab-separated:
+ID, time, from, to, kind, receipt observation and integrity verdict, then what
+the page holds. A program passes `--json`. `--not-arrived` lists only the
+messages to a bot with no receipt on record.
+
+Use an ISO timestamp with an offset for exact bounds. `--since` is inclusive
+and defaults to `24h`; `--until` is exclusive and defaults to the first page's
+query time. The window is at most seven days. A bare bot name resolves in the selected fleet, and
 `FLEET/BOT` or `bot:FLEET/BOT` names a bot in a specific fleet. Rows in
 `data.items` carry metadata only. They sort newest first, breaking timestamp
 ties by message ID. Continue with `data.next_cursor` and the same window and
@@ -207,10 +212,9 @@ receipt history (`no_history`). A send and `message receipt --wait` keep looking
 until their wait is over in both of the last two cases, because a new bot's first
 receipt can still be on its way. A human destination has `not_applicable`.
 `received_at` is the recorded receiver timestamp when present. Check
-`integrity_verdict` for byte-level delivery confirmation. Delivery-state
-filtering would need a way to evaluate receipt
-and queue evidence across all matching rows before taking a page. This read
-observes delivery for the returned page.
+`integrity_verdict` for byte-level delivery confirmation. `--not-arrived` asks
+only whether a receipt is on record. No filter goes by verdict or by queued
+proof: this read looks at those for the returned page only.
 
 Read reports with `claudlobby --json fleet reports list`, optionally filtering
 with `--bot`, `--status`, or `--since RFC3339_CUTOFF`. The cutoff must be a

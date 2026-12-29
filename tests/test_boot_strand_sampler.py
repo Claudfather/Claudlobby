@@ -4,7 +4,7 @@ Two tiers, mirroring tests/test_freshbox_boot_harness.py:
 
 1. Hermetic (always on): the sampler's own classifier mapping against the
    committed #837 pane fixtures — the fixture GEOMETRY is lib-common's
-   contract, pinned by tests/test_pane_send_verified.sh; here only the
+   contract, pinned by tests/test_pane_send_box.sh; here only the
    sampler's verdict mapping over that predicate is under test, including the
    #843 transcript-echo trap — plus the stdlib summary module: exact
    Clopper-Pearson values, counts, the mechanism slice, and the
@@ -76,7 +76,7 @@ def test_unknown_arg_exits_nonzero_with_usage():
 
 class TestFinalVerdict:
     """The sampler's mapping over pane_holds_unsubmitted (predicate geometry
-    is pinned in tests/test_pane_send_verified.sh, not re-tested here)."""
+    is pinned in tests/test_pane_send_box.sh, not re-tested here)."""
 
     def test_stuck_startup_prompt_is_strand(self):
         assert _verdict("input-stuck-wrapped.txt", WRAPPED_PROBE) == "strand"

@@ -72,7 +72,7 @@ def _link(terminal, changes) -> CommandOutput:
     if not (changes.is_done or changes.kept):
         return done
     left = () if file is None else ("The file that you gave still has the key in it.",)
-    return replace(done, lines=(*done.lines, *left, "", *_next(changes, app, reached, users(changes))))
+    return replace(done, lines=(*done.lines, *left, "", *next_steps(changes, app, reached, users(changes))))
 
 
 def _number(terminal, saved: str | None) -> str | None:
@@ -185,7 +185,7 @@ def _saves(changes, app) -> list[str]:
     return [*lines, ""]
 
 
-def _next(changes, app, reached, used: dict) -> list[str]:
+def next_steps(changes, app, reached, used: dict) -> list[str]:
     """What a person does next, after everything here is saved."""
     from ..reference_hints import APPLY_SETTINGS
 

@@ -44,6 +44,7 @@ HELD = [
     "vitest run src/a.test.ts",
     "npx vitest related src/a.ts",
     "pnpm vitest src/a.test.ts",
+    "pnpm lint:a/pytest",
     "npm test -- src/a.test.ts",
     "npm run test:watch",
     "npm run build:watch",
@@ -91,6 +92,14 @@ LIGHT = [
     "chromium --version",
     "playwright --version",
     "python3 manage.py runserver",
+    # a type check or a lint: the slot runs it only when asked (#2043)
+    "npx tsc --noEmit",
+    "eslint .",
+    "next lint",
+    "npm run lint",
+    "yarn lint:test",
+    "pnpm typecheck",
+    "npm run 'lint: test'",
 ]
 
 
@@ -195,6 +204,7 @@ def test_the_guard_hands_a_targeted_run_to_the_hold(se):
 @pytest.mark.parametrize("args", [
     ("--", "pytest"),
     ("--", "pytest", "tests/test_a.py"),
+    ("--", "tsc", "--noEmit"),
     ("--profile", "render", "--", "chromium", "http://127.0.0.1:9/"),
 ])
 def test_run_refuses_at_75_and_starts_nothing(se, args):
@@ -208,7 +218,7 @@ def test_run_refuses_at_75_and_starts_nothing(se, args):
 def test_a_command_of_no_heavy_tool_still_answers_80(se):
     _put(se)
     p = _script(se, "run", "--", "ls")
-    assert p.returncode == 80 and "not a heavy job" in p.stderr
+    assert p.returncode == 80 and "`ls` is not on the slot's list of heavy jobs" in p.stderr
 
 
 def test_a_refusal_row_names_the_hold_and_its_end_and_nothing_from_the_file(se):

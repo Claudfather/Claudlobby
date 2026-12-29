@@ -9,7 +9,7 @@ import time
 import pytest
 
 from claudlobby.plane.sampler import THUMB_LINES, PaneSample, PaneSampler
-from claudlobby.turn_marks import shows_no_turn, step, turn_marks
+from claudlobby.turn_marks import shows_no_turn, step, still_starting, turn_marks
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "claudlobby/_runtime_scripts"
@@ -164,3 +164,31 @@ def test_a_look_counts_from_when_it_began(tmp_path):
     poll._panes = [pane] = [{"fleet": "f", "bot": "b", "socket": "s"}]
     asyncio.run(poll._capture(pane, THUMB_LINES))
     assert poll.snapshot()["panes"][0]["captured_ago_s"] >= 0.3
+
+
+@pytest.mark.parametrize("runs, minutes, starting", [
+    (True, 0, True), (True, 59, True), (True, 61, False), (True, -5, False), (False, 0, False),
+], ids=["just-written", "under-an-hour", "over-an-hour", "from-the-future", "its-process-ended"])
+def test_a_start_counts_while_its_process_runs_and_for_an_hour_at_most(tmp_path, runs, minutes, starting):
+    """A start that was cut off leaves its mark, and another process can have its ID later. The look changes
+    nothing about the mark: the next start reads from it that the one before was cut off."""
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    mark = tmp_path / "state/pane-send/socket--worker.starting"
+    mark.parent.mkdir(parents=True)
+    mark.write_text(f"{os.getpid() if runs else ended.pid}\n")
+    if minutes:
+        when = time.time() - minutes * 60
+        os.utime(mark, (when, when))
+    before = (mark.read_bytes(), mark.stat().st_mtime_ns)
+    assert still_starting(tmp_path, "socket", "worker") is starting
+    assert (mark.read_bytes(), mark.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("holds", [None, "", "not a number\n"], ids=["no-mark", "empty", "no-process-id"])
+def test_a_mark_that_names_no_process_is_no_start(tmp_path, holds):
+    """A power cut can leave the file empty."""
+    if holds is not None:
+        (tmp_path / "state/pane-send").mkdir(parents=True)
+        (tmp_path / "state/pane-send/socket--worker.starting").write_text(holds)
+    assert still_starting(tmp_path, "socket", "worker") is False

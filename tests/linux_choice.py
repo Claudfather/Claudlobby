@@ -71,7 +71,7 @@ SHELL_SUITES = "tests/test_sh_suites.py"  # it runs them, each as a case of its 
 LANE = "Linux tests of these documents"
 SUITE_LANE = "pull request tests (ubuntu-latest, py3.10)"
 
-SLOW_SECONDS = 3  # The one limit. By .test_durations: about 1,000 of 23,000 tests, with three quarters of the time.
+SLOW_SECONDS = 3  # The one limit. By .test_durations: about 1,300 of 31,000 tests, with three quarters of the time.
 # What decides how tests run, or which: a change to one of these runs everything. So does one to a
 # file that tests/conftest.py loads (_test_files_of).
 SETUP = (

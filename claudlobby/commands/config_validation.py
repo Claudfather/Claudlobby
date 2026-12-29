@@ -70,6 +70,11 @@ def _runtime_audit(args, context) -> CommandOutput:
     bot = context.fleet.bots.get(args.bot) if args.bot else None
     if args.bot and bot is None:
         raise CommandFailure("not_found", "bot is not declared in the selected fleet")
+    # A wrong `env:` is read as empty, so the audit of that bot would pass it without a word.
+    refused = [looked.env_refusal for looked in ([bot] if bot else context.fleet.bots.values())
+               if looked.env_refusal]
+    if refused:
+        raise CommandFailure("conflict", "\n".join(refused))
     # The former public route included host-tier ~/.env; the library default
     # does not. Preserve that explicit scope while reusing the audit owner.
     findings = (audit_bot(bot, context.fleet, context.paths, home=Path.home()) if bot else
@@ -96,7 +101,7 @@ def _runtime_audit(args, context) -> CommandOutput:
 
 
 def dispatch(args) -> CommandOutput:
-    from ..config import EmptyFleetConfigError
+    from ..config import EmptyFleetConfigError, NoMappingError
     from ..context import generated_selectors, load_context, resolve_paths
     from ..paths import InvalidPathSelector
     from ..validator import render_warnings, validate, warning_summary
@@ -131,6 +136,8 @@ def dispatch(args) -> CommandOutput:
                              hint="Run the installed claudlobby command.") from exc
     except EmptyFleetConfigError as exc:
         raise empty_fleet_conflict(exc.path, exc.size) from exc
+    except NoMappingError as exc:
+        raise CommandFailure("conflict", str(exc)) from exc
     except yaml.YAMLError as exc:
         raise CommandFailure("conflict", "selected fleet configuration is invalid",
                              hint=_configuration_hint(paths, exc)) from exc
