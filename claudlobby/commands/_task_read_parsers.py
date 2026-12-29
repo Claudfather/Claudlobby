@@ -46,7 +46,8 @@ def register_task_read_subparsers(sub, task_children):
     listing.add_argument("--cursor", metavar="TOKEN", help="Continue the same scope and filters")
     showing = _route(task_children, "show", "task.show", "Show one canonical task ID",
                      description="Show one canonical task ID: its state, each of its assignments and "
-                                 "each recorded event once (data.events).")
+                                 "each recorded event once (data.events). Without --json: the state and title, "
+                                 "who holds the task or how it ended, the last report on it and its pull requests.")
     showing.add_argument("task_id", metavar="TASK_ID",
                          help="A task ID, or wi_ and at least 8 of its hex digits")
 

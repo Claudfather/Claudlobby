@@ -174,7 +174,7 @@ def test_operator_help_explains_the_remote_path_without_internal_commands(args, 
 def test_invalid_arguments_refuse_before_loading_commands(tmp_path):
     result = _run(PARSE, "task", "recheck", "--max-age-h", "bad", tmp_path=tmp_path)
     assert result.returncode == 2, result.stderr
-    assert result.stderr == "invalid argument: command syntax\ninspect claudlobby task recheck --help\n"
+    assert result.stderr == "invalid argument: --max-age-h takes a number\ninspect claudlobby task recheck --help\n"
     assert result.stdout == ""
     assert "Traceback" not in result.stderr
 

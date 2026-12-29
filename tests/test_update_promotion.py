@@ -1471,7 +1471,7 @@ def test_declined_settings_carry_only_the_previous_publication_into_software(tmp
 
 
 @pytest.mark.parametrize("edit", [False, True])
-def test_legacy_software_apply_requires_clean_frozen_files_and_only_joins_live(tmp_path, monkeypatch, capsys, edit):
+def test_apply_requires_clean_frozen_files_and_goes_on_with_its_own_update(tmp_path, monkeypatch, capsys, edit):
     from contextlib import nullcontext
     from tests.test_update_addition import _boots_again, _computer
 
@@ -1512,9 +1512,8 @@ def test_legacy_software_apply_requires_clean_frozen_files_and_only_joins_live(t
                 answer = git_update.apply_or_continue(case.installation, target=named, from_prepared_remote=True)
                 assert answer["job"]["dispatch"] == "attached" and answer["update"] == active
     case.job_state = "inactive"
-    with pytest.raises(UpdateError):
-        git_update.apply_or_continue(case.installation, **apply)
-    assert case.dispatches == runs + [active["request_id"]] and read_update(case.installation) == active
+    assert git_update.apply_or_continue(case.installation, **apply)["job"]["dispatch"] == "started"
+    assert case.dispatches == runs + [active["request_id"]] * 2
 
 
 def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_path, monkeypatch, capsys):

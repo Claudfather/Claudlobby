@@ -520,6 +520,35 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "host_hold_lifted": "notice",
 }
 
+# Where the data of a type names bots besides the one its row is recorded for:
+# `event list --bot` finds the row by those names too (#1585). A place with a
+# dot is a record that holds the bot's fleet as well. An alert or a notice whose
+# script passes names keeps them in `bots`, and tests/test_event_type_registry.py
+# fails on one that is missing here.
+SYSTEM_EVENT_NAMED_BOTS: dict[str, str] = {
+    "bridge_down": "bots",
+    "briefing_missed": "bots",
+    "channel_refused": "bots",
+    "keepalive_failed": "bots",
+    "keepalive_silent": "bots",
+    "native_launch_refused": "bots",
+    "plugin_update_failed": "bots",
+    "reload_failed": "bots",
+    "restart_failed": "bots",
+    "rolling_restart_stalled": "bots",
+    "signin_restart_failed": "bots",
+    "start_cut_off": "bots",
+    "start_pane_unreadable": "bots",
+    "work_resume_failed": "bots",
+    "key_problem_opened": "bots",
+    "key_problem_reminded": "bots",
+    "key_problem_recovered": "bots",
+    "key_unverified_reminded": "bots",
+    "key_changed": "bot",
+    "heavy_slot_unreleased": "previous.bot",
+    "heavy_slot_ticket_dropped": "ticket.bot",
+}
+
 # ---------------------------------------------------------------------------
 # Phase 2b: the metric-name registry (§9b MetricSample — open registry,
 # warn-on-unknown at ingest, additions by PR). Units live HERE, never on

@@ -962,7 +962,7 @@ def _validate(installation, record):
                     or type(verified["attempt"]) is not int or verified["attempt"] != record["job_dispatch"]["attempt"]
                     or type(verified["at"]) is not int or verified["at"] < record["job_clock"]["entered_at"]):
                 raise ValueError()
-        if "require_clean" in record and (record["require_clean"] is not True or record.get("update_intent") != "software"):
+        if "require_clean" in record and (record["require_clean"] is not True or record.get("update_intent") == "settings"):
             raise ValueError()
         if "notice_recovery" in record and record["notice_recovery"] is not True:
             raise ValueError()
@@ -1373,8 +1373,8 @@ class UpdateStore:
                 raise UpdateError("published settings unknown: missing committed render proof")
             record["update_intent"] = update_intent
             record["source_receipt"] = source_receipt
-            if require_clean:
-                record["require_clean"] = True
+        if require_clean:
+            record["require_clean"] = True
         if _promotion_required(self.installation, current):
             if initialization_scope is not None:
                 raise UpdateError("finish initial installation before enrolling in canary approval")
@@ -3860,6 +3860,8 @@ def _read_closed(state, request_id):
 
 def _closed_words(closed):
     if intent := closed.get("update_intent"):
+        if closed.get("refused") and not closed.get("down") and "run claudlobby host update apply" in closed["reason"]:
+            return closed["reason"]  # it ends with its own way on
         step = "Retry the software update" if intent == "software" else "Review the settings change again"
         return closed["reason"] + _start_again(closed.get("down"), step, "after resolving the cause")
     return closed["reason"] + (" Plan it again." if closed["addition"] else
@@ -4229,7 +4231,7 @@ def _pending_files(snapshot):
         for key in ("fleet", "projects"):
             path = folder / (key + ".yaml")
             try:
-                if path.is_symlink() or (path.exists() and not path.is_file()):
+                if path.exists() and not path.is_file():
                     return None
                 content = path.read_bytes()
             except FileNotFoundError:
@@ -4409,15 +4411,13 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                     if (why := _something_to_do(store)) is None:
                         return record
                     _say(f"{why} So the update goes on.")
-                if fleet_apply:
-                    update_intent, receipt = "software", _source_receipt(installation)
             if update_intent and (not record or not (settled_update(record) or record.get("declined_render"))):
                 raise UpdateError("the installed publication cannot be verified")
             if update_intent == "software":
                 if not isinstance(target, str) or not _COMMIT.fullmatch(target):
                     raise UpdateError("select an exact software release")
                 before = _head(installation)
-                if target == before and (software or not from_prepared_remote):
+                if target == before:
                     return record
                 _require_fast_forward(installation, before, target)
             if target is None:
@@ -4425,8 +4425,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             intent = {'initialization_scope': initial_scope} if initial_scope is not None else {}
             if update_intent:
                 intent.update(update_intent=update_intent, source_receipt=receipt)
-                if fleet_apply:
-                    intent["require_clean"] = True
+            elif fleet_apply:
+                intent["require_clean"] = True  # the files were counted before the fetch
             if conversion:
                 intent['conversion_scope'] = _conversion_scope(authorized['conversion_scope'])
             reservation = reserve_mission() if reserve_mission else nullcontext({"request_id": str(uuid.uuid4())})
@@ -4481,20 +4481,12 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     return record
 
 
-def _same_apply(record, target):
-    return (record and record.get("require_clean") and _pending(record) and not _notice_incomplete(record)
-            and record.get("job_dispatch") and target in (None, record["target"]))
-
-
 def _apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
                        from_prepared_remote=False, convert_sealed=False, update_intent=None, bind_request=None):
     """The single operator route; always continue the original frozen operation."""
     dispatch = None
     with UpdateStore(installation) as store:
         stood = store.load()
-        if from_prepared_remote and not (update_intent or convert_sealed) and _same_apply(stood, target):
-            _require_expected_request(stood, expected_request_id)
-            return _attach_live(store, stood)
         if (stood and expected_request_id == stood["request_id"] and not
                 (update_intent or target or from_prepared_remote or initialization or convert_sealed or prepare_only)):
             if _legacy_notice_failed(stood):
@@ -4774,8 +4766,7 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
             raise UpdateBusyError("another update is active; inspect its original operation") from None
         store = UpdateStore(installation)
         record = store.load()
-        joining = from_prepared_remote and not update_intent and _same_apply(record, target)
-        if not joining and not (_notice_incomplete(record) and expected_request_id == record["request_id"]
+        if not (_notice_incomplete(record) and expected_request_id == record["request_id"]
                 and target is None and not (from_prepared_remote or initialization or convert_sealed or update_intent)):
             _check_selection(record, update_intent, target, expected_request_id, continuing=not from_prepared_remote)
         _require_expected_request(record, expected_request_id)
@@ -7534,7 +7525,7 @@ def _software_cli(installation, argv):
                 record = found
         if not current:
             args.expected_request = record["request_id"]
-            if record.get("update_intent") != "software" or record.get("require_clean"):
+            if record.get("update_intent") != "software":
                 if _notice_incomplete(record):
                     return result("incomplete", 6, "Finish the previous restart notice first.", "inspect",
                                   reason="notice_unverified")
@@ -7612,7 +7603,10 @@ def _software_cli(installation, argv):
         elif "restart notice" in str(error):
             reason, message = "notice_unverified", "Check restart notice enrollment and the last update."
         elif "published settings" in str(error):
-            reason, message = "settings_unknown", "Cannot preserve settings. Wait for a compatible tested release."
+            reason, message = "settings_unknown", (
+                "Some settings would change with this version, or can't be compared with it. To take it as it is, run "
+                "claudlobby host update apply. Edits that are not published yet go in before it, with claudlobby config "
+                "apply.")
         return result("refused", 6, message, "inspect", reason=reason)
 
 
