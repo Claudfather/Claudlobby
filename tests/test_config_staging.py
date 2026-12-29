@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import datetime
 import hashlib
 import io
 import json
@@ -25,6 +26,7 @@ from claudlobby.active_config import _fingerprint, snapshot_from_plan
 from claudlobby.config_evidence import _compare_staged_policy
 from claudlobby.installation import Installation
 from claudlobby.config_units import _compare_staged_git_units, current_git_declarations, staged_git_declarations
+from claudlobby.env_tiers import read_tiers
 from claudlobby.paths import Paths
 from tests.package_fixtures import source_package
 
@@ -2238,6 +2240,92 @@ def test_each_scope_is_resolved_once_for_all_that_renders_from_it(staging_case, 
         has_errors=False, categorized=lambda: ()))  # it reads the levels for its own warnings
     _render(case, team)
     assert len(asked) == 3  # the computer and two teams
+
+
+EXAMPLE_TEAMS = sorted((Path(__file__).resolve().parents[1] / "examples/teams").glob("*/fleet.yaml"))
+
+
+@pytest.fixture
+def script_starts(staging_case, monkeypatch):
+    """The runtime itself says where the levels are. One entry for each time its script was started: the bot folder and team."""
+    monkeypatch.setattr(env_tiers, "read_tiers", read_tiers)
+    starts, run = [], subprocess.run
+
+    def watched(argv, *args, **kwargs):
+        if str(argv[1:2]).find("env-tiers.sh") > 0:
+            starts.append(tuple(argv[2:]))
+        return run(argv, *args, **kwargs)
+    monkeypatch.setattr(subprocess, "run", watched)
+    return starts
+
+
+def _without_keeping(monkeypatch):
+    monkeypatch.setattr(config_staging, "_render_configuration", config_staging._render_configuration.__wrapped__)
+
+
+@pytest.mark.parametrize("example", EXAMPLE_TEAMS, ids=lambda path: path.parent.name)
+def test_every_example_team_comes_out_the_same_with_the_script_asked_once(staging_case, script_starts, monkeypatch, example):
+    case, name = staging_case, yaml.safe_load(example.read_bytes())["fleet"]["name"]
+    folder = case.root / "local" / name
+    _write(folder / "fleet.yaml", example.read_text(encoding="utf-8"))
+    _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1")
+    _env(folder / ".env", "SESSION_EXPORT_ENABLED=0")
+    team = Paths(root=case.root, fleet_dir=folder, package=case.package)
+    noon = datetime.datetime(2026, 12, 29, 12, tzinfo=datetime.timezone.utc)  # a render writes down when it was
+    monkeypatch.setattr(composer, "datetime", SimpleNamespace(timezone=datetime.timezone, datetime=SimpleNamespace(now=lambda _zone: noon)))
+    kept = _tree(_render(case, team).directory)
+    asked = list(script_starts)
+    script_starts.clear()
+    _without_keeping(monkeypatch)
+    assert _tree(_render(case, team, again=True).directory) == kept
+    assert len(asked) == len(set(asked)) and set(asked) == set(script_starts) and len(script_starts) > len(asked)
+
+
+def test_a_render_starts_the_script_once_for_each_question(staging_case, script_starts, monkeypatch):
+    """Of a team of three bots: each bot, the team and the computer. The check and the composer ask the same."""
+    case = staging_case
+    text = case.paths.fleet_yaml.read_text(encoding="utf-8")
+    _write(case.paths.fleet_yaml, text + "    primary-third:\n      expertise: [stage-role]\n")
+    _render(case)
+    assert len(script_starts) == 5 and len(set(script_starts)) == 5
+    script_starts.clear()
+    _without_keeping(monkeypatch)
+    _render(case, again=True)
+    assert len(script_starts) == 9
+
+
+def test_a_bots_env_that_appears_during_a_render_is_seen(staging_case, script_starts, monkeypatch):
+    case, seen = staging_case, []
+    file = case.paths.bot_runtime("primary-worker") / ".env"
+
+    def asked(paths, bot_name=None, *args, **kwargs):
+        rows = read_tiers(paths, bot_name, *args, **kwargs)
+        if bot_name == "primary-worker":
+            seen.append(rows[-1].state)
+            _env(file)
+        return rows
+    monkeypatch.setattr(env_tiers, "read_tiers", asked)
+    _render(case)
+    assert seen == ["absent", "present"]
+    assert sum(bot == str(file.parent) for bot, _ in script_starts) == 1
+
+
+def test_each_render_asks_for_itself_also_after_one_that_failed(staging_case, script_starts, monkeypatch, tmp_path):
+    """The comparison after a yes stands on two answers, never on one that was kept."""
+    case, native = staging_case, tmp_path / "native"
+    shutil.copytree(case.package.native, native)
+    case.package = replace(case.package, native=native)
+    case.paths = Paths(root=case.root, package=case.package)
+    _env(case.root / ".env", "SESSION_EXPORT_ENABLED=0")
+    assert _render(case).effects["switches"]["fleets"]["primary"]["SESSION_EXPORT_ENABLED"] == "0"
+    elsewhere = _env(tmp_path / "elsewhere/.env", "SESSION_EXPORT_ENABLED=1")
+    _write(native / "env-tiers.sh", f"printf 'root\\t%s\\tpresent\\n' '{elsewhere}'\n")
+    with monkeypatch.context() as broken:
+        broken.setattr(config_staging, "validate", lambda *_args, **_kwargs: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            _render(case, again=True)
+    _write(native / "env-tiers.sh", f"printf 'root\\t%s\\tabsent\\n' '{tmp_path / 'nothing'}'\n")
+    assert _render(case).effects["switches"]["fleets"]["primary"] == {}
 
 
 def test_a_key_or_a_level_file_that_changes_after_the_render_is_no_input(staging_case):
