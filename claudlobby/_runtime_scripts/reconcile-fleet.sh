@@ -254,7 +254,9 @@ if [ "$ENROLL" = "--enroll" ] && [ -n "${orphan// /}" ]; then
             bot_tmux "$_osock" kill-session -t "$b" 2>/dev/null || true
             "$LIB_DIR/spin-up-bot.sh" "$bot_dir"
         else
-            echo "→ $b SKIPPED (no runtime dir at $bot_dir; compose it with claudlobby host update apply)"
+            echo "→ $b SKIPPED (no runtime dir at $bot_dir)"
+            echo "  only written into fleet.yaml so far: claudlobby --fleet $FLEET host doctor names the steps that add it"
+            echo "  ran here before: no update puts its folder back, restore it from a backup"
         fi
     done
 fi
