@@ -487,7 +487,7 @@ def _shown_event(monkeypatch, capsys, root, event_id):
     package = source_package()
     monkeypatch.setattr(context, "get_resources", lambda: package)
     monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: ZoneInfo("America/New_York"))
-    monkeypatch.setenv("HOME", str(root / "home"))
+    monkeypatch.setenv("HOME", str(root / "user-home"))
     for key in ("FLEET_NAME", "CLAUDLOBBY_FLEET", "BOT_ID", "BOT_NAME", "BOT_DIR", "FLEET_ROOT"):
         monkeypatch.delenv(key, raising=False)
     capsys.readouterr()
@@ -521,7 +521,7 @@ def test_event_show_masks_and_flattens_a_detail_as_the_list_does(tmp_path, monke
     root, _, _, _ = _scene(tmp_path)
     token = "ghp_" + "x" * 36
     event_id = _land(root, "alpha", "made_up_later", "2026-06-10T10:00:00-04:00",
-                     {"path": f"{root}/home/notes.txt", "api_token": "abc123", "note": f"used {token} once",
+                     {"path": f"{root}/user-home/notes.txt", "api_token": "abc123", "note": f"used {token} once",
                       "said": "first line\nsecond\tline\u001b[2J\u202eend"}, source="nightly\njob")
 
     lines = _shown_event(monkeypatch, capsys, root, event_id)
@@ -546,7 +546,7 @@ def test_event_show_says_when_there_is_no_detail_and_when_it_was_cut(tmp_path, m
 def test_event_show_prints_the_json_and_exit_statuses_it_did(tmp_path):
     root, _, _, _ = _scene(tmp_path)
     event_id = _land(root, "alpha", "made_up_later", "2026-06-10T10:00:00-04:00",
-                     {"path": f"{root}/home/notes.txt", "said": "a\nb"})
+                     {"path": f"{root}/user-home/notes.txt", "said": "a\nb"})
 
     def show(which):
         return subprocess.run([sys.executable, "-m", "claudlobby", "--root", str(root), "--fleet", F, "--json",
@@ -560,6 +560,6 @@ def test_event_show_prints_the_json_and_exit_statuses_it_did(tmp_path):
     assert result["data"] == {"event": {
         "event_id": event_id, "fleet": F, "occurred_at": "2026-06-10T14:00:00Z", "bot": "alpha",
         "type": "made_up_later", "source": "pulse", "severity": None, "detail_truncated": False, "match": None,
-        "data": {"path": f"{root}/home/notes.txt", "said": "a\nb"}}}
+        "data": {"path": f"{root}/user-home/notes.txt", "said": "a\nb"}}}
     missing = show("ev_" + "0" * 32)
     assert (missing.returncode, json.loads(missing.stdout)["error"]["code"]) == (3, "not_found")
