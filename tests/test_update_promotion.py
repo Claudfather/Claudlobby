@@ -1543,6 +1543,48 @@ def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_pa
     assert read_current_config(case.root, installation=case.installation)["fleets"] == previous["fleets"]
 
 
+def test_late_sigterm_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch):
+    import signal
+    from tests.test_update_addition import _computer, _start
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _start(case)
+    runs = list(case.dispatches)
+
+    def interrupt(store):
+        assert git_update.healthy_done(store.load())
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    with monkeypatch.context() as patch, pytest.raises(SystemExit) as ended:
+        patch.setattr(git_update, "_finish", interrupt)
+        git_update._run_native_update(case.installation)
+    assert ended.value.code == 143
+    case.job_state = "failed"
+    saved = read_update(case.installation)
+    request = saved["request_id"]
+    assert saved["job_outcome"]["result"] == "finished" and saved["runner_progress"]["ended"] == "SIGTERM"
+    # A failed service alone gives no permission to reconcile a finished result.
+    ordinary = dict(saved, runner_progress=dict(saved["runner_progress"]))
+    ordinary["runner_progress"].pop("ended")
+    now = git_update._point()
+    observed = {"key": git_update._observation_key(ordinary), "state": "failed", "deadline": now["monotonic"]}
+    assert git_update.progress_view(ordinary, observed, now)["state"] == "unknown"
+    with pytest.raises(UpdateError, match="inspect the original"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    assert git_update._read_progress(case.installation, request)["next"] == "continue"
+    result = git_update.apply_or_continue(case.installation, expected_request_id=request)
+    assert result["dispatch"] == "completion_verified"
+    verified = read_update(case.installation)
+    assert verified.pop("completion_verified")["attempt"] == saved["job_outcome"]["attempt"]
+    assert verified == saved and case.dispatches == runs
+    assert git_update._read_progress(case.installation, request)["state"] == "healthy"
+    _recorded_source(case, tmp_path)
+    assert git_update.apply_or_continue(case.installation, target=saved["target"], update_intent="software")[
+        "dispatch"] == "nothing_to_do"
+    assert case.dispatches == runs
+
+
 def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, monkeypatch, capsys):
     import re
     from uuid import uuid4

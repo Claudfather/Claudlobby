@@ -951,7 +951,7 @@ def _validate(installation, record):
             raise ValueError()
         if "completion_verified" in record:
             verified = record["completion_verified"]
-            if (not healthy_done(record) or record.get("job_outcome") or record["job_dispatch"]["state"] != "entered"
+            if (not healthy_done(record) or not _interrupted_finish(record)
                     or type(verified) is not dict or set(verified) != {"attempt", "at"}
                     or type(verified["attempt"]) is not int or verified["attempt"] != record["job_dispatch"]["attempt"]
                     or type(verified["at"]) is not int or verified["at"] < record["job_clock"]["entered_at"]):
@@ -4135,22 +4135,36 @@ def _verify_notice_enrollment(record, jobs, installation, adapter, directory):
         raise UpdateError("restart notice enrollment unverified")
 
 
-def _missing_outcome(record):
-    return (healthy_done(record) and not record.get("job_outcome") and not record.get("notice_reconciled")
-            and not record.get("completion_verified") and (record.get("job_dispatch") or {}).get("state") == "entered")
+def _interrupted_finish(record):
+    """A lost final write or a saved completion followed by a SIGTERM exit."""
+    dispatch = record.get("job_dispatch") or {}
+    outcome = record.get("job_outcome")
+    if not outcome:
+        return dispatch.get("state") == "entered"
+    return (dispatch.get("state") == "finished" and outcome.get("result") == "finished"
+            and outcome.get("attempt") == dispatch["attempt"]
+            and (record.get("runner_progress") or {}).get("ended") == "SIGTERM")
+
+
+def _needs_verification(record):
+    return (healthy_done(record) and not record.get("notice_reconciled")
+            and not record.get("completion_verified") and _interrupted_finish(record))
 
 
 def _verify_completion(store, record):
-    """The unit results reached disk but the worker's final write did not. Never replay it."""
+    """Verify the completed restoration without replaying it or changing the worker's result."""
     _installed_software(store, record, _authorize_operator(store))
     observed = _observe_progress(store, record)
-    if progress_view(record, observed, _point())["next"] != "continue":
+    frame = progress_view(record, observed, _point())
+    if frame["state"] == "healthy":
+        return {"update": record, "dispatch": "nothing_pending"}
+    if frame["next"] != "continue":
         raise UpdateError("cannot verify the original worker and completed restoration")
     jobs, installation, adapter, directory, latest = _original_worker(store, record)
     if latest["state"] != observed["state"] or latest["state"] not in _INACTIVE:
         raise UpdateError("the original worker changed during verification")
     _verify_notice_enrollment(record, jobs, installation, adapter, directory)
-    # Preserve the missing native result. This records the operator's independent check.
+    # Keep the original evidence. This records the operator's independent check.
     record["completion_verified"] = {"attempt": record["job_dispatch"]["attempt"], "at": _epoch()}
     store.save(record)
     return {"update": record, "dispatch": "completion_verified",
@@ -4229,7 +4243,7 @@ def _installed_software(store, record, authorized):
 
 def _check_selection(record, intent, target, expected, *, continuing):
     """A new selection can never consent to, close or revive an earlier operation."""
-    if _missing_outcome(record):
+    if _needs_verification(record) and not record.get("job_outcome"):
         raise UpdateError("previous update outcome unverified")
     if not _pending(record):
         return
@@ -4464,7 +4478,7 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
                 (update_intent or target or from_prepared_remote or initialization or convert_sealed or prepare_only)):
             if _legacy_notice_failed(stood):
                 return _continue_notice(store, stood)
-            if _missing_outcome(stood):
+            if _needs_verification(stood):
                 return _verify_completion(store, stood)
         if _notice_incomplete(stood):
             if (update_intent or target or from_prepared_remote or initialization or convert_sealed
@@ -6350,11 +6364,11 @@ def _progress_state(frame, record, observation, now):
                 and frame["units"]["done"] == frame["units"]["total"]):
             if worker == "inactive" and outcome and outcome["result"] == "finished":
                 return "healthy", "verify_schedules"
-            if worker in _INACTIVE and not outcome and dispatch["state"] == "entered":
+            if worker in _INACTIVE and _interrupted_finish(record):
                 if verified := record.get("completion_verified"):
                     if verified["attempt"] == dispatch["attempt"] and facts["entered"]["at"] <= verified["at"] <= now["at"]:
                         return "healthy", "verify_schedules"
-                elif observation.get("repeated"):
+                elif outcome or observation.get("repeated"):
                     return "interrupted", "continue"
         return "unknown", "inspect"
     _require_continuable(record, frame["request_id"])
