@@ -220,7 +220,8 @@ def test_claudlobby_update_compares_what_is_published_and_writes_no_file(case, m
             _files(case, record, other)
         assert str(caught.value) == (
             "one list, `connectors:`, in fleet.yaml and local/other/fleet.yaml would change CLAUDE.md for other/other-worker. "
-            "To see it and answer, run claudlobby host update apply in a terminal on this computer.")
+            "To see it and answer, run claudlobby host update apply in a terminal on this computer. "
+            "Edits that are not published yet go in before it, with claudlobby config apply.")
         assert record["needs_yes"] is True
     else:
         assert _files(case, record, other) == {} and "needs_yes" not in record
@@ -350,6 +351,18 @@ def _apply(case):
         install.prepare_publication(case.plan, store)
         assert install.apply_publication(case.plan, store) == "applied"
         return next(row for row in store.load()["publication"]["rows"] if row.get("rewritten"))
+
+
+def test_the_record_of_the_run_cannot_name_other_files_as_rewritten(writing):
+    """Such a file is left to whoever saved it, so the update looks at it with other eyes."""
+    with _publication_store(writing.plan, writing.installation) as store:
+        install.prepare_publication(writing.plan, store)
+        record = store.load()
+        for row in record["publication"]["rows"]:
+            row["rewritten"] = row["target"] == str(writing.instructions)
+        store.save(record)
+        with pytest.raises(install.ConfigInstallError, match="which paths are rewritten"):
+            install.apply_publication(writing.plan, store)
 
 
 def _beside(case):
@@ -669,7 +682,7 @@ def test_until_the_question_is_settled_no_command_takes_a_later_version(monkeypa
         code, said = _update(case, monkeypatch, capsys)
         assert code == 6 and asked.asked == 0 and said.startswith(
             f"The update to {case.later} needs your yes: one list, `connectors:`, in local/web-app/fleet.yaml would change ")
-        assert "for web-app/" in said and "run claudlobby host update apply in a terminal on this computer." in said
+        assert "for web-app/" in said and "run claudlobby host update apply in a terminal on this computer. Nothing was" in said
         _closed(case, stands)
         nothing_changed()
     code, said = _update(case, monkeypatch, capsys, "--json")

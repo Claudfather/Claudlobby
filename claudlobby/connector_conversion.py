@@ -31,12 +31,15 @@ from .active_config import read_current_config
 from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError
 from .config_staging import _render_configuration
 from .connector_lists import CannotRewrite, rewritten
-from .git_update import UpdateError, _named
+from .git_update import UpdateError, _named, _pending_files
 from .plain_words import visible
 
 #: How the reason begins when the comparison can't be made. ``claudlobby update`` tells its closing from others by it.
 UNTOLD = "nobody can tell whether one list, `connectors:`"
 _STAYS = "this computer stays on its version and gets no later updates, security fixes included"
+
+#: That command refuses while edits wait, and would send whoever has some back to ``claudlobby update``.
+_EDITS_FIRST = " Edits that are not published yet go in before it, with claudlobby config apply."
 
 
 def rewritten_files(store, record, package, fleet_paths) -> dict:
@@ -49,7 +52,8 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
         return {}
     files, kept, teams, basis = {}, {}, {}, None
     if record.get("update_intent") == "software":
-        teams, basis = read_current_config(store.root, installation=store.installation)["fleets"], record["publication_basis"]
+        current, basis = read_current_config(store.root, installation=store.installation), record["publication_basis"]
+        teams = current["fleets"]
     published = {team["manifest"]: team["fleet"].encode() for team in teams.values()}
     for paths in fleet_paths:
         path = paths.fleet_yaml
@@ -86,7 +90,8 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
                 record["needs_yes"] = True
                 store.save(record)
                 raise UpdateError(f"one list, `connectors:`, in {names} would change {_for_whom(store, teams, was, now)}. "
-                                  "To see it and answer, run claudlobby host update apply in a terminal on this computer.")
+                                  "To see it and answer, run claudlobby host update apply in a terminal on this computer."
+                                  + (_EDITS_FIRST if _pending_files(current) != 0 else ""))
             # A file with an edit that waits can have other lists by now, and the update names it as waiting.
             kept.update((str(path), None) for path, (old, _new) in files.items() if path.read_bytes() == old)
             if kept:

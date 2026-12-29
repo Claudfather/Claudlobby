@@ -632,6 +632,8 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
             raise ConfigInstallError("configuration publication changed which paths are shared")
         if bool(row.get("authored")) != (target == authored):
             raise ConfigInstallError("configuration publication changed which path is authored")
+        if bool(row.get("rewritten")) != (target in plan.effects.get("rewritten", ())):
+            raise ConfigInstallError("configuration publication changed which paths are rewritten")
         if target in expected:
             change = expected[target]
             if (row["before"] != change.before or row["after"] != _desired(change.after)
