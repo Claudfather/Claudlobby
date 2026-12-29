@@ -91,6 +91,11 @@ _BEGAN = re.compile(
     r"Its mission, if it has one, is there too\. Do not start on it by yourself\.")
 #: Where the prompt goes on in the same words for everybody.
 _GOES_ON = " Before you wait, once: "
+#: What was in there until the greeting kept every mark of a name, and what is there now.
+_SAID_THEN = (("If a name has an apostrophe or a quote mark, leave that mark out. ",
+               "Write each name letter for letter, with every mark. "),
+              (", with no apostrophes or quote marks inside it (write what is, not the short form). ",
+               ". Write an apostrophe inside it the way /fleet-ops shows, and leave none out. "))
 
 
 class Differs(ValueError):
@@ -386,6 +391,8 @@ def _carried(here, before, after, at: tuple[str, ...]):
             return here  # a mission that the person gave stays
         if at[3:] == ("startup_prompt",) and before is not _NOTHING:
             first, _, rest = str(here).partition(_GOES_ON)
+            for then, now in _SAID_THEN:
+                rest = rest.replace(then, now)
             start, _, same = before.partition(_GOES_ON)
             began = _BEGAN.search(start)
             if began and rest == same and first.startswith(start[:began.start()]) and _BEGAN.fullmatch(
