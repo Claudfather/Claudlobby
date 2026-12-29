@@ -25,7 +25,7 @@ host:
       enroll: true
 ```
 
-then apply it with `claudlobby host update apply`, using the
+then apply it with `claudlobby config apply`, using the
 stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). On Linux, inspect the enrolled
 timer with `systemctl --user list-timers | grep vault-sync`.
 

@@ -128,7 +128,7 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
    ```
    To reuse the GA4 service account, this is the *same* path as `GA4_SA_KEY_PATH`.
 6. **Attach the MCP** — add `google-search-console` to a bot's `connectors:` list, then
-   the operator applies the reviewed change with `claudlobby host update apply`
+   the operator applies the reviewed change with `claudlobby config apply`
    (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
    isn't a cold download.
 7. **Verify the connection.** On first live use, run `list_properties` to confirm the
@@ -285,7 +285,7 @@ GA4 SA by pointing at the same key file):
 GSC_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply`
+Then the operator applies the reviewed change with `claudlobby config apply`
 from a shell outside any bot session. The 15 read-only tools compose in as auto-allowed
 `mcp__google-search-console__*` reads (the five write tools stay prompt-gated, so
 nothing mutating runs unattended). `claudlobby host doctor` flags the `.env` var if
