@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from claudlobby import brief
 from claudlobby.__main__ import main
@@ -281,3 +282,72 @@ def test_inbox_work_prints_each_event_once_and_keeps_every_fact(active, monkeypa
     for row in rows:
         assert row.endswith("\tinstructions none") is (
             states[row.split("\t")[0].removeprefix("task ")] == "assigned")
+
+
+def _plain_in_new_york(root, monkeypatch, capsys):
+    """The plain lines of a read, with New York as this computer's zone."""
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: ZoneInfo("America/New_York"))
+    monkeypatch.setattr(brief, "load_dispatch_doors",
+                        lambda paths: load_lib_module(source_package().native, "dispatch-overdue.py"))
+    (root / "state/plane/capture.json").write_text('{"*":"full"}')
+
+    def shown(*door):
+        assert main(["--root", str(root), *door]) == 0
+        return capsys.readouterr().out.splitlines()
+
+    return shown
+
+
+def test_inbox_says_who_has_each_task_until_when_and_since_when_a_wait_stands(active, monkeypatch, capsys):  # noqa: F811
+    root, host = active
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet = bindings["bots"]["worker"], bindings["fleet_uid"]
+    shown = _plain_in_new_york(root, monkeypatch, capsys)
+    held = {"held": "2099-01-02T15:00:00Z", "late": "2026-09-02T00:00:00Z", "nobody": None}
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, deadline in held.items():
+            _task(conn, f"wi_{name}", fleet_uid=fleet)
+            if deadline:
+                _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet)
+                conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=? WHERE work_item_id=?",
+                             (worker, deadline, f"wi_{name}"))
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:01Z'")
+    emit_batch(root, [{"event_type": "workstream", "emitter": "workstream-operation", "fleet": "example",
+                       "payload": {"workstream_id": "ws_wait", "title": "Colours",
+                                   "opened_by": "bot:example/manager"}}], require_commit=True)
+    emit_batch(root, [{"event_type": "workstream_event", "emitter": "workstream-operation", "fleet": "example",
+                       "occurred_at": "2026-09-01T12:00:00Z",
+                       "payload": {"workstream_id": "ws_wait", "event": "blocked",
+                                   "waiting_on": "human:painter", "note": "Which\ncolour?"}}], require_commit=True)
+
+    lines = shown("fleet", "inbox")
+    rows = {line.split("\t")[0]: line for line in lines if line.startswith("task wi_")}
+    since = "since 2026-08-31 20:00 EDT"
+    assert rows == {
+        "task wi_held": f"task wi_held\tassigned\tworker\t{since}\tdue 2099-01-02 10:00 EST\tKeep my title"
+                        "\tinstructions none",
+        "task wi_late": f"task wi_late\tassigned\tworker\t{since}\tdue 2026-09-01 20:00 EDT late\tKeep my title"
+                        "\tinstructions none",
+        "task wi_nobody": "task wi_nobody\tqueued\tnobody\tsince —\tdue —\tKeep my title"}
+    # The rows are those of `task list`, so the two can't say different things about a task.
+    listed = {f"task {line.split(chr(9))[0]}": f"task {line}" for line in shown("task", "list")}
+    assert {key: row.removesuffix("\tinstructions none") for key, row in rows.items()} == listed
+    assert ("workstream wait ws_wait\ton=human:painter\tsince 2026-09-01 08:00 EDT\tnote=Which\\ncolour?"
+            in lines)
+
+
+def test_inbox_report_lines_say_when_and_what_and_cut_a_long_summary(active, monkeypatch, capsys):  # noqa: F811
+    root, host = active
+    shown = _plain_in_new_york(root, monkeypatch, capsys)
+    long = "Checked the links.\n" + "x" * 400
+    for number, summary in enumerate(("The guide is written;\n two links are still to check.", long), start=1):
+        emit_batch(root, encode_report_facts(
+            ReportPayload("completed", summary=summary), fleet="example", sender="bot:example/worker",
+            recipient="bot:example/manager", msg_id=f"msg_{number:032x}",
+            event_ids=(f"ev_{number * 2:032x}", f"ev_{number * 2 + 1:032x}"),
+            occurred_at=f"2026-09-28T12:0{number}:00Z"), require_commit=True)
+
+    assert [line for line in shown("fleet", "inbox") if line.startswith("report ")] == [
+        f"report msg_{1:032x}\tworker\tcompleted\t2026-09-28 08:01 EDT\t"
+        "The guide is written; two links are still to check.",
+        f"report msg_{2:032x}\tworker\tcompleted\t2026-09-28 08:02 EDT\t" + " ".join((long[:279] + "…").split())]

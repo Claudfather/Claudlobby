@@ -169,8 +169,8 @@ longer a file of your own that the bots had before that. So copy the last lines,
 No command changes a key in fleet.yaml, in the folder of a Telegram channel or in a Claude settings file. Change it
 yourself:
 
-- **`env:` in fleet.yaml:** change the value there, then run `claudlobby host update apply`. That also takes the newest
-  tested version of Claudlobby, and every running bot stops and starts again.
+- **`env:` in fleet.yaml:** change the value there, then run `claudlobby config apply`. It asks you first, and
+  then every running bot stops and starts again.
 - **`secret_files:` in fleet.yaml:** put the new key in the file that it names, and restart the bots under `Used by`.
 - **A bot's Telegram channel, or a Claude settings file:** change it in the file that `list` names, and restart the bots
   under `Used by`.
@@ -228,8 +228,8 @@ path away, and says nothing of the file or its key: delete that key at its provi
 file and no other program uses it any more.
 
 Do the bots get no other key, and still have the service in fleet.yaml? Then the hourly check reports the key as missing.
-Take the service out there too, and run `claudlobby host update apply`. That also takes the newest tested version of
-Claudlobby, and every running bot stops and starts again.
+Take the service out there too, and run `claudlobby config apply`. It asks you first, and then every running
+bot stops and starts again.
 
 ## A computer that was set up again
 

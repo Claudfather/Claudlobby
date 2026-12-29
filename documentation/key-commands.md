@@ -37,6 +37,7 @@ See [how to review and publish settings](git-render-review.md#publish-settings-o
 # Composition
 claudlobby config validate  # check fleet.yaml against library
 claudlobby config diff [<FINGERPRINT>]  # current rendered drift, or the pending render
+claudlobby update [--json]  # update tested software here, leaving fleet edits pending
 claudlobby config apply [--json]  # review local settings on the installed version
 claudlobby host update continue --expected-request UUID (--approve REVIEW|--decline REVIEW)  # decide one held settings review
 claudlobby host update plan FULL_COMMIT [--inputs published|authored] [--json]  # read-only forecast
@@ -401,7 +402,14 @@ stops a service, or records an update. It compares each published fleet and
 project declaration with its authored file. `published` means you want pending
 edits excluded. `authored` means you want them considered. Omitting `--inputs`
 leaves the choice open. These options only describe what you want to preview.
-The existing update commands and their handling of authored inputs are unchanged.
+On a managed host whose installed launcher supports `claudlobby update --help`,
+use `claudlobby update` to change software and `claudlobby config apply` to
+review settings. Migrate scripts that used a new `host update apply` for both.
+After the first team is published that spelling requires clean declarations. It
+takes a later version with the texts, defaults and jobs that version changes.
+Earlier launchers keep their earlier behavior.
+See [managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)
+for release selection, job verification and recovery.
 
 **Expect exit 6 even with a useful forecast.** The current publication cannot
 prove how overlays, environment references and framework defaults affect the

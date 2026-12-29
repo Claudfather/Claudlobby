@@ -73,6 +73,256 @@ def _assignment_show_data(view) -> dict:
             "events": _event_ledger(view.task)}
 
 
+def _names(conn, uids, bots: dict) -> dict:
+    """uid to name: a bot of the team by its ID there, anybody else in ``uids`` by the name on record."""
+    import json
+
+    names = {uid: name for name, uid in bots.items()}
+    unnamed = sorted(set(uids) - set(names))
+    if unnamed:  # a person, or a bot that is no longer on the team
+        names.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM "
+                                  "json_each(?))", (json.dumps(unnamed),)).fetchall())
+    return names
+
+
+def _recorded_clock():
+    """Writes a recorded time as `host job status` writes one, in this computer's zone, else as recorded."""
+    from datetime import datetime, timezone
+
+    from ..plain_words import local_zone, when
+    from ..plane.time import instant_key
+
+    try:
+        zone = local_zone()
+    except (OSError, ValueError):
+        zone = timezone.utc
+
+    def clock(recorded: str) -> str:
+        key = instant_key(recorded)
+        if key:
+            try:
+                return when(datetime.fromisoformat(key.replace("Z", "+00:00")), zone)
+            except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
+                pass
+        return visible(recorded)
+
+    return clock
+
+
+def _deadline(held, clock, now: str) -> str:
+    """The deadline of the assignment that holds a task, with "late" once ``now`` has reached it."""
+    from ..plane.time import instant_key
+
+    if held.expected_by is None:
+        return "—"
+    key = instant_key(held.expected_by)
+    return clock(held.expected_by) + (" late" if key and key <= now else "")
+
+
+def _none_listed(args, fleet: str) -> str:
+    """That `task list` has no task to show, naming the filters that were given. The default list is of open tasks."""
+    what = "open task" if args.state == "open" else "task"
+    given = " ".join(f"{flag} {visible(value)}" for flag, value in (
+        ("--state", None if args.state == "open" else args.state), ("--bot", args.bot), ("--since", args.since),
+        ("--as-of", args.as_of)) if value is not None)
+    if args.cursor is None and not given:
+        return f"No open tasks in fleet {fleet}."
+    further = "" if args.cursor is None else "further "
+    return f"No {further}{what} in fleet {fleet}" + (f" matches {given}." if given else ".")
+
+
+def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
+    """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
+
+    Who reads "nobody" where an open task waits for somebody, "unknown" where the task is unresolved, so that
+    the record does not say, and "—" where it is finished.
+
+    Times are written as `host job status` writes them, in this computer's zone. A deadline is late at ``moment``,
+    the time `--as-of` asks about, or else now.
+    """
+    from datetime import datetime, timezone
+
+    from ..plane.time import instant_key
+
+    names = _names(conn, (task.current_assignment.assignee_uid for task in tasks if task.current_assignment), bots)
+    now = instant_key(moment or datetime.now(timezone.utc).isoformat())
+    clock = _recorded_clock()
+
+    lines = []
+    for task in tasks:
+        held = task.current_assignment
+        who = "unknown" if task.state is None else "nobody" if task.open else "—"
+        since = due = "—"
+        if held:
+            who = visible(names.get(held.assignee_uid, held.assignee_uid))
+            since = clock(held.occurred_at)
+            due = _deadline(held, clock, now)
+        lines.append("\t".join((task.task_id, task.state or "unresolved", who, f"since {since}", f"due {due}",
+                                visible(task.title))))
+    return tuple(lines)
+
+
+def _reported(event) -> bool:
+    """Whether a task's event is a report, as `assignment progress` and its like record one."""
+    from ..task_state import TASK_EMITTER
+
+    return event.emitter == TASK_EMITTER and (event.source_ref or "").startswith("report:")
+
+
+def _last_report(history):
+    return max(filter(_reported, history), key=lambda event: event.ingest_seq, default=None)
+
+
+def _one_line(event) -> str:
+    """The words an event was recorded with, as one line, cut as `task list --since` cuts them."""
+    from ..finished_tasks import SUMMARY, shortened, words_of
+
+    text, state = words_of(event)
+    return visible(" ".join((f"(result {state})" if text is None else shortened(text, SUMMARY)).split()))
+
+
+def _who(names: dict):
+    """Writes a uid as its name in ``names``, else as it is, and "unknown" where the record does not say who."""
+    def who(uid) -> str:
+        return visible(names.get(uid, uid)) if uid else "unknown"
+
+    return who
+
+
+def _held(held, who, clock) -> str:
+    """Who holds an open assignment, since when and until when."""
+    from datetime import datetime, timezone
+
+    from ..plane.time import instant_key
+
+    now = instant_key(datetime.now(timezone.utc).isoformat())
+    return f"{who(held.assignee_uid)}\tsince {clock(held.occurred_at)}\tdue {_deadline(held, clock, now)}"
+
+
+def _holder_line(label: str, task, who, clock) -> str:
+    """Who holds a task that has not ended, or "nobody", or "unknown" where the record does not say."""
+    if task.current_assignment:
+        return f"{label}\t{_held(task.current_assignment, who, clock)}"
+    if task.state is None:
+        open_ones = sum(item.current for item in task.assignments)
+        return f"{label}\tunknown" + (f"\t{open_ones} assignments are open" if open_ones > 1 else "")
+    return f"{label}\tnobody"
+
+
+def _ended_line(word: str, end, who, clock) -> str:
+    line = f"ended\t{word}\t{clock(end.occurred_at)}\tby {who(end.actor_uid)}"
+    if not _reported(end):  # a cancellation or a handover: its reason is on no report line
+        line += f"\t{_one_line(end)}"
+    return line
+
+
+def _report_line(report, who, clock) -> str:
+    return f"report\t{clock(report.occurred_at)}\t{who(report.actor_uid)}\t{_one_line(report)}"
+
+
+def _show_lines(conn, task, bots: dict) -> tuple[str, ...]:
+    """What `task show` prints for a person under its first line, tab-separated: who holds the task or how it
+    ended, then the last report recorded on it, from any of its assignments.
+
+    Where the record does not say who, it reads "unknown". A report's words are one line, cut as `task list
+    --since` cuts them.
+    """
+    held, end = task.current_assignment, task.terminal_event
+    report = _last_report(task.history)
+    names = _names(conn, (uid for uid in (held and held.assignee_uid, end and end.actor_uid,
+                                           report and report.actor_uid) if uid), bots)
+    who, clock = _who(names), _recorded_clock()
+
+    line = _ended_line(task.state, end, who, clock) if end else _holder_line("holder", task, who, clock)
+    if not report:
+        return (line,)
+    return (line, _report_line(report, who, clock))
+
+
+#: How `assignment show` words an ending whose recorded name is another word.
+_ENDING_WORDS = {"cancelled": "withdrawn", "returned_blocked": "returned"}
+
+
+def _assignment_lines(conn, view, bots: dict) -> tuple[str, ...]:
+    """What `assignment show` prints for a person under its first line, tab-separated: the task's title, who holds
+    this assignment, or who held it and how it ended, then the last report recorded on this assignment.
+
+    Where the task went on after the assignment ended, a line says who holds the task now: "nobody" while it
+    waits, "unknown" where the record does not say, and "—" once the task has ended too.
+    """
+    assignment, task = view.assignment, view.task
+    end, successor = assignment.terminal_event, task.current_assignment
+    report = _last_report(assignment.history)
+    names = _names(conn, (uid for uid in (assignment.assignee_uid, successor and successor.assignee_uid,
+                                           end and end.actor_uid, report and report.actor_uid) if uid), bots)
+    who, clock = _who(names), _recorded_clock()
+
+    lines = [f"task\t{visible(task.title)}"]
+    if end is None:
+        lines.append(f"holder\t{_held(assignment, who, clock)}")
+    else:
+        lines.append(f"held by\t{who(assignment.assignee_uid)}\tsince {clock(assignment.occurred_at)}")
+        lines.append(_ended_line(_ENDING_WORDS.get(end.event, end.event), end, who, clock))
+        if task.terminal_event is None:
+            lines.append(_holder_line("holder now", task, who, clock))
+        elif task.terminal_event.event_id != end.event_id:  # the task ended later
+            lines.append("holder now\t—")
+    if report:
+        lines.append(_report_line(report, who, clock))
+    return tuple(lines)
+
+
+def _landed(pulls: list[dict]) -> str:
+    """What a task's pull requests say together: "merged", "not_merged" or "not_known".
+
+    One that is still open is work that waits, so the task isn't merged, whatever the others say. One that GitHub says
+    nothing about could be such work, so the task isn't known. One closed without merging was given up or replaced and
+    holds nothing up, but it takes a merged one beside it.
+    """
+    states = {pull["state"] for pull in pulls}
+    if "open" in states:
+        return "not_merged"
+    if "unknown" in states:
+        return "not_known"
+    return "merged" if "merged" in states else "not_merged"
+
+
+def _keep_merged(data: dict, tasks, lines: tuple[str, ...], pr_urls: dict[str, list[str]]) -> tuple[str, ...]:
+    """Ask GitHub about the pull requests of a page of open *tasks*, whose links are *pr_urls* by task ID, and leave
+    only the merged tasks in *data*. Returns the lines to print.
+
+    A merged task's line is the one of *lines* and its pull requests. One that isn't known begins with "not known"
+    instead of its ID, so that no reader of the IDs takes it for a merged one.
+    """
+    from ..review_queries import fetch_pr_outcomes, pr_key
+
+    asked = fetch_pr_outcomes([url for urls in pr_urls.values() for url in urls])
+    outcomes = {pr_key(pull["url"]): pull for pull in asked}
+    found = {"merged": [], "not_merged": [], "not_known": []}
+    for task, line in zip(tasks, lines):
+        pulls = [outcomes[key] for key in dict.fromkeys(map(pr_key, pr_urls[task.task_id]))]
+        if pulls:
+            states = ", ".join(f"{visible(pull['url'])} {_PR_STATE_LABELS.get(pull['state'], pull['state'])}"
+                               for pull in pulls)
+            found[_landed(pulls)].append((task, pulls, f"{line}\t{states}"))
+
+    data.update(_task_page([task for task, _, _ in found["merged"]]))
+    for item, (_, pulls, _) in zip(data["items"], found["merged"]):
+        item["pull_requests"] = pulls
+    data["not_known"] = [{"task_id": task.task_id, "title": task.title, "pull_requests": pulls}
+                         for task, pulls, _ in found["not_known"]]
+    counts = {answer: len(rows) for answer, rows in found.items()}
+    asked_about = sum(counts.values())
+    data["checked"] = {"tasks": len(tasks), "with_pull_requests": asked_about, **counts}
+
+    summary = f"Tasks on this page: {len(tasks)}. With a pull request: {asked_about}"
+    if asked_about:
+        summary += ", of them " + ", ".join(f"{count} {answer.replace('_', ' ')}" for answer, count in counts.items())
+    summary += ". The list goes on: --cursor continues it." if data["next_cursor"] else ". This is the last page."
+    return (*(line for _, _, line in found["merged"]), *(f"not known\t{line}" for _, _, line in found["not_known"]),
+            summary)
+
+
 def _read(args) -> CommandOutput:
     from ..active_config import ActivationError
     from ..activation_identity import read_current_identity_bindings
@@ -125,6 +375,12 @@ def _read(args) -> CommandOutput:
             require_current_schema(conn)
             if args.public_command == "task.list" and args.since is not None and args.as_of is not None:
                 raise CommandFailure("invalid_argument", "--as-of and --since can't be used together")
+            if args.public_command == "task.list" and args.merged:
+                for given, other in ((args.since is not None, "--since"), (args.as_of is not None, "--as-of"),
+                                     (args.state in ("completed", "failed", "cancelled", "all"),
+                                      f"--state {args.state}")):
+                    if given:
+                        raise CommandFailure("invalid_argument", f"--merged and {other} can't be used together")
             if args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
                 from ..review_queries import checkers
@@ -143,6 +399,8 @@ def _read(args) -> CommandOutput:
                     lines += ("Some of this team's tasks could not be read, so more may have ended than are listed.",)
                 if page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
+                if not lines:  # nothing ended, every team's tasks were read, and no further page
+                    lines = (_none_listed(args, destination.fleet.name),)
             elif args.public_command == "task.list":
                 moment = record_starts = None
                 if args.as_of is not None:
@@ -154,18 +412,27 @@ def _read(args) -> CommandOutput:
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}
                 if moment is not None:
                     data.update(as_of=moment, record_starts=record_starts)
-                lines = tuple(f"{item.task_id}\t{item.state or 'unresolved'}\t{visible(item.title)}"
-                              for item in page.items)
-                if page.next_cursor:
+                lines = _list_lines(conn, page.items, bindings["bots"], moment)
+                if args.merged:
+                    from ..review_queries import task_report_pr_urls
+                    pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
+                               for task in page.items}
+                elif page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
+                elif not lines:
+                    none, issues = _none_listed(args, destination.fleet.name), len(page.issues)
+                    if issues:  # a task that can't be resolved is in no state's list
+                        none += f" The record also has {issues} issue{'' if issues == 1 else 's'} (--json)."
+                    lines = (none,)
             elif args.public_command == "task.show":
                 from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
                 task = show_task(conn, args.task_id, fleet_uid=bindings["fleet_uid"], prefix=True)
                 pr_urls = task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "task": _task_record(task), "events": _event_ledger(task)}
-                lines = note_prefix(data, (f"{task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}",),
-                                    args.task_id, task.task_id)
+                said = () if args.json else _show_lines(conn, task, bindings["bots"])
+                lines = note_prefix(data, (f"{task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}",
+                                           *said), args.task_id, task.task_id)
             else:
                 view = show_assignment(conn, args.assignment_id, fleet_uid=bindings["fleet_uid"], prefix=True)
                 # The delivery, from the rows `assignment deliver` recorded (#2379).
@@ -180,6 +447,8 @@ def _read(args) -> CommandOutput:
                     data["delivery"]["waiting"] = waits
                 lines = (f"{view.assignment.assignment_id}\t{view.assignment.state}\t"
                          f"{view.task.task_id}",)
+                if not args.json:
+                    lines += _assignment_lines(conn, view, bindings["bots"])
                 if delivery:
                     lines += (f"delivery\t{delivery.message_id}\t{delivery.receipt_observation}\t"
                               f"{delivery.integrity_verdict}",)
@@ -194,6 +463,10 @@ def _read(args) -> CommandOutput:
             data["pull_requests"] = outcomes
             lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
                            for pr in outcomes)
+        elif args.public_command == "task.list" and args.merged:
+            lines = _keep_merged(data, page.items, lines, pr_urls)
+            if page.next_cursor:
+                lines += (f"next_cursor: {page.next_cursor}",)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active task selection changed during read")
         data.update(selected.provenance)

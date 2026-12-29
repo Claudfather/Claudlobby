@@ -5,8 +5,9 @@ instructions name every bot's model. The others keep running. Before, every bot 
 stopped and started again. The card names the bots that restart, and no other one does.
 
 A bot keeps running only if none of its files changes and nothing that it reads only at its start changed since it
-started. When that can't be told, it restarts. A team's mission still restarts every bot of that team. A project change,
-another bot and a new version still restart every bot of the computer.
+started. When that can't be told, it restarts. A team's mission still restarts every bot of that team, and so
+does a new name of the team or of one of its bots, which all of them are told. A project change, another bot
+and a new version still restart every bot of the computer.
 
 While such a change puts its files in place, a `claudlobby` command of a bot that keeps running waits up to a minute
 instead of failing. The change looks for a moment without any command before it stops the first bot. If none comes

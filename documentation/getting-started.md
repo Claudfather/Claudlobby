@@ -6,7 +6,7 @@ Prepare one managed Git checkout and Python environment, then prepare the first 
 
 Use a local operator terminal outside a bot or managed-service context. Choose the OS user deliberately: bots inherit its files, credentials and permissions. Read the [safety model](../README.md#safety-model).
 
-Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, Claude Code, and a working native **user** manager (launchd on macOS or systemd user services on Linux). On Debian, creating a venv may require the administrator-provided `python3-venv` package. Unattended Linux operation also needs administrator-configured user lingering. Setup installs none of those prerequisites and never invokes `sudo`.
+Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, Claude Code, and a working native **user** manager (launchd on macOS or systemd user services on Linux). On Debian, creating a venv may require the administrator-provided `python3-venv` package. Unattended Linux operation also needs administrator-configured user lingering. Setup installs none of those prerequisites and never invokes `sudo`. If setup stops, or macOS asks a question, see [Help with setup](runbooks/setup-troubleshooting.md).
 
 ### Prove the Python executable once
 
@@ -96,3 +96,47 @@ Once the configuration is committed, see which keys the team's bots need and whi
 ```
 
 A key without a value says `Not set`, with the command that sets it. Type `"$CLI"` where that says `claudlobby`. That command asks for the value at your own terminal, and tests it with the provider where there is a test for it. It saves the key when you answer `yes`, and offers to restart the bots that need it. To put a new key in the place of an old one, follow [Replace a key](runbooks/replace-a-key.md).
+
+## 4. Write to your lead
+
+Your lead is the bot that `fleet.yaml` names as `manager`; `lead` below stands for its name. Look at the team first:
+
+```bash
+"$CLI" --root "$DATA" --fleet example fleet status
+```
+
+Each bot has a line, and the last line counts how many are up. Your lead is up when its own line shows `up` under `SVC` and no `down` under `TMUX`. Once it is, send it a first message that only asks a question:
+
+```bash
+"$CLI" --root "$DATA" --fleet example message send --to lead \
+  --text "Tell me what you can do, and which bots you lead. Send your answer as a message reply."
+```
+
+Type `yes` when it asks you to confirm. It then prints the message's ID, which begins with `msg_`, and `delivery=received`. If instead it ends with an error and a line that begins `Inspect`, don't send the message again: the command on that line shows what became of it.
+
+When that command shows `transport=failed`, the message was not sent, and a new send to your lead is refused while the old one is still pending. Once your lead is up, list the pending sends, then give that one up, with the long reference at the end of its line in place of `REF`:
+
+```bash
+"$CLI" --root "$DATA" request pending
+"$CLI" --root "$DATA" request pending --dismiss REF
+```
+
+Type `yes` when it asks, then send your message again. [Send a message and recover it](key-commands.md#send-a-message-and-recover-it) says more about pending sends.
+
+Wait for the answer, with your message's ID in place of `msg_...`:
+
+```bash
+"$CLI" --root "$DATA" --fleet example message wait msg_... --for reply --timeout 60
+```
+
+One wait lasts at most 60 seconds. `direct reply not observed` means that no reply has come yet: run the command again. If `fleet status` shows your lead idle and there is still no reply, write to it again and ask it to reply to your message.
+
+Once a reply has come, the command prints it. The first line has two IDs, your message's and the reply's. The second says who wrote the reply and to whom, and ends in `captured` when the text is complete. The text follows.
+
+A message is not a task. To see your team's open tasks:
+
+```bash
+"$CLI" --root "$DATA" --fleet example task list
+```
+
+With none open, it prints `No open tasks in fleet example.` With `--state all`, the list has the finished tasks too.

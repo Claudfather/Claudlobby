@@ -277,7 +277,7 @@ def test_a_list_for_one_bot_with_json(crew, window, stand_in):  # noqa: F811
         page.go("save", number=1)
 
     status, out, _shown, _page = window(person, "--bot", "writer", as_json=True)
-    assert stand_in.began == {"is_admitted": True, "row": {"fleet": FLEET, "bot": "writer", "key": None}}
+    assert stand_in.began == {"is_admitted": True, "link": None, "row": {"fleet": FLEET, "bot": "writer", "key": None}}
     assert status == 0 and json.loads(out)["data"] == {
         "fleet": FLEET, "level": "bot", "bot": "writer", "file": str(crew.paths.bot_runtime("writer") / ".env"),
         "left_out": ["ANOTHER"], "keys": [

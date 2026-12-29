@@ -3,7 +3,7 @@
 from importlib import import_module
 import sys
 
-from ..command_result import CommandFailure, execute
+from ..command_result import CommandFailure, execute, missing
 
 _DEADLINE_HELP = ("RFC3339 deadline, or 'none' for open-ended; omitted freezes now plus the "
                   "fleet manager's observability.dispatch_deadline (default 86400s, 0 open-ended)")
@@ -41,10 +41,11 @@ def _decide(args):
     """``approve`` and ``decline``: at a terminal a person may leave out what the terminal can show and ask.
     Anywhere else, and with ``--json``, every value is needed, as for any other command. ``_terminal`` looks for
     a terminal again; here it comes first, so that the answer is the usage error it always was."""
-    if (None in (args.permission_id, args.scope_sha256, args.reason, args.request_id)
-            and (args.json or not sys.stdin.isatty())):
+    absent = [name for name, value in (("permission_id", args.permission_id), ("--request-id", args.request_id),
+                                       ("--reason", args.reason), ("--scope-sha256", args.scope_sha256)) if value is None]
+    if absent and (args.json or not sys.stdin.isatty()):
         def refuse():
-            raise CommandFailure("invalid_argument", "invalid argument: command syntax",
+            raise CommandFailure("invalid_argument", f"invalid argument: {missing(absent)}",
                                  hint=f"inspect claudlobby {args.public_command.replace('.', ' ')} --help")
         return execute(args.public_command, refuse, json_output=args.json)
     return _dispatch(args)

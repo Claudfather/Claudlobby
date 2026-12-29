@@ -83,12 +83,15 @@ def test_a_different_render_under_the_original_request_needs_new_approval(tmp_pa
         case.run_job()
     assert read_update(case.installation)["maintenance"]
     directory.rename(directory.with_name("aside"))
+    rc, resumed = _as_the_script_runs(case, monkeypatch, "continue", "--expected-request", original["request_id"])
+    assert rc == 0 and resumed["job"]["dispatch"] == "started"
     assert case.run_job()["phase"] == "done" and case.installation.preflight() == target
     with pytest.raises(UpdateError, match="canary approval"):
         _as_the_script_runs(case, monkeypatch, "apply", target)
     assert read_update(case.installation)["promotion"] is None
 
 
+@pytest.mark.every_push(reason="it guards that nothing starts without its approval")
 def test_missing_or_unrelated_approval_never_dispatches(tmp_path, monkeypatch):
     case, target, directory = _start(tmp_path, monkeypatch)
     with pytest.raises(UpdateError, match="canary approval"):
@@ -549,7 +552,7 @@ def test_software_refuses_bot_account_override_before_dispatch(tmp_path, monkeyp
     assert not read_update(case.installation)["maintenance"]
 
 
-def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatch):
+def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatch, capsys):
     from claudlobby.active_config import read_current_config
 
     case, directory = _enrolled_team(tmp_path, monkeypatch)
@@ -571,6 +574,8 @@ def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatc
     held = read_update(case.installation)
     assert held["publication_basis"]["publication"] == old["fingerprint"]
     assert held["update_intent"] == "software" and "connectors" not in case.trace
+    code, result = _settings_command(case, monkeypatch, capsys, "update")
+    assert code == 6 and result["reason"] == "canary_required" and result["request_id"] == held["request_id"]
     assert case.dispatches == runs and not held["maintenance"]
     with pytest.raises(UpdateError, match="original request"):
         git_update.apply_or_continue(case.installation, update_intent="settings")
@@ -1427,14 +1432,15 @@ def test_withdrawal_across_dispatch_never_starts_the_update(tmp_path, monkeypatc
     assert case.dispatches == runs and read_update(case.installation)["target"] != target
 
 
-def test_declined_settings_carry_only_the_previous_publication_into_software(tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_declined_settings_carry_only_the_previous_publication_into_software(tmp_path, monkeypatch, explicit):
     from claudlobby.active_config import read_current_config
     from tests.test_update_addition import _boots_again, _computer
 
     case = _computer(tmp_path, monkeypatch, owner="on")
     _reads_the_levels(monkeypatch)
     _boots_again(case)
-    _recorded_source(case, tmp_path)
+    later, _ = _recorded_source(case, tmp_path)
     active = read_current_config(case.root, installation=case.installation)
     pending = Path(active["fleets"]["web-app"]["manifest"])
     edit = pending.read_bytes() + b"\n# declined but still pending\n"
@@ -1449,10 +1455,373 @@ def test_declined_settings_carry_only_the_previous_publication_into_software(tmp
     declined = read_update(case.installation)
     assert declined["declined_render"] == hold["awaiting_review"]
     assert case.dispatches == runs and not declined["config_committed"]
-    git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    if explicit:
+        with pytest.raises(UpdateError, match="config apply"):
+            git_update.apply_or_continue(case.installation, target=later, from_prepared_remote=True)
+        edit = active["fleets"]["web-app"]["fleet"].encode()
+        pending.write_bytes(edit)
+        git_update.apply_or_continue(case.installation, target=later, from_prepared_remote=True)
+    else:
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
     prepared = read_update(case.installation)
     assert prepared["publication_basis"] == hold["publication_basis"]
     assert prepared["request_id"] != hold["request_id"]
     done = case.run_job()
     assert git_update.healthy_done(done) and pending.read_bytes() == edit
     assert read_current_config(case.root, installation=case.installation)["fleets"] == active["fleets"]
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_apply_requires_clean_frozen_files_and_goes_on_with_its_own_update(tmp_path, monkeypatch, capsys, edit):
+    from contextlib import nullcontext
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    target, _ = _recorded_source(case, tmp_path)
+    original = read_update(case.installation)
+    runs = list(case.dispatches)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    pending = manifest.read_bytes() + b"\n# pending during fetch\n"
+    apply = dict(target=target, from_prepared_remote=True)
+    if edit:
+        fetch = git_update._fetch_prepared_target
+
+        def change(*args, **kwargs):
+            fetched = fetch(*args, **kwargs)
+            manifest.write_bytes(pending)
+            return fetched
+
+        monkeypatch.setattr(git_update, "_fetch_prepared_target", change)
+        with pytest.raises(UpdateError, match="config apply|pending|declarations"):
+            git_update.apply_or_continue(case.installation, **apply)
+        assert manifest.read_bytes() == pending and case.dispatches == runs
+        assert read_update(case.installation)["request_id"] == original["request_id"]
+        return
+    git_update.apply_or_continue(case.installation, **apply)
+    active = read_update(case.installation)
+    case.job_state = "running"
+    monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *a, **k: pytest.fail("refetched"))
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_follow_progress", lambda *a, **k: pytest.fail("followed an explicit apply"))
+        code, conflict = _settings_command(case, patch, capsys, "update")
+        assert code == 7 and conflict["outcome"] == "conflict" and conflict["request_id"] == active["request_id"]
+    for named in (target, None):
+        for busy in (False, True):
+            with UpdateStore(case.installation) if busy else nullcontext():
+                answer = git_update.apply_or_continue(case.installation, target=named, from_prepared_remote=True)
+                assert answer["job"]["dispatch"] == "attached" and answer["update"] == active
+    case.job_state = "inactive"
+    assert git_update.apply_or_continue(case.installation, **apply)["job"]["dispatch"] == "started"
+    assert case.dispatches == runs + [active["request_id"]] * 2
+
+
+def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from claudlobby.active_config import read_current_config
+    from tests.test_team_run import _refused_mission
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    previous = read_current_config(case.root, installation=case.installation)
+    refused = _refused_mission(SimpleNamespace(case=case, root=case.root), monkeypatch)
+    assert git_update.settled_update(refused) and refused["publication_basis"]["publication"] == previous["fingerprint"]
+    manifest = Path(previous["fleets"]["web-app"]["manifest"])
+    pending = manifest.read_bytes() + b"\n# still pending\n"
+    manifest.write_bytes(pending)
+    target = case.add_target()
+    monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *a, **kw: target)
+
+    def finish(installation, args, **kwargs):
+        case.run_job()
+        return follow(installation, args, **kwargs)
+
+    follow = git_update._follow_progress
+    monkeypatch.setattr(git_update, "_follow_progress", finish)
+    code, result = _settings_command(case, monkeypatch, capsys, "update")
+    assert code == 0 and result["outcome"] == "updated" and result["revision"] == target, result
+    assert manifest.read_bytes() == pending and result["pending_files"] == 1
+    assert read_current_config(case.root, installation=case.installation)["fleets"] == previous["fleets"]
+
+
+@pytest.mark.parametrize("signal_saved", [True, False])
+def test_failed_worker_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch, capsys, signal_saved):
+    import signal
+    from tests.test_update_addition import _computer, _start, _team
+    from tests.test_update_apply_stays import _host_update
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _start(case)
+    runs = list(case.dispatches)
+
+    def interrupt(store):
+        assert git_update.healthy_done(store.load())
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    if signal_saved:
+        with monkeypatch.context() as patch, pytest.raises(SystemExit) as ended:
+            patch.setattr(git_update, "_finish", interrupt)
+            git_update._run_native_update(case.installation)
+        assert ended.value.code == 143
+    else:
+        # A kill after the finished write leaves no signal in the durable record.
+        git_update._run_native_update(case.installation)
+    case.job_state = "failed"
+    saved = read_update(case.installation)
+    request = saved["request_id"]
+    assert saved["job_outcome"]["result"] == "finished"
+    assert saved["runner_progress"].get("ended") == ("SIGTERM" if signal_saved else None)
+    # One observation of a failed service never proves completion.
+    now = git_update._point()
+    observed = {"key": git_update._observation_key(saved), "state": "failed", "deadline": now["monotonic"]}
+    assert git_update.progress_view(saved, observed, now)["state"] == "unknown"
+    with pytest.raises(UpdateError, match="inspect the original"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+
+    def reserve():
+        raise InterruptedError("reached reservation")
+
+    def edit():
+        with UpdateStore(case.installation) as store:
+            git_update._prepare_update_locked(store, target=saved["target"], reserve_mission=reserve)
+
+    new_file = case.root / "local/second/fleet.yaml"
+    addition = {str(new_file): next(iter(_team(case).values())).replace(b"web-app", b"second")}
+    with pytest.raises(UpdateError, match="inspect the original"):
+        _start(case, addition)
+    with pytest.raises(UpdateError, match="inspect the original"):
+        edit()
+    assert not new_file.exists() and read_update(case.installation) == saved and case.dispatches == runs
+    case.job_state = "inactive"
+    with pytest.raises(InterruptedError, match="reached reservation"):
+        edit()
+    case.job_state = "failed"
+    frame = git_update._read_progress(case.installation, request)
+    assert frame["next"] == "continue"
+    message, code = git_update._last_words(case.installation, frame, None)
+    advice = message.partition("claudlobby host update ")[2].split()
+    assert code == 6 and advice == ["continue", "--expected-request", request]
+    code, out, _ = _host_update(monkeypatch, capsys, case, *advice)
+    assert code == 0 and "Verified the installed revision" in out
+    verified = read_update(case.installation)
+    assert verified.pop("completion_verified")["attempt"] == saved["job_outcome"]["attempt"]
+    assert verified == saved and case.dispatches == runs
+    assert git_update._read_progress(case.installation, request)["state"] == "healthy"
+    _recorded_source(case, tmp_path)
+    assert git_update.apply_or_continue(case.installation, target=saved["target"], update_intent="software")[
+        "dispatch"] == "nothing_to_do"
+    assert case.dispatches == runs
+    with pytest.raises(InterruptedError, match="reached reservation"):
+        edit()
+    assert _start(case, addition)["job"]["dispatch"] == "started"
+
+
+def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, monkeypatch, capsys):
+    import re
+    from uuid import uuid4
+    import yaml
+    from claudlobby.active_config import read_current_config
+    from tests.test_package_resources import _run
+
+    from tests.test_update_addition import _computer, _start
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _start(case)
+
+    monkeypatch.setattr(git_update, "_STAY_LOOKS", 1)
+
+    assert git_update.healthy_done(git_update._run_native_update(case.installation))
+    before = read_current_config(case.root, installation=case.installation)
+    manifest = Path(before["fleets"]["web-app"]["manifest"])
+    pending = yaml.safe_load(manifest.read_bytes())
+    bots = pending["fleet"]["bots"]
+    bots["engineer"]["model"] = "haiku"
+    bots["lead"]["guardrails"] = ["no-push-main"]
+    edit = yaml.safe_dump(pending).encode()
+    manifest.write_bytes(edit)
+    runs = list(case.dispatches)
+    previous = read_update(case.installation)
+    target, raw = _recorded_source(case, tmp_path)
+    receipt = dict(json.loads(raw), ref="refs/heads/later")
+    (case.installation.directory / "preparation.json").write_text(json.dumps(receipt))
+    remote = Path(receipt["remote"])
+
+    def run(*args):
+        return _settings_command(case, monkeypatch, capsys, *(args or ("update",)))
+
+    # A custom branch tip and a missing tested pointer are not reviewed releases.
+    assert run()[0] == 6
+    monkeypatch.setattr(git_update, "_OWN_SOURCE", re.compile(re.escape(str(remote))))
+    assert run()[0] == 6
+
+    def pointer(revision):
+        (remote / "version").write_text(revision + "\n")
+        _run(["git", "add", "version"], remote)
+        _run(["git", "-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+              "commit", "-qm", "Name tested release"], remote)
+
+    _run(["git", "checkout", "-qb", "tested"], remote)
+    pointer(before["revision"])
+    with monkeypatch.context() as patch:
+        from claudlobby import update_job
+        patch.setattr(update_job, "observe_restart_notice", lambda *a: None)
+        assert run()[1]["reason"] == "notice_unverified"
+    code, current = run()
+    assert code == 0 and current["outcome"] == "current" and current["revision"] == before["revision"]
+    assert current["pending_files"] == 1 and current["intent"] == "software"
+    assert read_update(case.installation) == previous and case.dispatches == runs
+    # A crash after DONE but before the job saves its outcome cannot mean current.
+    with UpdateStore(case.installation) as store:
+        unfinished = store.load()
+        unfinished["job_dispatch"]["state"] = "entered"
+        unfinished.pop("job_outcome")
+        unfinished["runner_progress"].pop("outcome")
+        store.save(unfinished)
+    assert run()[0] == 6
+    # Neither a settings proposal (even if later declined), nor the clean
+    # explicit command can replace the only evidence of the original worker.
+    with pytest.raises(UpdateError, match="previous update outcome"):
+        git_update.apply_or_continue(case.installation, update_intent="settings")
+    manifest.write_bytes(before["fleets"]["web-app"]["fleet"].encode())
+    with pytest.raises(UpdateError, match="previous update outcome"):
+        git_update.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
+    manifest.write_bytes(edit)
+    assert read_update(case.installation) == unfinished and case.dispatches == runs
+    # Reviewed edits and additions cannot displace the same uncertain predecessor.
+    with UpdateStore(case.installation) as store, pytest.raises(UpdateError, match="previous update outcome"):
+        git_update._prepare_update_locked(store, target=before["revision"],
+                                         reserve_mission=lambda: pytest.fail("reserved over missing outcome"))
+    with pytest.raises(UpdateError, match="previous update outcome"):
+        _start(case)
+    assert read_update(case.installation) == unfinished and case.dispatches == runs
+    # Recover only the original completed publication. No new dispatch or replay.
+    original = unfinished["request_id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(update_job, "observe_restart_notice", lambda *a: None)
+        with pytest.raises(UpdateError, match="notice"):
+            git_update.apply_or_continue(case.installation, expected_request_id=original)
+        assert read_update(case.installation) == unfinished
+    assert git_update._read_progress(case.installation, original)["next"] == "continue"
+    result = git_update.apply_or_continue(case.installation, expected_request_id=original)
+    assert result["dispatch"] == "completion_verified"
+    reconciled = read_update(case.installation)
+    assert reconciled["request_id"] == original and reconciled["consumers"] == unfinished["consumers"]
+    assert not reconciled.get("job_outcome") and case.dispatches == runs
+    assert run()[1]["outcome"] == "current"
+    # An enrolled bot that was already down has no deliberate stop evidence.
+    engineer = next(key for key, row in previous["consumers"].items()
+                    if row["intent"]["declaration"].get("bot") == "engineer" and row["intent"]["bot_binding"])
+    case.native.states[engineer] = "enabled loaded inactive"
+    pointer(target)
+    with pytest.raises(UpdateError, match="config apply"):
+        git_update.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
+    assert case.dispatches == runs and manifest.read_bytes() == edit
+
+    submit = git_update._run_dispatched
+
+    def replaced(installation, dispatch, request):
+        original = submit(installation, dispatch, request)["update"]
+        replacement = dict(original, request_id=str(uuid4()))
+        patch.setattr(git_update, "read_update", lambda *_a, **_k: replacement)
+        git_update._require_expected_request(replacement, request)
+
+    def disconnect(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_run_dispatched", replaced)
+        patch.setattr(git_update, "_follow_progress", lambda *_a, **_k: pytest.fail("followed replacement"))
+        code, conflict = run()
+        assert code == 7 and conflict["request_id"] == case.dispatches[-1]
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_follow_progress", disconnect)
+        code, started = run()
+    assert code == 130 and started["request_id"] and started["next"] == "inspect"
+    request = started["request_id"]
+    assert case.dispatches == runs + [request]
+    assert read_update(case.installation)["target"] == target
+    pointer("0" * 40)
+    follow = git_update._follow_progress
+
+    def finish(installation, args, **kwargs):
+        assert args.expected_request == request
+        # The independently started worker reads its own Installation instance.
+        assert installation.directory == case.installation.directory
+        assert git_update.healthy_done(git_update._run_native_update(case.installation))
+        return follow(installation, args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_fetch_prepared_target", lambda *a, **kw: pytest.fail("refetched"))
+        patch.setattr(git_update, "_follow_progress", finish)
+        code, completed = run()
+    assert code == 0 and completed["outcome"] == "updated", completed
+    assert completed["request_id"] == request and completed["revision"] == target
+    assert completed["pending_files"] == 1 and completed["settings"] == "preserved"
+    assert read_update(case.installation)["consumers"][engineer]["intent"]["disposition"] == "stopped"
+    assert completed["sessions"]["stopped"] == 0 and completed["sessions"]["unknown"] >= 1
+    assert set(completed["sessions"]) == {"resumed", "stopped", "unknown"}
+    assert "restored" in completed["schedules"]
+    assert run()[0] == 6  # unverified selection cannot report current
+    pointer(before["revision"])
+    assert run()[1]["outcome"] == "current"  # tested pointer behind the installed release
+    assert read_current_config(case.root, installation=case.installation)["fleets"] == before["fleets"]
+    assert manifest.read_bytes() == edit and case.dispatches == runs + [request]
+
+
+def test_failed_retirement_does_not_replace_the_finished_workers_outcome(tmp_path, monkeypatch):
+    from tests.test_update_addition import _computer, _start, _team
+
+    """A refused cleanup and a lost reply both leave the same completed worker verifiable."""
+    stage = git_update._application_stage
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _start(case)
+    case.run_job()
+    saved = read_update(case.installation)
+    runs = list(case.dispatches)
+    new_file = case.root / "local/second/fleet.yaml"
+    addition = {str(new_file): next(iter(_team(case).values())).replace(b"web-app", b"second")}
+    render = case.root / "state/update-work/render"
+    foreign = render / "extra"
+    foreign.write_bytes(b"leave this alone")
+
+    def retire(store, name, **options):
+        if name != "retire-render":
+            return case.stage(store, name, **options)
+        return stage(store, name, python=case.python, **options)
+
+    def run(store, name, command, **kwargs):
+        # Run the application in process, retaining the coordinator's real error handling.
+        retry = store.load().get("render_retirement")
+        try:
+            case._stage(store, name)
+        except UpdateError as exc:
+            return subprocess.CompletedProcess(command, 1, "", str(exc))
+        if not retry:
+            raise subprocess.TimeoutExpired(command, 1200)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_application_stage", retire)
+        patch.setattr(git_update, "_run_stage", run)
+        with pytest.raises(UpdateError, match="retire-render"):
+            _start(case, addition)
+        assert foreign.read_bytes() == b"leave this alone" and not new_file.exists()
+        assert case.dispatches == runs
+        assert read_update(case.installation) == saved
+        foreign.unlink()
+        with pytest.raises(UpdateError, match="retire-render interrupted"):
+            _start(case, addition)
+        retired = read_update(case.installation)
+        assert retired.pop("render_retirement")["fingerprint"] == saved["config_fingerprint"]
+        assert retired.pop("retired_basis")["request_id"] == saved["request_id"]
+        assert retired == saved and not render.exists() and not new_file.exists()
+        assert case.dispatches == runs
+        assert _start(case, addition)["job"]["dispatch"] == "started"
+    assert case.dispatches[:-1] == runs and new_file.read_bytes() == addition[str(new_file)]

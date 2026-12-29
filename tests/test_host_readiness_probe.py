@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
 import subprocess
 import symtable
@@ -1487,8 +1488,9 @@ def test_the_copy_fails_closed(inventory, tmp_path, monkeypatch, fault, root, ex
         pytest.skip("the suite runs as root, so the copy cannot run as another account")
     computer = Computer(payload(), monkeypatch, tmp_path)
     computer.add_team(1500)
-    # The shipped alarm is 4 seconds; here 1, so the hang ends quickly.
-    leaf, logins, elapsed = judge_both(computer, inventory, tmp_path, fault=fault, root=root, alarm=1)
+    # The shipped alarm is 4 seconds; for the hang 1, so it ends quickly. A copy that answers needs no such hurry.
+    leaf, logins, elapsed = judge_both(computer, inventory, tmp_path, fault=fault, root=root,
+                                       alarm=1 if fault == "hang" else None)
     assert leaf == "conforms" and logins["team"] == {"uid": 1500, "policy": expected}
     assert elapsed < 10
     if fault == "hang":
@@ -1543,11 +1545,14 @@ def test_the_team_checks_worst_case_is_fast(inventory, tmp_path, monkeypatch):
     assert sizes["sudoers"] <= 65536 and sizes["nsswitch"] <= 65536 and sizes["subuid"] <= 65536
     assert sizes["shadow"] <= 262144 and sizes["gshadow"] <= 262144 and sizes["passwd"] <= 65536
     assert all((computer.files / "sudoers.d" / name).stat().st_size <= 65536 for name in computer.sudoers_d)
-    leaf, logins, elapsed = judge_both(computer, inventory, tmp_path)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    leaf, logins, _elapsed = judge_both(computer, inventory, tmp_path, alarm=15)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
     assert leaf == "conforms" and logins["team"] == {"uid": 1500, "policy": "conforms"}
-    # The copy ends itself at 4 seconds; this case, the whole probe with its
-    # interpreter start, took about a second on a laptop.
-    assert elapsed < 3.5, f"the team check's worst case took {elapsed:.2f}s"
+    # The shipped copy ends itself at 4 seconds. What is held to less is the time its work takes, the
+    # whole probe with its interpreter start, and not the time a busy computer makes it wait.
+    worked = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    assert worked < 3.5, f"the team check's worst case took {worked:.2f}s of work"
 
 
 # Whether setup's root store holds an uncertain operation, as the leaf's

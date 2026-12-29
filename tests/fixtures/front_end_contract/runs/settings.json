@@ -147,7 +147,7 @@
       }
     },
     "four-things-of-a-bot": {
-      "about": "Everything that can be set of one bot, on one card and with one yes. The lead restarts too, because its instructions name every bot's model; the reviewer keeps running. Null is what was not set before.",
+      "about": "Everything that can be set of one bot, on one card and with one yes. The whole team restarts, because every bot's instructions say what the others are called; the lead's name every bot's model too. Null is what was not set before.",
       "world": "settings",
       "request": {
         "settings": {
@@ -170,6 +170,11 @@
                 "bot": "engineer",
                 "fleet": "web-app",
                 "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
               },
               {
                 "bot": "lead",
@@ -245,7 +250,7 @@
       }
     },
     "a-teams-name": {
-      "about": "The team had none. No bot reads it, so `bots` is empty and nobody restarts.",
+      "about": "The team had none. Every bot of the team restarts, because its instructions say what the team is called.",
       "world": "settings",
       "request": {
         "settings": {
@@ -260,7 +265,23 @@
         {
           "action": "change_settings",
           "scope": {
-            "bots": [],
+            "bots": [
+              {
+                "bot": "engineer",
+                "fleet": "web-app",
+                "step": "running"
+              },
+              {
+                "bot": "reviewer",
+                "fleet": "web-app",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "fleet": "web-app",
+                "step": "none"
+              }
+            ],
             "changes": {
               "name": {
                 "old": null,
@@ -270,7 +291,13 @@
             "expires_at": 1800000600.0,
             "fleet": "web-app",
             "request_id": "00000000-0000-4000-8000-000000000004",
-            "target": "team"
+            "target": "team",
+            "names": {
+              "teams": {},
+              "bots": {
+                "web-app/engineer": "Zoë"
+              }
+            }
           }
         }
       ],

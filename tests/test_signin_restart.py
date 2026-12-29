@@ -227,6 +227,7 @@ def test_a_restart_that_fails_is_said_and_tried_once_and_the_message_is_still_ow
         rig.tick()
     [alert] = rig.rows("signin_restart_failed")
     assert "b1" in json.dumps(alert) and rig.rows("script_error") == []
+    assert alert["data"]["bots"] == ["b1"]
     assert rig.log().count("failed (rc 7)") == 1 and not (rig.data / ".interrupted").exists()
     rig.restarted()  # the person followed the alert
     rig.tick()

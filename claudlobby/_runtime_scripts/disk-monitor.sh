@@ -1,8 +1,14 @@
 #!/bin/bash
-# Daily disk-usage warn — checks root partition usage and raises a FLEET
+# Hourly disk-usage warn — checks root partition usage and raises a FLEET
 # ALERT (fleet event + manager tmux nudge + Telegram) when it exceeds the
 # threshold. Runs as the disk-monitor host job (system.yaml host.jobs,
 # enrolled by setup-system).
+#
+# One alert for one episode, which ends 5 below the threshold, so a disk that
+# swings around the threshold alerts once. A disk that stays above it is told of
+# again after a day. An alert that no channel took is sent again at the next run.
+# The note that one went out is state/disk-monitor-*.high. Where it cannot be made,
+# each run alerts; one that stays empty, as on a full disk, counts like any other.
 #
 # Usage:
 #   disk-monitor.sh [--threshold N] [--mount /]
@@ -10,10 +16,12 @@
 #
 # Defaults: --threshold 90, --mount /
 #
-# Its log also gives the size of each bot's data/ folder and, measured once a week, of its projects/ folder, with the
-# checkouts there whose HEAD has not moved for 30 days or more (when HEAD last moved, not when somebody last worked
-# there). What was measured is kept in state/disk-monitor-projects.txt and given again, with its day, until the next
-# measure. Nothing in projects/ is changed, and no git command runs there (#1619).
+# Once a day, in the first run after 05:00, its log also gives the size of each bot's data/ folder and, measured once a
+# week, of its projects/ folder, with the checkouts there whose HEAD has not moved for 30 days or more (when HEAD last
+# moved, not when somebody last worked there). What was measured is kept in state/disk-monitor-projects.txt and given
+# again, with its day, until the next measure. Nothing in projects/ is changed, and no git command runs there (#1619).
+# state/disk-monitor-folders.txt says when that was last done, and so does any other run, on its output. When no line
+# gets into the log, nothing is measured. A run for one fleet (by hand) measures that fleet's folders each time.
 # A projects/ folder that cannot be read in full is marked "incomplete" too, and does not fail the job.
 #
 # It needs no free disk space: the alert goes out before its log line, and a log
@@ -57,10 +65,23 @@ LOG="$CLAUDLOBBY_ROOT/state/logs/disk-monitor.log"
 setup_log_dir "$LOG" || true      # log_line then says that it could not write
 TS=$(ts_iso)
 
-# One line to the log. On a full disk the log loses the line, and the run goes on.
+# One line to the log. On a full disk the log loses the line, and the run goes on. What may fail to be written is
+# written in a subshell here, or bash 3.2 would put it in front of the error's record (_episode_write).
 LOG_LOST=""
 log_line() {
-    printf '%s\n' "$1" >>"$LOG" || LOG_LOST=1
+    (printf '%s\n' "$1") >>"$LOG" || LOG_LOST=1
+}
+
+# What was left undone, said once at the end: the script then exits 1.
+UNREAD="" KEPT_LOST="" FOLDERS_LOST=""
+finish() {
+    local undone="${UNREAD:+could not read in full: $UNREAD}"
+    [ -z "$LOG_LOST" ] || undone="${undone:+$undone; }could not write $LOG"
+    [ -z "$KEPT_LOST" ] || undone="${undone:+$undone; }could not write $KEPT"
+    [ -z "$FOLDERS_LOST" ] || undone="${undone:+$undone; }could not write $FOLDERS"
+    [ -n "$undone" ] || exit 0
+    emit_script_error "" "disk-monitor.sh" 1 "$undone" >/dev/null || true
+    exit 1
 }
 
 USAGE=$(df_pcent "$MOUNT")
@@ -72,13 +93,53 @@ fi
 
 FLEET="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
 
+# The episodes of one mount and threshold: a run by hand with others has its own.
+EPISODE="disk-monitor-$(printf '%s %s' "$MOUNT" "$THRESHOLD" | cksum | cut -d' ' -f1)"
+ENDS_BELOW=5
+AGAIN_AFTER=$((47 * 1800))          # a day, and the run a little early
+
+disk_alert() {
+    emit_failure_alert "$(resolve_bots_dir "$FLEET")" "disk_high" "$1"
+    [ "${_ALERT_DELIVERED:-0}" -eq 1 ] || [ "${_ALERT_TMUX_REACHED:-0}" -eq 1 ]
+}
+
 if [ "$USAGE" -gt "$THRESHOLD" ]; then
     msg="disk usage at ${USAGE}% on $MOUNT of $(hostname) (threshold ${THRESHOLD}%)"
-    # The alert first: it needs no room on the disk, and the line does.
-    emit_failure_alert "$(resolve_bots_dir "$FLEET")" "disk_high" "$msg"
+    # The alert first: it needs no room on the disk, and the line does. `|| true`: a note that cannot be written
+    # does not end the run.
+    debounce_notify "$CLAUDLOBBY_ROOT/state" "$EPISODE" high disk_alert "$msg" "" "$AGAIN_AFTER" "" || true
     log_line "$TS WARN — $msg"
 else
+    [ "$USAGE" -gt $((THRESHOLD - ENDS_BELOW)) ] \
+        || debounce_clear "$CLAUDLOBBY_ROOT/state" "$EPISODE" high || true
     log_line "$TS OK — disk usage at ${USAGE}% on $MOUNT"
+fi
+
+# The folders, once a day: where they were last measured before the last 05:00, or at a time still ahead (the clock was
+# set back). So a job with a daily hour of its own measures them at each run, whatever the hour. The time is kept before
+# they are measured: without it each run would measure them.
+FOLDERS="$CLAUDLOBBY_ROOT/state/disk-monitor-folders.txt"
+if [ -z "$FLEET" ]; then
+    [ -z "$LOG_LOST" ] || finish    # their report would be lost too
+    MEASURED=""
+    if [ -f "$FOLDERS" ] && [ -r "$FOLDERS" ]; then IFS= read -r MEASURED <"$FOLDERS" || true; fi
+    AT=$(date '+%s %Y-%m-%d %H:%M:%S')
+    CLOCK="${AT##* }"
+    SINCE_FIVE=$(((10#${CLOCK%%:*} + 19) % 24 * 3600 + 10#${CLOCK:3:2} * 60 + 10#${CLOCK:6}))
+    if [[ "$MEASURED" =~ ^([1-9][0-9]{0,11})\ ([0-9]{4}-[0-9]{2}-[0-9]{2})\ ([0-9]{2}:[0-9]{2})$ ]]; then
+        AGE=$((${AT%% *} - BASH_REMATCH[1]))
+        if [ "$AGE" -ge 0 ] && [ "$AGE" -le "$SINCE_FIVE" ]; then
+            echo "disk-monitor: the folders were last measured on ${BASH_REMATCH[2]} at ${BASH_REMATCH[3]};" \
+                "their sizes are in $LOG"
+            finish
+        fi
+    fi
+    if ! { [ ! -d "$FOLDERS" ] && (printf '%s\n' "${AT%:*}") >"$FOLDERS.new" \
+            && mv -f "$FOLDERS.new" "$FOLDERS"; } 2>/dev/null; then
+        rm -f "$FOLDERS.new" || true
+        FOLDERS_LOST=1
+        finish
+    fi
 fi
 
 # Per-bot data/ directory sizes. Fleet-scoped when a fleet is set; the host
@@ -92,7 +153,6 @@ else
 fi
 
 log_line "$TS BOT DATA SIZES:"
-UNREAD=""
 # A computer with no team has no bots directory; bash 3.2 (macOS) refuses an
 # empty array under `set -u` unless it is expanded this way.
 for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
@@ -133,7 +193,6 @@ OLD_AFTER_DAYS=30
 SHOWN=10                            # the names a list gives for one bot; the rest is counted
 MEASURE_AFTER=$((13 * 43200))       # six and a half days: the daily run then measures each seventh day
 KEPT="$CLAUDLOBBY_ROOT/state/disk-monitor-projects.txt"
-KEPT_LOST=""
 PART=""                             # the lines of this part of the log
 NL=$'\n'
 
@@ -237,7 +296,7 @@ else
     done
     if [ -z "$FLEET" ]; then
         # Whole or not at all, also on a full disk.
-        if ! { [ ! -d "$KEPT" ] && printf '%s %s\n%s' "$NOW" "$DAY" "$PART" >"$KEPT.new" \
+        if ! { [ ! -d "$KEPT" ] && (printf '%s %s\n%s' "$NOW" "$DAY" "$PART") >"$KEPT.new" \
                 && mv -f "$KEPT.new" "$KEPT"; } 2>/dev/null; then
             rm -f "$KEPT.new" || true      # a folder can have the name: the report still comes
             KEPT_LOST=1
@@ -249,11 +308,4 @@ if [ -n "$PART" ]; then
     log_line "${PART%$NL}"
 fi
 
-UNDONE="${UNREAD:+could not read in full: $UNREAD}"
-[ -z "$LOG_LOST" ] || UNDONE="${UNDONE:+$UNDONE; }could not write $LOG"
-[ -z "$KEPT_LOST" ] || UNDONE="${UNDONE:+$UNDONE; }could not write $KEPT"
-if [ -n "$UNDONE" ]; then
-    emit_script_error "" "disk-monitor.sh" 1 "$UNDONE" >/dev/null || true
-    exit 1
-fi
-exit 0
+finish

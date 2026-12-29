@@ -453,6 +453,7 @@ def test_a_line_about_background_work_that_is_not_sent_is_one_fleet_alert(rig):
     assert not (rig.data / ".interrupted").exists() and rig.rows("work_resume_prompt") == []
     [alert] = rig.rows("work_resume_failed")
     reason = alert["data"]["reason"]
+    assert alert["data"]["bots"] == ["b1"]
     assert reason.startswith("b1: a restart ended its session while work it had put in the background was still running, "
                              "and keepalive could not send")
     assert "Nothing retries" in reason and "run the new tests" not in reason
@@ -492,6 +493,15 @@ def test_a_recent_tool_call_keeps_the_prompt_for_an_idle_tick(rig):
     assert rig.keys() == [] and (rig.data / ".interrupted").exists()
 
 
+def test_the_alert_records_the_id_of_a_bot_that_goes_by_another_name(rig):
+    rig.conf["BOT_NAME"] = "Nova"
+    (rig.data / ".interrupted").write_text(NOTE)
+    (rig.stub_dir / "fault").write_text("fail " + CUT_PROMPT)
+    rig.tick()
+    [alert] = rig.rows("work_resume_failed")
+    assert alert["data"]["reason"].startswith("Nova: a restart ended") and alert["data"]["bots"] == ["b1"]
+
+
 @pytest.mark.parametrize("refused", [False, True])
 def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, refused):
     prompt = REFUSED_PROMPT if refused else PROMPT
@@ -507,6 +517,7 @@ def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, refused):
     [alert] = rig.rows("work_resume_failed")
     reason = alert["data"]["reason"]
     why = "Claude refused its sign-in during" if refused else "a restart cut off"
+    assert alert["data"]["bots"] == ["b1"]
     assert reason.startswith(f"b1: {why} its last turn") and "Nothing retries" in reason
     assert any("NOT sent" in l for l in _resume_log(rig))
     (rig.stub_dir / "fault").write_text("")

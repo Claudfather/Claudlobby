@@ -16,7 +16,8 @@ def test_the_three_doors_are_unknown_subcommands(tmp_path):
     for door in ("cutover", "parity", "import"):
         r = _cli(root, door)
         assert (r.returncode == 2
-                and "invalid argument: command syntax" in r.stderr
+                and "invalid argument: after `plane` comes one of: emit, " in r.stderr
+                and door not in r.stderr
                 and "inspect claudlobby plane --help" in r.stderr), (
             door,
             r.returncode,

@@ -7,6 +7,7 @@ can be saved before any bot of the team uses them. ``github_app`` asks GitHub, a
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
@@ -57,9 +58,24 @@ def users(changes: KeyChanges) -> dict[str, User]:
     return found
 
 
+def _named(fleet) -> list[str]:
+    """The repositories at GitHub that the team's projects name."""
+    return sorted({repo for project in fleet.projects.values() for repo in (
+        *project.repos, *([project.git.github] if project.git and project.git.github else [])) if repo.count("/") == 1})
+
+
 def not_reached(fleet, repositories) -> list[str]:
-    """The repositories at GitHub that the team's projects name and that aren't among ``repositories``."""
-    named = [repo for project in fleet.projects.values() for repo in (
-        *project.repos, *([project.git.github] if project.git and project.git.github else []))]
+    """Those that aren't among ``repositories``."""
     has = {one.lower() for one in repositories}
-    return sorted({repo for repo in named if repo.count("/") == 1 and repo.lower() not in has})
+    return [repo for repo in _named(fleet) if repo.lower() not in has]
+
+
+def of_others(fleet, account: str) -> list[str]:
+    """Those that don't belong to ``account``, so that no App of it can reach them."""
+    return [repo for repo in _named(fleet) if repo.partition("/")[0].lower() != account.lower()]
+
+
+def owners(fleet) -> list[str]:
+    """The accounts that they belong to, the one with the most of them first."""
+    names = {repo.partition("/")[0].lower(): repo.partition("/")[0] for repo in _named(fleet)}
+    return [names[one] for one, _times in Counter(repo.partition("/")[0].lower() for repo in _named(fleet)).most_common()]

@@ -34,7 +34,7 @@ The template `claude.md.j2` owns all top-level structure — library files suppl
 
 ### Key concepts
 
-- **MCP fragments** — JSON wire configs in `library/mcp/` with `${ENV_VAR}` placeholders. Never real tokens.
+- **Connectors** — one folder per service in `library/connectors/`: `connector.yaml` (server, keys and tools, with `${ENV_VAR}` placeholders) and `guide.md`. Never real tokens.
 - **Tools** — Composited bot scripts in `library/tools/<name>/` (`tool.yaml` + Jinja template), rendered per-bot into `<bot_dir>/tools/` (0755) with compose-time params; secrets stay runtime env reads. See `library/tools/README.md`.
 
 The other key concepts (expertise, skills, guardrails, protocols, plugins and voices) are in [`documentation/architecture/overview.md`](documentation/architecture/overview.md).
@@ -111,7 +111,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `bot-vitals.sh` — Pre/PostToolUse hook: records tool calls
 - `turn-marker.sh` — UserPromptSubmit/Stop/StopFailure hook: stamps when input last arrived and when the turn ended
 - `tail-fleet.sh` — tail and grep every bot's logs
-- `disk-monitor.sh` — daily disk check; FLEET ALERT past threshold
+- `disk-monitor.sh` — hourly disk check; FLEET ALERT past threshold, once an episode
 - `fleet-memory-check.sh` — daily fleet RSS vs available RAM; FLEET ALERT past the reserve floor
 - `memory-thrash.py` — the per-minute probe's swap thrash rule: one FLEET ALERT an episode, naming the largest bots
 - `host-health-check.sh` — alert on Pi under-voltage/throttling and SD/MMC storage stalls

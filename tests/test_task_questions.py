@@ -26,7 +26,7 @@ from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # 
 from tests.package_fixtures import source_package
 from tests.test_releases import installed  # noqa: F401
 from tests.test_task_operations import _manager_route, estate  # noqa: F401
-from tests.test_task_permissions import _git_cli
+from tests.test_task_permissions import _git_cli, unreadable_task
 from tests.test_task_write_cli import _call, active  # noqa: F401
 
 
@@ -82,6 +82,20 @@ def test_an_answer_ends_the_question_once_and_the_same_press_is_the_same_answer(
     asked.conn.execute("UPDATE events SET occurred_at='2026-01-01T00:00:00Z' WHERE emitter=?", (questions.EMITTER,))
     assert asked.read().state == "answered", "a clock set back changes nothing"
     assert asked.conn.execute("SELECT COUNT(*) FROM events WHERE emitter=?", (questions.EMITTER,)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("ends", ["answered", "withdrawn"])
+def test_a_recorded_end_is_answered_when_the_task_view_fails(asked, monkeypatch, ends):
+    unreadable_task(monkeypatch)
+    request_id = str(uuid4())
+
+    def end():
+        return (asked.answer(request_id=request_id) if ends == "answered"
+                else questions.withdraw_question(asked.worker, request_id, asked.id))
+
+    first = end()
+    assert (first.question.state, first.replayed) == (ends, False)
+    assert end().replayed and asked.waits() == (False, False)
 
 
 def test_only_a_person_answers_and_only_the_asker_or_the_lead_takes_it_back(estate):  # noqa: F811

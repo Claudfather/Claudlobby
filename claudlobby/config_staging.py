@@ -186,13 +186,15 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, publish
     previous_skills = committed_trees.get(str(skill_tree), {})
 
     library = paths.package.library
-    package_root = library.resolve() if previous_skills else None
+    package_root = library.resolve() if committed_trees else None
 
     def stage_skill(name, source, asset):
         item = (asset.content, asset.mode)
         if (package_root is not None and source.is_relative_to(library)
                 and asset.resolved.is_relative_to(package_root)):
-            item = _with_committed_mode(name, item, previous_skills)
+            # A file that isn't published yet, such as each of a new bot, has the mode that Git keeps. Another checkout
+            # of the same version has other permissions, but the same executable bit.
+            item = _with_committed_mode(name, (asset.content, 0o755 if asset.mode & 0o100 else 0o644), previous_skills)
         frozen[name] = item
 
     for leaf, source in sources.items():
@@ -268,7 +270,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     request can carry this proof only for the very same committed generation.
     """
     from .active_config import snapshot_from_plan
-    from .config_evidence import account_settings_digest, compare_settings
+    from .config_evidence import account_settings_digest, compare_settings, named_proof
     from .config_plan import read_rendered
     from .git_update import _canonical_request_id, healthy_done
 
@@ -288,11 +290,12 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     if (type(notice) is not bool or restart_notice_enrolled is not notice
             or record.get("restart_notice") != {"on": notice, "job": "in place" if notice else "off"}):
         raise PlanError("published settings unknown: restart notice enrollment is unconfirmed")
-    settings = previous.effects.get("settings_proof")
+    gaps = previous.effects.get("settings_gaps", {})
+    settings = named_proof(previous.effects.get("settings_proof"), gaps)
     compare_settings(settings, settings, require_same=True)
     return {"publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
             "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
-            "account_settings": account_settings_digest(previous, package)}
+            "account_settings": account_settings_digest(previous, package), **({"gaps": gaps} if gaps else {})}
 
 
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,

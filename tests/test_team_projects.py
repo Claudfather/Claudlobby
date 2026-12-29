@@ -483,7 +483,7 @@ def test_stands_says_what_the_card_stood_on_that_changed(tmp_path, monkeypatch, 
 def test_stands_reads_copies_with_the_card_s_roots_and_leaves_open_work_to_the_lock(tmp_path, monkeypatch, home):
     plan = Plan(tmp_path, monkeypatch)
     change = plan.plan("add_project")
-    change.roots = ("a" * 40,)
+    change.added.roots = ("a" * 40,)
     del plan.calls[:]
     change.stands()
     assert plan.calls == [("copies", ("a" * 40,))]  # the roots read for the card, never read again
@@ -586,7 +586,8 @@ def test_under_the_update_lock_the_change_is_checked_again(tmp_path, monkeypatch
     plan = Plan(tmp_path, monkeypatch)
     change = plan.plan(intent)
     lead = tmp_path / "bots" / "lead"
-    change.bots = {"lead": lead}
+    if change.added is not None:
+        change.added.bots = {"lead": lead}
     with change._locked():
         pass
     if refusal == "copy_differs":
@@ -618,7 +619,7 @@ def test_under_the_lock_a_copy_read_before_must_keep_its_shape(tmp_path, monkeyp
     (git_dir / "objects").mkdir(parents=True)
     origin = f'[remote "origin"]\n\turl = {team_projects.project_path("notes")}\n'
     (git_dir / "config").write_text("[core]\n\tbare = false\n" + origin)
-    change.bots, change.present = {"lead": lead}, frozenset({lead})
+    change.added.bots, change.added.present = {"lead": lead}, frozenset({lead})
     with change._locked():
         pass
     if change_copy == "link":
@@ -656,14 +657,14 @@ def test_a_repository_made_again_after_the_card_lapses_before_anything_is_writte
     else:
         _hand_made(home, "notes")
     change = plan.plan(intent)
-    assert change.roots == gp.root_commits(path) and len(change.roots) == 1
+    assert change.added.roots == gp.root_commits(path) and len(change.added.roots) == 1
     import shutil
     import time
     shutil.rmtree(path)
     if intent == "new_project":
         time.sleep(1.1)  # the starting commit's time is all that tells two fresh repositories apart
         gp.create_local_project(path, "notes")
-        assert gp.is_fresh_project(path, "notes") and gp.root_commits(path) != change.roots
+        assert gp.is_fresh_project(path, "notes") and gp.root_commits(path) != change.added.roots
     else:
         shutil.rmtree(home / "work-notes")
         _hand_made(home, "notes", text="started again\n")

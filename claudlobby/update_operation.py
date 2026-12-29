@@ -267,7 +267,7 @@ def _left_running(rows, edit, rendered, root, *, approved):
 
 def _check_selection(record, rendered, current, candidate):
     """An approval covers one purpose and one published generation."""
-    from .config_evidence import compare_settings
+    from .config_evidence import TAKE_THE_VERSION, compare_settings
 
     intent, basis = record["update_intent"], record.get("publication_basis")
     if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
@@ -278,28 +278,55 @@ def _check_selection(record, rendered, current, candidate):
     if intent == "software":
         if (rendered.effects.get("published_review") != basis
                 or rendered.effects["restart_notice"] is not basis["restart_notice"]
-                or any(current[key] != candidate[key] for key in ("fleets", "units", "identities"))):
-            raise UpdateError("a software update must keep the published settings and native enrollment")
+                or any(current[key] != candidate[key] for key in ("fleets", "identities"))
+                or _enrolled(current["units"]) != _enrolled(candidate["units"])):
+            raise UpdateError("a software update must keep the published settings and native enrollment. "
+                              + TAKE_THE_VERSION)
         compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True)
     elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
         raise UpdateError("a settings update must use this revision and the reviewed settings")
     check_publication_targets(rendered, current)
 
 
+def _require_published_declarations(rendered, current):
+    """`host update apply` takes in no edit of a team's own files. The updater counted them before Git fetched, so ask
+    again of the files this preparation read, which are looked at once more before any stop."""
+    def on_disk(source):
+        node = rendered.inputs[source["path"]]["state"]["node"]
+        while node["kind"] == "symlink":
+            node = node["content"]
+        return node.get("sha256", node["kind"])
+
+    read = {name: {key: on_disk(source) for key, source in sources.items()}
+            for name, sources in rendered.effects["fleet_sources"].items()}
+    published = {name: {key: "absent" if team[key] is None else hashlib.sha256(team[key].encode()).hexdigest()
+                        for key in ("fleet", "projects")} for name, team in current["fleets"].items()}
+    if read != published:
+        raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
+
+
+def _enrolled(units):
+    """Which services and jobs a publication brings, without the text of their files, which is the version's own."""
+    return [[unit[key] for key in ("source", "scope", "phase", "fleet", "bot", "enroll", "service", "platform")]
+            for unit in units]
+
+
 def _settings_review(record, current, candidate, rendered, rows, package):
     """Project only public choices. The declarations and generated files stay in the protected render."""
     from .active_config import snapshot_context
     from .composer import effective_permission_mode
-    from .config_evidence import account_settings_digest, compare_settings
+    from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
     from .config_install import change_effect, missing_review_output
     from .known_values import KNOWN_EFFORTS, is_known_model
 
     basis = record["publication_basis"]
-    comparison = compare_settings(basis["settings"], rendered.effects["settings_proof"])
-    if "unknown" in comparison.values():
-        raise UpdateError("cannot verify all settings for review")
+    comparison = compare_settings(basis["settings"], named_proof(rendered.effects["settings_proof"],
+                                                                 rendered.effects.get("settings_gaps", {})))
+    if unknown := [key for key, value in comparison.items() if value == "unknown"]:
+        raise UpdateError("cannot verify all settings for review: " + ", ".join(unknown))
     categories = [k for k, value in comparison.items() if value == "changed"]
-    review = {}
+    gaps = open_settings(rendered, basis)
+    review = {"gaps": gaps} if gaps else {}
     if basis.get("account_settings") != account_settings_digest(rendered, package):
         review["hold"] = "account_review_required"
     elif missing_review_output(rendered, current):
@@ -331,10 +358,10 @@ def _settings_review(record, current, candidate, rendered, rows, package):
                         left, right = len(left), len(right)
                     changes.append(dict(fleet=fleet, bot=name, setting=key, before=left, after=right))
 
-            for bot in (before, after):
-                if (bot.model and not is_known_model(bot.model)) or (bot.effort and bot.effort not in KNOWN_EFFORTS):
-                    raise UpdateError("cannot verify model or effort for review")
-            show("model", before.model, after.model)
+            if any(bot.effort and bot.effort not in KNOWN_EFFORTS for bot in (before, after)):
+                raise UpdateError("cannot verify effort for review")
+            show("model", *("a name this version doesn't know" if bot.model and not is_known_model(bot.model) else bot.model
+                            for bot in (before, after)))
             show("effort", before.effort, after.effort)
             show("permission_mode", effective_permission_mode(before) or "--dangerously-skip-permissions",
                  effective_permission_mode(after) or "--dangerously-skip-permissions")
@@ -467,6 +494,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             raise UpdateError('sealed conversion cannot change existing identities')
     else:
         current = read_current_config(store.root, installation=store.installation)
+        if existing is not None and existing.get("require_clean"):
+            _require_published_declarations(rendered, current)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
     manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if manager != platform.system():

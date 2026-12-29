@@ -46,7 +46,9 @@ UNIT_NAME="$BOT_SERVICE.service"
 UNIT_SRC="$BOT_DIR/$UNIT_NAME"
 
 if [ ! -f "$UNIT_SRC" ]; then
-    echo "install-bot-systemd.sh: expected $UNIT_SRC not found — apply the configuration with 'claudlobby host update apply'" >&2
+    echo "install-bot-systemd.sh: expected $UNIT_SRC not found" >&2
+    echo "  no update puts a missing one back: copy it from $HOME/.config/systemd/user/$UNIT_NAME if it is there, or from a backup; then 'claudlobby config diff' no longer names it" >&2
+    echo "  if that names bot.conf instead, 'claudlobby config apply' puts that right" >&2
     exit 1
 fi
 

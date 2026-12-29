@@ -184,11 +184,30 @@ Bots run as systemd user units on Linux or launchd LaunchAgents on macOS under t
 
 The managed updater publishes the unit definitions and enrolls approved consumers. Follow [Getting started](../getting-started.md) to prepare the first fleet, review the retained request and approve startup. Use the stable CLI and explicit data root for later updates and lifecycle operations. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
 
+## Templates and setup seeds
+
+| Authored file | Who uses it | Path under `claudlobby/_resources/` in a wheel |
+| --- | --- | --- |
+| [`templates/claude.md.j2`](../../templates/claude.md.j2) | The compositor uses this master template to arrange the sections of each bot’s `CLAUDE.md`. A fleet’s own `templates/claude.md.j2` takes precedence. | `templates/claude.md.j2` |
+| [`missions/fleet.md.seed`](../../missions/fleet.md.seed) | Operators copy this optional charter by hand. The compositor resolves `fleet.mission_file` relative to the fleet’s own `fleet.yaml`. | `seeds/missions/fleet.md.seed` |
+| [`examples/teams/<team>/fleet.yaml`](../../examples/teams/) | `fleet setup --template` reads a complete starting declaration. These files also serve as public examples. | `seeds/examples/teams/<team>/fleet.yaml` |
+
+The [team choices](../../claudlobby/commands/_setup_parsers.py) identify the seeds by name. The [workspace starter](../../claudlobby/plane/starter_team.py) uses
+`project-team`, the typed guide uses `local-project`, and the [`revenue-web-app` example](../../examples/teams/revenue-web-app/README.md)
+uses an explicit GitHub repository. The [team builder](../../claudlobby/team_from_choices.py) draws bots from
+`project-team`, `product-engineering`, `data-platform`, `platform-upkeep`, `online-store` and `chief-of-staff`.
+Each seed describes a whole fleet. Its reusable parts, such as expertise and guardrails, belong in `library/`.
+
+Managed Git installations read these files directly from the selected checkout. The [build](../../setup.py)
+records the source paths in the source distribution and copies the files into the wheel.
+Edit each file at its authored path. Keep private charters such as `missions/fleet.md` with the fleet.
+List only the exact shipped seed files in the build inventory.
+
 ## Updating authored configuration
 
 Change role instructions, skills and policy in the library or private fleet overlay. Capture durable lessons in Claudron when configured. If an installed file has drifted, use `config diff --bot` to identify the changed output without exposing its contents, then carry any intended change back into the authored source. The next approved publication replaces owned artifacts and preserves mutable bot-owned state.
 
-An ordinary `host update apply` prepares and dispatches an update of a reviewed source and configuration. Inspect the operation with `host update status` and continue the original request after an interruption. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
+An ordinary `host update apply` prepares and dispatches an update to a reviewed source. `config apply` does the same for edited settings, at the installed version. Inspect the operation with `host update status` and continue the original request after an interruption. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
 
 ## The observable plane
 
