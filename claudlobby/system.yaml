@@ -110,7 +110,8 @@ host:
       persistent: true
       randomized_delay: 600
     # Attention expiry sweep: emit a terminal `expired` task event for
-    # every assignment whose deadline passed more than the horizon ago and
+    # every assignment whose deadline passed more than the horizon (default
+    # 7 days) ago, with no task event since the horizon began, and
     # that nothing closed — the attention queue then shows what needs the
     # operator NOW, not last Tuesday. A Lane-B fact through normal ingest
     # (never a table write), idempotent by construction.
@@ -119,8 +120,9 @@ host:
     # a missed deadline sits in the attention queue forever and the queue
     # stops meaning anything. It writes one event per genuinely-abandoned row
     # and deletes nothing. Turn it off with PLANE_EXPIRE_ENABLED=0 in the host
-    # or root .env (the launcher says so on every disarmed run). Horizon:
-    # override the script line (e.g. "... --after-days 14").
+    # or root .env (the launcher says so on every disarmed run; `plane expire`
+    # run by hand does not read it). Horizon: override the script line
+    # (e.g. "... --after-days 14").
     plane-expire:
       script: "$CLAUDLOBBY_NATIVE_DIR/plane-expire.sh"
       schedule: "*-*-* 05:30:00"
@@ -587,17 +589,20 @@ defaults:
       interval: 21600
       startup_delay: 945
       type: oneshot
-    # PR 2 of the manager check-in build (chunk 2): every 15 min, inject
-    # `/checkin` into an idle, EQUIPPED manager through the beat
+    # PR 2 of the manager check-in build (chunk 2): every 15 min, offer
+    # `/checkin` to an idle, EQUIPPED manager through the beat
     # (claudlobby/_runtime_scripts/manager-checkin.sh, chunk 2) -- the same reaction task-recheck
     # triggers on a schedule, but initiative-shaped rather than row-shaped:
     # nothing needs to be overdue for a manager to check in.
     #
     # The beat uses the composed `checkin` skill as its per-bot gate.
     # It silently skips a manager without the skill. The beat INJECTS
-    # INTO A LIVE MANAGER SESSION AND SPENDS A MODEL TURN PER BEAT, on
-    # every equipped manager, every 15 minutes, whether or not there is
-    # anything worth checking in about. That is the reason this ships
+    # INTO A LIVE MANAGER SESSION AND SPENDS A MODEL TURN FOR EACH /checkin
+    # IT SENDS. The timer fires every 15 minutes, but sends one only when the
+    # manager is idle, 45 minutes have passed since the last, and something
+    # changed or 6 hours have passed; an unseen report whose notice never
+    # arrived brings one sooner, once. A usage limit or a fleet pause holds
+    # it. That spend is the reason this ships
     # dormant -- the spend, not doubt about the behaviour -- and a fleet
     # opts in with defaults.jobs.manager-checkin.enroll: true.
     manager-checkin:

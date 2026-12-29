@@ -958,8 +958,12 @@ def _validate_bots(
                     "CLAUDNA_PRECOMPACT_REFLECT"):
             resolution = claudna_tiers.get(key)
             if resolution is not None:
-                finding = (f"{key} assigned in {resolution.tier} tier ({resolution.path}) is overridden "
-                           "by bot.conf; use claudna: as the one knob")
+                # bot.conf carries no CLAUDNA_HARVEST line while claudna.harvest is unset.
+                effect = ("reaches the bot, as claudna.harvest is unset"
+                          if key == "CLAUDNA_HARVEST" and bot.claudna.harvest is None
+                          else "is overridden by bot.conf")
+                finding = (f"{key} assigned in {resolution.tier} tier ({resolution.path}) {effect}; "
+                           "use claudna: as the one knob")
                 if resolution.tier == "bot":
                     report.warn("claudna-env", f"bot '{bot_name}': {finding}")
                 else:
@@ -1617,16 +1621,17 @@ def _validate_bots(
                         if state.status in ("pending", "old_format"):
                             ids = ", ".join(ident for ident, _ in state.pending) or "see D001"
                             count = len(state.pending) or sum(code == "D001" for code, _ in state.findings)
-                            cause = (f"has {count} pending migration(s) ({ids})"
-                                     if state.status == "pending" else
-                                     f"records vault format {state.vault_format} but the engine is at {state.engine_format}")
-                            shared.add(
-                                "claudron-migration",
-                                f"claudron_vault_path '{key}' {cause} — the session loop would run hooks on an unmigrated vault. "
-                                f"Once per vault, from one clone, a human runs `claudron doctor --fix --json --vault {key}` "
-                                "(it commits), then pulls on every clone (vault-sync), then plans again.",
-                                bot_name,
+                            said = (
+                                f"has {count} pending migration(s) ({ids}) — the session loop would run hooks on an "
+                                f"unmigrated vault. Once per vault, from one clone, a human runs "
+                                f"`claudron doctor --fix --json --vault {key}` (it commits), then pulls on every clone "
+                                "(vault-sync), then plans again."
+                                if state.status == "pending" else
+                                f"records vault format {state.vault_format} but the engine is at {state.engine_format}, "
+                                "and no migration is pending — check that this Claudron and the vault fit together "
+                                f"(`claudron doctor --vault {key}`)."
                             )
+                            shared.add("claudron-migration", f"claudron_vault_path '{key}' {said}", bot_name)
                         elif state.status == "unknown":
                             shared.add("claudron-doctor", state.detail, bot_name)
 

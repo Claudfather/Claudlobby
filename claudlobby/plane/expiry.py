@@ -33,9 +33,9 @@ laws:
     expires it. And an assignment whose fleet cannot be attributed is
     SKIPPED and disclosed — never emitted under a fabricated fleet
     (unreachable through ingest, which requires a fleet; defensive).
-  - **Dormant and self-gated** (``PLANE_EXPIRE_ENABLED``), like the
-    retention door: an event-emitting policy sweep must not arrive
-    switched on via a root pull.
+  - **On by default.** ``PLANE_EXPIRE_ENABLED=0`` stops the scheduled
+    wrapper (``plane-expire.sh``); ``plane expire`` run by hand does not
+    read it and records the events.
 """
 
 from __future__ import annotations
