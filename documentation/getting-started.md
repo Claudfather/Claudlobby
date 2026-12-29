@@ -105,7 +105,7 @@ Your lead is the bot that `fleet.yaml` names as `manager`; `lead` below stands f
 "$CLI" --root "$DATA" --fleet example fleet status
 ```
 
-Each bot has a line, and the last line counts how many are up. Once your lead is up, send it a first message that only asks a question:
+Each bot has a line, and the last line counts how many are up. Your lead is up when its own line shows `up` under `SVC` and no `down` under `TMUX`. Once it is, send it a first message that only asks a question:
 
 ```bash
 "$CLI" --root "$DATA" --fleet example message send --to lead \
@@ -113,6 +113,15 @@ Each bot has a line, and the last line counts how many are up. Once your lead is
 ```
 
 Type `yes` when it asks you to confirm. It then prints the message's ID, which begins with `msg_`, and `delivery=received`. If instead it ends with an error and a line that begins `Inspect`, don't send the message again: the command on that line shows what became of it.
+
+When that command shows `transport=failed`, the message was not sent, and a new send to your lead is refused while the old one is still pending. Once your lead is up, list the pending sends, then give that one up, with the long reference at the end of its line in place of `REF`:
+
+```bash
+"$CLI" --root "$DATA" request pending
+"$CLI" --root "$DATA" request pending --dismiss REF
+```
+
+Type `yes` when it asks, then send your message again. [Send a message and recover it](key-commands.md#send-a-message-and-recover-it) says more about pending sends.
 
 Wait for the answer, with your message's ID in place of `msg_...`:
 
@@ -128,10 +137,10 @@ Once a reply has come, the command prints two IDs: yours, then the reply's. Read
 "$CLI" --root "$DATA" --fleet example message show msg_...
 ```
 
-A message is not a task. To see the tasks your team has on record:
+A message is not a task. To see your team's open tasks:
 
 ```bash
 "$CLI" --root "$DATA" --fleet example task list
 ```
 
-With none on record, it prints `task.list: complete`.
+With none open, it prints `task.list: complete`. With `--state all`, the list has the finished tasks too.
