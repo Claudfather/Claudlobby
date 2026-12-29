@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from claudlobby import key_window, pasted_keys
+from claudlobby import github_window, key_window, pasted_keys
 from claudlobby.plane import key_page, key_process, owner_key_window
 from tests.fixtures.fake_provider import fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY
@@ -38,18 +38,24 @@ CHECKED = {"state": "checked", "left": [], "saved_already": False, "number": 1, 
 FIELD = f"the-{KEY}"
 
 
-def shown(answers: list, *does: dict, token: str = TOKEN_OF_IT, host: str = f"{PC}.example.test") -> tuple[list[dict], list[dict]]:
+def shown(answers: list, *does: dict, **more) -> tuple[list[dict], list[dict]]:
     """What stood on the page at first and after each thing that the person did, and what it asked."""
+    told = run(answers, *does, **more)
+    return told["views"], told["asked"]
+
+
+def run(answers: list, *does: dict, token: str = TOKEN_OF_IT, host: str = f"{PC}.example.test", **more) -> dict:
+    """All that ``key_page.mjs`` gives back. ``more`` is what it takes for a page for GitHub."""
     done = subprocess.run(["node", str(Path(__file__).with_name("fixtures") / "key_page.mjs")], input=json.dumps(
-        {"source": PROGRAM, "token": token, "host": host, "answers": answers, "does": does}), capture_output=True, text=True,
-        timeout=60)
+        {"source": PROGRAM, "token": token, "host": host, "answers": answers, "does": does, **more}), capture_output=True,
+        text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     told = json.loads(done.stdout)
     for view in told["views"]:  # a value that is not there must not become a word
         assert not re.search(r"undefined|\bnull\b|NaN|\[object", "\n".join(view["text"])), view["text"]
     # The door refuses cookies, and those of any other web app on the computer would come along.
     assert {one.get("credentials") for one in told["asked"]} <= {"omit"}
-    return told["views"], told["asked"]
+    return told
 
 
 def _says(view: dict, *words: str) -> None:
@@ -129,7 +135,7 @@ def test_what_a_connector_says_of_its_key_is_there_to_read_with_no_address_to_pr
     about = "A personal key. Settings > API <b>keys</b>, or https://linear.app"
     [view], _ = shown([{**READY, "keys": [{**READY["keys"][0], "services": [{"title": "Linear", "about": about}]}]}])
     assert view["text"][view["text"].index("What is this, and where do I get one?") + 1] == about
-    assert "href" not in PROGRAM
+    assert view["links"] == [] and PROGRAM.count("href") == 1  # for the pages of GitHub that its own window names
 
 
 def test_who_does_not_get_it_and_whose_words_describe_it_is_said_before_the_field():
@@ -262,12 +268,16 @@ def test_how_each_bot_stands(standing, says):
 
 def test_every_way_a_bot_can_stand_and_every_state_has_its_words():
     """The page falls back on one general line, so a new one would not be seen to lack its own."""
-    source = {module: Path(module.__file__).read_text() for module in (key_window, key_process, key_page, owner_key_window)}
-    told = re.findall(r'(?:"state": |_tell\()"(\w+)"', "".join(source.values()))
-    states = {*told, "closed", "refused"}
-    views = PROGRAM.partition("const VIEWS = {")[2].partition("\n};")[0]
-    has = {*re.findall(r"^  (\w+): ", views, re.M), *re.search(r"^  (found, .*),$", views, re.M)[1].split(", ")}
-    assert states - {"denied"} == has - {"offline", "unopened"}  # those two are the page's own
+    source = {module: Path(module.__file__).read_text() for module in (
+        key_window, github_window, key_process, key_page, owner_key_window)}
+    shared = [key_process, key_page, owner_key_window]
+    for window, name in ((key_window, "VIEWS"), (github_window, "OF_GITHUB")):
+        told = {"restarting", *re.findall(r'(?:"state": |_tell\()"(\w+)"', "".join(source[one] for one in (window, *shared)))}
+        views = PROGRAM.partition(f"const {name} = {{")[2].partition("\n};")[0]
+        has = {*re.findall(r"^  (\w+): ", views, re.M), *", ".join(re.findall(r"^  ([\w, ]+),$", views, re.M)).split(", ")}
+        states = {*told, "closed"} | ({"refused"} if name == "VIEWS" else set())
+        # The page is no view of its own for a refusal, and asks for `away` on its way. The other two only it knows of.
+        assert states - {"denied", "away"} == has - {"offline", "unopened"}, name
     standing = Path(key_window.__file__).with_name("connector_changes.py").read_text()
     said = {*re.findall(r"^  (\w+): \[", PROGRAM.partition("const STANDS = {")[2].partition("};")[0], re.M)}
     assert {name for name in said if f'"{name}"' not in standing} == set()
@@ -373,7 +383,8 @@ def test_a_wrong_code_is_asked_for_again():
 def test_a_code_that_opens_nothing_any_more_ends_it(answer):
     views, asked = shown([answer], *LET_IN, token="", host=HERE)
     assert views[2]["title"] == "This window has ended" and views[2]["fields"] == {} and len(asked) == 1
-    _says(views[2], "No key was changed.", "To add a key, run the command again.")
+    _says(views[2], "The terminal says what came of it.", "To add a key, run the command again.")
+    assert "was changed" not in str(views[2]["text"])  # the page can't know: a window can have saved one with that code
 
 
 def test_before_the_code_there_is_nothing_to_end():
@@ -473,7 +484,8 @@ def test_a_page_that_the_browser_shows_again_from_its_memory_has_ended():
 def test_a_link_that_opens_no_window_asks_for_nothing():
     [view], asked = shown([], token="")
     assert asked == [] and view["title"] == "This link no longer opens the window"
-    _says(view, "No key was changed.", "To add a key, press Add key in the app again.")
+    _says(view, "Press the button in the app again.")
+    assert "was changed" not in str(view["text"])  # nor what the window did that the link opened
 
 
 def test_what_the_window_cannot_take_is_said_at_once_with_the_command(crew, page):  # noqa: F811
@@ -487,10 +499,11 @@ def test_what_the_window_cannot_take_is_said_at_once_with_the_command(crew, page
 def test_the_page_writes_text_only_keeps_nothing_and_asks_no_other_address():
     """The headers forbid most of this too. A browser that a person set up otherwise might not."""
     for never in ("innerHTML", "outerHTML", "insertAdjacent", "document.write", "eval(", "Function(", "DOMParser", "Storage",
-                  "indexedDB", "cookie", "serviceWorker", "caches", "history", "console", "postMessage", "opener", "XMLHttp",
-                  "WebSocket", "sendBeacon", "import(", ".src", "clipboard."):
+                  "indexedDB", "cookie", "serviceWorker", "caches", "pushState", "console", "postMessage", "window.opener",
+                  "XMLHttp", "WebSocket", "sendBeacon", "import(", ".src", "clipboard."):
         assert never not in PROGRAM, never
-    assert re.findall(r"https?://[^\"'` ]+", PROGRAM) == ["http://www.w3.org/2000/svg"]
+    assert PROGRAM.count("history") == 1  # where GitHub's code leaves the address
+    assert re.findall(r"https?://[^\"'` ]+", PROGRAM) == ["http://www.w3.org/2000/svg", "https://github.com/"]
     assert re.findall(r"fetch\(([^,]+),", PROGRAM) == ['token ? "/key/window" : "/key/open"']
     html = (FOLDER / "window.html").read_text()
     assert re.findall(r'(?:src|href)="([^"]+)"', html) == ["/key/window.css", "/key/window.js"]

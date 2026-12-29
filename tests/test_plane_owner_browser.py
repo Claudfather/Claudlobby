@@ -25,6 +25,7 @@ from claudlobby.plane.owner_source import bind_source
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
 from tests.connected_session import HOST, ISSUER, ORIGIN, OWNER, connect, pair
 from tests.package_fixtures import source_package
+from tests.test_key_window_doors import page_with
 from tests.test_plane_owner_connected_http import assertion
 from tests.test_plane_owner_workspace_http import http, token as link_assertion
 from tests.test_plane_two_fleets import _Sampler, _seed
@@ -54,10 +55,11 @@ STARTS = {
 }
 #: What answers whoever asks, and whatever they bring.
 FILES = {"/key/window.js", "/key/window.css"}
-#: The page that a pass opens, and what it asks: the computer's own, so no other page's program is told how to ask.
-WINDOW = {keys.OPEN_PATH, keys.WINDOW_PATH, *FILES}
+#: The page that a pass opens, also where GitHub sends it back to, and what it asks: the computer's own, so no other page's
+#: program is told how to ask.
+WINDOW = {keys.OPEN_PATH, keys.WINDOW_PATH, keys.RETURN_PATH, *FILES}
 #: That page without a window: all that someone without a pass is shown.
-CLOSED_PAGE = (Path(keys.__file__).with_name("key_window") / "window.html").read_text().replace("@TOKEN@", "")
+CLOSED_PAGE = page_with()
 TASK = "wi_" + "a" * 32
 FLEET, ACTOR = "fleet_" + "1" * 32, "actor_" + "1" * 32
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -94,7 +96,7 @@ def addresses(app):
         if address.endswith("/"):
             found.update({address + name: method for name, method in beneath[address].items()})
         else:
-            found[address] = "GET" if address in {ALIVE, *FILES} else "POST"
+            found[address] = "GET" if address in {ALIVE, keys.RETURN_PATH, *FILES} else "POST"
     return found
 
 
