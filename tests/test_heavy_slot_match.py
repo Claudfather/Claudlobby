@@ -268,8 +268,8 @@ def test_the_rewrite_only_inserts_the_wrapper(hs):
 
 
 class TestTheWrappersOwnCheck:
-    """The wrapper refuses to run what is not a heavy job, so its path can
-    never become a way to run anything else. It checks the TOOL, not whether
+    """The wrapper refuses to run what is not on its list. It knows a tool by
+    its file name, and a shell's name is never on the list. It checks the TOOL, not whether
     the run is targeted: the hook decides with the command as written, the
     wrapper sees it after the shell expands it, and the two must never
     disagree in the direction of refusing a job the hook sent."""
@@ -342,7 +342,7 @@ ASKED = [
     "env CI=1 npx eslint .",
 ]
 NEITHER = [
-    # a watcher never ends, so it would keep the slot
+    # a watcher or a server never ends, so it would keep the slot
     "tsc --watch",
     "tsc -w",
     "tsc -Watch",
@@ -351,13 +351,19 @@ NEITHER = [
     "npm run typecheck -- --watch",
     "npm run typecheck -- -w",
     "pnpm typecheck -w",
+    "eslint --inspect-config",
+    "npx eslint --mcp",
+    "tsc --lsp --stdio",
+    "npx tsc --api",
     # a question about the tool, or a project set up
     "tsc --version",
     "tsc -v",
     "tsc --help",
+    "tsc -?",
     "tsc --INIT",
     "tsc --showConfig",
     "eslint -h",
+    "eslint --env-info",
     "eslint --init",
     "eslint --print-config a.js",
     "eslint --print-config=a.js",
