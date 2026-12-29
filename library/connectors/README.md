@@ -94,7 +94,7 @@ A server with a `command` starts through `connector-launch.py`, which the compos
 2. An npx or uvx server runs from its installed copy, one for each pin and date, under `state/mcp/`. Without a copy it starts through npx or uvx as of the same day, which leaves an extra process running beside it, and that is recorded.
 3. The launcher replaces itself with the server.
 
-An update installs the copies its version needs, a daily job does it again, and `claudlobby --fleet <fleet> host cache warm` does it now. `host doctor`'s `mcp-launch` line names each server without a copy, and why. `not installed` and `its Python is gone`: run that command. `not an exact version pin`: pin it. `the copy has no '<command>' command`: correct the server's `args`. The other reasons have no fix, and the server keeps starting through npx. [The launcher's options](../../documentation/runtime-script-reference.md)
+`claudlobby host update apply` and a first start install the copies that they need, a daily job does it again, and `claudlobby --fleet <fleet> host cache warm` does it now. `claudlobby config apply` installs none, so when you add a service, run `host cache warm` before it. `host doctor`'s `mcp-launch` line names each server without a copy, and why. `not installed` and `its Python is gone`: run that command. `not an exact version pin`: pin it. `the copy has no '<command>' command`: correct the server's `args`. The other reasons have no fix, and the server keeps starting through npx. [The launcher's options](../../documentation/runtime-script-reference.md)
 
 ## A fleet's own service
 
