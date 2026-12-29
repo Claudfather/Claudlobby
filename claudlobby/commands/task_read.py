@@ -124,6 +124,57 @@ def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _landed(pulls: list[dict]) -> str:
+    """What a task's pull requests say together: "merged", "not_merged" or "not_known".
+
+    One that is still open is work that waits, so the task isn't merged, whatever the others say. One that GitHub says
+    nothing about could be such work, so the task isn't known. One closed without merging was given up or replaced and
+    holds nothing up, but it takes a merged one beside it.
+    """
+    states = {pull["state"] for pull in pulls}
+    if "open" in states:
+        return "not_merged"
+    if "unknown" in states:
+        return "not_known"
+    return "merged" if "merged" in states else "not_merged"
+
+
+def _keep_merged(data: dict, tasks, lines: tuple[str, ...], pr_urls: dict[str, list[str]]) -> tuple[str, ...]:
+    """Ask GitHub about the pull requests of a page of open *tasks*, whose links are *pr_urls* by task ID, and leave
+    only the merged tasks in *data*. Returns the lines to print.
+
+    A merged task's line is the one of *lines* and its pull requests. One that isn't known begins with "not known"
+    instead of its ID, so that no reader of the IDs takes it for a merged one.
+    """
+    from ..review_queries import fetch_pr_outcomes, pr_key
+
+    asked = fetch_pr_outcomes([url for urls in pr_urls.values() for url in urls])
+    outcomes = {pr_key(pull["url"]): pull for pull in asked}
+    found = {"merged": [], "not_merged": [], "not_known": []}
+    for task, line in zip(tasks, lines):
+        pulls = [outcomes[key] for key in dict.fromkeys(map(pr_key, pr_urls[task.task_id]))]
+        if pulls:
+            states = ", ".join(f"{visible(pull['url'])} {_PR_STATE_LABELS.get(pull['state'], pull['state'])}"
+                               for pull in pulls)
+            found[_landed(pulls)].append((task, pulls, f"{line}\t{states}"))
+
+    data.update(_task_page([task for task, _, _ in found["merged"]]))
+    for item, (_, pulls, _) in zip(data["items"], found["merged"]):
+        item["pull_requests"] = pulls
+    data["not_known"] = [{"task_id": task.task_id, "title": task.title, "pull_requests": pulls}
+                         for task, pulls, _ in found["not_known"]]
+    counts = {answer: len(rows) for answer, rows in found.items()}
+    asked_about = sum(counts.values())
+    data["checked"] = {"tasks": len(tasks), "with_pull_requests": asked_about, **counts}
+
+    summary = f"Tasks on this page: {len(tasks)}. With a pull request: {asked_about}"
+    if asked_about:
+        summary += ", of them " + ", ".join(f"{count} {answer.replace('_', ' ')}" for answer, count in counts.items())
+    summary += ". The list goes on: --cursor continues it." if data["next_cursor"] else ". This is the last page."
+    return (*(line for _, _, line in found["merged"]), *(f"not known\t{line}" for _, _, line in found["not_known"]),
+            summary)
+
+
 def _read(args) -> CommandOutput:
     from ..active_config import ActivationError
     from ..activation_identity import read_current_identity_bindings
@@ -176,6 +227,12 @@ def _read(args) -> CommandOutput:
             require_current_schema(conn)
             if args.public_command == "task.list" and args.since is not None and args.as_of is not None:
                 raise CommandFailure("invalid_argument", "--as-of and --since can't be used together")
+            if args.public_command == "task.list" and args.merged:
+                for given, other in ((args.since is not None, "--since"), (args.as_of is not None, "--as-of"),
+                                     (args.state in ("completed", "failed", "cancelled", "all"),
+                                      f"--state {args.state}")):
+                    if given:
+                        raise CommandFailure("invalid_argument", f"--merged and {other} can't be used together")
             if args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
                 from ..review_queries import checkers
@@ -206,7 +263,11 @@ def _read(args) -> CommandOutput:
                 if moment is not None:
                     data.update(as_of=moment, record_starts=record_starts)
                 lines = _list_lines(conn, page.items, bindings["bots"], moment)
-                if page.next_cursor:
+                if args.merged:
+                    from ..review_queries import task_report_pr_urls
+                    pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
+                               for task in page.items}
+                elif page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
                 from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
@@ -244,6 +305,10 @@ def _read(args) -> CommandOutput:
             data["pull_requests"] = outcomes
             lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
                            for pr in outcomes)
+        elif args.public_command == "task.list" and args.merged:
+            lines = _keep_merged(data, page.items, lines, pr_urls)
+            if page.next_cursor:
+                lines += (f"next_cursor: {page.next_cursor}",)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active task selection changed during read")
         data.update(selected.provenance)
