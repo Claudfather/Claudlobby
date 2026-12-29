@@ -201,6 +201,7 @@ DEFAULT_SKILL_OVERRIDES = MappingProxyType({"auto-mode-setup": "off"})
 # Its end-of-turn autocompact offer appears only on a model with a native 1M
 # window: these, the `native_1m` models in Claude Code 2.1.316's registry, and
 # the two 5.6 models, which the models overview above gives a 1M window.
+# 2.1.358's registry can no longer be read from the program.
 # With auto_compact_window: auto, a bot's settings name each of them "auto" in
 # modelSettings (#1388), and a model Claude Code adds later can show the offer
 # until it is added here. A number, the default included, blocks it on every model.
