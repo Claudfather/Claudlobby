@@ -2282,9 +2282,12 @@ def _stage_owns(record, stage):
     Authorization comes before any new operation. Over no record, or a finished one, it decides
     only whether a new update may start: its failure goes to its caller alone, and a finished
     record stays as it ended, never read as a failed or unknown update. It continues a pending one,
-    whose record keeps it, as every other stage's record does, except the connectors stage's, which
-    fails no update: `_install_connectors` keeps why beside the copy.
+    whose record keeps it. The connectors stage keeps its reason beside the copy.
+    A proposed change retires a finished worker's render before it owns a request.
+    Keep the retirement intent for retry without changing that worker's outcome.
     """
+    if stage == "retire-render" and healthy_done(record) and record.get("job_dispatch"):
+        return False
     return record is not None and stage != "connectors" and (stage != "authorize" or _pending(record))
 
 

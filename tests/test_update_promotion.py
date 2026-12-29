@@ -1772,3 +1772,56 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
     assert run()[1]["outcome"] == "current"  # tested pointer behind the installed release
     assert read_current_config(case.root, installation=case.installation)["fleets"] == before["fleets"]
     assert manifest.read_bytes() == edit and case.dispatches == runs + [request]
+
+
+def test_failed_retirement_does_not_replace_the_finished_workers_outcome(tmp_path, monkeypatch):
+    from tests.test_update_addition import _computer, _start, _team
+
+    """A refused cleanup and a lost reply both leave the same completed worker verifiable."""
+    stage = git_update._application_stage
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _start(case)
+    case.run_job()
+    saved = read_update(case.installation)
+    runs = list(case.dispatches)
+    new_file = case.root / "local/second/fleet.yaml"
+    addition = {str(new_file): next(iter(_team(case).values())).replace(b"web-app", b"second")}
+    render = case.root / "state/update-work/render"
+    foreign = render / "extra"
+    foreign.write_bytes(b"leave this alone")
+
+    def retire(store, name, **options):
+        if name != "retire-render":
+            return case.stage(store, name, **options)
+        return stage(store, name, python=case.python, **options)
+
+    def run(store, name, command, **kwargs):
+        # Run the application in process, retaining the coordinator's real error handling.
+        retry = store.load().get("render_retirement")
+        try:
+            case._stage(store, name)
+        except UpdateError as exc:
+            return subprocess.CompletedProcess(command, 1, "", str(exc))
+        if not retry:
+            raise subprocess.TimeoutExpired(command, 1200)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_application_stage", retire)
+        patch.setattr(git_update, "_run_stage", run)
+        with pytest.raises(UpdateError, match="retire-render"):
+            _start(case, addition)
+        assert foreign.read_bytes() == b"leave this alone" and not new_file.exists()
+        assert case.dispatches == runs
+        assert read_update(case.installation) == saved
+        foreign.unlink()
+        with pytest.raises(UpdateError, match="retire-render interrupted"):
+            _start(case, addition)
+        retired = read_update(case.installation)
+        assert retired.pop("render_retirement")["fingerprint"] == saved["config_fingerprint"]
+        assert retired.pop("retired_basis")["request_id"] == saved["request_id"]
+        assert retired == saved and not render.exists() and not new_file.exists()
+        assert case.dispatches == runs
+        assert _start(case, addition)["job"]["dispatch"] == "started"
+    assert case.dispatches[:-1] == runs and new_file.read_bytes() == addition[str(new_file)]
