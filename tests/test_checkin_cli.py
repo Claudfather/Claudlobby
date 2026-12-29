@@ -398,3 +398,133 @@ def test_git_usage_and_compactions_keep_shared_stamp(git_current, capsys):
         assert result["release_id"] is None
         assert result["data"]["source_revision"] == snapshot["revision"]
         assert result["data"]["config_fingerprint"] == snapshot["fingerprint"]
+
+
+def _text(capsys, root, *argv) -> list[str]:
+    """What a person at a terminal is shown: the lines without `--json`."""
+    assert main(["--root", str(root), *argv]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def _recorded(capsys, root, tmp_path, **decision) -> str:
+    file = tmp_path / "decision.json"
+    file.write_text(json.dumps(_decision(**decision)), encoding="utf-8")
+    return _call(capsys, root, "checkin", "record", "--file", str(file),
+                 "--request-id", str(uuid4()))["data"]["checkin_id"]
+
+
+def _three_decisions(capsys, root, tmp_path) -> dict:
+    """A dispatch with its task, an ask with two items held back, and a check-in that did nothing."""
+    made = {"dispatch": _recorded(capsys, root, tmp_path, action="dispatch", project_key="example",
+                                  rationale="The sprint task is ready.",
+                                  **{"raise": {"decided": False, "reason": "Nothing needs a person yet.",
+                                               "held": []}})}
+    admitted = _call(capsys, root, "task", "admit", "--title", "Selected work", "--request-id", str(uuid4()))["data"]
+    _call(capsys, root, "task", "assign", admitted["task_id"], "--bot", "worker",
+          "--checkin", made["dispatch"], "--request-id", str(uuid4()))
+    made["task"] = admitted["task_id"]
+    made["ask"] = _recorded(capsys, root, tmp_path, action="ask", project_key="example",
+                            rationale="Two designs fit.\nOnly the operator can choose.",
+                            **{"raise": {"decided": True, "reason": "The choice changes what gets built.",
+                                         "held": ["Two small fixes, for the next message.", "One\nmore."]}})
+    made["nothing"] = _recorded(capsys, root, tmp_path)
+    return made
+
+
+def _rows(capsys, root) -> dict:
+    """Each decision's row under --json, by its ref, with its time as `task list` writes one."""
+    from claudlobby.commands.task_read import _recorded_clock
+
+    clock = _recorded_clock()
+    items = _call(capsys, root, "checkin", "list")["data"]["items"]
+    return {row["checkin_ref"].split("checkin:", 1)[1]: (row["actor"], clock(row["occurred_at"])) for row in items}
+
+
+def test_checkin_list_as_text_gives_each_decision_its_time_project_and_task(active, capsys, tmp_path):  # noqa: F811
+    from claudlobby.commands.task_read import _recorded_clock
+
+    root, _release = active
+    made = _three_decisions(capsys, root, tmp_path)
+    stream = _call(capsys, root, "workstream", "open", "Human signoff", "--request-id",
+                   str(uuid4()))["data"]["workstream_ids"][0]
+    _call(capsys, root, "workstream", "block", stream, "--on", "human:reviewer",
+          "--note", "Awaiting\nsignoff", "--request-id", str(uuid4()))
+    rows = _rows(capsys, root)
+    since = _call(capsys, root, "checkin", "list")["data"]["current_workstream_waits"][0]["blocked_at"]
+
+    def line(key, action, project, task):
+        actor, at = rows[made[key]]
+        return f"{made[key]}\t{actor}\t{action}\t{at}\t{project}\t{task}"
+
+    wait = f"workstream wait {stream}\ton=human:reviewer\tsince {_recorded_clock()(since)}\tnote=Awaiting\\nsignoff"
+    assert _text(capsys, root, "checkin", "list") == [
+        line("nothing", "nothing", "—", "—"), line("ask", "ask", "example", "—"),
+        line("dispatch", "dispatch", "example", made["task"]), wait]
+
+
+def test_checkin_show_as_text_gives_the_reason_and_what_was_held_back(active, capsys, tmp_path):  # noqa: F811
+    root, _release = active
+    made = _three_decisions(capsys, root, tmp_path)
+    rows = _rows(capsys, root)
+    actor, at = rows[made["ask"]]
+    assert _text(capsys, root, "checkin", "show", made["ask"]) == [
+        f"{made['ask']}\t{actor}\task",
+        f"when: {at}\tproject: example\ttask: —",
+        "reason: Two designs fit.\\nOnly the operator can choose.",
+        "why ask: The choice changes what gets built.",
+        "held back: Two small fixes, for the next message.",
+        "held back: One\\nmore."]
+    actor, at = rows[made["dispatch"]]
+    assert _text(capsys, root, "checkin", "show", made["dispatch"]) == [
+        f"{made['dispatch']}\t{actor}\tdispatch",
+        f"when: {at}\tproject: example\ttask: {made['task']} (open)",
+        "reason: The sprint task is ready.",
+        "why not ask: Nothing needs a person yet."]
+
+
+def test_checkin_as_text_says_that_a_record_cant_be_read(active, capsys):  # noqa: F811
+    from claudlobby.commands.task_read import _recorded_clock
+    from claudlobby.plane.emit_api import emit_batch
+
+    root, _release = active
+    checkin_id, at = "ck_" + "d" * 32, datetime.now(timezone.utc).isoformat()
+    emit_batch(root, [{"event_type": "system", "emitter": "checkin-record", "fleet": "example",
+                       "source_ref": f"checkin:{checkin_id}", "occurred_at": at,
+                       "payload": {"event": "checkin_decision", "subject_kind": "actor",
+                                   "subject": "bot:example/manager"}}])
+    shown_at = _recorded_clock()(_call(capsys, root, "checkin", "list")["data"]["items"][0]["occurred_at"])
+    assert _text(capsys, root, "checkin", "list") == [f"-\tbot:example/manager\tunknown\t{shown_at}\t—\t—"]
+    assert _text(capsys, root, "checkin", "show", checkin_id) == [
+        f"{checkin_id}\tbot:example/manager\tunknown",
+        f"when: {shown_at}\tproject: —\ttask: —",
+        "No reason is recorded: this decision's record can't be read."]
+
+
+def test_checkin_list_as_text_names_every_filter_when_nothing_matches(active, capsys):  # noqa: F811
+    root, _release = active
+    for flags, named in (((), "--since 7d"),
+                         (("--bot", "worker", "--raised"), "--bot worker --since 7d --raised"),
+                         (("--since", "24h", "--limit", "3"), "--since 24h"),
+                         (("--last",), "--last")):
+        assert _text(capsys, root, "checkin", "list", *flags) == [
+            f"No check-in in fleet example matches {named}."], flags
+    assert _text(capsys, root, "checkin", "list", "--summary") == [
+        "0 check-ins; 0 raised; 0 unreadable records"]
+
+
+def test_checkin_reads_still_answer_a_record_with_values_of_another_kind(active, capsys):  # noqa: F811
+    """`record` refuses such values, but the reads answered them, so they still have to."""
+    from claudlobby.plane.emit_api import emit_batch
+
+    root, _release = active
+    checkin_id = "ck_" + "e" * 32
+    emit_batch(root, [{"event_type": "system", "emitter": "checkin-record", "fleet": "example",
+                       "source_ref": f"checkin:{checkin_id}", "occurred_at": datetime.now(timezone.utc).isoformat(),
+                       "payload": {"event": "checkin_decision", "subject_kind": "actor",
+                                   "subject": "bot:example/manager",
+                                   "data": {"checkin_id": checkin_id, "action": 5, "project_key": ["a"],
+                                            "rationale": 7, "raise": {"decided": False, "held": "one"}}}}])
+    for argv in (("checkin", "list"), ("checkin", "show", checkin_id)):
+        _call(capsys, root, *argv)
+    assert _text(capsys, root, "checkin", "list")[0].split("\t")[2::2] == ["5", "['a']"]
+    assert _text(capsys, root, "checkin", "show", checkin_id)[2:] == ["reason: 7", "why not ask: "]

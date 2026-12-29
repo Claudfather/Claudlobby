@@ -12,6 +12,7 @@ import sqlite3
 import stat
 
 from ..command_result import CommandFailure, CommandOutput
+from ..plain_words import visible
 from ..reference_hints import (PREFIX_HINT_LIMIT, PREFIX_MIN_HEX, PREFIX_SCAN_LIMIT, PrefixCandidate,
                                PrefixHint, id_shape, note_prefix)
 from ..request_ids import canonical_request_id
@@ -111,6 +112,46 @@ def _scope(args):
     return destination, origin, selected, bindings
 
 
+def _task_of(link: dict) -> str:
+    return link["task_id"] or link["historical_task_reference"] or "unknown"
+
+
+def _said(value) -> str:
+    """A value of a record on one line, empty where there is none. These lines are made for `--json` too, so a
+    value of an unexpected kind has to be written, not to end the read."""
+    return "" if value is None else visible(str(value))
+
+
+def _list_line(row: dict, clock) -> str:
+    """One decision: its ID, who and what, then when, the project and the tasks that were given out."""
+    tasks = ",".join(dict.fromkeys(map(_task_of, row["dispatches"])))
+    return (f"{row['checkin_id'] or '-'}\t{row['actor']}\t{row['action'] or 'unknown'}\t{clock(row['occurred_at'])}"
+            f"\t{_said(row['project_key']) or '—'}\t{tasks or '—'}")
+
+
+def _show_lines(row: dict, checkin_id: str, clock) -> tuple[str, ...]:
+    """One decision and why it was made. The words of a question to a person are no part of its record."""
+    tasks = ",".join(f"{_task_of(link)} ({link['outcome']})" for link in row["dispatches"])
+    lines = (f"{row['checkin_id'] or checkin_id}\t{row['actor']}\t{row['action'] or 'unknown'}",
+             f"when: {clock(row['occurred_at'])}\tproject: {_said(row['project_key']) or '—'}\ttask: {tasks or '—'}")
+    if row["record"] is None:
+        return (*lines, "No reason is recorded: this decision's record can't be read.")
+    surfaced = row["record"].get("raise")
+    held = surfaced.get("held") if isinstance(surfaced, dict) else None
+    return (*lines, f"reason: {_said(row['rationale'])}",
+            f"{'why ask' if row['raise']['decided'] else 'why not ask'}: {_said(row['raise']['reason'])}",
+            *(f"held back: {_said(item)}" for item in (held if isinstance(held, list) else ())))
+
+
+def _filters(args) -> str:
+    """The filters in force, written as they are typed."""
+    named = [f"--bot {args.bot}"] if args.bot is not None else []
+    named.append("--last" if args.last else f"--since {visible(args.since)}")
+    if args.raised:
+        named.append("--raised")
+    return " ".join(named)
+
+
 def _read(args) -> CommandOutput:
     from ..commands.checkins import _since, collect_checkins, summarize
     from ..plane.db import connect_ro, db_file
@@ -118,6 +159,7 @@ def _read(args) -> CommandOutput:
     from ..paths import load_lib_module
     from ..workstreams import blocked_waits
     from datetime import datetime, timezone
+    from .task_read import _recorded_clock
 
     destination, _origin, selected, bindings = _scope(args)
     prefix = None
@@ -186,8 +228,7 @@ def _read(args) -> CommandOutput:
             raise CommandFailure("not_found", "check-in decision is not in the selected fleet")
         row = rows[0]
         data = {"fleet": destination.fleet.name, "decision": row, "current_workstream_waits": waits}
-        lines = note_prefix(data, (f"{row['checkin_id']}\t{row['actor']}\t{row['action']}",),
-                            args.checkin_id, ids[0])
+        lines = note_prefix(data, _show_lines(row, ids[0], _recorded_clock()), args.checkin_id, ids[0])
         return CommandOutput({**data, **selected.provenance}, release_id=selected.release_id, lines=lines)
     data = {"fleet": destination.fleet.name, "bot": args.bot,
             "since": None if args.last else since.isoformat(), "limit": args.limit,
@@ -195,16 +236,18 @@ def _read(args) -> CommandOutput:
             "wait_observation": "declared workstream waits only; ordinary questions are not covered"}
     if args.summary:
         data["summary"] = summarize(rows)
-    lines = tuple(f"{row['checkin_id'] or '-'}\t{row['actor']}\t{row['action'] or 'unknown'}"
-                  for row in rows)
+    clock = _recorded_clock()
+    lines = tuple(_list_line(row, clock) for row in rows)
+    if not rows:
+        lines = (f"No check-in in fleet {destination.fleet.name} matches {_filters(args)}.",)
     if args.summary:
         totals = data["summary"]["totals"]
         lines = (f"{totals['checkins']} check-ins; {totals['raised']} raised; "
                  f"{totals['no_record']} unreadable records",)
     if waits:
-        lines += tuple(f"workstream wait {item['id']} on={item['waiting_on'] or 'unknown'} "
-                       f"age_seconds={item['age_seconds'] if item['age_seconds'] is not None else 'unknown'} "
-                       f"note={item['note'] or ''}" for item in waits)
+        lines += tuple(f"workstream wait {item['id']}\ton={visible(item['waiting_on']) or 'unknown'}"
+                       f"\tsince {clock(item['blocked_at']) if item['blocked_at'] else '—'}"
+                       f"\tnote={visible(item['note'])}" for item in waits)
     return CommandOutput({**data, **selected.provenance}, release_id=selected.release_id, lines=lines)
 
 
