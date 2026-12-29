@@ -1545,7 +1545,7 @@ def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_pa
 
 def test_late_sigterm_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch):
     import signal
-    from tests.test_update_addition import _computer, _start
+    from tests.test_update_addition import _computer, _start, _team
 
     case = _computer(tmp_path, monkeypatch, owner="on")
     _reads_the_levels(monkeypatch)
@@ -1572,6 +1572,24 @@ def test_late_sigterm_after_restore_can_be_verified_without_replay(tmp_path, mon
     assert git_update.progress_view(ordinary, observed, now)["state"] == "unknown"
     with pytest.raises(UpdateError, match="inspect the original"):
         git_update.apply_or_continue(case.installation, update_intent="settings")
+    def reserve():
+        raise InterruptedError("reached reservation")
+
+    def edit():
+        with UpdateStore(case.installation) as store:
+            git_update._prepare_update_locked(store, target=saved["target"], reserve_mission=reserve)
+
+    new_file = case.root / "local/second/fleet.yaml"
+    addition = {str(new_file): next(iter(_team(case).values())).replace(b"web-app", b"second")}
+    with pytest.raises(UpdateError, match="inspect the original"):
+        _start(case, addition)
+    with pytest.raises(UpdateError, match="inspect the original"):
+        edit()
+    assert not new_file.exists() and read_update(case.installation) == saved and case.dispatches == runs
+    case.job_state = "inactive"
+    with pytest.raises(InterruptedError, match="reached reservation"):
+        edit()
+    case.job_state = "failed"
     assert git_update._read_progress(case.installation, request)["next"] == "continue"
     result = git_update.apply_or_continue(case.installation, expected_request_id=request)
     assert result["dispatch"] == "completion_verified"
@@ -1583,6 +1601,9 @@ def test_late_sigterm_after_restore_can_be_verified_without_replay(tmp_path, mon
     assert git_update.apply_or_continue(case.installation, target=saved["target"], update_intent="software")[
         "dispatch"] == "nothing_to_do"
     assert case.dispatches == runs
+    with pytest.raises(InterruptedError, match="reached reservation"):
+        edit()
+    assert _start(case, addition)["job"]["dispatch"] == "started"
 
 
 def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, monkeypatch, capsys):

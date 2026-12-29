@@ -4135,6 +4135,21 @@ def _verify_notice_enrollment(record, jobs, installation, adapter, directory):
         raise UpdateError("restart notice enrollment unverified")
 
 
+def _require_previous_worker(store, record, *, verify_notice=False):
+    """Check the original job under the update lock before replacing its record."""
+    jobs, previous, adapter, directory, observed = _original_worker(store, record)
+    state = observed["state"]
+    if state != "inactive" and not (state == "failed" and (
+            record.get("notice_reconciled") or record.get("completion_verified"))):
+        raise UpdateError("inspect the original update worker before another operation")
+    now = _point()
+    observation = {"key": _observation_key(record), "state": state, "deadline": now["monotonic"]}
+    if progress_view(record, observation, now)["state"] != "healthy":
+        raise UpdateError("previous update outcome unverified")
+    if verify_notice:
+        _verify_notice_enrollment(record, jobs, previous, adapter, directory)
+
+
 def _interrupted_finish(record):
     """A lost final write or a saved completion followed by a SIGTERM exit."""
     dispatch = record.get("job_dispatch") or {}
@@ -4355,18 +4370,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             fleet_apply = (from_prepared_remote and not software and not conversion
                            and authorized.get("has_fleets") is not False
                            and (record is not None or authorized.get("has_fleets")))
-            if (update_intent or fleet_apply) and record and record.get("config_committed"):
-                jobs, previous, adapter, directory, observed = _original_worker(store, record)
-                state = observed["state"]
-                if state != "inactive" and not (state == "failed" and (
-                        record.get("notice_reconciled") or record.get("completion_verified"))):
-                    raise UpdateError("inspect the original update worker before another operation")
-                now = _point()
-                observation = {"key": _observation_key(record), "state": state, "deadline": now["monotonic"]}
-                if progress_view(record, observation, now)["state"] != "healthy":
-                    raise UpdateError("previous update outcome unverified")
-                if software or fleet_apply:
-                    _verify_notice_enrollment(record, jobs, previous, adapter, directory)
+            replacing = target is not None and _needs_verification(record)
+            if (update_intent or fleet_apply or replacing) and record and record.get("config_committed"):
+                _require_previous_worker(store, record, verify_notice=software or fleet_apply)
             receipt = _source_receipt(installation) if update_intent else None
             if update_intent == "settings":
                 target = _head(installation)
@@ -4617,7 +4623,10 @@ def start_addition(installation, *, files, previous_config, settings, package=No
                             if bot is None else {"bot": bot})
     with UpdateStore(installation) as store:
         authorized = _authorize_operator(store)
-        _check_selection(store.load(), None, None, None, continuing=False)
+        previous = store.load()
+        _check_selection(previous, None, None, None, continuing=False)
+        if _needs_verification(previous):
+            _require_previous_worker(store, previous)
         record = clear_unfinalized_addition(store, admitted=True)
         if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
