@@ -1333,9 +1333,10 @@ FLEET_EVENTS_SQL = (
     " e.detail, e.detail_truncated, e.event_id, e.ingest_seq FROM events e"
     " WHERE e.kind = 'system' AND e.fleet_uid = ? AND e.source_ref LIKE ?"
     " AND (? IS NULL OR e.event = ?)"
-    " AND (? IS NULL OR lower(e.subject_alias) = lower(?))"
     " AND (? IS NULL OR e.event_id = ?)"
 )
+# A row's detail where it can be read, else an empty one, as legacy_event_row has it.
+FLEET_EVENT_DETAIL = "CASE WHEN e.detail_truncated OR NOT json_valid(e.detail) THEN '{}' ELSE e.detail END"
 # fleet-pulse's escalation, answered for EVERY critical type in one read (a
 # sweep used to spawn this once per bot per type): which bots carry which
 # critical fleet event strictly after the window start — the legacy grep's
@@ -1416,25 +1417,50 @@ def public(row: dict) -> dict:
     return {k: v for k, v in row.items() if not k.startswith("_")}
 
 
+def _rows_that_name(bot: str, fleet: str, named_in: dict[str, str], across_fleets: bool) -> tuple[str, list]:
+    """The rows whose data names ``bot`` in the place that ``named_in`` gives for their type, as more SQL behind a
+    first condition, with its values."""
+    sql, values = "", []
+    for place in dict.fromkeys(named_in.values()):
+        types = [event for event, where in named_in.items() if where == place]
+        sql += (f" OR e.event IN ({', '.join('?' * len(types))}) AND EXISTS (SELECT 1 FROM"
+                f" json_each({FLEET_EVENT_DETAIL}, ?) named WHERE lower(named.value) = lower(?))")
+        values += [*types, f"$.data.{place}", bot]
+        record = place.rpartition(".")[0]
+        if record and not across_fleets:
+            sql += f" AND json_extract({FLEET_EVENT_DETAIL}, ?) = ?"
+            values += [f"$.data.{record}.fleet", fleet]
+    return sql, values
+
+
 def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] = None,
-                 bot: Optional[str] = None, event_type: Optional[str] = None,
+                 bot: Optional[str] = None, named_in: Optional[dict[str, str]] = None,
+                 across_fleets: bool = False, event_type: Optional[str] = None,
                  event_id: Optional[str] = None, source: Optional[str] = None,
                  critical_only: bool = False, descending: bool = False,
                  after: Optional[tuple[str, int]] = None,
                  limit: Optional[int] = None) -> list[dict]:
     """One fleet event reader and renderer. Private callers retain oldest-first
     unbounded rows; the public page pushes every filter, cursor and limit into
-    this query before rendering so a growing fleet cannot fill Python memory."""
+    this query before rendering so a growing fleet cannot fill Python memory.
+
+    ``bot`` keeps the rows recorded for that bot and, with ``named_in`` (the registry's SYSTEM_EVENT_NAMED_BOTS),
+    those whose data names it: ``_match`` says "about" or "names", and is None without ``bot``. Where a row names a
+    bot with its fleet, that is this fleet, or any with ``across_fleets``."""
     uid = fleet_uid(conn, fleet)
     alias = f"bot:{fleet}/{bot}" if bot and bot != "fleet" else None
     since = since_form(since)
     sql = FLEET_EVENTS_SQL
-    params = [uid, FLEET_EVENTS_PREFIX + "%", event_type, event_type, alias, alias, event_id, event_id]
+    params = [uid, FLEET_EVENTS_PREFIX + "%", event_type, event_type, event_id, event_id]
     if since is not None:
         sql += " AND e.occurred_at >= ?"
         params.append(since)
     if bot == "fleet":
         sql += " AND e.subject_kind = 'fleet'"
+    elif bot:
+        naming, values = _rows_that_name(bot, fleet, named_in or {}, across_fleets)
+        sql += f" AND (lower(e.subject_alias) = lower(?){naming})"
+        params += [alias, *values]
     if source is not None:
         # legacy_event_row treats truncated/malformed detail or an empty source
         # as 'plane'. Match that renderer before applying the SQL page bound.
@@ -1457,7 +1483,9 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
     rows = []
     for row in conn.execute(sql, params):
         rendered = legacy_event_row(*row[:7], fleet)
-        rendered.update(_event_id=row[7], _ingest_seq=row[8], _occurred_at=row[0])
+        about = not alias or (row[4] or "").lower() == alias.lower()
+        rendered.update(_event_id=row[7], _ingest_seq=row[8], _occurred_at=row[0],
+                        _match=("about" if about else "names") if bot else None)
         rows.append(rendered)
     return rows
 
@@ -1471,10 +1499,11 @@ def every_fleet_events(conn: sqlite3.Connection, *, limit: int, **filters) -> li
     """``fleet_events`` over every recorded fleet, newest first, each row with its ``_fleet``.
 
     One query for each fleet, so each keeps the fleet index and stops at ``limit``. The pages are merged on
-    (occurred_at, ingest_seq): ``ingest_seq`` is one sequence for the whole record, so one cursor serves all."""
+    (occurred_at, ingest_seq): ``ingest_seq`` is one sequence for the whole record, so one cursor serves all.
+    A bot is asked for by its name in every fleet, so a row that names one of another fleet counts too."""
     rows = []
     for fleet in recorded_fleets(conn):
-        for row in fleet_events(conn, fleet, descending=True, limit=limit, **filters):
+        for row in fleet_events(conn, fleet, descending=True, limit=limit, across_fleets=True, **filters):
             row["_fleet"] = fleet
             rows.append(row)
     rows.sort(key=lambda row: (row["_occurred_at"], row["_ingest_seq"]), reverse=True)

@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from claudlobby.plane.registries import SYSTEM_EVENT_NAMED_BOTS, SYSTEM_EVENT_SEVERITY
 from tests.conftest import load_lib_module
 
 REPO = Path(__file__).resolve().parent.parent
@@ -255,6 +255,20 @@ def test_every_literal_type_a_shell_writer_records_is_registered():
     missing = [f"{where}:{line} {name} {word[1]}" for where, line, name, word in _shell_sites()
                if word and word[1] is not None and word[1] not in SYSTEM_EVENT_SEVERITY]
     assert missing == [], ("register each in SYSTEM_EVENT_SEVERITY", missing)
+
+
+def test_a_type_whose_call_passes_names_is_found_by_them():
+    """`event list --bot` finds an alert or a notice by the bots it names only where the table has its type (#1585).
+    The key check is Python and records its list itself."""
+    doors, naming = {"emit_failure_alert", "emit_fleet_notice"}, set()
+    for where, code, _first_line, writers in _shell_texts():
+        for m in _call(doors & writers.keys()).finditer(code):
+            words = _words(code, m.end(), 4)  # <bots_dir> <type> <reason> [bot...]
+            if len(words) == 4:
+                naming.add(words[1][1] or f"{where}: {words[1][0]}")
+    keys = {"key_problem_opened", "key_problem_reminded", "key_problem_recovered", "key_unverified_reminded"}
+    assert naming | keys == {event for event, place in SYSTEM_EVENT_NAMED_BOTS.items() if place == "bots"}
+    assert SYSTEM_EVENT_NAMED_BOTS.keys() <= SYSTEM_EVENT_SEVERITY.keys()
 
 
 def test_every_variable_type_is_listed():
