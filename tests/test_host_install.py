@@ -2149,7 +2149,7 @@ def test_update_continue_serves_what_is_unfinished(tmp_path, local_install_sourc
 
 
 @pytest.mark.parametrize("case", ["done", "other_id", "none", "preview", "prepared_team", "addition",
-                                  "raced_team", "raced_record", "updater_failed", "old_updater"])
+                                  "raced_team", "raced_record", "updater_failed", "edits_status", "old_updater"])
 def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
     home, family = _prepared(tmp_path, local_install_source, setup="started")
@@ -2177,6 +2177,9 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
         updater, expected = {"continue": [6, "", [str(path), replaced]]}, "no_such_request"
     elif case == "updater_failed":
         _record(home, revision, "start"); expected, exit_code = "unavailable", 6
+    elif case == "edits_status":
+        # Only apply counts edits: its status says nothing about an update that goes on.
+        _record(home, revision, "start"); updater, expected, exit_code = {"continue": [10, ""]}, "unavailable", 6
     else:
         # An updater that does not know the flag stops at its parser.
         _record(home, revision, "start"); updater, expected, exit_code = {"continue": [2, ""]}, "unavailable", 6
@@ -2187,7 +2190,8 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
                                                        "state": "refused" if exit_code == 4 else "unavailable",
                                                        "code": expected}), answer
     continued = _launched(children, "continue")
-    assert len(continued) == (1 if case in {"raced_team", "raced_record", "updater_failed", "old_updater"} else 0)
+    assert len(continued) == (
+        1 if case in {"raced_team", "raced_record", "updater_failed", "edits_status", "old_updater"} else 0)
     if case != "raced_record":
         assert (path.read_bytes() if path.exists() else None) == before
 
