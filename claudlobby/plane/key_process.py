@@ -187,7 +187,7 @@ class _Work:
             try:
                 asked = json.loads(self._lines.get(timeout=FORGET_AFTER_S))
             except Empty:
-                self._say({"state": "forgotten"}, is_done=True)
+                self._say({"state": "forgotten", "before": window.state}, is_done=True)
                 break
             step = asked.pop("step")
             with self._lock:

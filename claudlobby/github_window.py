@@ -66,7 +66,7 @@ class GithubWindow(Window):
                 return self._save()
             changes = self._begin()
             if self._app and not (again and self._can_be_new):
-                return {"state": "waits", "team": self.fleet, "app": None}
+                return {"state": "waits", "app": None}
             if shutil.which("openssl", path=_SEARCH_PATH) is None:
                 raise CommandFailure("unavailable", "openssl is not on this computer, and nothing signs in as a GitHub App without "
                                                     "it", hint="Install it, then open this again")
@@ -117,6 +117,10 @@ class GithubWindow(Window):
 
     # --- how they go -----------------------------------------------------------------
 
+    def _step(self, step: Callable[[], dict], failed: str = "refused") -> dict:
+        self.state = super()._step(step, failed) | {"team": self.fleet}  # for a page that has only this one
+        return self.state
+
     @property
     def _command(self) -> str:
         return f"claudlobby --fleet {self.fleet} {_COMMAND}"
@@ -150,7 +154,7 @@ class GithubWindow(Window):
         return {"why": str(exc), "hint": exc.hint} if isinstance(exc, NotTold) else super()._in_words(exc)
 
     def _ready(self, changes: KeyChanges) -> dict:
-        return {"state": "ready", "team": self.fleet, "accounts": owners(changes.context.fleet), "bots": [*users(changes)],
+        return {"state": "ready", "accounts": owners(changes.context.fleet), "bots": [*users(changes)],
                 "asks": [{"name": title, "level": least, "why": why} for title, least, why in NEEDS.values()],
                 "hides": [in_words(tier) for tier in dict.fromkeys(tier for one in changes.keys for tier in one.hides)],
                 "missing": [] if installed_program("gh") else ["gh"]}
@@ -204,7 +208,7 @@ class GithubWindow(Window):
 
     def _waits(self, app: App | None = None) -> dict:
         """The App is saved, and GitHub has no repositories for it yet, or didn't say. ``app`` is what it said."""
-        state = {"state": "waits", "team": self.fleet, "app": None, "can_begin_again": self._can_be_new}
+        state = {"state": "waits", "app": None, "can_begin_again": self._can_be_new}
         if app is None:
             return state
         is_another = self._chosen and self._chosen.lower() != app.owner.lower()
@@ -240,7 +244,7 @@ class GithubWindow(Window):
             self._restart_the_bots(changes)
             self._gaps += [gap for gap in installation.gaps if gap not in self._gaps]
         self.is_done = True
-        return {"state": "linked", "team": self.fleet, "account": there.account, "repositories": [*reached.repositories],
+        return {"state": "linked", "account": there.account, "repositories": [*reached.repositories],
                 "not_reached": not_reached(changes.context.fleet, reached.repositories), "lacks": there.lacks, "bots": [*used],
                 "restarts": _to_restart(changes), "restarted": changes.restarted,
                 "next": next_steps(changes, app, reached, used)} | self._about(app)

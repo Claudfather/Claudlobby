@@ -3,11 +3,15 @@
     /api/owner/connected/key-window    the app asks for a pass, over the session it has
     /key/open                          the website's own page sends the pass, in a tab of its own, and that becomes the window
     /key/window                        what the window asks, each time with its token
+    /key/return                        GitHub sends the browser back, after a person confirmed an App for a team there (#3403)
     /key/window.js, /key/window.css    its program and its look, the same for everybody
 
 A pass is for one key of a team or of one bot, or for several that a person pastes. It opens one window, once, within
 ``PASS_SECONDS``. A window has a token for as long as the owner and the link to the website stay the ones it was opened for.
 Of both the service keeps the hash alone, and in its memory alone.
+
+A window that gives a team its GitHub App ends when its page goes to GitHub, and its process with it, so that nobody waits for
+a person who is there. The page takes along what opens the next one: once, for the same owner, within ``AWAY_SECONDS``.
 
 What a person types goes on to a ``KeyProcess``, one for each row, and is not kept here. Every request is admitted anew, and
 a refusal says nothing of its reason to who asks. The page and what it may ask are in ``key_page``.
@@ -30,7 +34,7 @@ from typing import Any, Callable, NamedTuple
 from starlette.responses import JSONResponse
 
 from . import key_page
-from .key_page import BEGIN, FILES, HEADERS, OPEN_PATH, WINDOW_PATH, is_json
+from .key_page import AWAY_SECONDS, BEGIN, FILES, HEADERS, OPEN_PATH, RETURN_PATH, STEPS, WINDOW_PATH, is_json
 from .key_process import KeyProcess
 from .owner_access import AccessDenied
 from .owner_connected_http import _token
@@ -41,23 +45,35 @@ PASS_PATH = "/api/owner/connected/key-window"
 #: How long a pass opens a window, and how many processes hold typed keys at once: each takes about 50 MB.
 PASS_SECONDS, MOST_PROCESSES = 120, 3
 #: What the window itself answers: all but the pass, which is the app's.
-PAGE_PATHS = (OPEN_PATH, WINDOW_PATH, *FILES)
+PAGE_PATHS = (OPEN_PATH, WINDOW_PATH, RETURN_PATH, *FILES)
 _A_TEAM, _A_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"), re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,199}")
 
 
 class Row(NamedTuple):
-    """What a window is for: ``key``, or several with none, for the team or for ``bot`` alone."""
+    """What a window is for: ``key``, or several with none, for the team or for ``bot`` alone. Or the team's ``link``."""
 
     fleet: str
-    bot: str | None
-    key: str | None
+    bot: str | None = None
+    key: str | None = None
+    link: str | None = None
+
+
+class _Ticket(NamedTuple):
+    """What opens one window: a pass, or what a page took along to GitHub, where its person went for ``account``. It is for the
+    owner and the link to the website as they were then."""
+
+    row: Row
+    whose: WorkspaceBinding
+    until: float
+    account: str = ""
 
 
 @dataclass(eq=False)
 class _Window:
     row: Row
-    #: The owner and the link to the website, as they were at its pass.
+    #: As its ticket has them.
     whose: WorkspaceBinding
+    account: str = ""
     process: KeyProcess | None = None
 
 
@@ -71,7 +87,9 @@ class KeyWindows:
 
     def __init__(self, root: Path, *, start: Callable[..., KeyProcess] = KeyProcess, now: Callable[[], float] = time.monotonic):
         self._root, self._start, self._now, self._lock = root, start, now, threading.Lock()
-        self._passes: dict[bytes, tuple[Row, WorkspaceBinding, float]] = {}
+        self._passes: dict[bytes, _Ticket] = {}
+        #: Those of the pages that are at GitHub.
+        self._away: dict[bytes, _Ticket] = {}
         self._windows: dict[bytes, _Window] = {}
         #: Also those of windows that ended during a save.
         self._processes: dict[Row, KeyProcess] = {}
@@ -81,21 +99,32 @@ class KeyWindows:
         """A pass for ``row``. It ends the one before."""
         value, now = secrets.token_urlsafe(32), self._now()
         with self._lock:
-            self._passes = {key: one for key, one in self._passes.items() if one[0] != row and now < one[2]}
-            self._passes[_digest(value)] = row, whose, now + PASS_SECONDS
+            self._passes = {key: one for key, one in self._passes.items() if one.row != row and now < one.until}
+            self._passes[_digest(value)] = _Ticket(row, whose, now + PASS_SECONDS)
         return value
 
-    def open(self, value: str, whose: WorkspaceBinding) -> str | None:
-        """Spend a pass, and give the token of the window that it opens, which ends the one before for the same row."""
+    def away(self, window: _Window, account: str) -> str:
+        """What brings the page of ``window`` back, which goes to GitHub for ``account`` now. It ends none from before: which
+        page a person goes on with there is theirs to choose."""
+        value, now = secrets.token_urlsafe(32), self._now()
         with self._lock:
-            row, its, until = self._passes.pop(_digest(value), (None, None, 0.0))
-            if row is None or its != whose or self._now() >= until or self._is_stopping:
+            self._refuse_an_ended(window)
+            self._away = {key: one for key, one in self._away.items() if now < one.until}
+            self._away[_digest(value)] = _Ticket(window.row, window.whose, now + AWAY_SECONDS, account)
+        return value
+
+    def open(self, value: str, whose: WorkspaceBinding, *, is_back: bool = False) -> tuple[str, _Window] | None:
+        """Spend a pass, or what a page brings back from GitHub. Gives the window that it opens, with its token. That ends the
+        one before for the same row."""
+        with self._lock:
+            ticket = (self._away if is_back else self._passes).pop(_digest(value), None)
+            if ticket is None or ticket.whose != whose or self._now() >= ticket.until or self._is_stopping:
                 return None
-            for key in [key for key, one in self._windows.items() if one.row == row]:
+            for key in [key for key, one in self._windows.items() if one.row == ticket.row]:
                 self._end(key)
-            token = secrets.token_urlsafe(32)
-            self._windows[_digest(token)] = _Window(row, whose)
-        return token
+            token, window = secrets.token_urlsafe(32), _Window(ticket.row, whose, ticket.account)
+            self._windows[_digest(token)] = window
+        return token, window
 
     def of(self, token: str, whose: WorkspaceBinding) -> _Window | None:
         """The window that has ``token``, which ends once the owner or the link is another."""
@@ -109,10 +138,9 @@ class KeyWindows:
     def ask(self, window: _Window, step: str, given: dict[str, Any]) -> bool:
         """Have the window's process take a step, and start one when it takes the first. False when too many are at work."""
         with self._lock:
-            if window not in self._windows.values():  # it ended while this request was on its way
-                raise AccessDenied("key_window_denied")
+            self._refuse_an_ended(window)
             process = window.process
-            if (process is None or not process.is_running) and step in BEGIN:
+            if (process is None or not process.is_running) and step in BEGIN[window.row.link]:
                 self._processes = {row: one for row, one in self._processes.items() if one.is_running}
                 if window.row in self._processes or len(self._processes) >= MOST_PROCESSES:
                     return False
@@ -120,6 +148,11 @@ class KeyWindows:
         if process is not None:
             process.ask(step, **given)
         return True
+
+    def _refuse_an_ended(self, window: _Window) -> None:
+        """Refuse one that ended while this request was on its way."""
+        if window not in self._windows.values():
+            raise AccessDenied("key_window_denied")
 
     def end(self, token: str) -> None:
         with self._lock:
@@ -134,7 +167,7 @@ class KeyWindows:
         """The service stops: every process ends, after the write of a save that has begun."""
         with self._lock:
             self._is_stopping = True
-            self._passes, self._windows = {}, {}
+            self._passes, self._away, self._windows = {}, {}, {}
             for process in self._processes.values():
                 process.stop()
 
@@ -188,7 +221,7 @@ class KeyPassHTTP(_KeyDoor):
         await self._blocking(self.access.connected().authorize, token, whose.owner.principal,
                              host_uid=whose.owner.host_uid, operational_origin=self.config.operational_origin)
         payload = await asyncio.wait_for(_json(receive, 1024), 5)
-        if payload.keys() != {"fleet", "bot", "key"} or not _is_row(**payload):
+        if payload.keys() not in ({"fleet", "bot", "key"}, {"fleet", "link"}) or not _is_row(**payload):
             raise InvalidRequest
         value = await self._blocking(self.windows.new_pass, Row(**payload), whose)
         return {"version": 1, "pass": value, "expires_in": PASS_SECONDS}, 200
@@ -205,15 +238,17 @@ class KeyWindowHTTP(_KeyDoor):
             response = key_page.file(path) if is_asked else JSONResponse({"state": "denied"}, 403, headers=HEADERS)
         else:
             body, status = await self._in_time(scope, receive)
-            response = (key_page.page(body["token"] if status == 200 else "", status) if path == OPEN_PATH
-                        else JSONResponse(body, status, headers=HEADERS))
+            response = (JSONResponse(body, status, headers=HEADERS) if path == WINDOW_PATH
+                        else key_page.page(**body) if status == 200 else key_page.page(status=status))
         await response(scope, receive, send)
 
     async def _take(self, scope, receive):
-        if (_header(scope, b"host") != self.authority or scope.get("query_string") or scope["method"] != "POST"
-                or _header(scope, b"authorization") is not None):
+        is_back = scope["path"] == RETURN_PATH
+        if (_header(scope, b"host") != self.authority or scope["method"] != ("GET" if is_back else "POST")
+                or bool(scope.get("query_string")) is not is_back or _header(scope, b"authorization") is not None):
             raise AccessDenied("key_window_denied")
-        return await (self._open if scope["path"] == OPEN_PATH else self._window)(scope, receive)
+        return await (self._back(scope) if is_back else
+                      (self._open if scope["path"] == OPEN_PATH else self._window)(scope, receive))
 
     async def _open(self, scope, receive):
         """The website's own page opens a tab with a form.
@@ -224,10 +259,21 @@ class KeyWindowHTTP(_KeyDoor):
             raise AccessDenied("key_window_denied")
         whose = await self._whose(scope)
         name, _, value = (await key_page.body(receive, 64) or b"").decode("ascii", "replace").partition("=")
-        token = await self._blocking(self.windows.open, value, whose) if name == "pass" else None
-        if token is None:
+        return self._opened(await self._blocking(self.windows.open, value, whose) if name == "pass" else None)
+
+    async def _back(self, scope):
+        """GitHub sends the browser back to a page that begins anew. The code beside what it brings is the page's to use."""
+        if not key_page.opens_a_tab(scope):
             raise AccessDenied("key_window_denied")
-        return {"token": token}, 200
+        whose = await self._whose(scope)
+        return self._opened(await self._blocking(partial(self.windows.open, is_back=True), key_page.brought_back(scope), whose))
+
+    def _opened(self, opened):
+        """What the page of a window is told, or a refusal where there is none."""
+        if opened is None:
+            raise AccessDenied("key_window_denied")
+        token, window = opened
+        return {"token": token, "link": window.row.link, "account": window.account}, 200
 
     async def _window(self, scope, receive):
         token = _header(scope, b"x-key-window") or ""
@@ -242,11 +288,13 @@ class KeyWindowHTTP(_KeyDoor):
         if window is None:
             raise AccessDenied("key_window_denied")
         return await key_page.answer(
-            receive, process=lambda: window.process, ask=partial(self._blocking, self.windows.ask, window),
-            end=partial(self._blocking, self.windows.end, token), until=_DEADLINE.get() - 1), 200
+            receive, link=window.row.link, process=lambda: window.process,
+            ask=partial(self._blocking, self.windows.ask, window), end=partial(self._blocking, self.windows.end, token),
+            away=partial(self._blocking, self.windows.away, window), until=_DEADLINE.get() - 1), 200
 
 
-def _is_row(fleet: Any, bot: Any, key: Any) -> bool:
+def _is_row(fleet: Any, bot: Any = None, key: Any = None, link: Any = "github") -> bool:
     return (isinstance(fleet, str) and bool(_A_TEAM.fullmatch(fleet))
+            and isinstance(link, str) and link in STEPS
             and (bot is None or isinstance(bot, str) and bool(_A_TEAM.fullmatch(bot)))
             and (key is None or isinstance(key, str) and bool(_A_KEY.fullmatch(key))))

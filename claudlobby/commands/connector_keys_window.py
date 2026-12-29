@@ -1,4 +1,5 @@
-"""`connector keys set --window`: the key window, in a browser on this computer's own screen (#3404).
+"""`connector keys set --window`: the key window, in a browser on this computer's own screen (#3404). What `connector link
+github` does there too is here as well.
 
 The terminal says where the page is and shows the code that it asks for (`key_window_here`). From there on it is the page and
 the process of the owner service's window: the process works the change out, saves and restarts, and this command only waits
@@ -14,9 +15,13 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from typing import TYPE_CHECKING
 
 from ..command_result import CommandFailure, CommandOutput
 from .connector_keys import _finishing, _names, _old_one, _s, _whose, at_a_terminal
+
+if TYPE_CHECKING:
+    from ..plane.key_process import KeyProcess
 
 #: What opens an address in the person's own browser, and what says on Linux that there is a screen for one.
 MAC_OPENS = "/usr/bin/open"
@@ -24,38 +29,74 @@ LINUX_OPENS = "xdg-open"
 _SCREENS = ("DISPLAY", "WAYLAND_DISPLAY")
 #: How long the page has to ask for the last state, once there is one.
 _LAST_LOOK_S = 3
+#: The states of a step that is not through.
+_UNDER_WAY = frozenset({"started", "fetching", "saving", "restarting"})
 
 
 def ask_in_a_window(args, names: list[str]) -> CommandOutput:
-    without = "leave --window out, and type the key at this terminal"
+    return on_this_screen(args, partial(_Window, names=names), without="leave --window out, and type the key at this terminal",
+                          again=f"`{_list(args.fleet)}` shows which keys are there")
+
+
+def on_this_screen(args, begin, *, without: str, again: str) -> CommandOutput:
+    """Have a person do in a browser here what the window of ``begin`` is for. ``without`` says how it goes with no browser,
+    and ``again`` what to do after a stop halfway."""
     if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
         raise CommandFailure("invalid_argument", "you are signed in from another computer, and the window would open on this one; "
                                                  "nothing was changed", hint=without)
     if sys.platform == "linux" and not any(os.environ.get(one) for one in _SCREENS):
         raise CommandFailure("invalid_argument", "this computer has no screen to open a browser on; nothing was changed",
                              hint=without)
-    return at_a_terminal(args, partial(_Window, names=names), partial(_ask, without=without),
-                         again=f"`{_list(args.fleet)}` shows which keys are there")
+    return at_a_terminal(args, begin, partial(_ask, without=without), again=again)
 
 
 def _list(fleet: str | None) -> str:
     return "claudlobby" + f" --fleet {fleet}" * bool(fleet) + " connector keys list"
 
 
-class _Window:
-    """The window's process, and where it saves."""
+class WindowHere:
+    """A window as its command has it: the process, which ``begin`` starts, and what is told at the end."""
 
-    def __init__(self, *, root: Path, fleet: str | None, bot: str | None, names: list[str]):
-        from ..connector_changes import read_for
-        from ..plane.key_process import KeyProcess
-
-        read = read_for(root=root, fleet=fleet, names=names, bot=bot)
-        self.fleet, self.bot, self.level, self.path = read.context.fleet.name, bot, read.level.tier, read.level.path
-        self.process = KeyProcess(root, fleet=self.fleet, bot=bot, key=names[0] if names else None, is_admitted=True)
+    #: As ``KeyProcess`` has it.
+    link: str | None = None
+    #: The states in which the page has something to do for a person.
+    opens = frozenset({"ready"})
+    fleet: str
+    process: KeyProcess
 
     @property
     def state(self) -> dict:
         return self.process.told()[1]
+
+    @property
+    def is_done(self) -> bool:
+        """Whether there is something to tell at the end, also after Ctrl-C."""
+        raise NotImplementedError
+
+    def begin(self) -> KeyProcess:
+        """Start the process, or another one for a page that comes back."""
+        raise NotImplementedError
+
+    def end(self) -> CommandOutput:
+        raise NotImplementedError
+
+
+class _Window(WindowHere):
+    """For keys that a person types, and where it saves them."""
+
+    def __init__(self, *, root: Path, fleet: str | None, bot: str | None, names: list[str]):
+        from ..connector_changes import read_for
+
+        read = read_for(root=root, fleet=fleet, names=names, bot=bot)
+        self.fleet, self.bot, self.level, self.path = read.context.fleet.name, bot, read.level.tier, read.level.path
+        self._root, self._key = root, names[0] if names else None
+        self.begin()
+
+    def begin(self) -> KeyProcess:
+        from ..plane.key_process import KeyProcess
+
+        self.process = KeyProcess(self._root, fleet=self.fleet, bot=self.bot, key=self._key, is_admitted=True)
+        return self.process
 
     @property
     def is_done(self) -> bool:
@@ -64,23 +105,25 @@ class _Window:
         return bool(state.get("is_saved") or state.get("may_be_saved") or state.get("step") == "save"
                     or state.get("state") == "saving")
 
+    def end(self) -> CommandOutput:
+        return _end(self)
 
-def _ask(terminal, window: _Window, *, without: str) -> CommandOutput:
+
+def _ask(terminal, window: WindowHere, *, without: str) -> CommandOutput:
     from ..plane.key_window_here import NotServed, served
 
-    process = window.process
     try:
-        process.ask("open")
+        window.process.ask("open")
         while (state := window.state).get("state") == "started":  # before a browser opens for nothing
             time.sleep(0.05)
-        if state.get("state") != "ready":
+        if state.get("state") not in window.opens:
             raise _refusal(state)
-        with served(process) as door:
+        with served(window.process, link=window.link, begin=window.begin) as door:
             terminal.say("", f"The window is at {door.address}", f"  It asks for this code:  {door.code[:5]} {door.code[5:]}",
                          "  If no browser opens, open that address in one on this computer. Ctrl-C here ends it.")
             terminal.silence()
             _open(door.address)
-            _wait(terminal, window)
+            _wait(terminal, window, door)
             until = time.monotonic() + _LAST_LOOK_S
             while not door.is_up_to_date and time.monotonic() < until:
                 time.sleep(0.05)
@@ -90,8 +133,8 @@ def _ask(terminal, window: _Window, *, without: str) -> CommandOutput:
         raise CommandFailure("unavailable", "no address could be opened on this computer for the window; nothing was changed",
                              hint=without) from None
     finally:
-        process.stop()
-    return _end(window)
+        window.process.stop()
+    return window.end()
 
 
 def _refusal(state: dict) -> CommandFailure:
@@ -110,22 +153,24 @@ def _open(address: str) -> None:
                          start_new_session=True)
 
 
-def _wait(terminal, window: _Window) -> None:
-    """Wait until the window has ended. Ctrl-C ends it, and so does a closed terminal: a save goes on to its end, without
-    further restarts after Ctrl-C."""
-    process, closed = window.process, []
+def _wait(terminal, window: WindowHere, door) -> None:
+    """Wait until the window has ended, also while its page is at GitHub. Ctrl-C ends it, and so does a closed terminal: a save
+    goes on to its end, without further restarts after Ctrl-C."""
+    closed: list[bool] = []
 
     def ended() -> None:
-        while process.is_running:
+        while window.process.is_running or door.is_away:
             if closed:
-                process.end()
+                door.give_up()
+                window.process.end()
             time.sleep(0.1)
     with _finishing(partial(closed.append, True)):
         try:
             ended()
         except KeyboardInterrupt:
-            process.stop()
-            if window.is_done:
+            door.give_up()
+            window.process.stop()
+            if window.is_done and window.state.get("state") in _UNDER_WAY:
                 terminal.say("The save has begun, so it is finished first.")
             ended()
             if not window.is_done:

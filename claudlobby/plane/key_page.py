@@ -3,6 +3,10 @@ person's own Tailscale (``owner_key_window``), and the key command's, on the com
 
 A door settles who may. Then ``answer`` takes one request of the page: a step for the ``KeyProcess`` that has the typed keys,
 or a look at how far that is.
+
+A window that gives a team its GitHub App (#3403) has a page and steps of its own here. Its page goes to GitHub in between. It
+asks its door for something to take along (``away``), and GitHub sends the browser back to ``RETURN_PATH`` with that and a code.
+There the page begins anew, with the code. That is an address that asks for something, the only one here.
 """
 
 from __future__ import annotations
@@ -10,8 +14,10 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any, Awaitable, Callable
+from urllib.parse import parse_qs
 
 from starlette.responses import Response
 
@@ -19,7 +25,7 @@ from ..stdio_json import unique_object
 from .key_process import KeyProcess
 from .owner_workspace_http import InvalidRequest, _header
 
-OPEN_PATH, WINDOW_PATH = "/key/open", "/key/window"
+OPEN_PATH, WINDOW_PATH, RETURN_PATH = "/key/open", "/key/window", "/key/return"
 FILES = {"/key/window.js": "text/javascript", "/key/window.css": "text/css"}
 #: The largest request of a window. A longer one is refused whole, never read in part.
 MOST_BYTES = 512 * 1024
@@ -30,19 +36,31 @@ HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                "form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
     "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
-#: The steps of ``KeyWindow``, what each is given, and which of them can begin with nothing typed before.
-STEPS = {"open": {}, "enter": {"values": dict, "shown": list}, "paste": {"text": str}, "check": {"number": int},
-         "choose": {"number": int, "option": (int, type(None))}, "save": {"number": int}}
-BEGIN = frozenset({"open", "enter", "paste"})
+#: The page for GitHub may send a form there. That says which computer it comes from, as the address to return to does too:
+#: without it a browser calls the sender "null", which a website can refuse.
+LINK_HEADERS = HEADERS | {"Referrer-Policy": "strict-origin", "Content-Security-Policy": HEADERS[
+    "Content-Security-Policy"].replace("form-action 'none'", "form-action https://github.com")}
+#: The steps of ``KeyWindow`` and, by what it links, those of ``GithubWindow``, with what each is given.
+STEPS: dict[str | None, dict[str, dict[str, tuple[type, ...]]]] = {
+    None: {"open": {}, "enter": {"values": (dict,), "shown": (list,)}, "paste": {"text": (str,)}, "check": {"number": (int,)},
+           "choose": {"number": (int,), "option": (int, type(None))}, "save": {"number": (int,)}},
+    "github": {"open": {"again": (bool,)}, "go": {"account": (str,), "workflows": (bool,), "kind": (str, type(None))},
+               "made": {"code": (str,), "account": (str,)}, "keep": {}, "look": {}}}
+#: Which of them can begin with nothing before them.
+BEGIN = {None: frozenset({"open", "enter", "paste"}), "github": frozenset({"open", "go", "made"})}
+#: How long a page can be at GitHub, whose code is good for no longer.
+AWAY_SECONDS = 3600
+_AN_ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,100}")
 _FOLDER = Path(__file__).with_name("key_window")
-#: Where the page has its token, and what it is told in its place that it has none.
-_TOKEN_MARK = b"@TOKEN@"
 
 
-def page(token: str = "", status: int = 200) -> Response:
-    """The page itself. Without a token it says that it opens nothing, or asks for the code on the computer's own screen."""
-    return Response((_FOLDER / "window.html").read_bytes().replace(_TOKEN_MARK, token.encode()), status, headers=HEADERS,
-                    media_type="text/html")
+def page(token: str = "", status: int = 200, *, link: str | None = None, account: str = "") -> Response:
+    """The page itself. Without a token it says that it opens nothing, or asks for the code on the computer's own screen. One
+    that comes back from GitHub is told which ``account`` its person had chosen."""
+    text = (_FOLDER / "window.html").read_bytes()
+    for mark, words in ((b"@TOKEN@", token), (b"@LINK@", link or ""), (b"@ACCOUNT@", account)):
+        text = text.replace(mark, words.encode())
+    return Response(text, status, headers=LINK_HEADERS if link else HEADERS, media_type="text/html")
 
 
 def file(path: str) -> Response:
@@ -55,14 +73,27 @@ def opens_a_tab(scope) -> bool:
     return (_header(scope, b"sec-fetch-mode") in (None, "navigate") and _header(scope, b"sec-fetch-dest") in (None, "document"))
 
 
+def brought_back(scope) -> str:
+    """What the page took along to GitHub, from an address that has this and a code, once each, and nothing else."""
+    try:
+        asked = parse_qs(scope.get("query_string", b"").decode("ascii"), keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        raise InvalidRequest from None
+    if asked.keys() != {"code", "state"} or [len(values) for values in asked.values()] != [1, 1]:
+        raise InvalidRequest
+    return asked["state"][0]
+
+
 def is_json(scope) -> bool:
     return (_header(scope, b"content-type") or "").split(";", 1)[0].lower() == "application/json"
 
 
-async def answer(receive, *, process: Callable[[], KeyProcess | None], ask: Callable[[str, dict], Awaitable[bool]],
-                 end: Callable[[], Awaitable[None]], until: float = float("inf")) -> dict:
+async def answer(receive, *, link: str | None, process: Callable[[], KeyProcess | None],
+                 ask: Callable[[str, dict], Awaitable[bool]], end: Callable[[], Awaitable[None]],
+                 away: Callable[[str], Awaitable[str]], until: float = float("inf")) -> dict:
     """What the page is told for one request. ``process`` is the window's own, once there is one. ``ask`` has it take a step,
-    and says whether there was room for it. ``until`` is when the request has to be through."""
+    and says whether there was room for it. ``away`` gives the page of a ``link`` what brings it back from GitHub, where the
+    person goes for an account. ``until`` is when the request has to be through."""
     raw = await body(receive, MOST_BYTES)
     if raw is None:
         return {"state": "too_long", "most": MOST_BYTES}
@@ -73,7 +104,11 @@ async def answer(receive, *, process: Callable[[], KeyProcess | None], ask: Call
         return {"state": "ended"}
     if step == "state" and asked.keys() == {"seen"} and type(asked["seen"]) is int:
         return await _told(process(), until, asked["seen"])
-    if type(step) is not str or step not in STEPS or not _fits(asked, STEPS[step]):
+    if link and step == "away" and asked.keys() == {"account"} and type(asked["account"]) is str:
+        if not _AN_ACCOUNT.fullmatch(asked["account"]):
+            raise InvalidRequest
+        return {"state": "away", "back": await away(asked["account"])}
+    if type(step) is not str or step not in STEPS[link] or not _fits(asked, STEPS[link][step]):
         raise InvalidRequest
     if not await ask(step, asked):
         return {"state": "busy"}
@@ -92,10 +127,9 @@ async def _told(process: KeyProcess | None, until: float, seen: int | None = Non
     return {**state, "at": at}
 
 
-def _fits(given: dict, takes: dict) -> bool:
+def _fits(given: dict, takes: dict[str, tuple[type, ...]]) -> bool:
     """Whether a step is given what it takes, and nothing else."""
-    if given.keys() != takes.keys() or not all(
-            isinstance(given[name], kind) and not isinstance(given[name], bool) for name, kind in takes.items()):
+    if given.keys() != takes.keys() or not all(type(given[name]) in kinds for name, kinds in takes.items()):
         return False
     return all(isinstance(one, str) for one in (*given.get("values", {}).values(), *given.get("shown", ())))
 

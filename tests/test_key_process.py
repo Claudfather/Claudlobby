@@ -298,7 +298,7 @@ def test_a_key_that_nobody_saves_is_forgotten(start):
     held = start(forget=0.5)
     held.go("check")
     held.process.ask("enter", values={KEY: NEW_KEY}, shown=[])
-    assert held.ended() == {"state": "forgotten"}
+    assert held.ended() == {"state": "forgotten", "before": {"state": "found", "number": 1}}
 
 
 def test_a_step_that_takes_longer_than_that_is_not_cut_off(start):
