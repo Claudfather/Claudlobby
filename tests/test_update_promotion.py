@@ -83,6 +83,8 @@ def test_a_different_render_under_the_original_request_needs_new_approval(tmp_pa
         case.run_job()
     assert read_update(case.installation)["maintenance"]
     directory.rename(directory.with_name("aside"))
+    rc, resumed = _as_the_script_runs(case, monkeypatch, "continue", "--expected-request", original["request_id"])
+    assert rc == 0 and resumed["job"]["dispatch"] == "started"
     assert case.run_job()["phase"] == "done" and case.installation.preflight() == target
     with pytest.raises(UpdateError, match="canary approval"):
         _as_the_script_runs(case, monkeypatch, "apply", target)
