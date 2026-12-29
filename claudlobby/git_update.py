@@ -6271,11 +6271,12 @@ def _progress_state(frame, record, observation, now):
         except UpdateError:
             if worker not in _INACTIVE:
                 raise
-            if phase != "done" and not (observation.get("repeated") and _restarted(record)):
+            if phase != "done" and not _restarted(record):
                 raise
-            # A later boot has a different monotonic origin. Check the saved
-            # clocks against one another without claiming a live duration.
-            end = facts.get("advanced", facts["stage_started"])
+            # No live duration across boots. The last unit or reader gate
+            # ends the saved interval. The inactive worker still needs its
+            # matching outcome or repeated observation below.
+            end = facts.get("unit", facts["stage_started"])
             if end["at"] > now["at"]:
                 raise
             elapsed = _elapsed(facts["entered"], end)

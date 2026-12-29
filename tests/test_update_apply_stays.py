@@ -265,9 +265,14 @@ def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monk
 
 @pytest.mark.parametrize("intent,end", [
     ("settings", "closed"), ("settings", "health_issues"), ("settings", "restore"),
-    ("software", "health_issues"), ("software", "restore"),
+    ("software", "health_issues"), ("software", "restore"), ("software", "restore_after_reboot"),
 ])
 def test_command_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, intent, end):
+    from uuid import uuid4
+
+    reboot = end == "restore_after_reboot"
+    if reboot:
+        end = "restore"
     record = None if end == "closed" else dict(_bad(end), update_intent=intent, target="a" * 40)
     if end == "restore":
         record["phase"] = record["runner_progress"]["phase"] = "restore"
@@ -282,9 +287,15 @@ def test_command_json_reports_the_original_worker_result(tmp_path, monkeypatch, 
     monkeypatch.setattr(updater, "UpdateStore", lambda *_: SimpleNamespace(state=tmp_path, load=lambda: record))
     monkeypatch.setattr(updater, "update_record_stamp", lambda *_: None)
     monkeypatch.setattr(updater, "_status_now", lambda *_: {})
-    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    if reboot:
+        # SIGTERM saved an unfinished result, so the observer probes just once.
+        record["runner_progress"].update(boot=str(uuid4()), ended="SIGTERM")
+        boot = str(uuid4())
+        monkeypatch.setattr(updater, "_boot", lambda: boot)
+    now = dict(at=9000, monotonic=2) if reboot else dict(at=145, monotonic=55)
+    monkeypatch.setattr(updater, "_point", lambda: now)
     monkeypatch.setattr(updater, "_observe_progress", lambda store, rec: dict(
-        key=updater._observation_key(rec), state="inactive", deadline=57, repeated=True))
+        key=updater._observation_key(rec), state="inactive", deadline=now["monotonic"] + 2, repeated=not reboot))
     if end == "closed":
         path = tmp_path / "closed-updates" / f"{REQUEST}.json"
         path.parent.mkdir()

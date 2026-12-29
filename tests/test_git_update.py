@@ -6366,6 +6366,27 @@ def test_progress_rejects_inconsistent_completion(defect):
     assert (frame["state"], frame["automatic"], frame["next"]) == ("unknown", False, "inspect")
 
 
+def test_progress_after_reboot_uses_the_later_reader_gate_clock(monkeypatch):
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+
+    record = _progress_record()
+    facts = record["runner_progress"]
+    facts.pop("wait")
+    facts.update(boot=str(uuid4()), advanced=dict(at=110, monotonic=20),
+                 stage_started=dict(at=120, monotonic=30), reader_gate="taken")
+    record["runtime_waits"] = [{"gate": "drain", "outcome": "taken"}]
+    boot = str(uuid4())
+    monkeypatch.setattr(updater, "_boot", lambda: boot)
+    observed = dict(key=updater._observation_key(record), state="inactive", deadline=3, repeated=True)
+    now = dict(at=9000, monotonic=2)
+    frame = updater.progress_view(record, observed, now)
+    assert frame["state"] == "interrupted" and frame["next"] == "continue"
+    assert frame["stage_inactive_s"] is None
+    facts["advanced"]["at"] = 130
+    assert updater.progress_view(record, observed, now)["state"] == "unknown"
+
+
 def test_progress_reports_partial_restore_errors_before_the_final_health_map(monkeypatch):
     from claudlobby import git_update as updater
     record = _progress_record()
