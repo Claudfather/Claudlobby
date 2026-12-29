@@ -5,7 +5,7 @@ description: Missing programs, setup's error messages, and the questions macOS m
 
 # Help with setup
 
-Setup installs none of the programs below and never uses `sudo`. Install what is missing, open a new terminal, and run the same command again. [Prerequisites](../getting-started.md#prerequisites) has the full list.
+Setup installs none of the programs below and never uses `sudo`. Install what is missing, open a new terminal, set the command's variables again and run it once more. [Prerequisites](../getting-started.md#prerequisites) has the full list.
 
 ## Programs
 
@@ -27,7 +27,7 @@ A bot does not use your terminal's `PATH`. A program outside the usual system, H
 |---|---|
 | `unavailable: required bot runtime executable: …` | Install the programs it names (of `tmux`, `claude` and `jq`). |
 | `unavailable: installed package or native user manager` | Setup could not read its own package or your user's service manager (launchd on a Mac, systemd on Linux). On Linux, run it from a login session of that user. |
-| `Git preparation refused` | It does not say why. Check Git, the repository address and version you gave, the Python check above and your network. |
+| `Git preparation refused` | It does not say why. Check Git, the repository address and version you gave, the Python check above and your network. To change the address, version or Python, use a new, empty installation folder. |
 | `Git preparation filesystem or executable …` | Check that the folders you gave can be written and that the programs above run. |
 | `… the hooks need jq 1.6 or newer` (from `host doctor`) | Update `jq`. |
 
