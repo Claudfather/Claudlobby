@@ -981,14 +981,14 @@ def test_task_show_puts_the_last_report_into_one_line_of_at_most_280_characters(
     from claudlobby.task_state import TASK_EMITTER
 
     root, fleet, worker, _, _ = _team_in_new_york(active, monkeypatch)
-    words = {"broken": "One\nTwo\x1b[2J\tThree", "long": "x" * 400, "quiet": None}
+    words = {"broken": "One\nTwo\x1b[2J\tThree", "long": "x" * 400, "quiet": None, "empty": ""}
     with sqlite3.connect(db_file(root)) as conn:
         for n, (name, said) in enumerate(words.items()):
             _task(conn, f"wi_{name}", fleet_uid=fleet)
             _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet)
             _event(conn, f"wi_{name}", f"asg_{name}", "progress", emitter=TASK_EMITTER, fleet_uid=fleet,
                    actor_uid=worker, source_ref=f"report:msg_{n:032x}",
-                   detail=json.dumps({"summary": said} if said else {"progress": 10}))
+                   detail=json.dumps({"progress": 10} if said is None else {"summary": said}))
         conn.execute("UPDATE events SET occurred_at='some day' WHERE work_item_id='wi_quiet'")
 
     at = "2026-08-31 20:00 EDT"
@@ -996,6 +996,7 @@ def test_task_show_puts_the_last_report_into_one_line_of_at_most_280_characters(
         "broken": f"report\t{at}\tworker\tOne Two\\u001b[2J Three",
         "long": f"report\t{at}\tworker\t" + "x" * 279 + "…",
         "quiet": "report\tsome day\tworker\t(result withheld)",
+        "empty": f"report\t{at}\tworker\t",  # an older row can hold no more than that: kept, not withheld
     }
     events = _call(capsys, root, "task", "show", "wi_long")["data"]["events"]
     assert [json.loads(event["detail"])["summary"] for event in events] == ["x" * 400]

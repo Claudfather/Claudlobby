@@ -177,7 +177,7 @@ def _show_lines(conn, task, bots: dict) -> tuple[str, ...]:
 
     def words(event) -> str:
         text, state = words_of(event)
-        return visible(" ".join((shortened(text, SUMMARY) or f"(result {state})").split()))
+        return visible(" ".join((f"(result {state})" if text is None else shortened(text, SUMMARY)).split()))
 
     if end:
         line = f"ended\t{task.state}\t{clock(end.occurred_at)}\tby {who(end.actor_uid)}"
