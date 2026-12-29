@@ -2110,13 +2110,14 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                 "the install's watchdog scripts are unreadable, so nobody can tell which dispatches are overdue")
         else:
             # the watchdog's bot is its lower-cased name, with every identity that has it
+            now = int(now_dt.timestamp())
             uids_of: dict = {}
             for uid in uids:
                 uids_of.setdefault((_short(alias_of[uid]) or "").lower(), []).append(uid)
             for bot in sorted({(_short(alias_of[uid]) or "").lower()
                                for uid, _at, ref, _asg, expected_by, _set in open_rows
-                               if expected_by and pr._task_id(ref)}):
-                sent = _overdue_dispatches(conn, pr, doors, alias, bot, uids_of[bot], int(now_dt.timestamp()))
+                               if (pr._epoch(expected_by) or now) < now and pr._task_id(ref)}):
+                sent = _overdue_dispatches(conn, pr, doors, alias, bot, uids_of[bot], now)
                 if not sent:
                     continue
                 bot_dir = fleet_dirs.get(bot)
