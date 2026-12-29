@@ -263,22 +263,24 @@ def test_a_listed_bot_author_is_kept_in_any_spelling(tmp_path, allowed):
     assert numbers(proc) == ([9] if allowed else [])
 
 
-_APP = {"slug": "fleet-bot", "bot_user_id": 7}
+_APP = {"slug": "fleet-bot"}
 _LISTED = "ISSUE_INTAKE_TRUSTED_AUTHORS"
 
 
 @pytest.mark.parametrize("defaults,bot,level,kept", [
     pytest.param(_APP, {}, "", [9], id="the App alone"),
-    pytest.param(_APP, {"connectors": [{"github": {"login": "computer"}}]}, "", [9], id="a bot with another login"),
+    pytest.param(None, {"github_app": _APP, "connectors": [{"github": {"login": "computer"}}]}, "", [9],
+                 id="a bot with an App of its own and another login"),
     pytest.param(_APP, {}, "someone-else, app/other-app", [9, 10], id="a list in the team's .env"),
-    pytest.param(_APP, {"env": {_LISTED: "other-app[bot]"}}, "outside-user", [9, 10], id="a list of the bot's own"),
+    pytest.param(_APP, {"env": {_LISTED: "other-app[bot]"}}, "outside-user", [9, 10],
+                 id="a list of the bot's own, in place of the team's"),
     pytest.param(_APP, {"github_app": {"enabled": False}}, "", [], id="off for this bot"),
     pytest.param({"orgs": ["example-org"]}, {}, "", [], id="an App without its name"),
     pytest.param(None, {}, "someone-else, app/other-app", [10], id="no App"),
 ])
 def test_an_issue_that_the_teams_own_app_filed_counts(tmp_path, defaults, bot, level, kept):
     """As in a session: the team's .env first, then the bot's composed settings, then the intake. Another App's issue counts
-    only when a person listed it, and what a person listed is never lost."""
+    only when a person listed it, and the team's App counts beside whichever list that is."""
     (tmp_path / "fleet.yaml").write_text(yaml.safe_dump({"fleet": {
         "name": "crew", "manager": "writer", "service_prefix": "com.example.crew", "defaults": {"github_app": defaults},
         "bots": {"writer": {"expertise": ["x"], **bot}}}}))
@@ -306,6 +308,7 @@ def test_an_issue_that_the_teams_own_app_filed_counts(tmp_path, defaults, bot, l
         ("repo-owner", True),
         ("outside-user", False),
         ("fleet-bot[bot]", False),
+        ("team-app[bot]", True),
     ],
 )
 def test_the_trust_label_counts_only_from_someone_who_can_triage(
@@ -316,6 +319,7 @@ def test_the_trust_label_counts_only_from_someone_who_can_triage(
         ["list", "--repo", SLUG, "--json", "number", "--trust-label", "fleet-ok"],
         issues=[issue(10, "outside-user", labels=["fleet-ok"])],
         events={"10": [labeled(applier, "2026-02-01T00:00:00Z")]},
+        env={"ISSUE_INTAKE_TEAM_APP": "team-app[bot]"},
     )
     assert numbers(proc) == ([10] if kept else [])
 
