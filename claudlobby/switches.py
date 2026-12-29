@@ -1042,8 +1042,8 @@ def resolve(
             detail, reason, unknown = NO_FLEET_DETAIL, "no-fleet", True
             source = "?"
         elif by_level.get(sw.key):
-            detail = (f"a .env sets {sw.env} for {_some(by_level[sw.key])}, and that wins over"
-                      " the bot's own env: in fleet.yaml")
+            detail = (f"a .env sets {sw.env} for {_some(by_level[sw.key])}, and a .env wins over"
+                      " a bot's own env: in fleet.yaml")
         elif sw.per_bot and not sw.levels_win and sw.env in cascade:
             detail = (f"the {cascade[sw.env].tier} .env sets {sw.env} too, and that reaches no bot:"
                       " only a bot's own env: in fleet.yaml counts")

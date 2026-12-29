@@ -450,7 +450,7 @@ def test_the_boot_stamp_names_the_bots_that_have_it(tmp_path, own, shared, bot_e
     text = sw.format_table([st])
     assert (f"{len(armed)} of 2 bot(s): {', '.join(armed)}" if armed else "off (opt-in)") in text
     decided = "a, b" if shared is not None else "a" if bot_env is not None else ""
-    assert (f"a .env sets {_STAMP} for {decided}, and that wins" in text) is bool(decided)
+    assert (f"a .env sets {_STAMP} for {decided}, and a .env wins" in text) is bool(decided)
 
 
 @pytest.mark.parametrize("only_the_bots_own", [False, True])
