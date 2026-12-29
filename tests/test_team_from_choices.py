@@ -251,27 +251,45 @@ BEGAN = [f'Your person calls you "{lead}". You work alone, as the team "{team}".
 BEGAN += ["If your person gave you and the team names, your instructions say them. You work alone, as a team of one. "
           "Its mission, if it has one, is there too. Do not start on it by yourself."]
 WAITS = " Before you wait, once: "
-#: How they went on in every version until the greeting kept the marks of a name.
-WENT_ON = (
-    "greet the person who started the team in one or two short, plain sentences in your own words. Say who you are, name the "
-    "team, and ask them what they want you to do first. If a name has an apostrophe or a quote mark, leave that mark out. Send "
-    "it with claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms), where TEXT is your greeting on "
-    "one line, under 500 characters, in single quotes, with no apostrophes or quote marks inside it (write what is, not the short "
-    "form). If the command answers opening_format, rewrite the greeting by that rule and run it once more. If a message from them "
-    "has already reached you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you "
-    "as an explicit delivered human request; acknowledge it and admit only what they ask for, as your rules say.")
+#: Team files as every version wrote them from 24 December 2026 (7301701c7) on until the greeting kept the marks of a name
+#: (2502c6a6 still did), by their own ``make``. ``HOME`` stands for the account's home.
+MADE_BEFORE = Path(__file__).parent / "fixtures/teams_made_before"
 
 
-@pytest.mark.parametrize("went_on", [None, WENT_ON], ids=["today", "before"])
+def made_before(made, which):
+    """One of them, on this test's computer."""
+    text = (MADE_BEFORE / f"{which}.yaml").read_text().replace("HOME", str(Path.home().resolve()))
+    return text.replace("/home/someone/account", str(made.folder / "account")).encode()
+
+
+def went_on(which):
+    """What its lead read behind ``WAITS``."""
+    team = yaml.safe_load((MADE_BEFORE / f"{which}.yaml").read_bytes())["fleet"]
+    return team["bots"][team["manager"]]["startup_prompt"].partition(WAITS)[2]
+
+
+@pytest.mark.parametrize("then", [None, went_on("alone")], ids=["today", "before"])
 @pytest.mark.parametrize("words", BEGAN)
-def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words, went_on):
+def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words, then):
     shipped = SHIPPED["chief-of-staff"]["bots"]["chief-of-staff"]["startup_prompt"]
 
     def older(team):
         first, _, rest = team["bots"]["pat0"]["startup_prompt"].partition(WAITS)
-        assert first.startswith(shipped) and rest != went_on
-        team["bots"]["pat0"]["startup_prompt"] = f"{shipped} {words}{WAITS}{went_on or rest}"
+        assert first.startswith(shipped) and rest != then
+        team["bots"]["pat0"]["startup_prompt"] = f"{shipped} {words}{WAITS}{then or rest}"
     assert _grown(made, "chief", older)[1] == made(_choices(["cast.max", "cast.ivo"]))[0].content
+
+
+def test_a_team_that_an_earlier_version_made_gets_another_bot(made):
+    """Its lead was told to leave the apostrophe of a name out. The file comes out as that of the whole team made today."""
+    before = made_before(made, "alone")
+    assert b"leave that mark out" in before and b"leave that mark out" not in made(_choices(["cast.max"]))[0].content
+    whole = _choices(["cast.max", "cast.ivo"], name="Zoë's shop")
+    whole["bots"][0]["name"], whole["bots"][1]["name"] = "Max O'Hara Jr.", "Ivo O'Neill"
+    today, _, _ = made(whole)
+    joins = {key: value for key, value in whole["bots"][1].items() if key != "id"}
+    assert one_more(joins, made.package).grown(before, today.names.bots["b1"], today.names.project, made.package,
+                                               Path.home().resolve() / "claudfather-projects") == today.content
 
 
 @pytest.mark.parametrize("which", GROW)
