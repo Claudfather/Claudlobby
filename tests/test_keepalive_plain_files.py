@@ -5,6 +5,7 @@ Real ticks and a real sweep over made-up bots.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
@@ -106,7 +107,8 @@ def test_a_link_that_leads_nowhere_counts_as_no_file(rig):
     assert (bot / "data/.work").is_symlink()
 
 
-def test_the_next_bot_of_the_sweep_gets_its_tick_and_the_alert_names_no_file(rig, tmp_path):
+def _two_bots(rig, tmp_path):
+    """The rig's bot and a second one behind it, with keepalive-all.sh to sweep both."""
     libdir, bot, _ = rig
     second = bot.with_name("b2")
     (second / "data").mkdir(parents=True)
@@ -116,14 +118,37 @@ def test_the_next_bot_of_the_sweep_gets_its_tick_and_the_alert_names_no_file(rig
     (tmp_path / "bin/curl").write_text("#!/bin/bash\nexit 1\n")
     (tmp_path / "bin/curl").chmod(0o755)
     (libdir / "keepalive-all.sh").symlink_to(LIB / "keepalive-all.sh")
+    return bot, second
+
+
+def _alerts(tmp_path):
+    replay_staged(tmp_path)
+    return [row for row in read_fleet_events(tmp_path).splitlines() if '"keepalive_failed"' in row]
+
+
+def _named(rows):
+    """The bots that each keepalive_failed itself keeps, not the rows that only speak of one."""
+    return [row["data"]["bots"] for row in map(json.loads, rows) if row["type"] == "keepalive_failed"]
+
+
+def test_the_alert_of_a_sweep_keeps_the_name_of_each_bot_that_failed(rig, tmp_path):
+    for bot in _two_bots(rig, tmp_path):
+        os.mkfifo(bot / "data/.plane-presence.pid")
+    code, _, err = _run(rig, "keepalive-all.sh", rig[1].parent, 60)
+    assert code == 1 and "failed for b1 (exit 1), b2 (exit 1); inspect" in err
+    assert _named(_alerts(tmp_path)) == [["b1", "b2"]]
+
+
+def test_the_next_bot_of_the_sweep_gets_its_tick_and_the_alert_names_no_file(rig, tmp_path):
+    bot, second = _two_bots(rig, tmp_path)
     os.mkfifo(bot / "data/.plane-presence.pid")
     code, _, err = _run(rig, "keepalive-all.sh", bot.parent, 60)
     assert code == 1 and "IDLE" in (second / "keepalive.log").read_text(), err
     log = (tmp_path / "state/logs/keepalive-all.log").read_text()
     assert " STOPPED — b1: data/.plane-presence.pid is not a plain file" in log
     assert "ERROR — keepalive.sh failed for b1 (exit 1)" in log
-    replay_staged(tmp_path)
-    alerts = [row for row in read_fleet_events(tmp_path).splitlines() if '"keepalive_failed"' in row]
+    alerts = _alerts(tmp_path)
+    assert _named(alerts) == [["b1"]]
     assert alerts and "failed for b1 (exit 1)" in alerts[0] and ".plane-presence" not in "".join(alerts)
 
 

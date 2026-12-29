@@ -1929,7 +1929,7 @@ channel_refused_report() {
     mkdir -p "$bot_dir/data" 2>/dev/null || true
     printf '%s\n' "$key" > "$marker" 2>/dev/null || true
     emit_failure_alert "$(dirname "$bot_dir")" "channel_refused" \
-        "${bot_dir##*/} Telegram channel refused by Claude Code ($where): inbound messages never reach the session, while the poller and outbound replies keep working. Claude Code: \"${reason:-no reason given}\". The login refuses the plugin (its account or its org managed settings), so a restart on the same login comes up refused again; allow the plugin for that login." || true
+        "${bot_dir##*/} Telegram channel refused by Claude Code ($where): inbound messages never reach the session, while the poller and outbound replies keep working. Claude Code: \"${reason:-no reason given}\". The login refuses the plugin (its account or its org managed settings), so a restart on the same login comes up refused again; allow the plugin for that login." "${bot_dir##*/}" || true
 }
 
 # channel_refused_clear <bot_dir>
@@ -2048,7 +2048,7 @@ bridge_bringup_verify() {
                 printf '%s' "expected:no_token"
             else
                 emit_failure_alert "$bots_dir" "bridge_down" \
-                    "$bot_id Telegram bridge no_token at bring-up — token unset; escalate, cannot heal" || true
+                    "$bot_id Telegram bridge no_token at bring-up — token unset; escalate, cannot heal" "$bot_id" || true
                 printf '%s' "missing:no_token"
             fi ;;
         unknown)
@@ -2061,7 +2061,7 @@ bridge_bringup_verify() {
             mkdir -p "$bot_dir/data" 2>/dev/null || true
             : > "$marker" 2>/dev/null || true
             emit_failure_alert "$bots_dir" "bridge_down" \
-                "$bot_id Telegram bridge not ours at bring-up — a poller is up but owned by another session; inbound dark for THIS session until the holder exits" || true
+                "$bot_id Telegram bridge not ours at bring-up — a poller is up but owned by another session; inbound dark for THIS session until the holder exits" "$bot_id" || true
             printf '%s' "missing:not_mine" ;;
         *) # no_bridge (or an empty read) — a verified-dark bridge
             mkdir -p "$bot_dir/data" 2>/dev/null || true
@@ -2078,7 +2078,7 @@ bridge_bringup_verify() {
                 heal_note="inbound dark until restart, manager decides"
             fi
             emit_failure_alert "$bots_dir" "bridge_down" \
-                "$bot_id Telegram bridge down at bring-up — poller not delivering (tmux dispatch still works; $heal_note)" || true
+                "$bot_id Telegram bridge down at bring-up — poller not delivering (tmux dispatch still works; $heal_note)" "$bot_id" || true
             printf '%s' "missing:no_bridge" ;;
     esac
 }
@@ -5849,7 +5849,7 @@ _startup_send() {
 start_unread_alert() {
     [ -n "$_START_UNREAD" ] || return 0
     emit_failure_alert "$(dirname "$1")" "start_pane_unreadable" \
-        "${BOT_ID:-${1##*/}} was started, but its screen could not be read, so the start did not send $_START_UNREAD. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty prompt, write to the bot."
+        "${BOT_ID:-${1##*/}} was started, but its screen could not be read, so the start did not send $_START_UNREAD. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty prompt, write to the bot." "${BOT_ID:-${1##*/}}"
 }
 
 # Only a genuinely new native session receives the authored startup prompt.
@@ -7570,10 +7570,11 @@ emit_script_error() {
     emit_fleet_event script_error lib "$data" "$bot_dir" "${bot_dir:+$(basename "$bot_dir")}"
 }
 
-# _emit_fleet_signal <bots_dir> <event_type> <reason> <ev_source> <WORD>
+# _emit_fleet_signal <bots_dir> <event_type> <reason> <ev_source> <WORD> [bot...]
 # Shared body for emit_failure_alert / emit_fleet_notice. It
 #   1. emits a fleet-observability event {type:<event_type>, source:<ev_source>,
-#      data.reason} on the plane, anchored on the fleet, and
+#      data.reason} on the plane, anchored on the fleet, with data.bots, a list, when the caller
+#      passes the bots its sentence names, and
 #   2. signals the fleet manager via a tmux nudge AND the Telegram channel
 #      (chat id resolved like fleet-pulse: env override, else the first bot that
 #      declares TELEGRAM_GROUP_CHAT_ID — falling back across every fleet on the
@@ -7651,6 +7652,19 @@ _emit_fleet_signal() {
     _ALERT_TG_EXIT=""
     _ALERT_TMUX_REACHED=0
     data=$(printf '{"reason":"%s"}' "$(json_escape "$reason")")
+    # The bots the sentence names, all of them or none: a part would read as the whole. None when a name
+    # is empty or would need escaping, and none past 4,000 characters, which stay under the 16,384 bytes
+    # the plane keeps of a row's details (FIELD_POLICY), whatever the letters. This starts no program and
+    # makes no file, so it cannot keep the alert from going out.
+    local _sig_bot _sig_bots=""
+    for _sig_bot in "${@:6}"; do
+        case "$_sig_bot" in "" | *[\"\\[:cntrl:]]*) _sig_bots=""; break ;; esac
+        _sig_bots="${_sig_bots:+$_sig_bots,}\"$_sig_bot\""
+    done
+    if [ -n "$_sig_bots" ]; then
+        _sig_bots="${data%\}},\"bots\":[$_sig_bots]}"
+        [ "${#_sig_bots}" -gt 4000 ] || data="$_sig_bots"
+    fi
     emit_fleet_event "$event_type" "$ev_source" "$data" "" fleet
 
     # manager tmux nudge (resolve from whichever bot declares MANAGER_TMUX) — on
@@ -7771,20 +7785,21 @@ _emit_fleet_signal() {
     return 0
 }
 
-# emit_failure_alert <bots_dir> <event_type> <reason>
+# emit_failure_alert <bots_dir> <event_type> <reason> [bot...]
+# Name after the sentence each bot that it is about, by its ID: the record keeps them as data.bots.
 # LOUD, never-silent path for actionable incident signals — conditions an
 # operator must act on (failed update, failed restart, disk/memory pressure).
 # Routine informational nudges use emit_fleet_notice instead.
 emit_failure_alert() {
-    _emit_fleet_signal "$1" "$2" "$3" "alert" "ALERT"
+    _emit_fleet_signal "$1" "$2" "$3" "alert" "ALERT" "${@:4}"
 }
 
-# emit_fleet_notice <bots_dir> <event_type> <message>
+# emit_fleet_notice <bots_dir> <event_type> <message> [bot...]
 # Informational sibling of emit_failure_alert: same channels, same durability,
 # but framed as a notice so routine nudges (e.g. notify-behind's "N commits
 # behind") never read as incidents or train operators to ignore FLEET ALERT.
 emit_fleet_notice() {
-    _emit_fleet_signal "$1" "$2" "$3" "notice" "NOTICE"
+    _emit_fleet_signal "$1" "$2" "$3" "notice" "NOTICE" "${@:4}"
 }
 
 # install_error_trap <bot_dir>

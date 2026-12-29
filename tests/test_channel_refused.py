@@ -195,13 +195,13 @@ def test_xdg_cache_home_moves_the_cache_on_linux_only(home, bot, tmp_path):
 
 _VERIFY = (
     'bridge_state() { printf up; }\n'
-    'emit_failure_alert() { printf "%s\\t%s\\n" "$2" "$3" >> "$STUB_ALERTS"; }\n'
+    'emit_failure_alert() { printf "%s\\t%s\\t%s\\n" "$2" "$3" "${*:4}" >> "$STUB_ALERTS"; }\n'
     'bridge_bringup_verify "$1" "$(dirname "$1")" 0\n'
 )
 
 
 def _verify(home: Path, bot: Path, **extra: str) -> tuple[str, list[str]]:
-    """The verdict, and each alert raised as `<event type>\\t<text>`."""
+    """The verdict, and each alert raised as `<event type>\\t<text>\\t<bots>`."""
     alerts = home / "alerts.log"
     verdict = _lib(home, _VERIFY, str(bot), STUB_ALERTS=str(alerts), **extra)
     return verdict, alerts.read_text().splitlines() if alerts.exists() else []
@@ -224,8 +224,8 @@ def test_bring_up_reads_a_refused_channel_as_refused_not_ready(home, bot):
     verdict, alerts = _verify(home, bot)
     assert verdict == f"refused\t{REASON}"
     assert len(alerts) == 1
-    kind, text = alerts[0].split("\t", 1)
-    assert kind == "channel_refused"
+    kind, text, named = alerts[0].split("\t")
+    assert (kind, named) == ("channel_refused", "b1")
     assert "b1 Telegram channel refused by Claude Code (bring-up)" in text
     assert REASON in text
     assert "a restart on the same login comes up refused again" in text
