@@ -1169,7 +1169,8 @@ bot-level overrides.
 
 A window set in user settings (`~/.claude/settings.json`) no longer reaches the bot: with a
 number on any model, with `auto` on the models below. Set it here instead. The models are
-`NATIVE_1M_MODELS` in `claudlobby/known_values.py`, from Claude Code 2.1.316's model registry;
+`NATIVE_1M_MODELS` in `claudlobby/known_values.py`, from Claude Code 2.1.316's model registry plus
+Opus 5.6 and Sonnet 5.6, from Anthropic's models page;
 under `auto`, a model Claude Code adds later can ask again until it is added there.
 
 ```yaml
