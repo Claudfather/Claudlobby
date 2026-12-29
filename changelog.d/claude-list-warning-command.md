@@ -1,0 +1,3 @@
+### Fixed — a task list says how many issues of the record are blocking, and how to see them
+
+When a task's record can't be made out, `claudlobby task list` said only "The record also has 1 issue (--json)." In its place it now says how many issues there are, how many of them are blocking, and that this counts the whole team's record and not only the list shown. The next line has the command that shows them, ready to copy, with the team and, where they were given, the root and the moment of `--as-of`. This holds on every page, with every filter, with `--merged`, and when there is no task to show. The `--since` list keeps its own words, and the JSON and the exit status are as before.
