@@ -12,6 +12,7 @@ import pytest
 from claudlobby.__main__ import main
 from claudlobby.plane.db import db_file
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.registries import FIELD_POLICY
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_read_cli import active  # noqa: F401 — active release fixture
@@ -33,12 +34,12 @@ def _generated(monkeypatch, root, bot):
 
 
 def _communication(root, number, *, sender, recipient, reply_to=None, privacy="metadata",
-                   occurred_at=None, kind="chat"):
+                   occurred_at=None, kind="chat", body="private message body"):
     message_id = f"msg_{number:032x}"
     # Capture is selected by host policy, never by a sender's payload field.
     (root / "state/plane/capture.json").write_text(json.dumps({"*": privacy}))
     payload = {"msg_id": message_id, "sender": sender, "recipient": recipient,
-               "recipient_raw": recipient, "message_class": kind, "body": "private message body",
+               "recipient_raw": recipient, "message_class": kind, "body": body,
                "privacy": "full"}
     if reply_to is not None:
         payload["reply_to_msg_id"] = reply_to
@@ -342,6 +343,69 @@ def test_reply_wait_facade_and_read_only_context_refusal(active, monkeypatch, ca
         assert unavailable["error"]["code"] == "unavailable"
         assert unavailable["error"]["retryable"] is True
     assert not db_file(root).exists()
+
+
+_WAIT = ("--for", "reply", "--timeout", "1")
+_BODY_CAP = FIELD_POLICY[("communication", "body")]["cap"]
+
+
+def _asked(root, number=2, **reply):
+    """A question of another fleet's worker, and with `reply` the answer it got."""
+    question = _communication(root, number, sender="bot:other/worker", recipient="bot:example/worker")
+    if not reply:
+        return question
+    return question, _communication(root, 3, sender="bot:example/worker", recipient="bot:other/worker",
+                                    reply_to=question, **reply)
+
+
+def test_message_wait_prints_the_reply_it_waited_for(active, monkeypatch, capsys):  # noqa: F811
+    root, _ = active
+    body = "Both pages are ready.\n\tThe second one" + chr(27) + "c still needs\r a picture." + chr(0x202e) + "\n"
+    question, reply = _asked(root, body=body, privacy="full")
+    _generated(monkeypatch, root, "worker")
+    before = _counts(root)
+    assert main(["--root", str(root), "message", "wait", question, *_WAIT]) == 0
+    assert capsys.readouterr().out == (
+        f"{question}\t{reply}\n"
+        f"{reply}\tbot:example/worker\tbot:other/worker\tcaptured\n"
+        "Both pages are ready.\n\tThe second one\\u001bc still needs\\r a picture.\\u202e\n\n")
+    answered = _call(capsys, root, "wait", question, *_WAIT)["data"]
+    assert set(answered) == {"message_id", "reply", "source_revision", "config_fingerprint"}
+    assert answered["reply"]["body"] == body
+    assert _counts(root) == before
+
+
+@pytest.mark.parametrize(("recorded", "content", "words"), [
+    ({"privacy": "metadata"}, "withheld", ["[content withheld]"]),
+    ({"privacy": "full", "body": "x" * (_BODY_CAP + 1)}, "partial", ["x" * _BODY_CAP, "[content partial]"]),
+], ids=("withheld", "partial"))
+def test_message_wait_says_when_the_reply_is_not_whole(active, monkeypatch, capsys,  # noqa: F811
+                                                       recorded, content, words):
+    root, _ = active
+    question, reply = _asked(root, **recorded)
+    _generated(monkeypatch, root, "worker")
+    assert main(["--root", str(root), "message", "wait", question, *_WAIT]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{question}\t{reply}", f"{reply}\tbot:example/worker\tbot:other/worker\t{content}", *words]
+
+
+def test_message_wait_names_the_full_id_before_the_reply(active, monkeypatch, capsys):  # noqa: F811
+    root, _ = active
+    question, reply = _asked(root, int("5" * 32, 16), privacy="full")
+    _generated(monkeypatch, root, "worker")
+    assert main(["--root", str(root), "message", "wait", question[:12], *_WAIT]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{question}\t{reply}", f"resolved from prefix {question[:12]}: {question}",
+        f"{reply}\tbot:example/worker\tbot:other/worker\tcaptured", "private message body"]
+
+
+def test_message_wait_without_a_reply_prints_no_words(active, monkeypatch, capsys):  # noqa: F811
+    root, _ = active
+    question = _asked(root)
+    _generated(monkeypatch, root, "worker")
+    assert main(["--root", str(root), "message", "wait", question, *_WAIT]) == 8
+    captured = capsys.readouterr()
+    assert captured.out == "" and "direct reply not observed within 1.0s" in captured.err
 
 
 def test_help_does_not_import_message_query_owner(monkeypatch, capsys):
