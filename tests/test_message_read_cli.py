@@ -1,7 +1,9 @@
 """Held public message-read grammar and facade over an active private Plane."""
 
 import builtins
+from datetime import datetime, timedelta, timezone
 import json
+import re
 import sqlite3
 import stat
 
@@ -287,7 +289,7 @@ def test_message_list_pages_visible_ties_and_filters_without_bodies(active, monk
         assert _call(capsys, root, "show", denied, expected=3)["error"]["code"] == "not_found"
 
     _generated(monkeypatch, root, "worker")
-    assert main(["--root", str(root), "message", "list", *window, "--to", "other/manager"]) == 0
+    assert main(["--root", str(root), "message", "list", "--json", *window, "--to", "other/manager"]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["items"] == []
     for flags in (("--since", "8d"), ("--since", "bad"), ("--limit", "101"), ("--kind", "bad")):
         assert _call(capsys, root, "list", *window, *flags, expected=2)["error"]["code"] == "invalid_argument"
@@ -431,3 +433,142 @@ def test_git_report_pages_and_ack_bind_same_current_config_and_replay_once(activ
                                          expected_previous=snapshot["fingerprint"])
     mismatch = call("list", "--unacknowledged", "--cursor", cursor, expected=2)
     assert mismatch["error"]["code"] == "invalid_argument"
+
+
+_HOUR = ("--since", "1h", "--until", "2026-09-28T12:00:01Z")
+
+
+def _plain(capsys, root, *argv):
+    """The lines `message list` prints without --json."""
+    assert main(["--root", str(root), "message", "list", *argv]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def _listed(capsys, root, *argv):
+    data = _call(capsys, root, "list", *argv)["data"]
+    return [item["message_id"] for item in data["items"]], data["next_cursor"]
+
+
+def _five(root):
+    """Five messages of one worker, newest first: confirmed, sent and not confirmed, to a person, from another
+    fleet with nothing sent, and arrived short."""
+    ids = []
+    for number, minute, sender, recipient, kind in (
+            (1, 50, "bot:example/manager", "bot:example/worker", "task_request"),
+            (2, 40, "bot:example/worker", "bot:example/manager", "report"),
+            (3, 30, "bot:example/worker", "human:sam", "answer"),
+            (4, 20, "bot:other/worker", "bot:example/worker", "chat"),
+            (5, 10, "bot:other/manager", "bot:example/worker", "chat")):
+        ids.append(_communication(root, number, sender=sender, recipient=recipient, kind=kind, privacy="full",
+                                  occurred_at=f"2026-09-28T11:{minute}:00Z"))
+    _transmission(root, ids[0], fleet="example", state="pane_submitted")
+    _transmission(root, ids[4], fleet="other", state="pane_submitted")  # the sender's fleet records the send
+    _transmission(root, ids[1], fleet="example", state="pane_submitted")
+    _transmission(root, ids[0], fleet="example", state="received")
+    emit_batch(root, [{"event_type": "transmission", "fleet": "example", "emitter": "message-read-fixture",
+                       "payload": {"msg_id": ids[4], "attempt_no": 1, "carrier": "tmux", "state": "received",
+                                   "destination": "bot:example/worker", "received_bytes": 3,
+                                   "received_sha256": "sha256:" + "b" * 64}}], require_commit=True)
+    return ids
+
+
+def test_message_list_reads_as_one_line_per_message(active, monkeypatch, capsys):  # noqa: F811
+    root, _ = active
+    ids = _five(root)
+    _generated(monkeypatch, root, "worker")
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: timezone.utc)
+    before = _counts(root)
+    lines = _plain(capsys, root, *_HOUR)
+    assert lines == [
+        f"{ids[0]}\t2026-09-28 11:50 UTC\tmanager\tworker\ttask_request\treceived\tdelivered",
+        f"{ids[1]}\t2026-09-28 11:40 UTC\tworker\tmanager\treport\tno_history\tunconfirmed",
+        f"{ids[2]}\t2026-09-28 11:30 UTC\tworker\thuman:sam\tanswer\tnot_applicable\tnot_applicable",
+        f"{ids[3]}\t2026-09-28 11:20 UTC\tother/worker\tworker\tchat\tmissing\tunknown",
+        f"{ids[4]}\t2026-09-28 11:10 UTC\tother/manager\tworker\tchat\treceived\ttruncated",
+        "Messages on this page: 5, since 2026-09-28 11:00 UTC until 2026-09-28 12:00 UTC. This is the last page."]
+    assert "private message body" not in "\n".join(lines)
+    # One digit of a second: the query takes it, and Python 3.10 alone would not.
+    assert _plain(capsys, root, "--since", "1h", "--until", "2026-09-28T12:00:00.5Z") == lines
+    assert _counts(root) == before
+
+
+def test_message_list_not_arrived_is_asked_before_paging(active, monkeypatch, capsys):  # noqa: F811
+    root, _ = active
+    ids = _five(root)
+    _generated(monkeypatch, root, "worker")
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: timezone.utc)
+    # To a bot with no receipt on record: not the person's, and not the one that arrived short.
+    assert _listed(capsys, root, *_HOUR, "--not-arrived") == ([ids[1], ids[3]], None)
+    first, cursor = _listed(capsys, root, *_HOUR, "--not-arrived", "--limit", "1")
+    assert first == [ids[1]] and cursor
+    assert _listed(capsys, root, *_HOUR, "--not-arrived", "--limit", "1", "--cursor", cursor) == ([ids[3]], None)
+    refused = _call(capsys, root, "list", *_HOUR, "--cursor", cursor, expected=2)
+    assert refused["error"]["code"] == "invalid_argument"
+    lines = _plain(capsys, root, *_HOUR, "--not-arrived", "--limit", "1")
+    assert lines[0].startswith(ids[1] + "\t") and lines[1:] == [
+        "Messages on this page: 1, since 2026-09-28 11:00 UTC until 2026-09-28 12:00 UTC. "
+        "The list goes on: --cursor continues it.", f"next_cursor: {cursor}"]
+
+
+def test_message_list_takes_the_last_day_when_no_time_is_given(active, monkeypatch, capsys):  # noqa: F811
+    root, _ = active
+    now = datetime.now(timezone.utc)
+    parties = {"sender": "bot:example/manager", "recipient": "bot:example/worker"}
+    recent = _communication(root, 1, occurred_at=(now - timedelta(hours=23)).isoformat(), **parties)
+    _communication(root, 2, occurred_at=(now - timedelta(hours=25)).isoformat(), **parties)
+    _generated(monkeypatch, root, "worker")
+    assert _listed(capsys, root) == ([recent], None)
+    line, summary = _plain(capsys, root)
+    assert line.startswith(recent + "\t")
+    assert summary.startswith("Messages on this page: 1, since ") and summary.endswith(". This is the last page.")
+    empty, = _plain(capsys, root, "--from", "worker")
+    assert empty.startswith("Messages on this page: 0, since ") and empty.endswith(". This is the last page.")
+
+
+def test_message_list_words_a_queued_proof_as_receipt_does(active, monkeypatch, capsys):  # noqa: F811
+    from claudlobby.message_queries import QueuedProof
+
+    root, _ = active
+    _communication(root, 1, sender="bot:example/manager", recipient="bot:example/worker",
+                   occurred_at="2026-09-28T11:30:00Z")
+    _generated(monkeypatch, root, "worker")
+    monkeypatch.setattr("claudlobby.message_queries.queued_transmission_proof",
+                        lambda *args, **kwargs: QueuedProof("pending"))
+    assert _plain(capsys, root, *_HOUR)[0].endswith("\tunavailable\tunknown")
+    item, = _call(capsys, root, "list", *_HOUR)["data"]["items"]
+    assert item["receipt_observation"] == "pending"  # --json keeps its own word
+
+
+def test_message_list_json_keeps_its_fields(active, monkeypatch, capsys):  # noqa: F811
+    root, _ = active
+    _five(root)
+    _generated(monkeypatch, root, "worker")
+    assert main(["--root", str(root), "message", "list", "--json", *_HOUR]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert "since_at" not in data and {"items", "next_cursor", "source_revision"} <= set(data)
+    assert set(data["items"][0]) == {
+        "message_id", "occurred_at", "sender", "destination", "message_class", "reply_to_message_id",
+        "receipt_observation", "integrity_verdict", "received_at"}
+
+
+def test_message_list_at_the_first_day_of_the_calendar_reads_as_lines(active, monkeypatch, capsys):  # noqa: F811
+    """A zone behind UTC has no time for that day, so it is written in UTC."""
+    root, _ = active
+    first = _communication(root, 1, sender="bot:other/worker", recipient="bot:example/worker",
+                           occurred_at="0001-01-01T00:00:00Z")
+    _generated(monkeypatch, root, "worker")
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: timezone(timedelta(hours=-5), "EST"))
+    line, summary = _plain(capsys, root, "--since", "0001-01-01T00:00:00Z", "--until", "0001-01-02T00:00:00Z")
+    # A year below 1000 is written with or without its zeros, as the system writes it.
+    assert re.match(rf"{first}\t0*1-01-01 00:00 UTC\t", line)
+    assert re.search(r"since 0*1-01-01 00:00 UTC until 0*1-01-01 19:00 EST\.", summary)
+
+
+def test_message_list_help_names_the_columns_in_order(capsys):
+    try:
+        status = main(["message", "list", "--help"])
+    except SystemExit as ended:
+        status = ended.code
+    words = " ".join(capsys.readouterr().out.split())
+    assert status == 0
+    assert "ID, time, from, to, kind, receipt observation, integrity verdict" in words
