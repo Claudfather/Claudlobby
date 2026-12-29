@@ -658,9 +658,10 @@ _YARN_NOT_A_JOB = {"why", "info", "list", "ls", "config", "cache", "remove", "de
 #: A type check or a lint (#2043): tools, and package scripts, each also with ``:`` and more after it.
 _CHECKS = {"tsc", "vue-tsc", "eslint"}
 _CHECK_SCRIPTS = ("lint", "typecheck", "type-check", "check-types")
-#: The options with which one of them checks nothing: a watcher never ends, the others answer a
-#: question or set a project up. Without their dashes and in small letters, as tsc reads its own.
-_NO_CHECK = {"watch", "w", "version", "v", "help", "h", "init", "showconfig", "print-config"}
+#: The options with which one of them checks nothing: a watcher or a server never ends, the others
+#: answer a question or set a project up. Without their dashes and in small letters, as tsc reads its own.
+_NO_CHECK = {"watch", "w", "inspect-config", "mcp", "lsp", "api", "version", "v", "help", "h", "?",
+             "env-info", "showconfig", "print-config", "init"}
 _PIP_VALUE = {"--log", "--proxy", "--timeout", "--retries", "--cache-dir", "--python"}
 _UV_VALUE = {"--project", "--directory", "--python", "-p", "--config-file",
              "--cache-dir", "--color", "--index", "--default-index", "--index-url"}
