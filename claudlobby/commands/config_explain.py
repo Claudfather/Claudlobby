@@ -90,7 +90,11 @@ def dispatch(args) -> CommandOutput:
     try:
         register = build(context.fleet, paths, bot=bot, key=args.key)
     except KeyError as exc:
-        raise CommandFailure("not_found", "key is neither declared nor assigned in the resolved tiers") from exc
+        under = (context.merged_defaults or {}).get("env")
+        hint = ("defaults.env gives a bot nothing; put it under the bot's env:"
+                if isinstance(under, dict) and args.key in under else None)
+        raise CommandFailure("not_found", "key is neither declared nor assigned in the resolved tiers",
+                             hint=hint) from exc
     except ResolverUnavailable as exc:
         raise CommandFailure("unavailable", "environment tier resolver is unavailable",
                              hint="inspect claudlobby host env tiers --help") from exc

@@ -372,3 +372,71 @@ def test_config_explain_claudna_mapping(world, capsys, monkeypatch):
     )
     assert main([*argv, "bot.nonesuch.x", "--bot", "solo"]) == 3
     assert "configuration key is not a declared model field" in capsys.readouterr().out
+
+
+def _explain(world, capsys, monkeypatch, *args, stanza="", defaults="", levels=None):
+    """`config explain` on the made-up fleet, with *stanza* as the bot's own lines. Returns rc, JSON, text."""
+    _fleet, paths, fleet_dir, home = world
+    monkeypatch.setattr("claudlobby.context.resolve_paths", lambda **_kwargs: paths)
+    (fleet_dir / "fleet.yaml").write_text(
+        FLEET.replace("    mcp: [github]\n", "    mcp: [github]\n" + defaults)
+        + stanza + "    other:\n      expertise: [x]\n")
+    where = {"host": home, "fleet": fleet_dir, "bot": paths.bot_runtime("solo")}
+    for level, text in (levels or {}).items():
+        (where[level] / ".env").write_text(text)
+    rc = main(["--root", str(paths.root), "--fleet", "acme", "--json", "config", "explain", *args])
+    out = capsys.readouterr()
+    assert "private" not in out.out + out.err
+    return rc, json.loads(out.out), out.out
+
+
+OWN = "      env: {OWN_SETTING: private-own, GITHUB_PAT: private-pat}\n      secret_files: {KEY_FILE: private/key}\n"
+
+
+@pytest.mark.parametrize("name,part", [("OWN_SETTING", "env"), ("KEY_FILE", "secret_files")])
+def test_config_explain_reads_what_the_bots_own_stanza_gives_it(world, capsys, monkeypatch, name, part):
+    rc, got, _ = _explain(world, capsys, monkeypatch, name, "--bot", "solo", stanza=OWN)
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"]) == (0, "SET", part)
+
+
+def test_config_explain_names_the_bots_own_value_over_a_level_file(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo", stanza=OWN,
+                          levels={"fleet": "export GITHUB_PAT=private-fleet\n"})
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"], row["shadowed"]) == (0, "SET", "env", ["fleet"])
+
+
+@pytest.mark.parametrize("part,written", [("env", '{GITHUB_PAT: ""}'), ("env", "{GITHUB_PAT: }"),
+                                          ("secret_files", '{GITHUB_PAT: ""}')])
+def test_config_explain_a_blank_written_in_fleet_yaml_reads_blanked_and_passes(world, capsys, monkeypatch,
+                                                                              part, written):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo",
+                          stanza=f"      {part}: {written}\n", levels={"fleet": "export GITHUB_PAT=private-fleet\n"})
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"], row["blanked"]) == (0, "BLANKED", part, ["fleet"])
+
+
+def test_config_explain_a_blank_from_a_level_file_still_fails(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo",
+                          levels={"fleet": "export GITHUB_PAT=private-fleet\n", "bot": "export GITHUB_PAT=\n"})
+    assert rc != 0 and got["error"]["code"] == "conflict"
+
+
+def test_config_explain_a_blanked_level_that_the_bots_env_fills_reads_set(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo", stanza=OWN,
+                          levels={"host": "export GITHUB_PAT=private-host\n", "fleet": "export GITHUB_PAT=\n"})
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"]) == (0, "SET", "env")
+
+
+def test_config_explain_without_a_bot_names_the_bots_that_set_a_key(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "OWN_SETTING", stanza=OWN)
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["set_by_bots"]) == (0, "UNSET", ["solo"])
+
+
+def test_config_explain_says_that_defaults_env_gives_a_bot_nothing(world, capsys, monkeypatch):
+    rc, got, out = _explain(world, capsys, monkeypatch, "FROM_DEFAULTS", "--bot", "solo",
+                            defaults="    env: {FROM_DEFAULTS: private-default}\n")
+    assert rc == 3 and got["error"]["code"] == "not_found" and "defaults.env" in out
