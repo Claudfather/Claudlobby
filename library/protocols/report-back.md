@@ -59,7 +59,11 @@ For example: `--summary "Request changes on #943: two search checks fail; eviden
 routes the decision without pasting the entire review into the manager's
 notification.
 
-**Where the detail goes:** an address your manager can open — the PR or issue comment (on a public repo, no business names or secrets), a doc in the fleet's `shared/` or a vault note, or the pushed branch. Never your own `data/` or anything else in your bot directory: your manager cannot open it, so it is only for your scratch. Put it somewhere addressable *first*, then cite the address. If it has no address yet, that is what to fix — not the wording.
+**Where the detail goes.** For routine results, progress, retries and reviews, reuse the existing task, PR, issue or pushed commit that holds the full evidence. Verify it is an address your manager can open. Never your own `data/` or anything else in your bot directory. Do not create a shared file or vault note just to report a result.
+
+If evidence is missing or inaccessible, report the gap and ask for an authorized destination. Do not compress until your manager can read the full evidence. Never publish externally without permission. Keep business names and secrets off public repos.
+
+When work needs an ongoing plan, update its status and next step in place at one stable address. If a lesson applies beyond this task and a vault is connected, look up the topic first. Use `claudron capture` to save new knowledge as a typed draft. Require human review before promotion.
 
 **Never truncate these to fit:** the blocker itself in `--reason`, verbatim
 error output, and any substitution of the instrument or method from what was
