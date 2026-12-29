@@ -27,6 +27,8 @@ from tests.fixtures.current_runtime import current_runtime as cold  # noqa: F401
 from tests.fixtures.fake_provider import fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY, OLD_KEY, Crew, _set
 from tests.test_connector_keys import _events, crew  # noqa: F401 - a fixture
+from tests.test_connector_link import _settings, keys  # noqa: F401 - a fixture
+from tests.test_github_window import CODE, UNUSED, Maker
 from tests.test_plane_owner_messages import active, native_owner_gateway  # noqa: F401 - fixtures
 
 ENTRY = """import sys
@@ -55,14 +57,14 @@ def child(root: str, *, folder: str, base: str | None = None, forget: float | No
     if base:
         Crew(Path(folder), base, _set, os.environ.__setitem__)
     else:
-        import_module("claudlobby.key_window").KeyWindow = Slow
+        import_module("claudlobby.key_window").KeyWindow = import_module("claudlobby.github_window").GithubWindow = Slow
     if forget is not None:
         key_process.FORGET_AFTER_S = forget
     key_process.main(root)
 
 
 class Slow:
-    def __init__(self, root, fleet, *, bot, key, say, leave):
+    def __init__(self, root, fleet, *, say, leave, **_row):
         self.folder, self.say, self.leave = root, say, leave
         self.is_done, self.state = False, {"state": "found", "number": 1}
 
@@ -100,6 +102,11 @@ class Slow:
             restarted.append(bot)
         (self.folder / "saved").write_text(json.dumps(restarted))
         return {"state": "saved", "restarted": restarted}
+
+    def made(self, **given) -> dict:
+        return self.save(1)
+
+    keep = look = made
 
 
 # --- what a test does ------------------------------------------------------------------
@@ -153,9 +160,9 @@ class Held:
 def start(tmp_path, monkeypatch):
     made: list[Held] = []
 
-    def begin(root: Path = tmp_path, **given) -> Held:
+    def begin(root: Path = tmp_path, link: str | None = None, **given) -> Held:
         monkeypatch.setattr(key_process, "_ENTRY", ENTRY.replace("{given!r}", repr({"folder": str(tmp_path), **given})))
-        made.append(Held(tmp_path, KeyProcess(root, fleet=FLEET, key=None if given.get("base") else KEY)))
+        made.append(Held(tmp_path, KeyProcess(root, fleet=FLEET, link=link, key=None if given.get("base") else KEY)))
         return made[-1]
 
     yield begin
@@ -183,6 +190,19 @@ def test_a_key_goes_from_the_pipe_to_the_file_and_the_process_is_gone(crew, team
     assert read(crew.level)[KEY] == NEW_KEY
     said = json.dumps([told, held.process._process.args, _events(crew)])
     assert [key for key in (NEW_KEY, OLD_KEY) if key in said] == []
+
+
+def test_a_new_app_goes_from_github_to_the_file_and_the_process_is_gone(crew, start, fake, keys, tmp_path):  # noqa: F811
+    github = Maker(fake, keys, tmp_path)
+    crew.paths.fleet_yaml.write_text(_settings())
+    held = start(crew.root, base=fake.base, link="github")
+    told = [held.go_through("open"), held.go_through("go", account="acme"), held.go_through("made", code=CODE, account="acme")]
+    github.installations = [github.on("acme")]
+    told.append(held.go_through("look"))
+    assert [state["state"] for state in told] == ["ready", "go", "waits", "linked"] and held.ended() == told[-1]
+    assert read(crew.level)["GITHUB_APP_INSTALLATION_ID"] == "777"
+    said = json.dumps([told, held.process._process.args])
+    assert [one for one in (CODE, *UNUSED.values(), *github.pem.splitlines()[1:-1]) if one in said] == []
 
 
 def test_it_asks_anew_for_each_step_whether_it_may_and_holds_that_no_longer(crew, team):  # noqa: F811
@@ -244,6 +264,16 @@ def test_an_end_never_cuts_off_a_save(start, how, restarted):
     held.go("write", "writer", "tester")
     assert held.ended() == {"state": "saved", "restarted": restarted}
     assert held.restarted == restarted
+
+
+@pytest.mark.parametrize("step, given", [("made", {"code": "made-up", "account": "acme"}), ("keep", {}), ("look", {})])
+def test_what_github_gave_is_saved_whoever_closes_the_window(start, step, given):
+    held = start(link="github")
+    held.process.ask(step, **given)
+    held.began("write")
+    held.process.end()
+    held.go("write", "writer", "tester")
+    assert held.ended()["state"] == "saved"
 
 
 def test_a_restart_that_has_begun_ends_before_the_process_does(start):

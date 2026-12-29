@@ -56,20 +56,81 @@ class _Checked:
     facts: list
 
 
-class KeyWindow:
+class Window:
+    """What this window and that for GitHub (``github_window``) do alike: a state for the page whatever a step comes to, and the
+    restarts after a save."""
+
+    #: The command that says more, once a step went wrong in a way that has no words here.
+    says_more = "connector keys list"
+
+    def __init__(self, root: Path, fleet: str, say: Callable[[dict], None], leave: Callable[[], bool]):
+        self.root, self.fleet = root, fleet
+        self._say, self._is_leaving = say, leave
+        #: The step that the page is at.
+        self.state: dict = {}
+        #: Whether nothing typed or fetched is needed any more.
+        self.is_done = False
+        self._number = 0
+        self._forget()
+
+    def _forget(self) -> None:
+        """Drop what only the steps so far were about."""
+
+    @property
+    def _is_saved(self) -> bool:
+        return self.is_done
+
+    def _step(self, step: Callable[[], dict], failed: str = "refused") -> dict:
+        """The state after ``step``, whatever happened in it."""
+        try:
+            self.state = step()
+        except _Refused as exc:
+            self._forget()
+            self.state = {"state": failed, "left": exc.left}
+        except Exception as exc:  # noqa: BLE001 - the page has to hear that it went wrong
+            self._forget()
+            self.state = {"state": failed if isinstance(exc, CommandFailure) else "failed"} | self._in_words(exc)
+        self.state |= {"number": self._number, "is_saved": self._is_saved}
+        return self.state
+
+    def _in_words(self, exc: Exception) -> dict:
+        """Of an error that is not in our own words the page gets the kind, or what the system calls it: its text can hold a
+        value."""
+        if isinstance(exc, CommandFailure):
+            return {"why": str(exc), "hint": exc.error.hint if isinstance(exc.error.hint, str) else None}
+        why = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
+        return {"why": why, "hint": f"claudlobby --fleet {self.fleet} {self.says_more}"}
+
+    def _tell(self, state: str, **more: str) -> None:
+        """How far a step is that is still under way."""
+        self._say({"state": state, **more, "number": self._number, "is_saved": self._is_saved})
+
+    def _refuse_a_file_of_all_teams(self, reading, command: str) -> None:
+        if reading.of_all_teams and [team.fleet.name for team in connector_changes._sessions(self.root)[0]] != [self.fleet]:
+            raise CommandFailure("conflict", "every team of this computer reads the file that this is saved in, so it is for the "
+                                             "command", hint=command)
+
+    def _restart_the_bots(self, changes: KeyChanges) -> None:
+        """Restart the bots that use one of the keys, one after another, for as long as somebody wants that."""
+        changes.look()
+        for bot in _to_restart(changes)["now"]:
+            if self._is_leaving():
+                break
+            changes.look()  # the one before can have taken minutes, and a bot can start or be stopped in them
+            if bot in _to_restart(changes)["now"]:
+                self._tell("restarting", bot=bot)
+                changes.restart(bot)
+        changes.look()
+
+
+class KeyWindow(Window):
     """One window: for ``key`` alone and what is tested with it, or for any key of the team, or of ``bot`` alone. ``say`` gets
     a state while a step is still under way, and ``leave`` says that no further restart is to begin."""
 
     def __init__(self, root: Path, fleet: str, *, bot: str | None = None, key: str | None = None,
                  say: Callable[[dict], None] = lambda state: None, leave: Callable[[], bool] = lambda: False):
-        self.root, self.fleet, self.bot, self.key = root, fleet, bot, key
-        self._say, self._is_leaving = say, leave
-        #: The step that the page is at.
-        self.state: dict = {}
-        #: Whether the last step wrote the keys, or found them saved, so that nothing typed is needed any more.
-        self.is_done = False
-        self._number = 0
-        self._forget()
+        self.bot, self.key = bot, key
+        super().__init__(root, fleet, say, leave)
 
     def _forget(self) -> None:
         self._values: dict[str, str] = {}
@@ -175,28 +236,6 @@ class KeyWindow:
 
     # --- how they go -----------------------------------------------------------------
 
-    def _step(self, step: Callable[[], dict], failed: str = "refused") -> dict:
-        """The state after ``step``, whatever happened in it. Of an error that is not in our own words the page gets
-        the kind, or what the system calls it: its text can hold a value. The command that lists the keys says more of it."""
-        try:
-            self.state = step()
-        except _Refused as exc:
-            self._forget()
-            self.state = {"state": failed, "left": exc.left}
-        except CommandFailure as exc:
-            self._forget()
-            self.state = {"state": failed, "why": str(exc), "hint": exc.error.hint if isinstance(exc.error.hint, str) else None}
-        except Exception as exc:  # noqa: BLE001 - the page has to hear that it went wrong
-            self._forget()
-            why = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
-            self.state = {"state": "failed", "why": why, "hint": f"claudlobby --fleet {self.fleet} connector keys list"}
-        self.state |= {"number": self._number, "is_saved": self.is_done}
-        return self.state
-
-    def _tell(self, state: str, **more: str) -> None:
-        """How far a step is that is still under way."""
-        self._say({"state": state, **more, "number": self._number, "is_saved": self.is_done})
-
     def _is_at(self, number: int, *states: str) -> bool:
         return self.state.get("state") in states and number == self._number
 
@@ -204,9 +243,7 @@ class KeyWindow:
         """What can be typed here, each as a change without a value yet: the window's key first, with what its test needs too,
         or each of ``names`` that a bot uses, or every key."""
         self._reading = reading = read_for(root=self.root, fleet=self.fleet, names=[self.key] if self.key else [], bot=self.bot)
-        if reading.of_all_teams and [team.fleet.name for team in connector_changes._sessions(self.root)[0]] != [self.fleet]:
-            raise CommandFailure("conflict", "every team of this computer reads the file that this is saved in, so it is for the "
-                                             "command", hint=self._command(self.key or "NAME"))
+        self._refuse_a_file_of_all_teams(reading, self._command(self.key or "NAME"))
         uses = {name for bot, uses in reading.uses.items() if self.bot in (None, bot) for name in uses}
         if self.key is None:
             return [_set_change(reading, name) for name in (sorted(uses) if names is None else names) if name in uses]
@@ -339,15 +376,7 @@ class KeyWindow:
 
     def _restart(self, changes: KeyChanges) -> dict:
         """Restart the bots that use one of the keys, and say how each stands then."""
-        changes.look()
-        for bot in _to_restart(changes)["now"]:
-            if self._is_leaving():
-                break
-            changes.look()  # the one before can have taken minutes, and a bot can start or be stopped in them
-            if bot in _to_restart(changes)["now"]:
-                self._tell("restarting", bot=bot)
-                changes.restart(bot)
-        changes.look()
+        self._restart_the_bots(changes)
         done = {"state": "saved", "left": self._left, "restarts": _to_restart(changes),
                 "keys": [self._row(one, {}) | _after(one) for one in changes.keys]}
         self._forget()

@@ -175,8 +175,8 @@ def test_the_window_hands_each_step_to_its_process(service):
 def test_the_steps_are_those_of_the_window_with_what_each_takes():
     assert {name: [*takes] for name, takes in key_page.STEPS.items()} == {
         name: [*inspect.signature(getattr(KeyWindow, name)).parameters][1:] for name in vars(KeyWindow) if not name.startswith("_")}
-    # What the app names can't say that the process is admitted.
-    assert {*inspect.signature(KeyProcess).parameters} - {*Row._fields} == {"root", "is_admitted"}
+    # What the app names can't say that the process is admitted, or open the window for GitHub, which has no page yet.
+    assert {*inspect.signature(KeyProcess).parameters} - {*Row._fields} == {"root", "is_admitted", "link"}
 
 
 # --- who gets a pass ---------------------------------------------------------------------
