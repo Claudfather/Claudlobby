@@ -24,7 +24,8 @@ from typing import Literal, TYPE_CHECKING
 from .plane.db import connect_ro, db_file
 from .plane.ids import ID_PATTERNS
 from .plane.migrations import DowngradeError
-from .plane.queries import DELIVERY_STATUS_SQL, EVENT_OCCURRED_AT_SQL, RECEIPT_HISTORY_SQL
+from .plane.queries import (DELIVERY_STATUS_SQL, EVENT_OCCURRED_AT_SQL, MESSAGE_RECEIVED_SQL,
+                            RECEIPT_HISTORY_SQL)
 from .plane.queue_names import may_hold_transmission
 from .plane.queue_paths import scan_queue_dir, scan_spool, staged_dir, staged_payload
 from .plane.schema_state import PendingMigrationError, require_current_schema
@@ -166,16 +167,16 @@ class QueuedProof:
 _PAGE_DEADLINE_REACHED = QueuedProof("unavailable", "the page's receipt-check deadline was reached")
 
 
-def _queued_proof(value, message_id) -> bool:
+def _queued_proof(value, message_id, states=_SUBMISSION_PROOF) -> bool:
     if isinstance(value, list):
-        return any(_queued_proof(item, message_id) for item in value)
+        return any(_queued_proof(item, message_id, states) for item in value)
     if not isinstance(value, dict):
         return False
     payload = value.get("payload")
     if (value.get("event_type") == "transmission" and isinstance(payload, dict)
-            and payload.get("msg_id") == message_id and payload.get("state") in _SUBMISSION_PROOF):
+            and payload.get("msg_id") == message_id and payload.get("state") in states):
         return True
-    return any(_queued_proof(item, message_id) for item in value.values())
+    return any(_queued_proof(item, message_id, states) for item in value.values())
 
 
 def _queued_bytes(path: Path, limit: int) -> bytes | None:
@@ -221,7 +222,8 @@ def pending_transmission_proof(root: Path, message_id: str, *,
 
 
 def queued_transmission_proof(root: Path, message_id: str, *, written_after: float | None = None,
-                              probe_timeout: float = 0.5, deadline: float | None = None) -> QueuedProof:
+                              probe_timeout: float = 0.5, deadline: float | None = None,
+                              states: frozenset[str] = _SUBMISSION_PROOF) -> QueuedProof:
     """Submission/receiver proof for one message still awaiting Plane ingest.
 
     Bounded and read-only over the existing staged and spool queues: it never
@@ -248,6 +250,9 @@ def queued_transmission_proof(root: Path, message_id: str, *, written_after: flo
 
     A list page shares one monotonic deadline across its queue reads and
     daemon probes. An unfinished check leaves the receipt unavailable.
+
+    `states` names what counts as proof: either one, unless the caller asks for
+    the receiver's alone.
     """
     if deadline is not None and time.monotonic() >= deadline:
         return _PAGE_DEADLINE_REACHED
@@ -286,7 +291,7 @@ def queued_transmission_proof(root: Path, message_id: str, *, written_after: flo
                                               f" {_PENDING_BYTES} bytes a receipt check reads")
         try:
             value = json.loads(data)
-            found = needle in data and _queued_proof(value, message_id)
+            found = needle in data and _queued_proof(value, message_id, states)
         except ValueError:
             # A torn entry cannot establish irrelevance.
             return QueuedProof("unavailable", f"queued Plane entry {path.name} is not a whole batch"
@@ -554,7 +559,7 @@ def _day(instant, by):
         return instant[:10]
 
 
-def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit):
+def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit, not_arrived):
     conn.create_function("message_utc_key", 1, _utc_key, deterministic=True)
     # sort_at is a call into Python for each row. The plain day before it keeps that to the
     # rows near the window: an offset moves an instant by less than the day to spare on each
@@ -572,6 +577,9 @@ def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit):
         if value is not None:
             clauses.append(f"{column}=?")
             params.append(value)
+    if not_arrived:
+        # To a bot, with no receipt on record. Asked here, so that a page is filled with such messages.
+        clauses.extend(("substr(recipient_alias, 1, 4)='bot:'", f"NOT EXISTS ({MESSAGE_RECEIVED_SQL})"))
     if after is not None:
         clauses.append("(sort_at, msg_id) < (?, ?)")
         params.extend(after)
@@ -611,8 +619,11 @@ def _proof_state(proof, *, history, queued):
 
 def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, sender: str | None,
                   recipient: str | None, kind: str | None, limit: int, cursor: str | None,
-                  selection: dict) -> dict:
-    """List visible metadata, then observe delivery evidence for this page only."""
+                  selection: dict, not_arrived: bool = False) -> dict:
+    """List visible metadata, then observe delivery evidence for this page only.
+
+    ``since_at`` in the answer is the instant the window begins at, for the lines a person reads.
+    """
     from .plane.contracts import MESSAGE_CLASSES
 
     if not 1 <= limit <= 100:
@@ -620,14 +631,14 @@ def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, s
     if kind is not None and kind not in MESSAGE_CLASSES:
         raise MessageQueryError("--kind must name a recorded message class")
     scope = [str(ctx.root), ctx.host_uid, ctx.fleet_uid, ctx.caller.uid, selection,
-             since, until, sender, recipient, kind]
+             since, until, sender, recipient, kind, *(["not_arrived"] if not_arrived else [])]
     cursor_end, after = _list_cursor(cursor, scope)
     start, end = _list_window(since, until, cursor_end)
     if after is not None and (cursor_end != end or not start <= after[0] < end):
         raise MessageQueryError("message cursor falls outside the requested time window")
     with _snapshot(ctx) as conn:
         page = _list_rows(conn, ctx, start, end, after, _list_party(conn, ctx, sender),
-                          _list_party(conn, ctx, recipient), kind, limit)
+                          _list_party(conn, ctx, recipient), kind, limit, not_arrived)
         proofs = _delivery_proofs(conn, [row["msg_id"] for row, _, target in page[:limit]
                                          if target is not None and target.fleet_uid is not None])
     queued = {}
@@ -659,6 +670,8 @@ def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, s
                 elif queue_state == "absent" and target.uid not in histories:
                     histories[target.uid] = bool(conn.execute(RECEIPT_HISTORY_SQL, (message_id,)).fetchone()[0])
                 observation, verdict = _proof_state(proof, history=histories.get(target.uid), queued=queue_state)
+            if not_arrived and observation == "received":
+                continue  # its receipt was recorded after the page was read
             items.append({"message_id": message_id, "occurred_at": row["occurred_at"],
                           "sender": asdict(author), "destination": asdict(target) if target else None,
                           "message_class": row["message_class"], "reply_to_message_id": row["reply_to_msg_id"],
@@ -670,7 +683,7 @@ def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, s
         last = page[limit - 1][0]
         raw = json.dumps([1, scope, end, last["sort_at"], last["msg_id"]], separators=(",", ":")).encode()
         next_cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-    return {"items": items, "next_cursor": next_cursor}
+    return {"items": items, "next_cursor": next_cursor, "since_at": start}
 
 
 def _destination(conn, ctx, message, supplied):

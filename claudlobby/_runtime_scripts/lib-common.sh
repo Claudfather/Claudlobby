@@ -1929,7 +1929,7 @@ channel_refused_report() {
     mkdir -p "$bot_dir/data" 2>/dev/null || true
     printf '%s\n' "$key" > "$marker" 2>/dev/null || true
     emit_failure_alert "$(dirname "$bot_dir")" "channel_refused" \
-        "${bot_dir##*/} Telegram channel refused by Claude Code ($where): inbound messages never reach the session, while the poller and outbound replies keep working. Claude Code: \"${reason:-no reason given}\". The login refuses the plugin (its account or its org managed settings), so a restart on the same login comes up refused again; allow the plugin for that login." || true
+        "${bot_dir##*/} Telegram channel refused by Claude Code ($where): inbound messages never reach the session, while the poller and outbound replies keep working. Claude Code: \"${reason:-no reason given}\". The login refuses the plugin (its account or its org managed settings), so a restart on the same login comes up refused again; allow the plugin for that login." "${bot_dir##*/}" || true
 }
 
 # channel_refused_clear <bot_dir>
@@ -2048,7 +2048,7 @@ bridge_bringup_verify() {
                 printf '%s' "expected:no_token"
             else
                 emit_failure_alert "$bots_dir" "bridge_down" \
-                    "$bot_id Telegram bridge no_token at bring-up — token unset; escalate, cannot heal" || true
+                    "$bot_id Telegram bridge no_token at bring-up — token unset; escalate, cannot heal" "$bot_id" || true
                 printf '%s' "missing:no_token"
             fi ;;
         unknown)
@@ -2061,7 +2061,7 @@ bridge_bringup_verify() {
             mkdir -p "$bot_dir/data" 2>/dev/null || true
             : > "$marker" 2>/dev/null || true
             emit_failure_alert "$bots_dir" "bridge_down" \
-                "$bot_id Telegram bridge not ours at bring-up — a poller is up but owned by another session; inbound dark for THIS session until the holder exits" || true
+                "$bot_id Telegram bridge not ours at bring-up — a poller is up but owned by another session; inbound dark for THIS session until the holder exits" "$bot_id" || true
             printf '%s' "missing:not_mine" ;;
         *) # no_bridge (or an empty read) — a verified-dark bridge
             mkdir -p "$bot_dir/data" 2>/dev/null || true
@@ -2078,7 +2078,7 @@ bridge_bringup_verify() {
                 heal_note="inbound dark until restart, manager decides"
             fi
             emit_failure_alert "$bots_dir" "bridge_down" \
-                "$bot_id Telegram bridge down at bring-up — poller not delivering (tmux dispatch still works; $heal_note)" || true
+                "$bot_id Telegram bridge down at bring-up — poller not delivering (tmux dispatch still works; $heal_note)" "$bot_id" || true
             printf '%s' "missing:no_bridge" ;;
     esac
 }
@@ -5302,8 +5302,11 @@ episode_said() {
     _episode_write "$1"
 }
 
+# In a subshell: the bash 3.2 of macOS keeps a text that printf could not write, as on
+# a full disk, and puts it in front of what the next $( ) reads. A notice goes out right
+# after this: it would find no chat, or end with these digits.
 _episode_write() {
-    { printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT" > "$1.since"; } 2>/dev/null || true
+    { (printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT") > "$1.since"; } 2>/dev/null || true
 }
 
 # --- Debounced notification ---------------------------------------------------
@@ -5446,7 +5449,7 @@ debounce_notify() {
         # condition, so a failure neither aborts a set -e caller nor fires its
         # ERR trap.
         if "$notify_fn" "$message"; then
-            printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            (trap - ERR; printf '%s|%s' "$recipient" "$new_rearm") >"$marker"      # why so: _episode_write
             [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi
@@ -5617,13 +5620,20 @@ session_md_handoff_epoch() {
 # session resumes from. It asks the CLI's private
 # _handoff-files door, since a script cannot import the package a managed
 # installation loads from its source. Without CLAUDLOBBY_CLI, or with no answer
-# in 5 s (said on stderr), it prints <bot_dir>/.claude/session.md alone: the
-# one file these readers read before #2924.
+# in time (said on stderr), it prints <bot_dir>/.claude/session.md alone: the
+# one file these readers read before #2924. `watch` has 5 s. `resume` has 30: a
+# start asks it once, and that file may be the wrong one. A slow answer holds up
+# the start's own two prompts. A message waits for those 60 s at most, and the
+# start's wait for the channel uses the same 60 s (message_transport.py,
+# _await_start). `bot start --fresh` and `bot restart --fresh` of a bot with a
+# channel wait for them too, inside their ceiling (rolling-restart.sh,
+# rr_bot_ceiling).
 handoff_files() {
     local bot_dir="${2:?Usage: handoff_files watch|resume <bot_dir> [session_id]}"
-    local out="" line="" kept=""
+    local out="" line="" kept="" limit=5
+    if [ "$1" = resume ]; then limit=30; fi
     case "${CLAUDLOBBY_CLI:-}" in
-        /*) out="$(with_timeout 5 "$CLAUDLOBBY_CLI" _handoff-files "$@" || true)" ;;
+        /*) out="$(with_timeout "$limit" "$CLAUDLOBBY_CLI" _handoff-files "$@" || true)" ;;
     esac
     while IFS= read -r line; do
         case "$line" in
@@ -5751,7 +5761,11 @@ fresh_handoff_verdict() {
 # handoff's last_updated, else its mtime, is under RESUME_MAX_AGE_S (86400) old.
 # The handoff is the one the session this fresh one replaced saved (#2924):
 # handoff_files names that session's own file when it has one, else
-# .claude/session.md, which is also the file read with no session ID.
+# .claude/session.md, which is also the file read with no session ID. When it
+# got no answer, the log says so.
+# A handoff that is too old, or that no command can read, is a resume_skipped
+# event with the reason (#1638). No handoff records nothing: a new bot has none,
+# and `none` also stands for a file with no time to judge it by.
 # Exact continuation already holds the conversation and sends nothing. Success
 # is submission evidence only, never a completed resume.
 fresh_session_resume() {
@@ -5760,7 +5774,7 @@ fresh_session_resume() {
     local command="${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}"
     [ "$mode" = fresh ] || return 0
     if [ -n "$sid" ]; then
-        handoff="$(handoff_files resume "$bot_dir" "$sid" || true)"
+        handoff="$(handoff_files resume "$bot_dir" "$sid" 2>> "$log" || true)"
         handoff="${handoff%%$'\n'*}"
     fi
     fresh_handoff_verdict "$handoff" "$bot_dir"
@@ -5768,13 +5782,18 @@ fresh_session_resume() {
     if [ "$_FRESH_HANDOFF" = too_old ]; then
         printf '%s RESUME SKIP — fresh session; handoff older than %ss, starting clean\n' \
             "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
+        # 10#: a limit may be written with leading zeros, and JSON takes none.
+        emit_fleet_event resume_skipped startup \
+            "$(printf '{"reason":"too_old","handoff":"%s","age_s":%s,"limit_s":%s}' "$(json_escape "$handoff")" \
+                "$_FRESH_HANDOFF_AGE" "$((10#$_FRESH_HANDOFF_LIMIT))")" || true
         return 0
     fi
     if [ "$_FRESH_HANDOFF" = no_command ]; then
         printf '%s RESUME SKIP — fresh session and handoff, but no resume command [%s]; it stays at %s\n' \
             "$(ts_iso)" "$_SESSION_COMMAND_STATUS" "$handoff" >> "$log"
         emit_fleet_event resume_skipped startup \
-            "{\"reason\":\"$_SESSION_COMMAND_STATUS\",\"handoff\":\"$handoff\"}" || true
+            "$(printf '{"reason":"%s","handoff":"%s"}' "$(json_escape "$_SESSION_COMMAND_STATUS")" \
+                "$(json_escape "$handoff")")" || true
         return 0
     fi
     printf '%s RESUME — injecting resume command [%s; fresh session]: %s\n' \
@@ -5833,7 +5852,7 @@ _startup_send() {
 start_unread_alert() {
     [ -n "$_START_UNREAD" ] || return 0
     emit_failure_alert "$(dirname "$1")" "start_pane_unreadable" \
-        "${BOT_ID:-${1##*/}} was started, but its screen could not be read, so the start did not send $_START_UNREAD. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty prompt, write to the bot."
+        "${BOT_ID:-${1##*/}} was started, but its screen could not be read, so the start did not send $_START_UNREAD. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty prompt, write to the bot." "${BOT_ID:-${1##*/}}"
 }
 
 # Only a genuinely new native session receives the authored startup prompt.
@@ -6891,9 +6910,12 @@ service_is_active() {
 # worse than the false positives this predicate exists to remove.
 #
 # Budgeted against ONE PHASE, not the whole boot, which is why the composed boot
-# stagger cannot eat it (see the age read below): the ExecStart phase is bounded
-# by start-bot.sh's own RC_READY_TIMEOUT_S (90s default), so 300s is >3x headroom
-# and stays correct however long the host ladder grows. Matches the 300s default
+# stagger cannot eat it (see the age read below). In the ExecStart phase
+# start-bot.sh waits up to 200s for the channel with the package's defaults
+# (RC_READY_TIMEOUT_S, derived in boot.py) and, in a fresh session, up to 30s to
+# learn which handoff to judge. 300s holds both, without much to spare, since the
+# plugin steps, the start's two prompts and the channel check stand in the same
+# phase. How long the host ladder grows does not matter to it. Matches the 300s default
 # the bridge grace already uses. Override per-bot with KEEPALIVE_BOOT_GRACE_S
 # (documented in documentation/environment-variables.md).
 _BOOT_GRACE_S_DEFAULT=300
@@ -7551,10 +7573,11 @@ emit_script_error() {
     emit_fleet_event script_error lib "$data" "$bot_dir" "${bot_dir:+$(basename "$bot_dir")}"
 }
 
-# _emit_fleet_signal <bots_dir> <event_type> <reason> <ev_source> <WORD>
+# _emit_fleet_signal <bots_dir> <event_type> <reason> <ev_source> <WORD> [bot...]
 # Shared body for emit_failure_alert / emit_fleet_notice. It
 #   1. emits a fleet-observability event {type:<event_type>, source:<ev_source>,
-#      data.reason} on the plane, anchored on the fleet, and
+#      data.reason} on the plane, anchored on the fleet, with data.bots, a list, when the caller
+#      passes the bots its sentence names, and
 #   2. signals the fleet manager via a tmux nudge AND the Telegram channel
 #      (chat id resolved like fleet-pulse: env override, else the first bot that
 #      declares TELEGRAM_GROUP_CHAT_ID — falling back across every fleet on the
@@ -7632,6 +7655,19 @@ _emit_fleet_signal() {
     _ALERT_TG_EXIT=""
     _ALERT_TMUX_REACHED=0
     data=$(printf '{"reason":"%s"}' "$(json_escape "$reason")")
+    # The bots the sentence names, all of them or none: a part would read as the whole. None when a name
+    # is empty or would need escaping, and none past 4,000 characters, which stay under the 16,384 bytes
+    # the plane keeps of a row's details (FIELD_POLICY), whatever the letters. This starts no program and
+    # makes no file, so it cannot keep the alert from going out.
+    local _sig_bot _sig_bots=""
+    for _sig_bot in "${@:6}"; do
+        case "$_sig_bot" in "" | *[\"\\[:cntrl:]]*) _sig_bots=""; break ;; esac
+        _sig_bots="${_sig_bots:+$_sig_bots,}\"$_sig_bot\""
+    done
+    if [ -n "$_sig_bots" ]; then
+        _sig_bots="${data%\}},\"bots\":[$_sig_bots]}"
+        [ "${#_sig_bots}" -gt 4000 ] || data="$_sig_bots"
+    fi
     emit_fleet_event "$event_type" "$ev_source" "$data" "" fleet
 
     # manager tmux nudge (resolve from whichever bot declares MANAGER_TMUX) — on
@@ -7752,20 +7788,21 @@ _emit_fleet_signal() {
     return 0
 }
 
-# emit_failure_alert <bots_dir> <event_type> <reason>
+# emit_failure_alert <bots_dir> <event_type> <reason> [bot...]
+# Name after the sentence each bot that it is about, by its ID: the record keeps them as data.bots.
 # LOUD, never-silent path for actionable incident signals — conditions an
 # operator must act on (failed update, failed restart, disk/memory pressure).
 # Routine informational nudges use emit_fleet_notice instead.
 emit_failure_alert() {
-    _emit_fleet_signal "$1" "$2" "$3" "alert" "ALERT"
+    _emit_fleet_signal "$1" "$2" "$3" "alert" "ALERT" "${@:4}"
 }
 
-# emit_fleet_notice <bots_dir> <event_type> <message>
+# emit_fleet_notice <bots_dir> <event_type> <message> [bot...]
 # Informational sibling of emit_failure_alert: same channels, same durability,
 # but framed as a notice so routine nudges (e.g. notify-behind's "N commits
 # behind") never read as incidents or train operators to ignore FLEET ALERT.
 emit_fleet_notice() {
-    _emit_fleet_signal "$1" "$2" "$3" "notice" "NOTICE"
+    _emit_fleet_signal "$1" "$2" "$3" "notice" "NOTICE" "${@:4}"
 }
 
 # install_error_trap <bot_dir>

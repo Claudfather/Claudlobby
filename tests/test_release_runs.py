@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -18,13 +17,12 @@ REPO = Path(__file__).resolve().parents[1]
 RELEASE = yaml.safe_load((REPO / ".github/workflows/release-tests.yml").read_text())
 TESTS = yaml.safe_load((REPO / ".github/workflows/test.yml").read_text())
 SHA, OTHER, OLD = "a" * 40, "b" * 40, "c" * 40
-NOW = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
 OWN = 50
 LINK = "https://github.example/o/n/actions/runs/50"
 
 
-def _status(state, created="2026-12-24T01:00:00Z"):
-    return {"state": state, "created_at": created, "target_url": "run/40"}
+def _status(state):
+    return {"state": state, "target_url": "run/40"}
 
 
 class Hub:
@@ -59,7 +57,7 @@ class Hub:
 
 
 def _check(hub, commit=SHA, nightly=False, attempt=1):
-    return release_runs.check(hub, commit, nightly, OWN, attempt, "run/50", NOW)
+    return release_runs.check(hub, commit, nightly, OWN, attempt, "run/50")
 
 
 # --- before the tests ----------------------------------------------------------------------------
@@ -90,15 +88,10 @@ def test_the_first_run_of_a_commit_is_pending_with_its_link(before):
     assert (status[0], status[1], status[3], status[4]) == (SHA, "pending", "run/50", "release tests")
 
 
-@pytest.mark.parametrize("state,nightly,created,runs", [
-    ("success", False, "2026-12-01T00:00:00Z", False),
-    ("success", True, "2026-12-24T00:00:01Z", False),  # under twelve hours ago
-    ("success", True, "2026-12-24T00:00:00Z", True),
-    ("failure", False, "2026-12-24T11:00:00Z", True),
-    ("failure", True, "2026-12-24T11:00:00Z", True),
-])
-def test_a_commit_with_a_result_keeps_it_while_it_is_tested_again(state, nightly, created, runs):
-    hub = Hub(_status(state, created))
+@pytest.mark.parametrize("nightly", [False, True], ids=["release", "nightly"])
+@pytest.mark.parametrize("state,runs", [("success", False), ("failure", True)])
+def test_only_a_commit_that_has_not_passed_is_tested_again_and_it_keeps_its_result_meanwhile(state, runs, nightly):
+    hub = Hub(_status(state))
     assert _check(hub, nightly=nightly) is runs
     assert hub.written == []
 

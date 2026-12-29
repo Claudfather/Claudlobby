@@ -1,0 +1,3 @@
+### Changed — a run in the heavy-job slot has a time limit
+
+`heavy-slot.py run` now stops a job that is still running 150 minutes after its own start, as it stops one at the memory stop line: SIGTERM, then SIGKILL, exit status 79 and the row `heavy_slot_stopped`, with the line `max_minutes`. The wait in the queue does not count. A refused caller and `heavy-slot.py status` now read when the run is stopped at the latest. The operator can set another number, at most 1440, as `max_minutes` in `state/heavy-slot/run-lines`, once every installation that reads the file has this version: an older one refuses every plain run over a name it does not know. `stop = off` in that file turns the time limit off too. A render keeps its own limit.

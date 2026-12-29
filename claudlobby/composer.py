@@ -38,6 +38,7 @@ from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
 from .git_projects import commit_identity, commit_title
+from .installation import _SWAP_WAIT_S
 from .resources import selected_cli
 from .config import (
     GITHUB_APP_ENV_VARS,
@@ -94,6 +95,7 @@ from .supervision import build_supervision_spec, render_launchd_plist, render_sy
 from .runtime_admission import (
     RESIDENT_UNIT_PHASES, unit_systemd_command, unit_systemd_environment, wrap_unit_argv,
 )
+from .shown_text import has_hidden
 
 
 # ----------------------------------------------------------------------
@@ -1053,6 +1055,13 @@ def _bot_boot_policy(bot: BotConfig, fleet: FleetConfig) -> BootPolicy:
     )
 
 
+def effective_permission_mode(bot: BotConfig) -> str | None:
+    """None denotes the separate --dangerously-skip-permissions flag."""
+    if bot.permission_mode:
+        return bot.permission_mode
+    return None if bot.dangerously_skip_permissions else "acceptEdits"
+
+
 def _claude_flags(bot: BotConfig) -> list[str]:
     # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
     # CLAUDE_FLAGS verbatim and appends only --name <session>.
@@ -1061,18 +1070,8 @@ def _claude_flags(bot: BotConfig) -> list[str]:
         flags.append(f"--channels {ch}")
     if bot.remote_control:
         flags.append("--remote-control")
-    # Permission model, in precedence order:
-    #   1. explicit permission_mode always wins;
-    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
-    #   3. else the conservative default — acceptEdits auto-accepts edits while
-    #      still honoring the composed allow/deny lists (headless-safe, and unlike
-    #      dangerously-skip it does not bypass the cross-bot read isolation).
-    if bot.permission_mode:
-        flags.append(f"--permission-mode {bot.permission_mode}")
-    elif bot.dangerously_skip_permissions:
-        flags.append("--dangerously-skip-permissions")
-    else:
-        flags.append("--permission-mode acceptEdits")
+    mode = effective_permission_mode(bot)
+    flags.append(f"--permission-mode {mode}" if mode else "--dangerously-skip-permissions")
     if bot.model:
         flags.append(f"--model {bot.model}")
     if bot.effort:
@@ -1082,7 +1081,7 @@ def _claude_flags(bot: BotConfig) -> list[str]:
 
 
 def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
-                     *, cascade: dict | None = None, manifest_sha256: str | None = None) -> str:
+                     *, cascade: dict | None = None) -> str:
     """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
 
     ``cascade`` is the fleet's resolved ``.env`` tier cascade, threaded by
@@ -1178,14 +1177,9 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # #2145 §2.2: the doors derive the caller's session uid from its agent CLI's
     # session-id env; this names the agent CLI so they derive with the right rule.
     lines.append(f"export CLAUDLOBBY_AGENT_CLI={_shq(bot.agent_cli)}")
-    # #1722. The ONE provenance value that may live here, and only because it is
-    # CONTENT-derived: it changes exactly when fleet.yaml changes, which is
-    # exactly when `generate` would legitimately rewrite bot.conf anyway. So
-    # `diff` reporting it is the truth, never phantom drift. Everything volatile
-    # (the compose instant, the commit id, the checkout state) stays in
-    # composed.json, which diff does not compare as text.
-    manifest_sha256 = manifest_sha256 if manifest_sha256 is not None else _sha256_file(paths.fleet_yaml)
-    lines.append(f"export FLEET_MANIFEST_SHA256={_shq(manifest_sha256 or '')}")
+    # Nothing here says which fleet.yaml this file came from: composed.json does. A hash of the
+    # whole file would change every bot's bot.conf with any edit, and so restart bots that the
+    # edit doesn't touch (`stays_up`).
     lines.append(f"export SERVICE_PREFIX={_shq(fleet.service_prefix)}")
     # Pin the tmux tmpdir so `tmux -L <socket>` resolves to the same server in
     # every bot process (start parent, session, watchdog, cross-socket peers) —
@@ -2156,7 +2150,40 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
         lines.append("- **Direct reports (organizational):**")
         for mid in bot.manages:
             lines.append(f"  - {_ref(mid)}")
+
+    # The names that a person typed. They come last and by their own rules: a name is any text on one line,
+    # also in a file that nobody checked, and here it is a name and nothing else.
+    said = [line for line in (
+        name_line(f"You (`{bot.bot_id}`)", bot.display_name), name_line(f"This team (`{fleet.name}`)", fleet.display_name),
+        *(name_line(f"`{bot_id}`", other.display_name) for bot_id, other in fleet.bots.items() if bot_id != bot.bot_id),
+    ) if line]
+    if said:
+        lines.extend((NAMES_SAID, *said))
     return "\n".join(lines)
+
+
+#: What stands above the names that a person typed.
+NAMES_SAID = ("- **What people call you all:** People see the names below. Use them when you write to a person, "
+              "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
+              "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
+
+
+def name_line(whose: str, name: str | None) -> str | None:
+    """The line there for one typed name; None where nobody typed one, or nothing of it is left to say."""
+    plain = _plain_name(name)
+    return f"  - {whose}: {plain}" if plain else None
+
+
+#: What means something in Markdown, in HTML or to Claude Code inside a line.
+_NAME_SIGNS = frozenset("`*_~[]<>\\|@{};")
+
+
+def _plain_name(name: str | None) -> str:
+    """A typed name as plain words on one line: each sign of markup, line break or hidden character is a space.
+
+    The joiners that emoji and some scripts need stay, wherever they stand."""
+    kept = (" " if char in _NAME_SIGNS or has_hidden(f"a{char}a") else char for char in name or "")
+    return " ".join("".join(kept).split())
 
 
 # ----------------------------------------------------------------------
@@ -2582,6 +2609,11 @@ def _compose_hooks(hooks: dict[str, list[dict[str, Any]]]) -> dict[str, list]:
 # per-boot hook p95 measures (R3-F1 correction: measure-then-gate — if p95
 # approaches this, the held #1123 lazy-import branch lands before arming).
 BRIEF_HOOK_TIMEOUT_S = 10
+
+#: Seconds for the hook that notes which conversation a bot is in. It is a claudlobby command, so it can have to wait while
+#: a change of a team puts its files in place. Cut off then, a bot that has just cleared its conversation would go back to
+#: the one before at its next start.
+_CAPTURE_HOOK_TIMEOUT_S = _SWAP_WAIT_S + 15
 
 #: The heavy-job slot's PreToolUse hook (#1686), composed for a bot that set
 #: `heavy_slot: true` and for no other. Its script and the wrapper it inserts
@@ -3539,7 +3571,7 @@ def compose_settings_local(
         bot_hooks = {key: list(value) for key, value in bot_hooks.items()}
         capture = shlex.join([str(installation.cli), "--root", str(paths.root), "_native-session", "capture",
                               str(bot_dir), f"{fleet.service_prefix}.{bot.bot_id}", _TMUX_TMPDIR])
-        bot_hooks.setdefault("SessionStart", []).append({"command": capture, "timeout": 10})
+        bot_hooks.setdefault("SessionStart", []).append({"command": capture, "timeout": _CAPTURE_HOOK_TIMEOUT_S})
     hooks = _compose_hooks(bot_hooks)
     # No vault, no hooks: an explicit `claudron_session_loop: true` with no
     # `claudron_vault_path` has no address to render. The engine refuses to
@@ -3706,7 +3738,6 @@ def render_bot_files(
     *,
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
-    manifest_sha256: str | None = None,
     published=None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
@@ -3732,8 +3763,7 @@ def render_bot_files(
     files: dict[str, RenderedFile | None] = {
         "CLAUDE.md": RenderedFile(compose_claude_md(bot, fleet, paths)),
         ".mcp.json": RenderedFile(json.dumps(mcp, indent=2) + "\n"),
-        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade,
-                                                  manifest_sha256=manifest_sha256)),
+        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
             compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"]), published=published),
             indent=2,

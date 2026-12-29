@@ -91,13 +91,20 @@ def _words(event) -> dict:
     return detail if isinstance(detail, dict) else {}
 
 
+def words_of(event) -> tuple[str | None, str]:
+    """The words an event was recorded with, and whether they are there: "captured", "withheld" or "missing"."""
+    detail = _words(event)
+    # A report gives a summary, or a reason when it failed or is blocked; taking work back gives a reason.
+    text = next((detail[key] for key in ("summary", "reason") if isinstance(detail.get(key), str)), None)
+    # The task commands never record these without words, so theirs were kept private. Anybody else's may have been
+    # kept private or never given: nothing says which.
+    return text, "captured" if text is not None else "withheld" if event.emitter == TASK_EMITTER else "missing"
+
+
 def _result(conn, event) -> dict:
     """The words and the links the task was ended with. None is "can't be shown", never "there were none"."""
     detail = _words(event)
-    # A report that ends work gives a summary, or a reason when it failed; taking work back gives a reason.
-    text = next((detail[key] for key in ("summary", "reason") if isinstance(detail.get(key), str)), None)
-    # The task commands never end work without words, so theirs were kept private. Anybody else's may have been
-    # kept private or never given: nothing says which.
+    text, state = words_of(event)
     owned = event.emitter == TASK_EMITTER
     links = {"pr_url": detail.get("pr_url"), "pr_role": detail.get("pr_role"), "artifacts": None, "issues": None}
     if owned and (event.source_ref or "").startswith("report:"):
@@ -106,8 +113,7 @@ def _result(conn, event) -> dict:
         report = decode_report_body(row[0], privacy=row[1], truncated=bool(row[2])).payload if row else None
         if report is not None:
             links.update(artifacts=list(report.artifacts), issues=list(report.issues))
-    return {"summary": shortened(text, SUMMARY),
-            "summary_state": "captured" if text is not None else "withheld" if owned else "missing", "links": links}
+    return {"summary": shortened(text, SUMMARY), "summary_state": state, "links": links}
 
 
 def _checkers(conn, teams: set[str], known: Mapping[str, Collection[str]]) -> dict[str, dict[str, str]]:

@@ -88,8 +88,6 @@ def commands(report):
 
 def accepted(command):
     """The CLI takes this command as printed; an unknown verb or option ends in SystemExit."""
-    if command == APPLY_SETTINGS:  # the launcher gives `host update apply` to the updater, not this parser
-        return
     parser = argparse.ArgumentParser(prog="claudlobby")
     parser.add_argument("--fleet")
     register_subparsers(parser.add_subparsers(dest="cmd", required=True))
@@ -168,7 +166,7 @@ def test_a_bot_whose_settings_file_is_gone_gets_the_update_that_writes_it(tmp_pa
     (estate.bot_dir("worker") / "bot.conf").unlink()
     estate.state("worker", _UNENROLLED)
     report = estate.report()
-    assert commands(report) == ["claudlobby host update apply"]
+    assert commands(report) == ["claudlobby config apply"]
     assert "bot.conf" in said(report)
 
 
@@ -336,8 +334,8 @@ def test_the_changed_manifest_line_offers_no_update_that_would_refuse(tmp_path, 
         assert "designer" in check.detail and "take it out" in check.detail
         assert "if anything else there changed" in check.detail
     else:
-        assert printed == ["claudlobby host update apply"]
-        assert "apply it with `claudlobby host update apply`" in check.detail
+        assert printed == ["claudlobby config apply"]
+        assert "apply it with `claudlobby config apply`" in check.detail
 
 
 def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkeypatch):

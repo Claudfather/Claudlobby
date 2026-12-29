@@ -68,10 +68,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # A new event's run replaces a gate that is still waiting, and only that.
+    # A newer check waits for the one going, as in changelog.yml: a cancelled one left a red
+    # mark on its commit. A gate that waits for an edit reads it itself, within 15 s.
     concurrency:
       group: verify-rollout-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: true
+      queue: max
     env:
       ROLE: gate
     steps: &checker
@@ -355,8 +356,8 @@ jobs:
 
           def wait_for_edit(changed, problems):
               """The gate, on a PR offered with a body that fails: re-read the body every POLL_S
-              seconds, for up to WAIT_S, until it passes. Usually the edit's own run replaces
-              this one first. Returns the last read's problems; a failed read raises."""
+              seconds, for up to WAIT_S, until it passes. The edit's own run waits for this one.
+              Returns the last read's problems; a failed read raises."""
               # Flushed: stdout is a pipe here, and a pending gate's log should say why it waits.
               print(f"The body fails as offered. Re-reading it every {POLL_S} s for up to "
                     f"{WAIT_S} s: \"Rollout check (no wait)\" has failed on it at once.", flush=True)
@@ -430,7 +431,7 @@ jobs:
       pull-requests: read
     concurrency:
       group: verify-rollout-cue-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: true
+      queue: max
     env:
       ROLE: cue
     steps: *checker

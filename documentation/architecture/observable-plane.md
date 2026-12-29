@@ -723,7 +723,7 @@ program keeps refusing.
 | `scan_registry` (`activation_identity.py`): at a first set-up for each team; for an added team, and for the team of an added bot; and at the end of any update, for the rows that no longer match what was published. A scan covers its team's own rows and those that other teams can have too (the computer, the shared library, a vault). So the team with the most rows behind is scanned first, and another one only while it still has a row that no finished scan has brought in. A team that did not change gets none | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | for a new team or bot, nothing: it needs its scan before it starts, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything. At the end of an update, either value in a team's `.env` tiers leaves its rows as they are; a scan that fails there stops nothing, and `host update status` says why |
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
-| `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
+| `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon with no task event in it — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
 | `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
 | `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. With more than eight they take turns: first those not asked about yet for their current assignment, then the one whose last ask is the longest ago. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
@@ -783,7 +783,7 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   authored fleet configuration with the recorded Plane projection. Incomplete
   authored enumeration or drift is a conflict, never a match; even a match
   does not prove that the reviewed configuration was applied or is running.
-  Apply authored changes with `claudlobby host update apply`.
+  Apply authored changes with `claudlobby config apply`.
 - **The stdlib readers** (`claudlobby/_runtime_scripts/plane-readers.py`, `claudlobby/_runtime_scripts/plane-lookup.py`) — the
   plane answered from bash doors without paying the package import: the open
   list and the overdue set (SQL pinned byte-identical to
@@ -864,7 +864,18 @@ bookkeeping surface to reconcile.
    for its turn. A submitted digest holds rows for the repeat
    window; an uncertain attempt or missing readable receipt holds them for
    inspection rather than implying delivery. Replaying the same request UUID
-   never sends again.
+   never sends again. The same message ends with the reports to that manager
+   whose notice has no receipt (#2842): how many, the oldest five message IDs
+   and the command that lists them, never a report's words. Which reports count
+   is the check-in beat's own rule (`reports_without_receipt` in
+   `plane-readers.py`): not acknowledged, after the newest check-in, and only
+   where this manager has recorded a receipt before. A report counts from 15
+   minutes after it was recorded, since its receipt may still be on its way.
+   Such a report is a reason for a message also when no task is due. It is named,
+   or past the fifth only counted, until a message that did so has arrived, by
+   that message's own receipt; after that it is neither. After a refused message
+   it comes again in the next round, and after one that has no receipt once the
+   repeat window has passed, or in any message that goes out before.
 6. **The open work by hand.** `claudlobby brief --bot <manager>` lists under
    `WORK` the fleet's open tasks (`fleet intake`; the text shows the oldest 10,
    `--json` all of them), with each assignment's ID, due time and attention
@@ -907,8 +918,8 @@ to old metric samples and two types of old events (**Retention**, below).
 
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
-| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
-| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby host update apply |
+| `manager-checkin` | **off** — model spend — a manager turn for each /checkin sent — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby config apply |
+| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby config apply |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |
 | `plane-host-probe` | **on** | host job | system.yaml enroll | host.jobs.plane-host-probe.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |

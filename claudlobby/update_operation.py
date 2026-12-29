@@ -36,9 +36,9 @@ from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
-                         record_coverage, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
-                         waited_words)
-from .installation import install_launcher, install_updater
+                         left_running, record_coverage, stops_begun, this_run, unconsented_candidate, undivided,
+                         untouched_update, waited_words)
+from .installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
@@ -253,9 +253,28 @@ def _added_fleets(record, rendered, current, package):
     return sorted(added)
 
 
+def _left_running(rows, edit, rendered, root, *, approved):
+    """``(rows, stays)``: what this update stops, and the running bots that it leaves alone, as the record keeps them.
+
+    The approval of a change of a team's settings named every bot that restarts for it. Here it is asked once more, before
+    anything stops: a change that needs another one to restart is refused, for nobody was told of that. ``approved``: it
+    was asked by an earlier run of this same update."""
+    named = (edit or {}).get("restarts")
+    if named is None:
+        return rows, {}
+    stays = {row["target"]: {"intent": row} for row in rows
+             if row["bot_binding"] and row["disposition"] == "running" and row.get("kind") != "added"
+             and _name(row) not in named}
+    if stays and not approved:
+        from .stays_up import that_restart
+        if more := that_restart(rendered, root).intersection(_name(item["intent"]) for item in stays.values()):
+            raise MissionConflict(f"the change needs {', '.join(sorted(more))} to restart too, which its approval doesn't say")
+    return [row for row in rows if row["target"] not in stays], stays
+
+
 def _check_selection(record, rendered, current, candidate):
     """An approval covers one purpose and one published generation."""
-    from .config_evidence import compare_settings
+    from .config_evidence import TAKE_THE_VERSION, compare_settings
 
     intent, basis = record["update_intent"], record.get("publication_basis")
     if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
@@ -266,12 +285,110 @@ def _check_selection(record, rendered, current, candidate):
     if intent == "software":
         if (rendered.effects.get("published_review") != basis
                 or rendered.effects["restart_notice"] is not basis["restart_notice"]
-                or any(current[key] != candidate[key] for key in ("fleets", "units", "identities"))):
-            raise UpdateError("a software update must keep the published settings and native enrollment")
+                or any(current[key] != candidate[key] for key in ("fleets", "identities"))
+                or _enrolled(current["units"]) != _enrolled(candidate["units"])):
+            raise UpdateError("a software update must keep the published settings and native enrollment. "
+                              + TAKE_THE_VERSION)
         compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True)
     elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
         raise UpdateError("a settings update must use this revision and the reviewed settings")
     check_publication_targets(rendered, current)
+
+
+def _require_published_declarations(rendered, current):
+    """`host update apply` takes in no edit of a team's own files. The updater counted them before Git fetched, so ask
+    again of the files this preparation read, which are looked at once more before any stop."""
+    def on_disk(source):
+        node = rendered.inputs[source["path"]]["state"]["node"]
+        while node["kind"] == "symlink":
+            node = node["content"]
+        return node.get("sha256", node["kind"])
+
+    read = {name: {key: on_disk(source) for key, source in sources.items()}
+            for name, sources in rendered.effects["fleet_sources"].items()}
+    published = {name: {key: "absent" if team[key] is None else hashlib.sha256(team[key].encode()).hexdigest()
+                        for key in ("fleet", "projects")} for name, team in current["fleets"].items()}
+    if read != published:
+        raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
+
+
+def _enrolled(units):
+    """Which services and jobs a publication brings, without the text of their files, which is the version's own."""
+    return [[unit[key] for key in ("source", "scope", "phase", "fleet", "bot", "enroll", "service", "platform")]
+            for unit in units]
+
+
+def _settings_review(record, current, candidate, rendered, rows, package):
+    """Project only public choices. The declarations and generated files stay in the protected render."""
+    from .active_config import snapshot_context
+    from .composer import effective_permission_mode
+    from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
+    from .config_install import change_effect, missing_review_output
+    from .known_values import KNOWN_EFFORTS, is_known_model
+
+    basis = record["publication_basis"]
+    comparison = compare_settings(basis["settings"], named_proof(rendered.effects["settings_proof"],
+                                                                 rendered.effects.get("settings_gaps", {})))
+    if unknown := [key for key, value in comparison.items() if value == "unknown"]:
+        raise UpdateError("cannot verify all settings for review: " + ", ".join(unknown))
+    categories = [k for k, value in comparison.items() if value == "changed"]
+    gaps = open_settings(rendered, basis)
+    review = {"gaps": gaps} if gaps else {}
+    if basis.get("account_settings") != account_settings_digest(rendered, package):
+        review["hold"] = "account_review_required"
+    elif missing_review_output(rendered, current):
+        review["hold"] = "output_review_required"
+    if "hold" in review:
+        categories.append(review["hold"])
+    if rendered.effects["restart_notice"] != basis["restart_notice"]:
+        categories.append("restart_notice")
+        after = rendered.effects["restart_notice"]
+        review["restart_notice"] = dict(before=basis["restart_notice"], after=after,
+                                        after_restore="enroll" if after else "remove")
+    if current["fleets"].keys() != candidate["fleets"].keys() or current["identities"] != candidate["identities"]:
+        raise UpdateError("use team and member setup for roster changes")
+    changes, leads = [], {}
+    for fleet, previous in sorted(current["fleets"].items()):
+        old = snapshot_context(rendered.data_root, fleet, previous, bot=None, package=package).fleet
+        new = context_from_plan(rendered, fleet, package=package).fleet
+        leads[fleet] = old.manager
+        if old.bots.keys() != new.bots.keys():
+            raise UpdateError("use member setup for roster changes")
+        for name, before in sorted(old.bots.items()):
+            after = new.bots[name]
+            public = {"model", "effort", "guardrails", "permissions", "tool_permissions",
+                      "permission_mode", "dangerously_skip_permissions"}
+
+            def show(key, left, right, *, count=False):
+                if left != right:
+                    if count:
+                        left, right = len(left), len(right)
+                    changes.append(dict(fleet=fleet, bot=name, setting=key, before=left, after=right))
+
+            if any(bot.effort and bot.effort not in KNOWN_EFFORTS for bot in (before, after)):
+                raise UpdateError("cannot verify effort for review")
+            show("model", *("a name this version doesn't know" if bot.model and not is_known_model(bot.model) else bot.model
+                            for bot in (before, after)))
+            show("effort", before.effort, after.effort)
+            show("permission_mode", effective_permission_mode(before) or "--dangerously-skip-permissions",
+                 effective_permission_mode(after) or "--dangerously-skip-permissions")
+            for key in ("guardrails", "permissions"):
+                show(key, getattr(before, key), getattr(after, key), count=True)
+            for key in ("allow", "deny"):
+                show(key, getattr(before.tool_permissions, key), getattr(after.tool_permissions, key), count=True)
+            if any(getattr(before, key) != getattr(after, key) for key in vars(before).keys() - public):
+                changes.append(dict(fleet=fleet, bot=name, setting="private"))
+        if previous != candidate["fleets"][fleet]:
+            changes.append(dict(fleet=fleet, setting="declarations"))
+    if any(r.get("switch") or r.get("kind") == "added" for r in rows):
+        categories.append("enrollment")
+    if not categories and not changes and any(
+            Path(c.target).name != "composed.json" and c.after["kind"] != "directory"
+            and change_effect(c) != "unchanged" for c in rendered.changes):
+        categories.append("output_drift")
+    services = [dict(unit=r["target"], state=r["disposition"], switch=r.get("switch"),
+                     restore=_restore_turn(r)) for r in sorted(rows, key=lambda r: _stop_order(r["target"], r, leads))]
+    return dict(changes=changes, categories=categories, services=services, **review)
 
 
 def _check_connectors(store, record, rendered):
@@ -384,6 +501,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             raise UpdateError('sealed conversion cannot change existing identities')
     else:
         current = read_current_config(store.root, installation=store.installation)
+        if existing is not None and existing.get("require_clean"):
+            _require_published_declarations(rendered, current)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
     manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if manager != platform.system():
@@ -446,19 +565,28 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True):
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
+        review = {}
+        if typed and existing["update_intent"] == "settings":
+            review["review_activity"] = _review_schedules(existing, rows)
+        rows, stays = _left_running(rows, existing.get("mission_edit") if existing else None, rendered, store.root,
+                                    approved=approved)
         scope = consumer_scope(rows)
         if typed and existing["update_intent"] == "software" and any(
                 row.get("kind") == "added" or row.get("switch") for row in rows):
             raise UpdateError("a software update cannot change native enrollment")
         if typed or existing and existing.get("awaiting_review"):
             # The held request already owns its target. Check the inputs again after the inventory.
+            if existing.get("update_intent") == "settings":
+                review["settings_review"] = _settings_review(existing, current, candidate, rendered, rows, adapter.package)
             record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
-                                            check_review_inputs=check_inputs)
+                                            check_review_inputs=check_inputs, **review)
         else:
             record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
                                    scope=scope, request_id=request_id)
+        record.pop("review_activity", None)  # The verified observations now live in consumers.
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
-                      sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows})
+                      sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows},
+                      **({"stays": stays} if stays else {}))
         store.save(record)
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
@@ -483,6 +611,20 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         del record["stage_error"]
     store.save(record)
     return record
+
+
+def _stop_order(key, row, managers):
+    declaration = row.get("declaration") or {}
+    lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
+    return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
+            5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
+
+
+def _restore_turn(row):
+    if row.get("switch") == "off":  # after all running units, timer before its service
+        return 5 if row["target"].endswith(".timer") else 6
+    return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
+            else 1 if _owner(row) else 2)
 
 
 def _schedule(row):
@@ -602,9 +744,28 @@ _LAST_RUN = re.compile(
     r" ; start_time=\[[^\]\n]*\] ; stop_time=\[[^\]\n]*\] ; pid=\d+ ; code=[\w()]+ ; status=[\w/+-]+ \}\Z")
 
 
-def _same_scheduled_command(before, after):
-    first, last = _LAST_RUN.search(before), _LAST_RUN.search(after)
-    return first is not None and last is not None and before[:first.start()] == after[:last.start()]
+def _scheduled_command(value):
+    return _LAST_RUN.sub(" ; [last invocation omitted] }", value)
+
+
+def _review_schedules(record, rows):
+    """Keep the first real observation across a review, as during the idle wait."""
+    activity = {}
+    previous = record.get("review_activity") or {}
+    for row in rows:
+        if not row["scheduled"] or not row.get("saved_native"):
+            continue  # New services have only absence evidence.
+        saved = previous.get(row["target"], row["saved_native"])
+        if not native_state_matches(dict(row, saved_native=saved), row["saved_native"]):
+            continue  # Enrollment drift must change the digest.
+        activity[row["target"]] = row["saved_native"] = saved
+        if row["manager"] == "Darwin":
+            row["restore_native"] = saved
+        row["properties"] = [
+            (key, saved.split()[2] if key == "ActiveState" else
+             _scheduled_command(value) if key == "ExecStart" and row["manager"] == "Linux" else value)
+            for key, value in row["properties"]]
+    return activity
 
 
 def _verify_native_scope(record, rows, refusal):
@@ -615,7 +776,8 @@ def _verify_native_scope(record, rows, refusal):
     rows = deepcopy(rows)
     for row in rows:
         original = record["consumers"].get(row["target"], {}).get("intent")
-        if original is not None and original.get("scheduled") and row.get("scheduled"):
+        if (original is not None and original.get("scheduled") and row.get("scheduled")
+                and original.get("saved_native") and row.get("saved_native")):
             if not native_state_matches(original, row["saved_native"]):
                 raise changed(refusal)
             row["saved_native"] = original["saved_native"]
@@ -625,7 +787,7 @@ def _verify_native_scope(record, rows, refusal):
             for index, (key, value) in enumerate(row["properties"]):
                 if key == "ActiveState" or (
                         key == "ExecStart" and row.get("manager") == "Linux" and "update_intent" in record
-                        and _same_scheduled_command(previous.get(key, ""), value)):
+                        and key in previous and _scheduled_command(previous[key]) == _scheduled_command(value)):
                     row["properties"][index] = (key, previous[key])
     rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
     if consumer_scope(rows) != record["scope"] or (
@@ -681,10 +843,10 @@ def _verify_prepared_update(store, adapter):
 
 
 def _fleets(root, record, package):
-    """Each fleet with a bot in this update, as the active configuration reads it."""
+    """Each fleet with a bot in this update, one that it leaves running among them, as the active configuration reads it."""
     from .active_config import resolve_active_context
-    fleets = {(item["intent"].get("declaration") or {}).get("fleet") for item in record["consumers"].values()
-              if item["intent"]["bot_binding"]}
+    fleets = {(item["intent"].get("declaration") or {}).get("fleet")
+              for item in [*record["consumers"].values(), *record.get("stays", {}).values()] if item["intent"]["bot_binding"]}
     managers = {}
     for fleet in fleets - {None}:
         try:
@@ -703,6 +865,16 @@ def _restarting_units(record):
 
 def _restarting(record):
     return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
+
+
+def _restarts_of(record, fleet):
+    """The bots of this team that restart, by name, when an update leaves some of the computer's bots running; None for
+    the whole team."""
+    if not record.get("stays"):
+        return None
+    rows = [record["consumers"][key]["intent"]["declaration"] for key in _restarting_units(record)]
+    bots = [row["bot"] for row in rows if row["fleet"] == fleet]
+    return bots if not bots or any(name.startswith(fleet + "/") for name in left_running(record)) else None
 
 
 def _mark_restarting(record):
@@ -736,8 +908,11 @@ def _resume_restarted(store, record, package):
         report = {}
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
         outcome = report.get(fleet, {"delivered": [], "undelivered": []})
-        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
-                             reason=restart_reason(record), down=" ".join(failed_words(record, team=fleet)))
+        bots, down = _restarts_of(record, fleet), " ".join(failed_words(record, team=fleet))
+        if bots == [] and not down and not outcome["undelivered"]:
+            continue  # nothing of this team restarted, and nothing that it sent meanwhile was lost
+        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]), reason=restart_reason(record),
+                             down=down, bots=bots, lead=context.fleet.manager)
         if (led := _led_from_now(record)) and led["fleet"] == fleet:
             notice = f"{_new_lead(store, record, led)} {notice}"
         try:
@@ -858,6 +1033,30 @@ def _settle(store, adapter):
     _refuse_a_change(store, adapter)
     if _wait_for_all(store, adapter):
         _refuse_a_change(store, adapter)
+    if left_running(store.load()) and _wait_for_commands(store, adapter):
+        _refuse_a_change(store, adapter)
+
+
+#: Seconds that an update which leaves bots running looks for a moment without any claudlobby command. Most commands end
+#: in an instant, but a bot also waits with one for an answer, up to a minute at a time.
+_COMMANDS_S = 180
+
+
+def _wait_for_commands(store, adapter):
+    """To put its files in place, an update needs a moment in which no claudlobby command runs. Once every bot is down that
+    comes by itself. A bot that keeps running can hold it back with a long command, and the others stay down meanwhile. So
+    the moment is looked for once now, while nobody is down. For a command that begins later the update waits. True when
+    there was one to wait for."""
+    until, waited = time.monotonic() + _COMMANDS_S, False
+    while True:
+        try:
+            os.close(_runtime_lock(store.installation, exclusive=True))
+            return waited
+        except RuntimeInUse:
+            waited = True
+            if time.monotonic() >= until:
+                _give_up(store, adapter, command=True, limit_s=_COMMANDS_S)
+            time.sleep(0.05)
 
 
 #: Seconds an update waits for one look that finds every bot idle. All of them together take longer to end their turns
@@ -982,8 +1181,12 @@ def _tell_leads(store, adapter, *, off=False):
     event = "_".join(("restart", "off" if off else "near", record["request_id"].replace("-", "_"),
                       str(record["job_dispatch"]["attempt"])))
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
+        bots = _restarts_of(record, fleet)
+        if bots == []:
+            continue  # nothing of this team restarts
         try:
-            _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off),
+            _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off, bots=bots,
+                                                        lead=context.fleet.manager),
                          record["request_id"], event)
         except Exception as exc:
             _say(f"claudlobby update: the lead of {fleet} was not told: {type(exc).__name__}")
@@ -1208,11 +1411,7 @@ def _quiesce(store, adapter):
     # that dispatches and escalates never watches its teammates go one by one.
     _mark_restarting(record)
     def order(key):
-        row = record["consumers"][key]["intent"]
-        declaration = row.get("declaration") or {}
-        lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
-        return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
-                5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
+        return _stop_order(key, record["consumers"][key]["intent"], managers)
     # What an earlier run stopped stays stopped, except on a Mac that has started again since.
     for key in sorted((key for key, item in store.load()["consumers"].items()
                        if item.get("stop") and item["intent"].get("manager") == "Darwin"), key=order):
@@ -1433,7 +1632,7 @@ def _check_committed(store, record):
         raise UpdateError("committed configuration differs from update")
     if "update_intent" in record:
         rendered = read_rendered(store.root, record["config_fingerprint"])
-        verify_publication(rendered, store, applied=True, committed=True)
+        verify_publication(rendered, store, applied=True)
     return current
 
 
@@ -1467,7 +1666,7 @@ def publish_operation(store):
                               supervision=current["supervision"]) != candidate:
             raise UpdateError("the update no longer matches its approved configuration")
         if record["phase"] == "commit":
-            verify_publication(rendered, store, applied=True, committed=current == candidate)
+            verify_publication(rendered, store, applied=True)
         if current != candidate or record["phase"] != "commit":
             _check_selection(record, rendered, current, candidate)
     if record['phase'] in {'environment', 'publish'}:
@@ -1839,11 +2038,7 @@ def restore_operation(store, adapter):
             store.save(record)
         _not_asked_yet(store)
     def turn(key):
-        row = record["consumers"][key]["intent"]
-        if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
-            return 5 if key.endswith(".timer") else 6
-        return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
-                else 1 if _owner(row) else 2)
+        return _restore_turn(record["consumers"][key]["intent"])
     keys = sorted(record["consumers"], key=lambda key: (turn(key), _place(key, record["consumers"][key]["intent"]), key))
     for which, keys in groupby(keys, key=turn):
         keys = list(keys)

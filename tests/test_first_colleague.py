@@ -24,6 +24,7 @@ from claudlobby.team_add import TeamAddRefused
 from claudlobby.team_choices import LEADS, takes_bot
 from claudlobby.team_from_choices import as_made, one_more
 from tests.test_add_team_or_bot import _after, _Killed, _native, _publication
+from tests.test_projects_edit import from_git_checkouts
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_answer import tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, _kept, _known, _nothing_of, joining
@@ -233,6 +234,16 @@ def test_a_bot_that_works_alone_gets_a_lead_on_one_card(ivo):
     assert (card["lead"], card["leads"], card["others"]) == ("dee", [], [{"bot": "dee", "can": STEP, "no_longer": []}])
     assert ivo.work()["phase"] == "done" and _up(ivo, "ivo", "dee", "rhea") and _runs_it(ivo) == "dee"
     assert [name for name, _ in ivo.lines] == ["dee"] and "You run this team now" not in ivo.lines[0][1]
+
+
+def test_a_lead_joins_whatever_the_modes_of_the_two_checkouts(ivo, tmp_path, monkeypatch):  # noqa: F811
+    """As for one more bot (tests/test_team_bot.py). Here a timed job begins with it, and the first bot's skills change."""
+    case = ivo.computer.case
+    _, outcomes = from_git_checkouts(case, case.native.package, tmp_path / "checkouts", monkeypatch, bot_edit)
+    ivo("Dee", "cast.dee")
+    done = ivo.work()
+    assert outcomes and not any(outcomes)
+    assert (done["phase"], done["health_errors"]) == ("done", {}) and _runs_it(ivo) == "dee"
 
 
 def test_one_that_gives_advice_gets_a_lead_and_its_first_project(sol):

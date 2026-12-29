@@ -176,6 +176,9 @@ def test_dark_bridge_restart_budget(tmp_path, scratch_plane_env, case):
             assert [(bot_id, json.loads(detail)["data"]["detail"]) for bot_id, detail in heals] == [
                 ("bot:kfleet/b1", detail) for detail in expected[:tick]]
             assert (bot / "data/.bridge-heal-escalated").is_file() == (tick >= 3)
+    with connect_ro(db_path(tmp_path)) as conn:
+        down = conn.execute("SELECT detail FROM events WHERE event = 'bridge_down'").fetchall()
+    assert [json.loads(detail)["data"].get("bots") for (detail,) in down] == [["b1"]] * (case == "enabled")
     states = [json.loads(row["value"])["state"] for row in _wait_samples(tmp_path) if row["metric"] == "bot.heartbeat"]
     # Consecutive ticks can share an in-flight heartbeat writer.
     assert set(states) == {"IDLE"}

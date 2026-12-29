@@ -27,15 +27,20 @@ _SHUTDOWN_TARGETS = {f"{name}.target" for name in ("shutdown", "poweroff", "rebo
 _SHUTDOWN_BEGUN = "98268866d1d54a499c4e98921d93bc40"  # the journal's ID for "System shutdown initiated"
 _HOST = "_host"  # the plane files what is about the computer under this name
 # What the kernel's own lines can show of a computer in trouble before it stopped, in the order it is named. Only
-# these words are kept: never a line, a program, a device or a file. The hung-task and storage patterns are the
-# health check's (`storage_report` in host-health-check.sh), and a test holds the two together. They differ in one
-# place: here the `mmc` part has to begin the message, because only the word is kept.
+# these words are kept: never a line, a program, a device or a file. The hung-task and storage expressions are the
+# health check's (`storage_report` in host-health-check.sh, which says what they take in): a test holds the two
+# together. They differ in one thing: an ext4 file system tells of its old errors again until it is repaired, which is
+# a reason to warn, but no sign of trouble before this end.
 _SHOWN = ("out of memory", "storage errors", "a hung task")
 _MEMORY = (r"^(Kernel panic - not syncing: )?(Out of memory(:| \()|System is deadlocked on memory)"
            r"|^Kernel panic - not syncing: Out of memory and no killable")
 _HUNG = r"blocked( in I/O wait)? for more than [0-9]+ seconds"
-_STORAGE = (r"__mmc_claim_host|mmc_rescan|^mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state"
-            r"|EXT4-fs error|I/O error")
+_STORAGE = (r"__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state"
+            r"|EXT4-fs error|(I/O|critical medium) error|(EXT4|FAT)-fs \([^)]*\): .*error"
+            r"|BTRFS(: error| error| critical)|BTRFS warning .*(csum failed|checksum verify failed)")
+_TOLD_AGAIN = r"error count since last fsck|(initial|last) error at time|mounting fs with errors"
+_ORDINARY = (r"mmc[0-9]+:[0-9a-f]+:[0-9]+: |initialising SDIO card|unspecified timeout for CMD6|mounted.*Opts: "
+             rf"|Kernel command line|{_TOLD_AGAIN}")
 # The last stretch before the log ends. The kernel calls a task hung only after two minutes of waiting, so ten
 # minutes hold several such reports and what led to them, and leave out an error the computer got over earlier.
 _END_SECS = 600
@@ -258,7 +263,8 @@ def _word(line: str) -> str | None:
         return "out of memory"
     if re.search(_HUNG, line, re.IGNORECASE):
         return "a hung task"
-    return "storage errors" if re.search(_STORAGE, line, re.IGNORECASE) else None
+    counts = re.search(_STORAGE, line, re.IGNORECASE) and not re.search(_ORDINARY, line, re.IGNORECASE)
+    return "storage errors" if counts else None
 
 
 class LinuxBoot:

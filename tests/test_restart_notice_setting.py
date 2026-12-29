@@ -463,8 +463,9 @@ def test_an_update_that_left_a_unit_down_leaves_the_notice_as_it_was(tmp_path, m
 
 @pytest.mark.parametrize("marked", [False, True], ids=["as written now", "marked for its own recovery"])
 @pytest.mark.parametrize("how, said", [("cut", "the update was cut off before that"), ("failed", "the system gave no answer")])
-def test_a_notice_that_failed_is_a_remark_and_the_next_update_tries_again(tmp_path, monkeypatch, how, said, marked):
-    """An ordinary update is finished without it, also one whose record an earlier version ``marked``."""
+def test_a_failed_notice_needs_only_the_original_request_before_a_new_update(tmp_path, monkeypatch, capsys, how, said, marked):
+    """Restoration stands. Reconcile just the notice before replacing either form of the old record."""
+    from tests.test_update_promotion import _settings_command
     case, notice, _request = _set_up(tmp_path, monkeypatch)
     if marked:
         path = case.root / "state/update.json"
@@ -484,10 +485,21 @@ def test_a_notice_that_failed_is_a_remark_and_the_next_update_tries_again(tmp_pa
     record = updater.read_update(case.installation)
     assert updater.healthy_done(record) and not notice.exists()
     remark = updater._restart_notice_failed(record)
-    assert f"could not be put in: {said}" in remark and remark.endswith(". The next update tries again.")
+    assert f"could not be put in: {said}" in remark
+    assert f"host update continue --expected-request {_request}" in remark
     assert _left_to_do(case.installation) == f"The last update could not put {JOB} in."
     assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
-    updater.apply_or_continue(case.installation, target=case.add_target())
+    dispatches = list(case.dispatches)
+    target = case.add_target()
+    with pytest.raises(UpdateError, match="previous update outcome unverified"):
+        updater.apply_or_continue(case.installation, target=target)
+    assert updater.read_update(case.installation) == record and not notice.exists()
+    code, recovered = _settings_command(case, monkeypatch, capsys, "host", "update", "continue", "--expected-request", _request)
+    assert code == 0 and recovered["dispatch"] == "notice_completed"
+    assert updater.read_update(case.installation)["request_id"] == _request
+    assert case.dispatches == dispatches and notice.is_file()
+    assert _left_to_do(case.installation) is None
+    updater.apply_or_continue(case.installation, target=target)
     assert case.run_job()["restart_notice"]["job"] == "in place" and notice.is_file()
     assert _left_to_do(case.installation) is None
 
@@ -534,9 +546,9 @@ def test_a_request_that_needs_the_proof_is_refused_without_it(tmp_path, monkeypa
     _unreadable_once(monkeypatch)
     with updater.UpdateStore(case.installation) as store:
         with pytest.raises(UpdateError, match="changed during observation"):
-            update_entry._retire_completed_render(store, case.native, require_basis=True)
+            update_entry._retire_completed_render(store, case.native, require_basis="software")
         assert store.load() == last and (store.work / "render").is_dir()
-        update_entry._retire_completed_render(store, case.native, require_basis=True)
+        update_entry._retire_completed_render(store, case.native, require_basis="software")
         assert store.load()["retired_basis"]["request_id"] == last["request_id"]
 
 

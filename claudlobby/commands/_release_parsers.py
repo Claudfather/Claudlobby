@@ -318,6 +318,7 @@ def register_release_subparsers(sub, *, stdio_only=False):
     config = sub.add_parser("config", help="Stage and inspect configuration proposals")
     configs = config.add_subparsers(dest="config_command", required=True)
     register_mission(configs)
+    _route(configs, "apply", "config.apply", "Review and apply settings on this computer without changing software")
     bots = _route(configs, "bots", "config.bots", "List authored bots in the selected fleet or seed")
     bots.set_defaults(func=lazy(".orientation"))
     explain = configs.add_parser("explain", help="Explain environment tiers or supported fleet/bot scalar sources without values")
