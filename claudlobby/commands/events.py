@@ -28,6 +28,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 
 from ..command_result import CommandFailure, CommandOutput
 from ..plane.registries import SYSTEM_EVENT_NAMED_BOTS
@@ -336,6 +337,19 @@ def _line(item: dict, computer: bool, every: bool = False, bot: str | None = Non
     return "\t".join(columns)
 
 
+def _shown(item: dict) -> tuple[str, ...]:
+    """What `event show` prints under its first line: when, which script, and what the event's data says, a field a
+    line, written and masked as `event list` writes it and cut to no column."""
+    from .task_read import _recorded_clock
+
+    if item["detail_truncated"]:
+        detail = ("(truncated)",)
+    else:
+        detail = tuple(f"{_quoted(name)}={words(sys.maxsize)}"
+                       for _, name, words, _ in _fields(item["data"])) or ("no detail",)
+    return (f"when\t{_recorded_clock()(item['occurred_at'])}", f"source\t{_plain(str(item['source']))}", *detail)
+
+
 def _not_declared(paths, fleet: str, bot: str) -> bool:
     """True only where the fleet's own manifest was read and has no such bot."""
     from ..context import load_context
@@ -463,7 +477,9 @@ def dispatch(args) -> CommandOutput:
             if not rows:
                 raise CommandFailure("not_found", "event ID is not recorded in the selected fleet")
             item = _item(rows[0], fleet)
-            return CommandOutput({"event": item}, lines=(f"{item['event_id']}\t{item['type']}\t{item['bot']}\t{item['occurred_at']}",))
+            said = () if getattr(args, "json", False) else _shown(item)
+            return CommandOutput({"event": item}, lines=(
+                f"{item['event_id']}\t{item['type']}\t{item['bot']}\t{item['occurred_at']}", *said))
         filters = {"bot": args.bot, "type": args.type, "source": args.source,
                    "critical": args.critical, "since": typed}
         scope = {"root": str(paths.root), "fleet": fleet, **filters}

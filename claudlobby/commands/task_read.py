@@ -119,6 +119,18 @@ def _deadline(held, clock, now: str) -> str:
     return clock(held.expected_by) + (" late" if key and key <= now else "")
 
 
+def _none_listed(args, fleet: str) -> str:
+    """That `task list` has no task to show, naming the filters that were given. The default list is of open tasks."""
+    what = "open task" if args.state == "open" else "task"
+    given = " ".join(f"{flag} {visible(value)}" for flag, value in (
+        ("--state", None if args.state == "open" else args.state), ("--bot", args.bot), ("--since", args.since),
+        ("--as-of", args.as_of)) if value is not None)
+    if args.cursor is None and not given:
+        return f"No open tasks in fleet {fleet}."
+    further = "" if args.cursor is None else "further "
+    return f"No {further}{what} in fleet {fleet}" + (f" matches {given}." if given else ".")
+
+
 def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
     """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
 
@@ -324,6 +336,8 @@ def _read(args) -> CommandOutput:
                     lines += ("Some of this team's tasks could not be read, so more may have ended than are listed.",)
                 if page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
+                if not lines:  # nothing ended, every team's tasks were read, and no further page
+                    lines = (_none_listed(args, destination.fleet.name),)
             elif args.public_command == "task.list":
                 moment = record_starts = None
                 if args.as_of is not None:
@@ -342,6 +356,11 @@ def _read(args) -> CommandOutput:
                                for task in page.items}
                 elif page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
+                elif not lines:
+                    none, issues = _none_listed(args, destination.fleet.name), len(page.issues)
+                    if issues:  # a task that can't be resolved is in no state's list
+                        none += f" The record also has {issues} issue{'' if issues == 1 else 's'} (--json)."
+                    lines = (none,)
             elif args.public_command == "task.show":
                 from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
                 task = show_task(conn, args.task_id, fleet_uid=bindings["fleet_uid"], prefix=True)

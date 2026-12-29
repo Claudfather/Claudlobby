@@ -139,4 +139,4 @@ A message is not a task. To see your team's open tasks:
 "$CLI" --root "$DATA" --fleet example task list
 ```
 
-With none open, it prints `task.list: complete`. With `--state all`, the list has the finished tasks too.
+With none open, it prints `No open tasks in fleet example.` With `--state all`, the list has the finished tasks too.
