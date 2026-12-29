@@ -161,6 +161,14 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # Raised through emit_failure_alert by start-bot.sh once per reason
     # (data/.launch-refused), naming the way out: `bot start BOT --fresh`.
     "native_launch_refused": "critical",
+    # A bot start that could not read the bot's screen, so it did not type its prompts and went on.
+    # Raised through emit_failure_alert by start-bot.sh once for the start (start_unread_alert),
+    # naming the prompts. Nothing sends them again: the remedy is a person looking at the pane.
+    "start_pane_unreadable": "critical",
+    # Two starts of a bot in a row that were cut off before it was ready. Raised through
+    # emit_failure_alert by start-bot.sh once until a start gets that far (data/.start-cut-off),
+    # and not while systemd retries a failed start: crash_loop names that.
+    "start_cut_off": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.
@@ -248,8 +256,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "send_blind": "notice",
     "send_blind_recovered": "notice",
     # #1236: a send that was not submitted. The box never showed the typed
-    # payload, so the Enter was withheld (payload-not-shown), or it still showed
-    # it after the last Enter (payload-still-in-box). The text is in the box, or
+    # payload (payload-not-shown) or could not be read (recipient-unreadable), so
+    # the Enter was withheld, or it still showed the payload after the last Enter
+    # (payload-still-in-box). The text is in the box, or
     # may still land there, unsubmitted.
     "send_unsubmitted": "notice",
     # #2105: a CLI delivery the receiver had not submitted after the receipt wait,
@@ -472,7 +481,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "task_moved": "notice",
     # `claudlobby project merge` moved a project's main to include one approved
     # commit (git_projects: data.project, task_id, permission_id, branch,
-    # commit, before, after, commit_subject).
+    # commit, before, after, commit_subject). `inventory` tells a project's
+    # newest one, so it must never join retention's PRUNABLE_SYSTEM_EVENTS.
     "project_merged": "notice",
     # A bot start could not clone a declared project into projects/<name>
     # (lib-common's clone_project_copies: data.project, data.reason, one of
@@ -505,6 +515,38 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # Each start of the computer, with how the boot before it ended (host_boot_record, #1644, #995). An event of
     # no team. Kept for good: one row a boot.
     "host_rebooted": "notice",
+    # The operator holds new heavy runs, or lifts the hold (`host hold`, #2160). Events of no team, kept for good.
+    "host_hold_set": "notice",
+    "host_hold_lifted": "notice",
+}
+
+# Where the data of a type names bots besides the one its row is recorded for:
+# `event list --bot` finds the row by those names too (#1585). A place with a
+# dot is a record that holds the bot's fleet as well. An alert or a notice whose
+# script passes names keeps them in `bots`, and tests/test_event_type_registry.py
+# fails on one that is missing here.
+SYSTEM_EVENT_NAMED_BOTS: dict[str, str] = {
+    "bridge_down": "bots",
+    "briefing_missed": "bots",
+    "channel_refused": "bots",
+    "keepalive_failed": "bots",
+    "keepalive_silent": "bots",
+    "native_launch_refused": "bots",
+    "plugin_update_failed": "bots",
+    "reload_failed": "bots",
+    "restart_failed": "bots",
+    "rolling_restart_stalled": "bots",
+    "signin_restart_failed": "bots",
+    "start_cut_off": "bots",
+    "start_pane_unreadable": "bots",
+    "work_resume_failed": "bots",
+    "key_problem_opened": "bots",
+    "key_problem_reminded": "bots",
+    "key_problem_recovered": "bots",
+    "key_unverified_reminded": "bots",
+    "key_changed": "bot",
+    "heavy_slot_unreleased": "previous.bot",
+    "heavy_slot_ticket_dropped": "ticket.bot",
 }
 
 # ---------------------------------------------------------------------------
@@ -561,3 +603,26 @@ METRIC_NAMES: dict[str, dict] = {
                                      " at fault and its problem; never a value"
                                      " (key_problems, #3400)"},
 }
+
+# ---------------------------------------------------------------------------
+# Where an event of each family is stored. Here, on the standard library alone,
+# because a reader with no installed packages needs both.
+# ---------------------------------------------------------------------------
+
+#: Families with a table of their own; every other family lands in `events`.
+#: Public: the trust surface derives its emitter-coverage roster from it (a
+#: hand-list drifted at birth, #1393).
+CONSTRUCT_TABLES = {
+    "communication": "communications",
+    "work_item": "work_items",
+    "assignment": "assignments",
+    "workstream": "workstreams",
+    "registry_snapshot": "registry_snapshots",
+    "metric_sample": "metric_samples",
+}
+
+#: Wire family -> physical events.kind where the two DIFFER, the spec-ruling-#8
+#: fact (`workstream_event` is the one suffixed wire name) declared ONCE. The
+#: insert mapping, duplicate-replay verification and request proof read it; F4
+#: was a second site missing the mapping.
+WIRE_TO_KIND: dict[str, str] = {"workstream_event": "workstream"}

@@ -400,6 +400,28 @@ def test_message_list_asks_the_exact_time_only_near_its_window(estate, monkeypat
     assert asked & set(sent.values()) == kept | left_out
 
 
+def test_message_list_begins_where_its_window_can_begin_in_the_record(estate, monkeypatch):
+    """What was recorded more than a day before the window holds no message of it, so it is not read.
+    A message that was recorded late has a late place, however old it is."""
+    ctx, conn = estate
+    operator = replace(ctx, caller=ACTORS["human:operator"], caller_fleet_uid=None)
+    # listed_messages asks for the day from 2026-09-27T01:00:00Z on. Only the exact comparison reads
+    # a time without dashes, so it is asked for each such row that is read.
+    story = [("2026-08-01T00:00:01+00:00", "20260801T000000Z"), ("2026-09-26T00:59:59+00:00", "20260926T005958Z"),
+             ("2026-09-26T01:00:01+00:00", "20260926T010000Z"), ("2026-09-27T12:00:01+00:00", "2026-09-27T12:00:00Z"),
+             ("2026-10-09T00:00:00+00:00", "2026-09-27T13:00:00Z")]
+    sent = {}
+    for number, (recorded, happened) in enumerate(story, 1):
+        sent[communication(conn, number, occurred_at=happened)] = happened
+        conn.execute("UPDATE ingest_ledger SET ingested_at=?"
+                     " WHERE ingest_seq=(SELECT MAX(ingest_seq) FROM ingest_ledger)", (recorded,))
+    asked, exact = set(), q._utc_key
+    monkeypatch.setattr(q, "_utc_key", lambda value: asked.add(value) or exact(value))
+
+    assert {sent[message_id] for message_id in listed_messages(operator)} == {happened for _, happened in story[3:]}
+    assert asked & set(sent.values()) == {happened for _, happened in story[2:]}
+
+
 @pytest.mark.parametrize("instant, by, day", [
     ("2026-03-01T00:00:00.000000+00:00", -1, "2026-02-28"),
     ("2026-12-31T23:59:59.999999+00:00", 1, "2027-01-01"),

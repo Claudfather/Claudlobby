@@ -11,9 +11,9 @@
 # The recovery prompt (work_resume_tick) is typed once, for a turn a restart
 # cut off or Claude refused for its sign-in (data/.interrupted, written by start-bot.sh). The reload path
 # fires ONLY when a fleet reload is pending (data/.reload-pending) and the pane
-# is confirmed IDLE: the single activation point for Mechanism 1 of the fleet
-# update lifecycle (reload-fleet.sh marks bots; keepalive performs the /reload at
-# the next idle tick). The compaction path (compact_tick, #1053) types /compact
+# is confirmed IDLE at a bare prompt: the single activation point for Mechanism 1
+# of the fleet update lifecycle (reload-fleet.sh marks bots; keepalive performs
+# the /reload at the next such tick). The compaction path (compact_tick, #1053) types /compact
 # ONLY for a pending request (data/.compact-request), once its guards hold, and
 # after its proof one fixed line to a bot that asked for it (#3779). The
 # later press (held_press_tick, #3041) types nothing: it presses ONE Enter, once
@@ -42,6 +42,10 @@ load_bot_conf "$BOT_DIR"
 # shellcheck source=runtime-admission.sh
 . "$LIB_DIR/runtime-admission.sh"
 native_admission keepalive
+# Admission matched this exact membership under the runtime lock.
+if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
+    _published_alert_members="$CLAUDLOBBY_SWEEP_BOTS"
+fi
 install_error_trap "$BOT_DIR"
 TMUX_SESSION="$(tmux_session_name "$BOT_DIR")"
 # Per-bot tmux server socket (see start-bot.sh) — same SSOT resolver so the
@@ -397,7 +401,7 @@ _bridge_heal_bounce() {
         # The bot still serves tmux dispatch; a human/manager takes it from here.
         if [ ! -f "$BOT_DIR/data/.bridge-heal-escalated" ]; then
             emit_failure_alert "$(dirname "$BOT_DIR")" "bridge_down" \
-                "$BOT_NAME Telegram bridge still dark after $attempt heal bounces — escalate-only; manual attention needed" || true
+                "$BOT_NAME Telegram bridge still dark after $attempt heal bounces — escalate-only; manual attention needed" "${BOT_DIR##*/}" || true
             : > "$BOT_DIR/data/.bridge-heal-escalated" 2>/dev/null || true
             echo "$(ts_iso) BRIDGE_HEAL — budget exhausted ($attempt/$max), escalated" >> "$LOG"
             emit_keepalive_event "BRIDGE_HEAL" "budget exhausted ($attempt/$max), escalated"
@@ -583,7 +587,7 @@ _compact_guard() {
 # (turn-marker.sh, bot-vitals.sh).
 _compact_markers_idle() {
     local ended="$BOT_DIR/data/.turn-ended" e now
-    e=$(stat_mtime "$ended" 2>/dev/null) || { printf 'no_turn_end'; return 1; }
+    e=$(trap - ERR; stat_mtime "$ended" 2>/dev/null) || { printf 'no_turn_end'; return 1; }
     [ ! -e "$BOT_DIR/data/.turn-open" ] || { printf 'turn_open'; return 1; }
     now=$(date +%s)
     if [ "$(( now - e ))" -lt "${COMPACT_TURN_SETTLE_S:-10}" ]; then
@@ -629,7 +633,7 @@ _compact_num() {
 # inherited trap inside the substitution, though the "no" is handled (#1707).
 _compact_look() {
     why=$(trap - ERR; _compact_markers_idle) || return 1
-    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
+    frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
         why="the pane could not be read"; return 1; }
     why=$(trap - ERR; pane_compact_ready "$frame") || { why="screen $why"; return 1; }
 }
@@ -639,13 +643,13 @@ _compact_look() {
 # has its own first input to type.
 _compact_look_locked() {
     local before="$1" now_frame why starting
-    why=$(_compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
-    now_frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
+    why=$(trap - ERR; _compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
+    now_frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
     [ "$now_frame" = "$before" ] || { printf 'veto frame_changed'; return 5; }
-    why=$(pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
+    why=$(trap - ERR; pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
     # Asked after the look: a start leaves its mark before the session it makes can be on the screen.
-    starting=$(_compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
+    starting=$(trap - ERR; _compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
         --session "$TMUX_SESSION") || starting=""
     case "$starting" in
         no) ;;
@@ -655,13 +659,17 @@ _compact_look_locked() {
 }
 
 # _compact_send_locked <request_id> <frame>: run under the pane's send lock.
-# Reads the request, the markers and the screen again, then types /compact.
+# Reads the request, the markers and the screen again, then types /compact. After
+# a 4 its answer is the reason why the send typed nothing.
 _compact_send_locked() {
+    local rc=0
     if ! grep -qF "\"request_id\": \"$1\"" "$BOT_DIR/data/.compact-request" 2>/dev/null; then
         printf 'veto request_gone'; return 5
     fi
     _compact_look_locked "$2" || return 5
-    PANE_SEND_VERIFY_TICKS=0 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" /compact
+    PANE_SEND_VERIFY_TICKS=0 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" /compact || rc=$?
+    [ "$rc" -ne 4 ] || printf '%s' "$_PANE_SEND_WHY"
+    return "$rc"
 }
 
 # _compact_turn_since <epoch>: has a turn begun since then? One is open, or a
@@ -670,7 +678,7 @@ _compact_turn_since() {
     local marker at
     [ ! -e "$BOT_DIR/data/.turn-open" ] || return 0
     for marker in .turn-input .turn-ended; do
-        at=$(stat_mtime "$BOT_DIR/data/$marker" 2>/dev/null) || continue
+        at=$(trap - ERR; stat_mtime "$BOT_DIR/data/$marker" 2>/dev/null) || continue
         [ "$at" -lt "$1" ] || return 0
     done
     return 1
@@ -747,7 +755,7 @@ _compact_proof() {
             echo "$(ts_iso) COMPACT — $_COMPACT_SENT unreadable; removed" >> "$LOG"
             rm -f "$_COMPACT_SENT"; return 0 ;;
     esac
-    out=$(_compact_guard proof --transcripts "$1" --since "$t0") || out="unknown	guard_failed"
+    out=$(trap - ERR; _compact_guard proof --transcripts "$1" --since "$t0") || out="unknown	guard_failed"
     IFS=$'\t' read -r state at trig pre post <<< "${out%%$'\n'*}" || true
     now=$(date +%s)
     if [ "$state" = proven ]; then
@@ -814,7 +822,7 @@ compact_tick() {
     fi
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
     ! stop_is_waiting "$TMUX_SOCKET" || return 0
-    out=$(_compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
+    out=$(trap - ERR; _compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
         --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
         --reflect "$(bot_conf_get "$BOT_DIR" CLAUDNA_PRECOMPACT_REFLECT "")") || {
@@ -870,7 +878,7 @@ compact_tick() {
             5) why="${sent#veto }" ;;
             75) why="send_lock_busy" ;;
             3) why="send_not_submitted" ;;
-            4) why="send_refused_held_or_menu" ;;
+            4) why="${sent##*recipient-}"; why="send_refused_${why//-/_}" ;;
             *) why="send_failed_rc_$rc" ;;
         esac
         _compact_once "$rid" "${why%%:*}" "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","reason":"%s","request":"kept","guard":%s}' \
@@ -934,19 +942,19 @@ _held_press_locked() {
     if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then
         printf 'veto compacting'; return 5
     fi
-    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
+    frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
-    out=$(held_later_match "$frame" "$before") || { printf 'veto box_%s' "$out"; return 5; }
+    out=$(trap - ERR; held_later_match "$frame" "$before") || { printf 'veto box_%s' "$out"; return 5; }
     [ "$out" = "$verdict $id $sha" ] || { printf 'veto box_changed'; return 5; }
     # A client attached may be a person at the box: no key under their hands.
-    attached=$(bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
+    attached=$(trap - ERR; bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
         || { printf 'veto unreadable'; return 5; }
     case "$attached" in
         0) ;;
         ''|*[!0-9]*) printf 'veto unreadable'; return 5 ;;
         *) printf 'veto client_attached'; return 5 ;;
     esac
-    why=$(_pane_leave_mode "$TMUX_SOCKET" "$TMUX_SESSION") || left=$?
+    why=$(trap - ERR; _pane_leave_mode "$TMUX_SOCKET" "$TMUX_SESSION") || left=$?
     case "$left" in
         0) ;;
         4) printf 'veto %s' "$why"; return 5 ;;
@@ -975,7 +983,7 @@ held_press_tick() {
     case "$state" in BUSY|LIMIT) rm -f "$_HELD_PRESS"; return 0 ;; esac
     # Seen empty right before data/.held began, and no client attached now.
     if [ -f "$_HELD_AFTER_EMPTY" ]; then
-        attached=$(bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
+        attached=$(trap - ERR; bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
             || attached=""
         [ "$attached" != 0 ] || before=empty
     fi
@@ -1028,8 +1036,8 @@ held_press_tick() {
 # the last turn had ended: its line only names what the restart ended, and a note
 # this cannot read is dropped. So is one older than the end of a turn
 # (data/.turn-ended): the bot has worked since the restart, and the same job may
-# run again. On the first IDLE tick that tried nothing else (no reload, no later press),
-# work_resume_tick removes the marker with a plain rm, and only the run whose
+# run again. On the first IDLE tick at a bare prompt that tried nothing else (no
+# reload, no later press), work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
 # prompt, with no time in it, through pane_send_verified, idle only; for a
 # refused turn it says so instead of naming a restart. A
@@ -1092,7 +1100,7 @@ work_resume_tick() {
     esac
     echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
     emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
-        "$BOT_NAME: $what, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
+        "$BOT_NAME: $what, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." "${BOT_DIR##*/}" || true
 }
 
 # ---------------------------------------------------------------------------
@@ -1113,8 +1121,8 @@ work_resume_tick() {
 # until start-bot.sh ends it: a message sent then is an open turn, which gets the
 # recovery prompt like any turn a restart cut off, but words a person types into
 # the box then are lost. A bot it holds back is looked at again next tick. The refused
-# screen reads UNKNOWN, because a hint stands in its box where IDLE wants a bare
-# prompt, so both verdicts get here.
+# screen reads UNKNOWN, because a hint stands in its box and a refused sign-in is
+# no rest (_rests_at_suggestion), so both verdicts get here.
 #
 # The turn Claude refused did nothing, so start-bot.sh owes the resumed
 # conversation the recovery prompt, whoever restarts the bot, and
@@ -1126,11 +1134,11 @@ work_resume_tick() {
 # counts by the file it leads to.
 _signin_saved() {
     local path at started
-    started=$(stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || return 0  # cannot tell what is new
+    started=$(trap - ERR; stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || return 0  # cannot tell what is new
     case "$started" in ''|0|*[!0-9]*) return 0 ;; esac
     while IFS=$'\t' read -r _ path _; do
         [ -n "$path" ] && [ -f "$path" ] || continue
-        case "$_OS" in Darwin) at=$(stat -Lf %m "$path" 2>/dev/null) || continue ;; *) at=$(stat -Lc %Y "$path" 2>/dev/null) || continue ;; esac
+        case "$_OS" in Darwin) at=$(trap - ERR; stat -Lf %m "$path" 2>/dev/null) || continue ;; *) at=$(trap - ERR; stat -Lc %Y "$path" 2>/dev/null) || continue ;; esac
         if [ "$at" -ge "$started" ]; then printf '%s\t%s\n' "$path" "$at"; fi
     done < <(env_tier_rows "$BOT_DIR" "${FLEET_NAME:-}")
 }
@@ -1154,8 +1162,8 @@ _signin_due() {
 # restart failed, 7 for a bot that is to be left alone, which the log then says.
 _signin_restart_locked() {
     local saved frame rc=0
-    saved=$(_signin_due) || return 5  # an overlapping tick got here first
-    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
+    saved=$(trap - ERR; _signin_due) || return 5  # an overlapping tick got here first
+    frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
     [ "$frame" = "$1" ] || return 5
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
@@ -1181,7 +1189,7 @@ signin_tick() {
         0) return 0 ;;
         6)  # after the lock: the alert may be typed into this very pane
             emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
-                "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." || true
+                "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." "${BOT_DIR##*/}" || true
             return 0 ;;
         7) return 1 ;;
     esac
@@ -1219,7 +1227,9 @@ signin_tick() {
 #           pane.
 #
 #   IDLE  — No recent tool-call marker, AND classify_pane matches a prompt glyph
-#           (>, ❯) or a known waiting-for-input marker (no active affordance).
+#           (>, ❯) or a known waiting-for-input marker (no active affordance),
+#           or the box holds only a suggestion and the last turn has ended
+#           (_rests_at_suggestion).
 #
 #   UNKNOWN — Neither signal matched.  Consecutive UNKNOWNs are tracked in
 #             a counter file; crossing a threshold logs a warning so fleet
@@ -1249,6 +1259,22 @@ classify_pane() {
     else
         echo "UNKNOWN"
     fi
+}
+
+# _rests_at_suggestion
+# Returns 0 when the bot waits at an input box that holds only a suggestion
+# ($pane_content, the whole screen) and its last turn has ended. classify_pane
+# reads such a box as UNKNOWN. A turn that hangs behind it may show no sign of
+# itself, so the turn markers decide: data/.turn-ended can be read, no
+# data/.turn-open is there in any form, and no restart has cut off a turn since
+# (data/.interrupted). Whatever they leave open stays UNKNOWN, which
+# fleet-pulse's pane_unknown names. So does a refused sign-in.
+_rests_at_suggestion() {
+    [ -f "$BOT_DIR/data/.turn-ended" ] && [ -r "$BOT_DIR/data/.turn-ended" ] || return 1
+    [ ! -e "$BOT_DIR/data/.turn-open" ] && [ ! -L "$BOT_DIR/data/.turn-open" ] || return 1
+    [ "$BOT_DIR/data/.turn-ended" -nt "$BOT_DIR/data/.interrupted" ] || return 1
+    ! svc_refused "$BOT_DIR" || return 1
+    pane_at_rest "$pane_content"
 }
 
 # ---------------------------------------------------------------------------
@@ -1296,6 +1322,7 @@ _LIMIT_RESUME_PROMPT="Your usage limit has reset. Continue the task you were wor
 _ul_verdict=""
 _ul_note=""
 _ul_hit=""
+_at_suggestion=""
 
 # usage_limit_read <pane> <anchor>
 # usage-limit.py's one-line verdict for a whole pane capture: screen, reset
@@ -1356,7 +1383,7 @@ _limit_resume_event() {
 #   anything else                                     no keys, logged
 _limit_resume() {
     local reset="$1" name="$2" text="$3" pane v ustate vreset pointer menu=none rc=0
-    pane=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
+    pane=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
     v=$(usage_limit_read "$pane" "${_ul_hit:-$reset}")
     IFS=$'\t' read -r ustate vreset pointer _ <<< "$v"
     # Busy and held are read where classify_pane reads them, the last 10 lines:
@@ -1378,7 +1405,7 @@ _limit_resume() {
             fi
             menu=confirmed
             sleep "${KEEPALIVE_LIMIT_MENU_SETTLE_S:-2}"
-            pane=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
+            pane=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
             v=$(usage_limit_read "$pane" "${_ul_hit:-$reset}")
             IFS=$'\t' read -r ustate _ <<< "$v"
             if [ "$ustate" != limit ]; then
@@ -1456,7 +1483,7 @@ usage_limit_tick() {
 # marker. The pane is captured on every tick all the same, a busy one included,
 # because the input box is read on every tick (#2854, "The input box" below).
 _pane_read=0
-if pane_content=$(pane_capture "$TMUX_SOCKET" "=${TMUX_SESSION}:" 2>/dev/null); then
+if pane_content=$(trap - ERR; pane_capture "$TMUX_SOCKET" "=${TMUX_SESSION}:" 2>/dev/null); then
     _pane_read=1
 else
     pane_content=""
@@ -1466,6 +1493,10 @@ if marker_age_within "$BOT_DIR/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_
 else
     last_lines=$(echo "$pane_content" | tail -10)
     state=$(classify_pane "$last_lines")
+    if [ "$state" = UNKNOWN ] && _rests_at_suggestion; then
+        state=IDLE
+        _at_suggestion=1
+    fi
     # #996: an IDLE or UNKNOWN pane is LIMIT when the bot's own hook recorded a
     # usage-limit stop with no tool call since, and the whole pane still shows
     # that limit as its last word (see "Usage limit" above).
@@ -1603,7 +1634,7 @@ case "$state" in
         rm -f "$UNKNOWN_COUNTER" "$BOT_DIR/data/.idle" "$BOT_DIR/data/.unknown"
         ;;
     IDLE)
-        echo "$(ts_iso) IDLE — at prompt${_ul_note}" >> "$LOG"
+        echo "$(ts_iso) IDLE — at prompt${_at_suggestion:+; its box holds only a suggestion, so nothing is typed}${_ul_note}" >> "$LOG"
         rm -f "$UNKNOWN_COUNTER"
         # Touch idle marker — fleet-pulse reads this; its pane_stuck alone looks
         # for an empty prompt on the screen as well
@@ -1618,8 +1649,12 @@ case "$state" in
         # keystroke failed) leaves the marker for the next IDLE tick. A command
         # that later lands in the box makes the pane read HELD (#2070) or
         # UNKNOWN, never IDLE, so it is never typed twice.
+        # Nothing is typed at a suggestion, neither this nor the recovery prompt
+        # below: an Enter there can send the suggestion. Both wait for a bare
+        # prompt.
         # A bot that is to be left alone gets it once that is over.
-        if [ -f "$BOT_DIR/data/.reload-pending" ] && ! bot_left_alone "$BOT_DIR" >/dev/null; then
+        if [ -z "$_at_suggestion" ] && [ -f "$BOT_DIR/data/.reload-pending" ] \
+            && ! bot_left_alone "$BOT_DIR" >/dev/null; then
             # #1053: a tick that tries the reload types no /compact, whatever the
             # send returns: a command that did not submit can sit in the box, or
             # arrive there, under the /compact.
@@ -1634,8 +1669,8 @@ case "$state" in
         fi
         # A turn a restart cut off gets its one recovery prompt (see
         # work_resume_tick), on a tick that tried no reload and no later press.
-        if [ -f "$BOT_DIR/data/.interrupted" ] && [ -z "${_reload_tried:-}" ] \
-            && [ -z "${_held_press_tried:-}" ]; then
+        if [ -z "$_at_suggestion" ] && [ -f "$BOT_DIR/data/.interrupted" ] \
+            && [ -z "${_reload_tried:-}" ] && [ -z "${_held_press_tried:-}" ]; then
             work_resume_tick
         fi
         # Tier-2 Telegram-bridge self-heal — gated OFF by default (F6b). Runs here, on
@@ -1657,7 +1692,7 @@ case "$state" in
             date +%s > "$BOT_DIR/data/.unknown"
         fi
         prev=0
-        [ -f "$UNKNOWN_COUNTER" ] && prev=$(cat "$UNKNOWN_COUNTER" 2>/dev/null) || true
+        [ -f "$UNKNOWN_COUNTER" ] && prev=$(trap - ERR; cat "$UNKNOWN_COUNTER" 2>/dev/null) || true
         count=$((prev + 1))
         _tmp_counter="$(safe_mktemp)"
         printf '%d' "$count" > "$_tmp_counter" && mv "$_tmp_counter" "$UNKNOWN_COUNTER"

@@ -10,6 +10,7 @@ import re
 import subprocess
 
 import pytest
+import yaml
 
 from claudlobby import git_update as updater, update_entry
 from claudlobby.git_update import UpdateStore, read_update
@@ -17,6 +18,7 @@ from tests.prepared_computer import put_back, saved_copies_unchanged  # noqa: F4
 from tests.test_add_team_or_bot import _config, _in_use
 from tests.test_update_changed_file import _Cut, _closed, _running, _view
 
+_RECORDING_STAGE = updater._application_stage  # as written, before any test stands another in for it
 WHY = "the team's file names no such voice"
 AGAIN = " Once that is put right, run host update apply."
 
@@ -164,13 +166,19 @@ def test_the_same_commit_goes_on_with_the_one_that_was_cut_off(monkeypatch):
     assert not (case.root / "state/closed-updates").exists()
 
 
-def test_another_commit_closes_one_that_was_cut_off_and_starts(monkeypatch, capsys):
-    case, _, later = _cut_off(monkeypatch)
+def test_another_commit_closes_one_that_was_cut_off_and_starts(tmp_path, monkeypatch, capsys):
+    from tests.test_update_operation import _recorded_source, _switched_team
+
+    case, _ = _switched_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    later = case.add_target()
+    _cut(case, later, "render", -9)
     stood, other = read_update(case.installation)["request_id"], case.add_target("Another")
     monkeypatch.setattr(updater, "_fetch_prepared_target", lambda installation, asked: asked)
     result = updater.apply_or_continue(case.installation, target=other, from_prepared_remote=True)
     assert result["job"] == {"dispatch": "started"}
     record = read_update(case.installation)
+    assert "update_intent" not in record and record["require_clean"] is True
     assert (record["target"], record["phase"]) == (other, "quiesce") and record["request_id"] != stood
     assert f"The stopped update to {later} is closed." in capsys.readouterr().err
     # The closed one still answers for itself.
@@ -272,3 +280,34 @@ def test_a_long_reason_leaves_room_for_the_way_on_and_no_key_is_kept(monkeypatch
     kept = next((case.root / "state/closed-updates").iterdir()).read_text()
     for text in (said, kept):
         assert "abcdefghijklmnop123" not in text and str(case.root) not in text and "<data root>/fleet.yaml" in text
+
+
+def test_a_team_file_the_check_refuses_stops_the_update_in_words_that_say_what_to_write(tmp_path, monkeypatch):
+    """The words of a real render's refusal, recorded and told as a computer records and tells them (#4149)."""
+    case = _in_use(tmp_path, monkeypatch)
+    team = case.root / "local/web-app/fleet.yaml"
+    document = yaml.safe_load(team.read_bytes())
+    document["fleet"].setdefault("defaults", {}).setdefault("jobs", {})["weekly-worker-restart"] = {"enroll": "false"}
+    team.write_text(yaml.safe_dump(document, sort_keys=False))
+    before, config, states = read_update(case.installation), _config(case), dict(case.native.states)
+    later, runs = case.add_target(), len(case.dispatches)
+    in_process = updater._application_stage
+
+    def as_its_own_process(store, stage, command, **_options):
+        try:
+            in_process(store, "render")
+        except (updater.UpdateError, OSError, ValueError, RuntimeError) as exc:  # as update_entry prints one
+            return subprocess.CompletedProcess(command, 6, "", f"update application stage: {exc}\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(updater, "_run_stage", as_its_own_process)
+    monkeypatch.setattr(updater, "_application_environment", lambda *_: {})  # for a process that is not started
+    monkeypatch.setattr(updater, "_application_stage", lambda store, name, **options:
+                        (_RECORDING_STAGE if name == "render" else in_process)(store, name, **options))
+    why = ("update application stage: invalid fleet configuration: <data root>/local/web-app/fleet.yaml: "
+           "defaults.jobs.weekly-worker-restart.enroll must be true or false, got a text; write true or false without "
+           "quotes, or leave the line out for the job's own default")
+    assert _refused(case, later) == _words(later, why) + AGAIN
+    _closed(case, before)
+    assert _config(case) == config and case.native.states == states and len(case.dispatches) == runs
+    assert why in _view(case)["closed"]["message"]

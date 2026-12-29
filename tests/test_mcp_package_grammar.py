@@ -90,7 +90,7 @@ class TestTheDownloadCommandStartsNoServer:
 
     def test_uvx(self):
         assert g.download_argv("uvx", "ga-mcp==2.8.1") == [
-            "uvx", "--from", "ga-mcp==2.8.1", "python", "-c", ""]
+            "uvx", "--from", "ga-mcp==2.8.1", "python", "-I", "-c", ""]
 
     def test_the_launchers_date_goes_before_the_package(self):
         assert g.download_argv("npx", "pkg@1.0.0", ["--before=X"])[:3] == ["npx", "--before=X", "--yes"]

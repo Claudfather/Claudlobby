@@ -5,9 +5,9 @@ memory by the same code, once from the file as it is and once as it would be, an
 equal. Where something differs, the person sees all of it at the terminal and is asked once. Without a yes the update
 closes itself before it stops a bot, so this computer stays on its version.
 
-An update that carries a change a person approved rewrites nothing: they approved that change alone. Neither does the one
-that brings this file, because until the new version is in place the old one reads the settings, and it passes over
-``connectors:``.
+An update that carries a change a person approved, that of ``config apply`` included, rewrites nothing: they approved that
+change alone. Neither does the one that brings this file, because until the new version is in place the old one reads the
+settings, and it passes over ``connectors:``.
 
 A file that can't be rewritten in its own text, or that something else keeps from it, stays as it is. That holds nothing
 up, because both forms are read. The end of the update says so (``git_update._settings_files``).
@@ -37,6 +37,7 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
     record.pop("lists_kept", None)
     record.pop("needs_yes", None)
     if (any(record.get(own) for own in ("mission_edit", "addition_scope", "initialization_scope", "conversion_scope"))
+            or record.get("update_intent") == "settings"
             or not (store.installation.source / "claudlobby/connector_conversion.py").is_file()):
         return {}
     files, kept = {}, {}

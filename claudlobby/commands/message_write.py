@@ -207,8 +207,7 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
     except AlreadyOpened as exc:
         raise already from exc
     except NotGoallessStart as exc:
-        raise CommandFailure("conflict", "not_a_goalless_start: only the lead of a team started with no goal "
-                             "opens with its person", data={"reason": "not_a_goalless_start"},
+        raise CommandFailure("conflict", f"not_a_goalless_start: {exc}", data={"reason": "not_a_goalless_start"},
                              release_id=release_id) from exc
     except ReceiptBusy as exc:
         raise CommandFailure("conflict", "another invocation holds the opening", retryable=True,
@@ -295,6 +294,39 @@ def _minutes(args) -> int | None:
         raise CommandFailure("invalid_argument", "--when-idle and --retry-uncertain do not go together: the same command "
                                                  "without --retry-uncertain says how the message stands")
     return minutes
+
+
+def _send_to_each(args, body, request_id, minutes, *, selected, origin, release) -> CommandOutput:
+    """One message to several bots of one team (#1636). Every name and route is checked before the first send."""
+    from .. import message_several
+    from ..application_messages import deliver_bound_message as deliver_one
+    from ..application_waiting import send_when_free
+    from ..message_context import MessageContextError, resolve_message_route
+    from ..runtime_admission import runtime_release_id, runtime_route_matches
+
+    team, bots = message_several.one_team((args.to, *args.more_to), own=origin.fleet.name, selected=selected.fleet.name)
+    routes = []
+    for bot in bots:
+        try:
+            route = resolve_message_route(f"{team}/{bot}", root=selected.paths.root, fleet=selected.fleet.name,
+                                          package=selected.paths.package)
+        except MessageContextError as exc:
+            raise CommandFailure("conflict", f"{exc}. Nothing was sent", release_id=runtime_release_id(release)) from exc
+        if (not runtime_route_matches(release, route)
+                or route.caller.alias != f"bot:{origin.fleet.name}/{origin.bot_id}"):
+            raise CommandFailure("release_mismatch", "message route differs from selected release",
+                                 release_id=runtime_release_id(release))
+        routes.append(route)
+
+    def deliver(route, own, retry):
+        if minutes is not None:
+            return send_when_free(route, body=body, request_id=own, kind=args.kind, minutes=minutes).data
+        return deliver_one(route, body=body, request_id=own, kind=args.kind, retry_uncertain=retry,
+                           require_durable_request=True).data
+
+    return message_several.send_to_each(routes, body=body, kind=args.kind, request_id=request_id,
+                                        retry_uncertain=args.retry_uncertain, waits=minutes is not None,
+                                        deliver=deliver)
 
 
 def scope_failure(exc, release_id):
@@ -403,6 +435,8 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
             human_ctx = (resolve_task_mutation_context(root=selected.paths.root,
                          fleet=selected.fleet.name, package=selected.paths.package)
                          if origin is None else None)
+            if sending and getattr(args, "more_to", None):
+                return _send_to_each(args, body, request_id, minutes, selected=selected, origin=origin, release=release)
             parent_message_id = None
             target = args.to if args.public_command == "message.send" else None
             if is_report:

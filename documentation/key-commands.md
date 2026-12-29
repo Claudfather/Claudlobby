@@ -31,10 +31,15 @@ Coverage always counts the whole selected roster.
 
 ## Command reference
 
+See [how to review and publish settings](git-render-review.md#publish-settings-on-the-installed-version) for the protected comparison, scripted decisions and recovery.
+
 ```bash
 # Composition
 claudlobby config validate  # check fleet.yaml against library
 claudlobby config diff [<FINGERPRINT>]  # current rendered drift, or the pending render
+claudlobby update [--json]  # update tested software here, leaving fleet edits pending
+claudlobby config apply [--json]  # review local settings on the installed version
+claudlobby host update continue --expected-request UUID (--approve REVIEW|--decline REVIEW)  # decide one held settings review
 claudlobby host update plan FULL_COMMIT [--inputs published|authored] [--json]  # read-only forecast
 claudlobby host update apply [FULL_COMMIT]  # fetch the trusted source and apply one host update
 claudlobby host update status  # phase, target, the original operation; progress and health errors as counts
@@ -87,11 +92,14 @@ claudlobby host boots  # each start of this computer on record, and whether an o
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
 claudlobby host usage-reading show  # the readings that stand now, with their age
+claudlobby host hold set --reason "release night" --by NAME [--minutes N]  # your own shell only: no new heavy run asks the slot and starts until it ends (60 minutes unless named)
+claudlobby host hold lift --by NAME  # ends the host hold early; a render hold is another thing
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
-claudlobby --fleet F connector keys set NAME... [--bot BOT]  # ask for keys at your terminal, test them, save them for the team or one bot and offer the restarts; for one key also --stdin or --file PATH
+claudlobby --fleet F connector keys set NAME... [--bot BOT]  # ask for keys at your terminal, test them, save them for the team or one bot and offer the restarts; for one key also --stdin or --file PATH; with --window in this computer's browser
 claudlobby --fleet F connector keys remove NAME [--bot BOT]  # say what the bots get instead of a key, remove it on your yes and offer the restarts
+claudlobby --fleet F connector link github --existing  # give the team a GitHub App that exists: asks for its ID and key file, shows what GitHub says of it, saves on your yes and says the lines for fleet.yaml
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
 claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
@@ -104,6 +112,7 @@ claudlobby event list --all-fleets  # every fleet's events, newest first, each w
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
+claudlobby message send --to BOT --to BOT --text TEXT --request-id UUID  # bots only: the same text to up to 10 bots of one team, a message of its own for each
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
@@ -164,6 +173,14 @@ to restart the bots that still have the old one, and restart only those you name
   most commands and editors put one there, and nothing else is changed: a value with any other line break, or with a space
   at its start or end, is refused. After a save from a file, that file still has the key, and the command says so. Never
   type a value into the command itself: your shell would keep it, and the command refuses it without repeating it.
+- **In a window.** With `--window`, `set` opens a page in this computer's own browser instead of asking in the terminal:
+  `connector keys set NAME --window` for one key, or without a name to paste several as YAML, TOML or `.env` lines. The page
+  asks for the ten letters that the command shows. It is the same window that the website's app opens: it says where a key is
+  sent for the test and which bots restart, and your yes there saves the keys and restarts those bots. Only this computer can
+  reach the page. The key goes from the page straight to the command, and stands in no address. The command waits until
+  the window has ended: after the save, when you press Not now, with Ctrl-C, or 15 minutes after its last answer. A save that
+  has begun is finished. At the end the terminal says what was saved, whether an old key can go, and which bots still run without the new one. Use it at the computer's own screen. When you are signed in from another computer, or on Linux where
+  there is no screen, the command says so and changes nothing. The window takes no key that is a file.
 - **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. For such a name,
   `--file PATH` takes the file itself: `set` tests it, saves a copy of it for this user only, under `state/keys/` in the
   installation, and gives the bots the copy's path. Each save makes a new copy. No older one is changed or deleted, and at
@@ -175,6 +192,9 @@ to restart the bots that still have the old one, and restart only those you name
   or none, and each bot is offered one restart. A name that you give no value for, with Enter, stays as it is. The end says for
   each name what came of it, also when the save fails. When a line for one of the names changes while a question is open,
   nothing is saved.
+- **What the summary shows.** Of a key, its last four characters. A value that is no secret, such as a PostHog
+  project's number, stands there in full, so that you see what you say yes to. Only a connector that ships with Claudlobby can
+  say that of a value. Everything else counts as a key.
 - **Values that a key needs.** When a key cannot be tested without another value and its bots have none, `set` asks for that
   one too. Some providers list what a key reaches, as PostHog does its projects. When that settles values that the bots have
   nowhere, `set` takes the only one, or asks you to choose. The summary before the question has them too, with the bots that
@@ -283,6 +303,11 @@ Two bots for which it differs have a block each. It says:
   command. A bot that is stopped, is stopping or could not be seen is named as that. Where one of two keys is enough, a bot
   that has the other one is said not to need this one.
 
+- **How the bots sign in to GitHub.** Whose login their `gh` and `git` have: this computer's sign-in, the team's GitHub App
+  or a key by its name, and where an owner of repositories has another one, that too. A GitHub server is a login beside
+  the two and is named with its own. Bots with the same logins share a line. "What this computer has for it" is said of
+  `git` where the settings leave it to the computer, which may use a key for SSH.
+
 The sign-ins of GitHub and Claude come last, with the command or the step that signs in again. When Claude refused a bot,
 the block says whether it was this sign-in, the one that the bot started with, or not known: then it names the file that
 was saved since. When the refused session was not seen, a `.env` that was deleted since it started goes unnoticed.
@@ -298,11 +323,21 @@ message goes in at once. Otherwise the command returns with `delivery=held`, `he
 behind older messages that wait for the same bot. While a menu, typed text, a usage limit or a restart has the bot, it goes on
 waiting. A message without the option goes in before it. The same command with the same request UUID says how the message
 stands and sends nothing; `message receipt` and `request show` say it under `waiting`. When the time is over, or the bot is
-stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, or whose
-session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
+stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, whose
+screen cannot be read, or whose session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
 `state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
 other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
 nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.
+
+A bot may give `message send` more than one `--to`, up to 10, for bots of one team. A name without a team belongs to the
+sender's own team. All names are checked before the first send: with one that is wrong, named twice or of another team, nobody
+gets the message. Then each bot gets an ordinary message of its own, one after the other, and one that can't take it does not
+stop the others. In the answer, `data.recipients` has the request ID, the message ID and the `delivery` of each, and
+`data.counts` how many stand how. `request show` with the UUID of the command shows the same later. The exit is 0 when every
+message is received or held. After 90 seconds no further send begins: those left read `not_started`, with exit 8 unless another
+message failed or is unknown (5) or a recording is missing (11). The same command with the same request UUID goes on with those
+that were never tried, with `--retry-uncertain` it also tries those whose send failed, and nobody gets the message twice.
+With `--when-idle` each message waits for its own bot.
 
 `assignment deliver ASSIGNMENT_ID --when-idle [MINUTES]` lets the instructions of an assignment wait in the same way, in one
 line with the messages for that bot. They go in only while the assignment is still that bot's. So the wait also ends when the
@@ -322,6 +357,12 @@ it stands on and the days, and `--json` has the same under `checkout`: the work 
 new, nothing is fetched, and the delivery stays as it is. The look reads small files of git and no network, so it doesn't know
 how much is missing. A fetch that failed, or that brought one branch only, counts as a fetch too. When the task names no
 repository, when the age of a checkout can't be told, or when there are very many folders, there is no line.
+
+`connector link github --existing` saves the three values of a GitHub App together, also when no bot uses them yet. It asks at
+a person's terminal for the App ID and the path of its `.pem`, and GitHub says the rest: [GitHub App
+setup](runbooks/github-app-setup.md#step-3--link-the-app-to-a-team). When bots of the team sign in as that App already, the new
+values are tested for them and the restarts are offered, as with `set`. Without `--existing` it refuses: it can't make an App at
+GitHub yet.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its
@@ -343,6 +384,7 @@ With `--json`, `connector keys list` puts these in `data`. No field has a value,
 | `keys[].bots[]` | `bot`; `runs_with`: `current`, `another`, `none`, `not_running` or `not_known`, as always for `channel` and `settings`; `stopping`; `restart`, the command that gives it the value, or null; `instead`, the key that it has in the place of this one, or null |
 | `sign_ins[]` | `service` (`github` or `claude`), `level` (`computer` or `account`, or the place of the variable in `key`), `file`, `problem` and `test` as for a key, `to_sign_in`, and `bots` as for a key but for `instead`. For a sign-in that is no variable `runs_with` is null, or `another` when Claude's session has a variable that it signs in with before the account; `restart` is null then too, because whether the account is signed in is not known |
 | `sign_ins[].refused[]` | Each `bot` that Claude refused, `since` when, or null, and which `sign_in` that was: the `current` one, `another` or `not_known`. For `not_known`, `saved` is the newest file saved since that session started, or null when its start is not known |
+| `github_logins[]` | For each `bot` its `gh` and `git`, each with `login` (`computer`, `app` or `key`), `key`, the name of that key or null, and `owners`, the same two for each owner with another login; and `servers`, the login of each GitHub server it has |
 | `unread[]` | Each `bot` and `tool` whose keys are not listed, because the tool cannot be read, and the `problem` |
 | `record_unusable` | Why the last tests cannot be read, or null |
 
@@ -360,7 +402,14 @@ stops a service, or records an update. It compares each published fleet and
 project declaration with its authored file. `published` means you want pending
 edits excluded. `authored` means you want them considered. Omitting `--inputs`
 leaves the choice open. These options only describe what you want to preview.
-The existing update commands and their handling of authored inputs are unchanged.
+On a managed host whose installed launcher supports `claudlobby update --help`,
+use `claudlobby update` to change software and `claudlobby config apply` to
+review settings. Migrate scripts that used a new `host update apply` for both.
+After the first team is published that spelling requires clean declarations. It
+takes a later version with the texts, defaults and jobs that version changes.
+Earlier launchers keep their earlier behavior.
+See [managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)
+for release selection, job verification and recovery.
 
 **Expect exit 6 even with a useful forecast.** The current publication cannot
 prove how overlays, environment references and framework defaults affect the

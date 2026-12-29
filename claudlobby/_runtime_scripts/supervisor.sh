@@ -750,6 +750,16 @@ svc_refused() {
 # background ("1 shell", "2 background tasks").
 _SVC_BACKGROUND_RE='(^|[^0-9])[0-9]+ ((background )?(shell|agent|task|monitor|command)s?|[a-z]+ still running)([^a-z]|$)'
 
+# _svc_counts_background <text under the box>
+# Does Claude Code count work of this session there? The item with the left arrow
+# ("← 1 agent") is no such work: it counts the background sessions of the whole login
+# that wait for their person, so every bot shows it, for as long as they wait.
+_svc_counts_background() {
+    local under="$1"
+    if [[ "$under" =~ '← '[0-9]+' agent's? ]]; then under=${under/"${BASH_REMATCH[0]}"/}; fi
+    [[ "$under" =~ $_SVC_BACKGROUND_RE ]]
+}
+
 # svc_refused_box_empty <bot_dir> <pane_text>
 # Is a bot Claude refused at an empty box, with nothing running? Its box holds a
 # hint ("Once fixed, send a message"), not the bare prompt pane_is_idle looks
@@ -768,11 +778,11 @@ svc_refused_box_empty() {
     region=$(pane_input_region "$text")
     [ -n "$region" ] || return 1
     if pane_is_busy "$text" || pane_is_menu "$text" || pane_is_held "$text" || pane_box_end_held "$text"; then return 1; fi
-    if [[ "$text" == *'Press up to edit queued messages'* ]] || [[ "$region" =~ $_SVC_BACKGROUND_RE ]] \
+    if [[ "$text" == *'Press up to edit queued messages'* ]] || _svc_counts_background "$region" \
         || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
         return 1
     fi
-    grep -qE '^[[:space:]]*─' <<<"$(sed -n 2p <<<"$region")" || return 1
+    grep -qE '^[[:space:]]*─' <<<"$(trap - ERR; sed -n 2p <<<"$region")" || return 1
     grep -qE '^[[:space:]]*(❯|>)' <<<"$region"
 }
 
@@ -846,7 +856,7 @@ _svc_stop_look_locked() {
     if pane_is_held "$frame" || pane_box_end_held "$frame"; then printf 'unsent_message'; return 0; fi
     # Under the box only: a hint in it may count tasks too.
     case "$region" in *$'\n'*) region="${region#*$'\n'}" ;; *) region="" ;; esac
-    if [[ "$region" =~ $_SVC_BACKGROUND_RE ]]; then
+    if _svc_counts_background "$region"; then
         pid=$(bot_tmux "$socket" list-panes -t "=$session:" -F '#{pane_pid}' 2>/dev/null) || pid=""
         printf 'background_command\t%s' "$(svc_background_name "$pid")"
         return 0
@@ -1215,7 +1225,7 @@ svc_activation_stop_private_server() (
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
     [ "$(tmux_socket_for_bot "$bot_dir")" = "$expected" ] || return 3
     session=$(tmux_session_name "$bot_dir") || return 3
-    if ! sessions=$(LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
+    if ! sessions=$(trap - ERR; LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
         # Diagnostics classify the exact endpoint; they do not prove absence.
         # A full live-server backlog can also print no-server text.
         case "$absent" in retired|retired-purge) ;; *) return 3 ;; esac
@@ -1232,7 +1242,7 @@ svc_activation_stop_private_server() (
                 # Same named-socket proof as activation quiescence: lstat must
                 # prove absence, or an owned socket must refuse a bounded
                 # connection. Never unlink it or infer a host-wide quiet state.
-                "${CLAUDLOBBY_NATIVE_PYTHON-python3}" - "$tmpdir/tmux-$(id -u)/$expected" <<'PY'
+                "${CLAUDLOBBY_NATIVE_PYTHON-python3}" -I -B - "$tmpdir/tmux-$(id -u)/$expected" <<'PY'
 import os
 import socket
 import stat
@@ -1794,7 +1804,7 @@ svc_inventory_catalog() {
             # Ask the running manager, not caller-dependent XDG defaults.
             # UnitPath is a space-separated property; unsupported escaping or
             # multiline output must refuse rather than hide a search directory.
-            output=$(systemctl --user show --property=UnitPath --value) || return 3
+            output=$(trap - ERR; systemctl --user show --property=UnitPath --value) || return 3
             case "$output" in ''|*$'\n'*|*$'\r'*|*$'\t'*|*\\*) return 3 ;; esac
             local -a unit_paths
             IFS=' ' read -r -a unit_paths <<< "$output"
@@ -1810,13 +1820,13 @@ svc_inventory_catalog() {
             for name in "$@"; do
                 [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service$ ]] || return 3
             done
-            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'installed\t%s\n' "$name"
             done <<EOF
 $output
 EOF
-            output=$(systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'loaded\t%s\n' "$name"
             done <<EOF
@@ -1824,14 +1834,14 @@ $output
 EOF
             ;;
         Darwin)
-            uid=$(launchctl manageruid) || return 3
+            uid=$(trap - ERR; launchctl manageruid) || return 3
             case "$uid" in ''|*[!0-9]*) return 3 ;; esac
-            manager=$(launchctl managername) || return 3
+            manager=$(trap - ERR; launchctl managername) || return 3
             case "$manager" in Aqua) domain="gui/$uid" ;; Background) domain="user/$uid" ;; *) return 3 ;; esac
             printf 'domain\t%s\n' "$domain"
             printf 'directory\t%s\n' "$HOME/Library/LaunchAgents" /Library/LaunchAgents /System/Library/LaunchAgents
             # Its reader takes a carriage return for a line end, which would make one job two.
-            output=$(launchctl list) || return 3
+            output=$(trap - ERR; launchctl list) || return 3
             case "$output" in *$'\r'*) return 3 ;; esac
             printf '%s\n' "$output"
             ;;

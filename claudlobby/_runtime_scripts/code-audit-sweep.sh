@@ -96,7 +96,7 @@ STALEST_KEY=""        # ranking key; "" = never audited = oldest (sorts first)
 REACHABLE=0
 
 for repo in $REPOS; do
-    if last=$(with_timeout 60 gh issue list --repo "$repo" --label "$LABEL" \
+    if last=$(trap - ERR; with_timeout 60 gh issue list --repo "$repo" --label "$LABEL" \
             --state all --limit 200 --json createdAt \
             -q 'if length>0 then max_by(.createdAt).createdAt else "NONE" end' 2>/dev/null); then
         REACHABLE=$((REACHABLE + 1))
@@ -138,7 +138,7 @@ staleness_days() {
     # GitHub createdAt is an RFC3339 UTC (Z-suffixed) timestamp; route it through
     # the portable helper. GNU date -d is Linux-only and failed closed to null on
     # macOS, killing the staleness telemetry there.
-    then_epoch=$(iso_to_epoch "$iso") || then_epoch=""
+    then_epoch=$(trap - ERR; iso_to_epoch "$iso") || then_epoch=""
     [ -z "$then_epoch" ] && { printf 'null'; return; }
     now=$(date +%s)
     printf '%d' $(( (now - then_epoch) / 86400 ))

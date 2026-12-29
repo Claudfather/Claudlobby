@@ -140,7 +140,7 @@ def test_retries_refused_for_one_reason_page_once_and_a_new_reason_pages_again(
     # changed reason one, and the first reason again after a launch that succeeded one.
     reasons = [_alert(first), _alert(second), _alert(first)]
     assert [(e["bot"], e["source"], e["data"]) for e in alerts] == [
-        ("fleet", "alert", {"reason": r}) for r in reasons]
+        ("fleet", "alert", {"reason": r, "bots": ["worker"]}) for r in reasons]
     assert severities == ["critical"] * 3
     assert [(chat, text) for chat, _state, text in (line.split("|", 2) for line in sent.splitlines())] == [
         ("-100123", f"FLEET ALERT [native_launch_refused]: {r}") for r in reasons]
@@ -152,7 +152,7 @@ def test_a_launch_that_prints_no_reason_still_pages(tmp_path, scratch_plane_env)
     reason = "the launch exited 1 and printed no reason"
     assert [run.returncode for run in runs] == [3, 3]
     assert markers == [reason + "\n"] * 2
-    assert [e["data"] for e in alerts] == [{"reason": _alert(reason)}]
+    assert [e["data"] for e in alerts] == [{"reason": _alert(reason), "bots": ["worker"]}]
     assert len(sent.splitlines()) == 1
 
 

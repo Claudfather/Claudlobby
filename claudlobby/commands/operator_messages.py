@@ -16,6 +16,9 @@ def bots_only(args):
     if getattr(args, "when_idle", None) is not None:
         raise CommandFailure("invalid_argument", "--when-idle is for a bot's message: nothing could tell a person that "
                                                  "the message did not go in")
+    if getattr(args, "more_to", None):
+        raise CommandFailure("invalid_argument", "more than one --to is for a bot's message: a person's send names one "
+                                                 "recipient. Nothing was sent")
 
 
 def check_id(args):

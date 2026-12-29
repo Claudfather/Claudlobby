@@ -185,6 +185,15 @@ def find_guide(paths: Paths, name: str) -> Guide | None:
     return _pack_guide(paths, name) if path is None else _guide(name, path)
 
 
+def of_origin(paths: Paths, origin: str) -> Server | Guide | None:
+    """What asks for a key whose ``RequiredVar.origin`` is ``mcp/NAME`` or ``integration/NAME``, or the login of a bot's
+    ``github`` line, or None."""
+    kind, _, name = origin.partition("/")
+    if kind == "github_login":
+        return find_guide(paths, "github")
+    return find_server(paths, name) if kind == "mcp" else find_guide(paths, name) if kind == "integration" else None
+
+
 def guides(paths: Paths, names: list[str]) -> list[Guide]:
     """The guides these entries name, in order: ``name``, ``dir/name``, or ``dir/`` for every one of a
     fleet's own below that folder. An entry that names none is left out; a guide that two entries name
@@ -213,6 +222,14 @@ def servers(paths: Paths) -> list[Server]:
 def all_guides(paths: Paths) -> list[Guide]:
     """Every guide, a fleet's in folders too: the install's, then the fleet's own, as in :func:`servers`."""
     return _all(paths, _pack_guide) + _all_own(paths, "integrations", "**/*.md", _guide)
+
+
+def title(paths: Paths, name: str) -> str | None:
+    """What a person calls the service ``name``, by the install's folder, or None without one that can be used. A title can
+    say more, for the bot that reads it: "Linear MCP", "Google Calendar (native connector)"."""
+    path = _pack_file(paths.base_library, name)
+    pack = _held(_parsed, path, _read_pack, "cannot use") if path else None
+    return re.sub(r"(?: MCP)?(?: \(.*\))?$", "", pack["title"]) if isinstance(pack, dict) else None
 
 
 def key_tests(library: Path) -> dict[str, dict[str, dict]]:

@@ -14,12 +14,13 @@ import re
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TextIO
 
 import yaml
 
 from . import defaults as _defaults
-
+from . import github_login
+from .github_login import GH_VARIABLES, Login
 from .known_values import (
     AUTO_COMPACT_WINDOW_MAX,
     AUTO_COMPACT_WINDOW_MIN,
@@ -799,11 +800,15 @@ class ConnectorEntry:
       - ``posthog``: its server and its guide, whichever of the two it has
       - ``gws: {instances: [personal, work]}``: a server for each instance, and the guide
       - ``notion: {server: false}``: the guide alone
+      - ``github: {login: app, owners: {OneOrg: computer}}``: the login for ``gh`` and ``git``, without a server
     """
 
     name: str
     instances: list[str] = field(default_factory=lambda: ["default"])
     server: bool = True
+    #: Of ``github`` alone, as are ``owners``.
+    login: Login | None = None
+    owners: dict[str, Login] = field(default_factory=dict)
 
     def instance_prefix(self, instance: str) -> str:
         """Env var prefix for an instance. E.g., gws/personal → GWS_PERSONAL_."""
@@ -953,7 +958,7 @@ class BotConfig:
     reports_to: str | None = None  # bot_id this bot reports to
     manages: list[str] | None = None  # bot_ids this bot manages
     scope: ScopeConfig | None = None
-    display_name: str | None = None  # the name a person gave it, any script; only shown
+    display_name: str | None = None  # the name a person gave it, any script; shown, and told to the bots
     # Which offered bot a person chose it as, so that a screen keeps its face. Never a source of a rule, a
     # permission or a job: those are in the team file itself.
     made_from: str | None = None
@@ -1056,6 +1061,8 @@ class BotConfig:
     # (start-bot.sh clones a missing one; nothing else is shared).
     projects: tuple[GitProject, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    # What is said of an `env:` that fleet.yaml writes as no mapping; `env` is then empty.
+    env_refusal: str | None = None
     # ENV_VAR → fleet-relative path of a secret file (service-account keys,
     # credentials living inside the fleet). The composer anchors the value on
     # FLEET_ROOT so the path is derived, never hand-typed absolute; the secret
@@ -1189,7 +1196,7 @@ class FleetConfig:
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     system_defaults: SystemDefaultsConfig = field(default_factory=SystemDefaultsConfig)
     defaults: dict[str, Any] = field(default_factory=dict)
-    display_name: str | None = None  # the name a person gave the team, any script; only shown
+    display_name: str | None = None  # the name a person gave the team, any script; shown, and told to its bots
     teams: dict[str, TeamConfig] = field(default_factory=dict)
     bots: dict[str, BotConfig] = field(default_factory=dict)
     sweep: SweepConfig | None = None
@@ -1467,13 +1474,50 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
     for number, item in enumerate(raw or [], 1):
         name, more = next(iter(item.items())) if isinstance(item, dict) and len(item) == 1 else (item, None)
         more = {} if more is None else more
+        if name == "github" and isinstance(more, dict) and set(more) - {"instances", "server"}:
+            entries.append(_github_line(more, where=f"{where}: entry {number} of `connectors:`"))
+            continue
         if not (isinstance(name, str) and name.strip() and isinstance(more, dict) and set(more) <= {"instances", "server"}
                 and type(more.get("server", True)) is bool and _instance_names(more.get("instances", []))
                 and not ("instances" in more and more.get("server") is False)):
             raise ValueError(f"{where}: entry {number} of `connectors:` can't be read. Write `posthog`, or "
                              "`gws: {instances: [work]}` for its accounts, or `notion: {server: false}` for the guide alone")
         entries.append(ConnectorEntry(name, list(more.get("instances", ["default"])), more.get("server", True)))
+    if len([entry for entry in entries if entry.login]) > 1:
+        raise ValueError(f"{where}: two lines of `connectors:` name a GitHub login. Write one `github` line")
     return entries
+
+
+def _github_line(more: dict, *, where: str) -> ConnectorEntry:
+    """A ``github`` line that names whose login the bot has. Neither message says what stands there: it can be a key."""
+    owners = more.get("owners", {})
+    if ("login" not in more or not set(more) <= {"login", "owners"} or not isinstance(owners, dict)
+            or not all(isinstance(one, str) for one in owners)):
+        raise ValueError(f"{where} can't be read. Write `github: {{login: app}}`, or with other logins for some owners "
+                         "`github: {login: computer, owners: {OneOrg: app}}`. `login:` always stands there: it is the login "
+                         "for every other owner, and none is taken that nobody chose")
+    read = {}
+    for number, (owner, login) in enumerate(owners.items(), 1):
+        _check_org_name(owner, where=where, field=f"owner {number}")
+        read[owner] = _github_login(login, where=f"{where}: the login of owner {number}")
+        if read[owner].key in GH_VARIABLES:
+            raise ValueError(f"{where}: {read[owner].key} can't be the login of one owner, since `gh` would use it for all. "
+                             "Save that key under another name")
+    if len({owner.lower() for owner in read}) < len(read):
+        raise ValueError(f"{where} names an owner twice, since GitHub makes no difference between capitals and small letters")
+    return ConnectorEntry("github", server=False, owners=read,
+                          login=_github_login(more["login"], where=f"{where}: `login`"))
+
+
+def _github_login(raw: Any, *, where: str) -> Login:
+    if raw in ("computer", "app"):
+        return Login(raw)
+    key = raw.get("key") if isinstance(raw, dict) and len(raw) == 1 else None
+    # A token is a valid name too, and would then stand in a file that others can read.
+    if isinstance(key, str) and SHELL_IDENT_RE.match(key) and not _GITHUB_TOKEN_RE.match(key):
+        return Login("key", key)
+    raise ValueError(f"{where} must be `computer`, `app` or `{{key: NAME}}`, where NAME is the name of a saved key and never "
+                     "the key itself")
 
 
 def _instance_names(raw: Any) -> bool:
@@ -1482,11 +1526,16 @@ def _instance_names(raw: Any) -> bool:
 
 def _merge_connectors(*lists: list[ConnectorEntry]) -> list[ConnectorEntry]:
     """One entry a connector, in the order of the names, so the order of a list means nothing. It has its server when
-    one of its entries has, with the instances of the first that does."""
-    merged: dict[str, ConnectorEntry] = {}
-    for entry in chain.from_iterable(lists):
+    one of its entries has, with the instances of the first that does.
+
+    A ``github`` line with a login brings no server, since that would be a second login. The bot's takes the place of the
+    team's, whole, so either says by itself what every owner has."""
+    entries, merged = list(chain.from_iterable(lists)), {}
+    for entry in entries:
         if entry.name not in merged or entry.server and not merged[entry.name].server:
             merged[entry.name] = entry
+    if lines := [entry for entry in entries if entry.login]:
+        merged["github"] = lines[-1]
     return sorted(merged.values(), key=lambda entry: entry.name)
 
 
@@ -1500,6 +1549,11 @@ def overruled_connectors(fleet: dict) -> list[str]:
         for holder, listed, beside in ((defaults, team, [team]), (bot or {}, own, [team, own])):
             counts = {entry.name: entry for entry in _merge_connectors(*beside)}
             for entry in listed:
+                if counts[entry.name].login:
+                    if entry.server and "connectors" not in holder:
+                        lines.append(f"bot '{name}': connector '{entry.name}' has no server in spite of `mcp:`, since a line that "
+                                     "names a GitHub login brings none. Take it off that list")
+                    continue
                 has = counts[entry.name].instances
                 missing = [instance for instance in entry.instances if instance not in has]
                 if entry.server and missing and entry.instances != ["default"]:
@@ -1655,9 +1709,10 @@ def _coerce_scope(raw: dict | None) -> ScopeConfig | None:
     )
 
 
-# GitHub's documented token prefixes. A token is a valid shell identifier, so
-# this is the only way to tell a pasted secret from an env var name.
-_GITHUB_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
+# GitHub's documented token prefixes, and the 40 hex digits of a token from
+# before them. A token can be a valid shell identifier, so this is the only way
+# to tell a pasted secret from an env var name.
+_GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_|github_pat_|[0-9a-f]{40}\Z", re.IGNORECASE)
 
 # GitHub org/user login charset (GitHub's own rule: alphanumerics and single
 # hyphens, no leading/trailing/double hyphen). An org name is interpolated
@@ -1665,7 +1720,7 @@ _GITHUB_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
 # so an unvalidated value (a quote, a newline, a `#`) is a config-injection
 # sink — the ceiling is a composed core.sshCommand, i.e. RCE at the next git
 # call. The `/`-only rejection both git-routing parsers had cannot catch it.
-_GITHUB_ORG_RE = re.compile(r"^[A-Za-z0-9](?:-?[A-Za-z0-9])*$")
+_GITHUB_ORG_RE = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*\Z")
 
 
 def _check_org_name(org: str, *, where: str, field: str) -> None:
@@ -1751,7 +1806,7 @@ def _parse_git_credentials(raw: object, *, where: str) -> dict[str, str]:
         # pass as a "name" and then be interpolated verbatim into the composed,
         # world-readable .gitconfig. Refuse the known GitHub token prefixes —
         # the one place a leak could be introduced by a plausible typo.
-        if env_name.lower().startswith(_GITHUB_TOKEN_PREFIXES):
+        if _GITHUB_TOKEN_RE.match(env_name):
             raise ValueError(
                 f"{where}: git_credentials['{shown_key(org)}'] looks like a TOKEN VALUE, not "
                 f"an env var name. Put the value in .env and name the var here"
@@ -1784,6 +1839,20 @@ def _check_token_env(raw: object, *, where: str) -> None:
             f"underscore; not starting with a digit, e.g. TELEGRAM_TOKEN_MYBOT), not "
             f"the token itself"
         )
+
+
+def _one_github_login(bot: BotConfig) -> BotConfig:
+    """``bot``, refused when its ``github`` line names its login and another setting names one too."""
+    if github_login.named(bot) is None:
+        return bot
+    second = [what for what, there in (
+        ("`git_credentials:`", bot.git_credentials), ("`orgs:` of `github_app:`", bot.github_app and bot.github_app.orgs),
+        ("the connector `github-app`", any(entry.name == "github-app" and entry.server for entry in bot.connectors)),
+    ) if there]
+    if second:
+        raise ValueError(f"bot '{bot.bot_id}': its `github` line names its GitHub login, so {' and '.join(second)} can't name "
+                         "another one, here or in `defaults:`. Write each owner under `owners:` of that line, and remove the rest")
+    return bot
 
 
 _GITHUB_APP_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -2468,7 +2537,8 @@ BOT_SHOWN_MAX = 40
 
 
 def _display_name(where: str, raw: Any, most: int) -> str | None:
-    """``display_name``: the name a person gave, in any script. Only shown, never a key, a path or a command."""
+    """``display_name``: the name a person gave, in any script. People see it and the team's bots are told it; it is
+    never a key, a path or a command."""
     if raw is None:
         return None
     text = _shaped(f"{where}: display_name", raw, str, "Zoë").strip()
@@ -2527,6 +2597,16 @@ _DEFAULTS_KEYS = _PASSED_ON_KEYS | {"jobs"}
 
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
+    for whose, place, written in (
+        ("fleet defaults", "fleet.defaults.secret_files", defaults.get("secret_files")),
+        (f"bot '{name}'", f"bots.{name}.secret_files", raw.get("secret_files")),
+    ):
+        if written and not isinstance(written, dict):
+            raise NoMappingError(whose, place, "file paths", written)
+    env, env_refusal = raw.get("env", {}) or {}, None
+    if not isinstance(env, dict):
+        # Loading goes on: `config validate`, `config explain` and composing say it.
+        env, env_refusal = {}, str(NoMappingError(f"bot '{name}'", f"bots.{name}.env", "values", env))
     tg_defaults = defaults.get("telegram", {}) or {}
     tg_bot = raw.get("telegram", {}) or {}
     tg_raw = {**tg_defaults, **tg_bot}
@@ -2573,7 +2653,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         return inherited
 
     own_connectors = _connectors_of(raw, where=f"bot '{name}'")
-    return BotConfig(
+    return _one_github_login(BotConfig(
         bot_id=name,
         name=raw.get("name", name),
         expertise=_merge_lists(
@@ -2696,7 +2776,8 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         # A bot's own list replaces the fleet's, as `channels` does.
         projects=(_parse_projects(raw["projects"], f"bot '{name}'") if "projects" in raw
                   else _parse_projects(defaults.get("projects"), "fleet defaults")),
-        env=raw.get("env", {}) or {},
+        env=env,
+        env_refusal=env_refusal,
         secret_files={
             **(defaults.get("secret_files") or {}),
             **(raw.get("secret_files") or {}),
@@ -2738,7 +2819,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         isolation=_parse_isolation(
             defaults.get("isolation"), raw.get("isolation"), name
         ),
-    )
+    ))
 
 
 _SYSTEM_DEFAULTS_KEYS = frozenset({
@@ -2958,10 +3039,15 @@ def host_unit_name(name: str, *, prefix: str | None = None) -> str:
 def _read_host_override(path: Path) -> tuple[dict, str]:
     if not path.is_file():
         return {}, _HOST_UNIT_PREFIX
+    with path.open() as f:
+        return _parse_host_override(path, f)
+
+
+def _parse_host_override(path: Path, f: TextIO | str) -> tuple[dict, str]:
+    """Validate the host override identically from an open file or its captured text."""
     where = f"{path} (this host's override of system.yaml host)"
     try:
-        with path.open() as f:
-            override = yaml.safe_load(f) or {}
+        override = yaml.safe_load(f) or {}
     except yaml.YAMLError as exc:
         raise RuntimeError(f"{where} does not parse: {shown_error(exc)}") from exc
     host = override.get("host") or {} if isinstance(override, dict) else None
@@ -2977,7 +3063,15 @@ def _read_host_override(path: Path) -> tuple[dict, str]:
     return jobs, prefix
 
 
-def _apply_host_override(packaged: dict, path: Path) -> dict:
+def host_jobs_snapshot(path: Path, content: bytes | None) -> tuple[dict, str]:
+    """Apply one captured override to every job, including the updater's own."""
+    packaged = (_load_system_defaults().get("host") or {}).get("jobs") or {}
+    text = (content or b"").decode(locale.getpreferredencoding(False))
+    override = _parse_host_override(path, text)
+    return _apply_host_override(packaged, path, override=override), override[1]
+
+
+def _apply_host_override(packaged: dict, path: Path, *, override=None) -> dict:
     """Overlay the override's ``host.jobs`` onto *packaged*, per job and per field.
 
     The override names only what it changes. A job it does not name keeps its
@@ -2997,7 +3091,7 @@ def _apply_host_override(packaged: dict, path: Path) -> dict:
     against, and a pull that retires a job must not stop every host-timers run.
     """
     where = f"{path} (this host's override of system.yaml host.jobs)"
-    jobs, prefix = _read_host_override(path)
+    jobs, prefix = _read_host_override(path) if override is None else override
     names = [host_unit_name(name, prefix=prefix) for name in packaged]
     if len(set(names)) != len(names):
         raise RuntimeError(f"{where}: host unit labels collide")
@@ -3083,6 +3177,16 @@ class EmptyFleetConfigError(ValueError):
     def __init__(self, path: Path, size: int):
         self.path, self.size = path, size
         super().__init__(f"{path}: fleet configuration holds no YAML document ({size} bytes)")
+
+
+class NoMappingError(ValueError):
+    """``env:`` or ``secret_files:`` in fleet.yaml is written as no mapping.
+
+    The sentence holds the place and the kind of what was written, never a value.
+    """
+
+    def __init__(self, whose: str, place: str, held: str, written: object):
+        super().__init__(f"{whose}: {place} — a mapping of names to {held} is needed: {shown_shape(written)}")
 
 
 def load_fleet(fleet_yaml: Path, *, projects_yaml: Path | None = None) -> tuple[FleetConfig, dict]:

@@ -6,8 +6,9 @@
 #      host plugin cache (~/.claude/plugins/cache, shared fleet-wide). Each
 #      update names the user scope (#3088).
 #   2. drop data/.reload-pending on every selected RUNNING bot. keepalive.sh performs the
-#      actual /reload-plugins + /reload-skills at each bot's next idle tick — a
-#      single, idle-gated activation path (fork F2(b) in the update-lifecycle plan).
+#      actual /reload-plugins + /reload-skills at each bot's next idle tick at a
+#      bare prompt — a single, idle-gated activation path (fork F2(b) in the
+#      update-lifecycle plan).
 #
 # The public fleet reload command supplies the roster and plugin scope from
 # the active sealed plan. Authored config and native enrollment are never changed.
@@ -56,10 +57,10 @@ LOG="${CLAUDLOBBY_ROOT}/state/reload-fleet.log"
 # LOUD failure — emit the reload_failed event + alert the manager via the shared
 # lib-common primitive (emit_failure_alert is also used by Mechanism 2's
 # update-claude-code.sh, so the two mechanisms never fork the alert path).
-loud_fail() {
+loud_fail() {    # <reason> [bot]: the bot that the reason is about, if it is about one
     local reason="$1"
     printf '%s reload_failed: %s\n' "$(ts_iso)" "$reason" >> "$LOG"
-    emit_failure_alert "$BOTS_DIR" "reload_failed" "$reason"
+    emit_failure_alert "$BOTS_DIR" "reload_failed" "$reason" "${@:2}"
 }
 
 # --- a run that dies mid-step still says so (#1924) ---------------------------
@@ -147,6 +148,7 @@ _rf_step "waiting for the reload lock"
 
 # --- plugin/cache refresh, serialized under the fleet-wide lock ---
 _reason_file=$(safe_mktemp)
+_about_file=$(safe_mktemp)    # the bot that the reason is about, if it is about one
 _step_out=$(safe_mktemp)    # reused by every _run_step; one temp, not one per step
 _step_rc=$(safe_mktemp)
 
@@ -191,10 +193,12 @@ _reload_critical() {
         if [ ! -d "$bot_dir" ] || [ -L "$bot_dir" ] || [ -L "$bot_dir/data" ] \
                 || [ -L "$bot_dir/data/.reload-pending" ]; then
             printf 'selected bot reload path is missing or redirected: %s' "$_bot" > "$_reason_file"
+            printf '%s' "$_bot" > "$_about_file"
             return 1
         fi
         if ! FLEET_NAME="$FLEET" tmux_socket_for_bot "$bot_dir" >/dev/null 2>&1; then
             printf 'selected bot has no private tmux socket: %s' "$_bot" > "$_reason_file"
+            printf '%s' "$_bot" > "$_about_file"
             return 1
         fi
     done
@@ -224,10 +228,11 @@ _reload_critical() {
 
 if ! with_lock "${CLAUDLOBBY_ROOT}/state/reload-fleet.lock" _reload_critical; then
     reason=$(cat "$_reason_file" 2>/dev/null || true)
+    about=$(cat "$_about_file" 2>/dev/null || true)
     # An empty reason file is a stop no step explained (the step subshell
     # killed, or an abort inside it): name the step instead of alerting blank.
     [ -n "$reason" ] || reason="reload refresh stopped during step: $(_rf_recorded "$INFLIGHT" step)"
-    loud_fail "$reason"
+    loud_fail "$reason" ${about:+"$about"}
     _RF_FINISHED=1    # reported: the EXIT trap must not raise it a second time
     exit 1
 fi

@@ -836,7 +836,7 @@ AGAIN = "claudlobby --fleet crew bot restart ada"
     (BLANK_ADA, OLD, True, "runs with the old key. It reads no key when it is restarted."),
     (BLANK_ADA, UNSEEN, False, "could not be looked at, so what it runs with is not known. It reads no key when it starts."),
     ({**BLANK_ADA, "source": {"ada": "env"}}, NONE, False, f"runs without {KEY}.\n    The line for {KEY} in {ADAS_FILE} is empty, "
-     "and hides the one saved here. Delete that line and apply that with `claudlobby host update apply`, then restart it: "
+     "and hides the one saved here. Delete that line and apply that with `claudlobby config apply`, then restart it: "
      + AGAIN),
     # It is stopping, or it was restarted and something else won.
     (dict(stopping=frozenset({"ada"})), OLD, True, "runs with the old key, and is stopping. It reads the new key at its next start. "

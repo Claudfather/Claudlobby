@@ -82,6 +82,8 @@ if cmd == "capture-pane":
                 lines[i] = "❯ " + typed
                 break
         frame = "\n".join(lines)
+    if frame == "UNREADABLE":
+        sys.exit(1)
     sys.stdout.write(frame)
     sys.exit(0)
 if cmd == "send-keys":
@@ -459,6 +461,20 @@ def test_4_a_frame_that_changes_under_the_lock_gets_no_keys(rig, first, second):
     assert _no_error(rig)
 
 
+@pytest.mark.parametrize("then, reason", [("UNREADABLE", "unreadable"), (_frame("held-box"), "input_held"),
+                                          (_frame("question-menu"), "menu_open")])
+def test_4_a_send_that_is_refused_keeps_the_request_and_says_why(rig, then, reason):
+    """The executor's looks find the idle prompt, and the send's own look under the lock does not."""
+    rig.request()
+    rig.queue(*[_frame("idle-before-turn")] * 3, then)
+    rig.tick()
+    assert rig.keys() == [] and rig.pending()
+    [row] = rig.rows("compaction_skipped")
+    assert row["data"]["reason"] == f"send_refused_{reason}" and row["data"]["request"] == "kept"
+    assert rig.slot()["state"] == "free"   # the slot it took is given back
+    assert f"kept, no keys: send_refused_{reason}" in rig.compact_log()[-1] and _no_error(rig)
+
+
 # --- 5: a delivery since the request --------------------------------------------
 
 def test_5_a_delivery_after_the_request_drops_it_with_its_row(rig):
@@ -756,7 +772,7 @@ def test_a_fresh_session_gets_its_own_first_prompt_before_any_line(rig, then, ro
     assert _carry_rows(rig) == [row] and _lines(rig) == (row[0] == "sent")
 
 
-@pytest.mark.parametrize("then", ["its-first-prompt-is-in", "the-start-died"])
+@pytest.mark.parametrize("then", ["its-first-prompt-is-in", "the-start-died", "the-mark-is-over-an-hour-old"])
 def test_compact_waits_for_a_fresh_sessions_own_first_prompt(rig, then):
     """The same mark holds /compact back: the request stays, the slot is given back and one row says why."""
     mark = rig.tmp / "state/pane-send/com.k.b1--b1.starting"
@@ -772,12 +788,14 @@ def test_compact_waits_for_a_fresh_sessions_own_first_prompt(rig, then):
         died = subprocess.Popen(["true"])
         died.wait()
         mark.write_text(f"{died.pid}\n")
+    elif then == "the-mark-is-over-an-hour-old":   # and its process ID belongs to one that runs
+        os.utime(mark, (time.time() - 3660,) * 2)
     else:
         mark.unlink()
         (rig.transcripts / "s2.jsonl").write_text(json.dumps(
             {"type": "user", "entrypoint": "cli", "timestamp": _iso(time.time()), "message": {}}) + "\n")
     rig.tick()
-    if then == "the-start-died":
+    if then != "its-first-prompt-is-in":
         assert _sent(rig.keys()) == 1
     else:   # today's rule for a newer session ends the request
         assert _sent(rig.keys()) == 0 and not rig.pending()

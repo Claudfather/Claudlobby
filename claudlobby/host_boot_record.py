@@ -26,6 +26,25 @@ _TAIL_LINES = 200
 _SHUTDOWN_TARGETS = {f"{name}.target" for name in ("shutdown", "poweroff", "reboot", "halt", "kexec", "final")}
 _SHUTDOWN_BEGUN = "98268866d1d54a499c4e98921d93bc40"  # the journal's ID for "System shutdown initiated"
 _HOST = "_host"  # the plane files what is about the computer under this name
+# What the kernel's own lines can show of a computer in trouble before it stopped, in the order it is named. Only
+# these words are kept: never a line, a program, a device or a file. The hung-task and storage expressions are the
+# health check's (`storage_report` in host-health-check.sh, which says what they take in): a test holds the two
+# together. They differ in one thing: an ext4 file system tells of its old errors again until it is repaired, which is
+# a reason to warn, but no sign of trouble before this end.
+_SHOWN = ("out of memory", "storage errors", "a hung task")
+_MEMORY = (r"^(Kernel panic - not syncing: )?(Out of memory(:| \()|System is deadlocked on memory)"
+           r"|^Kernel panic - not syncing: Out of memory and no killable")
+_HUNG = r"blocked( in I/O wait)? for more than [0-9]+ seconds"
+_STORAGE = (r"__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state"
+            r"|EXT4-fs error|(I/O|critical medium) error|(EXT4|FAT)-fs \([^)]*\): .*error"
+            r"|BTRFS(: error| error| critical)|BTRFS warning .*(csum failed|checksum verify failed)")
+_TOLD_AGAIN = r"error count since last fsck|(initial|last) error at time|mounting fs with errors"
+_ORDINARY = (r"mmc[0-9]+:[0-9a-f]+:[0-9]+: |initialising SDIO card|unspecified timeout for CMD6|mounted.*Opts: "
+             rf"|Kernel command line|{_TOLD_AGAIN}")
+# The last stretch before the log ends. The kernel calls a task hung only after two minutes of waiting, so ten
+# minutes hold several such reports and what led to them, and leave out an error the computer got over earlier.
+_END_SECS = 600
+_END_LINES = 2000  # no more of the kernel's last lines than this are read
 # Newest first. Never pruned: one row a boot.
 _BOOTS_SQL = ("SELECT detail FROM events INDEXED BY idx_events_fleet_system"
               " WHERE kind = 'system' AND fleet_uid = ? AND event = 'host_rebooted' ORDER BY ingest_seq DESC")
@@ -97,8 +116,11 @@ def _boot_before(probe, boot: str, before: str | None, last_pass: str | None) ->
     by = "journal" if wrote else None
     if not wrote and last_pass:
         wrote, by = last_pass, "health check"
-    return {"before_boot_id": before, "ended": ended, "last_wrote": wrote, "last_wrote_by": by,
-            "boots_between": probe.between(before, boot) if before else None}
+    entry = {"before_boot_id": before, "ended": ended, "last_wrote": wrote, "last_wrote_by": by,
+             "boots_between": probe.between(before, boot) if before else None}
+    if ended == "not clean" and (shows := probe.log_shows(before)) is not None:
+        entry["log_shows_before_end"] = shows  # without it the log was not asked: not the same as none
+    return entry
 
 
 def _request(entry: dict) -> dict:
@@ -159,12 +181,23 @@ def boot_lines(boots: list[dict]) -> list[str]:
         if boot.get("clock") != "confirmed":
             row += " (clock not confirmed)"
         row += f"  before it: {boot.get('ended') or 'not known'}"
+        if shown := _shown(boot):
+            row += f" (the log shows {shown} before the end)"
         if boot.get("last_wrote"):
             row += f", last wrote {boot['last_wrote']} ({boot.get('last_wrote_by')})"
         if between := boot.get("boots_between"):
             row += f", {between} start{'' if between == 1 else 's'} between not on record"
         lines.append(row)
     return lines
+
+
+def _shown(boot: dict) -> str:
+    """What `host boots` says the log shows before a stop that was not clean, in the words of `_SHOWN` only."""
+    said = boot.get("log_shows_before_end")
+    if boot.get("ended") != "not clean" or not isinstance(said, list):
+        return ""
+    words = [word for word in _SHOWN if word in said]
+    return ", ".join([*words[:-2], " and ".join(words[-2:])]) if words else ""
 
 
 def this_computer():
@@ -212,6 +245,28 @@ def _run(argv: list[str]) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+def _rows(printed: str | None) -> list[dict]:
+    """The journal's lines as it gives them in JSON."""
+    rows = []
+    for line in (printed or "").splitlines():
+        with suppress(ValueError):
+            row = json.loads(line)
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
+def _word(line: str) -> str | None:
+    """The one word of `_SHOWN` that a line of the kernel stands for. A line counts once: the line about a killed
+    or a hung process carries its name, which is not to be read as a storage error."""
+    if re.search(_MEMORY, line):
+        return "out of memory"
+    if re.search(_HUNG, line, re.IGNORECASE):
+        return "a hung task"
+    counts = re.search(_STORAGE, line, re.IGNORECASE) and not re.search(_ORDINARY, line, re.IGNORECASE)
+    return "storage errors" if counts else None
+
+
 class LinuxBoot:
     def __init__(self, run=_run, proc: Path = Path("/proc")):
         self.run, self.proc = run, proc
@@ -235,12 +290,7 @@ class LinuxBoot:
         boot = f"--boot={before.replace('-', '')}"
         printed = self.run(["journalctl", "--system", boot, f"--lines={_TAIL_LINES}",
                             "--output=json", "--no-pager", "--quiet"])
-        rows = []
-        for line in (printed or "").splitlines():
-            with suppress(ValueError):
-                row = json.loads(line)
-                if isinstance(row, dict):
-                    rows.append(row)
+        rows = _rows(printed)
         if not rows:
             return "not known", None
         clean = False
@@ -262,6 +312,28 @@ class LinuxBoot:
         last = str(rows[-1].get("__REALTIME_TIMESTAMP") or "")
         how = "not known" if clean is None else "clean" if clean else "not clean"
         return how, _iso(int(last) / 1e6) if last.isdigit() else None
+
+    def log_shows(self, before: str) -> list[str] | None:
+        """What the kernel's own lines show in the last stretch before that boot's log ends, in the words of
+        `_SHOWN` ([] when they show none of them), or None when the journal did not answer."""
+        ask = ["journalctl", "--system", f"--boot={before.replace('-', '')}", "--output=json", "--no-pager", "--quiet"]
+        # The time since that start, not the clock's: a clock that is set late jumps.
+        last = _rows(self.run([*ask, "--lines=1"]))
+        end = str(last[-1].get("__MONOTONIC_TIMESTAMP") or "") if last else ""
+        if not end.isdigit():
+            return None
+        # `_TRANSPORT` is the journal's own field, and a program's write to the kernel log is never given the
+        # kernel's facility, 0: a program can write the same words, and they do not count.
+        printed = self.run([*ask, "_TRANSPORT=kernel", "SYSLOG_FACILITY=0", f"--lines={_END_LINES}"])
+        if printed is None:
+            return None
+        found = set()
+        for row in _rows(printed):
+            at, said = str(row.get("__MONOTONIC_TIMESTAMP") or ""), row.get("MESSAGE")
+            if (row.get("_TRANSPORT") == "kernel" and row.get("SYSLOG_FACILITY") == "0" and isinstance(said, str)
+                    and at.isdigit() and int(end) - int(at) <= _END_SECS * 1_000_000):
+                found.add(_word(said))
+        return [word for word in _SHOWN if word in found]
 
     def between(self, before: str, current: str) -> int | None:
         """How many boots the journal holds between the two, or None when it does not hold both."""
@@ -296,6 +368,9 @@ class MacBoot:
         if not older:
             return "not known", None
         return ("clean" if older[0] == "shutdown" else "not clean"), None
+
+    def log_shows(self, before: str) -> None:
+        return None  # nothing here says what came before the end
 
     def between(self, before: str, current: str) -> None:
         return None

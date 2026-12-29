@@ -6,7 +6,7 @@ import pytest
 from claudlobby.config import FleetConfig, _coerce_bot, _display_name
 from claudlobby.known_values import is_known_model
 from claudlobby.team_choices import (
-    BOTS_MAX, ID_MAX, MODELS, VOICES, ChoicesRefused, Place, already_started, free_id, names, read, read_bot, takes_bot)
+    BOTS_MAX, ID_MAX, LEADS, MODELS, VOICES, ChoicesRefused, Place, already_started, free_id, names, read, read_bot, takes_bot)
 from tests.package_fixtures import source_package
 
 PLACES = {"store.lead": Place("lead", "lead"), "cast.kay": Place("adviser", "customer-care"),
@@ -209,9 +209,20 @@ def test_which_team_takes_one_more_bot():
     def team(*names, jobs=("project-team", "specialist-team"), **lead):
         bots = {name: {"made_from": "cast.ivo", "expertise": ["project-team"]} for name in names}
         bots[names[0]] |= {"expertise": list(jobs), "manages": list(names[1:]), **lead}
-        return {"manager": names[0], "bots": bots}
+        return {"manager": names[0], "bots": bots, "defaults": {}}
     assert takes_bot(team("dee", "ivo")) == "yes"
-    assert takes_bot(team("dee")) == "works_alone" and takes_bot(team("dee", "ivo", jobs=("project-team",))) == "one_job"
+    assert takes_bot(team("ivo")) == "needs_lead" and takes_bot(team("max", jobs=("chief-of-staff",))) == "yes"
+    assert {takes_bot(team("dee", made_from=mark)) for mark in LEADS} == {"yes"}
+    for chat in ({"channels": ["telegram"]}, {"telegram": {"chat": "1"}}):
+        assert takes_bot(team("ivo", **chat)) == takes_bot({**team("ivo"), "defaults": chat}) == "telegram"
+        assert takes_bot(team("dee", made_from="cast.dee", **chat)) == "yes"  # it goes on leading, and keeps its chat
+    trio = dict(jobs=("project-team",), made_from="project-team.lead")
+    site = team("lee", "ed", "rae", **trio)
+    for name, mark in (("ed", "project-team.engineer"), ("rae", "project-team.reviewer")):
+        site["bots"][name]["made_from"] = mark
+    assert takes_bot(site) == "yes" and takes_bot(team("lee", "ed", "rae", **trio)) == takes_bot(team("lee", "ed", **trio)) == "one_job"
+    site["bots"]["zoe"] = site["bots"].pop("rae") | {"made_from": "cast.rhea"}
+    assert takes_bot(site) == "one_job" and takes_bot(team("dee", "ivo", jobs=("project-team",))) == "one_job"
     assert takes_bot({"manager": "dee", "bots": {"dee": None}}) == takes_bot(team("dee", "ivo", made_from=None)) == "made_another_way" and takes_bot(team("dee", "ivo", manages=None)) == "one_job"
     sizes = {size: takes_bot(team(*(f"b{n}" for n in range(size)))) for size in (BOTS_MAX - 1, BOTS_MAX)}
     assert sizes == {BOTS_MAX - 1: "yes", BOTS_MAX: "full"}

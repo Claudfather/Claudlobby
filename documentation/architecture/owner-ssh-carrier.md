@@ -348,10 +348,10 @@ today: the receipt's shape, the binding, the system Python and the installed
 source exactly at the requested revision. `setup`, `status` and `api` keep
 their request keys and their own admission; one more key refuses them.
 
-**Intent-first.** A team, answer, project, `run_team`, `settings` or `add_bot` run may be the first guide a page
+**Intent-first.** A team, answer, project, `run_team`, `settings`, `add_bot` or `set_lead` run may be the first guide a page
 sends to a started computer, with no status read and no plain computer run before it.
 Its admission line and `start` frame carry `binding_sha256: null` and
-`update_record: null`, together with `start_team`, `answer`, `project`, `run_team`, `settings` or `add_bot`; a null binding
+`update_record: null`, together with `start_team`, `answer`, `project`, `run_team`, `settings`, `add_bot` or `set_lead`; a null binding
 with the link intent, with no intent, with a named record or in any other mode
 is `invalid_request`. `expected_uid` and `source_revision` stay required: the
 page takes the account id from its read-only check and the revision from its
@@ -534,7 +534,14 @@ revision is not the one shown), `update_in_progress` (an unfinished record for
 another target, or a team preparation that no Launch dispatched),
 `already_current`, `needs_reset` (prepared but not started: an untouched
 computer or one partway through its cards), `not_forward` (the target is not a
-descendant of the installed revision) and `not_prepared`.
+descendant of the installed revision), `edits_pending` (team files have edits
+that are not in use yet) and `not_prepared`.
+
+`edits_pending` is the updater's exit 10, and only for edits that it counted: no
+new update was begun and no bot was stopped. `claudlobby config apply` on that
+computer shows the edits and asks before it uses them. When a team file cannot
+be read, nobody can tell whether there are edits, and the answer is
+`unavailable`, as it is from an updater that does not know this exit.
 
 `update-continue` runs `host update continue --expected-request <request_id>`.
 The updater holds the same id under its own lock and exits 7, before any

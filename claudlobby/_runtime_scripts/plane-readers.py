@@ -47,7 +47,7 @@ def _selected_package_module(name: str):
     import importlib
     import sys
 
-    if name not in {"report_payload", "task_queries", "task_state"}:
+    if name not in {"report_payload", "task_queries", "task_questions", "task_state"}:
         raise PlaneUnreachable("unsupported native package reader")
     native = os.path.dirname(os.path.realpath(__file__))
     if (os.path.basename(native) != "_runtime_scripts"
@@ -943,6 +943,52 @@ DELIVERY_SQL = (
 )
 
 
+# The recipient a report was addressed to, and when it was recorded.
+_REPORT_RECIPIENT_SQL = "SELECT recipient_alias, occurred_at FROM communications WHERE msg_id = ?"
+
+
+def reports_without_receipt(conn: sqlite3.Connection, fleet: str, bot: str, *, since: Optional[str] = None,
+                            before: Optional[str] = None) -> tuple[list[tuple[str, str]], int]:
+    """The reports to manager *bot* that nothing shows it has seen (#2842), oldest first: the message ID and the
+    recorded instant of each. THE one rule of the check-in beat that comes early (`plane-lookup.py --checkin-early`)
+    and of the digest of `task recheck`. A worker's report reaches its manager by one send, made right after the
+    report is recorded, and nothing sends it again when that send is refused. A report counts when all of these hold:
+
+    - *bot* has not acknowledged it: it is past its newest `reports_acked` and is terminal or has no known status
+      (`unacked_rows`, the rule the brief's list and the overview card share; a progress note never counts).
+    - It was addressed to *bot*.
+    - It occurred after *bot*'s newest `checkin_triggered`. The beat stamps that row once it has sent `/checkin`, and
+      the check-in then reads the unacknowledged reports, so it has shown every report from before the stamp.
+    - Its notice has no receipt on the plane (`DELIVERY_SQL`, the stdlib twin of the delivery read the message doors
+      use), and *bot* has recorded a receipt before (`RECEIPT_HISTORY_SQL`). When it never has, a missing receipt
+      proves nothing: such reports are not listed, and the second value counts them.
+
+    `since` and `before` narrow this to reports from the one instant on and from before the other. This reads
+    committed rows only: a receipt still queued for ingest is the caller's to rule out."""
+    newest = fleet_events(conn, fleet, bot=bot, event_type="checkin_triggered", descending=True, limit=1)
+    entry = bot_entry(conn, fleet, bot)
+    if entry is None:
+        return [], 0      # no identity for the bot, so nothing was addressed to it
+    ack = newest_ack(conn, entry["uids"])
+    acked = ack["seq"] if ack else None
+    starts = [at for at in (newest[0]["_occurred_at"] if newest else None, since_form(since)) if at]
+    before = since_form(before)
+    want = f"bot:{fleet}/{bot}".lower()
+    mine = {}
+    for row in unacked_rows(report_rows(conn, fleet, since=max(starts, default=None), since_seq=acked), acked):
+        msg = row["plane_msg_id"]
+        to = conn.execute(_REPORT_RECIPIENT_SQL, (msg,)).fetchone() if msg else None
+        if to and (to[0] or "").lower() == want and (before is None or to[1] < before):
+            mine[msg] = to[1]
+    if not mine:
+        return [], 0
+    marks = ",".join("?" * len(mine))
+    received = {r[0]: r[4] for r in conn.execute(DELIVERY_SQL.format(ph=marks), list(mine))}
+    missing = [m for m in mine if received.get(m) is None]
+    shown = [(m, mine[m]) for m in missing if conn.execute(RECEIPT_HISTORY_SQL, (m,)).fetchone()[0]]
+    return shown, len(missing) - len(shown)
+
+
 TASK_TEXTS_SQL = (
     "SELECT a.source_ref, w.title FROM assignments a"
     " JOIN work_items w ON w.work_item_id = a.work_item_id"
@@ -1287,9 +1333,10 @@ FLEET_EVENTS_SQL = (
     " e.detail, e.detail_truncated, e.event_id, e.ingest_seq FROM events e"
     " WHERE e.kind = 'system' AND e.fleet_uid = ? AND e.source_ref LIKE ?"
     " AND (? IS NULL OR e.event = ?)"
-    " AND (? IS NULL OR lower(e.subject_alias) = lower(?))"
     " AND (? IS NULL OR e.event_id = ?)"
 )
+# A row's detail where it can be read, else an empty one, as legacy_event_row has it.
+FLEET_EVENT_DETAIL = "CASE WHEN e.detail_truncated OR NOT json_valid(e.detail) THEN '{}' ELSE e.detail END"
 # fleet-pulse's escalation, answered for EVERY critical type in one read (a
 # sweep used to spawn this once per bot per type): which bots carry which
 # critical fleet event strictly after the window start — the legacy grep's
@@ -1370,25 +1417,50 @@ def public(row: dict) -> dict:
     return {k: v for k, v in row.items() if not k.startswith("_")}
 
 
+def _rows_that_name(bot: str, fleet: str, named_in: dict[str, str], across_fleets: bool) -> tuple[str, list]:
+    """The rows whose data names ``bot`` in the place that ``named_in`` gives for their type, as more SQL behind a
+    first condition, with its values."""
+    sql, values = "", []
+    for place in dict.fromkeys(named_in.values()):
+        types = [event for event, where in named_in.items() if where == place]
+        sql += (f" OR e.event IN ({', '.join('?' * len(types))}) AND EXISTS (SELECT 1 FROM"
+                f" json_each({FLEET_EVENT_DETAIL}, ?) named WHERE lower(named.value) = lower(?))")
+        values += [*types, f"$.data.{place}", bot]
+        record = place.rpartition(".")[0]
+        if record and not across_fleets:
+            sql += f" AND json_extract({FLEET_EVENT_DETAIL}, ?) = ?"
+            values += [f"$.data.{record}.fleet", fleet]
+    return sql, values
+
+
 def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] = None,
-                 bot: Optional[str] = None, event_type: Optional[str] = None,
+                 bot: Optional[str] = None, named_in: Optional[dict[str, str]] = None,
+                 across_fleets: bool = False, event_type: Optional[str] = None,
                  event_id: Optional[str] = None, source: Optional[str] = None,
                  critical_only: bool = False, descending: bool = False,
                  after: Optional[tuple[str, int]] = None,
                  limit: Optional[int] = None) -> list[dict]:
     """One fleet event reader and renderer. Private callers retain oldest-first
     unbounded rows; the public page pushes every filter, cursor and limit into
-    this query before rendering so a growing fleet cannot fill Python memory."""
+    this query before rendering so a growing fleet cannot fill Python memory.
+
+    ``bot`` keeps the rows recorded for that bot and, with ``named_in`` (the registry's SYSTEM_EVENT_NAMED_BOTS),
+    those whose data names it: ``_match`` says "about" or "names", and is None without ``bot``. Where a row names a
+    bot with its fleet, that is this fleet, or any with ``across_fleets``."""
     uid = fleet_uid(conn, fleet)
     alias = f"bot:{fleet}/{bot}" if bot and bot != "fleet" else None
     since = since_form(since)
     sql = FLEET_EVENTS_SQL
-    params = [uid, FLEET_EVENTS_PREFIX + "%", event_type, event_type, alias, alias, event_id, event_id]
+    params = [uid, FLEET_EVENTS_PREFIX + "%", event_type, event_type, event_id, event_id]
     if since is not None:
         sql += " AND e.occurred_at >= ?"
         params.append(since)
     if bot == "fleet":
         sql += " AND e.subject_kind = 'fleet'"
+    elif bot:
+        naming, values = _rows_that_name(bot, fleet, named_in or {}, across_fleets)
+        sql += f" AND (lower(e.subject_alias) = lower(?){naming})"
+        params += [alias, *values]
     if source is not None:
         # legacy_event_row treats truncated/malformed detail or an empty source
         # as 'plane'. Match that renderer before applying the SQL page bound.
@@ -1411,7 +1483,9 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
     rows = []
     for row in conn.execute(sql, params):
         rendered = legacy_event_row(*row[:7], fleet)
-        rendered.update(_event_id=row[7], _ingest_seq=row[8], _occurred_at=row[0])
+        about = not alias or (row[4] or "").lower() == alias.lower()
+        rendered.update(_event_id=row[7], _ingest_seq=row[8], _occurred_at=row[0],
+                        _match=("about" if about else "names") if bot else None)
         rows.append(rendered)
     return rows
 
@@ -1425,10 +1499,11 @@ def every_fleet_events(conn: sqlite3.Connection, *, limit: int, **filters) -> li
     """``fleet_events`` over every recorded fleet, newest first, each row with its ``_fleet``.
 
     One query for each fleet, so each keeps the fleet index and stops at ``limit``. The pages are merged on
-    (occurred_at, ingest_seq): ``ingest_seq`` is one sequence for the whole record, so one cursor serves all."""
+    (occurred_at, ingest_seq): ``ingest_seq`` is one sequence for the whole record, so one cursor serves all.
+    A bot is asked for by its name in every fleet, so a row that names one of another fleet counts too."""
     rows = []
     for fleet in recorded_fleets(conn):
-        for row in fleet_events(conn, fleet, descending=True, limit=limit, **filters):
+        for row in fleet_events(conn, fleet, descending=True, limit=limit, across_fleets=True, **filters):
             row["_fleet"] = fleet
             rows.append(row)
     rows.sort(key=lambda row: (row["_occurred_at"], row["_ingest_seq"]), reverse=True)
@@ -1450,23 +1525,37 @@ def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str]
 
 
 # --- the OPEN escalations of a fleet ------------------------------------------
-def escalated_rows(conn: sqlite3.Connection, fleet: str) -> list[dict]:
-    """Canonical open raises, including queued work with no assignment yet.
+def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[dict]:
+    """Canonical open raises, including queued work with no assignment yet, each
+    with whether it still ``waits`` for a person.
 
-    The Task reducer and query own lifecycle and escalation selection. A
-    blocking reducer issue is unavailable evidence, never an empty page.
+    The Task reducer and query own lifecycle and escalation selection, and
+    ``task_questions`` owns whether a question was answered or taken back: the
+    inbox's own decision. A raise whose end cannot be read waits. Ended ones are
+    listed too, so that the pulse keeps the marks of those it has paged. Only the
+    tasks that were ever raised are read: a blocking reducer issue in one of them
+    is unavailable evidence, never an empty page, and one in any other task has
+    no say here, except a task move that cannot be read.
     """
     uid = fleet_uid(conn, fleet)
+    states = _selected_package_module("task_state")
     queries = _selected_package_module("task_queries")
+    waiting = set()
     try:
-        page = queries.list_task_escalations(conn, fleet_uid=uid)
+        snapshot = states.read_raised_tasks(conn, fleet_uid=uid)
+        page = queries.task_escalations_from_snapshot(snapshot)
+        if any(issue.blocking for issue in page.issues):
+            raise PlaneUnreachable("task escalation state has unresolved blocking history")
+        if page.items:  # a fleet with nothing raised loads and reads no more
+            questions = _selected_package_module("task_questions")
+            found, _unread = questions.waiting_questions(conn, snapshot, root=os.path.realpath(root))
+            waiting = {item.event_id for item in found}
     except ValueError as exc:
         raise PlaneUnreachable(f"task escalation state unreadable: {exc}") from exc
-    if any(issue.blocking for issue in page.issues):
-        raise PlaneUnreachable("task escalation state has unresolved blocking history")
     return [{"event_id": item.event_id, "assignment_id": item.assignment_id,
              "task_id": item.task_id, "by": item.by or "-",
-             "occurred_at": item.occurred_at, "question": item.question or ""}
+             "occurred_at": item.occurred_at, "question": item.question or "",
+             "waits": item.event_id in waiting}
             for item in page.items]
 
 

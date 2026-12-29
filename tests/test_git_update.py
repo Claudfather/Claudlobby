@@ -4141,6 +4141,22 @@ def test_failure_before_retirement_never_records_a_successor(update, rollover, m
     assert path_state(rendered.directory) == original
 
 
+def test_failed_publication_proof_leaves_the_predecessor_healthy(update, rollover, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, _, _, _ = update
+    rendered, done, saves = rollover
+    with UpdateStore(installation) as store:
+        with monkeypatch.context() as patch:
+            patch.setattr(updater, "_run_stage", lambda *args, **kwargs:
+                          subprocess.CompletedProcess([], 1, "", "notice observation unavailable"))
+            with pytest.raises(UpdateError, match="notice observation unavailable"):
+                updater._application_stage(store, "retire-render", require_basis="software")
+        assert store.load() == done and not saves and rendered.directory.exists()
+        updater._application_stage(store, "retire-render", require_basis="software")
+        assert updater.healthy_done(store.load()) and not rendered.directory.exists()
+
+
 @pytest.mark.parametrize("lost_reply", [False, True], ids=["before-save", "lost-reply"])
 def test_only_the_first_successor_save_binds_the_next_request(update, rollover, monkeypatch, lost_reply):
     from claudlobby import git_update as updater
@@ -4728,6 +4744,18 @@ def test_an_update_without_a_commit_takes_the_newest_version_that_passed(
                      rf"{re.escape(waiting)}$", said, re.M), said
 
 
+def test_software_selection_requires_a_verified_main_line_pointer(update, tmp_path, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    for marker in ("", "invalid", commits["inner"], "0" * 40):
+        name(marker + "\n")
+        with pytest.raises(UpdateError, match="tested version"):
+            updater._fetch_prepared_target(installation, None, tested_only=True)
+    name(commits["merge"] + "\n")
+    assert updater._fetch_prepared_target(installation, None, tested_only=True) == commits["merge"]
+
+
 NO_BRANCH = "Which version passed every test could not be read from the source."
 NONE_NAMED = "No newer version is known to have passed every test."
 
@@ -5287,12 +5315,12 @@ def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(
                 from CatalogChanged(_CATALOG_MOVED)
     monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
     monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {
-        "supervision": {"directory": "/native"}, "revision": before})
+        "supervision": {"directory": "/native"}, "revision": before, "fingerprint": "a" * 64, "fleets": {}})
     with UpdateStore(installation) as store:
         package = SimpleNamespace(installation=installation, source_revision=before)
         if gate == "settles":
             assert update_entry._authorize_current(store, installation, package) == {
-                "directory": "/native", "revision": before}
+                "directory": "/native", "revision": before, "publication": "a" * 64, "has_fleets": False}
             assert len(calls) == 2 and waits == [1.0]
         else:
             with pytest.raises(CommandFailure) as refused:
@@ -6167,6 +6195,11 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     with monkeypatch.context() as m:
         m.delitem(record["coverage"], "stops")
         assert counts()["fleet-pulse"]["verified"] == 0
+    with monkeypatch.context() as m:  # The jobs look after a bot that the update left running as well.
+        m.setitem(record, "stays", {"lead": {"intent": record["consumers"]["lead"]["intent"]}})
+        for part in ("consumers", "scope", "quiet"):
+            m.delitem(record[part], "lead")
+        assert counts()["fleet-pulse"]["verified"] == 1
     assert all(item["verified"] == 1 for item in counts().values())
     frame = _frame(record, "inactive")
     frame["schedules"]["jobs"] = counts()
@@ -6315,6 +6348,13 @@ def test_progress_rejects_inconsistent_completion(defect):
     record["job_outcome"] = facts["outcome"] = {"attempt": 2, "at": 135, "result": "finished"}
     assert _frame(record, "inactive")["state"] == "healthy"
 
+    # A reboot changes the origin of the current monotonic clock.
+    from claudlobby import git_update as updater
+    now = {"at": 9000, "monotonic": 2}
+    fresh = {"key": updater._observation_key(record), "state": "inactive", "deadline": 3}
+    assert updater.progress_view(record, fresh, now)["state"] == "healthy"
+    assert updater.progress_view(record, {**fresh, "state": "running"}, now)["state"] == "unknown"
+
     if defect == "stage_after_outcome":
         facts["stage_started"] = {"at": 140, "monotonic": 50}
     elif defect == "unit_after_outcome":
@@ -6331,6 +6371,27 @@ def test_progress_rejects_inconsistent_completion(defect):
     assert (frame["state"], frame["automatic"], frame["next"]) == ("unknown", False, "inspect")
 
 
+def test_progress_after_reboot_uses_the_later_reader_gate_clock(monkeypatch):
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+
+    record = _progress_record()
+    facts = record["runner_progress"]
+    facts.pop("wait")
+    facts.update(boot=str(uuid4()), advanced=dict(at=110, monotonic=20),
+                 stage_started=dict(at=120, monotonic=30), reader_gate="taken")
+    record["runtime_waits"] = [{"gate": "drain", "outcome": "taken"}]
+    boot = str(uuid4())
+    monkeypatch.setattr(updater, "_boot", lambda: boot)
+    observed = dict(key=updater._observation_key(record), state="inactive", deadline=3, repeated=True)
+    now = dict(at=9000, monotonic=2)
+    frame = updater.progress_view(record, observed, now)
+    assert frame["state"] == "interrupted" and frame["next"] == "continue"
+    assert frame["stage_inactive_s"] is None
+    facts["advanced"]["at"] = 130
+    assert updater.progress_view(record, observed, now)["state"] == "unknown"
+
+
 def test_progress_reports_partial_restore_errors_before_the_final_health_map(monkeypatch):
     from claudlobby import git_update as updater
     record = _progress_record()
@@ -6344,6 +6405,19 @@ def test_progress_reports_partial_restore_errors_before_the_final_health_map(mon
     assert "1 restore" in updater._progress_text(frame)
     assert "PRIVATE" not in json.dumps(frame) + updater._progress_text(frame)
     assert frame["schedules"]["success_after_restore"] is None
+
+    now = {"at": 9000, "monotonic": 2}
+    observed = {"key": updater._observation_key(record), "state": "inactive", "deadline": 3, "repeated": True}
+    monkeypatch.setattr(updater, "_boot", lambda: None)
+    assert updater.progress_view(record, observed, now)["state"] == "unknown"
+    from uuid import uuid4
+    record["runner_progress"]["boot"] = str(uuid4())
+    boot = str(uuid4())
+    monkeypatch.setattr(updater, "_boot", lambda: boot)
+    after = updater.progress_view(record, observed, now)
+    assert after["state"] == "interrupted" and after["next"] == "continue"
+    assert after["request_id"] == frame["request_id"] and after["entry_elapsed_s"] is None
+    assert updater.progress_view(record, {**observed, "repeated": False}, now)["next"] == "inspect"
 
     monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
     updater._begin_progress(record, entering=True)
@@ -6970,6 +7044,26 @@ def test_the_written_out_project_patterns_are_configs():
 
     assert git_update._PROJECT_NAME.pattern == config.PROJECT_NAME_RE.pattern
     assert git_update._PROJECT_PATH.pattern == config._PROJECT_PATH_RE.pattern
+
+
+def test_settings_are_local_only_and_take_no_revision_or_implicit_consent(tmp_path, monkeypatch, capsys):
+    from claudlobby.installation import Installation, _local_update_args, _update_route
+
+    installation = Installation(tmp_path / "install", tmp_path / "data")
+    prefix = ["--root", str(installation.data_root)]
+    route = ["config", "apply"]
+    assert _update_route([*prefix, *route]) == "settings"
+    assert _update_route([*prefix, "config", "mission", "status"]) == "mission"
+    assert _update_route([*prefix, "config", "diff"]) is None
+    assert _local_update_args([*prefix, "--host", "elsewhere", *route]) is None
+    for args in (["--fleet", "team", *route], ["--seed", *route], [*route, "--yes"], [*route, "a" * 40],
+                 [*route, "--approve", "a" * 64], ["host", "update", "continue", "--approve", "f" * 64]):
+        with pytest.raises(SystemExit) as error:
+            git_update._settings_cli(installation, [*prefix, *args], deciding="continue" in args)
+        assert error.value.code == 2
+    monkeypatch.setenv("BOT_ID", "engineer")
+    assert git_update._settings_cli(installation, [*prefix, *route, "--json"], deciding=False) == 6
+    assert not installation.data_root.exists()
 
 
 def test_plan_parser_accepts_only_a_single_local_forecast(tmp_path, monkeypatch, capsys):

@@ -15,17 +15,47 @@ import threading
 import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
+                         _legacy_notice_failed, _notice_incomplete, _pending_files, healthy_done, settled_update,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .installation import read_installation
 
 
-def _retire_completed_render(store):
-    """Persist exact cleanup intent before removing completed owned render files."""
+def _retire_completed_render(store, adapter=None, *, require_basis=None):
+    """Persist exact cleanup intent before removing completed owned render files. ``require_basis`` is the kind of
+    update that needs the published settings: a software update cannot keep one that nothing here can compare."""
     store._assert_locked()
     record = store.load()
-    if record is None or record["phase"] != "done" or record.get("health_errors"):
+    if record is None or _pending(record):
         raise UpdateError("pending update render must be retained")
+    # Save this generation's evidence in the same write as the retirement
+    # intent. An interrupted retirement must never depend on a deleted blob.
+    # An earlier stage error cannot confer proof, even when retirement clears it.
+    if (healthy_done(record) and not record.get("render_retirement")
+            and (store.work / "render").exists() and adapter is not None):
+        from .active_config import read_current_config
+        from .config_evidence import named_proof
+        from .config_plan import PlanError, read_rendered
+        from .config_staging import _publication_basis
+        from .update_job import observe_restart_notice
+
+        try:
+            rendered = read_rendered(store.root, record["config_fingerprint"])
+            proof = named_proof(rendered.effects.get("settings_proof"), rendered.effects.get("settings_gaps", {}))
+            previous_notice = record.get("restart_notice") or {}
+            if proof and all(proof.values()) and (require_basis or previous_notice.get("job") in {"off", "in place"}):
+                current = read_current_config(store.root, installation=store.installation)
+                enrolled = observe_restart_notice(store.installation, adapter, Path(record["native_install_directory"]))
+                record["retired_basis"] = _publication_basis(
+                    store.installation, current, record, restart_notice_enrolled=enrolled, package=adapter.package)
+        except (PlanError, UpdateError):
+            # Only a request that needs the proof stops for it. Any other update goes on without it.
+            if require_basis:
+                raise
+    if require_basis:
+        basis = record.get("retired_basis" if record.get("config_committed") else "publication_basis")
+        if not basis or require_basis == "software" and basis.get("gaps"):
+            raise UpdateError("published settings unknown: no verified previous render")
     _retire_render(store, record, record["config_fingerprint"], "completed")
 
 
@@ -222,6 +252,20 @@ def _authorize_conversion(store, package):
                                  'evidence': baseline.evidence}}
 
 
+def _verify_notice(store, record, current):
+    """An interrupted last effect belongs to the exact committed generation."""
+    from .config_plan import read_rendered
+
+    rendered = read_rendered(store.root, record["config_fingerprint"])
+    if (not record.get("finalized") or not record.get("git_complete") or record["maintenance"]
+            or record.get("candidate_config") != current or rendered.revision != current["revision"]
+            or record["target"] != current["revision"] or not record.get("job_dispatch")
+            or record["native_install_directory"] != current["supervision"]["directory"]
+            or rendered.effects["restart_notice"] is not record["restart_notice"].get("on")
+            or any(row.get("restore_error") for row in record["consumers"].values())):
+        raise UpdateError("cannot verify the original restart notice choice and committed generation")
+
+
 def _authorize_current(store, installation, package, *, mission_owner=False):
     """The current application's operator gate, then its committed native placement.
 
@@ -244,11 +288,29 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
     else:
         from .commands.operator_context import require_operator_context
         require_operator_context(store.root)
+    from .supervision_inventory import Adapter
     snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
+    return _publication_facts(store, snapshot, Adapter(package))
+
+
+def _publication_facts(store, snapshot, adapter):
+    """Read the committed settings and enrollment after the caller is authorized."""
+    record = store.load()
+    if _notice_incomplete(record) or _legacy_notice_failed(record):
+        _verify_notice(store, record, snapshot)
     placement = snapshot.get("supervision")
     if placement is None:
         raise UpdateError("current configuration has no committed native placement")
-    return {"directory": placement["directory"], "revision": snapshot["revision"]}
+    result = {"directory": placement["directory"], "revision": snapshot["revision"],
+              "publication": snapshot["fingerprint"], "has_fleets": bool(snapshot["fleets"])}
+    if snapshot["fleets"]:
+        # A declined proposal may have no candidate. The committed publication is authoritative.
+        result["pending_files"] = _pending_files(snapshot)
+    if record and not record.get("config_committed") and record.get("publication_basis") and (
+            record.get("declined_render") or settled_update(record)):
+        from .update_job import observe_restart_notice
+        result["restart_notice"] = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
+    return result
 
 
 def _authorize(store, installation, package, record, proposed, args):
@@ -257,7 +319,7 @@ def _authorize(store, installation, package, record, proposed, args):
     from .command_result import CommandFailure
     if record is not None:
         _check_initialization_intent(record, proposed)
-    pending = _pending(record)
+    pending = _pending(record) and not _notice_incomplete(record)
     scope = proposed if proposed is not None else (record.get('initialization_scope') if pending else None)
     try:
         if args.convert_sealed or pending and record.get('conversion_scope') is not None:
@@ -305,6 +367,10 @@ def _render_candidate(store, record, package):
     from .config_staging import render_git_configuration
     from .connector_conversion import rewritten_files
     options, warnings = {}, []
+    if intent := record.get("update_intent"):
+        options["update_intent"] = intent
+        if intent == "software":
+            options["published_review"] = record["publication_basis"]
     if record.get("mission_edit"):
         kind = record["mission_edit"].get("kind")
         if kind == "projects":
@@ -313,6 +379,8 @@ def _render_candidate(store, record, package):
             from .settings_edit import reviewed_declaration
         elif kind == "bot":
             from .bot_edit import reviewed_declaration
+        elif kind == "lead":
+            from .lead_edit import reviewed_declaration
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
@@ -330,9 +398,7 @@ def _render_candidate(store, record, package):
             raise
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
-    from .config import load_all_host_jobs
-    from .update_job import restart_notice_on
-    record["restart_notice"] = {"on": restart_notice_on(load_all_host_jobs())}  # for the end of this update
+    record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
         record["render_warnings"] = warnings
     store.save(record)
@@ -418,6 +484,7 @@ def main(argv=None):
     parser.add_argument("request_id")
     parser.add_argument("runtime_fd", type=int, nargs="?")
     parser.add_argument("--mission-owner", action="store_true")
+    parser.add_argument("--require-basis", choices=["software", "settings"])
     parser.add_argument("--initialization-scope")
     parser.add_argument("--convert-sealed", action="store_true")
     args = parser.parse_args(argv)
@@ -474,12 +541,13 @@ def main(argv=None):
         if args.stage == "retire-render" and record["phase"] == "quiesce":
             _retire_closed_update(store)
             return 0
+        from .supervision_inventory import Adapter
         if args.stage == "retire-render":
             from .update_services import retire_native_parking
-            _retire_completed_render(store)
+            _retire_completed_render(store, Adapter(get_resources(limit=None, installation=installation)),
+                                     require_basis=args.require_basis)
             retire_native_parking(store, store.load())
             return 0
-        from .supervision_inventory import Adapter
         from . import update_operation
         if args.stage == "render":
             _render_candidate(store, record, get_resources(limit=None, installation=installation, checkout=source))
@@ -496,7 +564,11 @@ def main(argv=None):
         elif args.stage == "conversion-check":
             update_operation.check_conversion_before_retirement(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "check-inputs":
-            update_operation.look_again(store, Adapter(get_resources(limit=None, installation=installation)))
+            adapter = Adapter(get_resources(limit=None, installation=installation))
+            if record.get("update_intent"):
+                update_operation.verify_prepared_update(store, adapter)
+            else:
+                update_operation.look_again(store, adapter)
         elif args.stage == "quiesce":
             update_operation.quiesce_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiet":

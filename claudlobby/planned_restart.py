@@ -244,7 +244,8 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
 #: Each change of a team by its kind, as ``(reason, at the start of a sentence, inside one)``. A lead of another team on
 #: the computer reads it too.
 _CHANGES = {"projects": ("projects change", "A projects change", "the projects change"),
-            "settings": ("team change", "A change of a team", "a change of a team")}
+            "settings": ("team change", "A change of a team", "a change of a team"),
+            "lead": ("lead change", "A change of who runs a team", "a change of who runs a team")}
 _SAID = {reason: words for reason, *words in _CHANGES.values()}
 
 
@@ -253,24 +254,84 @@ def restart_reason(record: dict) -> str:
     return _CHANGES.get((record.get("mission_edit") or {}).get("kind"), ("update",))[0]
 
 
-def lead_warning(*, reason: str, off: bool = False) -> str:
-    """What each team's lead reads before the restart, and what it reads when that does not come after all."""
+def _some(bots, lead) -> str:
+    """These bots of a team as its lead reads them, itself first."""
+    others = [bot for bot in bots if bot != lead]
+    named = ["you", *others] if lead in bots else others
+    return f"{', '.join(named[:-1])} and {named[-1]}" if len(named) > 1 else named[0]
+
+
+def lead_warning(*, reason: str, off: bool = False, bots=None, lead: str = "") -> str:
+    """What each team's lead reads before the restart, and what it reads when that does not come after all. `bots`: the
+    names of those that restart, when the others of the team keep running; None for the whole team."""
     if off:
         return (f"The {reason} did not start, and nothing was restarted. Carry on with your work, and tell the bots "
                 "that you asked to stop.")
-    return (f"{_SAID.get(reason, ('An update',))[0]} is about to restart your team. "
-            "Finish the step you are in, commit, start nothing new, and tell your busy bots.")
+    what = _SAID.get(reason, ("An update",))[0]
+    if bots is None:
+        return (f"{what} is about to restart your team. "
+                "Finish the step you are in, commit, start nothing new, and tell your busy bots.")
+    others = [bot for bot in bots if bot != lead]
+    text = f"{what} is about to restart {_some(bots, lead)}. The rest of your team keeps running."
+    if lead in bots:
+        text += " Finish the step you are in, commit and start nothing new."
+    if others:
+        text += (f" Give {_some(others, lead)} no new work until {'it is' if len(others) == 1 else 'they are'} back, and "
+                 "tell a busy one to finish its step and commit.")
+    return text
 
 
-def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:
-    """The one plain line the lead reads after the restart. `down` names the team's bots that are not back."""
-    text = f"Your team restarted for {_SAID.get(reason, ('', 'an update'))[1]}"
-    text += (f". {down} The rest of the team is back. The operator puts that right, then runs: "
-             "claudlobby host update continue." if down else " and is back.")
+def new_lead(was: str, work: dict | None) -> str:
+    """What the bot reads that runs its team from now on, before the line about the restart. ``work`` is how much is open
+    (``lead_edit.open_work``), None when that can't be told."""
+    text = f"You run this team now. Before that it was {was}."
+    if work is None:
+        return text
+    with_whom = [f"{work[key]} with {name}" for key, name in (("was", was), ("lead", "you")) if work[key]]
+    text += f" Open tasks: {work['all']}" + (f", of them {' and '.join(with_whom)}." if with_whom else ".")
+    return text + (" Hand on what you can't finish." if with_whom else "")
+
+
+def led_until_now(lead: str) -> str:
+    """What the bot reads that ran the team until now. A request of its own that is open now can't be used any more."""
+    return (f"{lead} runs this team now. Hand it what you can't finish. If you asked for an approval as the lead and didn't "
+            f"use it, {lead} has to ask for it anew.")
+
+
+def first_lead(was: str, work: dict | None) -> str:
+    """``new_lead`` for one that joined a bot which worked alone until now. That one keeps its tasks, and only the lead can
+    close them."""
+    text = f"You run this team now. Until now {was} worked alone."
+    if work is None:
+        return text
+    if not work["was"]:
+        return f"{text} Open tasks: {work['all']}."
+    return (f"{text} Open tasks: {work['all']}, of them {work['was']} with {was}, which goes on with "
+            f"{'it' if work['was'] == 1 else 'them'} and reports to you. You close them.")
+
+
+def worked_alone(lead: str) -> str:
+    """What the bot reads that worked alone until now."""
+    return (f"{lead} runs this team now and gives you your work. Go on with the tasks that you have, and report to {lead}, "
+            f"who closes them. If you were given an approval to put a change into the project, or for a task that isn't yours, "
+            f"and didn't use it, {lead} has to ask for it anew.")
+
+
+def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "", bots=None, lead: str = "") -> str:
+    """The one plain line the lead reads after the restart. `down` names the team's bots that are not back, and `bots`
+    those that restarted, when the others kept running: none for a team that only sent somebody a message meanwhile, and
+    None for the whole team."""
+    who = "Your team" if bots is None else _some(bots, lead) if bots else ""
+    text = f"{who[0].upper()}{who[1:]} restarted for {_SAID.get(reason, ('', 'an update'))[1]}" if who else ""
+    if down:
+        text += (f"{'. ' if who else ''}{down} The rest of the team is {'back' if bots is None else 'running'}. "
+                 "The operator puts that right, then runs: claudlobby host update continue.")
+    elif who:
+        text += f" and {'is' if bots is None or len(bots) == 1 and lead not in bots else 'are'} back."
     if delivered:
         text += f" {delivered} message{'s' if delivered != 1 else ''} sent during the restart "
         text += "reached their teammates." if delivered != 1 else "reached its teammate."
     if undelivered:
         text += (f" {undelivered} message{'s' if undelivered != 1 else ''} sent during the restart "
                  "could not be confirmed; ask the teammate before sending again.")
-    return text + " Carry on with your work."
+    return f"{text} Carry on with your work.".lstrip()

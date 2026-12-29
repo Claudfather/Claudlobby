@@ -62,7 +62,7 @@ Sample fork preferences are in `$BOT_DIR/.claude/skills/_pr-comment-examples.md`
 
 ### Verdict
 
-A review bot's overall assessment of the plan. **Bold the bracket tag and anchor the commit you reviewed** — this is the same header `claudlobby task reviews` parses on a code PR to assess the verdict and its current-head anchor; unbolded or unanchored, it cannot prove a live verdict. Record a separate review-role fleet report for actor attribution, with the verdict's URL as `--artifact`:
+A review bot's overall assessment of the plan. **Bold the bracket tag and anchor the commit you reviewed** — this is the same header `claudlobby task reviews` parses on a code PR to assess the verdict and its current-head anchor; unbolded or unanchored, it cannot prove a live verdict. `claudlobby --json task review` posts an `approve` or a `request changes` with this header and files the reviewed report that attributes it. Post a `comment` yourself:
 
 ```
 **[<bot-name>] [VERDICT] <approve|request-changes|comment>** — reviewed at `<full sha>` — <one-line summary>

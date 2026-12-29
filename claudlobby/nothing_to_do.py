@@ -45,7 +45,7 @@ _START_S = 60
 def something_to_do(root) -> str | None:
     """What an update to the installed version would take in, as a sentence, or None when that is nothing."""
     directory = published_directory(root)
-    return _files(directory) or _restart_notice(directory) or _bots(directory)
+    return _files(directory) or _restart_notice(directory) or next((why for _bot, why in behind(directory)), None)
 
 
 def _files(directory) -> str | None:
@@ -85,8 +85,9 @@ def _restart_notice(directory) -> str | None:
     return f"The last update could not {left_undone}."
 
 
-def _bots(directory) -> str | None:
-    """The first running bot that started before something it reads only at its start last changed."""
+def behind(directory):
+    """Each running bot ("team/bot") that started before something it reads only at its start last changed, with a
+    sentence that says so. One that can't be looked at counts as such a bot."""
     sessions = observe_sessions(directory, monotonic() + _LOOK_S)
     for context in directory.contexts:
         for name in sorted(context.fleet.bots):
@@ -108,13 +109,15 @@ def _bots(directory) -> str | None:
                 changes += [(path, _last_change(path), 0)
                             for path in [*_settings(context, name), *_written_for(directory.snapshot, folder)]]
             except (OSError, ValueError):
-                return unseen
+                yield who, unseen
+                continue
             if session != "ready" or began > time() or None in read:
-                return unseen
+                yield who, unseen
+                continue
             for path, changed, seconds in changes:
                 if changed is not None and changed >= began - seconds:
-                    return f"{who} started before {path} last changed."
-    return None
+                    yield who, f"{who} started before {path} last changed."
+                    break
 
 
 def _read_at_start(directory, context, name) -> list[Path | None]:
@@ -166,12 +169,12 @@ def _written_for(snapshot, folder) -> list[Path]:
 
 
 @cache
-def _claude(root, installation, library, given) -> Path | None:
+def _claude(root, installation, library, given, timeout: float = 30) -> Path | None:
     """The Claude Code that a start takes, by the one rule for it (``fleet_claude_path`` in ``lib-common.sh``)."""
     env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "CLAUDLOBBY_ROOT": str(root),
            "CLAUDLOBBY_INSTALLATION": str(installation), "CLAUDE_BIN": given}
     found = subprocess.run(["/bin/bash", "-c", '. "$1" >/dev/null 2>&1; fleet_claude_path', "-", str(library)],
-                           env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+                           env=env, capture_output=True, text=True, timeout=timeout).stdout.strip()
     return Path(found) if found and os.path.exists(found) else None
 
 

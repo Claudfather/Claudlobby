@@ -2,7 +2,8 @@
 claudlobby/bot_edit.py), the computer run's new-bot intent, and what the overview read tells of it.
 
 The team is one that a person put together (tests/test_team_run_choices.py): started by the computer run, with the
-updater's own stages and the real team file. ``join(name, mark)`` is the website's run that asks for one bot.
+updater's own stages and the real team file. ``join(name, mark)`` is the website's run that asks for one bot. A chief of
+staff alone and the website team as it is shipped are in tests/test_team_grows.py.
 """
 from contextlib import closing
 from dataclasses import replace
@@ -43,10 +44,10 @@ def wanted(name="Sol", mark="cast.sol", **more):
     return {"from": mark, "name": name, "voice": None, "model": "sonnet", "job": "", **more}
 
 
-@pytest.fixture
-def join(computer, monkeypatch):  # noqa: F811
+def joining(computer, monkeypatch, team=TEAM, **start):  # noqa: F811
+    """``join`` for the team that these choices make, which the computer calls ``team``."""
     started = StartChannel()
-    _run(computer, asks(), started)
+    _run(computer, asks(**start), started)
     computer.case.run_job()
     record = read_update(computer.case.installation)
     computer.finish({"plan_id": started.scopes[0]["plan_id"], "request_id": record["request_id"],
@@ -55,9 +56,9 @@ def join(computer, monkeypatch):  # noqa: F811
     monkeypatch.setattr(team_running, "step", lambda marks, pane, now: "none")
     monkeypatch.setattr(operation, "bots_that_went_down", lambda *_args: [])  # these bots have no session
 
-    def run(name="Sol", mark="cast.sol", *, fleet=TEAM, state=None, ssh=None, during=None, decline=False, **more):
+    def run(name="Sol", mark="cast.sol", *, fleet=team, state=None, ssh=None, during=None, decline=False, project=None, **more):
         run.channel = Channel(during=during, decline=decline)
-        asked = {"fleet": fleet, "bot": wanted(name, mark, **more)}
+        asked = {"fleet": fleet, "bot": wanted(name, mark, **more), **({"project": project} if project else {})}
         consent = StdioGuideConsent(run.channel)
         if state is not None or ssh is not None:
             return guide._bot_run(computer.computer.paths(), computer.access, computer.case.native.package, state or "started",
@@ -69,15 +70,21 @@ def join(computer, monkeypatch):  # noqa: F811
         with pytest.raises(StdioRefused) as refused:
             run(*args, **how)
         assert (refused.value.code, len(run.channel.cards)) == (code, cards)
+        return refused.value.data
 
-    run.refuses, run.computer, run.installation = refuses, computer, computer.case.installation
+    run.team, run.refuses, run.computer, run.installation = team, refuses, computer, computer.case.installation
     run.waits_in_vain = lambda *busy: waits_in_vain(monkeypatch, run.installation, *busy)
-    run.file = computer.root / f"local/{TEAM}/fleet.yaml"
-    run.folder = computer.root / f"local/{TEAM}/runtime/bots"
+    run.file = computer.root / f"local/{team}/fleet.yaml"
+    run.folder = computer.root / f"local/{team}/runtime/bots"
     run.work = computer.case.run_job
-    run.told = lambda: mission_read.missions(computer.root, run.installation)[TEAM]
+    run.told = lambda: mission_read.missions(computer.root, run.installation)[team]
     run.config = lambda: read_current_config(computer.root, installation=run.installation)
     return run
+
+
+@pytest.fixture
+def join(computer, monkeypatch):  # noqa: F811
+    return joining(computer, monkeypatch)
 
 
 def _kept(join):
@@ -93,12 +100,16 @@ def _units(join):
 
 def _known(join, name):
     with closing(connect_ro(db_file(join.computer.root))) as conn:
-        return lookup(conn, "bot_instance", f"bot:{TEAM}/{name}")
+        return lookup(conn, "bot_instance", f"bot:{join.team}/{name}")
 
 
 def _nothing_of(join, name):
     return (not (join.folder / name).exists() and _known(join, name) is None and f"{name}:" not in join.file.read_text()
             and not any(bot == name for _, bot, _ in _units(join)) and not any(f".{name}." in unit for unit in join.computer.case.native.states))
+
+
+def _told(join, name):
+    return (join.folder / name / "CLAUDE.md").read_text().split("\n")
 
 
 def _rules(join, name):
@@ -108,6 +119,7 @@ def _rules(join, name):
 
 def test_a_bot_joins_on_one_card(join):
     file, was, rules = join.file.read_bytes(), _kept(join), {name: _rules(join, name) for name in ("dee", "zoe", "rhea")}
+    told = {name: _told(join, name) for name in rules}
     # What `bot add` would write for this bot.
     package = join.computer.case.native.package
     entry = one_more(wanted(), package).entry("dee")
@@ -127,18 +139,19 @@ def test_a_bot_joins_on_one_card(join):
                 "Write to the others and hand work on."],
         "asks_first": ["deploying", "spending money", "deleting data", "sending a message to anyone outside the team"],
         "connected": "No inbox, calendar, shop or account is connected for it.",
-        "nobody_checks": False, "nobody_changes": False,
-        "others": [{"bot": "dee", "can": ["Start, stop and look after the new bot."]}],
+        "nobody_checks": False, "nobody_changes": False, "leads": [], "project": None,
+        "others": [{"bot": "dee", "can": ["Start, stop and look after the new bot."], "no_longer": []}],
         "names": {"teams": {TEAM: "Online store"}, "bots": {f"{TEAM}/{name}": shown for name, shown in (
             ("dee", "Dee"), ("rhea", "Rhea"), ("zoe", "Zo\u00eb"))}}}
     record = read_update(join.installation)
     assert data == {"state": "bot_joining", "request_id": card["request_id"]} and record["request_id"] == card["request_id"]
     assert record["mission_edit"]["authority"].startswith("workspace-card:")
-    assert {key: record["mission_edit"][key] for key in ("source", "proposed", "entry")} == {
-        key: by_command["bot"][key] for key in ("source", "proposed", "entry")}
+    assert {key: record["mission_edit"][key] for key in ("source", "proposed")} == {
+        key: by_command["bot"][key] for key in ("source", "proposed")}
+    assert [record["mission_edit"][key] for key in ("shown", "grows", "project")] == ["Sol", False, None]
 
     # Until the updater has it nothing of the bot is there, and nothing else can begin.
-    change = {"request_id": card["request_id"], "bot": "sol", "name": "Sol", "busy": []}
+    change = {"request_id": card["request_id"], "bot": "sol", "name": "Sol", "project": None, "busy": []}
     assert join.told()["bot_change"] == {**change, "state": "changing"} and join.file.read_bytes() == file and _nothing_of(join, "sol")
     join.refuses("busy", "Max")
     done = join.work()
@@ -147,11 +160,13 @@ def test_a_bot_joins_on_one_card(join):
     states = join.computer.case.native.states
     assert all(states[f"com.claudlobby.{TEAM}.{name}.service"].endswith(" active") for name in ("dee", "zoe", "rhea", "sol"))
 
-    # The others: the fingerprint of the team's file, its folder closed to each, and what the lead is told and may do.
+    # The others: its folder closed to each, and what each is told and the lead may do.
     now = _kept(join)
     assert now.keys() - was.keys() == {key for key in now if key[0] == "sol"} and was.keys() <= now.keys()
-    assert {key for key in was if was[key] != now[key]} == {("dee", "CLAUDE.md"), *(
-        (name, file) for name in rules for file in ("bot.conf", bot_edit.SETTINGS))}
+    assert {key for key in was if was[key] != now[key]} == {(name, file) for name in rules for file in ("CLAUDE.md", bot_edit.SETTINGS)}
+    for name in ("rhea", "zoe"):
+        gained = [line for line in _told(join, name) if line not in told[name]]
+        assert gained == ["  - `sol`: Sol"] and [line for line in _told(join, name) if line not in gained] == told[name]
     for name, (allow, deny) in rules.items():
         new_allow, new_deny = _rules(join, name)
         gained = [rule for rule in new_allow if rule not in allow]
@@ -280,15 +295,18 @@ def test_the_candidate_brings_this_bot_and_nothing_else(join, monkeypatch):
 
 def test_only_the_approved_bot_is_registered(monkeypatch):
     monkeypatch.setattr(operation, "context_from_plan", lambda rendered, name, package: SimpleNamespace(fleet=rendered.fleets[name]))
-    team = SimpleNamespace(bots={"dee": None, "sol": None})
+    team = SimpleNamespace(manager="dee", bots={"dee": None, "sol": None})
     record = {"mission_edit": {"kind": "bot", "fleet": TEAM, "name": "sol"}}
-    current = {"fleets": {TEAM: {}, "shop": {}}, "identities": {"fleets": {TEAM: {"bots": {"dee": 1}}, "shop": {"bots": {"kay": 1}}}}}
+    current = {"fleets": {TEAM: {}, "shop": {}}, "identities": {"fleets": {
+        TEAM: {"manager": "dee", "manager_uid": 1, "bots": {"dee": 1}}, "shop": {"bots": {"kay": 1}}}}}
 
     def added(fleets, record=record):
         return operation._added_fleets(record, SimpleNamespace(fleets=fleets), current, None)
     shop = SimpleNamespace(bots={"kay": None})
     assert added({TEAM: team, "shop": shop}) == [TEAM]
-    for fleets in ({TEAM: SimpleNamespace(bots={**team.bots, "max": None}), "shop": shop}, {TEAM: SimpleNamespace(bots={"dee": None}), "shop": shop},
+    for fleets in ({TEAM: SimpleNamespace(manager="dee", bots={**team.bots, "max": None}), "shop": shop},
+                   {TEAM: SimpleNamespace(manager="dee", bots={"dee": None}), "shop": shop},
+                   {TEAM: SimpleNamespace(manager="sol", bots=team.bots), "shop": shop},
                    {TEAM: team}, {TEAM: team, "shop": shop, "third": shop}):
         with pytest.raises(UpdateError):
             added(fleets)
@@ -337,7 +355,14 @@ GIVES = {
     "a hook": lambda team: team["defaults"].update(hooks={"PreToolUse": [{"command": "true"}]}),
     "a rule": lambda team: team["defaults"]["tool_permissions"]["allow"].append("mcp__github"),
     "a GitHub sign-in": lambda team: team["defaults"].update(git_credentials={"example": "EXAMPLE_KEY"}),
-    "a plugin": lambda team: team["plugins"].update(additional=["more@example"])}
+    "a plugin": lambda team: team["plugins"].update(additional=["more@example"]),
+    "a chat": lambda team: team["defaults"].update(telegram={"handle": "example_bot", "token_env": "EXAMPLE_TOKEN", "chat_id": "1"}),
+    "a channel": lambda team: team["defaults"].update(channels=["plugin:telegram@claude-plugins-official"]),
+    "another way to ask": lambda team: team["defaults"].update(permission_mode="bypassPermissions"),
+    "no asking": lambda team: team["defaults"].update(dangerously_skip_permissions=True),
+    "a flag at its start": lambda team: team["defaults"].update(extra_flags=["--add-dir", "/"]),
+    "another program": lambda team: team["defaults"].update(agent_cli="codex"),
+    "a way in from outside": lambda team: team["defaults"].update(remote_control=True)}
 
 
 @pytest.mark.parametrize("what", [None, "a guardrail", "another rule against", *GIVES])
@@ -398,7 +423,8 @@ def test_what_the_card_has_no_words_for_is_refused(join, monkeypatch):
     (True, {}, True), (False, {}, True), (True, {"allow": ["Bash(claudlobby --json bot stop sol)"]}, True), (True, {"CLAUDE.md": b"Sol is here."}, True),
     (True, {"allow": ["Bash(claudlobby --json bot stop --reason * sol)"]}, False), (True, {"allow": ["Bash(claudlobby --json bot stop zoe)"]}, False),
     (True, {"allow": ["Bash(claudlobby --json bot add *)"]}, False), (False, {"allow": ["Bash(claudlobby --json bot stop sol)"]}, False),
-    (False, {"CLAUDE.md": b"Sol is here."}, False), (True, {"bot.conf": b"A=1\nMORE=1\nexport FLEET_MANIFEST_SHA256=2\n"}, False),
+    (False, {"CLAUDE.md": b"Sol is here."}, False), (False, {"CLAUDE.md": f"The team.\n{composer.NAMES_SAID}\n  - `sol`: Sol".encode()}, True),
+    (False, {"CLAUDE.md": f"The team!\n{composer.NAMES_SAID}\n  - `sol`: Sol".encode()}, False), (True, {"bot.conf": b"A=1\nMORE=1\n"}, False),
     (True, {"without": "Read"}, False), (True, {"deny": ["Bash(sudo *)"]}, False), (True, {"hooks": {}}, False), (True, {"open": True}, False)])
 def test_what_another_bot_gains_is_the_leads_care_for_the_new_one_and_nothing_else(tmp_path, lead, what, right):
     folder = f"{tmp_path}/sol"
@@ -410,16 +436,29 @@ def test_what_another_bot_gains_is_the_leads_care_for_the_new_one_and_nothing_el
     closed = [f"Read(/{folder}/**)", f"Edit(/{folder}/**)"]
     more = {"hooks": what["hooks"]} if "hooks" in what else {}
     after = files(what.get("allow", []), [*(closed[:1] if "open" in what else closed), *what.get("deny", [])],
-                  what.get("bot.conf", b"A=1\nexport FLEET_MANIFEST_SHA256=2\n"), what.get("CLAUDE.md", b"The team."), **more)
+                  what.get("bot.conf", b"A=1\n"), what.get("CLAUDE.md", b"The team."), **more)
     if "without" in what:
         kept, after = after, lambda file: kept(file).replace(b'"Read(./**)"', b'"Glob(./**)"')
-    before = files([], [], b"A=1\nexport FLEET_MANIFEST_SHA256=1\n")
+    before = files([], [], b"A=1\n")
     if right:
-        assert bot_edit._gained(before, after, tmp_path, "sol", folder, lead) == what.get("allow", [])
+        assert bot_edit._gained(before, after, tmp_path, "sol", folder, lead, False, line="  - `sol`: Sol") == (
+            [bot_edit.LOOKS_AFTER] if "allow" in what else [], [])
     else:
         with pytest.raises(TeamAddRefused) as refused:
-            bot_edit._gained(before, after, tmp_path, "sol", folder, lead)
+            bot_edit._gained(before, after, tmp_path, "sol", folder, lead, False, line="  - `sol`: Sol")
         assert refused.value.code == "permissions"
+
+
+@pytest.mark.parametrize("was,now,right", [
+    ("", "SN", True), ("", "SZN", False), ("", "SNZ", False), ("", "N", False), ("", "S", False), ("SZ", "SZN", True),
+    ("SZ", "SNZ", True), ("SZ", "SN", False), ("SZ", "SZNN", False), ("SZ", "NSZ", False), ("SZ", "SZ", True)])
+def test_the_others_are_told_the_new_ones_name_and_nothing_else(was, now, right):
+    lines = {"S": composer.NAMES_SAID, "Z": "  - `zoe`: Zo\u00eb", "N": "  - `sol`: Sol"}
+
+    def told(what):
+        return "\n".join(["# The team", *(lines[key] for key in what), "", "What comes after."]).encode()
+    assert bot_edit._only_named(told(was), told(now), lines["N"]) is right
+    assert bot_edit._only_named(told(was), told(now), None) is (was == now)
 
 
 def test_what_is_refused_before_any_card(join, monkeypatch):
@@ -493,7 +532,7 @@ def test_what_changed_while_the_card_was_open_changes_nothing(join, monkeypatch)
 def test_a_bot_that_could_not_join_is_told_with_who_was_at_work_and_the_next_try_may_follow(join):
     asked = join()["request_id"]
     join.waits_in_vain(f"{TEAM}/zoe")
-    assert join.told()["bot_change"] == {"request_id": asked, "bot": "sol", "name": "Sol", "state": "refused", "busy": [f"{TEAM}/zoe"]}
+    assert join.told()["bot_change"] == {"request_id": asked, "bot": "sol", "name": "Sol", "project": None, "state": "refused", "busy": [f"{TEAM}/zoe"]}
     assert _nothing_of(join, "sol")
     again = join()["request_id"]
     assert again != asked and join.work()["phase"] == "done"
@@ -507,7 +546,8 @@ def test_the_longest_card_fits_one_line():
            "model": "sonnet", "voice": "v" * 40, "does": "changes"}
     card = dict.fromkeys(team_bot.CARD_KEYS, "x" * 80) | {
         "bot": bot, "bots": bots, "names": names, "can": ["x" * 100] * 6, "asks_first": ["x" * 60] * 8,
-        "others": [{"bot": "b" * 64, "can": ["\U0001f375" * 80]}] * team_choices.BOTS_MAX}
+        "leads": ["x" * 100] * 6, "project": {"name": "p" * 40, "origin": {"local": "x" * 200}},
+        "others": [{"bot": "b" * 64, "can": ["\U0001f375" * 80] * 3, "no_longer": ["x" * 80]}] * team_choices.BOTS_MAX}
     line = wire({"type": "proposal", "action": team_bot.ACTION, "scope": card, "digest": "0" * 64})
     assert len(line) < owner_stdio.CHOICES_BYTES
 
@@ -521,6 +561,8 @@ def test_the_longest_card_fits_one_line():
 def test_the_start_carries_one_bot(change, right):
     value = {"fleet": TEAM, "bot": {**wanted(), **change}}
     assert owner_stdio._bot_intent(value) is right
+    assert owner_stdio._bot_intent({**value, "project": "tea-shop"}) is right
+    assert not any(owner_stdio._bot_intent({**value, "project": name}) for name in (None, "", "Tea shop", "../x", "x" * 41, 1))
     assert not any(map(owner_stdio._bot_intent, ({**value, "more": 1}, {**value, "fleet": "../shop"}, {"fleet": TEAM}, {**value, "bot": [value["bot"]]}, True)))
     if right:
         short = {key: text for key, text in value["bot"].items() if key != "model"}

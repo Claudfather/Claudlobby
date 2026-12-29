@@ -1,4 +1,5 @@
-"""`connector keys set`: keys for a team, or for one bot, at a person's terminal (#3401).
+"""`connector keys set`: keys for a team, or for one bot, at a person's terminal (#3401), or with `--window` in a page of
+this computer's own browser (`connector_keys_window`).
 
 The operation is `connector_changes`, and the terminal, the restarts and how each bot stands afterwards are those of
 `connector_keys`. Each value is typed there without being shown. That of one key can come from standard input or from a
@@ -15,8 +16,8 @@ from pathlib import Path
 import sys
 
 from ..command_result import CommandFailure, CommandOutput
-from .connector_keys import (_addresses, _also, _answers, _data, _left, _names, _s, _several, _to_restart, _whose,
-                             at_a_terminal, finish, refuse_words)
+from .connector_keys import (_addresses, _also, _answers, _data, _left, _names, _s, _several, _whose, at_a_terminal, finish,
+                             refuse_words)
 
 
 def ask_and_save(args) -> CommandOutput:
@@ -27,6 +28,15 @@ def ask_and_save(args) -> CommandOutput:
            f"{KEY_TYPED}")
     if any(one.startswith("-") or "=" in one for one in names):
         refuse_words(args, names, "names of keys, and only --bot, --stdin, --file and --json besides", why)
+    if args.window:
+        if read or len(names) > 1:
+            refuse_words(args, (), "one key's name or none with --window, and only --bot and --json besides",
+                         "with a name the page asks for that key, and without one it takes a list of them")
+        from .connector_keys_window import ask_in_a_window
+
+        return ask_in_a_window(args, names)
+    if not names:
+        refuse_words(args, (), "the name of each key, or --window to paste several in your browser", KEY_TYPED)
     if read and (len(names) > 1 or args.stdin and args.file is not None):
         refuse_words(args, (), "one key's name with --stdin or --file, and one of those two", KEY_TYPED)
     return at_a_terminal(args, partial(begin_set, names=names), partial(_save, read=read, file=args.file), piped=args.stdin,
@@ -149,17 +159,22 @@ def _save(terminal, changes, read, file: str | None) -> CommandOutput:
     changes.test(asking=lambda: terminal.say(f"  Asking {_s(changes.keys, 'its provider', 'the providers')}..."))
     if _choose(terminal, changes):
         changes.test()
-    terminal.say(*_summary(changes))
+    done = save_on_a_yes(terminal, changes, data)
+    if file is not None and (changes.is_done or changes.kept) and not asked[0].is_read:
+        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {asked[0].what} in it."))
+    return done
+
+
+def save_on_a_yes(terminal, changes, data, summary: list[str] | None = None) -> CommandOutput:
+    """Show what is to be saved, ask once for all of it, and go on to the restarts. ``data`` gives what `--json` says."""
+    terminal.say(*(_summary(changes) if summary is None else summary))
     new = [one for one in changes.keys if not one.kept]
     if not new:
         terminal.say(_s(changes.keys, "That is the value already saved there, so there is nothing to save.",
                         "Those are the values already saved there, so there is nothing to save."))
     elif terminal.ask(f"Save {_s(new, 'it', 'them')}? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data(), lines=("Nothing was changed.",))
-    done = finish(terminal, changes, "saved", changes.save, data)
-    if file is not None and not asked[0].is_read:
-        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {asked[0].what} in it."))
-    return done
+    return finish(terminal, changes, "saved", changes.save, data)
 
 
 def _choose(terminal, changes) -> bool:
@@ -194,7 +209,7 @@ def _summary(changes) -> list[str]:
     what = "key" if any(one.is_key for one in changes.keys) else "value"
     lines = [line for one in changes.keys for line in ("", *_one_key(one))]
     lines += ["", *_several("Left", _left(changes, now=True))] * bool(changes.left)
-    running, alone, stopping, stopped = _to_restart(changes)
+    running, alone, stopping, stopped = changes.to_restart()
     if (len(changes.keys) > 1 or changes.left) and (changes.elsewhere or running or alone or stopping or stopped):
         lines.append("")
     lines += _addresses(changes)

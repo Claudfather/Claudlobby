@@ -563,7 +563,7 @@ def _written(computer, **changes):
     return read_update(computer.case.installation)
 
 
-def _refused_mission(computer, monkeypatch):
+def _refused_mission(computer, monkeypatch, *, blocked_by=None):
     """A real mission change the updater refuses: the team file changes just before it reads it again."""
     from claudlobby import git_update, mission_edit, mission_texts
     package = computer.case.package(git_update._head(computer.case.installation))
@@ -576,9 +576,13 @@ def _refused_mission(computer, monkeypatch):
     preview = mission_edit.preview_mission(package, "web-app", "Another mission", target="team")
     with monkeypatch.context() as patch:
         patch.setattr(mission_texts, "keep", then_edited)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="previous update outcome unverified" if blocked_by else None):
             mission_edit.recompose_mission(package, "web-app", "Another mission", preview["request_id"],
                                            preview["review"], target="team")
+    if blocked_by:
+        assert source.read_bytes() == declared
+        assert read_update(computer.case.installation) == blocked_by
+        return blocked_by
     source.write_bytes(declared)
     record = read_update(computer.case.installation)
     assert record["request_id"] == preview["request_id"] and record["mission_refused"]
@@ -1266,7 +1270,7 @@ def test_a_refused_change_stops_no_run(started, monkeypatch, updated):
 
 @pytest.mark.parametrize("before", [
     {"stage_error": {"stage": "restore", "detail": "synthetic"}}, {"config_committed": False}, {"target": "before"},
-    # The change's own preparation clears this one; the computer was not admitted before it all the same.
+    # A new change must not clear this earlier error by retiring the render.
     {"stage_error": {"stage": "retire-render", "detail": "synthetic"}}])
 def test_a_refused_change_admits_no_computer_that_was_not_admitted_before_it(started, monkeypatch, before):
     from claudlobby.commands.owner_setup_consent import admitted_update
@@ -1279,10 +1283,15 @@ def test_a_refused_change_admits_no_computer_that_was_not_admitted_before_it(sta
             admitted_update(computer.case.installation, receipt, installed, [record["request_id"], record["target"]])
     clean = read_update(computer.case.installation)
     assert admitted_update(computer.case.installation, receipt, installed, [clean["request_id"], installed]) == clean
-    refused(_written(computer, **({"target": receipt} if "target" in before else before)))
+    prior = _written(computer, **({"target": receipt} if "target" in before else before))
+    refused(prior)
     if "target" in before:  # that record's own update left no render of another revision behind
         shutil.rmtree(computer.case.installation.data_root / "state/update-work/render", ignore_errors=True)
     for _ in range(2):  # nor does a second one, over the first
+        if "stage_error" in before:
+            # The bound predecessor fails verification before a new request can be reserved.
+            refused(_refused_mission(computer, monkeypatch, blocked_by=prior))
+            continue
         record = _refused_mission(computer, monkeypatch)
         assert record["target"] == installed and record["settled_before"] is False
         refused(record)

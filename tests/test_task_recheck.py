@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
+import shlex
 import sqlite3
 from uuid import uuid4
 
@@ -39,6 +41,8 @@ def _admit(capsys, root, title):
 def _recheck(capsys, root, request_id=None, *, expected=0, **flags):
     argv = ["task", "recheck", "--max-age-h", str(flags.get("max_age_h", 0)),
             "--request-id", request_id or str(uuid4())]
+    if "repeat_h" in flags:
+        argv.extend(("--repeat-h", str(flags["repeat_h"])))
     if flags.get("dry_run"):
         argv.append("--dry-run")
     if flags.get("by"):
@@ -235,9 +239,46 @@ def test_uncertain_digest_holds_new_uuid_and_escalated_work_is_waiting(active, m
     assert "1 task(s) held for uncertain prior delivery" in plain
     assert first["request_id"] in plain and "request show" in plain
     assert "1 escalated task(s) waiting on a human" in plain
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(root))
+    for scope in ([], ["--root", str(root)], ["--fleet", "example"], ["--root", str(root), "--fleet", "example"]):
+        ask = [*scope, "task", "recheck", "--max-age-h", "0", "--dry-run", "--request-id", str(uuid4())]
+        cli = shlex.join(["claudlobby", *scope])
+        hint = f"inspect {cli} fleet inbox, then {cli} task question show EVENT_ID"
+        assert main(ask) == 0
+        assert f"waiting on a human; {hint}\n" in capsys.readouterr().out
+        assert main(["--json", *ask]) == 0
+        assert json.loads(capsys.readouterr().out)["data"]["selection_notes"][-1].endswith(hint)
     assert len(calls) == 1
     with sqlite3.connect(db_file(root)) as conn:
         assert conn.execute("SELECT COUNT(*) FROM ingest_ledger").fetchone()[0] == before
+
+
+@pytest.mark.parametrize("arrived", [True, False], ids=["with its receipt", "without one"])
+def test_a_digest_nobody_saw_go_in_is_judged_by_its_receipt(active, monkeypatch, capsys, arrived):  # noqa: F811
+    """With the manager's receipt it counts as sent, and its tasks come up again after the repeat window. Without one
+    they stay out."""
+    root, _release = active
+    monkeypatch.setattr(operation_context, "_local_operator_alias", lambda: "human:operator")
+    strict, wire, sent = message_operations.send_committed_native_attempt, "sha256:" + "a" * 64, []
+
+    def send(*args, **kwargs):
+        def native(*_, **options):
+            sent.append(options["body"])
+            return TransportOutcome("unknown", wire, 99, 0)
+        return strict(*args, transport=native, **kwargs)
+
+    monkeypatch.setattr(message_operations, "send_committed_native_attempt", send)
+    due = _admit(capsys, root, "Needs review")
+    first = _recheck(capsys, root, expected=5)["data"]
+    assert first["task_ids"] == [due] and first["transport"] == "unknown" and len(sent) == 1
+    if arrived:
+        emit_batch(root, [{"event_type": "transmission", "emitter": "t", "fleet": "example", "payload": {
+            "msg_id": first["message_id"], "attempt_no": 1, "carrier": "tmux", "destination": "manager",
+            "state": "received", "received_bytes": 99, "received_sha256": wire}}])
+    inside = _recheck(capsys, root)["data"]
+    assert (inside["task_ids"], inside["held"], inside["uncertain"]) == ([], int(arrived), int(not arrived))
+    later = _recheck(capsys, root, expected=5 if arrived else 0, repeat_h=0)["data"]
+    assert (later["task_ids"], later["uncertain"], len(sent)) == (([due], 0, 2) if arrived else ([], 1, 1))
 
 
 def test_a_persons_deadline_less_assignment_is_a_standing_goal(active, monkeypatch, capsys):  # noqa: F811
@@ -332,10 +373,10 @@ def test_git_recheck_preview_and_uncertain_original_request_are_not_retargeted(a
     active_config.publish_current_config(changed, installation=package.installation,
                                          expected_previous=snapshot['fingerprint'])
     # Provenance changes do not replace the original same-party native request.
-    # Its unverified notification remains unknown and cannot license a resend.
+    # Its notification still reads as submitted and unverified, and cannot license a resend.
     recovered = _recheck(capsys, root, request_id, expected=5)
     assert recovered['error']['code'] == 'notification_failed'
-    assert recovered['data']['replayed'] and recovered['data']['notification'] == 'unknown'
+    assert recovered['data']['replayed'] and recovered['data']['notification'] == 'submitted'
     assert read_request(root, fleet_uid, request_id) == original and len(calls) == 1
 
 

@@ -165,6 +165,38 @@ def _equip_dated(fleet_dir: Path, servers: dict[str, dict], as_of: str = AS_OF) 
     equip_bot_with_mcp(fleet_dir, dict.fromkeys(servers))
 
 
+def test_update_selection_rechecks_the_pinned_copy_without_warming(fleet_dir, monkeypatch):
+    from claudlobby import mcp_direct
+    from claudlobby.config_evidence import _connector_digest, verify_connector_selection
+    from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder
+    from claudlobby.paths import Paths
+    from tests.package_fixtures import git_package
+
+    package = git_package(fleet_dir)
+    paths = Paths(root=fleet_dir, package=package)
+    server = launched("demo", "npx", "-y", SPEC, as_of=AS_OF)
+    server["command"] = str(package.runtime_native / "connector-launch.py")
+    data = json.dumps({"mcpServers": {"demo": server}}).encode()
+    monkeypatch.setattr(mcp_direct, "install_copy", lambda *_a, **_kw: pytest.fail("unexpected install"))
+    directory = _package_dir(fleet_dir, as_of=AS_OF)
+    key = "team/lead"
+    assert _connector_digest(paths, [(key, data)], {}) is None
+    assert not directory.exists()
+    script = write_npm_package(directory, name=BARE)
+    choice = _connector_digest(paths, [(key, data)], {})
+    assert choice
+    bot = paths.bot_runtime("lead")
+    builder = ConfigPlanBuilder(fleet_dir, effects={"bot_paths": {key: [str(bot)]},
+                                                   "settings_proof": {"connectors": choice}})
+    builder.file(bot / ".mcp.json", data)
+    rendered = builder.freeze(package.source_revision)
+    verify_connector_selection(rendered, package)
+    script.unlink()
+    with pytest.raises(ConfigInputChanged, match="connector launch"):
+        verify_connector_selection(rendered, package)
+    assert not script.exists()
+
+
 # --- what the composer writes ------------------------------------------------
 
 
@@ -1379,7 +1411,7 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         assert self._run(fleet_dir, monkeypatch, fake) == 0
         assert fake.calls == [
             ["npx", f"--before={CUTOFF}", "--yes", "--package", ranged, "-c", "true"],
-            ["uvx", "--exclude-newer", CUTOFF, "--from", "demo-uv>=1", "python", "-c", ""]]
+            ["uvx", "--exclude-newer", CUTOFF, "--from", "demo-uv>=1", "python", "-I", "-c", ""]]
 
     def test_a_fleet_that_uses_only_github_app_gets_github_jsons_copy(
         self, fleet_dir: Path, tmp_path: Path, monkeypatch, launch, g
@@ -1402,7 +1434,7 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         equip_bot_with_mcp(fleet_dir, {"uvdemo": UVX})
         fake = _FakeUv(tmp_path / "managed" / "python3")
         assert self._run(fleet_dir, monkeypatch, fake) == 0
-        assert fake.calls == [["uvx", "--from", UV_SPEC, "python", "-c", ""]]
+        assert fake.calls == [["uvx", "--from", UV_SPEC, "python", "-I", "-c", ""]]
 
     def test_a_dry_run_names_each_dated_install_and_runs_nothing(
         self, fleet_dir: Path, tmp_path: Path, monkeypatch, caplog

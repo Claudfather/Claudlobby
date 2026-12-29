@@ -262,13 +262,16 @@ host:
       workspace_issuer: null
       workspace_origin: null
     # Disk pressure is a silent fleet-killer on small disks (the cheap-hardware
-    # north star): daily root-usage check, FLEET ALERT past the threshold.
+    # north star): root-usage check every hour, FLEET ALERT past the threshold,
+    # once an episode. It measures the bots' folders once a day, in its first run
+    # after 05:00: with the short startup_delay that begins, as a rule, before the
+    # daily jobs of 05:15 on. An `interval`: launchd would run an hourly `schedule`
+    # once a day.
     disk-monitor:
       script: "$CLAUDLOBBY_NATIVE_DIR/disk-monitor.sh"
-      schedule: "*-*-* 05:00:00"
+      interval: 3600
+      startup_delay: 60
       type: oneshot
-      persistent: true
-      randomized_delay: 600
     # OOM guard on constrained hosts: daily fleet RSS vs available-RAM check,
     # FLEET ALERT when the reserve floor is breached.
     fleet-memory-check:
@@ -541,8 +544,9 @@ defaults:
       script: "$CLAUDLOBBY_NATIVE_DIR/weekly-worker-restart.sh"
       schedule: "Sun *-*-* 05:00:00"
       type: oneshot
-    # Weekly per-bot data/ hygiene, analogous to log-rotation. Purges only
-    # known-ephemeral files (vetted text-log names, *.bak) older than 30 days — durable files never age out.
+    # Weekly look at each bot's data/, analogous to log-rotation. Purges only the RC-relay hook's own markers,
+    # directly in data/, older than 30 days. Durable files never age out, a bot's backup copies (*.bak) among
+    # them: the job's log counts the old ones.
     # A fleet changes retention by overriding this job's script line
     # (e.g. "... --purge --days 60").
     data-sweep:

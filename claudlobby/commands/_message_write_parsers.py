@@ -8,6 +8,16 @@ _dispatch = lazy(".message_write", request_id=True)
 _ack_dispatch = lazy(".report_write", request_id=True)
 
 
+class _Recipients(SingleSelector):
+    """The first name stays where a send to one bot has it. Each further one goes into ``more_to``."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is None or not values.strip():
+            super().__call__(parser, namespace, values, option_string)
+        else:
+            namespace.more_to = [*(getattr(namespace, "more_to", None) or ()), values]
+
+
 def _add_when_idle(parser):
     from ..task_defaults import WHEN_IDLE_MINUTES, WHEN_IDLE_MOST_MINUTES
     parser.add_argument(
@@ -20,15 +30,16 @@ def _add_when_idle(parser):
 
 def register_message_write_subparsers(children):
     sending = children.add_parser(
-        "send", help="Send one ordinary message to a declared bot",
+        "send", help="Send one ordinary message to a declared bot, or to several of one team",
         description="For remote sends, select both --host and --fleet before message send.",
         epilog=f"Verify with {REMOTE_REQUEST_SHOW_EXAMPLE}. "
                "Keep the original UUID. If the reply is lost, run claudlobby request pending "
                "on this account and inspect the original request. Do not resend.",
     )
     sending.add_argument("--json", action="store_true", help="One schema-1 result object")
-    sending.add_argument("--to", action=SingleSelector, required=True, metavar="BOT",
-                         help="BOT or FLEET/BOT. For remote sends, the prefix must match --fleet.")
+    sending.add_argument("--to", action=_Recipients, required=True, metavar="BOT",
+                         help="BOT or FLEET/BOT. For remote sends, the prefix must match --fleet. A bot may give it up "
+                              "to 10 times, for bots of one team: each gets a message of its own.")
     content = sending.add_mutually_exclusive_group(required=True)
     content.add_argument("--text", metavar="TEXT")
     content.add_argument("--file", metavar="FILE")
