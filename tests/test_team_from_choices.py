@@ -259,7 +259,7 @@ MADE_BEFORE = Path(__file__).parent / "fixtures/teams_made_before"
 def made_before(made, which):
     """One of them, on this test's computer."""
     text = (MADE_BEFORE / f"{which}.yaml").read_text().replace("HOME", str(Path.home().resolve()))
-    return text.replace("/home/someone/account", str(made.folder / "account")).encode()
+    return text.replace("/home/example/account", str(made.folder / "account")).encode()
 
 
 def went_on(which):

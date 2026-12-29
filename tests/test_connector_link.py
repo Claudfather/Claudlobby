@@ -380,7 +380,5 @@ def test_every_repository_is_read_and_ten_are_shown(crew, github, link, keys):  
 
 
 def test_what_it_needs_first(crew, link, fake):  # noqa: F811
-    status, out, _shown = link(words=())
-    assert status != 0 and "can't make an App at GitHub yet" in out and "--existing" in out
     status, out, _shown = link("")
     assert status == 0 and "Nothing was typed" in out and crew.level.read_text() == BEFORE and fake.seen == []

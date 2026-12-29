@@ -334,6 +334,18 @@ class TestReconcileEnroll:
             f"spin-up-bot.sh {f}/runtime/bots/o2",
         ]
 
+    def test_a_bot_without_a_folder_is_skipped_with_what_helps(self, h):
+        h.use_real_reconcile()
+        f = h.fleet("f1", bots=("o1",))
+        h.tmux_healthy.write_text("o1\n")
+        r = h.run(str(h.root / "lib" / "reconcile-fleet.sh"), "f1", "--enroll")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.endswith(
+            f"→ o1 SKIPPED (no runtime dir at {f}/runtime/bots/o1)\n"
+            "  only written into fleet.yaml so far: claudlobby --fleet f1 host doctor names the steps that add it\n"
+            "  ran here before: no update puts its folder back, restore it from a backup\n"), r.stdout
+        assert "spin-up-bot.sh" not in h.stub_log()
+
     def test_audit_mode_dispatches_nothing(self, h):
         self._two_orphans(h)
         r = h.run(str(h.root / "lib" / "reconcile-fleet.sh"), "f1")

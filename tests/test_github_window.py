@@ -300,7 +300,11 @@ def test_an_app_of_the_wrong_account_can_be_made_anew(crew, github, page):  # no
     state = one.made(CODE, "acme")
     assert (state["wanted_for"], state["app"]["owner"], state["of_others"]) == ("acme", "bo", ["acme/site"])
     assert state["app"]["page"] == "https://github.com/settings/apps/crew-bots" and state["can_begin_again"]
-    assert one.open(again=True)["state"] == "ready" and one.go("acme")["state"] == "go"
+    assert one.open(again=True)["state"] == "ready"
+    go = one.go("acme")  # which names the App that is saved, for whoever stops here
+    assert (go["state"], go["app"], go["is_saved"]) == ("go", state["app"], True)
+    crew.level.write_text(crew.level.read_text().replace(f"{NUMBER}='42'", f"{NUMBER}='43'"))
+    assert "app" not in one.go("acme")  # it is another one by now
     github.app["owner"], github.code = {"login": "acme", "type": "Organization"}, CODE
     assert page().made(CODE, "acme")["wanted_for"] is None and crew.restarts == []
 

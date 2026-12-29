@@ -40,10 +40,12 @@ def register_connector_subparsers(sub):
     test.add_argument("name", metavar="NAME", nargs="?", help="One key's name. Every key is tested without it")
     test.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.test")
     link = families.add_parser(
-        "link", help="Link a service that takes more than one key: ask for what only you have, ask it for the rest, save on a yes")
+        "link", help="Give the team a GitHub App of its own: a page in the browser of this computer goes to GitHub, where you "
+                     "confirm it, and its key comes straight here")
     link.add_argument("service", choices=["github"], help="The service: github, for a GitHub App of the team's own")
     link.add_argument("--existing", action="store_true",
-                      help="The App is there already. You are asked for its ID and its key file, and GitHub says the rest")
+                      help="The App is there already. You are asked for its ID and its key file at the terminal, GitHub says the "
+                           "rest, and it is saved on a yes")
     link.set_defaults(func=lazy(".connector_link"), public_command="connector.link", bot=None)
     for one in (set_, remove, list_, test, link):
         one.add_argument("--json", action="store_true", help="One schema-1 result object")

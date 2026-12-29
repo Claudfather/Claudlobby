@@ -28,6 +28,30 @@ This is App-auth (epic #1270). It is **opt-in and dormant**: a fleet that declar
   [`pi-setup-guide.md`](pi-setup-guide.md).
 - Admin access to the GitHub org to create the App and set branch protection.
 
+## The short way: Steps 1 and 3 in a browser
+
+At the screen of the host, for a team that was started before:
+
+```bash
+claudlobby --fleet TEAM connector link github
+```
+
+A browser opens with a page of this computer. Type the code from the terminal, say whose repositories the team works in, and
+confirm the App on GitHub's page, which has everything filled in: the permissions of Step 1, no webhook, and only that account
+can install it. Then choose its repositories. Sign in to GitHub in that browser first. For an organization you have to be one of
+its owners.
+
+- **Where the key is:** in a file under the installation's `state/keys/TEAM/`, which only your user can open. The bots run as
+  that user, so they can read it too. Its path and the App's two numbers are in the team's `.env`. This computer gets the key
+  from GitHub itself. No page, log or message has it.
+- **When you close the page or stop the command halfway:** before you confirm at GitHub, nothing has changed. After that this
+  computer saves the key as soon as it has it, and the same command goes on from there later. If it stopped after GitHub made the
+  App and before the key was saved, that App is of no use here: delete it at GitHub, or have GitHub make a key for it on the App's
+  page and link it with `--existing` (Step 3). The command says so whenever that can be.
+- **What is left:** the lines of Step 4, which it says at the end, and the branch protection of Step 2.
+
+Over SSH and on a computer without a screen, go on with Step 1.
+
 ## Step 1 — create the GitHub App
 
 Go to `https://github.com/organizations/<org>/settings/apps/new` and set:
@@ -353,6 +377,7 @@ To revoke access entirely, uninstall the App from the org (immediate) or delete 
 
 | File | Role |
 |---|---|
+| `claudlobby --fleet TEAM connector link github` | has GitHub make an App for a team, in a browser on the host, and saves the same three values and the key |
 | `claudlobby --fleet TEAM connector link github --existing` | gives a team an App that exists: asks GitHub about it, saves its three values and a copy of its key, and says the `fleet.yaml` lines |
 | `claudlobby host github-app setup` | one-time validation + config write + prints fleet values via packaged native script |
 | `claudlobby/_runtime_scripts/git-credential-github-app` | the git credential helper (mints the token) |
