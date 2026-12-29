@@ -51,6 +51,13 @@ def register_subparsers(sub, argv=()) -> None:
 
     from . import lazy
 
+    update = sub.add_parser(
+        "update", allow_abbrev=False, help="Update local software and keep published settings",
+        description="Run the installed launcher on this computer to update software. "
+                    "Pending settings stay on disk. Use claudlobby config apply to review them.")
+    update.add_argument("--json", action="store_true", help="Print one result object")
+    update.set_defaults(func=lazy(".releases"), public_command="update")
+
     canary = sub.add_parser("canary", help="Run isolated offline runtime fixtures")
     actions = canary.add_subparsers(dest="canary_action", required=True)
     for action, help_text in (("up", "Create a new two-bot fixture with its own recorder"),

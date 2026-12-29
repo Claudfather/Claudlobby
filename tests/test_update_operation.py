@@ -3316,21 +3316,21 @@ def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_
             case.trace.append(name)
             return _real_stage(store, name, source=options["source"], python=Path(sys.executable))
         result = case.stage(store, name, **options)
-        if name == "connectors" and closes:
+        if name == "render" and closes:
+            # The software path verifies the render without installing connectors.
             closes.pop().chmod(0)  # after the first render, before the comparison
         return result
     monkeypatch.setattr(updater, "_application_stage", stage)
     later, _ = _recorded_source(case, tmp_path)
     earlier = updater.read_update(case.installation)["request_id"]
     said = (f"The update to {later} was refused while it was being prepared: {_unopened(level)}. Nothing was stopped, "
-            "and the update was closed. Once that is put right, run host update apply."
+            "and the update was closed. Retry the software update after resolving the cause."
             ).replace(str(case.root), "<data root>")
-    for renders in (2, 1):
+    for _ in range(2):
         case.trace.clear()
         code, told = _command(case, monkeypatch, capsys, "apply", later)
-        assert (code, case.trace.count("render")) == (6, renders)
-        assert told == ("update: a .env file cannot be opened: rendering again\n" * (renders - 1)
-                        + f"claudlobby update: {said}\n")
+        assert (code, case.trace.count("render")) == (6, 1)
+        assert told == f"claudlobby update: {said}\n"
         record = updater.read_update(case.installation)
         assert (record["phase"], record["request_id"]) == ("done", earlier)
         assert "quiesce" not in case.trace and case.native.states == before

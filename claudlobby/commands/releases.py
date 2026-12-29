@@ -458,6 +458,8 @@ def _migration_status(args, root: Path) -> CommandOutput:
 
 
 def dispatch(args) -> CommandOutput:
+    if args.public_command == "update":
+        raise CommandFailure("unavailable", "Run claudlobby update with the installed launcher on this computer.")
     if args.public_command == "config.apply":
         raise CommandFailure("conflict", "config apply requires the local managed launcher and a compatible updater")
     if args.public_command == "config.diff" and args.fingerprint is None:
