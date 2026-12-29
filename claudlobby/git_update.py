@@ -129,12 +129,18 @@ class NotContinuable(UpdateError):
     """
 
 
+class EditsPending(UpdateError):
+    """`apply` counted edits in team files that are not in use yet. No new update was begun and no bot stopped."""
+
+
 class AdditionLapsed(UpdateError):
     """A team start no longer matches the plan its card showed; nothing was started (any addition is cleared)."""
 
 
 #: The exit status of `host update continue --expected-request` for NotContinuable.
 NOT_CONTINUABLE_EXIT = 7
+#: The exit status of `host update apply` for EditsPending. 8 and 9 end a stage process.
+EDITS_PENDING_EXIT = 10
 #: How a job run ended, as `job_outcome` records it: it returned, it raised after
 #: entering the update, or it was refused before entering it.
 JOB_RESULTS = ("finished", "unfinished", "refused")
@@ -4390,9 +4396,11 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                               else _fetch_prepared_target(installation, target))
                 if software:
                     _source_receipt(installation, expected=receipt)
-                elif fleet_apply and authorized.get("pending_files") != 0:
-                    raise UpdateError("pending or unknown settings: use claudlobby update for software or "
-                                      "claudlobby config apply for edits")
+                elif fleet_apply and (edited := authorized.get("pending_files")) != 0:
+                    # None: a file could not be read, so nobody can tell whether there are edits.
+                    raise (EditsPending if edited else UpdateError)(
+                        "pending or unknown settings: use claudlobby update for software or "
+                        "claudlobby config apply for edits")
                 if (not update_intent and not named and not conversion and settled_update(record)
                         and record["target"] == target == _head(installation)):
                     # An update stops every bot, so one that would change nothing is not begun.
@@ -7762,12 +7770,16 @@ def error_line(exc: BaseException) -> str:
 
 def _entry(argv=None) -> int:
     """The updater's entry: main, and a refusal printed as its first line: exit 7 when
-    `continue --expected-request` finds nothing to continue, exit 6 for any other (#2945)."""
+    `continue --expected-request` finds nothing to continue, exit 10 when `apply` counted edits
+    that are not in use yet, exit 6 for any other (#2945)."""
     try:
         return main(argv)
     except NotContinuable as exc:
         print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
         return NOT_CONTINUABLE_EXIT
+    except EditsPending as exc:
+        print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
+        return EDITS_PENDING_EXIT
     except (UpdateError, OSError, ValueError) as exc:
         print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
         return 6
