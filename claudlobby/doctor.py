@@ -559,17 +559,13 @@ def _never_added_remedy(fleet: FleetConfig, added: list[str]) -> str:
 
 
 def _start_verdict(paths: Paths, label: str) -> str | None:
-    """What the watchdogs' own predicates (lib-common.sh ``service_is_crash_looping`` and
-    ``service_is_starting``) say of one unit: "looping", "starting", "overdue" (a start past its time),
-    "over" or "none"; None when it cannot be asked."""
+    """Read the current start phase and automatic restart streak from the user manager."""
     from .supervision_inventory import Adapter, InventoryError
 
     try:
-        result = Adapter(paths.package).call("svc_bot_start_loop", f"{label}.service", timeout=10)
+        return Adapter(paths.package).start_verdict(label)
     except (OSError, subprocess.SubprocessError, InventoryError):
         return None
-    word = result.stdout.strip()
-    return word if result.returncode == 0 and word in {"looping", "starting", "overdue", "over", "none"} else None
 
 
 # What the service check finds, in the order it says it: each finding's level and first words.

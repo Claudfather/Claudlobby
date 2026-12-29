@@ -250,6 +250,10 @@ class Launchd(Lifecycle):
         confirmed = state.load == "loaded" and state.active == "inactive"
         return JobEffect(True, "enrolled" if confirmed else None)
 
+    def start_verdict(self, label: str) -> None:
+        # launchd has no systemd restart streak or per-phase start timestamps.
+        return None
+
     def service_status(self, label: str) -> ServiceStatus:
         # The legacy dashboard asks whether the GUI job is loaded, even if its launcher exited.
         result = self.read.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"])

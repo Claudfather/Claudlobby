@@ -368,17 +368,20 @@ _PAST_ITS_TIME = "overdue" if Path("/proc/uptime").exists() else "starting"
     ("activating", 2, False, "looping"), ("activating", 0, False, "starting"), ("active", 0, False, "over"),
     ("activating", 0, True, _PAST_ITS_TIME),
 ])
-def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, long_ago, word):
-    """`svc_bot_start_loop` answers with `service_is_crash_looping`'s word, from the same unit facts."""
+def test_the_start_verdict_is_the_one_the_watchdogs_use(monkeypatch, state, restarts, long_ago, word):
+    """Read the same unit facts as the watchdog, without a shell or a second snapshot."""
     sub = {"activating": "auto-restart", "active": "exited"}[state]
-    # A start long ago, by systemd's own stamp. With no stamp the rule trusts the state: "starting".
-    stamp = "InactiveExitTimestampMonotonic=1\\n" if long_ago else ""
+    stamp = "InactiveExitTimestampMonotonic=1\n" if long_ago else ""
     monkeypatch.setenv("KEEPALIVE_BOOT_GRACE_S", "0")
-    unit = f"printf 'ActiveState={state}\\nSubState={sub}\\nNRestarts={restarts}\\n{stamp}'"
-    for name, script in (("uname", "echo Linux"), ("systemctl", unit)):
-        (tmp_path / name).write_text(f"#!/bin/sh\n{script}\n")
-        (tmp_path / name).chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
-    result = Adapter().call("svc_bot_start_loop", "com.test.worker.service")
-    assert (result.returncode, result.stdout.strip()) == (0, word)
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert argv[:3] == ["systemctl", "--user", "show"] and argv[-1] == "com.test.worker.service"
+        facts = f"NRestarts={restarts}\nSubState={sub}\n{stamp}ActiveState={state}\n"
+        return subprocess.CompletedProcess(argv, 0, facts, "")
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(run))
     assert doctor._start_verdict(SimpleNamespace(package=Adapter().package), "com.test.worker") == word
+    assert len(calls) == 1

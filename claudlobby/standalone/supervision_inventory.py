@@ -74,7 +74,7 @@ class Adapter:
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_bot_session_observe", "svc_bot_first_use",
-        "svc_bot_control_exact", "svc_stop_look", "svc_bot_fresh_handoff", "svc_bot_start_loop",
+        "svc_bot_control_exact", "svc_stop_look", "svc_bot_fresh_handoff",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
@@ -236,6 +236,9 @@ class Adapter:
 
     def service_status(self, label: str):
         return self._supervisor("service status", timeout=5).service_status(label)
+
+    def start_verdict(self, label: str):
+        return self._supervisor("service start", timeout=10).start_verdict(label)
 
     def service_enrolled(self, label: str) -> bool:
         return self._supervisor("service enrollment", timeout=5).service_enrolled(label)

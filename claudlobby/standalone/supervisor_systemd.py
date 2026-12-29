@@ -13,7 +13,7 @@ from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _
 from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
     ActivationResult, Caller, Catalog, ExecStart, FailedUnits, JobEffect, JobStopResult, JobWitness, ManagerReload, PropertyRead,
-    Quiet, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
+    Quiet, ServiceStatus, StartCause, StartVerdict, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
 )
 
 
@@ -447,6 +447,38 @@ class Systemd(Lifecycle):
             if separator:
                 values[key.strip()] = value.strip()
         return ServiceStatus(values.get("ActiveState") == "active", values.get("SubState", "unknown"))
+
+    def start_verdict(self, label: str) -> StartVerdict | None:
+        """Read one start attempt. Stagger and spawner have separate clocks (#1002, #1769)."""
+        fields = "ActiveState,SubState,NRestarts,InactiveExitTimestampMonotonic,ExecMainStartTimestampMonotonic"
+        result = self._properties((label + ".service",), fields)
+        if result.returncode:
+            return None
+        facts = _key_values(result.stdout.splitlines())
+        active, sub = facts.get("ActiveState"), facts.get("SubState")
+        if active == "activating":
+            stamp = facts.get("InactiveExitTimestampMonotonic", "")
+        elif (active, sub) == ("active", "running"):
+            stamp = facts.get("ExecMainStartTimestampMonotonic", "")
+        elif active in ("inactive", "failed") or (active, sub) == ("active", "exited"):
+            return "over"
+        else:
+            return "none"
+        restarts = facts.get("NRestarts", "")
+        if not re.fullmatch("[0-9]+", restarts):
+            return "none"
+        if int(restarts) >= 2:
+            return "looping"
+        # A missing clock cannot prove a start is overdue.
+        if not re.fullmatch("[0-9]+", stamp):
+            return "starting"
+        try:
+            uptime = int(Path("/proc/uptime").read_text().split()[0].partition(".")[0])
+        except (OSError, IndexError, ValueError):
+            return "starting"
+        grace = os.getenv("KEEPALIVE_BOOT_GRACE_S", "")
+        limit = int(grace) if re.fullmatch("[0-9]+", grace) else 300
+        return "overdue" if uptime - int(stamp) // 1_000_000 >= limit else "starting"
 
     def service_enrolled(self, label: str) -> bool:
         return self.read.run(["systemctl", "--user", "is-enabled", label]).returncode == 0
