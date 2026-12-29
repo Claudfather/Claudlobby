@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -223,3 +224,30 @@ def test_explain_answers_an_entry_as_it_did(fleet_dir, capsys, setting, entry):
     _write(fleet_dir, "bot", setting, {"OWN_SETTING": entry})
     rc, got = _run(fleet_dir, capsys, "config", "explain", "OWN_SETTING", "--bot", "lead")
     assert got["error"] is None and rc == 0, got
+
+
+RECONCILE = ("host", "credentials", "reconcile")
+# A `secret_files:` entry that holds something and is no text, and what it is called.
+NO_TEXT = [pytest.param([WORD], "a list of 1", id="list"), pytest.param({WORD: "x"}, "a mapping", id="mapping"),
+           pytest.param(5, "a number", id="number"), pytest.param(date(2026, 1, 2), "a date", id="date")]
+
+
+@pytest.mark.parametrize("entry, kind", NO_TEXT)
+@pytest.mark.parametrize("where", ["bot", "defaults"])
+def test_reconcile_names_a_secret_file_that_is_no_text_as_validate_does(fleet_dir, capsys, where, entry, kind):
+    file = _write(fleet_dir, where, "secret_files", {"OWN_SETTING": entry})
+    written = file.read_bytes()
+    rc, got = _run(fleet_dir, capsys, *RECONCILE)
+    assert file.read_bytes() == written
+    said = _run(fleet_dir, capsys, "config", "validate")[1]["data"]["errors"]
+    assert said and all(line.endswith(f".secret_files.OWN_SETTING — a text is needed: {kind}") for line in said)
+    assert (rc, got["error"]["code"], got["error"]["message"]) == (4, "conflict", "\n".join(said))
+
+
+@pytest.mark.parametrize("entry", ["keys/own", None, "", 0, False, [], {}], ids=repr)
+def test_reconcile_still_takes_an_entry_it_took(fleet_dir, capsys, entry):
+    rc_without, _ = _run(fleet_dir, capsys, *RECONCILE)
+    _write(fleet_dir, "bot", "secret_files", {"OWN_SETTING": entry})
+    rc, got = _run(fleet_dir, capsys, *RECONCILE)
+    assert rc == rc_without, got
+    assert got["error"] is None or got["error"]["code"] != "internal_error", got
