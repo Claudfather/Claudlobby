@@ -415,6 +415,23 @@ def test_fleet_context_and_bot_reads_as_text(staging_case, monkeypatch, capsys):
         "Bot: not selected.", "Install: not managed; see claudlobby host setup."]
 
 
+def test_a_bot_is_sent_to_fleet_show_only_for_a_mission_the_team_has(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    _write(case.root / "missions/fleet.md", "# Mission\n")
+
+    def neither(fleet):
+        fleet.pop("mission", None)
+        fleet.pop("mission_file", None)
+    _declare(case, neither)
+    assert "mission: none of its own." in _said(capsys, case.root, "bot", "show", "primary-manager")
+
+    # A mission file alone is the team's mission: fleet show names it.
+    _declare(case, lambda fleet: fleet.update(mission_file="missions/fleet.md"))
+    assert "mission: none of its own; fleet show has the team's." in _said(
+        capsys, case.root, "bot", "show", "primary-manager")
+
+
 def test_reads_say_what_changed_since_the_bots_files_were_written(staging_case, monkeypatch, capsys):
     case = staging_case
     monkeypatch.setattr(context, "get_resources", lambda: case.package)

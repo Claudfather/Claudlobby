@@ -306,7 +306,7 @@ def _prose(text):
     return visible(" ".join(text.split()))
 
 
-def _own_words(bot):
+def _own_words(bot, fleet):
     """The role and mission a bot was given. A role that only says manager or worker is left out."""
     lines = []
     if bot.role and bot.role not in ("manager", "worker"):
@@ -317,7 +317,8 @@ def _own_words(bot):
     elif mission and mission.strip():
         lines.append(f"mission: {_prose(mission)}")
     else:
-        lines.append("mission: none of its own; fleet show has the team's.")
+        team = "; fleet show has the team's" if fleet.mission or fleet.mission_file else ""
+        lines.append(f"mission: none of its own{team}.")
     return lines
 
 
@@ -385,7 +386,7 @@ def dispatch(args) -> CommandOutput:
         if data["bot"]["display_name"]:
             lines.append(f"Shown as: {data['bot']['display_name']}")
         lines.append(f"{context.bot_id}: {data['bot']['role']}; runtime permission enforcement unknown.")
-        lines.extend(_own_words(context.fleet.bots[context.bot_id]))
+        lines.extend(_own_words(fleet.bots[context.bot_id], fleet))
         equipment = data["bot"]["effective_configuration"]["equipment"]
         lines.extend(f"Effective {kind}: {', '.join(equipment[kind]) or 'none'}"
                      for kind in ("expertise", "skills", "tools", "mcp"))
