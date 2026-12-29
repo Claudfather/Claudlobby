@@ -195,6 +195,10 @@ def test_whatever_can_have_left_an_app_somewhere_is_told_also_after_ctrl_c(state
     ({**GO, "is_saved": True}, [f"The page did not come back from GitHub. If you made an App there, {AT_GITHUB} there, or have "
                                 f"GitHub make a key for it and run `{COMMAND} --existing`.",
                                 f"{FLEET} has a GitHub App, and its key is on this computer.", f"How it stands: `{COMMAND}`"]),
+    ({**GO, "is_saved": True, "app": APP}, [
+        f"The page did not come back from GitHub. If you made an App there, {AT_GITHUB} there, or have GitHub make a key for it "
+        f"and run `{COMMAND} --existing`.", f"{FLEET} has the App crew-bots, and its key is on this computer.",
+        f"It reaches nothing yet. Choose its repositories at {APP['install_page']}, then run `{COMMAND}` again."]),
     ({**LINKED, "not_reached": ["acme/docs"], "lacks": ["Issues: Read and write, to file"], "gaps": ["One gap."],
       "restarted": {"writer": None, "tester": "it did not come back"},
       "restarts": {"now": ["a"], "left_alone": ["b"], "stopping": [], "not_running": []}},
@@ -211,7 +215,10 @@ def test_the_end_says_what_there_is_now(state, says):
      f"make another key on the App's page, then run `{COMMAND} --existing`"),
     ({"state": "not_now", "before": UNSAVED}, "GitHub gives it to nobody again", "make another key"),
     (NOT_MADE, "did not come: GitHub: HTTP 404; nothing was changed", AT_GITHUB),
-    (LOST, "an App may be saved here or not", f"`{COMMAND}` shows the one that is saved. If it shows none, {AT_GITHUB}"),
+    ({**NOT_MADE, "is_saved": True}, "nothing was changed",
+     f"`{COMMAND}` shows the App that is saved, which stays as it is. For another one, {AT_GITHUB}"),
+    (LOST, "an App may be saved here or not", f"`{COMMAND}` shows the one that is saved. If that is none, or an earlier one, "
+     f"{AT_GITHUB}"),
     ({"state": "fetching", "is_saved": False}, "an App may be saved here or not", AT_GITHUB),
     ({"state": "failed", "why": "KeyError", "is_saved": True}, "the App is saved, but then something went wrong: KeyError",
      f"how it stands: `{COMMAND}`")])

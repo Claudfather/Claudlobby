@@ -44,6 +44,8 @@ class GithubWindow(Window):
         #: The files as they were last read, and whether the team can take a new App by them.
         self._changes: KeyChanges | None = None
         self._can_be_new = False
+        #: What GitHub last said of the one that is saved.
+        self._known: App | None = None
         #: The account that the person wanted the App for.
         self._chosen = ""
         #: What was not recorded or told after a save, each as one sentence.
@@ -88,7 +90,8 @@ class GithubWindow(Window):
                 return {"state": "which", "account": name}
             address, form = to_make(self.fleet, name, of_an_organization=(its_kind or kind) == "organization",
                                     workflows=workflows)
-            return {"state": "go", "account": name, "address": address, "form": form}
+            has = self._known if self._app and self._known and self._known.number == self._app[0] else None
+            return {"state": "go", "account": name, "address": address, "form": form} | (self._about(has) if has else {})
         return self._step(step, "closed")
 
     def made(self, code: str, account: str) -> dict:
@@ -211,6 +214,7 @@ class GithubWindow(Window):
         state = {"state": "waits", "app": None, "can_begin_again": self._can_be_new}
         if app is None:
             return state
+        self._known = app
         is_another = self._chosen and self._chosen.lower() != app.owner.lower()
         return state | self._about(app) | {
             "wanted_for": self._chosen if is_another else None,

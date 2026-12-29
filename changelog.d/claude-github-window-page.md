@@ -7,3 +7,4 @@
 - You choose the App's repositories at GitHub, and the page sees that by itself. It restarts the bots whose settings give them the team's App, and says what is left to write in `fleet.yaml`.
 - A link that broke off goes on with the same command. While an update holds this computer up, the page keeps GitHub's answer and tries again by itself. When GitHub may have made an App that can't be used here, the page and the command say so, and what to do with it.
 - `connector link github --existing` stays as it was, for an App that is there already and for a computer without a screen.
+- The window for a typed key no longer says "No key was changed" on a page whose link or code was used before, since that page can't know it.

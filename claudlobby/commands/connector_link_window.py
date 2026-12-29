@@ -70,10 +70,11 @@ def _end(window: _Window) -> CommandOutput:
                                  f"have GitHub make another key on the App's page, then run `{existing}`"))
     if state["state"] == "not_made":
         raise CommandFailure("unavailable", f"the key of the new App did not come: {state['why']}; nothing was changed",
-                             hint=at_github)
+                             hint=(f"`{window.command}` shows the App that is saved, which stays as it is. For another one, "
+                                   if state.get("is_saved") else "") + at_github)
     if state.get("may_be_saved") or state["state"] in _UNDER_WAY:
         raise CommandFailure("unavailable", "the window stopped before its end, so an App may be saved here or not", hint=(
-            f"`{window.command}` shows the one that is saved. If it shows none, {at_github}"))
+            f"`{window.command}` shows the one that is saved. If that is none, or an earlier one, {at_github}"))
     if state["state"] == "failed" and state["is_saved"]:
         raise CommandFailure("unavailable", f"the App is saved, but then something went wrong: {state['why']}",
                              hint=f"how it stands: `{window.command}`")

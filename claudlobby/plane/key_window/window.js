@@ -159,7 +159,8 @@ function code(notice) {
     const told = await post({code: typed.value}).catch(() => null);
     if (isOver) return;
     if (told?.state === "wrong_code") return code(box("failed", p(el("b", "That isn’t the code.")), p("Look at the terminal, and type it again.")));
-    if (!told?.token) return show({state: "ended"});
+    // What the window came to that this code opened, or the command that is gone, only the terminal knows.
+    if (!told?.token) return over("This window has ended", "Its code works once, and only while the command runs. The terminal says what came of it.", AGAIN);
     token = told.token;
     begin();
   }
@@ -633,5 +634,5 @@ addEventListener("pageshow", event => event.persisted && over("This window has e
 if (isBack) comeBack();
 else if (token) begin();
 else if (isHere) code("");
-else over("This link no longer opens the window", "Each link works once, and only for a moment. No key was changed.", AGAIN);
+else over("This link no longer opens the window", "Each link works once, and only for a moment. Press the button in the app again.");
 }

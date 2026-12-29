@@ -383,7 +383,8 @@ def test_a_wrong_code_is_asked_for_again():
 def test_a_code_that_opens_nothing_any_more_ends_it(answer):
     views, asked = shown([answer], *LET_IN, token="", host=HERE)
     assert views[2]["title"] == "This window has ended" and views[2]["fields"] == {} and len(asked) == 1
-    _says(views[2], "No key was changed.", "To add a key, run the command again.")
+    _says(views[2], "The terminal says what came of it.", "To add a key, run the command again.")
+    assert "was changed" not in str(views[2]["text"])  # the page can't know: a window can have saved one with that code
 
 
 def test_before_the_code_there_is_nothing_to_end():
@@ -483,7 +484,8 @@ def test_a_page_that_the_browser_shows_again_from_its_memory_has_ended():
 def test_a_link_that_opens_no_window_asks_for_nothing():
     [view], asked = shown([], token="")
     assert asked == [] and view["title"] == "This link no longer opens the window"
-    _says(view, "No key was changed.", "To add a key, press Add key in the app again.")
+    _says(view, "Press the button in the app again.")
+    assert "was changed" not in str(view["text"])  # nor what the window did that the link opened
 
 
 def test_what_the_window_cannot_take_is_said_at_once_with_the_command(crew, page):  # noqa: F811
