@@ -3,7 +3,6 @@
 import json
 import re
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 #: Control characters, line and paragraph separators, and the characters that turn a text's direction.
 ACTS_ON_SCREEN = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
@@ -17,6 +16,8 @@ def visible(text: str | None) -> str:
 
 def local_zone():
     """The computer's time zone, which timers run on. Not this process's `TZ`."""
+    from zoneinfo import ZoneInfo  # most callers only want `visible`
+
     with open("/etc/localtime", "rb") as handle:
         return ZoneInfo.from_file(handle)
 
