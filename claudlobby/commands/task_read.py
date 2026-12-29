@@ -73,31 +73,29 @@ def _assignment_show_data(view) -> dict:
             "events": _event_ledger(view.task)}
 
 
-def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
-    """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
-
-    Who reads "nobody" where an open task waits for somebody, "unknown" where the task is unresolved, so that
-    the record does not say, and "—" where it is finished.
-
-    Times are written as `host job status` writes them, in this computer's zone. A deadline is late at ``moment``,
-    the time `--as-of` asks about, or else now.
-    """
+def _names(conn, uids, bots: dict) -> dict:
+    """uid to name: a bot of the team by its ID there, anybody else in ``uids`` by the name on record."""
     import json
+
+    names = {uid: name for name, uid in bots.items()}
+    unnamed = sorted(set(uids) - set(names))
+    if unnamed:  # a person, or a bot that is no longer on the team
+        names.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM "
+                                  "json_each(?))", (json.dumps(unnamed),)).fetchall())
+    return names
+
+
+def _recorded_clock():
+    """Writes a recorded time as `host job status` writes one, in this computer's zone, else as recorded."""
     from datetime import datetime, timezone
 
     from ..plain_words import local_zone, when
     from ..plane.time import instant_key
 
-    names = {uid: name for name, uid in bots.items()}
-    unnamed = sorted({task.current_assignment.assignee_uid for task in tasks if task.current_assignment} - set(names))
-    if unnamed:  # a person, or a bot that is no longer on the team
-        names.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM "
-                                  "json_each(?))", (json.dumps(unnamed),)).fetchall())
     try:
         zone = local_zone()
     except (OSError, ValueError):
         zone = timezone.utc
-    now = instant_key(moment or datetime.now(timezone.utc).isoformat())
 
     def clock(recorded: str) -> str:
         key = instant_key(recorded)
@@ -108,6 +106,36 @@ def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
                 pass
         return visible(recorded)
 
+    return clock
+
+
+def _deadline(held, clock, now: str) -> str:
+    """The deadline of the assignment that holds a task, with "late" once ``now`` has reached it."""
+    from ..plane.time import instant_key
+
+    if held.expected_by is None:
+        return "—"
+    key = instant_key(held.expected_by)
+    return clock(held.expected_by) + (" late" if key and key <= now else "")
+
+
+def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
+    """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
+
+    Who reads "nobody" where an open task waits for somebody, "unknown" where the task is unresolved, so that
+    the record does not say, and "—" where it is finished.
+
+    Times are written as `host job status` writes them, in this computer's zone. A deadline is late at ``moment``,
+    the time `--as-of` asks about, or else now.
+    """
+    from datetime import datetime, timezone
+
+    from ..plane.time import instant_key
+
+    names = _names(conn, (task.current_assignment.assignee_uid for task in tasks if task.current_assignment), bots)
+    now = instant_key(moment or datetime.now(timezone.utc).isoformat())
+    clock = _recorded_clock()
+
     lines = []
     for task in tasks:
         held = task.current_assignment
@@ -116,12 +144,57 @@ def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
         if held:
             who = visible(names.get(held.assignee_uid, held.assignee_uid))
             since = clock(held.occurred_at)
-            if held.expected_by is not None:
-                key = instant_key(held.expected_by)
-                due = clock(held.expected_by) + (" late" if key and key <= now else "")
+            due = _deadline(held, clock, now)
         lines.append("\t".join((task.task_id, task.state or "unresolved", who, f"since {since}", f"due {due}",
                                 visible(task.title))))
     return tuple(lines)
+
+
+def _show_lines(conn, task, bots: dict) -> tuple[str, ...]:
+    """What `task show` prints for a person under its first line, tab-separated: who holds the task or how it
+    ended, then the last report recorded on it, from any of its assignments.
+
+    Where the record does not say who, it reads "unknown". A report's words are one line, cut as `task list
+    --since` cuts them.
+    """
+    from datetime import datetime, timezone
+
+    from ..finished_tasks import SUMMARY, shortened, words_of
+    from ..plane.time import instant_key
+    from ..task_state import TASK_EMITTER
+
+    def reported(event) -> bool:
+        return event.emitter == TASK_EMITTER and (event.source_ref or "").startswith("report:")
+
+    held, end = task.current_assignment, task.terminal_event
+    report = max(filter(reported, task.history), key=lambda event: event.ingest_seq, default=None)
+    names = _names(conn, (uid for uid in (held and held.assignee_uid, end and end.actor_uid,
+                                           report and report.actor_uid) if uid), bots)
+    clock = _recorded_clock()
+
+    def who(uid) -> str:
+        return visible(names.get(uid, uid)) if uid else "unknown"
+
+    def words(event) -> str:
+        text, state = words_of(event)
+        return visible(" ".join((shortened(text, SUMMARY) or f"(result {state})").split()))
+
+    if end:
+        line = f"ended\t{task.state}\t{clock(end.occurred_at)}\tby {who(end.actor_uid)}"
+        if not reported(end):  # a cancellation: its reason is on no report line
+            line += f"\t{words(end)}"
+    elif held:
+        now = instant_key(datetime.now(timezone.utc).isoformat())
+        line = (f"holder\t{who(held.assignee_uid)}\tsince {clock(held.occurred_at)}"
+                f"\tdue {_deadline(held, clock, now)}")
+    elif task.state is None:
+        open_ones = sum(item.current for item in task.assignments)
+        line = "holder\tunknown" + (f"\t{open_ones} assignments are open" if open_ones > 1 else "")
+    else:
+        line = "holder\tnobody"
+    if not report:
+        return (line,)
+    return (line, f"report\t{clock(report.occurred_at)}\t{who(report.actor_uid)}\t{words(report)}")
 
 
 def _landed(pulls: list[dict]) -> str:
@@ -275,8 +348,9 @@ def _read(args) -> CommandOutput:
                 pr_urls = task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "task": _task_record(task), "events": _event_ledger(task)}
-                lines = note_prefix(data, (f"{task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}",),
-                                    args.task_id, task.task_id)
+                said = () if args.json else _show_lines(conn, task, bindings["bots"])
+                lines = note_prefix(data, (f"{task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}",
+                                           *said), args.task_id, task.task_id)
             else:
                 view = show_assignment(conn, args.assignment_id, fleet_uid=bindings["fleet_uid"], prefix=True)
                 # The delivery, from the rows `assignment deliver` recorded (#2379).
