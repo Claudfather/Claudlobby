@@ -441,6 +441,34 @@ class TestSessionResumeCapability:
                    self._COMMAND, str(bot))
         assert out == ("available", 0)
 
+    @pytest.mark.parametrize("where, text, answer", [
+        pytest.param("cfg/skills/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="skills-of-the-profile"),
+        pytest.param("bot/.claude/skills/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="skills-of-the-bot"),
+        pytest.param("cfg/plugins/synced/made-up/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="synced"),
+        pytest.param("cfg/settings.json", '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "/made/up/another"}}',
+                     ("available", 0), id="settings-of-the-profile"),
+        pytest.param("cfg/settings.json", "{", ("available", 0), id="broken-settings-of-the-profile"),
+        pytest.param("bot/.claude/settings.json", '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "/made/up/another"}}',
+                     ("plugin-off:someplugin", 1), id="settings-of-the-bot"),
+        pytest.param("bot/.claude/skills/another/SKILL.md", "", ("plugin-off:someplugin", 1), id="a-plain-skill"),
+        pytest.param("cfg/settings.json", _enabled(SomeMarketplace=True), ("plugin-off:someplugin", 1),
+                     id="on-in-the-profile"),
+    ])
+    def test_a_plugin_that_can_come_from_another_place_is_not_judged_by_the_marketplaces_copy(
+            self, tmp_path, where, text, answer):
+        """While that copy is off, Claude Code loads one of the same name from there. Any plugin there is enough,
+        whatever its name. A folder that the bot's own settings name is none: Claude Code doesn't take it from them."""
+        cfg = self._plugin_home(tmp_path, "someplugin")
+        bot = tmp_path / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        (bot / ".claude/settings.local.json").write_text(_enabled(SomeMarketplace=False))
+        (tmp_path / where).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / where).write_text(text)
+        assert self._status(self._COMMAND, str(bot), config_dir=cfg) == answer
+
     def test_a_colon_in_a_later_argument_is_not_read_as_a_plugin(self, tmp_path):
         # Only the FIRST token can carry a plugin qualifier. Scanning the whole
         # string would read `note:` here as a plugin and skip a valid command.
