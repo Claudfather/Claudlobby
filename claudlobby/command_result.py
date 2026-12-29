@@ -184,7 +184,7 @@ def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[
                 (options[name] for name in options if typed.startswith("--") and name.startswith(typed)), None)
             if option is None:
                 word = token == "-" or parser._negative_number_matcher.match(token)
-                stray = stray or (None if word else typed)
+                stray = stray or (None if token == "-" else typed)
                 if word or " " in token and (token.startswith("--") or token[:2] not in options):
                     break  # argparse takes it for a word
             else:

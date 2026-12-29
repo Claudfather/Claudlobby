@@ -130,7 +130,8 @@ ONE_TASK = "wi_" + "1" * 32
     (f"--state={KEY} task list", 2, "--state belongs after `task list`"),
     (f"task --fleet {KEY} list", 1, "--fleet belongs before `task`"),
     (f"task --made-up {KEY} list", 1, "there is an option that `task` does not have"),
-    (f"task permission -5 {KEY}", 2, f"after `task permission` comes one of: {DECISIONS}"),
+    ("task -5 list", 1, "there is an option that `task` does not have"),
+    (f"task permission -5 {KEY}", 2, "there is an option that `task permission` does not have"),
     # a short form
     (f"task list --s {KEY}", 2, "an option is shortened so that more than one fits"),
     # where the parser's names can't tell, or would name what the help leaves out
@@ -275,7 +276,7 @@ def test_a_first_word_that_is_no_command_stays_with_argparse(cli, capsys, asked)
     (["--json", "--fleet", VALUE, "-x", VALUE], STRAY), ([f"--reason={VALUE} and more", "task", "list"], STRAY),
     ([f"--json={VALUE}", "no-command"], "--json takes no value"), (["--fleet"], "--fleet lacks its value"),
     ([f"--h={VALUE}"], "an option is shortened so that more than one fits"),
-    (["--", f"--fleet={VALUE}"], STRAY),
+    (["--", f"--fleet={VALUE}"], STRAY), (["-5", "task", "list"], STRAY), ([f"-5{VALUE}", "no-command"], STRAY),
 ], ids=lambda given: " ".join(given) if isinstance(given, list) else "")
 def test_a_line_that_names_no_command_is_refused_with_registered_names_too(cli, capsys, line, reason):
     out, err = _refused(cli, capsys, line)
