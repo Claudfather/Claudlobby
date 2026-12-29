@@ -4744,6 +4744,18 @@ def test_an_update_without_a_commit_takes_the_newest_version_that_passed(
                      rf"{re.escape(waiting)}$", said, re.M), said
 
 
+def test_software_selection_requires_a_verified_main_line_pointer(update, tmp_path, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    for marker in ("", "invalid", commits["inner"], "0" * 40):
+        name(marker + "\n")
+        with pytest.raises(UpdateError, match="tested version"):
+            updater._fetch_prepared_target(installation, None, tested_only=True)
+    name(commits["merge"] + "\n")
+    assert updater._fetch_prepared_target(installation, None, tested_only=True) == commits["merge"]
+
+
 NO_BRANCH = "Which version passed every test could not be read from the source."
 NONE_NAMED = "No newer version is known to have passed every test."
 
@@ -5303,12 +5315,12 @@ def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(
                 from CatalogChanged(_CATALOG_MOVED)
     monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
     monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {
-        "supervision": {"directory": "/native"}, "revision": before})
+        "supervision": {"directory": "/native"}, "revision": before, "fingerprint": "a" * 64, "fleets": {}})
     with UpdateStore(installation) as store:
         package = SimpleNamespace(installation=installation, source_revision=before)
         if gate == "settles":
             assert update_entry._authorize_current(store, installation, package) == {
-                "directory": "/native", "revision": before}
+                "directory": "/native", "revision": before, "publication": "a" * 64, "has_fleets": False}
             assert len(calls) == 2 and waits == [1.0]
         else:
             with pytest.raises(CommandFailure) as refused:
@@ -6331,6 +6343,13 @@ def test_progress_rejects_inconsistent_completion(defect):
     record["job_outcome"] = facts["outcome"] = {"attempt": 2, "at": 135, "result": "finished"}
     assert _frame(record, "inactive")["state"] == "healthy"
 
+    # A reboot changes the origin of the current monotonic clock.
+    from claudlobby import git_update as updater
+    now = {"at": 9000, "monotonic": 2}
+    fresh = {"key": updater._observation_key(record), "state": "inactive", "deadline": 3}
+    assert updater.progress_view(record, fresh, now)["state"] == "healthy"
+    assert updater.progress_view(record, {**fresh, "state": "running"}, now)["state"] == "unknown"
+
     if defect == "stage_after_outcome":
         facts["stage_started"] = {"at": 140, "monotonic": 50}
     elif defect == "unit_after_outcome":
@@ -6347,6 +6366,27 @@ def test_progress_rejects_inconsistent_completion(defect):
     assert (frame["state"], frame["automatic"], frame["next"]) == ("unknown", False, "inspect")
 
 
+def test_progress_after_reboot_uses_the_later_reader_gate_clock(monkeypatch):
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+
+    record = _progress_record()
+    facts = record["runner_progress"]
+    facts.pop("wait")
+    facts.update(boot=str(uuid4()), advanced=dict(at=110, monotonic=20),
+                 stage_started=dict(at=120, monotonic=30), reader_gate="taken")
+    record["runtime_waits"] = [{"gate": "drain", "outcome": "taken"}]
+    boot = str(uuid4())
+    monkeypatch.setattr(updater, "_boot", lambda: boot)
+    observed = dict(key=updater._observation_key(record), state="inactive", deadline=3, repeated=True)
+    now = dict(at=9000, monotonic=2)
+    frame = updater.progress_view(record, observed, now)
+    assert frame["state"] == "interrupted" and frame["next"] == "continue"
+    assert frame["stage_inactive_s"] is None
+    facts["advanced"]["at"] = 130
+    assert updater.progress_view(record, observed, now)["state"] == "unknown"
+
+
 def test_progress_reports_partial_restore_errors_before_the_final_health_map(monkeypatch):
     from claudlobby import git_update as updater
     record = _progress_record()
@@ -6360,6 +6400,19 @@ def test_progress_reports_partial_restore_errors_before_the_final_health_map(mon
     assert "1 restore" in updater._progress_text(frame)
     assert "PRIVATE" not in json.dumps(frame) + updater._progress_text(frame)
     assert frame["schedules"]["success_after_restore"] is None
+
+    now = {"at": 9000, "monotonic": 2}
+    observed = {"key": updater._observation_key(record), "state": "inactive", "deadline": 3, "repeated": True}
+    monkeypatch.setattr(updater, "_boot", lambda: None)
+    assert updater.progress_view(record, observed, now)["state"] == "unknown"
+    from uuid import uuid4
+    record["runner_progress"]["boot"] = str(uuid4())
+    boot = str(uuid4())
+    monkeypatch.setattr(updater, "_boot", lambda: boot)
+    after = updater.progress_view(record, observed, now)
+    assert after["state"] == "interrupted" and after["next"] == "continue"
+    assert after["request_id"] == frame["request_id"] and after["entry_elapsed_s"] is None
+    assert updater.progress_view(record, {**observed, "repeated": False}, now)["next"] == "inspect"
 
     monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
     updater._begin_progress(record, entering=True)
