@@ -12,7 +12,9 @@ import subprocess
 
 import pytest
 
-from tests.conftest import constructed_env, read_fleet_events
+from claudlobby.plane.db import connect_ro
+from claudlobby.plane.registries import SYSTEM_EVENT_NAMED_BOTS
+from tests.conftest import constructed_env, load_lib_module, read_fleet_events
 from tests.test_launch_refused import PRELUDE, _rig
 from tests.test_maintenance_jobs import _captured, _native_fixture
 from tests.test_plane_events_door import _serving
@@ -53,6 +55,17 @@ def test_the_names_are_recorded_and_the_messages_stay_as_they_are(raised, kind, 
     assert rows == [{"reason": SAYS, "bots": names}, {"reason": SAYS, "bots": ["w1"]}, {"reason": SAYS}]
     assert typed == [f"pane lead-socket lead: [FLEET-{word}] {kind[1]}: {SAYS}"] * 3
     assert sent == [f"FLEET {word} [{kind[1]}]: {SAYS}"] * 3
+
+
+def test_the_list_of_a_bots_events_finds_the_row_by_each_name(raised, tmp_path):
+    raised((ALERT, SAYS, ["w1", "w2-b"]), (NOTICE, SAYS, ["w1"]), (NOTICE, SAYS, []))
+    reader, conn = load_lib_module("plane-readers"), connect_ro(tmp_path / "root" / "state" / "plane" / "plane.db")
+    try:
+        found = {bot: [(row["type"], row["_match"]) for row in reader.fleet_events(
+            conn, "tf", bot=bot, named_in=SYSTEM_EVENT_NAMED_BOTS)] for bot in ("w1", "w2-b", "w2")}
+    finally:
+        conn.close()
+    assert found == {"w1": [(ALERT[1], "names"), (NOTICE[1], "names")], "w2-b": [(ALERT[1], "names")], "w2": []}
 
 
 def test_names_that_would_make_the_row_too_long_are_left_out_together(raised):

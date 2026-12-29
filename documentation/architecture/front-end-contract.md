@@ -936,7 +936,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `state` and `relation` of an update or a check | `absent`, `recorded`, `updating`, `refused`, *`unavailable`*; `same`, `other` (the computer is behind, or elsewhere), *`ahead`* (the version asked about is an older one the computer already contains), null when nothing is installed |
 | `update.kind`, `runner`, `outcome` in a check | `update`, *`start`*, *`first_team`*, *`addition`* (a team's start); `entered`, `finished`, *`pending`*, *`none`*; null, *`finished`*, *`unfinished`*, *`refused`* |
 | `setup`, `interpreter`, `ingress`, `system` in a check | `started`, *`in_use`*, *`untouched`*; `same`, *`changed`*; `exact`, *`differs`*, *`unknown`*; `settled`, `unsettled`, *`optional`* (good enough for an update). All null when nothing is installed; the last two are there only when asked for |
-| why an update is refused | `not_prepared`, `already_current`, `update_in_progress`, `no_such_request`, *`existing_installation`*, *`installed_changed`*, *`not_forward`*, *`needs_reset`*, *`nothing_to_continue`*, *`not_continuable`* |
+| why an update is refused | `not_prepared`, `already_current`, `update_in_progress`, `no_such_request`, *`existing_installation`*, *`installed_changed`*, *`not_forward`*, *`needs_reset`*, *`edits_pending`* (team files there have edits that aren't in use yet), *`nothing_to_continue`*, *`not_continuable`* |
 | `exit` | `0` answered, *`2`* not well formed, `4` refused, *`6`* the computer can't say |
 
 ## Handlers that look wrong

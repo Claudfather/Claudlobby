@@ -4151,9 +4151,9 @@ def test_failed_publication_proof_leaves_the_predecessor_healthy(update, rollove
             patch.setattr(updater, "_run_stage", lambda *args, **kwargs:
                           subprocess.CompletedProcess([], 1, "", "notice observation unavailable"))
             with pytest.raises(UpdateError, match="notice observation unavailable"):
-                updater._application_stage(store, "retire-render", require_basis=True)
+                updater._application_stage(store, "retire-render", require_basis="software")
         assert store.load() == done and not saves and rendered.directory.exists()
-        updater._application_stage(store, "retire-render", require_basis=True)
+        updater._application_stage(store, "retire-render", require_basis="software")
         assert updater.healthy_done(store.load()) and not rendered.directory.exists()
 
 

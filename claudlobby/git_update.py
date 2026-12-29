@@ -129,12 +129,18 @@ class NotContinuable(UpdateError):
     """
 
 
+class EditsPending(UpdateError):
+    """`apply` counted edits in team files that are not in use yet. No new update was begun and no bot stopped."""
+
+
 class AdditionLapsed(UpdateError):
     """A team start no longer matches the plan its card showed; nothing was started (any addition is cleared)."""
 
 
 #: The exit status of `host update continue --expected-request` for NotContinuable.
 NOT_CONTINUABLE_EXIT = 7
+#: The exit status of `host update apply` for EditsPending. 8 and 9 end a stage process.
+EDITS_PENDING_EXIT = 10
 #: How a job run ended, as `job_outcome` records it: it returned, it raised after
 #: entering the update, or it was refused before entering it.
 JOB_RESULTS = ("finished", "unfinished", "refused")
@@ -2333,7 +2339,7 @@ def _application_environment(installation, python):
 
 
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
-                       mission_owner=False, require_basis=False):
+                       mission_owner=False, require_basis=None):
     """One fixed private stage in a fresh verified application process."""
     store._assert_locked()
     if stage not in _STAGES:
@@ -2347,7 +2353,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     if require_basis:
         if stage != "retire-render":
             raise UpdateError("publication proof is captured only at retirement")
-        args.append("--require-basis")
+        args.append(f"--require-basis={require_basis}")
     if runtime_fd is not None:
         _verify_inherited_lock(store.state / "runtime-use.lock", runtime_fd)
         inherited.append(runtime_fd)
@@ -3602,7 +3608,7 @@ def _drop_replaced(store):
         path.unlink(missing_ok=True)
 
 
-def _keep_replaced(store, record, request_id, *, require_basis=False):
+def _keep_replaced(store, record, request_id, *, require_basis=None):
     """Retire the render of ``record``, the finished update that ``request_id`` is about to replace, and keep
     the record beside it: ``null`` when there is none.
 
@@ -3619,7 +3625,7 @@ def _keep_replaced(store, record, request_id, *, require_basis=False):
     saved = written.st_atime_ns, written.st_mtime_ns
     try:
         if not record.get("declined_render"):
-            _application_stage(store, "retire-render", **({"require_basis": True} if require_basis else {}))
+            _application_stage(store, "retire-render", **({"require_basis": require_basis} if require_basis else {}))
     finally:
         os.utime(finished, ns=saved)
     _write(kept, finished.read_bytes())
@@ -3990,7 +3996,8 @@ def close_refused_update(store, exc):
     try:
         why = _why_refused(store, record, exc)
         _note_closing(store, record, f"{_no_way_on(why)} Nothing was stopped or changed." if edits else
-                      f"The update to {record['target']} was refused while it was being prepared: "
+                      ("The settings change" if record.get("update_intent") == "settings" else f"The update to {record['target']}")
+                      + " was refused while it was being prepared: "
                       f"{why} Nothing was stopped, and the update was closed.",
                       by_itself=True, refused=True)
         close_untouched_update(store)
@@ -4389,9 +4396,11 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                               else _fetch_prepared_target(installation, target))
                 if software:
                     _source_receipt(installation, expected=receipt)
-                elif fleet_apply and authorized.get("pending_files") != 0:
-                    raise UpdateError("pending or unknown settings: use claudlobby update for software or "
-                                      "claudlobby config apply for edits")
+                elif fleet_apply and (edited := authorized.get("pending_files")) != 0:
+                    # None: a file could not be read, so nobody can tell whether there are edits.
+                    raise (EditsPending if edited else UpdateError)(
+                        "pending or unknown settings: use claudlobby update for software or "
+                        "claudlobby config apply for edits")
                 if (not update_intent and not named and not conversion and settled_update(record)
                         and record["target"] == target == _head(installation)):
                     # An update stops every bot, so one that would change nothing is not begun.
@@ -4424,7 +4433,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             with reservation as request:
                 intent["settled_before"] = settled_update(record)  # as found, before its render is retired
                 if reserve_mission is None and initial_scope is None and not conversion:
-                    _keep_replaced(store, record, request["request_id"], require_basis=bool(update_intent))
+                    _keep_replaced(store, record, request["request_id"], require_basis=update_intent)
                 elif record is not None and not record.get("declined_render"):
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
@@ -7326,6 +7335,15 @@ def _command_result(args, outcome, code, message, *, next_step=None, **details):
     return code
 
 
+#: What the review says of a setting that it cannot compare, beside where to read it.
+_GAP_SAYS = {
+    "can_change_start": "It can change how the bot starts, its permissions included",
+    "own_program": "It starts a program that the team's own file names",
+    "copy_missing": "Its copy isn't on this computer yet, so the bot fetches it when it starts, and can be without this "
+                    "connector the first time",
+}
+
+
 def _show_settings(held, review):
     print(f"Software stays at {held['target']}. Request {held['request_id']}.")
     for change in review["changes"]:
@@ -7352,6 +7370,12 @@ def _show_settings(held, review):
           f"Inspect paths with claudlobby config diff {held['awaiting_review']}.")
     if "promotion" in held:
         print("This installation also requires independent canary approval.")
+    if gaps := review.get("gaps"):
+        print("Can't be compared, so look at these before you say yes:")
+    for gap in gaps or ():
+        said = ["new or changed" if gap["state"] == "new" else "in use already, not changed",
+                *(words for key, words in _GAP_SAYS.items() if gap.get(key)), f"Read it in {gap['file']}."]
+        print(f"  {gap['fleet']}/{gap['bot']}  {gap['setting']}  {'. '.join(said)}")
 
 
 def _settings_cli(installation, argv, *, deciding):
@@ -7442,7 +7466,7 @@ def _settings_cli(installation, argv, *, deciding):
     except KeyboardInterrupt:
         return _command_result(args, "interrupted", 130, "Interrupted. Check the original request.",
                                 next_step="inspect")
-    except (UpdateError, OSError, ValueError):
+    except (UpdateError, OSError, ValueError) as error:
         if args.revision and args.expected_request:
             with suppress(*_READ_ERRORS):
                 record = read_update(installation)
@@ -7460,8 +7484,9 @@ def _settings_cli(installation, argv, *, deciding):
                     return _command_result(args, "canary_required", 6,
                         "Verify the independent canary decision before continuing the original request.",
                         next_step="review_canary")
-        return _command_result(args, "refused", 6, "Check the review and update status before continuing.",
-                                next_step="inspect")
+        folders = {"installation": str(installation.directory), "data_root": str(installation.data_root)}
+        why = _redacted(_short_paths(folders, _said(error)))
+        return _command_result(args, "refused", 6, why, next_step="inspect", why=why)
 
 
 def _software_cli(installation, argv):
@@ -7745,12 +7770,16 @@ def error_line(exc: BaseException) -> str:
 
 def _entry(argv=None) -> int:
     """The updater's entry: main, and a refusal printed as its first line: exit 7 when
-    `continue --expected-request` finds nothing to continue, exit 6 for any other (#2945)."""
+    `continue --expected-request` finds nothing to continue, exit 10 when `apply` counted edits
+    that are not in use yet, exit 6 for any other (#2945)."""
     try:
         return main(argv)
     except NotContinuable as exc:
         print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
         return NOT_CONTINUABLE_EXIT
+    except EditsPending as exc:
+        print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
+        return EDITS_PENDING_EXIT
     except (UpdateError, OSError, ValueError) as exc:
         print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
         return 6

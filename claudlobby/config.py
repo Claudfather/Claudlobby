@@ -1061,6 +1061,8 @@ class BotConfig:
     # (start-bot.sh clones a missing one; nothing else is shared).
     projects: tuple[GitProject, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    # What is said of an `env:` that fleet.yaml writes as no mapping; `env` is then empty.
+    env_refusal: str | None = None
     # ENV_VAR → fleet-relative path of a secret file (service-account keys,
     # credentials living inside the fleet). The composer anchors the value on
     # FLEET_ROOT so the path is derived, never hand-typed absolute; the secret
@@ -2594,6 +2596,16 @@ _DEFAULTS_KEYS = _PASSED_ON_KEYS | {"jobs"}
 
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
+    for whose, place, written in (
+        ("fleet defaults", "fleet.defaults.secret_files", defaults.get("secret_files")),
+        (f"bot '{name}'", f"bots.{name}.secret_files", raw.get("secret_files")),
+    ):
+        if written and not isinstance(written, dict):
+            raise NoMappingError(whose, place, "file paths", written)
+    env, env_refusal = raw.get("env", {}) or {}, None
+    if not isinstance(env, dict):
+        # Loading goes on: `config validate`, `config explain` and composing say it.
+        env, env_refusal = {}, str(NoMappingError(f"bot '{name}'", f"bots.{name}.env", "values", env))
     tg_defaults = defaults.get("telegram", {}) or {}
     tg_bot = raw.get("telegram", {}) or {}
     tg_raw = {**tg_defaults, **tg_bot}
@@ -2763,7 +2775,8 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         # A bot's own list replaces the fleet's, as `channels` does.
         projects=(_parse_projects(raw["projects"], f"bot '{name}'") if "projects" in raw
                   else _parse_projects(defaults.get("projects"), "fleet defaults")),
-        env=raw.get("env", {}) or {},
+        env=env,
+        env_refusal=env_refusal,
         secret_files={
             **(defaults.get("secret_files") or {}),
             **(raw.get("secret_files") or {}),
@@ -3163,6 +3176,16 @@ class EmptyFleetConfigError(ValueError):
     def __init__(self, path: Path, size: int):
         self.path, self.size = path, size
         super().__init__(f"{path}: fleet configuration holds no YAML document ({size} bytes)")
+
+
+class NoMappingError(ValueError):
+    """``env:`` or ``secret_files:`` in fleet.yaml is written as no mapping.
+
+    The sentence holds the place and the kind of what was written, never a value.
+    """
+
+    def __init__(self, whose: str, place: str, held: str, written: object):
+        super().__init__(f"{whose}: {place} — a mapping of names to {held} is needed: {shown_shape(written)}")
 
 
 def load_fleet(fleet_yaml: Path, *, projects_yaml: Path | None = None) -> tuple[FleetConfig, dict]:
