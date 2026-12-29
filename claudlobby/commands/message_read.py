@@ -70,6 +70,19 @@ def _list_lines(data: dict, since_at: str, until: str | None, fleet_uid: str) ->
     return (*lines, summary + ". The list goes on: --cursor continues it.", f"next_cursor: {data['next_cursor']}")
 
 
+def _reply_lines(reply) -> tuple[str, ...]:
+    """The reply in the form of `message show`: its ID, from, to and whether the text is whole, then the text."""
+    from ..plain_words import visible, visible_lines
+
+    header = "\t".join((reply.message_id, visible(reply.sender.alias), visible(reply.destination.alias), reply.content))
+    if reply.content == "withheld":
+        return header, "[content withheld]"
+    if reply.body is None:
+        return header, "[content unavailable]"
+    words = (header, visible_lines(reply.body))
+    return (*words, "[content partial]") if reply.content == "partial" else words
+
+
 def _read(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..active_config import runtime_read_stamp
@@ -149,6 +162,8 @@ def _read(args) -> CommandOutput:
             lines = note_prefix(data, ((f"{observation.message_id}\t{observation.reply.message_id}",)
                                        if observation.reply else ()),
                                 args.message_id, observation.message_id)
+            if observation.reply:  # the command's own lines first, then the reply
+                lines = (*lines, *_reply_lines(observation.reply))
         selected.check(destination.paths.root, package=destination.paths.package, message='active message selection changed during read')
         data.update(selected.provenance)
         if failure is not None:
