@@ -2076,7 +2076,7 @@ def _rewrite(home, record, **changes):
 
 @pytest.mark.parametrize("case", ["stale", "current", "not_started", "untouched", "other_target", "health_errors",
                                   "undispatched_other", "preview_same_target", "addition", "not_forward",
-                                  "raced_preview", "refused"])
+                                  "raced_preview", "edits_pending", "refused"])
 def test_update_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
     setup = {"not_started": "in_use", "untouched": "untouched"}.get(case, "started")
@@ -2108,17 +2108,20 @@ def test_update_refuses_by_name(tmp_path, local_install_source, case):
         # Nothing on disk when the script read; under its lock the updater found a
         # Preview for this target and refused it (exit 7) before any dispatch.
         expected = "update_in_progress"
+    elif case == "edits_pending":
+        expected = "edits_pending"
     else:
         later, expected, exit_code = "c" * 40, "unavailable", 6
     path = family / "data/state/update.json"
     before = path.read_bytes() if path.exists() else None
     result, answer, children = invoke_update(tmp_path, home, "update", update_frame(
         expected_installed_revision=shown, target_revision=later),
-        {"apply": [7 if case == "raced_preview" else 6, ""]})
+        {"apply": [{"raced_preview": 7, "edits_pending": 10}.get(case, 6), ""]})
     assert (result.returncode, answer) == (exit_code, {"schema_version": 1, "operation": "host-update-v1",
                                                        "state": "refused" if exit_code == 4 else "unavailable",
                                                        "code": expected}), answer
-    assert len(_launched(children, "apply")) == (1 if case in {"not_forward", "raced_preview", "refused"} else 0)
+    assert len(_launched(children, "apply")) == (
+        1 if case in {"not_forward", "raced_preview", "edits_pending", "refused"} else 0)
     assert (path.read_bytes() if path.exists() else None) == before
     assert git("rev-parse", "HEAD") == revision
 
@@ -2191,7 +2194,7 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
 
 CONTRACT = {"update-status": {"existing_installation"},
             "update": {"existing_installation", "not_prepared", "installed_changed", "already_current",
-                       "update_in_progress", "not_forward", "needs_reset", "closed"},
+                       "update_in_progress", "not_forward", "needs_reset", "edits_pending", "closed"},
             "update-continue": {"existing_installation", "not_prepared", "no_such_request", "nothing_to_continue",
                                 "not_continuable", "closed"}}
 
