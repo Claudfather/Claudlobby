@@ -47,6 +47,9 @@ if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
     _published_alert_members="$CLAUDLOBBY_SWEEP_BOTS"
 fi
 install_error_trap "$BOT_DIR"
+# The bot's ID, which is also the name of its folder and of its tmux session. The compaction slot and the
+# record know the bot by it; BOT_NAME, which the bot signs with, can be another word.
+THIS_BOT="${BOT_ID:-$(basename "$BOT_DIR")}"
 TMUX_SESSION="$(tmux_session_name "$BOT_DIR")"
 # Per-bot tmux server socket (see start-bot.sh) — same SSOT resolver so the
 # watchdog checks the bot on its OWN server, not the shared default socket.
@@ -621,7 +624,7 @@ _compact_request_over() {
 _compact_release() {
     [ -n "$1" ] && [ "$1" != "-" ] || return 0
     python3 -S -E "$LIB_DIR/compaction-slot.py" release --fleet "$FLEET_NAME" \
-        --bot "$BOT_NAME" --lease "$1" >>"$LOG" 2>&1 || true
+        --bot "$THIS_BOT" --lease "$1" >>"$LOG" 2>&1 || true
 }
 
 # _compact_num <value>: a JSON number, or null.
@@ -825,7 +828,7 @@ compact_tick() {
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
     ! stop_is_waiting "$TMUX_SOCKET" || return 0
     out=$(trap - ERR; _compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
-        --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
+        --fleet "${FLEET_NAME:-}" --bot "$THIS_BOT" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
         --reflect "$(bot_conf_get "$BOT_DIR" CLAUDNA_PRECOMPACT_REFLECT "")") || {
         echo "$(ts_iso) COMPACT — compact-guard.py failed; the request stays" >> "$LOG"
@@ -858,7 +861,7 @@ compact_tick() {
     _compact_look || { echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0; }
     rc=0
     slot=$(trap - ERR; python3 -S -E "$LIB_DIR/compaction-slot.py" take --fleet "${FLEET_NAME:-}" \
-        --bot "$BOT_NAME" --json 2>>"$LOG") || rc=$?
+        --bot "$THIS_BOT" --json 2>>"$LOG") || rc=$?
     case "$slot" in '{'*'}') ;; *) slot='{}' ;; esac
     if [ "$rc" -ne 0 ]; then
         srsn=$(printf '%s' "$slot" | sed -n 's/.*"reason": "\([a-z_]*\)".*/\1/p')
@@ -941,7 +944,7 @@ _HELD_AFTER_EMPTY="$BOT_DIR/data/.held-after-empty"
 # "veto <why>" and returns 5.
 _held_press_locked() {
     local id="$1" sha="$2" row="$3" needle="$4" verdict="$5" before="${6:-}" frame out attached why left=0 since
-    if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then
+    if compaction_lease_left "${FLEET_NAME:-}" "$THIS_BOT" >/dev/null 2>&1; then
         printf 'veto compacting'; return 5
     fi
     frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
@@ -970,7 +973,7 @@ _held_press_locked() {
     since=$(epoch_to_iso_utc "$(( $(date +%s) - 120 ))")
     fleet_event_commit delivery_enter_repaired keepalive "$row" "$BOT_DIR" \
         || { printf 'veto press_record_uncommitted:%s' "$?"; return 5; }
-    fleet_event_recorded delivery_enter_repaired "$needle" "$since" "${BOT_ID:-$(basename "$BOT_DIR")}" \
+    fleet_event_recorded delivery_enter_repaired "$needle" "$since" "$THIS_BOT" \
         || { printf 'veto press_record_unread:%s' "$?"; return 5; }
     bot_tmux "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter >/dev/null 2>&1 \
         || { printf 'veto send_failed'; return 5; }
@@ -1170,7 +1173,7 @@ _signin_restart_locked() {
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
     ! stop_is_waiting "$TMUX_SOCKET" || return 5
-    if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
+    if compaction_lease_left "${FLEET_NAME:-}" "$THIS_BOT" >/dev/null 2>&1; then return 5; fi
     if _left_alone "new Claude sign-in"; then return 7; fi
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
