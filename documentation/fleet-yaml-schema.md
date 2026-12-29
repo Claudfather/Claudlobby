@@ -1405,7 +1405,12 @@ Generate proceeds through warnings. Pass `--strict` to make warnings errors (CI 
 `claudlobby --fleet <fleet> config explain bot.model --bot <bot>` name the
 declaration or built-in default that supplied supported scalar settings.
 `config explain GITHUB_PAT --bot <bot>` uses the environment tier register.
-These reads report source and set/unset state without printing values. A bot
+These reads report source and set/unset state without printing values.
+With `--bot`, an environment key includes what fleet.yaml gives that bot itself,
+its `env:` and then its `secret_files:`, which win over the `.env` files; without
+`--bot`, the row names the bots fleet.yaml sets it for. An empty value over a
+real one reads `BLANKED`: written in a `.env` file it fails the command, written
+in fleet.yaml it does not. A bot
 field whose built-in default follows the bot's role, `remote_control` today,
 reports `source: role_default` with `fleet.manager` as its declaration. Nested
 merge fields such as `bot.env` are explicitly unsupported; `bot.env` is read

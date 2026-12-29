@@ -1691,6 +1691,8 @@ def _update_route(argv: list[str]) -> str | None:
         elif option in {"--json", "--seed", "-v", "--verbose"} and "=" not in argument:
             continue
         else:
+            if argument == "update":
+                return "software"
             if (argument == "host" and next(iterator, None) == "update"
                     and next(iterator, None) not in {"runtime", "siblings", "history"}):
                 return "host"
@@ -1702,6 +1704,27 @@ def _update_route(argv: list[str]) -> str | None:
                     return "mission"
             break
     return None
+
+
+def _software_options(argv: list[str]) -> bool:
+    """Check original spelling and position before trusting normalized selectors.
+
+    _bound_arguments and _local_update_args checked the values, but also
+    accept abbreviations for older commands and remove repeated roots.
+    """
+    available = {"--root", "--host", "--json"}
+    tokens = iter(argv)
+    for token in tokens:
+        if token == "update":
+            tail = list(tokens)
+            return tail in ([], ["-h"], ["--help"]) or tail == ["--json"] and "--json" in available
+        name, inline, _ = token.partition("=")
+        if name not in available or (name == "--json" and inline):
+            return False
+        available.remove(name)
+        if name != "--json" and not inline:
+            next(tokens, None)
+    return False
 
 
 def _check_restored_file(path, expected, label):
@@ -2099,7 +2122,10 @@ def _launch(argv: list[str]) -> int:
             raise InstallationError("setup continuation has an invalid argument vector")
         return _setup_wait(installation, arguments[3:], environment)
     update_args = _local_update_args(arguments)
-    if update_args and _update_route(update_args):
+    if update_args and (route := _update_route(update_args)):
+        if route == "software" and not _software_options(argv):
+            print("Use claudlobby update [--json] on this computer without a fleet or other options.", file=sys.stderr)
+            return 2
         updater = installation.bin / "claudlobby-update"
         if not updater.is_file() or not os.access(updater, os.X_OK):
             raise InstallationError("independent Git updater is unavailable; no runtime fallback attempted")

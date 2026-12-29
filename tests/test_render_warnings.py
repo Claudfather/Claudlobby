@@ -137,7 +137,6 @@ def case(tmp_path, monkeypatch):
     """A computer whose one team runs, and an update that publishes what its file says now."""
     case = _in_use(tmp_path, monkeypatch)
     case.newest = updater._head(case.installation)
-    monkeypatch.setattr(updater, "_fetch_prepared_target", lambda _installation, asked: asked)
     case.team = case.root / "local/web-app/fleet.yaml"
     return case
 
@@ -151,7 +150,8 @@ def _token_env(case, name):
 def _update(case, capsys):
     """The answer of a whole update, and what it said of the warnings."""
     capsys.readouterr()
-    answer = updater.apply_or_continue(case.installation, target=case.newest, from_prepared_remote=True)
+    # Exercise the authored render directly. An operator software update excludes these edits.
+    answer = updater.apply_or_continue(case.installation, target=case.newest)
     said = capsys.readouterr().err.splitlines()
     assert case.run_job()["phase"] == "done"
     capsys.readouterr()

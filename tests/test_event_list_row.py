@@ -97,6 +97,12 @@ def test_a_text_is_cut_to_sixty_and_a_lone_field_may_use_the_column():
     assert _account({"reason": "x" * 300}) == f"reason={'x' * 112}…"
 
 
+def test_the_sentence_of_an_alert_gets_the_column_and_other_lists_of_bots_are_shown():
+    says = "w1 was started, but " + "x" * 200
+    assert _account({"reason": says, "bots": ["w1"]}) == _account({"reason": says})
+    assert _account({"reason": "late", "bots": ["w1", "w2"], "key": "K"}) == 'reason=late key=K bots="w1, w2"'
+
+
 @pytest.mark.parametrize("length", range(40, 140, 3))
 def test_a_cut_never_leaves_an_open_quote(length):
     said = ('say "hi" \\ ' * 30)[:length]

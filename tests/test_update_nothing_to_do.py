@@ -16,8 +16,9 @@ import yaml
 from claudlobby import connector_changes, directory, env_tiers, git_update as updater, nothing_to_do, update_entry
 from claudlobby.projects_edit import _render
 from claudlobby.git_update import read_update
-from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
-from tests.test_add_team_or_bot import _config, _in_use, _second
+from tests.prepared_computer import put_back, saved_copies_unchanged  # noqa: F401
+from tests.test_add_team_or_bot import _config, _second
+from tests.test_update_addition import _boots_again, _computer
 from tests.test_team_add import _package
 
 _REAL_LEVELS, _RESERVE_S = env_tiers.read_tiers, nothing_to_do._START_S
@@ -27,7 +28,14 @@ CHECKING = "Checking whether there is anything to do. This can take a few minute
 @pytest.fixture
 def case(tmp_path, monkeypatch):
     """A computer whose one team runs what was published last. `sessions` says how each bot is seen."""
-    case = _in_use(tmp_path, monkeypatch)
+    def published(folder, patch):
+        # The original render and the update must observe the same four levels.
+        computer = _computer(folder, patch)
+        patch.setattr(env_tiers, "read_tiers", _REAL_LEVELS)
+        _boots_again(computer)
+        return computer
+
+    case = put_back("all switch levels", published, monkeypatch)
     package = _package(case)
     resolve = directory.resolve_paths
     monkeypatch.setattr(directory, "resolve_paths", lambda **asked: resolve(**{**asked, "package": package}))
@@ -80,8 +88,12 @@ def _apply(case, target=None):
 
 
 @pytest.fixture
-def newest(case, monkeypatch):
+def newest(case, tmp_path, monkeypatch):
     """The source has no newer version, and the installed application answers in this process."""
+    from tests.test_update_operation import _reads_the_levels, _recorded_source
+
+    _reads_the_levels(monkeypatch)
+    _recorded_source(case, tmp_path)
     case.newest = updater._head(case.installation)
     monkeypatch.setattr(updater, "_fetch_prepared_target", lambda _installation, asked: asked or case.newest)
     monkeypatch.setattr(updater, "_application_environment", lambda *_: dict(os.environ))  # this computer has no Python

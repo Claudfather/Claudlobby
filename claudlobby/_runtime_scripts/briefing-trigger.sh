@@ -35,7 +35,7 @@ briefing_data() { printf '{"bot":"%s","slot":"%s","reason":"%s"}' "$BOT" "$SLOT"
 
 # A missed slot pages ONCE through the shared FLEET NOTICE path (#1826). Each run
 # owns one slot fire and calls this at most once, so it needs no dedup marker.
-missed() { emit_fleet_notice "$BOTS_DIR" briefing_missed "$BOT $SLOT ($1)"; }
+missed() { emit_fleet_notice "$BOTS_DIR" briefing_missed "$BOT $SLOT ($1)" "$BOT"; }
 
 if [ ! -d "$BOT_DIR" ]; then
     echo "$TS SKIP $BOT/$SLOT — bot dir absent: $BOT_DIR" >&2

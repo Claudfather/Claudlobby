@@ -289,11 +289,12 @@ def with_fleet_yaml(levels: dict, bot_name: str, bot, paths: Paths) -> Cascade:
     found.files, found.levels = getattr(levels, "files", ()), levels
 
     def given(value: object) -> str:
-        text = str(value)  # as written, but for the one form bot.conf leaves for the shell to read
+        # As written, but for the one form bot.conf leaves for the shell to read. Nothing written is no text.
+        text = "" if value is None else str(value)
         return _resolve_anchor_tokens(text, _anchor_values(bot, paths)) if is_safe_anchored_path(text) else text
 
     own = [(name, YAML_ENV, given(value)) for name, value in (getattr(bot, "env", None) or {}).items()]
-    own += [(name, YAML_FILE, str(paths.fleet_config_dir / value))
+    own += [(name, YAML_FILE, str(paths.fleet_config_dir / value) if value else "")  # no path is no file
             for name, value in (getattr(bot, "secret_files", None) or {}).items()]
     for name, part, value in own:
         before = getattr(found.get(name), "assignments", ())

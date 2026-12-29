@@ -1,6 +1,6 @@
 """Behavioral tests for the Phase 7 value-completeness maintenance jobs:
 data-sweep (per-fleet weekly purge), disk-monitor + fleet-memory-check
-(daily host jobs alerting via the fleet signal path), and reload-fleet's
+(host jobs alerting via the fleet signal path), and reload-fleet's
 connector downloads.
 
 Real scripts run against throwaway CLAUDLOBBY_ROOTs; tg-post.sh is stubbed
@@ -523,7 +523,8 @@ class TestDiskMonitor:
         assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
 
     def test_the_alert_is_sent_in_the_managers_pane_with_no_free_disk_space(self, tmp_path, *, scratch_plane_env):
-        """A real tmux pane: the alert's line is typed and sent, and the input box is empty afterwards.
+        """A real tmux pane: the alert's line is typed and sent, and the input box is empty afterwards. The pane is
+        enough, so the next look sends nothing.
 
         BASH_COMPAT=5.0: a here-string is a temporary file, as in the bash 3.2 that macOS ships.
         """
@@ -533,14 +534,15 @@ class TestDiskMonitor:
         with _private_recipient("-disk-") as (native, _, log, manager, _):
             with (root / "local/eng/runtime/bots/tbot/bot.conf").open("a") as conf:
                 conf.write(f'export MANAGER_TMUX="{manager.session}"\nexport MANAGER_TMUX_SOCKET="{manager.socket}"\n')
-            r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
-                     {"BASH_ENV": str(full), "BASH_COMPAT": "5.0", "TMUX_TMPDIR": str(manager.tmux_tmpdir)},
-                     scratch_plane_env=scratch_plane_env)
+            runs = [_run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
+                         {"BASH_ENV": str(full), "BASH_COMPAT": "5.0", "TMUX_TMPDIR": str(manager.tmux_tmpdir)},
+                         scratch_plane_env=scratch_plane_env) for _ in range(2)]
             box = native("capture-pane", "-t", manager.session, "-p").stdout
             sent = log.read_text() if log.exists() else ""
-        assert re.fullmatch(r"\[FLEET-ALERT\] disk_high: disk usage at \d+% on / .*\n", sent), r.stderr + box
+        assert re.fullmatch(r"\[FLEET-ALERT\] disk_high: disk usage at \d+% on / .*\n", sent), runs[0].stderr + box
         assert box.split()[-1] == ">", box          # nothing stands after the prompt sign
-        assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
+        assert ["ALERT-DELIVERY-FAILED disk_high" in r.stderr for r in runs] == [True, False]      # Telegram's part
+        assert [r.returncode for r in runs] == [1, 1], runs          # the log got no line
 
     def test_ok_usage_is_silent(self, tmp_path, *, scratch_plane_env):
         root = _signal_root(tmp_path)

@@ -271,8 +271,17 @@ def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
 _CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "connectors", "inputs", "outputs")
 
 
+#: The way on for a person when a software update stops because a setting would change with the version.
+TAKE_THE_VERSION = ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
+                    "go in before it, with claudlobby config apply.")
+
+
 def compare_settings(before, after, *, require_same=False):
-    """Only complete proof in both revisions can establish equality."""
+    """Only complete proof in both revisions can establish equality.
+
+    ``require_same`` lets the generated files differ: with every setting the same, only the later version's own texts
+    can have changed them.
+    """
     def valid(proof):
         return isinstance(proof, dict) and set(proof) == set(_CATEGORIES)
 
@@ -283,9 +292,10 @@ def compare_settings(before, after, *, require_same=False):
         else:
             result[key] = "same" if before[key] == after[key] else "changed"
     if require_same:
-        differences = [f"{key} {state}" for key, state in result.items() if state != "same"]
+        differences = [f"{key} {state}" for key, state in result.items()
+                       if state != "same" and (key, state) != ("outputs", "changed")]
         if differences:
-            raise ConfigInputChanged("cannot preserve published settings: " + ", ".join(differences))
+            raise ConfigInputChanged(f"cannot preserve published settings: {', '.join(differences)}. {TAKE_THE_VERSION}")
     return result
 
 
@@ -387,7 +397,8 @@ def account_settings_digest(rendered, package):
 
 
 def _input_digest(builder, package, declarations):
-    """Only paths inside this renderer's package have request-specific roots."""
+    """What a render finds outside its own package, whose files change with every version. Where a mount leads
+    belongs to the computer too."""
     root = Path(config.__file__).resolve().parents[1]
     if (package.system_yaml != root / "claudlobby/system.yaml" or package.library != root / "library"
             or package.templates != root / "templates" or package.native != root / "claudlobby/_runtime_scripts"):
@@ -407,15 +418,9 @@ def _input_digest(builder, package, declarations):
         if Path(path).is_relative_to(root):
             if state["resolved"] != path:
                 return None
-            if Path(path) == package.system_yaml:
-                # This package's defaults have their own resolved comparisons below.
-                if state["node"]["kind"] != "file":
-                    return None
-                continue
-            path = str(Path(path).relative_to(root))
-            state = dict(state, resolved=path)
+            continue
         external[path] = [observed["follow_links"], state]
-    return _digest(_json(external))
+    return _digest(_json([external, builder.effects.get("mount_sources", {})]))
 
 
 def _output_digest(builder, contexts, package, content):

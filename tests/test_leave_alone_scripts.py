@@ -182,7 +182,7 @@ def _team(tmp_path):
 # What the scripts reach beyond themselves. ON_RESTART runs before a restart answers, which is refused for ``alex``.
 STAND_INS = r'''
 svc_is_registered() { return 0; }
-emit_failure_alert() { echo "ALERT $*" >> "$CALLS"; }
+emit_failure_alert() { echo "ALERT $2: $3 | ${*:4}" >> "$CALLS"; }
 claudlobby_cli() {
     echo "$*" >> "$CALLS"
     case "$*" in *"bot restart alex "*) eval "${ON_RESTART:-}"; return 4 ;; esac
@@ -190,18 +190,9 @@ claudlobby_cli() {
 '''
 
 
-@pytest.mark.parametrize("when", ["before the sweep", "while the bot waits to restart"])
-@pytest.mark.parametrize("script, line", [
-    ("weekly-worker-restart.sh", "RESTART skip (left alone until {end}): alex"),
-    ("rolling-restart.sh", "SKIP (left alone until {end}): alex")])
-def test_the_weekly_and_the_rolling_restart_leave_the_bot_out_without_an_alert(tmp_path, script, line, when):
-    bots, calls, log = _team(tmp_path), tmp_path / "calls", tmp_path / "state" / script.replace(".sh", ".log")
-    note, kept = _set(bots / "alex"), tmp_path / "kept"
-    set_later = ""
-    if when != "before the sweep":
-        (bots / "alex/data/.leave-alone").rename(kept)
-        set_later = f'mv "{kept}" "{bots}/alex/data/.leave-alone"'
-    lib = tmp_path / "lib"
+def _restarts(tmp_path, script, **env):
+    """The script's own sweep over the team. Returns its run, its log and what it called."""
+    calls, log, lib = tmp_path / "calls", tmp_path / "state" / script.replace(".sh", ".log"), tmp_path / "lib"
     lib.mkdir()
     shutil.copy(LIB / script, lib)
     (lib / "lib-common.sh").write_text(f'. "{LIB}/lib-common.sh"\n{STAND_INS}')
@@ -210,12 +201,34 @@ def test_the_weekly_and_the_rolling_restart_leave_the_bot_out_without_an_alert(t
         'CEILING=1; CEILING_SET=1; RESTARTED=0; SKIPPED=0; FAILED=0; rr_process_fleet acme; '
         'echo "restarted=$RESTARTED skipped=$SKIPPED failed=$FAILED"']
     done = subprocess.run(["/bin/bash", *argv], capture_output=True, text=True, timeout=60, env=constructed_env(
-        CLAUDLOBBY_ROOT=tmp_path, HOME=tmp_path, CALLS=calls, ON_RESTART=set_later))
+        CLAUDLOBBY_ROOT=tmp_path, HOME=tmp_path, CALLS=calls, **env))
+    return done, log.read_text(), calls.read_text()
+
+
+@pytest.mark.parametrize("script, event", [
+    ("weekly-worker-restart.sh", "restart_failed"), ("rolling-restart.sh", "rolling_restart_stalled")])
+def test_the_alert_of_a_restart_that_failed_is_raised_with_the_bots_name(tmp_path, script, event):
+    _team(tmp_path)
+    [alert] = [row for row in _restarts(tmp_path, script)[2].splitlines() if row.startswith("ALERT")]
+    assert alert.startswith(f"ALERT {event}: ") and alert.endswith(" | alex")
+
+
+@pytest.mark.parametrize("when", ["before the sweep", "while the bot waits to restart"])
+@pytest.mark.parametrize("script, line", [
+    ("weekly-worker-restart.sh", "RESTART skip (left alone until {end}): alex"),
+    ("rolling-restart.sh", "SKIP (left alone until {end}): alex")])
+def test_the_weekly_and_the_rolling_restart_leave_the_bot_out_without_an_alert(tmp_path, script, line, when):
+    bots = _team(tmp_path)
+    note, kept = _set(bots / "alex"), tmp_path / "kept"
+    set_later = ""
+    if when != "before the sweep":
+        (bots / "alex/data/.leave-alone").rename(kept)
+        set_later = f'mv "{kept}" "{bots}/alex/data/.leave-alone"'
+    done, said, calls = _restarts(tmp_path, script, ON_RESTART=set_later)
     assert done.returncode == 0, done.stderr
-    said = log.read_text()
     assert line.format(end=note.end) in said and "alex" not in "".join(
-        row for row in calls.read_text().splitlines(True) if row.startswith("ALERT"))
-    assert ("bot restart alex " in calls.read_text()) is bool(set_later) and "bot restart blake " in calls.read_text()
+        row for row in calls.splitlines(True) if row.startswith("ALERT"))
+    assert ("bot restart alex " in calls) is bool(set_later) and "bot restart blake " in calls
     counted = done.stdout if script.startswith("rolling") else said
     assert ("restarted=1 skipped=2 failed=0" if script.startswith("rolling") else
             "1 restarted, 2 manager(s) skipped, 0 failed") in counted

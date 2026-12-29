@@ -287,6 +287,8 @@ def _fields(data: dict) -> list[tuple]:
 def _account(data: dict) -> str:
     """The last column of a plain row: what the event's data says, as ``name=value``. A text is cut before it is
     quoted, so no quote is left open, and a last "…" says that fields were left out."""
+    if data.keys() == {"reason", "bots"}:  # an alert: its sentence names them, and gets the column
+        data = {"reason": data["reason"]}
     fields = _fields(data)
     column = ""
     for at, (_, name, words, text) in enumerate(fields):
