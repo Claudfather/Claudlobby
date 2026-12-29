@@ -792,8 +792,8 @@ def _snowflake(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     return _bearer_check(session, row, _addressed(row.check, values), jwt)
 
 
-def _github_headers(token: str) -> dict:
-    return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+def _github_headers(token: str | None = None) -> dict:
+    return {**({"Authorization": f"Bearer {token}"} if token else {}), "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28"}
 
 

@@ -16,6 +16,9 @@ nowhere, since either can hold a value, its arguments say only where it runs, an
 For the service it proves anew for each step that it belongs to it, as the app's own actions do, and keeps nothing of that until
 the next one: a proof holds up an update, and a window can stay open for hours. A command ``is_admitted`` once, before it
 starts this. An update waits for each command that runs, and this one for no longer than its window stands.
+
+A window that links a team to GitHub (``link="github"``) goes through the same process, with the steps of ``GithubWindow``:
+there the key comes from GitHub and not from a person.
 """
 
 from __future__ import annotations
@@ -41,14 +44,18 @@ sys.path.insert(0, sys.argv[1])
 from claudlobby.plane.key_process import main
 main(sys.argv[2])
 """
+#: The steps that can save, so that none of them is cut off: those of ``KeyWindow``, and those of ``GithubWindow``.
+SAVES = frozenset({"save", "made", "keep", "look"})
 _PR_SET_DUMPABLE = 4
 
 
 class KeyProcess:
-    """One such process, as who starts it has it. ``bot`` and ``key`` are those of ``KeyWindow``, and so are the steps.
-    ``is_admitted`` says that a command starts it which the operator runs, so that it asks no further."""
+    """One such process, as who starts it has it. ``bot`` and ``key`` are those of ``KeyWindow``, and so are the steps, or
+    ``link`` names what the team is linked to. ``is_admitted`` says that a command starts it which the operator runs, so that
+    it asks no further."""
 
-    def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None, is_admitted: bool = False):
+    def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None, link: str | None = None,
+                 is_admitted: bool = False):
         source = Path(__file__).resolve().parents[2]
         self._process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ENTRY, str(source), str(root)], cwd="/",
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
@@ -60,7 +67,8 @@ class KeyProcess:
         self._step: str | None = None
         self._is_ending = self._has_ended = False
         threading.Thread(target=self._listen, name="key-process", daemon=True).start()
-        self._send({"is_admitted": is_admitted, "row": {"fleet": fleet, "bot": bot, "key": key}})
+        self._send({"is_admitted": is_admitted, "link": link,
+                    "row": {"fleet": fleet} | ({} if link else {"bot": bot, "key": key})})
 
     def told(self) -> tuple[int, dict]:
         """The state, and which one it is, so that who asks again knows whether there is a new one."""
@@ -86,7 +94,7 @@ class KeyProcess:
         """Have it end, since its window did: now, or once the save that is under way is through with its restarts."""
         with self._lock:
             self._is_ending = True
-            if self._step == "save":
+            if self._step in SAVES:
                 return
         self.stop()
 
@@ -127,7 +135,7 @@ class KeyProcess:
         self._process.wait()
         with self._lock:
             if self._step:
-                self._tell({"state": "lost", "may_be_saved": self._step == "save"})
+                self._tell({"state": "lost", "may_be_saved": self._step in SAVES})
             self._step, self._is_ending, self._has_ended = None, True, True
         self.stop()
 
@@ -168,11 +176,13 @@ class _Work:
         for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(each, lambda *_: self._leave())
         threading.Thread(target=self._listen, daemon=True).start()
-        from ..key_window import KeyWindow
-
         begins = json.loads(self._lines.get())
         self._is_admitted = begins["is_admitted"]
-        window = KeyWindow(self.root, say=partial(self._say, is_done=False), leave=lambda: self._is_leaving, **begins["row"])
+        if begins["link"]:
+            from ..github_window import GithubWindow as Window
+        else:
+            from ..key_window import KeyWindow as Window
+        window = Window(self.root, say=partial(self._say, is_done=False), leave=lambda: self._is_leaving, **begins["row"])
         while not (window.is_done or self._is_leaving):
             try:
                 asked = json.loads(self._lines.get(timeout=FORGET_AFTER_S))
@@ -181,7 +191,7 @@ class _Work:
                 break
             step = asked.pop("step")
             with self._lock:
-                self._is_saving = step == "save"
+                self._is_saving = step in SAVES
             self._say(self._take(partial(getattr(window, step), **asked), window), is_done=True)
             with self._lock:
                 self._is_saving = False
