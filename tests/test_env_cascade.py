@@ -675,28 +675,21 @@ def test_while_places_are_kept_only_the_places_are(wired: Path) -> None:
 @pytest.mark.parametrize("other", ["bot", "team", "folder", "root", "home", "script"])
 def test_a_kept_place_answers_its_own_question_alone(wired: Path, monkeypatch, other) -> None:
     paths = _paths(wired)
-    asks = {"bot_name": "solo", "fleet_name": "acme"}
+    shutil.copytree(wired / "lib", wired / "lib2")
+    (wired / "lib2/env-tiers.sh").write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
+    then = {"folder": {"fleet_dir": wired / "local/second"}, "root": {"root": wired / "elsewhere"},
+            "script": {"package": replace(paths.package, native=wired / "lib2")}}.get(other, {})
     with places_kept():
-        first = read_tiers(paths, **asks)
-        if other == "bot":
-            asks["bot_name"] = "duo"
-        elif other == "team":
-            asks["fleet_name"] = "second"
-        elif other == "folder":
-            paths = replace(paths, fleet_dir=wired / "local/second")
-        elif other == "root":
-            paths = replace(paths, root=wired / "elsewhere")
-        elif other == "home":
+        first = read_tiers(paths, "solo", "acme")
+        if other == "home":
             monkeypatch.setenv("HOME", str(wired))
-        else:
-            shutil.copytree(wired / "lib", wired / "lib2")
-            (wired / "lib2/env-tiers.sh").write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
-            paths = replace(paths, package=replace(paths.package, native=wired / "lib2"))
+        asks = (replace(paths, **then), "duo" if other == "bot" else "solo", "second" if other == "team" else "acme")
         started, run = [], subprocess.run
         monkeypatch.setattr(subprocess, "run", lambda *args, **how: started.append(1) or run(*args, **how))
-        second = read_tiers(paths, **asks)
-        assert started == [1] and (second != first or other == "team")
-        assert read_tiers(paths, **asks) == second and started == [1]
+        second = read_tiers(*asks)
+        assert started == [1]
+        assert (second == first) == (other == "team")  # the folder says where a team's levels are, not its name
+        assert read_tiers(*asks) == second and started == [1]
 
 
 def test_an_answer_that_failed_is_asked_again(wired: Path) -> None:

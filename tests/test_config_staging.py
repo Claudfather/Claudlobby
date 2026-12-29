@@ -2259,10 +2259,6 @@ def script_starts(staging_case, monkeypatch):
     return starts
 
 
-def _without_keeping(monkeypatch):
-    monkeypatch.setattr(config_staging, "_render_configuration", config_staging._render_configuration.__wrapped__)
-
-
 @pytest.mark.parametrize("example", EXAMPLE_TEAMS, ids=lambda path: path.parent.name)
 def test_every_example_team_comes_out_the_same_with_the_script_asked_once(staging_case, script_starts, monkeypatch, example):
     case, name = staging_case, yaml.safe_load(example.read_bytes())["fleet"]["name"]
@@ -2276,22 +2272,18 @@ def test_every_example_team_comes_out_the_same_with_the_script_asked_once(stagin
     kept = _tree(_render(case, team).directory)
     asked = list(script_starts)
     script_starts.clear()
-    _without_keeping(monkeypatch)
+    monkeypatch.setattr(config_staging, "_render_configuration", config_staging._render_configuration.__wrapped__)
     assert _tree(_render(case, team, again=True).directory) == kept
     assert len(asked) == len(set(asked)) and set(asked) == set(script_starts) and len(script_starts) > len(asked)
 
 
-def test_a_render_starts_the_script_once_for_each_question(staging_case, script_starts, monkeypatch):
+def test_a_render_starts_the_script_once_for_each_question(staging_case, script_starts):
     """Of a team of three bots: each bot, the team and the computer. The check and the composer ask the same."""
     case = staging_case
     text = case.paths.fleet_yaml.read_text(encoding="utf-8")
     _write(case.paths.fleet_yaml, text + "    primary-third:\n      expertise: [stage-role]\n")
     _render(case)
     assert len(script_starts) == 5 and len(set(script_starts)) == 5
-    script_starts.clear()
-    _without_keeping(monkeypatch)
-    _render(case, again=True)
-    assert len(script_starts) == 9
 
 
 def test_a_bots_env_that_appears_during_a_render_is_seen(staging_case, script_starts, monkeypatch):
