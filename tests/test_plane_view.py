@@ -12,6 +12,7 @@ from __future__ import annotations
 from tests.plane_setup import initialize_plane
 
 import json
+import os
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -573,6 +574,29 @@ def test_telegram_destination_resolves_to_name_never_raw_id(tmp_path):
     notice = [m for t in body["data"]["threads"] for m in t["messages"]
               if m["message_class"] == "notice"][0]
     assert notice["recipient_short"] == "Engineering group"
+
+
+@pytest.mark.parametrize("damaged", [b"{", b'{"-100999": "Caf\xe9"}', b"[" * 200_000],
+                         ids=["no JSON", "no UTF-8", "nested too deep"])
+def test_channel_names_that_cannot_be_read_cost_only_the_name(tmp_path, damaged):
+    _seed_conversation(tmp_path)
+    names = tmp_path / "state" / "plane" / "channels.json"
+    client = TestClient(create_app(tmp_path, package=source_package()))
+
+    def shown(moment):
+        os.utime(names, (moment, moment))  # the names are read again when the file's time changes
+        channel, task = client.get("/api/channel"), client.get(f"/api/tasks/wi_{H}?fleet=f")
+        assert (channel.status_code, channel.json()["state"]) == (200, "ok")
+        assert (task.status_code, task.json()["state"]) == (200, "ok")
+        assert task.json()["data"]["task"]["task_id"] == f"wi_{H}"
+        assert "-100999" not in channel.text + task.text
+        return [m["recipient_short"] for t in channel.json()["data"]["threads"] for m in t["messages"]
+                if m["message_class"] == "notice"]
+
+    names.write_bytes(damaged)
+    assert shown(1_000) == ["Telegram"]
+    names.write_text(json.dumps({"-100999": "Engineering group"}))
+    assert shown(2_000) == ["Engineering group"]
 
 
 def test_unmapped_telegram_destination_is_generic_not_raw(tmp_path):
