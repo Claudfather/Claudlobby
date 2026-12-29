@@ -569,5 +569,4 @@ def test_one_apply_shows_a_whole_update_until_its_end(
         assert code == 0 and read_update(case.installation)["target"] == later
         assert lines[-1] == f"The update to {later} is done, and all that it had to start is running."
     else:
-        assert code == 6 and RAN_OUT in lines[-1]
-        assert "Retry the software update after resolving the cause." in lines[-1]
+        assert code == 6 and RAN_OUT in lines[-1] and "Run host update apply to start again." in lines[-1]

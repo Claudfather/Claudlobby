@@ -246,9 +246,22 @@ def _added_fleets(record, rendered, current, package):
     return sorted(added)
 
 
+def _require_published_declarations(rendered, current):
+    """`host update apply` takes in no edit of a team's own files. The updater counted them before Git fetched, so ask
+    again of the files this preparation read, which are looked at once more before any stop."""
+    for name, sources in rendered.effects["fleet_sources"].items():
+        for key, source in sources.items():
+            node = rendered.inputs[source["path"]]["state"]["node"]
+            while node["kind"] == "symlink":
+                node = node["content"]
+            text = current["fleets"].get(name, {}).get(key)
+            if node.get("sha256") != (hashlib.sha256(text.encode()).hexdigest() if text is not None else None):
+                raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
+
+
 def _check_selection(record, rendered, current, candidate):
     """An approval covers one purpose and one published generation."""
-    from .config_evidence import compare_settings
+    from .config_evidence import TAKE_THE_VERSION, compare_settings
 
     intent, basis = record["update_intent"], record.get("publication_basis")
     if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
@@ -257,18 +270,11 @@ def _check_selection(record, rendered, current, candidate):
             or current["supervision"] != candidate["supervision"]):
         raise UpdateError("the update differs from its selected publication")
     if intent == "software":
-        if record.get("require_clean"):
-            # The earlier file count predates Git fetch. Bind legacy apply to
-            # the exact declaration observations rechecked before any stop.
-            for sources in rendered.effects["fleet_sources"].values():
-                for source in sources.values():
-                    node = rendered.inputs[source["path"]]["state"]["node"]
-                    if node["kind"] not in {"file", "absent"} or node.get("sha256") != source["sha256"]:
-                        raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
         if (rendered.effects.get("published_review") != basis
                 or rendered.effects["restart_notice"] is not basis["restart_notice"]
                 or any(current[key] != candidate[key] for key in ("fleets", "units", "identities"))):
-            raise UpdateError("a software update must keep the published settings and native enrollment")
+            raise UpdateError("a software update must keep the published settings and native enrollment. "
+                              + TAKE_THE_VERSION)
         compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True)
     elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
         raise UpdateError("a settings update must use this revision and the reviewed settings")
@@ -456,6 +462,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             raise UpdateError('sealed conversion cannot change existing identities')
     else:
         current = read_current_config(store.root, installation=store.installation)
+        if existing is not None and existing.get("require_clean"):
+            _require_published_declarations(rendered, current)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
     manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if manager != platform.system():
