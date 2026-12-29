@@ -1276,20 +1276,28 @@ def test_a_task_list_with_tasks_also_says_that_the_record_has_issues(active, cap
 
 def test_issues_that_block_nothing_are_not_an_alarm_and_the_command_keeps_the_moment(active, capsys):
     root, fleet_uid, _ = _example(active)
-    with sqlite3.connect(db_file(root)) as conn:
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+    with conn:
         _task(conn, "wi_one", fleet_uid=fleet_uid)
         _assignment(conn, "asg_one", "wi_one", fleet_uid=fleet_uid)
         conn.execute("UPDATE assignments SET occurred_at='some day'")  # only a list of a past moment needs the time
         conn.execute("INSERT INTO ingest_ledger (event_id, family, ingested_at) VALUES ('ledger_start', 'events', "
                      "'2026-09-01T00:00:00Z')")
         conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:00Z'")
-    moment = ("--as-of", "2026-09-05 12:00:00+00:00")
     assert len(_listed(capsys, root)) == 1  # now: no issue
 
-    lines = _listed(capsys, root, *moment)
+    then = ("--as-of", "2026-09-05\n12:00:00+00:00")  # read as a time, but it would cut the command in two
+    moment = ("--as-of", "2026-09-05T12:00:00.000000Z")
+    lines = _listed(capsys, root, *then)
     assert lines[1:] == _issues(root, 1, "none", *moment)
     [issue] = _followed(capsys, lines[-1])["issues"]
     assert (issue["code"], issue["blocking"]) == ("unreadable_time", False)
+
+    with conn:  # and one that blocks: two bots hold the same task
+        _task(conn, "wi_two", fleet_uid=fleet_uid)
+        for name in ("a", "b"):
+            _assignment(conn, f"asg_{name}", "wi_two", fleet_uid=fleet_uid)
+    assert _listed(capsys, root, *then)[1:] == _issues(root, 2, 1, *moment)
 
 
 class TestARootThatAShellWouldSplit:
@@ -1314,14 +1322,23 @@ class TestARootThatAShellWouldSplit:
 def test_a_command_quotes_the_root_and_the_team_for_a_shell():
     from claudlobby.commands.task_read import _command
 
-    there = SimpleNamespace(paths=SimpleNamespace(root=Path("/srv/it's $(a) root")),
-                            fleet=SimpleNamespace(name="blue; team"))
-    said = _command(SimpleNamespace(root="given"), there, "bot", "list")
+    said = _command(Path("/srv/it's $(a) root"), "blue; team", "bot", "list")
     assert subprocess.run(["sh", "-c", f"printf '%s\\n' {said}"], capture_output=True, text=True,
                           check=True).stdout.splitlines() == [
         "claudlobby", "--root", "/srv/it's $(a) root", "--fleet", "blue; team", "bot", "list"]
-    # No root was given: the same call finds the same one again.
-    assert _command(SimpleNamespace(root=None), there, "bot", "list") == "claudlobby --fleet 'blue; team' bot list"
+
+
+def test_the_command_names_the_root_that_was_found_when_none_was_given(active, capsys, monkeypatch):
+    root, fleet_uid, _ = _example(active)
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_two", fleet_uid=fleet_uid)
+        for name in ("a", "b"):
+            _assignment(conn, f"asg_{name}", "wi_two", fleet_uid=fleet_uid)
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(root))
+    assert main(["task", "list"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == _issues(root, 1)
+    assert main(["task", "list", "--bot", "nobody"]) == 3
+    assert "inspect claudlobby --fleet example bot list" in capsys.readouterr().err
 
 
 def test_an_empty_task_list_prints_the_json_and_exit_status_it_did(active, capsys):

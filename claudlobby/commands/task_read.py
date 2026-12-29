@@ -131,22 +131,22 @@ def _none_listed(args, fleet: str) -> str:
     return f"No {further}{what} in fleet {fleet}" + (f" matches {given}." if given else ".")
 
 
-def _command(args, destination, *words: str) -> str:
-    """A command for a shell that reads the team this call read, under the root this call was given."""
-    root = () if args.root is None else ("--root", str(destination.paths.root))
-    return shlex.join(["claudlobby", *root, "--fleet", destination.fleet.name, *words])
+def _command(root, fleet: str, *words: str) -> str:
+    """A command about *fleet*, written for a shell; without a *root*, it finds the one of the place it is run in."""
+    return shlex.join(["claudlobby", *(() if root is None else ("--root", str(root))), "--fleet", fleet, *words])
 
 
-def _issue_lines(args, destination, issues) -> tuple[str, ...]:
+def _issue_lines(destination, issues, moment: str | None) -> tuple[str, ...]:
     """That the team's record has *issues*, how many of them are blocking, and the command that shows them; nothing
     without any. They are the whole team's on every page: a task that can't be resolved is in no state's list."""
     if not issues:
         return ()
     blocking = sum(issue.blocking for issue in issues)
-    moment = () if args.as_of is None else ("--as-of", args.as_of)
+    then = () if moment is None else ("--as-of", moment)
+    command = _command(destination.paths.root, destination.fleet.name, "task", "list", "--state", "all", *then, "--json")
     return (f"The whole team's record, not only this list, has {len(issues)} issue{'' if len(issues) == 1 else 's'} "
             f"({blocking or 'none'} blocking).",
-            f"inspect {_command(args, destination, 'task', 'list', '--state', 'all', *moment, '--json')}")
+            f"inspect {command}")
 
 
 def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
@@ -378,8 +378,9 @@ def _read(args) -> CommandOutput:
         bot_uid = None
         if args.public_command == "task.list" and args.bot is not None:
             if args.bot not in destination.fleet.bots:
-                raise CommandFailure("not_found", "bot is not in the active fleet",
-                                     hint=f"inspect {_command(args, destination, 'bot', 'list')}")
+                command = _command(None if args.root is None else destination.paths.root, destination.fleet.name,
+                                   "bot", "list")
+                raise CommandFailure("not_found", "bot is not in the active fleet", hint=f"inspect {command}")
             bot_uid = bindings["bots"][args.bot]
 
         # connect_ro cannot initialize an absent DB, and query_only prevents
@@ -427,7 +428,7 @@ def _read(args) -> CommandOutput:
                 if moment is not None:
                     data.update(as_of=moment, record_starts=record_starts)
                 lines = _list_lines(conn, page.items, bindings["bots"], moment)
-                also = _issue_lines(args, destination, page.issues)
+                also = _issue_lines(destination, page.issues, moment)
                 if args.merged:
                     from ..review_queries import task_report_pr_urls
                     pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
