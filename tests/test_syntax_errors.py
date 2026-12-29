@@ -8,6 +8,7 @@ ends in the parser.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import re
 
@@ -181,7 +182,7 @@ def test_a_group_names_the_words_that_its_help_page_lists(cli, capsys):
 
 def _wrong_lines(cli):
     """Lines with the key in each place where a mistake can stand, for every public command."""
-    for flag in ("--made-up", "--reason", "-x", f"--{KEY}", f"--fleet {KEY}"):
+    for flag in ("--made-up", "--reason", "-x", f"--{KEY}", f"--fleet {KEY}", f"-v {KEY}"):
         for rest in ([], ["task", "list"]):
             yield [flag, KEY, *rest]
             yield [f"{flag}={KEY}", KEY, *rest]
@@ -280,6 +281,33 @@ def test_a_line_that_names_no_command_is_refused_with_registered_names_too(cli, 
     out, err = _refused(cli, capsys, line)
     assert out == "" and err.startswith("usage: claudlobby ") and err.endswith(f"\nclaudlobby: error: {reason}\n")
     assert VALUE not in err
+
+
+@pytest.mark.parametrize("asked", [[], ["--json"]], ids=["as text", "as JSON"])
+def test_a_command_is_found_behind_a_text_that_begins_with_a_short_option(cli, capsys, asked):
+    """Python 3.12 and later take the option and leave the rest of the text over, earlier ones refuse it there."""
+    assert _refused(cli, capsys, [*asked, f"-v {KEY}", "task", "list"]) in [
+        _says("task.list", ("task", "list"), reason, in_json=bool(asked))
+        for reason in ("--verbose takes no value", "there is a word too many")]
+
+
+@pytest.mark.parametrize("line", [["task", KEY], ["task", "list", KEY], ["task", "list", "--limit", KEY]],
+                         ids=["a word", "a word left over", "a value"])
+def test_argparses_sentence_is_not_used_where_the_command_is_not_found_again(cli, capsys, monkeypatch, line):
+    """The line is read a second time to name its command. Where that finds none although argparse did, nobody knows
+    what is wrong with it."""
+    monkeypatch.setattr(command_result, "_named_by", lambda parser, tokens: ([], "", False, None))
+    out, err = _refused(cli, capsys, line)
+    assert out == "" and err.startswith("usage: claudlobby ") and err.endswith(": error: command syntax\n")
+    assert KEY not in err
+
+
+def test_an_option_with_a_reader_of_its_own_repeats_no_value_without_a_command(capsys):
+    parser = command_result.ResultArgumentParser(prog="claudlobby")
+    parser.add_argument("--day", type=datetime.date.fromisoformat)
+    parser.add_subparsers(dest="cmd", required=True).add_parser("task")
+    out, err = _refused(parser, capsys, ["--day", KEY])
+    assert out == "" and err.endswith("\nclaudlobby: error: command syntax\n") and KEY not in err
 
 
 def test_nothing_is_called_missing_where_argparse_takes_values_in_another_way(cli, capsys, monkeypatch):

@@ -185,7 +185,7 @@ def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[
             if option is None:
                 word = token == "-" or parser._negative_number_matcher.match(token)
                 stray = stray or (None if word else typed)
-                if word or " " in token:
+                if word or " " in token and (token.startswith("--") or token[:2] not in options):
                     break  # argparse takes it for a word
             else:
                 stray = stray or (typed if ended else None)
@@ -218,6 +218,7 @@ class _Reading:
         self.noted: tuple | None = None  # the parser, its argument and what is wrong if reading stops here
         self.unclear: argparse.ArgumentParser | None = None  # it met a short form that fits several options
         self.left: list[str] = []  # what no argument took
+        self.command = ""  # the first word, once argparse has read it as a registered command
 
 
 def missing(names: list[str]) -> str:
@@ -355,6 +356,9 @@ class ResultArgumentParser(argparse.ArgumentParser):
         self._note(action)
         super()._check_value(action, value)
         self._note()
+        reading = _invocation.get()
+        if reading and reading.parser is self and isinstance(action, argparse._SubParsersAction):
+            reading.command = value
 
     def _reason(self, reading, words, stray):
         if reading.left:
@@ -387,16 +391,23 @@ class ResultArgumentParser(argparse.ArgumentParser):
                                                   if action.help != argparse.SUPPRESS], "or"))
         return _Reason(missing(names) if names else _SYNTAX)
 
+    def _without_command(self, reading, stray, message):
+        """argparse's ``message`` stays for a private command, for a line without a command, and for a first word that
+        is none, with nothing wrong before it: the one word that it repeats."""
+        if reading.command or reading.left or self is not reading.parser:
+            return message if reading.command.startswith("_") else _SYNTAX
+        if (isinstance(reading.noted[1], argparse._SubParsersAction) and not stray if reading.noted else
+                not reading.unclear and not getattr(sys.exc_info()[1], "argument_name", None)):
+            return message
+        return self._reason(reading, [], stray)
+
     def error(self, message):
         reading = _invocation.get()
         words, command, json_output, stray = (
             _named_by(reading.parser, reading.tokens) if reading else ([], "", False, None))
-        if not words:  # no command to point at: argparse's form, and its own words for a first word that is no command
-            noted = reading and reading.parser is self and reading.noted
-            if noted and (stray or not isinstance(noted[1], argparse._SubParsersAction)) or (
-                    reading and reading.unclear is self and not noted):
-                message = self._reason(reading, words, stray)
-            return super().error(message)
+        if not words:  # no command to point at: argparse's form
+            own = reading is None or isinstance(message, _Reason)
+            return super().error(message if own else self._without_command(reading, stray, message))
         reason = message if isinstance(message, _Reason) else self._reason(reading, words, stray)
         result = CommandResult(False, command, None, None, {}, CommandError(
             "invalid_argument", f"invalid argument: {reason}",
