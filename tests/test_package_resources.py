@@ -234,6 +234,26 @@ def _launch(installation, *args, **env):
                           env=constructed_env(**env), capture_output=True, text=True, timeout=30)
 
 
+def test_source_update_requires_the_installed_launcher(capsys):
+    from claudlobby.__main__ import main
+
+    with pytest.raises(SystemExit) as help_requested:
+        main(["update", "--help"])
+    assert help_requested.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "installed launcher" in help_text and "--json" in help_text
+    assert main(["update"]) == 6
+    assert "installed launcher" in capsys.readouterr().err
+    assert main(["update", "--json"]) == 6
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["error"]["code"] == "unavailable" and "installed launcher" in answer["error"]["message"]
+    assert main(["--host", "example", "--json", "update"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_argument"
+    with pytest.raises(SystemExit) as abbreviated:
+        main(["update", "--j"])
+    assert abbreviated.value.code == 2
+
+
 def test_stable_launcher_executes_actual_source_cli_without_resource_copies(tmp_path):
     installation = _stable_launcher(tmp_path)
     shutil.copytree(REPO / "claudlobby", installation.source / "claudlobby", dirs_exist_ok=True,

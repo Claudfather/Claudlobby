@@ -401,7 +401,7 @@ _bridge_heal_bounce() {
         # The bot still serves tmux dispatch; a human/manager takes it from here.
         if [ ! -f "$BOT_DIR/data/.bridge-heal-escalated" ]; then
             emit_failure_alert "$(dirname "$BOT_DIR")" "bridge_down" \
-                "$BOT_NAME Telegram bridge still dark after $attempt heal bounces — escalate-only; manual attention needed" || true
+                "$BOT_NAME Telegram bridge still dark after $attempt heal bounces — escalate-only; manual attention needed" "${BOT_DIR##*/}" || true
             : > "$BOT_DIR/data/.bridge-heal-escalated" 2>/dev/null || true
             echo "$(ts_iso) BRIDGE_HEAL — budget exhausted ($attempt/$max), escalated" >> "$LOG"
             emit_keepalive_event "BRIDGE_HEAL" "budget exhausted ($attempt/$max), escalated"
@@ -1100,7 +1100,7 @@ work_resume_tick() {
     esac
     echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
     emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
-        "$BOT_NAME: $what, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
+        "$BOT_NAME: $what, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." "${BOT_DIR##*/}" || true
 }
 
 # ---------------------------------------------------------------------------
@@ -1189,7 +1189,7 @@ signin_tick() {
         0) return 0 ;;
         6)  # after the lock: the alert may be typed into this very pane
             emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
-                "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." || true
+                "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." "${BOT_DIR##*/}" || true
             return 0 ;;
         7) return 1 ;;
     esac

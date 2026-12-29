@@ -76,6 +76,30 @@ def test_native_entry_executes_exact_committed_command_without_runtime_environme
         pass
 
 
+def test_software_update_routes_only_exact_local_calls_to_the_updater(native):
+    installation, _, _, _, run, _ = native
+    cli, root = str(installation.cli), str(installation.data_root)
+    updater = installation.bin / "claudlobby-update"
+    updater.write_text(f"#!{Path(sys.executable).resolve()}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+    updater.chmod(0o755)
+    for arguments, expected in (
+            (["update"], ["update"]),
+            (["--host", "local", "update", "--json"], ["update", "--json"]),
+            (["--json", f"--root={root}", "--host=local", "update"], ["--json", "update"]),
+            (["--root", root, "update", "--help"], ["update", "--help"])):
+        result = run([cli, *arguments])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == ["--root", root, *expected]
+    for invalid in (["upd"], ["--host", "remote", "update"], ["update", "--host=local"],
+                    ["--host=local", "--host=remote", "update"], ["--hos=local", "update"],
+                    ["--root", root + "/other", "update"], ["--roo", root, "update"],
+                    ["--root", root, "--root", root, "update"], ["update", "--root", root],
+                    ["--fleet", "example", "update"], ["--seed", "update"], ["update", "a" * 40],
+                    ["--j", "update"], ["update", "--j"], ["--json", "update", "--json"]):
+        result = run([cli, *invalid])
+        assert result.returncode != 0 and not result.stdout and "Traceback" not in result.stderr, invalid
+
+
 @pytest.mark.parametrize("change", ["argv", "environment", "phase", "unit", "working", "file", "fingerprint"])
 def test_native_entry_refuses_unapproved_or_changed_native_binding(native, change):
     installation, marker, snapshot, save, run, original = native

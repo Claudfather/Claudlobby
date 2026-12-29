@@ -15,7 +15,7 @@ import threading
 import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
-                         _notice_incomplete, healthy_done,
+                         _legacy_notice_failed, _notice_incomplete, _pending_files, healthy_done, settled_update,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .standalone.installation import read_installation
@@ -285,14 +285,29 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
     else:
         from .commands.operator_context import require_operator_context
         require_operator_context(store.root)
+    from .supervision_inventory import Adapter
     snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
+    return _publication_facts(store, snapshot, Adapter(package))
+
+
+def _publication_facts(store, snapshot, adapter):
+    """Read the committed settings and enrollment after the caller is authorized."""
     record = store.load()
-    if _notice_incomplete(record):
+    if _notice_incomplete(record) or _legacy_notice_failed(record):
         _verify_notice(store, record, snapshot)
     placement = snapshot.get("supervision")
     if placement is None:
         raise UpdateError("current configuration has no committed native placement")
-    return {"directory": placement["directory"], "revision": snapshot["revision"]}
+    result = {"directory": placement["directory"], "revision": snapshot["revision"],
+              "publication": snapshot["fingerprint"], "has_fleets": bool(snapshot["fleets"])}
+    if snapshot["fleets"]:
+        # A declined proposal may have no candidate. The committed publication is authoritative.
+        result["pending_files"] = _pending_files(snapshot)
+    if record and not record.get("config_committed") and record.get("publication_basis") and (
+            record.get("declined_render") or settled_update(record)):
+        from .standalone.update_job import observe_restart_notice
+        result["restart_notice"] = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
+    return result
 
 
 def _authorize(store, installation, package, record, proposed, args):

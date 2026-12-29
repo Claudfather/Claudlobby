@@ -85,7 +85,7 @@ def test_two_starts_cut_off_in_a_row_page_once(tmp_path, scratch_plane_env, caus
     says = _says("worker")
     typed = f"pane lead-socket lead: [FLEET-ALERT] start_cut_off: {says}"
     assert during == [["old session closed", *([typed] if n in pages else [])] for n in range(len(causes))]
-    assert alerts == [("fleet", "alert", {"reason": says})] * len(pages)
+    assert alerts == [("fleet", "alert", {"reason": says, "bots": ["worker"]})] * len(pages)
     assert sent == [f"FLEET ALERT [start_cut_off]: {says}"] * len(pages)
 
 
@@ -94,5 +94,5 @@ def test_a_lead_whose_own_starts_are_cut_off_pages_by_the_record_and_telegram(tm
     during, alerts, sent = _starts(tmp_path, scratch_plane_env, ["boot"] * 3, bot="lead",
                                    prelude="check_tmux_session() { return 1; }\n")
     assert during == [["old session closed"]] * 3
-    assert alerts == [("fleet", "alert", {"reason": _says("lead")})]
+    assert alerts == [("fleet", "alert", {"reason": _says("lead"), "bots": ["lead"]})]
     assert sent == [f"FLEET ALERT [start_cut_off]: {_says('lead')}"]

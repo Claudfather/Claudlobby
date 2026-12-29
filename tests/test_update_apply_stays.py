@@ -20,7 +20,7 @@ from claudlobby.git_update import NotContinuable, UpdateStore, read_update
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_git_update import REQUEST, _completed_coverage, _frame, _progress_record, update  # noqa: F401
 from tests.test_git_update import _bound_native_job, install_launcher, prepare
-from tests.test_update_common_wait import RAN_OUT, _run, clock, computer, leads  # noqa: F401
+from tests.test_update_common_wait import RAN_OUT, _answering, _run, clock, leads  # noqa: F401
 from tests.test_update_operation import _recorded_source, _script
 
 STATUS = "claudlobby host update status"
@@ -263,9 +263,17 @@ def test_a_way_on_that_the_reason_names_itself_is_not_named_twice(terminal, monk
     assert (code, out) == (6, said + "\n")
 
 
-@pytest.mark.parametrize("end", ["closed", "health_issues", "restore"])
-def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, end):
-    record = None if end == "closed" else dict(_bad(end), update_intent="settings")
+@pytest.mark.parametrize("intent,end", [
+    ("settings", "closed"), ("settings", "health_issues"), ("settings", "restore"),
+    ("software", "health_issues"), ("software", "restore"), ("software", "restore_after_reboot"),
+])
+def test_command_json_reports_the_original_worker_result(tmp_path, monkeypatch, capsys, intent, end):
+    from uuid import uuid4
+
+    reboot = end == "restore_after_reboot"
+    if reboot:
+        end = "restore"
+    record = None if end == "closed" else dict(_bad(end), update_intent=intent, target="a" * 40)
     if end == "restore":
         record["phase"] = record["runner_progress"]["phase"] = "restore"
         record["config_committed"] = True
@@ -279,18 +287,30 @@ def test_settings_json_reports_the_original_worker_result(tmp_path, monkeypatch,
     monkeypatch.setattr(updater, "UpdateStore", lambda *_: SimpleNamespace(state=tmp_path, load=lambda: record))
     monkeypatch.setattr(updater, "update_record_stamp", lambda *_: None)
     monkeypatch.setattr(updater, "_status_now", lambda *_: {})
-    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    if reboot:
+        # SIGTERM saved an unfinished result, so the observer probes just once.
+        record["runner_progress"].update(boot=str(uuid4()), ended="SIGTERM")
+        boot = str(uuid4())
+        monkeypatch.setattr(updater, "_boot", lambda: boot)
+    now = dict(at=9000, monotonic=2) if reboot else dict(at=145, monotonic=55)
+    monkeypatch.setattr(updater, "_point", lambda: now)
     monkeypatch.setattr(updater, "_observe_progress", lambda store, rec: dict(
-        key=updater._observation_key(rec), state="inactive", deadline=57, repeated=True))
+        key=updater._observation_key(rec), state="inactive", deadline=now["monotonic"] + 2, repeated=not reboot))
     if end == "closed":
         path = tmp_path / "closed-updates" / f"{REQUEST}.json"
         path.parent.mkdir()
         path.write_text(json.dumps(dict(request_id=REQUEST, at=141, reason="Still at work.", update_intent="settings")))
     args = ["--root", str(tmp_path), "host", "update", "continue", "--json",
             "--expected-request", REQUEST, "--approve", "b" * 64]
-    assert updater._settings_cli(SimpleNamespace(data_root=tmp_path), args, deciding=True) == 6
+    installation = SimpleNamespace(data_root=tmp_path)
+    if intent == "software":
+        assert updater._software_cli(installation, ["--root", str(tmp_path), "update", "--json"]) == 6
+    else:
+        assert updater._settings_cli(installation, args, deciding=True) == 6
     reply = json.loads(capsys.readouterr().out)
     assert reply["request_id"] == REQUEST
+    if intent == "software":
+        assert reply["revision"] == record["target"]
     if end == "closed":
         assert (reply["outcome"], reply["next"]) == ("stale", "review")
     elif end == "restore":
@@ -491,12 +511,15 @@ def test_a_command_that_cannot_join_says_what_is_in_its_way(  # noqa: F811
 
 # A whole update.
 
-@pytest.mark.parametrize("bot", ["idle", "busy"])
+@pytest.mark.parametrize("bot", ["idle", "busy", "busy-short", "busy-json"])
 def test_one_apply_shows_a_whole_update_until_its_end(
-        computer, terminal, tmp_path, monkeypatch, capsys, bot):  # noqa: F811
+        clock, leads, terminal, tmp_path, monkeypatch, capsys, bot):  # noqa: F811
     """The job runs while the command waits for its next look. Only what the service manager says of it is made up.
     No bot has a session here, so the end can't say how long one was away."""
-    case = computer
+    from tests.test_update_operation import _switched_team
+    case, _ = _switched_team(tmp_path, monkeypatch)
+    _answering(case, monkeypatch, clock, leads)
+    terminal.waits.clear()  # exclude setup
     # A look compares the two clocks of the record, so the test computer's counted seconds would read as unknown.
     monkeypatch.setattr(updater, "_epoch", lambda: int(time.time()))
     later, _ = _recorded_source(case, tmp_path)
@@ -517,16 +540,34 @@ def test_one_apply_shows_a_whole_update_until_its_end(
             return time.sleep(seconds)
         looked.clear()
         terminal.waits.append(seconds)
-        if len(terminal.waits) == 1:
-            _run(case)
+        assert len(terminal.waits) == 1
+        _run(case)
     monkeypatch.setattr(updater, "_observe_progress", look)
     terminal.sleep = wait
-    code, out, _ = _host_update(monkeypatch, capsys, case, "apply", later)
+    if bot.startswith("busy-"):
+        assert updater._fetch_prepared_target(case.installation, later) == later
+        request = updater.apply_or_continue(case.installation, target=later, update_intent="software")["update"]
+        capsys.readouterr()
+        args = ["--root", str(case.root), "update"]
+        if bot == "busy-json":
+            args.append("--json")
+        assert updater._software_cli(case.installation, args) == 6
+        out = capsys.readouterr().out
+        if bot == "busy-json":
+            result = json.loads(out)
+            assert result["request_id"] == request["request_id"]
+            assert result["outcome"] == "refused" and result["reason"] == "closed"
+            assert result["next"] == "retry_after_resolution"
+        else:
+            assert RAN_OUT in out and "Retry the software update after resolving the cause." in out
+        return
+    code, out, err = _host_update(monkeypatch, capsys, case, "apply", later)
     started, *lines = _lines(out.replace("\n", "\x1b[1A\r\x1b[J", 1))
-    assert started == f"The update to {later} has been started, as a job of its own. {ONLY_WATCHING}"
+    assert started == f"The update to {later} has been started, as a job of its own. {ONLY_WATCHING}", err
     assert lines[0] == "The update's own job is starting." and len(terminal.waits) == 1
     if bot == "idle":
         assert code == 0 and read_update(case.installation)["target"] == later
         assert lines[-1] == f"The update to {later} is done, and all that it had to start is running."
     else:
-        assert code == 6 and RAN_OUT in lines[-1] and "Run host update apply to start again." in lines[-1]
+        assert code == 6 and RAN_OUT in lines[-1]
+        assert "Retry the software update after resolving the cause." in lines[-1]

@@ -198,6 +198,7 @@ def slow_suites(monkeypatch):
     ("claudlobby/_runtime_scripts/keepalive.sh", {_case("test_supervisor_lifecycle.sh")}, {_case("test_bot_conf_get.sh"), "tests/test_boot_capture.py"}),
     ("claudlobby/_runtime_scripts/tg-post.sh", {_case("test_tg_post.sh"), "tests/test_alert_recipient.py"}, {_case("test_alert_recipient.sh")}),
     ("tests/fixtures/pane-states/predraw-empty.txt", {_case("test_pane_send_verified.sh")}, {_case("test_supervisor_lifecycle.sh")}),
+    ("tests/pane_send_setup.sh", {_case("test_pane_send_box.sh"), _case("test_pane_send_verified.sh")}, {_case("test_supervisor_lifecycle.sh")}),
 ])
 def test_the_slow_shell_suites_that_name_a_changed_file_run(slow_suites, path, some, others):
     found = _slow_of("bin/changelog.py", path)

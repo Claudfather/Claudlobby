@@ -10,14 +10,14 @@ import re
 import shlex
 import subprocess
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
 import claudlobby.doctor as doctor_module
-from claudlobby.claudron_compat import COMPAT_FLOOR
+from claudlobby.claudron_compat import COMPAT_FLOOR, VaultMigrationState
 from claudlobby.config import load_fleet
 from claudlobby.doctor import (
     DoctorReport,
@@ -751,6 +751,241 @@ class TestCheckClaudron:
         head, kept = (subprocess.run(["git", "-C", str(vault), "rev-parse", name], capture_output=True, text=True,
                                      check=True).stdout for name in ("HEAD", "kept"))
         assert kept == head
+
+    @staticmethod
+    def _sync_record(vault: Path, *, state="ok", tried=None, worked=None, drop=(), **odd) -> None:
+        """`.claudron/sync.json` as Claudron's `_journal_write` leaves it, the times given as ages."""
+        def at(age):
+            return (datetime.now(timezone.utc) - age).isoformat()
+
+        record = {"last_attempt_at": at(tried), "last_state": state}
+        if worked is not None:
+            record["last_ok_at"] = at(worked)
+        record = {name: value for name, value in {**record, **odd}.items() if name not in drop}
+        (vault / ".claudron").mkdir(exist_ok=True)
+        (vault / ".claudron" / "sync.json").write_text(json.dumps(record, indent=2) + "\n")
+
+    def _tracking(self, place: Path) -> Path:
+        """A vault whose branch has an upstream, with nothing left to push: only the record can make its line warn."""
+        vault = self._vault(place, git=True)
+        subprocess.run(["bash", "-ec", "git branch up; git branch -q --set-upstream-to=up"], cwd=vault, check=True)
+        return vault
+
+    def _loop(self, doctor_fleet, tmp_path, monkeypatch, vault: Path):
+        """The vault's line, from a run that starts no sync itself."""
+        root, _fleet, paths = doctor_fleet
+        calls = tmp_path / "calls"
+        self._stub_cli(tmp_path, monkeypatch, body=f'#!/bin/sh\necho "$1" >> {shlex.quote(str(calls))}\nexit 0\n')
+        report = DoctorReport()
+        check_claudron(self._wire(root, vault), paths, report)
+        assert "status" in calls.read_text().split() and "sync" not in calls.read_text().split()
+        assert not report.has_failures
+        return [c for c in report.checks if c.name == "claudron-loop"][0]
+
+    TRIED, WORKED = timedelta(hours=2, minutes=5, seconds=10), timedelta(days=3, hours=4, seconds=10)
+
+    @pytest.mark.parametrize("worked, then", [
+        (WORKED, "the last recorded as ok was 3d4h ago"), (None, "and none is recorded as ok")], ids=["once-ok", "never-ok"])
+    def test_loop_evidence_says_first_that_the_last_sync_reported_a_problem(
+        self, doctor_fleet, tmp_path, monkeypatch, worked, then
+    ):
+        vault = self._tracking(tmp_path / "my notes")
+        self._sync_record(vault, state="refused", tried=self.TRIED, worked=worked)
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "warn"
+        assert loop.detail.startswith(
+            f"{vault}: the last try to sync the notes reported a problem 2h05m ago, {then} — `")
+        command, rest = loop.detail.split("`")[1:3]
+        assert shlex.split(command) == ["claudron", "sync", "--vault", str(vault)]
+        assert rest.startswith(" tries again, which commits and pushes, and names what is still wrong; last commit ")
+        assert "; in sync with upstream; " in rest
+
+    def test_loop_evidence_without_an_upstream_gives_the_last_try_as_a_fact(self, doctor_fleet, tmp_path, monkeypatch):
+        """Each sync reports a problem there, and notes kept on one computer are no fault: no warning, no command."""
+        vault = self._vault(tmp_path, git=True)
+        self._sync_record(vault, state="refused", tried=self.TRIED)
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "pass"
+        assert loop.detail.startswith(f"{vault}: the last try to sync the notes reported a problem 2h05m ago, "
+                                      "and none is recorded as ok; last commit ")
+        assert "; no upstream — pushes are not configured; " in loop.detail and "claudron sync" not in loop.detail
+
+    def test_loop_evidence_off_the_branch_names_the_way_back_and_no_sync(self, doctor_fleet, tmp_path, monkeypatch):
+        vault = self._vault(tmp_path, git=True)
+        subprocess.run(["git", "-C", str(vault), "checkout", "-q", "--detach"], check=True)
+        self._sync_record(vault, state="refused", tried=self.TRIED, worked=self.WORKED)
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "warn"
+        assert "the last recorded as ok was 3d4h ago; last commit " in loop.detail
+        assert "HEAD is detached" in loop.detail and "claudron sync" not in loop.detail
+
+    def test_loop_evidence_gives_the_age_of_a_sync_recorded_as_ok(self, doctor_fleet, tmp_path, monkeypatch):
+        """However old it is: an old one can mean that nobody wrote."""
+        vault = self._tracking(tmp_path)
+        self._sync_record(vault, tried=self.WORKED, worked=self.WORKED)
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "pass"
+        assert loop.detail.startswith(f"{vault}: the last sync was recorded as ok 3d4h ago; last commit ")
+
+    def test_loop_evidence_without_a_record_of_a_sync_says_so(self, doctor_fleet, tmp_path, monkeypatch):
+        vault = self._tracking(tmp_path)
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "pass"
+        assert loop.detail.startswith(f"{vault}: no sync is on record here; last commit ")
+
+    @pytest.mark.parametrize("odd", [
+        {"drop": ("last_state",)}, {"drop": ("last_attempt_at",)}, {"last_state": "later"}, {"last_state": None},
+        {"last_attempt_at": "yesterday"}, {"last_attempt_at": 12}, {"last_attempt_at": "2026-01-02T03:04:05"},
+        {"last_ok_at": "yesterday"}, {"last_ok_at": None}, "", "[]", "[" * 9999, b"\xff",
+    ], ids=["no-state", "no-time", "other-state", "null-state", "time-is-a-word", "time-is-a-number", "time-without-a-zone",
+            "ok-time-is-a-word", "ok-time-is-null", "empty", "a-list", "too-deep", "not-text"])
+    def test_loop_evidence_says_that_it_cannot_read_an_odd_record(self, doctor_fleet, tmp_path, monkeypatch, odd):
+        vault = self._tracking(tmp_path)
+        if isinstance(odd, dict):
+            self._sync_record(vault, **{"state": "refused", "tried": self.TRIED, **odd})
+        else:
+            (vault / ".claudron").mkdir()
+            (vault / ".claudron" / "sync.json").write_bytes(odd if isinstance(odd, bytes) else odd.encode())
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "pass"
+        assert loop.detail.startswith(f"{vault}: the record of the last sync cannot be read; last commit ")
+
+    @pytest.mark.parametrize("put", [os.mkdir, os.mkfifo, lambda note: note.symlink_to(os.devnull)],
+                             ids=["a-folder", "a-pipe", "a-link-to-a-device"])
+    def test_loop_evidence_reads_the_record_only_where_it_is_a_plain_file(self, doctor_fleet, tmp_path, monkeypatch, put):
+        vault = self._tracking(tmp_path)
+        (vault / ".claudron").mkdir()
+        note = vault / ".claudron" / "sync.json"
+        put(note)
+        real = Path.open
+
+        def watched(path, *args, **kwargs):
+            assert path != note, "the record was opened"
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", watched)  # `read_text` and `read_bytes` go through it
+        loop = self._loop(doctor_fleet, tmp_path, monkeypatch, vault)
+        assert loop.status == "pass"
+        assert loop.detail.startswith(f"{vault}: the record of the last sync cannot be read; last commit ")
+
+    #: The `git` part of `claudron doctor --json` for a vault with three changes, and for one left on a side branch.
+    WAITING = {"state": "dirty", "branch": "main", "default_branch": "main", "uncommitted": 3,
+               "uncommitted_oldest_age_s": 2 * 86400 + 3 * 3600}
+    ASIDE = {**WAITING, "state": "side-branch", "branch": "side", "default_branch": "trunk"}
+
+    def _told(self, doctor_fleet, tmp_path, monkeypatch, vault: Path, git):
+        """The vault's line when the engine answers `git` about its repository."""
+        root, _fleet, paths = doctor_fleet
+        self._stub_cli(tmp_path, monkeypatch, body="#!/bin/sh\nexit 0\n")
+        report = DoctorReport()
+        check_claudron(self._wire(root, vault), paths, report,
+                       migration_reader=lambda _vault: VaultMigrationState("ok", (), 3, 3, "", git=git))
+        assert not report.has_failures
+        return [c for c in report.checks if c.name == "claudron-loop"][0]
+
+    def _aside(self, place: Path, then: str = "") -> Path:
+        """A vault on the branch `side`, whose remote's own branch is `trunk`."""
+        vault = self._vault(place, git=True)
+        subprocess.run(["bash", "-ec", "git branch -m trunk; git init -q --bare ../notes.git; "
+                        "git remote add origin ../notes.git; git push -qu origin trunk; git switch -qc side; " + then],
+                       cwd=vault, check=True)
+        return vault
+
+    @pytest.mark.parametrize("count, said", [
+        (3, "3 changes are in no commit, the oldest file is dated 2d3h ago"),
+        (1, "1 change is in no commit, the file is dated 2d3h ago")], ids=["three", "one"])
+    @pytest.mark.parametrize("state, does", [
+        ("dirty", "commits what it may, pushes, and names what a person commits with git"),
+        ("stale-lock", "commits what it may, pushes, and names what a person commits with git"),
+        ("merge", "names what is in the way")], ids=["ready", "old-lock", "in-a-merge"])
+    def test_loop_evidence_says_that_changes_wait(self, doctor_fleet, tmp_path, monkeypatch, count, said, state, does):
+        vault = self._tracking(tmp_path / "my notes")
+        self._sync_record(vault, tried=self.WORKED, worked=self.WORKED)
+        loop = self._told(doctor_fleet, tmp_path, monkeypatch, vault,
+                          {**self.WAITING, "uncommitted": count, "state": state})
+        assert loop.status == "warn"
+        assert loop.detail.startswith(f"{vault}: the last sync was recorded as ok 3d4h ago; {said} — `")
+        command, rest = loop.detail.split("`")[1:3]
+        assert shlex.split(command) == ["claudron", "sync", "--vault", str(vault)]
+        assert rest.startswith(f" {does}; last commit ")
+
+    def test_loop_evidence_names_the_command_once_after_a_problem(self, doctor_fleet, tmp_path, monkeypatch):
+        vault = self._tracking(tmp_path)
+        self._sync_record(vault, state="refused", tried=self.TRIED, worked=self.WORKED)
+        loop = self._told(doctor_fleet, tmp_path, monkeypatch, vault, self.WAITING)
+        assert loop.status == "warn" and loop.detail.count("claudron sync") == 1
+        assert ("and names what is still wrong; 3 changes are in no commit, the oldest file is dated 2d3h ago; last commit "
+                in loop.detail)
+
+    def test_loop_evidence_leaves_a_day_to_whoever_is_writing(self, doctor_fleet, tmp_path, monkeypatch):
+        vault = self._tracking(tmp_path)
+        now, soon = (self._told(doctor_fleet, tmp_path, monkeypatch, vault, {**self.WAITING, "uncommitted_oldest_age_s": age})
+                     for age in (86400, 86399))
+        assert now.status == "warn" and "the oldest file is dated 1d0h ago" in now.detail
+        assert soon.status == "pass" and "in no commit" not in soon.detail
+
+    def test_loop_evidence_gives_the_number_alone_where_no_age_is_known(self, doctor_fleet, tmp_path, monkeypatch):
+        vault = self._tracking(tmp_path)
+        loop = self._told(doctor_fleet, tmp_path, monkeypatch, vault, {**self.WAITING, "uncommitted_oldest_age_s": None})
+        assert loop.status == "pass"
+        assert "; 3 changes are in no commit; last commit " in loop.detail and "claudron sync" not in loop.detail
+
+    @pytest.mark.parametrize("name, values", [
+        ("uncommitted", (0, None, "3", True, 2.5, [3])), ("uncommitted_oldest_age_s", ("old", True, 2.5, [9])),
+        ("state", (None, 5))])
+    def test_loop_evidence_stays_as_it_is_for_an_answer_it_does_not_know(
+        self, doctor_fleet, tmp_path, monkeypatch, name, values
+    ):
+        vault = self._tracking(tmp_path)
+        without = {key: value for key, value in self.WAITING.items() if key != name}
+        as_before = self._told(doctor_fleet, tmp_path, monkeypatch, vault, None)
+        assert as_before.status == "pass"
+        for git in ({}, without, *({**without, name: value} for value in values)):
+            assert self._told(doctor_fleet, tmp_path, monkeypatch, vault, git) == as_before
+
+    @pytest.mark.parametrize("then", ["", "git checkout -q --detach"], ids=["no-upstream", "detached"])
+    def test_loop_evidence_says_nothing_of_changes_without_an_upstream(self, doctor_fleet, tmp_path, monkeypatch, then):
+        vault = self._vault(tmp_path, git=True)
+        subprocess.run(["bash", "-ec", then], cwd=vault, check=True)
+        assert (self._told(doctor_fleet, tmp_path, monkeypatch, vault, self.WAITING)
+                == self._told(doctor_fleet, tmp_path, monkeypatch, vault, None))
+
+    @pytest.mark.parametrize("then", ["", "git branch -qD trunk", "git push -qu origin side"],
+                             ids=["as-left", "trunk-only-on-the-remote", "with-its-own-upstream"])
+    def test_loop_evidence_names_the_way_back_from_a_side_branch(self, doctor_fleet, tmp_path, monkeypatch, then):
+        vault = self._aside(tmp_path / "my notes", then)
+        self._sync_record(vault, state="refused", tried=self.TRIED, worked=self.WORKED)
+        loop = self._told(doctor_fleet, tmp_path, monkeypatch, vault, self.ASIDE)
+        assert loop.status == "warn"
+        assert ("the last recorded as ok was 3d4h ago; the vault is on branch `side`, not on `trunk`, so `claudron sync` "
+                "refuses — a person goes back with `") in loop.detail
+        assert ("`, unless a changed file is in the way (what was committed on `side` stays there); last commit "
+                in loop.detail)
+        assert "in no commit" not in loop.detail and "pushes are not configured" not in loop.detail
+        back = loop.detail.split("goes back with `")[1].split("`")[0]
+        subprocess.run(shlex.split(back), check=True, capture_output=True)
+        assert subprocess.run(["git", "-C", str(vault), "branch", "--show-current"], capture_output=True, text=True,
+                              check=True).stdout == "trunk\n"
+
+    @pytest.mark.parametrize("home, said", [
+        (None, "the vault is on branch `side`, and which one it syncs on is not known, so `claudron sync` refuses"),
+        ("main", "the vault is on branch `side`, not on `main`, so `claudron sync` refuses")], ids=["not-known", "not-there"])
+    def test_loop_evidence_names_no_way_back_that_fails(self, doctor_fleet, tmp_path, monkeypatch, home, said):
+        vault = self._aside(tmp_path)
+        loop = self._told(doctor_fleet, tmp_path, monkeypatch, vault, {**self.ASIDE, "default_branch": home})
+        assert loop.status == "warn" and f"; {said}; last commit " in loop.detail
+
+    def test_loop_evidence_says_nothing_of_a_side_branch_it_cannot_tell(self, doctor_fleet, tmp_path, monkeypatch):
+        """Notes kept on one computer have no remote, and Git's own settings can name another branch there."""
+        vault = self._aside(tmp_path)
+        without = {key: value for key, value in self.ASIDE.items() if key != "default_branch"}
+        as_before = self._told(doctor_fleet, tmp_path, monkeypatch, vault, None)
+        for git in (without, {**without, "default_branch": 5}, {**self.ASIDE, "branch": None},
+                    {**self.ASIDE, "state": ["side-branch"]}):
+            assert self._told(doctor_fleet, tmp_path, monkeypatch, vault, git) == as_before
+        subprocess.run(["git", "-C", str(vault), "remote", "remove", "origin"], check=True)
+        assert self._told(doctor_fleet, tmp_path, monkeypatch, vault, self.ASIDE) == as_before
+        assert as_before.status == "pass" and "; no upstream — pushes are not configured; " in as_before.detail
 
     def test_loop_evidence_warns_when_the_vault_is_absent(
         self, doctor_fleet, tmp_path, monkeypatch

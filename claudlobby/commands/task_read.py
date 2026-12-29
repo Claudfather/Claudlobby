@@ -73,6 +73,108 @@ def _assignment_show_data(view) -> dict:
             "events": _event_ledger(view.task)}
 
 
+def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
+    """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
+
+    Who reads "nobody" where an open task waits for somebody, "unknown" where the task is unresolved, so that
+    the record does not say, and "—" where it is finished.
+
+    Times are written as `host job status` writes them, in this computer's zone. A deadline is late at ``moment``,
+    the time `--as-of` asks about, or else now.
+    """
+    import json
+    from datetime import datetime, timezone
+
+    from ..plain_words import local_zone, when
+    from ..plane.time import instant_key
+
+    names = {uid: name for name, uid in bots.items()}
+    unnamed = sorted({task.current_assignment.assignee_uid for task in tasks if task.current_assignment} - set(names))
+    if unnamed:  # a person, or a bot that is no longer on the team
+        names.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM "
+                                  "json_each(?))", (json.dumps(unnamed),)).fetchall())
+    try:
+        zone = local_zone()
+    except (OSError, ValueError):
+        zone = timezone.utc
+    now = instant_key(moment or datetime.now(timezone.utc).isoformat())
+
+    def clock(recorded: str) -> str:
+        key = instant_key(recorded)
+        if key:
+            try:
+                return when(datetime.fromisoformat(key.replace("Z", "+00:00")), zone)
+            except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
+                pass
+        return visible(recorded)
+
+    lines = []
+    for task in tasks:
+        held = task.current_assignment
+        who = "unknown" if task.state is None else "nobody" if task.open else "—"
+        since = due = "—"
+        if held:
+            who = visible(names.get(held.assignee_uid, held.assignee_uid))
+            since = clock(held.occurred_at)
+            if held.expected_by is not None:
+                key = instant_key(held.expected_by)
+                due = clock(held.expected_by) + (" late" if key and key <= now else "")
+        lines.append("\t".join((task.task_id, task.state or "unresolved", who, f"since {since}", f"due {due}",
+                                visible(task.title))))
+    return tuple(lines)
+
+
+def _landed(pulls: list[dict]) -> str:
+    """What a task's pull requests say together: "merged", "not_merged" or "not_known".
+
+    One that is still open is work that waits, so the task isn't merged, whatever the others say. One that GitHub says
+    nothing about could be such work, so the task isn't known. One closed without merging was given up or replaced and
+    holds nothing up, but it takes a merged one beside it.
+    """
+    states = {pull["state"] for pull in pulls}
+    if "open" in states:
+        return "not_merged"
+    if "unknown" in states:
+        return "not_known"
+    return "merged" if "merged" in states else "not_merged"
+
+
+def _keep_merged(data: dict, tasks, lines: tuple[str, ...], pr_urls: dict[str, list[str]]) -> tuple[str, ...]:
+    """Ask GitHub about the pull requests of a page of open *tasks*, whose links are *pr_urls* by task ID, and leave
+    only the merged tasks in *data*. Returns the lines to print.
+
+    A merged task's line is the one of *lines* and its pull requests. One that isn't known begins with "not known"
+    instead of its ID, so that no reader of the IDs takes it for a merged one.
+    """
+    from ..review_queries import fetch_pr_outcomes, pr_key
+
+    asked = fetch_pr_outcomes([url for urls in pr_urls.values() for url in urls])
+    outcomes = {pr_key(pull["url"]): pull for pull in asked}
+    found = {"merged": [], "not_merged": [], "not_known": []}
+    for task, line in zip(tasks, lines):
+        pulls = [outcomes[key] for key in dict.fromkeys(map(pr_key, pr_urls[task.task_id]))]
+        if pulls:
+            states = ", ".join(f"{visible(pull['url'])} {_PR_STATE_LABELS.get(pull['state'], pull['state'])}"
+                               for pull in pulls)
+            found[_landed(pulls)].append((task, pulls, f"{line}\t{states}"))
+
+    data.update(_task_page([task for task, _, _ in found["merged"]]))
+    for item, (_, pulls, _) in zip(data["items"], found["merged"]):
+        item["pull_requests"] = pulls
+    data["not_known"] = [{"task_id": task.task_id, "title": task.title, "pull_requests": pulls}
+                         for task, pulls, _ in found["not_known"]]
+    counts = {answer: len(rows) for answer, rows in found.items()}
+    asked_about = sum(counts.values())
+    data["checked"] = {"tasks": len(tasks), "with_pull_requests": asked_about, **counts}
+
+    summary = f"Tasks on this page: {len(tasks)}. With a pull request: {asked_about}"
+    if asked_about:
+        summary += ", of them " + ", ".join(f"{count} {answer.replace('_', ' ')}" for answer, count in counts.items())
+    summary += ". The list goes on: --cursor continues it." if data["next_cursor"] else ". This is the last page."
+    return (*(line for _, _, line in found["merged"]), *(f"not known\t{line}" for _, _, line in found["not_known"]),
+            summary)
+
+
 def _read(args) -> CommandOutput:
     from ..active_config import ActivationError
     from ..activation_identity import read_current_identity_bindings
@@ -125,6 +227,12 @@ def _read(args) -> CommandOutput:
             require_current_schema(conn)
             if args.public_command == "task.list" and args.since is not None and args.as_of is not None:
                 raise CommandFailure("invalid_argument", "--as-of and --since can't be used together")
+            if args.public_command == "task.list" and args.merged:
+                for given, other in ((args.since is not None, "--since"), (args.as_of is not None, "--as-of"),
+                                     (args.state in ("completed", "failed", "cancelled", "all"),
+                                      f"--state {args.state}")):
+                    if given:
+                        raise CommandFailure("invalid_argument", f"--merged and {other} can't be used together")
             if args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
                 from ..review_queries import checkers
@@ -154,9 +262,12 @@ def _read(args) -> CommandOutput:
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}
                 if moment is not None:
                     data.update(as_of=moment, record_starts=record_starts)
-                lines = tuple(f"{item.task_id}\t{item.state or 'unresolved'}\t{visible(item.title)}"
-                              for item in page.items)
-                if page.next_cursor:
+                lines = _list_lines(conn, page.items, bindings["bots"], moment)
+                if args.merged:
+                    from ..review_queries import task_report_pr_urls
+                    pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
+                               for task in page.items}
+                elif page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
                 from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
@@ -194,6 +305,10 @@ def _read(args) -> CommandOutput:
             data["pull_requests"] = outcomes
             lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
                            for pr in outcomes)
+        elif args.public_command == "task.list" and args.merged:
+            lines = _keep_merged(data, page.items, lines, pr_urls)
+            if page.next_cursor:
+                lines += (f"next_cursor: {page.next_cursor}",)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active task selection changed during read")
         data.update(selected.provenance)

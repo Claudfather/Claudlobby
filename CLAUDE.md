@@ -110,7 +110,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `bot-vitals.sh` — Pre/PostToolUse hook: records tool calls
 - `turn-marker.sh` — UserPromptSubmit/Stop/StopFailure hook: stamps when input last arrived and when the turn ended
 - `tail-fleet.sh` — tail and grep every bot's logs
-- `disk-monitor.sh` — daily disk check; FLEET ALERT past threshold
+- `disk-monitor.sh` — hourly disk check; FLEET ALERT past threshold, once an episode
 - `fleet-memory-check.sh` — daily fleet RSS vs available RAM; FLEET ALERT past the reserve floor
 - `memory-thrash.py` — the per-minute probe's swap thrash rule: one FLEET ALERT an episode, naming the largest bots
 - `host-health-check.sh` — alert on Pi under-voltage/throttling and SD/MMC storage stalls

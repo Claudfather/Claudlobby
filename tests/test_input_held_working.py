@@ -48,7 +48,7 @@ def _first(r) -> int:
 
 
 def _tall_box() -> str:
-    """A box taller than the pane, in the shape tests/test_pane_send_verified.sh
+    """A box taller than the pane, in the shape tests/test_pane_send_box.sh
     measured (#2669): its top, prompt line included, is gone, and what stays in
     view is its last lines, its bottom rule and the footer."""
     lines = [f"  line {i} of a message taller than the pane" for i in range(9, 30)]

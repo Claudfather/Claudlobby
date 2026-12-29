@@ -1166,6 +1166,8 @@ def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
 
 #: A hook degradation older than this is history, not a live symptom.
 _LOOP_DEGRADATION_WINDOW_DAYS = 7
+#: Changes in the vault that no commit holds warn from here on. Until then somebody may still be writing.
+_WAITING_CHANGES_AFTER_S = 24 * 3600
 
 
 def _run(argv: list[str], timeout: float = 10.0) -> tuple[int, str]:
@@ -1258,11 +1260,93 @@ def _why_uncounted(root: Path) -> tuple[str, bool]:
             f" Then a bot reports it, and a person goes back to a branch with `{at} switch BRANCH`"), True
 
 
-def _loop_evidence(vault: str) -> tuple[str, str]:
+def _last_sync(root: Path) -> tuple[str, bool]:
+    """How the last try to sync this vault ended, and whether it reported a problem.
+
+    `claudron sync` notes in `.claudron/sync.json` how a try ended: its time, `ok` or `refused`, and the time
+    of the last `ok`. It notes `refused` whenever it had a problem to report, also when the notes went through,
+    so the line says no more than that. A push that gets no answer in time leaves no note, and the one before
+    it stands. `claudron sync --check` tells neither the last try nor the reason.
+
+    The note is read only where it is a plain file, as `hooks.log` is.
+    """
+    from .uptime import _fmt_duration
+
+    def ago(stamp: str) -> str:
+        return _fmt_duration(max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds()))
+
+    note = root / ".claudron" / "sync.json"
+    try:
+        record = json.loads(note.read_text(encoding="utf-8")) if stat.S_ISREG(note.stat().st_mode) else {}
+        state, tried = record["last_state"], ago(record["last_attempt_at"])
+        worked = ago(record["last_ok_at"]) if "last_ok_at" in record else None
+    except (FileNotFoundError, NotADirectoryError):
+        return "no sync is on record here", False
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        state = None
+    if state == "ok":
+        return f"the last sync was recorded as ok {tried} ago", False
+    if state != "refused":
+        return "the record of the last sync cannot be read", False
+    return (f"the last try to sync the notes reported a problem {tried} ago, "
+            + (f"the last recorded as ok was {worked} ago" if worked else "and none is recorded as ok")), True
+
+
+def _waiting_changes(git: dict) -> tuple[str, bool]:
+    """What no commit holds yet, by the engine's count and its age of the oldest file, and whether that is too long.
+
+    Without an age, as for a deleted note, the count stands alone. An answer in another form says nothing.
+    """
+    from .uptime import _fmt_duration
+
+    count, age = git.get("uncommitted"), git.get("uncommitted_oldest_age_s", "")
+    if type(count) is not int or count < 1 or not (age is None or type(age) is int) or not isinstance(git.get("state"), str):
+        return "", False
+    said = "1 change is in no commit" if count == 1 else f"{count} changes are in no commit"
+    if age is None:
+        return said, False
+    if age < _WAITING_CHANGES_AFTER_S:
+        return "", False
+    return f"{said}, the {'file' if count == 1 else 'oldest file'} is dated {_fmt_duration(age)} ago", True
+
+
+def _side_branch(root: Path, git: dict) -> str | None:
+    """That the vault stands on another branch than the one it syncs on, where `claudron sync` refuses, and the way back.
+
+    The engine takes the name of that branch from the remote, else from Git's settings on this computer. Those can
+    name one that the vault does not have, so the way back is given only for a branch that is there, and a vault
+    without a remote gets nothing: its notes are kept on one computer, on whichever branch.
+    """
+    branch, home = git.get("branch"), git.get("default_branch", 0)
+    if git.get("state") != "side-branch" or not isinstance(branch, str) or not (home is None or isinstance(home, str)):
+        return None
+    at = ["git", "-C", str(root)]
+    refs = set(_run([*at, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"], 5.0)[1].split())
+    if not any(ref.startswith("refs/remotes/") for ref in refs):
+        return None
+    if home is None:
+        return f"the vault is on branch `{branch}`, and which one it syncs on is not known, so `claudron sync` refuses"
+    said = f"the vault is on branch `{branch}`, not on `{home}`, so `claudron sync` refuses"
+    if refs.isdisjoint((f"refs/heads/{home}", f"refs/remotes/origin/{home}")):
+        return said
+    return (f"{said} — a person goes back with `{shlex.join([*at, 'switch', home])}`, unless a changed file is in the way"
+            f" (what was committed on `{branch}` stays there)")
+
+
+def _loop_evidence(vault: str, git: dict | None = None) -> tuple[str, str]:
     """Loop-execution evidence for one vault: is a wired loop actually running?
 
-    Two independent signals, neither of which needs the network:
+    Independent signals, none of which needs the network:
 
+    * **the last sync** — what the engine noted of it (`_last_sync`). It comes
+      first. A problem warns, with the command that tries again, where the
+      branch has an upstream. Elsewhere `_why_uncounted` says why and sets the
+      level: off its branch the way back, and without an upstream no warning,
+      since notes kept on one computer have none.
+    * **the engine's account of the repository** — `git`, from `claudron doctor`.
+      Changes that no commit holds (`_waiting_changes`), and a vault left on a
+      side branch (`_side_branch`). Without an answer the line says nothing of
+      them; the engine's own row says why there is none.
     * **git** — SessionEnd pushes. Commits piling up unpushed is the silent
       push-loss symptom the program's risk table names; a stale HEAD is a loop
       that stopped capturing.
@@ -1281,6 +1365,9 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
     if rc != 0:
         bits.append("not a git repo — no sync evidence")
     else:
+        last_sync, trouble = _last_sync(root)
+        git = git or {}
+        side = _side_branch(root, git)
         rc, out = _run(["git", "-C", str(root), "log", "-1", "--format=%cI"], 5.0)
         bits.append(
             f"last commit {out.strip()}"
@@ -1291,13 +1378,31 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
             ["git", "-C", str(root), "rev-list", "--count", "@{upstream}..HEAD"], 5.0
         )
         if rc != 0:
-            why, degraded = _why_uncounted(root)
-            bits.append(why)
+            if side is None:
+                why, degraded = _why_uncounted(root)
+                bits.append(why)
         elif out.strip() not in ("0", ""):
             bits.append(f"{out.strip()} commit(s) unpushed")
             degraded = True
         else:
             bits.append("in sync with upstream")
+        first = [last_sync]
+        if side is not None:
+            first.append(side)
+            degraded = True
+        elif rc == 0:
+            waiting, too_long = _waiting_changes(git)
+            sync = f" — `{shlex.join(['claudron', 'sync', '--vault', str(root)])}`"
+            if trouble:
+                first[0] += f"{sync} tries again, which commits and pushes, and names what is still wrong"
+            elif too_long:
+                # An open merge, for one, makes a sync refuse before it writes anything.
+                waiting += sync + (" commits what it may, pushes, and names what a person commits with git"
+                                   if git["state"] in ("dirty", "stale-lock") else " names what is in the way")
+            if waiting:
+                first.append(waiting)
+            degraded = degraded or trouble or too_long
+        bits[:0] = first
 
     log_path = root / ".claudron" / "hooks.log"
     if not log_path.is_file():
@@ -1376,12 +1481,13 @@ def check_claudron(
         report.add(f"claudron-floor: {cap.feature}", status, detail)
 
     for vault in sorted(set(wired.values())):
-        status, detail = _loop_evidence(vault)
-        report.add("claudron-loop", status, detail)
         # A vault this host does not hold is the loop row's to report; the
         # engine is only asked about one it can reach.
-        if cli_present and Path(vault).expanduser().is_dir():
-            for row in _claudron_doctor(vault, migration_reader(vault)):
+        state = migration_reader(vault) if cli_present and Path(vault).expanduser().is_dir() else None
+        status, detail = _loop_evidence(vault, state.git if state else None)
+        report.add("claudron-loop", status, detail)
+        if state:
+            for row in _claudron_doctor(vault, state):
                 report.add(*row)
 
 

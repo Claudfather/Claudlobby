@@ -202,7 +202,7 @@ def start_unread(tmp_path, bot, *, at_wait=":", stand_in=""):
     r = shell(tmp_path, bot, f"""set -euo pipefail; true
         {ERRORS} install_error_trap "$2"
         sleep() {{ echo >> "$HOME/naps"; {at_wait}; }}; ts_iso() {{ echo t; }}
-        emit_fleet_event() {{ echo "$1 $3"; }}; emit_failure_alert() {{ echo "alert $2: $3"; }}
+        emit_fleet_event() {{ echo "$1 $3"; }}; emit_failure_alert() {{ echo "alert $2: $3 | ${{*:4}}"; }}
         {stand_in}
         trap 'echo "ended $?"; exit 0' EXIT
         BOT_DIR=$2 BOT_ID=b1 BOT_NAME=b1 TMUX_SESSION=b1 TMUX_SOCKET=b1 LIB_DIR=$2/none LOG=$2/logs/startup.log
@@ -223,7 +223,7 @@ AT = 'n=$(($(wc -l < "$HOME/naps")))'
 def unread_alert(prompts):
     return (f"alert start_pane_unreadable: b1 was started, but its screen could not be read, so the start did not send "
             f"{prompts}. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty "
-            "prompt, write to the bot.")
+            "prompt, write to the bot. | b1")
 
 
 @pytest.mark.parametrize("at_wait", [":", f'{AT}; [ $n != 2 ] || touch "$HOME/gone"; [ $n != 3 ] || rm "$HOME/gone"'],

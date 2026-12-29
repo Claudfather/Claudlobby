@@ -40,7 +40,26 @@ def _config_field(key, bot):
     return scope, field
 
 
+def _unread(fleet, bot):
+    """The sentence for what explain would read of a bot's own lines and can't, or None."""
+    from dataclasses import replace
+
+    from ..path_audit import settings_without_text
+
+    for one in [fleet.bots[bot]] if bot else fleet.bots.values():
+        if one.env_refusal:
+            return one.env_refusal
+    if bot:
+        # A secret file's path is joined to a folder, so one that holds something and is no text ends the read.
+        own = fleet.bots[bot]
+        joined = {name: path for name, path in own.secret_files.items() if path and not isinstance(path, str)}
+        for found in settings_without_text(replace(own, env={}, secret_files=joined)):
+            return f"bot '{found.bot_id}': {found.source} — {found.reason}: {found.shown}"
+    return None
+
+
 def dispatch(args) -> CommandOutput:
+    from ..config import NoMappingError
     from ..context import BotNotFoundError, generated_selectors, load_context, resolve_paths
     from ..env_register import ResolverUnavailable, build, exits_nonzero, format_report
     from .config_validation import _configuration_hint
@@ -64,6 +83,8 @@ def dispatch(args) -> CommandOutput:
     except yaml.YAMLError as exc:
         raise CommandFailure("conflict", "configuration or requested scope is invalid",
                              hint=_configuration_hint(paths, exc)) from exc
+    except NoMappingError as exc:
+        raise CommandFailure("conflict", str(exc)) from exc
     except ValueError as exc:
         raise CommandFailure("conflict", "configuration or requested scope is invalid",
                              hint=_configuration_hint(paths)) from exc
@@ -87,10 +108,16 @@ def dispatch(args) -> CommandOutput:
         origin = (f"role default ({declaration})" if source == "role_default"
                   else declaration or "built-in default")
         return CommandOutput(data, lines=(f"{key}: {state} from {origin}",))
+    if said := _unread(context.fleet, bot):
+        raise CommandFailure("conflict", said)
     try:
         register = build(context.fleet, paths, bot=bot, key=args.key)
     except KeyError as exc:
-        raise CommandFailure("not_found", "key is neither declared nor assigned in the resolved tiers") from exc
+        under = (context.merged_defaults or {}).get("env")
+        hint = ("defaults.env gives a bot nothing; put it under the bot's env:"
+                if isinstance(under, dict) and args.key in under else None)
+        raise CommandFailure("not_found", "key is neither declared nor assigned in the resolved tiers",
+                             hint=hint) from exc
     except ResolverUnavailable as exc:
         raise CommandFailure("unavailable", "environment tier resolver is unavailable",
                              hint="inspect claudlobby host env tiers --help") from exc
