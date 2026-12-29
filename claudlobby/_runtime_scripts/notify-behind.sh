@@ -44,6 +44,11 @@
 # compare the root with, and no organization to know its siblings by; the
 # notice says so (source_unknown).
 #
+# Where such a computer is linked to the website, the website offers its updates,
+# and only versions it knows itself. A command for a newer one would put the
+# computer ahead of it, so the log says who offers them and no notice about the
+# root goes out. The siblings are looked at as everywhere.
+#
 # Quiet-failure discipline: an offline host or a root with neither logs + exits 0,
 # leaving a script_error breadcrumb on the plane — a missed nudge is
 # low-urgency and must never become alert noise. One repo's failure never
@@ -103,6 +108,33 @@ print(remote, ref, sep="\n")
 PY
 }
 
+# website_offers_updates
+# Whether a website is linked to this computer: the newest owner grant is in
+# force (OwnerAccess.current_grant in plane/owner_access.py). `host owner status`
+# reads the same, but only from an operator shell, which a job is not. A link
+# that cannot be read counts as one: a missed notice costs less than a wrong one.
+website_offers_updates() {
+    local rc=0
+    python3 -I -S - "$CLAUDLOBBY_ROOT/state/plane/owner-access.db" <<'PY' || rc=$?
+import os
+import pathlib
+import sqlite3
+import sys
+
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(3)  # never linked
+try:
+    grants = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=5)
+    newest = grants.execute("SELECT active FROM grants ORDER BY revision DESC LIMIT 1").fetchone()
+except sqlite3.Error:
+    sys.exit(0)
+sys.exit(0 if newest and newest[0] else 3)
+PY
+    [ "$rc" -ne 3 ]
+}
+
 # prepared_checkout <folder>
 # Make a scratch checkout there to compare the installation with its source, and
 # print the source's branch it is compared with: the prepared one, or the default
@@ -117,6 +149,7 @@ prepared_checkout() {
     git init --quiet "$into" 2>>"$LOG" || return 1
     printf '%s\n' "$code/.git/objects" > "$into/.git/objects/info/alternates" || return 1
     git -C "$into" config remote.origin.url "$remote" || return 1
+    [ "$linked" = 0 ] || return 0 # no comparison: the address alone finds the siblings
     # What it has already, so that the fetch does not bring the whole history.
     git -C "$into" update-ref refs/running "$(git -C "$code" rev-parse --verify HEAD 2>/dev/null)" 2>>"$LOG" || return 1
     heads=$(with_timeout 120 git -C "$into" ls-remote --symref origin HEAD "refs/heads/$ref" 2>>"$LOG") || return 2
@@ -136,17 +169,26 @@ host="$(hostname || echo unknown-host)"
 source_root="$CLAUDLOBBY_ROOT"
 prepared="" # the branch a plain data folder is compared with
 unanswered=0
+linked=0
 if ! git -C "$CLAUDLOBBY_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     if [ -z "${CLAUDLOBBY_INSTALLATION:-}" ]; then
         log "SKIP — $CLAUDLOBBY_ROOT is not a git checkout"
         exit 0
     fi
     name=$(basename "$CLAUDLOBBY_ROOT")
+    if (trap - ERR; website_offers_updates 2>>"$LOG"); then
+        linked=1
+        log "[$name] the website offers this computer's updates — not compared here"
+        for _event in source_behind source_release_gap source_unknown; do currency_clear "$name" "$_event"; done
+    fi
     source_root="$_LC_TMPDIR/source/$name" # its last part is the name in every notice
     rc=0
     prepared=$(trap - ERR; prepared_checkout "$source_root") || rc=$?
     if [ "$rc" -eq 2 ]; then
         unanswered=1
+    elif [ "$rc" -ne 0 ] && [ "$linked" = 1 ]; then
+        log "[$name] SOURCE UNKNOWN (no usable preparation.json or src in $CLAUDLOBBY_INSTALLATION) — its siblings are not looked for"
+        exit 0
     elif [ "$rc" -ne 0 ]; then
         notify_currency "$name" "source_unknown" "unprepared" \
             "$name on $host: the record of the source this installation came from, or its own checkout, cannot be read, so newer versions of it and of the tools beside it are not looked for — inspect claudlobby --root $CLAUDLOBBY_ROOT host update status"
@@ -314,6 +356,7 @@ update_hint() {
 
 for repo in "${WATCHED[@]}"; do
     name=$(basename "$repo")
+    [ "$linked" = 0 ] || [ "$repo" != "$root_checkout" ] || continue
 
     if { [ "$unanswered" = 1 ] && [ "$repo" = "$root_checkout" ]; } \
             || ! with_timeout 120 git -C "$repo" fetch --quiet --tags origin 2>>"$LOG"; then
