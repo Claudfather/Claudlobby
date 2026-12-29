@@ -131,7 +131,7 @@ def timer(active, monkeypatch, capsys):  # noqa: F811
         look = _on_a_screen(screen, readable=readable)
 
         def pane(command, **options):
-            if CAPTURE not in command[4]:
+            if "box-v1" not in command[4]:
                 return subprocess.CompletedProcess(command, 0, b"repair-v1\tnot-held\t0\t-\n", b"")
             if run.sent:
                 run.looks.append(command[6:])
