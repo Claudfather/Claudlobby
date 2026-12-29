@@ -85,9 +85,10 @@ class StandIn:
 
     def says(self, state: dict) -> None:
         self._saves = state["state"] == "restarting"
-        self._said.write(json.dumps({"state": state, "is_done": state["state"] not in UNDER_WAY}).encode() + b"\n")
+        is_done, is_last = state["state"] not in UNDER_WAY, state["state"] in LAST
+        self._said.write(json.dumps({"state": state, "is_done": is_done, "is_last": is_last}).encode() + b"\n")
         self._said.flush()
-        if state["state"] in LAST:
+        if is_last:
             self.dies()
 
     def dies(self) -> None:

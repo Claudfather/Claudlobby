@@ -221,24 +221,30 @@ def test_an_update_that_begins_meanwhile_costs_nothing_that_was_taken_before(cre
     # A list that comes in just then is not kept. The page sends it again.
     assert held.go_through("paste", text=f"{KEY}=lin-made-up-another-0002") == {"state": "not_now", "before": found}
     update.unlink()
-    assert held.go_through("check", number=found["number"])["state"] == "checked"
+    checked = held.go_through("check", number=found["number"])
+    assert checked["state"] == "checked"
+    update.touch()
+    held.go_through("save", number=checked["number"])
+    os.kill(held.pid, signal.SIGKILL)
+    assert held.ended() == {"state": "lost", "may_be_saved": False, "before": checked}
 
 
 # --- when it ends -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("how", ["end", "stop", "SIGTERM", "SIGHUP", "SIGINT"])
+@pytest.mark.parametrize("how", ["end", "stop", "SIGTERM", "SIGHUP", "SIGINT", "SIGKILL"])
 @pytest.mark.parametrize("during", ["nothing", "check"])
 def test_it_ends_at_once_when_it_saves_nothing(start, how, during):
-    held = start()
+    """One that something else ended is lost, also between two steps: a page that got its last answer again would ask on."""
+    held, checked = start(), None
     if during == "check":
         held.process.ask("enter", values={KEY: NEW_KEY}, shown=[])
         held.began("check")
     else:
-        held.go_through("check", number=1)
+        checked = held.go_through("check", number=1)
     _tell(held, how)
-    state = held.ended()
-    assert state == {"state": "lost", "may_be_saved": False} if during == "check" else state["state"] == "checked"
+    lost = {"state": "lost", "may_be_saved": False}
+    assert held.ended() == (lost if checked is None else lost | {"before": checked} if how.startswith("SIG") else checked)
 
 
 def test_one_that_does_not_read_yet_ends_at_once_too(start, monkeypatch):

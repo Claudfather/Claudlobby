@@ -120,11 +120,13 @@ class KeyProcess:
             pass  # it has ended, or was told to, and `_listen` says so
 
     def _listen(self) -> None:
+        is_last = False
         with self._process.stdout as said:
             for line in said:
                 if not line.endswith(b"\n"):
                     break  # it was killed while it said this
                 told = json.loads(line)
+                is_last = told["is_last"]
                 with self._lock:
                     self._tell(told["state"])
                     if told["is_done"]:
@@ -136,6 +138,8 @@ class KeyProcess:
         with self._lock:
             if self._step:
                 self._tell({"state": "lost", "may_be_saved": self._step in SAVES})
+            elif not (self._is_ending or is_last):  # killed between two steps, and a page that asks for the next one has to hear it
+                self._tell({"state": "lost", "may_be_saved": False, "before": self._state.get("before", self._state)})
             self._step, self._is_ending, self._has_ended = None, True, True
         self.stop()
 
@@ -187,12 +191,13 @@ class _Work:
             try:
                 asked = json.loads(self._lines.get(timeout=FORGET_AFTER_S))
             except Empty:
-                self._say({"state": "forgotten", "before": window.state}, is_done=True)
+                self._say({"state": "forgotten", "before": window.state}, is_done=True, is_last=True)
                 break
             step = asked.pop("step")
             with self._lock:
                 self._is_saving = step in SAVES
-            self._say(self._take(partial(getattr(window, step), **asked), window), is_done=True)
+            state = self._take(partial(getattr(window, step), **asked), window)
+            self._say(state, is_done=True, is_last=window.is_done)
             with self._lock:
                 self._is_saving = False
         os._exit(0)
@@ -219,9 +224,10 @@ class _Work:
             if not self._is_saving:
                 os._exit(0)
 
-    def _say(self, state: dict, *, is_done: bool) -> None:
+    def _say(self, state: dict, *, is_done: bool, is_last: bool = False) -> None:
+        """Say how far a step is, or that it ``is_done``, and whether that ``is_last``: the process ends with it by itself."""
         try:
-            self._said.write(json.dumps({"state": state, "is_done": is_done}).encode() + b"\n")
+            self._said.write(json.dumps({"state": state, "is_done": is_done, "is_last": is_last}).encode() + b"\n")
             self._said.flush()
         except OSError:
             pass  # the service is gone, which `_listen` hears too

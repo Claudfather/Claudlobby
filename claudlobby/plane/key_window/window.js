@@ -435,7 +435,7 @@ let wish = {account: ACCOUNT, workflows: false}, its = null, isAnew = false;
 const LOOK_AGAIN_MS = 5000;
 const APP_IS_SAVED = "The App is saved. Open the window again to see how it stands.",
   KEY_IS_GONE = "The key of the new App was not saved, and it is gone with this window. GitHub gives it to nobody again. On the App’s page it can make another one.",
-  MAY_BE_THERE = "If an App is saved here, the window shows it when you open it again. Any other new one at GitHub for this team can’t be used here, and you can delete it there.";
+  MAY_BE_THERE = "Don’t delete an App at GitHub yet. If one is saved here, the window shows it when you open it again. Any other new one at GitHub for this team can’t be used here, and you can delete it then.";
 
 /** What came of it as far as the page knows. An App at GitHub without its key here is of no use, so that is never kept quiet. */
 function fateOfLink(state) {

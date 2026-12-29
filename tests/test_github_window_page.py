@@ -165,7 +165,7 @@ def test_a_return_that_is_loaded_again_asks_for_nothing_and_has_nobody_delete_th
         told = back([], link="", account="", token="", search=search, host=host)
         [view] = told["views"]
         assert told["asked"] == [] and told["address"] == "/key/return" and view["title"] == "This page opens once"
-        _says(view, "If an App is saved here, the window shows it when you open it again.", MAY_BE,
+        _says(view, "Don’t delete an App at GitHub yet. If one is saved here, the window shows it when you open it again.", MAY_BE,
               "To go on, run the command again." if host == HERE else "To go on, open the window for GitHub in the app again.")
         assert view["fields"] == {} and CODE not in json.dumps(view)
 
@@ -304,6 +304,17 @@ def test_a_process_that_slept_is_followed_by_another_one():
     # But a key that waited to be saved is gone with it, and that is said.
     told = back([UNSAVED, {"state": "forgotten", "before": UNSAVED}], {"press": "Save it again"})
     assert told["views"][1]["title"] == "It waited for 15 minutes"
+    _says(told["views"][1], "The key of the new App was not saved, and it is gone with this window.")
+
+
+def test_a_process_that_was_killed_is_told_and_a_press_begins_another_one():
+    lost = {"state": "lost", "may_be_saved": False}
+    told = there([HAS_ONE, WAITS, {**lost, "before": WAITS}, HAS_ONE, WAITS, "never"], {}, {}, {"press": "Try again"}, {})
+    assert [one["step"] for one in _steps(told)][:5] == ["open", "look", "look", "open", "look"]
+    assert told["views"][2]["title"] == "It stopped before the end" and told["views"][2]["waits"] == []
+    _says(told["views"][2], "The App is saved.")
+    assert told["views"][4]["title"] == "Choose its repositories"
+    told = back([UNSAVED, {**lost, "before": UNSAVED}], {"press": "Save it again"})
     _says(told["views"][1], "The key of the new App was not saved, and it is gone with this window.")
 
 
