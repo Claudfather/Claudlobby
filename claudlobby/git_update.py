@@ -7363,7 +7363,7 @@ def _show_settings(held, review):
     for gap in gaps or ():
         print(f"  {gap['fleet']}/{gap['bot']}  {gap['setting']}  "
               + ("new or changed" if gap["state"] == "new" else "in use already, not changed")
-              + (". Such flags can change how the bot starts, its permissions included" if gap["setting"] == "extra_flags" else "")
+              + (". It can change how the bot starts, its permissions included" if gap["can_change_start"] else "")
               + f". Read it in {gap['file']}.")
 
 
@@ -7473,7 +7473,8 @@ def _settings_cli(installation, argv, *, deciding):
                     return _command_result(args, "canary_required", 6,
                         "Verify the independent canary decision before continuing the original request.",
                         next_step="review_canary")
-        why = _redacted(_said(error))
+        folders = {"installation": str(installation.directory), "data_root": str(installation.data_root)}
+        why = _redacted(_short_paths(folders, _said(error)))
         return _command_result(args, "refused", 6, why, next_step="inspect", why=why)
 
 

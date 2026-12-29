@@ -290,8 +290,9 @@ def compare_settings(before, after, *, require_same=False):
 
 
 def _proven(group, choices, rows, gaps):
-    """A group's digest, or None when it has choices that nothing here can compare. Those are named in ``gaps``
-    (the render's `settings_gaps`): the bot, the setting, a digest of what is declared and the copy it still needs."""
+    """A group's digest, or None when it has choices that nothing here can compare. Those are named in ``gaps`` (the
+    render's `settings_gaps`): the bot, the setting, a digest of what is declared, the copy it still needs, and
+    whether it can bring other start options with it."""
     whole = _digest(_json(choices))
     if not rows:
         return whole
@@ -314,7 +315,8 @@ def open_settings(rendered, basis):
             fleet, _, bot = row[0].partition("/")
             manifest = Path(rendered.effects["fleet_manifests"][fleet])
             rows.append(dict(fleet=fleet, bot=bot, setting=row[1], file=str(manifest.relative_to(rendered.data_root)),
-                             state="published" if row[:3] in [was[:3] for was in published] else "new", copy=row[3]))
+                             state="published" if row[:3] in [was[:3] for was in published] else "new", copy=row[3],
+                             can_change_start=row[4]))
     return rows
 
 
@@ -346,7 +348,7 @@ def _connector_digest(paths, manifests, gaps, known=()):
                 if choice.how != "pinned" or [owner, f"connector {name}"] in known:
                     declared = [entry.command, list(entry.args), entry.as_of, entry.binary]
                     copy = launch.copy_label(choice.spec, entry.as_of) if choice.reason in launch.WARM_FIXES else None
-                    rows.append([owner, f"connector {name}", _digest(_json(declared)), copy])
+                    rows.append([owner, f"connector {name}", _digest(_json(declared)), copy, False])
                     choices.setdefault(owner, {})[name] = declared
                     continue
                 # Resolve the actual entry and interpreter, including a uv environment's Python link.
@@ -375,13 +377,17 @@ def verify_connector_selection(rendered, package):
         raise ConfigInputChanged("connector launch selection changed or is unknown")
 
 
+def _plain_word(word):
+    return _literal_word(word) and not word.startswith("-")
+
+
 def _launch_gaps(bot):
     """The settings of a bot whose effect on its start cannot be read here, each with its value."""
     return {key: value for key, value, unread in (
         ("agent_cli", bot.agent_cli, bot.agent_cli != "claude"),
         ("extra_flags", bot.extra_flags, bot.extra_flags not in ([], ["--verbose"])),
         ("model", bot.model, bot.model and (bot.model == "default" or not is_known_model(bot.model))),
-        ("channels", bot.channels, any(not _literal_word(ch) or ch.startswith("-") for ch in bot.channels))) if unread}
+        ("channels", bot.channels, not all(map(_plain_word, bot.channels)))) if unread}
 
 
 def _launch_digest(contexts, content, gaps):
@@ -395,7 +401,9 @@ def _launch_digest(contexts, content, gaps):
                 return None
             flags, unread, who = _claude_flags(bot), _launch_gaps(bot), f"{context.fleet.name}/{name}"
             if unread:  # the review compares this bot's other settings one by one
-                rows += [[who, setting, _digest(_json(value)), None] for setting, value in unread.items()]
+                # An unknown name is one word. Anything else can carry flags to the bot's start.
+                rows += [[who, setting, _digest(_json(value)), None, setting != "model" or not _plain_word(value)]
+                         for setting, value in unread.items()]
                 launches[who] = [flags, unread]
                 continue
             if any(not _literal_word(word) for flag in flags for word in flag.split(" ")):

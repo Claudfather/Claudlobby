@@ -22,8 +22,8 @@ FILE, FLAGS = "local/web-app/fleet.yaml", ["--append-system-prompt", "private wo
 COPY = "@notionhq/notion-mcp-server@2.2.1 as of 2026-05-09"
 
 
-def _row(setting, state, bot="engineer"):
-    return {"fleet": "web-app", "bot": bot, "setting": setting, "file": FILE, "state": state}
+def _row(setting, state, starts=False):
+    return {"fleet": "web-app", "bot": "engineer", "setting": setting, "file": FILE, "state": state, "can_change_start": starts}
 
 
 def _gone():
@@ -113,15 +113,15 @@ def team(tmp_path, monkeypatch, capsys):
 
 def test_a_flag_in_use_already_does_not_hold_back_another_edit(team):
     at = team(extra_flags=FLAGS)
-    at.edit(model="haiku")
+    at.edit(model="haiku", permission_mode="plan", env={"OWN_NAME": "private words"})
     code, review = at.apply()
-    assert code == 6 and review["outcome"] == "review_needed" and review["gaps"] == [_row("extra_flags", "published")]
-    assert [row["setting"] for row in review["changes"]] == ["model", "declarations"]
+    assert code == 6 and review["outcome"] == "review_needed" and review["gaps"] == [_row("extra_flags", "published", True)]
+    assert [row["setting"] for row in review["changes"]] == ["model", "permission_mode", "private", "declarations"]
     assert "private words" not in json.dumps(review)
     code, said = at.text()
     assert code == 6 and "private words" not in said
     assert ("Can't be compared, so look at these before you say yes:\n"
-            "  web-app/engineer  extra_flags  in use already, not changed. Such flags can change how the bot starts, its "
+            "  web-app/engineer  extra_flags  in use already, not changed. It can change how the bot starts, its "
             f"permissions included. Read it in {FILE}.\n") in said
     at.approved(review)
 
@@ -133,12 +133,13 @@ def test_a_flag_in_use_already_does_not_hold_back_another_edit(team):
     assert at.record == before and at.case.dispatches == at.runs
 
 
-@pytest.mark.parametrize("setting, engineer", [
-    ("extra_flags", {"extra_flags": FLAGS}),
-    ("model", {"model": "claude-private-words"}),
-    ("connector mine", {"connectors": ["mine"]}),
+@pytest.mark.parametrize("setting, engineer, starts", [
+    ("extra_flags", {"extra_flags": FLAGS}, True),
+    ("model", {"model": "claude-private-words"}, False),
+    ("model", {"model": "haiku --append-system-prompt words"}, True),
+    ("connector mine", {"connectors": ["mine"]}, False),
 ])
-def test_an_edit_that_brings_one_names_it_and_goes_through_on_a_yes(team, setting, engineer):
+def test_an_edit_that_brings_one_names_it_and_goes_through_on_a_yes(team, setting, engineer, starts):
     at = team()
     own = at.file.parent / "library/mcp/mine.json"
     own.parent.mkdir(parents=True)
@@ -146,11 +147,11 @@ def test_an_edit_that_brings_one_names_it_and_goes_through_on_a_yes(team, settin
     at.edit(**engineer)
     code, review = at.apply()
     assert code == 6 and review["outcome"] == "review_needed", review
-    assert review["gaps"] == [_row(setting, "new")] and "connectors" not in at.case.trace
+    assert review["gaps"] == [_row(setting, "new", starts)] and "connectors" not in at.case.trace
     assert "words" not in json.dumps(review)
     code, said = at.text()
     assert f"  web-app/engineer  {setting}  new or changed. " in said and "words" not in said
-    assert ("Such flags can change how the bot starts, its permissions included." in said) is (setting == "extra_flags")
+    assert ("It can change how the bot starts, its permissions included." in said) is starts
     at.approved(review)
 
 
@@ -163,7 +164,7 @@ def test_a_no_leaves_everything_as_it_was(team):
     assert at.case.dispatches == at.runs and at.file.read_bytes() == edits
     assert read_current_config(at.case.root, installation=at.case.installation) == config
     code, review = at.apply()  # and it can be asked again
-    assert code == 6 and review["gaps"] == [_row("extra_flags", "new")]
+    assert code == 6 and review["gaps"] == [_row("extra_flags", "new", True)]
 
 
 def test_a_yes_does_not_cover_what_was_changed_after_it_was_named(team):
