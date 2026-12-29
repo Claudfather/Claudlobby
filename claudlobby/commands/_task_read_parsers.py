@@ -22,7 +22,8 @@ def register_task_read_subparsers(sub, task_children):
                                  "Without --json each task is one line, tab-separated: ID, state, who holds it, "
                                  "since when, its deadline (late once it has passed) and title; --since has lines "
                                  "of its own. Who holds it reads nobody where an open task waits for somebody, "
-                                 "unknown where the task is unresolved and a dash where it is finished.")
+                                 "unknown where the task is unresolved and a dash where it is finished. "
+                                 "With --merged, the open tasks whose pull requests are merged: see there.")
     listing.add_argument("--state", default="open", choices=(
         "open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"))
     listing.add_argument("--bot", metavar="BOT", help="Only assignments for this active bot")
@@ -34,12 +35,19 @@ def register_task_read_subparsers(sub, task_children):
                               "--bot read that moment. It comes from this computer's record and its writers' clocks, "
                               "from the record's start on, so work open before that start may be missing. It does not "
                               "say how far instructions got. --bot takes a bot the team has today")
+    listing.add_argument("--merged", action="store_true",
+                         help="Only the open tasks of this page whose pull requests are merged: at least one of a "
+                              "task's is merged, none is still open and none is unknown to GitHub. Asks GitHub, as "
+                              "task show does, and changes nothing. Each line ends with the task's pull requests. A "
+                              "task that GitHub gives no full answer about follows on a line that begins with not "
+                              "known. The last lines say how many tasks were looked at and whether the list goes on")
     listing.add_argument("--limit", type=int, metavar="N",
                          help="Page size, 1 to 1000 (default 100); with --since 1 to 50 (default 50)")
     listing.add_argument("--cursor", metavar="TOKEN", help="Continue the same scope and filters")
     showing = _route(task_children, "show", "task.show", "Show one canonical task ID",
                      description="Show one canonical task ID: its state, each of its assignments and "
-                                 "each recorded event once (data.events).")
+                                 "each recorded event once (data.events). Without --json: the state and title, "
+                                 "who holds the task or how it ended, the last report on it and its pull requests.")
     showing.add_argument("task_id", metavar="TASK_ID",
                          help="A task ID, or wi_ and at least 8 of its hex digits")
 

@@ -390,7 +390,7 @@ def test_event_show_uses_stable_id_and_exact_fleet_scope(scene):
     assert result.returncode == 0 and json.loads(result.stdout)["data"]["event"] == {
         "event_id": own_id, "fleet": F, "occurred_at": own["ts"], "bot": "alpha",
         "type": "service_down", "source": "pulse", "severity": "critical",
-        "data": own["data"], "detail_truncated": False}
+        "data": own["data"], "detail_truncated": False, "match": None}
     denied = show(foreign)
     assert denied.returncode == 3 and json.loads(denied.stdout)["error"]["code"] == "not_found"
 
@@ -414,7 +414,8 @@ def test_event_list_refuses_newer_plane_schema(scene, monkeypatch):
     assert failure.value.error.code == "downgrade"
 
 
-_ABOUT = "--bot matches the bot an event is about, not a bot it only names."
+_ABOUT = ("--bot finds the events recorded for the bot and those that list it by name,"
+          " not a name that stands only in an event's text.")
 _NO_SUCH_BOT = "No bot of that name in this fleet."
 
 

@@ -15,10 +15,14 @@ _PIECE = r'(?:"(?:[^"\\]|\\.)*"|[^ ="]+)=(?:"(?:[^"\\]|\\.)*"|[^ "]+)'
 _WHOLE = re.compile(rf"{_PIECE}(?: {_PIECE})*(?: …)?")
 
 
-def _columns(data, *, source="lifecycle", truncated=False):
-    item = {"event_id": "ev_1", "fleet": "demo", "occurred_at": "2030-01-01T10:00:00Z", "bot": "scout",
-            "type": "made_up", "source": source, "severity": "notice", "data": data, "detail_truncated": truncated}
-    return events._line(item, False).split("\t")
+def _item(data, *, source="lifecycle", truncated=False):
+    return {"event_id": "ev_1", "fleet": "demo", "occurred_at": "2030-01-01T10:00:00Z", "bot": "scout",
+            "type": "made_up", "source": source, "severity": "notice", "data": data, "detail_truncated": truncated,
+            "match": None}
+
+
+def _columns(data, **more):
+    return events._line(_item(data, **more), False).split("\t")
 
 
 def _account(data):
@@ -101,6 +105,12 @@ def test_the_sentence_of_an_alert_gets_the_column_and_other_lists_of_bots_are_sh
     says = "w1 was started, but " + "x" * 200
     assert _account({"reason": says, "bots": ["w1"]}) == _account({"reason": says})
     assert _account({"reason": "late", "bots": ["w1", "w2"], "key": "K"}) == 'reason=late key=K bots="w1, w2"'
+
+
+def test_the_mark_of_a_row_that_names_the_bot_takes_no_room_from_its_data():
+    data = {"reason": "w1 was started, but " + "x" * 200, "bots": ["w1"]}
+    named = _item(data) | {"type": "start_cut_off", "match": "names"}
+    assert events._line(named, False, bot="w1").split("\t")[5] == f"(names w1) {_account(data)}"
 
 
 @pytest.mark.parametrize("length", range(40, 140, 3))

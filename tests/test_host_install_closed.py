@@ -183,6 +183,8 @@ def test_an_update_answers_closed_only_for_what_the_status_then_names(tmp_path, 
         "a team's preparation is on record": answer(older, later, TIMED_OUT, pending(OTHER), team),
         "a file had changed and the new one was never on record": answer(older, later, {}, finished),
         "its wait had run out and the new one was never on record": answer(older, later, TIMED_OUT, finished),
+        "it was closed, and then edits kept the new one out": answer(
+            older, later, TIMED_OUT, finished, updater.EDITS_PENDING_EXIT),
         "another commit was asked for, which closed this one": answer(finished, later, {}, pending(OTHER, "d" * 40)),
         "one to another commit closed itself": answer(finished, "d" * 40, REFUSED, finished),
     } == {
@@ -190,6 +192,7 @@ def test_an_update_answers_closed_only_for_what_the_status_then_names(tmp_path, 
         "a team's preparation is on record": "update_in_progress",
         "a file had changed and the new one was never on record": "unavailable",
         "its wait had run out and the new one was never on record": "closed",
+        "it was closed, and then edits kept the new one out": "edits_pending",
         "another commit was asked for, which closed this one": "unavailable",
         "one to another commit closed itself": "unavailable",
     }

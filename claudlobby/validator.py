@@ -3049,8 +3049,11 @@ def validate(
 
     from .path_audit import settings_without_text
 
-    if no_text := [one for bot in fleet.bots.values() for one in settings_without_text(bot)]:
-        report.errors.extend(f"bot '{one.bot_id}': {one.source} — {one.reason}: {one.shown}" for one in no_text)
+    unread = [bot.env_refusal for bot in fleet.bots.values() if bot.env_refusal]
+    unread += [f"bot '{one.bot_id}': {one.source} — {one.reason}: {one.shown}"
+               for bot in fleet.bots.values() for one in settings_without_text(bot)]
+    if unread:
+        report.errors.extend(unread)
         report.ended_early = True
         return report  # every look below reads these as texts
 

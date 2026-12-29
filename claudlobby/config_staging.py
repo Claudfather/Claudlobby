@@ -268,7 +268,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     request can carry this proof only for the very same committed generation.
     """
     from .active_config import snapshot_from_plan
-    from .config_evidence import account_settings_digest, compare_settings
+    from .config_evidence import account_settings_digest, compare_settings, named_proof
     from .config_plan import read_rendered
     from .git_update import _canonical_request_id, healthy_done
 
@@ -288,11 +288,12 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     if (type(notice) is not bool or restart_notice_enrolled is not notice
             or record.get("restart_notice") != {"on": notice, "job": "in place" if notice else "off"}):
         raise PlanError("published settings unknown: restart notice enrollment is unconfirmed")
-    settings = previous.effects.get("settings_proof")
+    gaps = previous.effects.get("settings_gaps", {})
+    settings = named_proof(previous.effects.get("settings_proof"), gaps)
     compare_settings(settings, settings, require_same=True)
     return {"publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
             "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
-            "account_settings": account_settings_digest(previous, package)}
+            "account_settings": account_settings_digest(previous, package), **({"gaps": gaps} if gaps else {})}
 
 
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,

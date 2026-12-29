@@ -30,6 +30,7 @@ import re
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
+from ..plane.registries import SYSTEM_EVENT_NAMED_BOTS
 
 #: The fields whose words say most about an event: a row shows them first, in this order.
 _SAID_FIRST = ("reason", "cause", "error", "message", "detail", "state", "outcome")
@@ -198,7 +199,7 @@ def _item(row: dict, fleet: str) -> dict:
     return {"event_id": row["_event_id"], "fleet": fleet, "occurred_at": row["ts"],
             "bot": row["bot"], "type": row["type"], "source": row["source"],
             "severity": row["_severity"], "data": row["data"],
-            "detail_truncated": row["_truncated"]}
+            "detail_truncated": row["_truncated"], "match": row["_match"]}
 
 
 def _plain(text: str) -> str:
@@ -306,7 +307,16 @@ def _account(data: dict) -> str:
     return column
 
 
-def _line(item: dict, computer: bool, every: bool = False) -> str:
+def _mark(item: dict, bot: str | None) -> str:
+    """What stands before the data of a row that ``--bot`` found by a name in it."""
+    if item["match"] != "names":
+        return ""
+    record = SYSTEM_EVENT_NAMED_BOTS[item["type"]].rpartition(".")[0]
+    fleet = item["data"][record].get("fleet") if record else None
+    return f"(names {bot} of another fleet) " if fleet and fleet != item["fleet"] else f"(names {bot}) "
+
+
+def _line(item: dict, computer: bool, every: bool = False, bot: str | None = None) -> str:
     """One row of the plain list, ending in what the event's data says. The computer's rows show their data whole
     (#2109), and a restart's row says who asked, and for which session (#1583)."""
     from ..finished_tasks import shortened
@@ -321,7 +331,7 @@ def _line(item: dict, computer: bool, every: bool = False) -> str:
         said = item["data"]
         columns.append(" ".join(f"{word}={json.dumps(said[word]).strip(chr(34))}"
                                 for word in ("by", "fresh", "ready", "cause") if word in said))
-    elif account := _account(item["data"]):
+    elif account := _mark(item, bot) + _account(item["data"]):  # the mark takes no room from the data
         columns.append(account)
     return "\t".join(columns)
 
@@ -382,7 +392,8 @@ def _looked_at(paths, fleet: str | None, filters: dict, recorded: list[str] = ()
     asked.append(f"--since {since}" if since else "no --since")
     lines = (f"Looked at: {'; '.join(asked)}.",)
     if bot and bot != "fleet":
-        lines += ("--bot matches the bot an event is about, not a bot it only names.",)
+        lines += ("--bot finds the events recorded for the bot and those that list it by name,"
+                  " not a name that stands only in an event's text.",)
         if fleet is None:
             if _nowhere_declared(paths, recorded, bot):
                 lines += ("No bot of that name in any fleet.",)
@@ -461,8 +472,8 @@ def dispatch(args) -> CommandOutput:
         if cursor:
             since = cursor[1]
         nothing = computer and conn.execute(pr.FLEET_UID_SQL, (fleet,)).fetchone() is None
-        asked = {"since": since, "bot": args.bot, "event_type": args.type, "source": args.source,
-                 "critical_only": args.critical, "after": after, "limit": args.limit + 1}
+        asked = {"since": since, "bot": args.bot, "named_in": SYSTEM_EVENT_NAMED_BOTS, "event_type": args.type,
+                 "source": args.source, "critical_only": args.critical, "after": after, "limit": args.limit + 1}
         if every:
             rows = pr.every_fleet_events(conn, **asked)
         else:
@@ -473,7 +484,8 @@ def dispatch(args) -> CommandOutput:
         coverage = _events_coverage_line(conn, paths, typed)
         items = [_item(row, row["_fleet"] if every else fleet) for row in page]
         # Only the plain list has words to build: --json gives the data as recorded and loads no masker.
-        said = () if getattr(args, "json", False) else tuple(_line(item, computer, every) for item in items)
+        said = () if getattr(args, "json", False) else tuple(
+            _line(item, computer, every, args.bot) for item in items)
         lines = said if items else ("No events found.", *_looked_at(
             paths, fleet, filters, pr.recorded_fleets(conn) if every else ()))
         if next_cursor:

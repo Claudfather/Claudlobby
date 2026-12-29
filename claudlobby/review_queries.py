@@ -602,9 +602,11 @@ def plane_epoch(conn: sqlite3.Connection) -> str | None:
     return row[0] if row else None
 
 
-def _gh(args: list[str], *, timeout: float = 60) -> dict | list:
+def _gh(args: list[str], *, timeout: float = 60, partial: bool = False) -> dict | list:
+    """What gh prints, read as JSON. *partial* also takes what it prints when it fails: a GraphQL answer that lacks
+    something ends with 1 and still holds the rest."""
     proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
-    if proc.returncode:
+    if proc.returncode and not (partial and proc.stdout):
         raise RuntimeError(f"gh failed (rc={proc.returncode}): {proc.stderr.strip()}")
     return json.loads(proc.stdout)
 
@@ -625,16 +627,20 @@ _PR_LINK = re.compile(
     r"(?:/(?:files|changes|commits|checks)(?:/[0-9a-f]{40})?)?/?(?:[?#].*)?",
     re.ASCII | re.IGNORECASE)
 _PR_OUTCOME_BUDGET_S = 10
+_PRS_A_QUESTION = 250
 
 
-def _pr_outcome(url: str, timeout: float) -> str:
-    try:
-        payload = _gh(["pr", "view", url, "--json", "state,mergedAt"], timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError):
+def pr_key(url: str) -> str:
+    """One spelling for each PR. A link that names no GitHub PR stays as it is."""
+    match = _PR_LINK.fullmatch(url)
+    return match[1].lower() if match else url
+
+
+def _pr_outcome(found: object) -> str:
+    """The state of a PR as GitHub gives it: "unknown" for one that it can't find or that contradicts itself."""
+    if not isinstance(found, dict) or "mergedAt" not in found:
         return "unknown"
-    if not isinstance(payload, dict) or "mergedAt" not in payload:
-        return "unknown"
-    state, merged_at = payload.get("state"), payload["mergedAt"]
+    state, merged_at = found.get("state"), found["mergedAt"]
     if state == "MERGED" and parse_ts(merged_at) is not None:
         return "merged"
     if merged_at is None:
@@ -645,18 +651,45 @@ def _pr_outcome(url: str, timeout: float) -> str:
     return "unknown"
 
 
+def _ask_about_prs(links: list[str], timeout: float) -> list[str]:
+    """The state of each PR of *links*, `pr_key` spellings with one owner, from one question to GitHub."""
+    parts = []
+    for i, link in enumerate(links):
+        owner, name, _, number = link.split("/")[3:]
+        parts.append(f'p{i}:repository(owner:"{owner}",name:"{name}")'
+                     f"{{pullRequest(number:{number}){{state mergedAt}}}}")
+    try:
+        answer = _gh(["api", "graphql", "--hostname", "github.com", "-f", "query=query{" + " ".join(parts) + "}"],
+                     timeout=timeout, partial=True)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError):
+        answer = None
+
+    def held(value: object, name: str) -> object:
+        return value.get(name) if isinstance(value, dict) else None
+
+    return [_pr_outcome(held(held(held(answer, "data"), f"p{i}"), "pullRequest")) for i in range(len(links))]
+
+
 def fetch_pr_outcomes(urls: list[str]) -> list[dict]:
-    """Read each distinct PR once within one time budget for the whole task."""
+    """The state of each distinct PR, asked of GitHub within one time budget for all of them.
+
+    There is a question for each owner, since a bot can have another login for each and its `gh` refuses a call
+    that names several.
+    """
     deadline = time.monotonic() + _PR_OUTCOME_BUDGET_S
-    outcomes = {}
+    outcomes, owners = {}, {}
     for url in urls:
-        match = _PR_LINK.fullmatch(url)
-        key = match[1].lower() if match else url
-        if key in outcomes:
-            continue
-        remaining = deadline - time.monotonic()
-        state = _pr_outcome(key, remaining) if match and remaining > 0 else "unknown"
-        outcomes[key] = {"url": url, "state": state}
+        key = pr_key(url)
+        if key not in outcomes:
+            outcomes[key] = {"url": url, "state": "unknown"}
+            if _PR_LINK.fullmatch(key):
+                owners.setdefault(key.split("/")[3], []).append(key)
+    for keys in owners.values():
+        for start in range(0, len(keys), _PRS_A_QUESTION):
+            asked, remaining = keys[start:start + _PRS_A_QUESTION], deadline - time.monotonic()
+            if remaining > 0:
+                for key, state in zip(asked, _ask_about_prs(asked, remaining)):
+                    outcomes[key]["state"] = state
     return list(outcomes.values())
 
 
