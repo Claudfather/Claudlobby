@@ -10,6 +10,7 @@ not out-live it).
 import inspect
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -470,6 +471,23 @@ def test_live_v090_migrated_shape_is_current():
     state = claudron_compat.vault_migration_state("/example/vault", run=run)
     assert state.status == "ok" and state.vault_format == state.engine_format == 3
     assert state.pending == () and state.findings == ()
+    assert (state.git["state"], state.git["ahead"], state.git["uncommitted"]) == ("ahead", 1, 0)
+
+
+@pytest.mark.parametrize("git", [None, [], "clean", 1])
+def test_a_git_part_of_another_type_is_none_and_changes_nothing_else(git):
+    fixtures = ROOT / "tests" / "fixtures" / "claudron_v090"
+    answer = json.loads((fixtures / "doctor-format3.json").read_text())
+
+    def state():
+        return claudron_compat.vault_migration_state("/example/vault", run=lambda argv, **kwargs: (
+            0, (fixtures / "status-v090.json").read_text() if argv[1] == "status" else json.dumps(answer)))
+
+    told = state()
+    answer["data"]["git"] = git
+    assert state() == replace(told, git=None)
+    del answer["data"]["git"]
+    assert state() == replace(told, git=None)
 
 
 @pytest.mark.parametrize("phase", ["status", "doctor"])
