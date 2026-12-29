@@ -326,8 +326,9 @@ def _project_line(item):
     folder = item["directory"]
     tier = item["validation"]["tier"]
     closes = _CLOSES_ON.get(tier) or f"{visible(tier)}, an unknown tier"
+    none = "a local repository" if "local" in item.get("origin", {}) else "no repository"
     return "\t".join((visible(item["key"]), f"folder {visible(folder)}" if folder else _prose(item["title"]),
-                      ", ".join(map(visible, item["repos"])) or "no repository", f"closes on {closes}"))
+                      ", ".join(map(visible, item["repos"])) or none, f"closes on {closes}"))
 
 
 def _project_details(item):

@@ -373,8 +373,11 @@ def test_project_reads_as_text_for_no_project_a_folder_and_a_git_project(staging
             {"name": "shop", "origin": {"local": str(origin)}},
             {"name": "site", "origin": {"github": "example-org/site"}}]
     _declare(case, git)
+    assert _said(capsys, case.root, "project", "list") == [
+        "shop\tshop\ta local repository\tcloses on a reviewer's approval",
+        "site\tsite\texample-org/site\tcloses on a reviewer's approval"]
     assert _said(capsys, case.root, "project", "show", "shop") == [
-        "shop\tshop\tno repository\tcloses on a reviewer's approval", "from fleet.yaml",
+        "shop\tshop\ta local repository\tcloses on a reviewer's approval", "from fleet.yaml",
         f"origin: {origin} (each bot's copy: projects/shop); a merge asks the owner"]
     assert _said(capsys, case.root, "project", "show", "site") == [
         "site\tsite\texample-org/site\tcloses on a reviewer's approval", "from fleet.yaml",
