@@ -618,7 +618,9 @@ class Case:
             # Use the worker's real entry and outcome for dispatched jobs.
             # The direct stage tests can also run without a native dispatch.
             if (read_update(self.installation).get("job_dispatch") or {}).get("state") == "pending":
-                result = updater._run_native_update(self.installation)
+                updater._run_native_update(self.installation)
+                # The worker saves the final outcome in its finally block.
+                result = read_update(self.installation)
             else:
                 with UpdateStore(self.installation) as store:
                     result = updater.run_prepared_update(store)
