@@ -8,12 +8,13 @@ the rig that tests the compaction. Each tick is a new keepalive.
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
 
 from claudlobby import leave_alone
-from tests.test_keepalive_compact import LINE, Rig, _carry_rows, _iso, _no_error, _sent, _waits
+from tests.test_keepalive_compact import LINE, Rig, _carry_rows, _compacted, _iso, _no_error, _sent, _waits
 
 UNPROVEN = ("No proof of your compaction came. Carry on with your open work, "
             "and ask for it again if your context is still too big.")
@@ -85,10 +86,39 @@ def test_a_request_without_carry_on_gets_no_line_when_no_proof_came(rig, field):
     assert _typed(rig) == [] and _carry_rows(rig) == [] and _sent(rig.keys()) == 1
 
 
-@pytest.mark.parametrize("marker", [".turn-open", ".turn-input", ".turn-ended"])
-def test_a_turn_since_the_compact_that_was_not_proven_needs_no_line(rig, marker):
+def _marked(rig, **lines: str) -> None:
+    """What the turn hooks write after the /compact, by the marker's name, long enough ago for a next look."""
+    for name, line in lines.items():
+        path = rig.data / f".{name.replace('_', '-')}"
+        path.write_text(line)
+        os.utime(path, (time.time() - 100,) * 2)
+
+
+@pytest.mark.parametrize("lines", [
+    {"turn_open": ""}, {"turn_input": "UserPromptSubmit\n"}, {"turn_ended": "Stop\n"},
+    {"turn_input": "UserPromptSubmit\n", "turn_ended": "StopFailure server_error\n"},
+    {"turn_ended": "StopFailure server_error\n", "turn_open": ""},
+], ids=["runs", "began", "ended", "ended-on-an-error", "runs-after-an-error"])
+def test_a_turn_since_the_compact_that_was_not_proven_needs_no_line(rig, lines):
     _unproven(rig, carry_on=True)
-    (rig.data / marker).touch()
+    _marked(rig, **lines)
+    rig.tick()
+    assert _typed(rig) == [] and _carry_rows(rig) == [("skipped", "turn_since_compaction")]
+
+
+@pytest.mark.parametrize("error", ["server_error", "unknown"])
+def test_a_compaction_that_ended_on_an_error_is_no_turn(rig, error):
+    """It writes the marker of a turn's end, and no prompt came before it."""
+    _unproven(rig, carry_on=True)
+    _marked(rig, turn_ended=f"StopFailure {error}\n")
+    rig.tick()
+    assert _typed(rig) == [UNPROVEN] and _carry_rows(rig) == [("sent", None)] and _no_error(rig)
+
+
+def test_a_turn_that_ended_on_an_error_after_a_proof_still_needs_no_line(rig):
+    _compacted(rig, carry_on=True)
+    _marked(rig, turn_ended="StopFailure server_error\n")
+    os.utime(rig.data / ".turn-ended")
     rig.tick()
     assert _typed(rig) == [] and _carry_rows(rig) == [("skipped", "turn_since_compaction")]
 
