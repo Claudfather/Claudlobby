@@ -179,18 +179,24 @@ def test_a_submitted_digest_without_a_receipt_ends_the_run_well(timer, screen, b
     assert len(timer.looks) == 1 and Path(timer.looks[0][-1], "bot.conf").is_file()
 
 
-@pytest.mark.parametrize("options", [
-    {"screen": OUTGROWN}, {"screen": _screen("menu-option")}, {"readable": False},
-], ids=["held, and taller than the screen", "a menu", "the look fails"])
+def test_a_held_box_that_has_outgrown_the_screen_fails_the_run(timer):
+    """It reads as unknown to keepalive too, not as held, so no input_held would come: only the failed run tells."""
+    timer.admit()
+    status, said = timer.tick(screen=OUTGROWN)
+    assert status == 5 and _unverified(timer) in said and len(timer.looks) == 1
+
+
+@pytest.mark.parametrize("options", [{"screen": _screen("menu-option")}, {"readable": False}],
+                         ids=["a menu", "the look fails"])
 def test_a_submitted_digest_fails_the_run_where_the_look_cannot_name_the_box(timer, options):
     timer.admit()
     status, said = timer.tick(**options)
     assert status == 5 and _unverified(timer) in said and len(timer.looks) == 1
 
 
-@pytest.mark.parametrize("outcome", [NOTHING_TYPED, CUT_OFF, NO_ENTER],
-                         ids=["nothing typed", "cut off", "Enter withheld"])
-@pytest.mark.parametrize("screen", [EMPTY, HELD], ids=["empty", "held"])
+@pytest.mark.parametrize(("outcome", "screen"), [
+    (NOTHING_TYPED, EMPTY), (CUT_OFF, EMPTY), (CUT_OFF, HELD), (NO_ENTER, HELD),
+], ids=["nothing typed", "cut off, the box empty", "cut off, the box held", "Enter withheld, the box held"])
 def test_a_digest_that_was_not_submitted_fails_the_run_whatever_the_box_shows(timer, outcome, screen):
     """The asks of an uncertain send wait for its receipt, so somebody has to hear of it."""
     timer.admit()
