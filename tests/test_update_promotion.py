@@ -1468,6 +1468,49 @@ def test_declined_settings_carry_only_the_previous_publication_into_software(tmp
     assert read_current_config(case.root, installation=case.installation)["fleets"] == active["fleets"]
 
 
+@pytest.mark.parametrize("edit", [False, True])
+def test_legacy_software_apply_requires_clean_frozen_files_and_only_joins_live(tmp_path, monkeypatch, edit):
+    from contextlib import nullcontext
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    target, _ = _recorded_source(case, tmp_path)
+    original = read_update(case.installation)
+    runs = list(case.dispatches)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    pending = manifest.read_bytes() + b"\n# pending during fetch\n"
+    apply = dict(target=target, from_prepared_remote=True)
+    if edit:
+        fetch = git_update._fetch_prepared_target
+
+        def change(*args, **kwargs):
+            fetched = fetch(*args, **kwargs)
+            manifest.write_bytes(pending)
+            return fetched
+
+        monkeypatch.setattr(git_update, "_fetch_prepared_target", change)
+        with pytest.raises(UpdateError, match="config apply|pending|declarations"):
+            git_update.apply_or_continue(case.installation, **apply)
+        assert manifest.read_bytes() == pending and case.dispatches == runs
+        assert read_update(case.installation)["request_id"] == original["request_id"]
+        return
+    git_update.apply_or_continue(case.installation, **apply)
+    active = read_update(case.installation)
+    case.job_state = "running"
+    monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *a, **k: pytest.fail("refetched"))
+    for named in (target, None):
+        for busy in (False, True):
+            with UpdateStore(case.installation) if busy else nullcontext():
+                answer = git_update.apply_or_continue(case.installation, target=named, from_prepared_remote=True)
+                assert answer["job"]["dispatch"] == "attached" and answer["update"] == active
+    case.job_state = "inactive"
+    with pytest.raises(UpdateError):
+        git_update.apply_or_continue(case.installation, **apply)
+    assert case.dispatches == runs + [active["request_id"]] and read_update(case.installation) == active
+
+
 def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, monkeypatch, capsys):
     import re
     from uuid import uuid4
@@ -1539,8 +1582,20 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
         git_update.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
     manifest.write_bytes(edit)
     assert read_update(case.installation) == unfinished and case.dispatches == runs
-    with UpdateStore(case.installation) as store:
-        store.save(previous)
+    # Recover only the original completed publication. No new dispatch or replay.
+    original = unfinished["request_id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(update_job, "observe_restart_notice", lambda *a: None)
+        with pytest.raises(UpdateError, match="notice"):
+            git_update.apply_or_continue(case.installation, expected_request_id=original)
+        assert read_update(case.installation) == unfinished
+    assert git_update._read_progress(case.installation, original)["next"] == "continue"
+    result = git_update.apply_or_continue(case.installation, expected_request_id=original)
+    assert result["dispatch"] == "completion_verified"
+    reconciled = read_update(case.installation)
+    assert reconciled["request_id"] == original and reconciled["consumers"] == unfinished["consumers"]
+    assert not reconciled.get("job_outcome") and case.dispatches == runs
+    assert run()[1]["outcome"] == "current"
     pointer(target)
     with pytest.raises(UpdateError, match="config apply"):
         git_update.apply_or_continue(case.installation, target=target, from_prepared_remote=True)

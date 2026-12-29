@@ -949,6 +949,15 @@ def _validate(installation, record):
         if ((record["maintenance"] and record["phase"] in {"prepare", "quiesce", "restore", "done"})
                 or (not record["maintenance"] and record["phase"] in {"git", "environment", "publish", "migrate"})):
             raise ValueError()
+        if "completion_verified" in record:
+            verified = record["completion_verified"]
+            if (not healthy_done(record) or record.get("job_outcome") or record["job_dispatch"]["state"] != "entered"
+                    or type(verified) is not dict or set(verified) != {"attempt", "at"}
+                    or type(verified["attempt"]) is not int or verified["attempt"] != record["job_dispatch"]["attempt"]
+                    or type(verified["at"]) is not int or verified["at"] < record["job_clock"]["entered_at"]):
+                raise ValueError()
+        if "require_clean" in record and (record["require_clean"] is not True or record.get("update_intent") != "software"):
+            raise ValueError()
         if "notice_recovery" in record and record["notice_recovery"] is not True:
             raise ValueError()
         if type(record.get("finalized", True)) is not bool:
@@ -1259,7 +1268,7 @@ class UpdateStore:
                     or current.get("addition_scope") != record.get("addition_scope")
                     or "initialize" in current and current["initialize"] != record.get("initialize")):
                 raise UpdateError("frozen initialization intent changed")
-            for key in ("request_id", "before", "target", "update_intent", "publication_basis", "source_receipt"):
+            for key in ("request_id", "before", "target", "update_intent", "publication_basis", "source_receipt", "require_clean"):
                 if current.get(key) != record.get(key):
                     raise UpdateError("frozen update intent changed")
             if current.get("finalized", True):
@@ -1305,7 +1314,7 @@ class UpdateStore:
 
     def prepare_target(self, target_commit, *, request_id, lock_path="requirements-runtime.lock",
                        initialization_scope=None, conversion_scope=None, addition_scope=None, mission_edit=None,
-                       settled_before=True, update_intent=None, source_receipt=None):
+                       settled_before=True, update_intent=None, source_receipt=None, require_clean=False):
         """Freeze Git/dependency inputs before candidate environment and rendering.
 
         ``settled_before=False``: the caller read the record this one replaces as not settled, before it
@@ -1352,6 +1361,8 @@ class UpdateStore:
                 raise UpdateError("published settings unknown: missing committed render proof")
             record["update_intent"] = update_intent
             record["source_receipt"] = source_receipt
+            if require_clean:
+                record["require_clean"] = True
         if _promotion_required(self.installation, current):
             if initialization_scope is not None:
                 raise UpdateError("finish initial installation before enrolling in canary approval")
@@ -4108,6 +4119,36 @@ def _original_worker(store, record):
     return jobs, installation, adapter, directory, observed
 
 
+def _verify_notice_enrollment(record, jobs, installation, adapter, directory):
+    notice = record.get("restart_notice") or {}
+    on = jobs.observe_restart_notice(installation, adapter, directory)
+    if (type(on) is not bool or notice.get("on") is not on
+            or notice.get("job") != ("in place" if on else "off")):
+        raise UpdateError("restart notice enrollment unverified")
+
+
+def _missing_outcome(record):
+    return (healthy_done(record) and not record.get("job_outcome") and not record.get("notice_reconciled")
+            and not record.get("completion_verified") and (record.get("job_dispatch") or {}).get("state") == "entered")
+
+
+def _verify_completion(store, record):
+    """The unit results reached disk but the worker's final write did not. Never replay it."""
+    _installed_software(store, record, _authorize_operator(store))
+    observed = _observe_progress(store, record)
+    if progress_view(record, observed, _point())["next"] != "continue":
+        raise UpdateError("cannot verify the original worker and completed restoration")
+    jobs, installation, adapter, directory, latest = _original_worker(store, record)
+    if latest["state"] != observed["state"] or latest["state"] not in _INACTIVE:
+        raise UpdateError("the original worker changed during verification")
+    _verify_notice_enrollment(record, jobs, installation, adapter, directory)
+    # Preserve the missing native result. This records the operator's independent check.
+    record["completion_verified"] = {"attempt": record["job_dispatch"]["attempt"], "at": _epoch()}
+    store.save(record)
+    return {"update": record, "dispatch": "completion_verified",
+            "message": "Verified the installed revision and completed restoration. No work was restarted."}
+
+
 def _continue_notice(store, record):
     """Acknowledge the original final effect without dispatching another update."""
     _authorize_operator(store)
@@ -4291,18 +4332,15 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             if (update_intent or fleet_apply) and record and record.get("config_committed"):
                 jobs, previous, adapter, directory, observed = _original_worker(store, record)
                 state = observed["state"]
-                if state != "inactive" and not (state == "failed" and record.get("notice_reconciled")):
+                if state != "inactive" and not (state == "failed" and (
+                        record.get("notice_reconciled") or record.get("completion_verified"))):
                     raise UpdateError("inspect the original update worker before another operation")
                 now = _point()
                 observation = {"key": _observation_key(record), "state": state, "deadline": now["monotonic"]}
                 if progress_view(record, observation, now)["state"] != "healthy":
                     raise UpdateError("previous update outcome unverified")
                 if software or fleet_apply:
-                    notice = record.get("restart_notice") or {}
-                    on = jobs.observe_restart_notice(previous, adapter, directory)
-                    if (type(on) is not bool or notice.get("on") is not on
-                            or notice.get("job") != ("in place" if on else "off")):
-                        raise UpdateError("restart notice enrollment unverified")
+                    _verify_notice_enrollment(record, jobs, previous, adapter, directory)
             receipt = _source_receipt(installation) if update_intent else None
             if update_intent == "settings":
                 target = _head(installation)
@@ -4340,6 +4378,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             intent = {'initialization_scope': initial_scope} if initial_scope is not None else {}
             if update_intent:
                 intent.update(update_intent=update_intent, source_receipt=receipt)
+                if fleet_apply:
+                    intent["require_clean"] = True
             if conversion:
                 intent['conversion_scope'] = _conversion_scope(authorized['conversion_scope'])
             reservation = reserve_mission() if reserve_mission else nullcontext({"request_id": str(uuid.uuid4())})
@@ -4394,12 +4434,23 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     return record
 
 
+def _same_apply(record, target):
+    return (record and record.get("require_clean") and _pending(record) and not _notice_incomplete(record)
+            and record.get("job_dispatch") and target in (None, record["target"]))
+
+
 def _apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
                        from_prepared_remote=False, convert_sealed=False, update_intent=None, bind_request=None):
     """The single operator route; always continue the original frozen operation."""
     dispatch = None
     with UpdateStore(installation) as store:
         stood = store.load()
+        if from_prepared_remote and not (update_intent or convert_sealed) and _same_apply(stood, target):
+            _require_expected_request(stood, expected_request_id)
+            return _attach_live(store, stood)
+        if (_missing_outcome(stood) and expected_request_id == stood["request_id"] and not
+                (update_intent or target or from_prepared_remote or initialization or convert_sealed or prepare_only)):
+            return _verify_completion(store, stood)
         if _notice_incomplete(stood):
             if (update_intent or target or from_prepared_remote or initialization or convert_sealed
                     or expected_request_id != stood["request_id"]):
@@ -4671,7 +4722,8 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
             raise UpdateBusyError("another update is active; inspect its original operation") from None
         store = UpdateStore(installation)
         record = store.load()
-        if not (_notice_incomplete(record) and expected_request_id == record["request_id"]
+        joining = from_prepared_remote and not update_intent and _same_apply(record, target)
+        if not joining and not (_notice_incomplete(record) and expected_request_id == record["request_id"]
                 and target is None and not (from_prepared_remote or initialization or convert_sealed or update_intent)):
             _check_selection(record, update_intent, target, expected_request_id, continuing=not from_prepared_remote)
         _require_expected_request(record, expected_request_id)
@@ -4683,21 +4735,26 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
         other = target is not None and target != record["target"]
         if other and not plain:
             raise UpdateError("another frozen target is running; continue its original operation") from None
-        jobs, independent, adapter = _retained_job(store)
-        _authorize_retained_operator(store, adapter)
-        _check_bound_job(store, jobs, independent, adapter)
-        observed = jobs.observe_update_job(independent, adapter, Path(record["native_install_directory"]),
-                                           native_target=record["updater_job"]["target"])
-        latest = store.load()
-        _require_expected_request(latest, record["request_id"])
-        if (observed["state"] not in {"running", "starting"}
-                or latest["request_id"] != record["request_id"]):
-            raise UpdateBusyError(_BUSY_ELSEWHERE if plain
-                                  else "update lock is occupied; native attachment is not established") from None
-        if other:
-            raise UpdateError(f"{_run_name(latest)} is running, so no other update was started. To watch it: {_WATCH}. "
-                              "When it is done, run this again.") from None
-        return {"update": latest, "job": {"request_id": record["request_id"], **observed, "dispatch": "attached"}}
+        return _attach_live(store, record, plain=plain, other=other)
+
+
+def _attach_live(store, record, *, plain=False, other=False):
+    """Only observe a matching live worker. Never resume or start it."""
+    jobs, independent, adapter = _retained_job(store)
+    _authorize_retained_operator(store, adapter)
+    _check_bound_job(store, jobs, independent, adapter)
+    observed = jobs.observe_update_job(independent, adapter, Path(record["native_install_directory"]),
+                                       native_target=record["updater_job"]["target"])
+    latest = store.load()
+    _require_expected_request(latest, record["request_id"])
+    if (observed["state"] not in {"running", "starting"}
+            or latest["request_id"] != record["request_id"]):
+        raise UpdateBusyError(_BUSY_ELSEWHERE if plain
+                              else "update lock is occupied; native attachment is not established") from None
+    if other:
+        raise UpdateError(f"{_run_name(latest)} is running, so no other update was started. To watch it: {_WATCH}. "
+                          "When it is done, run this again.") from None
+    return {"update": latest, "job": {"request_id": record["request_id"], **observed, "dispatch": "attached"}}
 
 
 #: The notice's PATH: the alert door needs curl and jq, wherever the host keeps them.
@@ -6193,13 +6250,24 @@ def _progress_state(frame, record, observation, now):
                 or clock.get("pending_at", 0) > clock["entered_at"]
                 or outcome and not clock["entered_at"] <= outcome["at"] <= now["at"]):
             raise UpdateError("updater entry clock is inconsistent")
-        elapsed = _elapsed(facts["entered"], now)
+        end = now
+        try:
+            elapsed = _elapsed(facts["entered"], now)
+        except UpdateError:
+            if phase != "done" or worker not in _INACTIVE:
+                raise
+            # A later boot has a different monotonic origin. Check the saved
+            # clocks against one another without claiming a live duration.
+            end = facts.get("advanced", facts["stage_started"])
+            if end["at"] > now["at"]:
+                raise
+            elapsed = _elapsed(facts["entered"], end)
         before_gate = facts.get("advanced") if "reader_gate" in facts else None
-        inactive = _elapsed(facts["stage_started"], now, facts["entered"], before_gate)
+        inactive = _elapsed(facts["stage_started"], end, facts["entered"], before_gate)
         if "unit" in facts:
             if "reader_gate" in facts or facts["unit"] != facts.get("advanced"):
                 raise UpdateError("updater unit and progress clocks disagree")
-            inactive = _elapsed(facts["unit"], now, facts["stage_started"])
+            inactive = _elapsed(facts["unit"], end, facts["stage_started"])
         elif "reader_gate" in facts:
             # _record_wait restarts inactivity after a reader gate, without
             # advancing a unit or resetting the last real progress time.
@@ -6214,12 +6282,13 @@ def _progress_state(frame, record, observation, now):
         if outcome and any(facts[name]["at"] > outcome["at"]
                            for name in ("stage_started", "unit", "advanced") if name in facts):
             raise UpdateError("updater progress clock is inconsistent")
-        frame["entry_elapsed_s"] = elapsed
-        frame["stage_inactive_s"] = inactive
+        if end is now:
+            frame["entry_elapsed_s"] = elapsed
+            frame["stage_inactive_s"] = inactive
         if "advanced" in facts:
-            _elapsed(facts["advanced"], now, facts["entered"])
+            _elapsed(facts["advanced"], end, facts["entered"])
             frame["last_progress_at"] = _utc(facts["advanced"]["at"])
-        if "unit" in facts:
+        if end is now and "unit" in facts:
             frame["since_unit_s"] = inactive
 
     if worker in _LIVE:
@@ -6243,7 +6312,7 @@ def _progress_state(frame, record, observation, now):
         frame["automatic"] = not expired
         return ("waiting" if wait else "running"), ("investigate" if near else "wait")
 
-    if not outcome and not observation.get("repeated"):
+    if not (outcome or observation.get("repeated") or record.get("completion_verified") or record.get("notice_reconciled")):
         return "unknown", "inspect"
     if phase == "done":
         if (record.get("git_complete") is not True or record.get("config_committed") is not True
@@ -6259,10 +6328,16 @@ def _progress_state(frame, record, observation, now):
             return "health_issues", "repair"
         # DONE advances on entry to this phase or on a repaired unit. A fresh
         # runner entering an already complete operation may have neither.
-        if (healthy_done(record) and worker == "inactive" and outcome and outcome["result"] == "finished"
-                and "wait" not in facts and facts.get("error") is None
+        if (healthy_done(record) and "wait" not in facts and facts.get("error") is None
                 and frame["units"]["done"] == frame["units"]["total"]):
-            return "healthy", "verify_schedules"
+            if worker == "inactive" and outcome and outcome["result"] == "finished":
+                return "healthy", "verify_schedules"
+            if worker in _INACTIVE and not outcome and dispatch["state"] == "entered":
+                if verified := record.get("completion_verified"):
+                    if verified["attempt"] == dispatch["attempt"] and facts["entered"]["at"] <= verified["at"] <= now["at"]:
+                        return "healthy", "verify_schedules"
+                elif observation.get("repeated"):
+                    return "interrupted", "continue"
         return "unknown", "inspect"
     _require_continuable(record, frame["request_id"])
     return ("refused" if outcome and outcome["result"] == "refused" else "interrupted"), "continue"
@@ -7453,7 +7528,8 @@ def _software_cli(installation, argv):
         reason = "verification_failed"
         message = "Cannot verify the installation or release. Check host update status."
         if "previous update outcome" in str(error):
-            return result("incomplete", 6, "Check the previous worker outcome with claudlobby host update status.",
+            args.expected_request = (record or {}).get("request_id")
+            return result("incomplete", 6, "Check the previous worker outcome.",
                           "inspect", reason="outcome_unverified")
         if "tested version" in str(error):
             reason, message = "tested_version_unavailable", "Check the tested version and the prepared source."

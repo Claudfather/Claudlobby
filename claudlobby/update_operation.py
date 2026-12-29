@@ -257,6 +257,14 @@ def _check_selection(record, rendered, current, candidate):
             or current["supervision"] != candidate["supervision"]):
         raise UpdateError("the update differs from its selected publication")
     if intent == "software":
+        if record.get("require_clean"):
+            # The earlier file count predates Git fetch. Bind legacy apply to
+            # the exact declaration observations rechecked before any stop.
+            for sources in rendered.effects["fleet_sources"].values():
+                for source in sources.values():
+                    node = rendered.inputs[source["path"]]["state"]["node"]
+                    if node["kind"] not in {"file", "absent"} or node.get("sha256") != source["sha256"]:
+                        raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
         if (rendered.effects.get("published_review") != basis
                 or rendered.effects["restart_notice"] is not basis["restart_notice"]
                 or any(current[key] != candidate[key] for key in ("fleets", "units", "identities"))):

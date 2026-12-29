@@ -6343,6 +6343,13 @@ def test_progress_rejects_inconsistent_completion(defect):
     record["job_outcome"] = facts["outcome"] = {"attempt": 2, "at": 135, "result": "finished"}
     assert _frame(record, "inactive")["state"] == "healthy"
 
+    # A reboot changes the origin of the current monotonic clock.
+    from claudlobby import git_update as updater
+    now = {"at": 9000, "monotonic": 2}
+    fresh = {"key": updater._observation_key(record), "state": "inactive", "deadline": 3}
+    assert updater.progress_view(record, fresh, now)["state"] == "healthy"
+    assert updater.progress_view(record, {**fresh, "state": "running"}, now)["state"] == "unknown"
+
     if defect == "stage_after_outcome":
         facts["stage_started"] = {"at": 140, "monotonic": 50}
     elif defect == "unit_after_outcome":
