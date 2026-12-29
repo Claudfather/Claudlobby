@@ -98,6 +98,31 @@ def test_validate_says_the_sentence(fleet_dir, capsys, place, value, kind):
 
 
 @pytest.mark.parametrize("value, kind", NO_MAPPING)
+@pytest.mark.parametrize("look", [(), ("--bot", "lead")], ids=["team", "one-bot"])
+def test_the_runtime_look_says_the_sentence(fleet_dir, capsys, look, value, kind):
+    _write(fleet_dir, "bot", "env", value)
+    rc, got = _run(fleet_dir, capsys, "config", "validate", "--runtime", *look)
+    assert (rc, got["error"]["message"]) == (4, PLACES["env"][2] + kind)
+
+
+def test_the_runtime_look_names_each_bot_with_a_wrong_env(fleet_dir, capsys):
+    file = _write(fleet_dir, "bot", "env", [WORD])
+    document = yaml.safe_load(file.read_text())
+    document["fleet"]["bots"]["worker-1"]["env"] = WORD
+    file.write_text(yaml.safe_dump(document, sort_keys=False))
+    rc, got = _run(fleet_dir, capsys, "config", "validate", "--runtime")
+    assert (rc, got["error"]["message"].splitlines()) == (4, [
+        PLACES["env"][2] + "a list of 1",
+        "bot 'worker-1': bots.worker-1.env — a mapping of names to values is needed: a text"])
+
+
+def test_the_runtime_look_at_another_bot_is_still_answered(fleet_dir, capsys):
+    _write(fleet_dir, "bot", "env", [WORD])
+    _, got = _run(fleet_dir, capsys, "config", "validate", "--runtime", "--bot", "worker-1")
+    assert (got["data"]["mode"], got["data"]["bot"]) == ("runtime", "worker-1")
+
+
+@pytest.mark.parametrize("value, kind", NO_MAPPING)
 @pytest.mark.parametrize("place", PLACES)
 def test_generate_says_the_sentence(staging_case, monkeypatch, caplog, place, value, kind):
     where, setting, said = PLACES[place]
