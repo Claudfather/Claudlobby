@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import config, git_update as updater
+from claudlobby import composer, config, git_update as updater, supervision
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import read_update
+from claudlobby.update_operation import _require_published_declarations
 from tests import no_team_start
 from tests.package_fixtures import source_package
 from tests.test_update_addition import _boots_again, _computer
@@ -68,9 +72,17 @@ def case(tmp_path, monkeypatch):
     return case
 
 
+def _file(text):
+    return {"kind": "file", "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
 def _later(case, monkeypatch, *whats):
     """What the later version ships, changed; each version's own files are read from the one folder."""
     for what in whats:
+        if what == "unit":
+            render = supervision.render_systemd_unit
+            monkeypatch.setattr(composer, "render_systemd_unit", lambda *a, **k: render(*a, **k) + f"# {LINE}\n")
+            continue
         path = case.tree / {"skill": SKILL, "template": TEMPLATE}.get(what, DEFAULTS)
         text = path.read_text()
         if what in ("time", "job"):
@@ -115,7 +127,7 @@ def _new_job(case):
 
 def test_apply_takes_a_version_with_its_texts_defaults_and_jobs(case, monkeypatch):
     bots = read_update(case.installation)["consumers"]
-    _later(case, monkeypatch, "skill", "template", "job", "time")
+    _later(case, monkeypatch, "skill", "template", "unit", "job", "time")
     assert not _has_the_texts(case) and not _new_job(case)
     _apply(case, target=case.later)
     record = read_update(case.installation)
@@ -132,13 +144,14 @@ def test_update_takes_the_texts_and_leaves_the_persons_edits(case, monkeypatch, 
     manifest = Path(before["fleets"]["web-app"]["manifest"])
     pending = manifest.read_bytes() + b"\n# still pending\n"
     manifest.write_bytes(pending)
-    _later(case, monkeypatch, "skill", "template")
+    _later(case, monkeypatch, "skill", "template", "unit")
     code, said = _update(case, monkeypatch, capsys, "--json")
     result = json.loads(said)
     assert (code, result["outcome"], result["revision"], result["pending_files"]) == (0, "updated", case.later, 1)
     after = read_current_config(case.root, installation=case.installation)
     assert _has_the_texts(case) and manifest.read_bytes() == pending
-    assert all(after[key] == before[key] for key in ("fleets", "units", "identities"))
+    assert all(after[key] == before[key] for key in ("fleets", "identities"))
+    assert after["units"] != before["units"] and len(after["units"]) == len(before["units"])
 
 
 @pytest.mark.parametrize("what", ["time", "job"])
@@ -146,13 +159,13 @@ def test_update_stops_at_a_changed_default_and_apply_takes_it(case, monkeypatch,
     stood, runs = read_update(case.installation), list(case.dispatches)
     _later(case, monkeypatch, what)
     code, said = _update(case, monkeypatch, capsys)
-    assert code == 6 and said.startswith("Some settings would change with this version. To take it with them, run "
-                                         "claudlobby host update apply.\nclaudlobby host update status --progress ")
+    assert code == 6 and said.startswith("Some settings would change with this version")
+    assert "run claudlobby host update apply. Edits that are not published yet go in before it" in said
     # Nothing stands in the way of the next one, and the closing says the way on once.
     assert read_update(case.installation)["request_id"] == stood["request_id"] and case.dispatches == runs
     closed = updater._read_closed(case.installation.data_root / "state", said.split()[-1])
     said = updater._closed_words(closed)
-    assert "cannot preserve published settings: schedules changed. To take this version with" in said
+    assert "cannot preserve published settings: schedules changed. To take this version" in said
     assert said.count("claudlobby host update apply") == 1 and "Retry the software update" not in said
     _apply(case, target=case.later)
     assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == case.later
@@ -190,3 +203,28 @@ def test_apply_reads_a_linked_team_file(case, monkeypatch, linked):
     _later(case, monkeypatch, "skill")
     _apply(case, target=case.later)
     assert updater.healthy_done(case.run_job()) and path.is_symlink()
+
+
+@pytest.mark.parametrize("disk, clean", [
+    ({}, True),
+    ({"one/fleet": _file("another text")}, False),
+    ({"one/fleet": {"kind": "symlink", "content": _file("one")}}, True),
+    ({"one/fleet": {"kind": "symlink", "content": _file("another text")}}, False),
+    ({"one/fleet": {"kind": "absent"}}, False),
+    ({"one/projects": _file("projects: {}")}, False),
+    ({"two/projects": {"kind": "absent"}}, False),
+    ({"one/projects": {"kind": "directory"}}, False),
+    ({"three/fleet": _file("three"), "three/projects": {"kind": "absent"}}, False),
+])
+def test_what_the_preparation_read_must_be_what_is_published(disk, clean):
+    published = {"one": {"fleet": "one", "projects": None}, "two": {"fleet": "two", "projects": "two's"}}
+    read = {f"{team}/{key}": {"kind": "absent"} if text is None else _file(text)
+            for team, files in published.items() for key, text in files.items()} | disk
+    sources = {}
+    for path in read:
+        team, key = path.split("/")
+        sources.setdefault(team, {})[key] = {"path": path}
+    rendered = SimpleNamespace(effects={"fleet_sources": sources}, inputs={
+        path: {"state": {"node": node}} for path, node in read.items()})
+    with nullcontext() if clean else pytest.raises(updater.UpdateError, match="config apply"):
+        _require_published_declarations(rendered, {"fleets": published})

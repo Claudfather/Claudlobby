@@ -272,7 +272,8 @@ _CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "con
 
 
 #: The way on for a person when a software update stops because a setting would change with the version.
-TAKE_THE_VERSION = "To take this version with these changes, run claudlobby host update apply."
+TAKE_THE_VERSION = ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
+                    "go in before it, with claudlobby config apply.")
 
 
 def compare_settings(before, after, *, require_same=False):
@@ -396,7 +397,8 @@ def account_settings_digest(rendered, package):
 
 
 def _input_digest(builder, package, declarations):
-    """What a render reads outside its own package, whose files change with every version."""
+    """What a render finds outside its own package, whose files change with every version. Where a mount leads
+    belongs to the computer too."""
     root = Path(config.__file__).resolve().parents[1]
     if (package.system_yaml != root / "claudlobby/system.yaml" or package.library != root / "library"
             or package.templates != root / "templates" or package.native != root / "claudlobby/_runtime_scripts"):
@@ -418,7 +420,7 @@ def _input_digest(builder, package, declarations):
                 return None
             continue
         external[path] = [observed["follow_links"], state]
-    return _digest(_json(external))
+    return _digest(_json([external, builder.effects.get("mount_sources", {})]))
 
 
 def _output_digest(builder, contexts, package, content):

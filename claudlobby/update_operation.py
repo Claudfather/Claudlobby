@@ -246,19 +246,6 @@ def _added_fleets(record, rendered, current, package):
     return sorted(added)
 
 
-def _require_published_declarations(rendered, current):
-    """`host update apply` takes in no edit of a team's own files. The updater counted them before Git fetched, so ask
-    again of the files this preparation read, which are looked at once more before any stop."""
-    for name, sources in rendered.effects["fleet_sources"].items():
-        for key, source in sources.items():
-            node = rendered.inputs[source["path"]]["state"]["node"]
-            while node["kind"] == "symlink":
-                node = node["content"]
-            text = current["fleets"].get(name, {}).get(key)
-            if node.get("sha256") != (hashlib.sha256(text.encode()).hexdigest() if text is not None else None):
-                raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
-
-
 def _check_selection(record, rendered, current, candidate):
     """An approval covers one purpose and one published generation."""
     from .config_evidence import TAKE_THE_VERSION, compare_settings
@@ -272,13 +259,37 @@ def _check_selection(record, rendered, current, candidate):
     if intent == "software":
         if (rendered.effects.get("published_review") != basis
                 or rendered.effects["restart_notice"] is not basis["restart_notice"]
-                or any(current[key] != candidate[key] for key in ("fleets", "units", "identities"))):
+                or any(current[key] != candidate[key] for key in ("fleets", "identities"))
+                or _enrolled(current["units"]) != _enrolled(candidate["units"])):
             raise UpdateError("a software update must keep the published settings and native enrollment. "
                               + TAKE_THE_VERSION)
         compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True)
     elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
         raise UpdateError("a settings update must use this revision and the reviewed settings")
     check_publication_targets(rendered, current)
+
+
+def _require_published_declarations(rendered, current):
+    """`host update apply` takes in no edit of a team's own files. The updater counted them before Git fetched, so ask
+    again of the files this preparation read, which are looked at once more before any stop."""
+    def on_disk(source):
+        node = rendered.inputs[source["path"]]["state"]["node"]
+        while node["kind"] == "symlink":
+            node = node["content"]
+        return node.get("sha256", node["kind"])
+
+    read = {name: {key: on_disk(source) for key, source in sources.items()}
+            for name, sources in rendered.effects["fleet_sources"].items()}
+    published = {name: {key: "absent" if team[key] is None else hashlib.sha256(team[key].encode()).hexdigest()
+                        for key in ("fleet", "projects")} for name, team in current["fleets"].items()}
+    if read != published:
+        raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
+
+
+def _enrolled(units):
+    """Which services and jobs a publication brings, without the text of their files, which is the version's own."""
+    return [[unit[key] for key in ("source", "scope", "phase", "fleet", "bot", "enroll", "service", "platform")]
+            for unit in units]
 
 
 def _settings_review(record, current, candidate, rendered, rows, package):

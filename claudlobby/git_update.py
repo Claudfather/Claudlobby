@@ -7578,8 +7578,10 @@ def _software_cli(installation, argv):
         elif "restart notice" in str(error):
             reason, message = "notice_unverified", "Check restart notice enrollment and the last update."
         elif "published settings" in str(error):
-            reason, message = "settings_unknown", ("Some settings would change with this version. To take it with them, "
-                                                   "run claudlobby host update apply.")
+            reason, message = "settings_unknown", (
+                "Some settings would change with this version, or can't be compared with it. To take it as it is, run "
+                "claudlobby host update apply. Edits that are not published yet go in before it, with claudlobby config "
+                "apply.")
         return result("refused", 6, message, "inspect", reason=reason)
 
 
