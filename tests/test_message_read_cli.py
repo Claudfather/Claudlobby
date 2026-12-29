@@ -487,6 +487,8 @@ def test_message_list_reads_as_one_line_per_message(active, monkeypatch, capsys)
         f"{ids[4]}\t2026-09-28 11:10 UTC\tother/manager\tworker\tchat\treceived\ttruncated",
         "Messages on this page: 5, since 2026-09-28 11:00 UTC until 2026-09-28 12:00 UTC. This is the last page."]
     assert "private message body" not in "\n".join(lines)
+    # One digit of a second: the query takes it, and Python 3.10 alone would not.
+    assert _plain(capsys, root, "--since", "1h", "--until", "2026-09-28T12:00:00.5Z") == lines
     assert _counts(root) == before
 
 

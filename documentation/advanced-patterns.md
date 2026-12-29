@@ -212,10 +212,9 @@ receipt history (`no_history`). A send and `message receipt --wait` keep looking
 until their wait is over in both of the last two cases, because a new bot's first
 receipt can still be on its way. A human destination has `not_applicable`.
 `received_at` is the recorded receiver timestamp when present. Check
-`integrity_verdict` for byte-level delivery confirmation. Delivery-state
-filtering would need a way to evaluate receipt
-and queue evidence across all matching rows before taking a page. This read
-observes delivery for the returned page.
+`integrity_verdict` for byte-level delivery confirmation. `--not-arrived` asks
+only whether a receipt is on record. No filter goes by verdict or by queued
+proof: this read looks at those for the returned page only.
 
 Read reports with `claudlobby --json fleet reports list`, optionally filtering
 with `--bot`, `--status`, or `--since RFC3339_CUTOFF`. The cutoff must be a

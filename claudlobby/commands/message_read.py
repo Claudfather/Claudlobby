@@ -27,8 +27,8 @@ def _list_lines(data: dict, since_at: str, until: str | None, fleet_uid: str) ->
     """
     from datetime import datetime, timezone
 
+    from ..message_queries import _utc_key
     from ..plain_words import local_zone, visible, when
-    from ..plane.time import instant_key
 
     try:
         zone = local_zone()
@@ -36,7 +36,7 @@ def _list_lines(data: dict, since_at: str, until: str | None, fleet_uid: str) ->
         zone = timezone.utc
 
     def clock(recorded: str) -> str:
-        moment = datetime.fromisoformat(instant_key(recorded).replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(_utc_key(recorded))  # as the query reads it: any number of fraction digits
         try:
             return when(moment, zone)
         except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
