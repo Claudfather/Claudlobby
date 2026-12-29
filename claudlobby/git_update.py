@@ -2460,11 +2460,6 @@ def prepare_candidate_render(store, *, interpreter):
     store.save(record)
     record = _application_stage(store, "render", source=source, python=python)
     if record.get("update_intent"):
-        # A new connector's copy, at the version that the edit leads to. Nothing is started from it.
-        if record.get("missing_copies"):
-            _install_connectors(store, source=source, python=python)
-            _retire_candidate_render(store, store.load())
-            record = _application_stage(store, "render", source=source, python=python)
         if _held_switch_moved(store, record):
             raise UpdateError("settings changed during preparation")
         if record["update_intent"] == "software":
@@ -7332,6 +7327,15 @@ def _command_result(args, outcome, code, message, *, next_step=None, **details):
     return code
 
 
+#: What the review says of a setting that it cannot compare, beside where to read it.
+_GAP_SAYS = {
+    "can_change_start": "It can change how the bot starts, its permissions included",
+    "own_program": "It starts a program that the team's own file names",
+    "copy_missing": "Its copy isn't on this computer yet, so the bot fetches it when it starts, and can be without this "
+                    "connector the first time",
+}
+
+
 def _show_settings(held, review):
     print(f"Software stays at {held['target']}. Request {held['request_id']}.")
     for change in review["changes"]:
@@ -7361,10 +7365,9 @@ def _show_settings(held, review):
     if gaps := review.get("gaps"):
         print("Can't be compared, so look at these before you say yes:")
     for gap in gaps or ():
-        print(f"  {gap['fleet']}/{gap['bot']}  {gap['setting']}  "
-              + ("new or changed" if gap["state"] == "new" else "in use already, not changed")
-              + (". It can change how the bot starts, its permissions included" if gap["can_change_start"] else "")
-              + f". Read it in {gap['file']}.")
+        said = ["new or changed" if gap["state"] == "new" else "in use already, not changed",
+                *(words for key, words in _GAP_SAYS.items() if gap.get(key)), f"Read it in {gap['file']}."]
+        print(f"  {gap['fleet']}/{gap['bot']}  {gap['setting']}  {'. '.join(said)}")
 
 
 def _settings_cli(installation, argv, *, deciding):
