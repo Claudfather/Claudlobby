@@ -1,4 +1,5 @@
-"""The door of the key window on the computer's own screen (#3404): who gets in with the code, and who never does.
+"""The door of the key window on the computer's own screen (#3404): who gets in with the code, and who never does. Also how the
+page that gives a team its GitHub App goes to GitHub and comes back (#3403).
 
 ``Process`` stands in for the one that has the typed keys. The last tests have the real server at a real address of this
 computer. What the command does around it is in ``test_connector_keys_window.py``. Every key is made up.
@@ -18,11 +19,11 @@ import pytest
 pytest.importorskip("fastapi")
 from starlette.testclient import TestClient
 
-from claudlobby.plane import key_page
-from claudlobby.plane.key_page import OPEN_PATH, WINDOW_PATH
+from claudlobby.plane import key_page, key_window_here
+from claudlobby.plane.key_page import OPEN_PATH, RETURN_PATH, WINDOW_PATH
 from claudlobby.plane.key_window_here import LETTERS, KeyWindowHere, NotServed, served
 from tests.connected_session import raw_http
-from tests.test_key_window_doors import CLOSED_PAGE, Process
+from tests.test_key_window_doors import CLOSED_PAGE, Process, page_with, token_in
 
 PORT = 51234
 HERE = f"http://127.0.0.1:{PORT}"
@@ -32,9 +33,9 @@ ASKS = {"Host": f"127.0.0.1:{PORT}", "Origin": HERE, "Content-Type": "applicatio
 
 
 class Door:
-    def __init__(self):
+    def __init__(self, **options):
         self.process = Process(Path("/nowhere"))
-        self.window = KeyWindowHere(self.process, PORT)
+        self.window = KeyWindowHere(self.process, PORT, **options)
         self.client = TestClient(self.window, base_url=HERE)
         for name in ("user-agent", "accept", "accept-encoding", "connection"):
             del self.client.headers[name]
@@ -51,10 +52,27 @@ class Door:
         assert answer.status_code == 200 and answer.json().keys() == {"state", "token"}
         return answer.json()["token"]
 
+    def step(self, token: str, step: str, **given):
+        return self.send(WINDOW_PATH, {"step": step, **given}, X_Key_Window=token)
+
+    def come_back(self, query: str, **headers):
+        """GitHub sends the browser back."""
+        by_a_link = {"method": "GET", "Origin": None, "Content_Type": None,
+                     "Sec_Fetch_Mode": "navigate", "Sec_Fetch_Dest": "document"}
+        return self.send(f"{RETURN_PATH}?{query}", **{**by_a_link, **headers})
+
 
 @pytest.fixture
 def door():
     return Door()
+
+
+@pytest.fixture
+def github():
+    """The door of the window for GitHub, with the processes that it began for a page that came back."""
+    door = Door(link="github", begin=lambda: door.begun.append(Process(Path("/nowhere"))) or door.begun[-1])
+    door.begun = []
+    return door
 
 
 def _is_refused(answer, status: int = 403) -> None:
@@ -136,7 +154,7 @@ def test_what_does_not_come_from_the_page_itself_is_refused(door, change):
 
 @pytest.mark.parametrize("change", STRANGE, ids=str)
 def test_under_another_name_not_even_the_page_is_there(door, change):
-    for path in (OPEN_PATH, *key_page.FILES):
+    for path in (OPEN_PATH, RETURN_PATH, *key_page.FILES):
         _is_refused(door.send(path, method="GET", Origin=None, Content_Type=None, Sec_Fetch_Mode=None, Sec_Fetch_Dest=None,
                               **change))
 
@@ -208,6 +226,74 @@ def test_every_answer_has_the_strict_headers(door):
     assert [one.status_code for one in answers] == [200, 200, 200, 403, 200, 400, 403, 200]
     for answer in answers:
         assert {name: answer.headers.get(name) for name in key_page.HEADERS} == key_page.HEADERS
+
+
+# --- to GitHub and back ---------------------------------------------------------------------------
+
+
+def test_the_page_goes_to_github_and_comes_back_without_another_code(github):
+    page = github.client.get(OPEN_PATH, headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+    assert page.text == page_with(link="github")
+    token = github.let_in()
+    assert github.step(token, "open", again=False).json()["state"] == "started" and not github.window.is_away
+    back = github.step(token, "away", account="Acme").json()["back"]
+    assert github.window.is_away and back not in (token, github.window.code)
+    github.step(token, "end")  # as every page does that goes away
+    assert github.process.end_as == ["end"] and not github.window.is_left and github.begun == []
+    _is_refused(github.step(token, "look"))
+    after = github.come_back(f"code=made-up&state={back}", Cookie="session=another-program")
+    new = token_in(after.text)
+    assert (after.status_code, after.text) == (200, page_with(new, "github", "Acme")) and new not in ("", token, back)
+    assert not github.window.is_away and not github.window.is_left
+    assert github.step(new, "made", code="made-up", account="Acme").json()["state"] == "started"
+    [process] = github.begun
+    assert github.window.process is process and process.asked == [{"step": "made", "code": "made-up", "account": "Acme"}]
+    for again in (f"code=made-up&state={back}", ""):
+        closed = github.come_back(again)
+        assert (closed.status_code, closed.text) == (403, CLOSED_PAGE)
+    assert process.end_as == [] and len(github.begun) == 1
+    _is_refused(github.send(OPEN_PATH, {"code": github.window.code}))
+    github.step(new, "end")
+    assert github.window.is_left
+    for one in (page, after):
+        assert {name: one.headers.get(name) for name in key_page.LINK_HEADERS} == key_page.LINK_HEADERS
+    assert {name: closed.headers.get(name) for name in key_page.HEADERS} == key_page.HEADERS
+
+
+@pytest.mark.parametrize("query, change", [
+    ("code=x&state=" + "A" * 43, {}), ("code=x&state=", {}), ("state={}", {}), ("code=x&state={0}&state={0}", {}),
+    ("code=x&state={}&account=else", {}), ("code=x&state={}", {"method": "POST"}),
+    ("code=x&state={}", {"Host": f"localhost:{PORT}"}), ("code=x&state={}", {"Sec_Fetch_Dest": "iframe"}),
+    ("code=x&state={}", {"Sec_Fetch_Mode": "cors", "Sec_Fetch_Dest": "empty"})], ids=str)
+def test_nothing_but_what_the_page_took_along_brings_it_back(github, query, change):
+    back = github.step(github.let_in(), "away", account="acme").json()["back"]
+    answer = github.come_back(query.format(back), **change)
+    assert answer.status_code == 403 and back not in answer.text and token_in(answer.text) == "" and github.begun == []
+    assert github.come_back(f"code=x&state={back}").status_code == 200
+    assert github.process.end_as == ["end"]  # also when the page before could not say that it went
+
+
+def test_who_waits_for_the_page_does_so_for_an_hour_or_until_the_person_is_back_at_the_terminal(github, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(key_window_here.time, "monotonic", lambda: clock[0])
+    token = github.let_in()
+    back = github.step(token, "away", account="acme").json()["back"]
+    github.step(token, "end")
+    clock[0] += 3599.9
+    assert github.window.is_away and not github.window.is_left
+    clock[0] += 0.1
+    assert not github.window.is_away and github.window.is_left
+    assert github.come_back(f"code=x&state={back}").status_code == 403 and github.begun == []
+    clock[0] -= 1
+    github.window.give_up()
+    assert github.window.is_left and github.come_back(f"code=x&state={back}").status_code == 403 and github.begun == []
+
+
+def test_a_window_for_a_key_has_no_way_to_github(door):
+    token = door.let_in()
+    _is_refused(door.step(token, "away", account="acme"), 400)
+    assert not door.window.is_away
+    _is_refused(door.come_back("code=x&state=" + "A" * 43))
 
 
 # --- its end -----------------------------------------------------------------------------------
