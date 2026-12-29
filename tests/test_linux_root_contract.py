@@ -866,6 +866,7 @@ WITHOUT = {"gh": {
     "claudlobby/_runtime_scripts/public-write-guard.py": "tests/test_linux_root_contract.py::test_the_public_write_guard_without_gh_reads_visibility_unknown",
     "claudlobby/composer.py": "tests/test_linux_root_contract.py::test_composition_without_gh_leaves_out_its_credential_helper",
     "claudlobby/delivery.py": "tests/test_linux_root_contract.py::test_the_delivery_check_without_gh_says_it_could_not_list",
+    "claudlobby/github_window.py": "tests/test_github_window.py::test_what_stands_in_the_way_is_said_before_github",
     "claudlobby/key_checks.py": "tests/test_key_checks.py::test_without_gh_no_sign_in_is_checked_and_the_keys_still_are",
     "claudlobby/review_queries.py": "tests/test_linux_root_contract.py::test_pr_outcomes_without_gh_read_unknown",
 }}
