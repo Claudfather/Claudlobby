@@ -183,8 +183,8 @@ def one_paragraph_goal(goal: object) -> bool:
 _OPENING = (
     "Send it with "
     "claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms), where TEXT is your "
-    "greeting on one line, under 500 characters, in single quotes, with no apostrophes or quote marks inside it "
-    "(write what is, not the short form). If the command answers opening_format, rewrite the greeting by that rule "
+    "greeting on one line, under 500 characters, in single quotes. Write an apostrophe inside it the way "
+    "/fleet-ops shows, and leave none out. If the command answers opening_format, rewrite the greeting by that rule "
     "and run it once more. If a message from them has already reached "
     "you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you as "
     "an explicit delivered human request; acknowledge it and admit only what they ask for, as your ")
@@ -210,8 +210,8 @@ def kickoff(alone: bool) -> str:
     return ("If your person gave you and the team names, your instructions say them. "
             f"{you} {asks} Before you wait, once: greet the person who started the team "
             "in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them what "
-            f"they want {'you' if alone else 'the team'} to do first. If a name has an apostrophe or a quote mark, "
-            "leave that mark out. " + _OPENING + ("rules say." if alone else "team rules say."))
+            f"they want {'you' if alone else 'the team'} to do first. Write each name letter for "
+            "letter, with every mark. " + _OPENING + ("rules say." if alone else "team rules say."))
 
 
 #: The one tool rule that lets the lead run ``message open``: the text form only (the command takes no file).
