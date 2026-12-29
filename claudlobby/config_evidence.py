@@ -305,6 +305,12 @@ def named_proof(proof, gaps):
     return {key: value or gaps.get(key, {}).get("whole") for key, value in (proof or {}).items()}
 
 
+def _where(path, root):
+    """A file as the review names it: from the data folder on, or whole where the team's folder is kept elsewhere."""
+    path = Path(path)
+    return str(path.relative_to(root) if path.is_relative_to(root) else path)
+
+
 def open_settings(rendered, basis):
     """What a settings review cannot compare, each with whether the settings now in use have it already."""
     rows = []
@@ -312,8 +318,8 @@ def open_settings(rendered, basis):
         published = basis.get("gaps", {}).get(group, {}).get("rows", [])
         for row in found["rows"]:
             fleet, _, bot = row[0].partition("/")
-            manifest = Path(rendered.effects["fleet_manifests"][fleet])
-            rows.append({"fleet": fleet, "bot": bot, "setting": row[1], "file": str(manifest.relative_to(rendered.data_root)),
+            manifest = _where(rendered.effects["fleet_manifests"][fleet], rendered.data_root)
+            rows.append({"fleet": fleet, "bot": bot, "setting": row[1], "file": manifest,
                          "state": "published" if row[:3] in [was[:3] for was in published] else "new", **row[3]})
     return rows
 
@@ -549,7 +555,7 @@ def settings_proof(builder, contexts, package, host_jobs, tier_order):
         proof["launch"] = _launch_digest(contexts, content, gaps)
         proof["schedules"] = _digest(_json([jobs, host_jobs, config.load_host_boot()]))
         proof["switches"] = _digest(_json([effects["switches"], rules, tier_order]))
-        own = {(f"{context.fleet.name}/{name}", entry.output_name(instance)): str(server.path.relative_to(builder.root))
+        own = {(f"{context.fleet.name}/{name}", entry.output_name(instance)): _where(server.path, builder.root)
                for context in contexts for name, bot in context.fleet.bots.items()
                for entry, server in wired(context.paths, bot.connectors) if not server.shipped for instance in entry.instances}
         proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files, gaps, own=own)
