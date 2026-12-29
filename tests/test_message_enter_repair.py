@@ -169,7 +169,7 @@ def test_no_enter_when_the_box_is_busy_menued_or_holds_other_text(active, monkey
 
 
 @pytest.mark.parametrize("verdict", ["busy", "not-held"])
-def test_a_message_that_has_left_the_box_gets_a_second_wait_for_its_receipt(active, monkeypatch, capsys, verdict):
+def test_a_message_that_may_be_in_gets_a_second_wait_for_its_receipt(active, monkeypatch, capsys, verdict):
     root, host = active
     _generated(monkeypatch, root, host.installation)
     box = _Box(verdict=verdict, comes_with=2)
@@ -182,7 +182,7 @@ def test_a_message_that_has_left_the_box_gets_a_second_wait_for_its_receipt(acti
     assert [look["verdict"] for look in repair["attempts"]] == [verdict]
 
 
-def test_a_message_that_leaves_the_box_with_the_first_enter_gets_it_too(active, monkeypatch, capsys):
+def test_a_message_that_went_in_with_the_first_enter_gets_it_too(active, monkeypatch, capsys):
     root, host = active
     _generated(monkeypatch, root, host.installation)
     box = _Box(comes_with=3)
@@ -195,7 +195,7 @@ def test_a_message_that_leaves_the_box_with_the_first_enter_gets_it_too(active, 
 
 
 @pytest.mark.parametrize("verdict", sorted(message_transport._VERDICTS - {"text", "chip", "tail"}))
-def test_only_a_message_that_has_left_the_box_is_waited_for_again(verdict):
+def test_only_a_message_that_may_be_in_is_waited_for_again(verdict):
     waits, looks = [], []
     missing = SimpleNamespace(receipt_observation="missing")
 
@@ -848,7 +848,7 @@ def test_without_that_receipt_it_looks_at_the_box_again_and_names_the_reason(way
 
 
 @pytest.mark.parametrize("way", _WAYS)
-def test_a_late_receipt_counts_once_the_text_has_left_the_box(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+def test_a_late_receipt_counts_for_every_command_that_looks_at_the_box(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
     asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
     asked.comes_with = 2
     said = asked.run(expected=0)
