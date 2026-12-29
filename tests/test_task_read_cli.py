@@ -654,7 +654,7 @@ def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active,
     monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: zone, raising=False)
     tasks = {"held": (worker, "2099-01-02T15:00:00Z"), "late": (worker, "2026-09-02T00:00:00Z"),
              "open_ended": (worker, None), "person": ("actor_person", None), "gone": ("actor_gone", None),
-             "nobody": None, "done": (worker, "2026-09-02T00:00:00Z")}
+             "nobody": None, "done": (worker, "2026-09-02T00:00:00Z"), "two": (worker, None)}
     with sqlite3.connect(db_file(root)) as conn:
         conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
                      "VALUES ('actor_person', 'actor', ?, 't', 't')", ("human:al\x1bex",))
@@ -665,6 +665,10 @@ def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active,
                 conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=? WHERE work_item_id=?",
                              (*held, f"wi_{name}"))
         _event(conn, "wi_done", "asg_done", "completed", fleet_uid=fleet_uid, actor_uid=worker)
+        # Two bots hold one task at once: the record does not say who has it.
+        _assignment(conn, "asg_two_b", "wi_two", fleet_uid=fleet_uid)
+        conn.execute("UPDATE assignments SET assignee_uid=? WHERE assignment_id='asg_two_b'",
+                     (bindings["bots"][bindings["manager"]],))
         conn.execute("UPDATE work_items SET title=? WHERE work_item_id='wi_person'", ("Paint\tthe\ndoor",))
         conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:01Z'")
 
@@ -673,15 +677,16 @@ def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active,
         return {line.split("\t")[0]: line for line in capsys.readouterr().out.splitlines()}
 
     since = "since 2026-08-31 20:00 EDT"
-    nobody = "nobody\tsince —\tdue —\tKeep my title"
+    unheld = "since —\tdue —\tKeep my title"
     assert listed("--state", "all") == {
         "wi_held": f"wi_held\tassigned\tworker\t{since}\tdue 2099-01-02 10:00 EST\tKeep my title",
         "wi_late": f"wi_late\tassigned\tworker\t{since}\tdue 2026-09-01 20:00 EDT late\tKeep my title",
         "wi_open_ended": f"wi_open_ended\tassigned\tworker\t{since}\tdue —\tKeep my title",
         "wi_person": f"wi_person\tassigned\thuman:al\\u001bex\t{since}\tdue —\tPaint\\tthe\\ndoor",
         "wi_gone": f"wi_gone\tassigned\tactor_gone\t{since}\tdue —\tKeep my title",
-        "wi_nobody": f"wi_nobody\tqueued\t{nobody}",
-        "wi_done": f"wi_done\tcompleted\t{nobody}",
+        "wi_nobody": f"wi_nobody\tqueued\tnobody\t{unheld}",
+        "wi_done": f"wi_done\tcompleted\t—\t{unheld}",
+        "wi_two": f"wi_two\tunresolved\tunknown\t{unheld}",
     }
     assert set(listed("--bot", "worker", "--state", "assigned")) == {"wi_held", "wi_late", "wi_open_ended"}
     # A deadline is late, or not, at the moment the list is of.
@@ -692,3 +697,26 @@ def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active,
 
     monkeypatch.setattr("claudlobby.plain_words.local_zone", unreadable)
     assert listed()["wi_held"].split("\t")[3:5] == ["since 2026-09-01 00:00 UTC", "due 2099-01-02 15:00 UTC"]
+
+
+@pytest.mark.parametrize("zone, recorded", [("Europe/Berlin", "9999-12-31T23:59:59Z"),
+                                            ("America/New_York", "0001-01-01T00:00:00Z")])
+def test_a_deadline_the_zone_cannot_write_is_listed_as_recorded(active, monkeypatch, capsys, zone, recorded):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: ZoneInfo(zone))
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, deadline in (("far", recorded), ("near", "2099-01-02T15:00:00Z")):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=? WHERE work_item_id=?",
+                         (worker, deadline, f"wi_{name}"))
+
+    assert main(["--root", str(root), "task", "list"]) == 0
+    due = {line.split("\t")[0]: line.split("\t")[4] for line in capsys.readouterr().out.splitlines()}
+    assert due["wi_far"] == f"due {recorded}" + (" late" if recorded.startswith("0001") else "")
+    assert due["wi_near"].startswith("due 2099-01-02 ")
+    assert main(["--root", str(root), "--json", "task", "list"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["data"]["items"]) == 2

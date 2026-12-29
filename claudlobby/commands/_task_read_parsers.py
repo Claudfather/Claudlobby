@@ -19,9 +19,10 @@ def register_task_read_subparsers(sub, task_children):
                                  "assignments, and each recorded event of the page once (data.events). "
                                  "With --since, the tasks that ended since that moment, newest first, "
                                  "each with the words it was ended with. With --as-of, the tasks as they stood then. "
-                                 "Without --json each task is one line, tab-separated: ID, state, who holds it or "
-                                 "nobody, since when, its deadline (late once it has passed) and title; --since "
-                                 "has lines of its own.")
+                                 "Without --json each task is one line, tab-separated: ID, state, who holds it, "
+                                 "since when, its deadline (late once it has passed) and title; --since has lines "
+                                 "of its own. Who holds it reads nobody where an open task waits for somebody, "
+                                 "unknown where the task is unresolved and a dash where it is finished.")
     listing.add_argument("--state", default="open", choices=(
         "open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"))
     listing.add_argument("--bot", metavar="BOT", help="Only assignments for this active bot")

@@ -76,6 +76,9 @@ def _assignment_show_data(view) -> dict:
 def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
     """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
 
+    Who reads "nobody" where an open task waits for somebody, "unknown" where the task is unresolved, so that
+    the record does not say, and "—" where it is finished.
+
     Times are written as `host job status` writes them, in this computer's zone. A deadline is late at ``moment``,
     the time `--as-of` asks about, or else now.
     """
@@ -98,12 +101,18 @@ def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
 
     def clock(recorded: str) -> str:
         key = instant_key(recorded)
-        return when(datetime.fromisoformat(key.replace("Z", "+00:00")), zone) if key else visible(recorded)
+        if key:
+            try:
+                return when(datetime.fromisoformat(key.replace("Z", "+00:00")), zone)
+            except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
+                pass
+        return visible(recorded)
 
     lines = []
     for task in tasks:
         held = task.current_assignment
-        who, since, due = "nobody", "—", "—"
+        who = "unknown" if task.state is None else "nobody" if task.open else "—"
+        since = due = "—"
         if held:
             who = visible(names.get(held.assignee_uid, held.assignee_uid))
             since = clock(held.occurred_at)
