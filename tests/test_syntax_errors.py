@@ -149,9 +149,9 @@ def test_the_reason_names_what_is_registered(cli, capsys, line, words, reason):
     assert _refused(cli, capsys, ["--json", *argv]) == says[1]
 
 
-def test_a_command_that_answers_in_json_unasked_refuses_in_json_too(cli, capsys):
+def test_a_usage_error_of_message_list_is_text_without_json(cli, capsys):
     assert _refused(cli, capsys, ["message", "list", "--limit", VALUE]) == _says(
-        "message.list", ("message", "list"), "--limit takes a whole number", in_json=True)
+        "message.list", ("message", "list"), "--limit takes a whole number", in_json=False)
 
 
 def _groups(parser, words=()):

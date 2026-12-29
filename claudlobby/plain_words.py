@@ -14,6 +14,11 @@ def visible(text: str | None) -> str:
                               else f"\\u{ord(found[0]):04x}", text or "")
 
 
+def visible_lines(text: str) -> str:
+    """``text`` as `visible` writes it, but on its own lines: line feeds and tabs stay."""
+    return re.sub(r"[^\n\t]+", lambda part: visible(part[0]), text)
+
+
 def local_zone():
     """The computer's time zone, which timers run on. Not this process's `TZ`."""
     from zoneinfo import ZoneInfo  # most callers only want `visible`
