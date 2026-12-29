@@ -65,10 +65,11 @@ LOG="$CLAUDLOBBY_ROOT/state/logs/disk-monitor.log"
 setup_log_dir "$LOG" || true      # log_line then says that it could not write
 TS=$(ts_iso)
 
-# One line to the log. On a full disk the log loses the line, and the run goes on.
+# One line to the log. On a full disk the log loses the line, and the run goes on. What may fail to be written is
+# written in a subshell here, or bash 3.2 would put it in front of the error's record (_episode_write).
 LOG_LOST=""
 log_line() {
-    printf '%s\n' "$1" >>"$LOG" || LOG_LOST=1
+    (printf '%s\n' "$1") >>"$LOG" || LOG_LOST=1
 }
 
 # What was left undone, said once at the end: the script then exits 1.
@@ -127,7 +128,7 @@ if [ -z "$FLEET" ]; then
         echo "disk-monitor: the folders were last measured on ${MEASURED% *} at ${MEASURED#* }; their sizes are in $LOG"
         finish
     fi
-    if ! { [ ! -d "$FOLDERS" ] && printf '%s\n' "$AT" >"$FOLDERS.new" \
+    if ! { [ ! -d "$FOLDERS" ] && (printf '%s\n' "$AT") >"$FOLDERS.new" \
             && mv -f "$FOLDERS.new" "$FOLDERS"; } 2>/dev/null; then
         rm -f "$FOLDERS.new" || true
         FOLDERS_LOST=1
@@ -289,7 +290,7 @@ else
     done
     if [ -z "$FLEET" ]; then
         # Whole or not at all, also on a full disk.
-        if ! { [ ! -d "$KEPT" ] && printf '%s %s\n%s' "$NOW" "$DAY" "$PART" >"$KEPT.new" \
+        if ! { [ ! -d "$KEPT" ] && (printf '%s %s\n%s' "$NOW" "$DAY" "$PART") >"$KEPT.new" \
                 && mv -f "$KEPT.new" "$KEPT"; } 2>/dev/null; then
             rm -f "$KEPT.new" || true      # a folder can have the name: the report still comes
             KEPT_LOST=1

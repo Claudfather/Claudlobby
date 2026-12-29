@@ -5449,7 +5449,7 @@ debounce_notify() {
         # condition, so a failure neither aborts a set -e caller nor fires its
         # ERR trap.
         if "$notify_fn" "$message"; then
-            printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            (trap - ERR; printf '%s|%s' "$recipient" "$new_rearm") >"$marker"      # why so: _episode_write
             [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi

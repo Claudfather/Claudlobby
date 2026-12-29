@@ -163,3 +163,16 @@ def test_where_the_day_cannot_be_kept_the_folders_are_not_measured(tmp_path, loo
     assert "disk usage at 93%" in sent
     assert " BOT DATA SIZES:" not in _log(root).read_text()
     _one_script_error(root, "disk-monitor.sh", f"could not write {root / FOLDERS}")
+
+
+def test_a_log_that_takes_no_more_leaves_the_record_of_the_error_whole(tmp_path, look):
+    """bash 3.2 (macOS) puts a line it could not write in front of the next text. A short file can still be written
+    here: that bash needs one to record the error."""
+    root = _signal_root(tmp_path)
+    _log(root).parent.mkdir(parents=True)
+    _log(root).write_text("x" * 1100 + "\n")
+    limit = tmp_path / "limit"                          # bash reads it before the script
+    limit.write_text("trap '' XFSZ\nulimit -S -f 1\n")  # 1 KiB a file
+    [sent], _ = look(root, 93, env={"BASH_ENV": str(limit)}, ends=1, serve=True)
+    assert sent.endswith(" (threshold 90%)")
+    _one_script_error(root, "disk-monitor.sh", f"could not write {_log(root)}")
