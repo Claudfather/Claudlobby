@@ -52,7 +52,8 @@ class GithubWindow(Window):
 
     @property
     def _is_saved(self) -> bool:
-        return self._app is not None
+        """Whether the App that this is about is saved: with a new one that is not, no earlier one counts."""
+        return self._app is not None and self._new is None
 
     # --- the steps ------------------------------------------------------------------
 
@@ -89,7 +90,8 @@ class GithubWindow(Window):
 
     def made(self, code: str, account: str) -> dict:
         """Take the App that the person just confirmed at GitHub, which sent them back with ``code``. It was to be one of
-        ``account``. Whatever keeps its key from coming, there may be such an App at GitHub now, of no use here."""
+        ``account``, and it takes the place of an App that is on no account yet. Whatever keeps its key from coming, there may
+        be such an App at GitHub now, of no use here."""
         def step() -> dict:
             self._chosen = account
             try:
@@ -133,7 +135,11 @@ class GithubWindow(Window):
         self._changes, self._app = changes, app
         return changes
 
-    def _refuse_a_second_one(self) -> None:
+    def _refuse_a_second_one(self, new: tuple[str, str] | None = None) -> None:
+        """Refuse a new App, other than ``new``, which waits to be saved."""
+        if self._new is not new:
+            raise CommandFailure("conflict", "the key of the App before this one is not saved yet, and GitHub gives it to nobody "
+                                             "again", hint="Have that one saved first")
         if not self._can_be_new:
             raise CommandFailure("conflict", f"{self.fleet} has a GitHub App already", hint=self._command)
 
@@ -147,18 +153,19 @@ class GithubWindow(Window):
                 "missing": [] if installed_program("gh") else ["gh"]}
 
     def _save(self) -> dict:
-        """Save the new App's number and key. Whatever stands against that, the key stays here to be saved."""
+        """Save the new App's number and key. Whatever stands against that, the key stays here to be saved. It is gone
+        with this window: then the person has GitHub make another key for that App, and links it with the command."""
         self._tell("saving")
         try:
             changes = self._begin()
-            self._refuse_a_second_one()
+            self._refuse_a_second_one(self._new)
             number, installation, key = changes.keys
             number.take(self._new[0])
             key.take_copy(None, self._new[1].encode())
             changes.drop(installation, "GitHub has it once the repositories are chosen")
             changes.save()
         except Exception as exc:  # noqa: BLE001 - the page has to hear it, and can ask for it again
-            return {"state": "unsaved"} | self._in_words(exc)
+            return {"state": "unsaved", "command": self._command} | self._in_words(exc)
         self._app, self._new = self._new, None
         self._record(changes)
         self._begin()
@@ -180,13 +187,16 @@ class GithubWindow(Window):
         return self._link(app, there, reached) if there else self._waits(app)
 
     def _place(self, app: App) -> Installation | None:
-        """The one account that the App is on, or the one of several that was saved before."""
-        can = [one for one in app.installations if not one.suspended]
-        here = [one for one in can if one.number == saved(self._changes).installation] or can
-        if len(here) > 1:
-            raise CommandFailure("conflict", f"{app.name} is on several accounts, and which of them {self.fleet} works on is for "
-                                             "the command", hint=self._command)
-        return here[0] if here else None
+        """The one account that the App is on. Once one is saved it is that one, or the App's owner, who took it off and put it
+        on again. Whether the team is to work on any other account is asked by the command."""
+        had = saved(self._changes).installation
+        its = [one for one in app.installations if one.number == had] or app.installations
+        can = [one for one in its if not one.suspended]
+        if len(can) > 1 or can and had not in (None, can[0].number) and can[0].account.lower() != app.owner.lower():
+            where = "several accounts" if len(can) > 1 else "another account than before"
+            raise CommandFailure("conflict", f"{app.name} is on {where}, and which one {self.fleet} works on is for the command",
+                                 hint=self._command)
+        return can[0] if can else None
 
     def _waits(self, app: App | None = None) -> dict:
         """The App is saved, and GitHub has no repositories for it yet, or didn't say. ``app`` is what it said."""
@@ -195,7 +205,8 @@ class GithubWindow(Window):
             return state
         is_another = self._chosen and self._chosen.lower() != app.owner.lower()
         return state | self._about(app) | {
-            "wanted_for": self._chosen if is_another else None, "suspended": [one.account for one in app.installations],
+            "wanted_for": self._chosen if is_another else None,
+            "suspended": [one.account for one in app.installations if one.suspended],
             "of_others": of_others(self._changes.context.fleet, app.owner)}
 
     def _about(self, app: App) -> dict:

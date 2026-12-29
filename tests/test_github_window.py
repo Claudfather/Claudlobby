@@ -232,22 +232,35 @@ def test_an_app_whose_key_did_not_come_is_said_to_be_one(crew, fake, github, pag
     assert crew.level.read_text() == BEFORE and _copies(crew) == [] and fake.count(ASKED) == (case != "an odd code")
 
 
-def test_a_key_that_the_disk_refuses_is_kept_until_it_is_saved(crew, fake, github, page, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_key_that_the_disk_refuses_is_kept_until_it_is_saved(crew, fake, github, page, keys, monkeypatch, earlier):  # noqa: F811
+    """Also when the team has an earlier App, on no account: that one is saved, and this one is not."""
     def full(*_given, check_only=False, **_more):
         if not check_only:
             raise OSError(errno.ENOSPC, "No space left", CODE)
 
+    if earlier:
+        github.app["id"], github.pem = 41, (keys / "other.pem").read_text()
+        page().made(CODE, "acme")
+        github.app["id"], github.pem, github.code = 42, (keys / "app.pem").read_text(), CODE
+    had, copies, asked = crew.level.read_text(), _copies(crew), fake.count(ASKED) + 1
     one = page()
+    assert one.open(again=True)["state"] == "ready"
     with monkeypatch.context() as patch:
         patch.setattr(dotenv, "set_keys", full)
         state = one.made(CODE, "acme")
         assert (state["state"], state["is_saved"]) == ("unsaved", False) and "No space left" in state["why"]
+        assert state["command"] == f"claudlobby --fleet {FLEET} connector link github --existing"
         assert one.look()["state"] == "unsaved" and one.keep()["state"] == "unsaved"
         patch.setattr(github_window, "begin_link", full)  # and whatever else goes wrong
         assert one.keep()["state"] == "unsaved"
-    assert crew.level.read_text() == BEFORE and _copies(crew) == [] and not one.window.is_done
-    assert one.keep()["state"] == "waits" and len(_copies(crew)) == 1 and read(crew.level)[NUMBER] == "42"
-    assert one.keep()["state"] == "waits" and len(_copies(crew)) == 1 and fake.count(ASKED) == 1
+    assert crew.level.read_text() == had and _copies(crew) == copies and not one.window.is_done
+    github.code = "another-made-up-code"  # a further App costs this one nothing
+    for step, comes_to in ((lambda: one.go("acme"), "closed"), (lambda: one.made(github.code, "acme"), "not_made")):
+        state = step()
+        assert (state["state"], state["is_saved"]) == (comes_to, False) and "not saved yet" in state["why"]
+    assert one.keep()["is_saved"] and len(_copies(crew)) == len(copies) + 1 and read(crew.level)[NUMBER] == "42"
+    assert one.keep()["state"] == "waits" and len(_copies(crew)) == len(copies) + 1 and fake.count(ASKED) == asked
 
 
 def test_openssl_that_cannot_run_costs_no_key(crew, github, page, monkeypatch):  # noqa: F811
@@ -266,6 +279,7 @@ def test_a_team_that_has_an_app_sees_it_and_gets_no_second_one(crew, fake, githu
     one = page()  # the window was closed, and is opened again
     assert (one.open()["state"], one.look()["state"]) == ("waits", "linked")
     before, asked = crew.level.read_text(), fake.count(ASKED)
+    assert page().open(again=True)["state"] == "waits"  # it is on an account, whichever bots use it
     _use(crew, "writer")
     one = page()
     for again in (False, True):
@@ -313,6 +327,30 @@ def test_what_github_or_the_settings_say_meanwhile(crew, fake, github, page, cas
     else:
         says = {"several": "on several accounts", "another App": "another GitHub App was saved"}[case]
         assert state["state"] == "closed" and says in state["why"] and state["hint"]
+
+
+@pytest.mark.parametrize("now, comes_to", [
+    ([("acme", 888)], "linked"), ([("else", 888)], "closed"), ([("acme", 777, True), ("else", 888)], "waits"),
+    ([("else", 888), ("acme", 777)], "linked")])
+def test_a_team_changes_to_no_other_account_unasked(crew, github, page, now, comes_to):  # noqa: F811
+    _means_the_app(crew, "writer")
+    one = _made(page)
+    github.installations = [github.on("acme")]
+    assert one.look()["state"] == "linked"
+    before, _ = crew.level.read_text(), crew.restarts.clear()
+    github.installations = [github.on(account, number, "2026-01-01T00:00:00Z" if off else None)
+                            for account, number, off in ((*its, False)[:3] for its in now)]
+    one = page()
+    one.open()
+    state = one.look()
+    assert (state["state"], state.get("account", "acme")) == (comes_to, "acme")
+    if now == [("acme", 888)]:  # its owner took it off and put it on again
+        assert read(crew.level)[INSTALLATION] == "888" and crew.restarts == ["writer"]
+    else:
+        assert crew.level.read_text() == before and crew.restarts == []
+    if comes_to == "closed":
+        assert "another account than before" in state["why"] and state["hint"]
+    assert state.get("suspended", ["acme"]) == ["acme"]
 
 
 def test_a_window_that_was_left_restarts_nobody(crew, github, page):  # noqa: F811
