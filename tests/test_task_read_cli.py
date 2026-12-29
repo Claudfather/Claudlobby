@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -642,3 +643,52 @@ def test_task_list_prints_each_event_once_and_keeps_every_fact(active, capsys):
         closers = {item["terminal_event_id"], *(a["terminal_event_id"] for a in item["assignments"])}
         assert shown["events"] == [e for e in everything["events"] if e["task_id"] in held
                                    or e["assignment_id"] in held or e["event_id"] in closers]
+
+
+def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active, monkeypatch, capsys):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    zone = ZoneInfo("America/New_York")
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: zone, raising=False)
+    tasks = {"held": (worker, "2099-01-02T15:00:00Z"), "late": (worker, "2026-09-02T00:00:00Z"),
+             "open_ended": (worker, None), "person": ("actor_person", None), "gone": ("actor_gone", None),
+             "nobody": None, "done": (worker, "2026-09-02T00:00:00Z")}
+    with sqlite3.connect(db_file(root)) as conn:
+        conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
+                     "VALUES ('actor_person', 'actor', ?, 't', 't')", ("human:al\x1bex",))
+        for name, held in tasks.items():
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            if held:
+                _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+                conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=? WHERE work_item_id=?",
+                             (*held, f"wi_{name}"))
+        _event(conn, "wi_done", "asg_done", "completed", fleet_uid=fleet_uid, actor_uid=worker)
+        conn.execute("UPDATE work_items SET title=? WHERE work_item_id='wi_person'", ("Paint\tthe\ndoor",))
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:01Z'")
+
+    def listed(*argv):
+        assert main(["--root", str(root), "task", "list", *argv]) == 0
+        return {line.split("\t")[0]: line for line in capsys.readouterr().out.splitlines()}
+
+    since = "since 2026-08-31 20:00 EDT"
+    nobody = "nobody\tsince —\tdue —\tKeep my title"
+    assert listed("--state", "all") == {
+        "wi_held": f"wi_held\tassigned\tworker\t{since}\tdue 2099-01-02 10:00 EST\tKeep my title",
+        "wi_late": f"wi_late\tassigned\tworker\t{since}\tdue 2026-09-01 20:00 EDT late\tKeep my title",
+        "wi_open_ended": f"wi_open_ended\tassigned\tworker\t{since}\tdue —\tKeep my title",
+        "wi_person": f"wi_person\tassigned\thuman:al\\u001bex\t{since}\tdue —\tPaint\\tthe\\ndoor",
+        "wi_gone": f"wi_gone\tassigned\tactor_gone\t{since}\tdue —\tKeep my title",
+        "wi_nobody": f"wi_nobody\tqueued\t{nobody}",
+        "wi_done": f"wi_done\tcompleted\t{nobody}",
+    }
+    assert set(listed("--bot", "worker", "--state", "assigned")) == {"wi_held", "wi_late", "wi_open_ended"}
+    # A deadline is late, or not, at the moment the list is of.
+    assert listed("--as-of", "2026-09-01T12:00:00Z")["wi_late"].split("\t")[4] == "due 2026-09-01 20:00 EDT"
+
+    def unreadable():
+        raise OSError("no zone file")
+
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", unreadable)
+    assert listed()["wi_held"].split("\t")[3:5] == ["since 2026-09-01 00:00 UTC", "due 2099-01-02 15:00 UTC"]
