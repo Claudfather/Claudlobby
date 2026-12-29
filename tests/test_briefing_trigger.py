@@ -56,7 +56,7 @@ pane_is_menu() { [ "$1" = menu ]; }
 # $SLEEPS_CAPTURE: the retry loop's sleeps are written down instead of slept.
 if [ -n "${SLEEPS_CAPTURE:-}" ]; then sleep() { printf '%s\\n' "$1" >> "$SLEEPS_CAPTURE"; }; fi
 emit_fleet_event() { printf '%s\\n' "$1" >> "$EVENTS_CAPTURE"; }
-emit_fleet_notice() { printf '%s\\t%s\\t%s\\n' "$1" "$2" "$3" >> "$NOTICES_CAPTURE"; }
+emit_fleet_notice() { printf '%s\\t%s\\t%s\\t%s\\n' "$1" "$2" "$3" "${*:4}" >> "$NOTICES_CAPTURE"; }
 # chunk P fold: briefing-trigger.sh now sources these three from lib-common —
 # _read_wire_out (called unconditionally; the real one no-ops on an empty path),
 # and safe_mktemp / _wire_frag (reached only when PLANE_ARMED=1). Stubbed so the
@@ -129,7 +129,7 @@ def _events(tmp_path: Path) -> list[str]:
 
 
 def _notices(tmp_path: Path) -> list[list[str]]:
-    """Each emit_fleet_notice call as [bots_dir, event_type, message]."""
+    """Each emit_fleet_notice call as [bots_dir, event_type, message, bots]."""
     f = tmp_path / "notices_capture"
     return [ln.split("\t") for ln in f.read_text().splitlines()] if f.exists() else []
 
@@ -137,7 +137,7 @@ def _notices(tmp_path: Path) -> list[list[str]]:
 def _assert_one_missed_notice(tmp_path: Path, reason: str) -> None:
     # The fleet's bots dir is what routes the notice to the fleet's manager.
     assert _notices(tmp_path) == [
-        [str(tmp_path / "bots"), "briefing_missed", f"worker morning ({reason})"]
+        [str(tmp_path / "bots"), "briefing_missed", f"worker morning ({reason})", "worker"]
     ]
 
 
@@ -370,6 +370,7 @@ def test_briefing_reaches_the_worker_or_pages_the_manager_once(tmp_path, scratch
         expected.extend([("worker", "briefing_failed", reason), ("fleet", "briefing_missed", message)])
         assert submitted.read_text() == "" and "/briefing" not in pane
         assert notices.read_text().splitlines() == [f"[FLEET-NOTICE] briefing_missed: {message}"]
-    events = map(json.loads, read_fleet_events(tmp_path).splitlines())
+    events = [json.loads(line) for line in read_fleet_events(tmp_path).splitlines()]
+    assert all(e["data"].get("bots") == ["worker"] for e in events if e["type"] == "briefing_missed")
     assert [(e["bot"], e["type"], e["data"]["reason"])
             for e in events if e["type"].startswith("briefing_")] == expected

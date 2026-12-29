@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
+from ..plain_words import visible
 
 
 _DURATION = re.compile(r"[1-9][0-9]{0,3}[mhd]\Z")
@@ -22,6 +23,28 @@ def _window(raw: str) -> tuple[datetime, datetime]:
     if not timedelta(0) < end - start <= timedelta(days=7):
         raise CommandFailure("invalid_argument", "--since must be within the past seven days")
     return start, end
+
+
+def _counts(usage: dict) -> str:
+    """Token counts in words. A model's name comes from a transcript, so it is kept on the line."""
+    return (f"{usage['input_tokens']} input, "
+            f"{usage['output_tokens']} output, "
+            f"{usage['cache_creation_input_tokens']} cache-write, "
+            f"{usage['cache_read_input_tokens']} cache-read tokens; "
+            f"turns={usage['turns']}, "
+            f"models={','.join(map(visible, usage['models'])) or '-'}")
+
+
+def _bot(row: dict) -> str:
+    """One bot's counts and what the read covered, as `bot usage` and `fleet usage` print them."""
+    coverage = row["coverage"]
+    counts = _counts(row["usage"]) if coverage["status"] != "unavailable" else "not read, so no counts"
+    return (f"{counts}; coverage={coverage['status']}; "
+            f"files={coverage['files_read']}, "
+            f"skipped>={coverage['files_skipped_at_least']}; "
+            f"issues={','.join(coverage['issues']) or '-'}; "
+            f"scan limits={row['scan_limits']}; "
+            f"shared account peers={','.join(row['shared_account_with_selected_fleet_bots']) or '-'}")
 
 
 def call_lines(view: dict) -> tuple:
@@ -81,19 +104,7 @@ def dispatch(args) -> CommandOutput:
             row = collect_bot_usage(destination.paths, destination.fleet, args.bot_id, start, end)
             data = {"fleet": destination.fleet.name, **row}
             lines = (f"{args.bot_id} ({args.since}, {row['window']['since']} to "
-                     f"{row['window']['until']}): {row['usage']['input_tokens']} input, "
-                     f"{row['usage']['output_tokens']} output, "
-                     f"{row['usage']['cache_creation_input_tokens']} cache-write, "
-                     f"{row['usage']['cache_read_input_tokens']} cache-read tokens; "
-                     f"turns={row['usage']['turns']}, "
-                     f"models={','.join(row['usage']['models']) or '-'}; "
-                     f"coverage={row['coverage']['status']}; "
-                     f"files={row['coverage']['files_read']}, "
-                     f"skipped>={row['coverage']['files_skipped_at_least']}; "
-                     f"issues={','.join(row['coverage']['issues']) or '-'}; "
-                     f"scan limits={row['scan_limits']}; "
-                     f"shared account peers={','.join(row['shared_account_with_selected_fleet_bots']) or '-'}; "
-                     f"quota=unavailable.",)
+                     f"{row['window']['until']}): {_bot(row)}; quota=unavailable.",)
             if calls is not None:
                 data["calls"] = collect_bot_calls(destination.paths, destination.fleet,
                                                   args.bot_id, start, end, limit=calls)
@@ -101,22 +112,11 @@ def dispatch(args) -> CommandOutput:
         else:
             data = collect_fleet_usage(destination.paths, destination.fleet, start, end)
             lines = (f"{destination.fleet.name} ({args.since}, {data['window']['since']} to "
-                     f"{data['window']['until']}): {data['usage']['input_tokens']} input, "
-                     f"{data['usage']['output_tokens']} output, "
-                     f"{data['usage']['cache_creation_input_tokens']} cache-write, "
-                     f"{data['usage']['cache_read_input_tokens']} cache-read tokens; "
-                     f"turns={data['usage']['turns']}, "
-                     f"models={','.join(data['usage']['models']) or '-'}; "
+                     f"{data['window']['until']}): {_counts(data['usage'])}; "
                      f"coverage={data['coverage']['status']} "
                      f"({data['coverage']['bots_observed']}/{data['coverage']['bots_total']} bots); "
                      f"quota=unavailable.",
-                     *(f"{row['bot']}: coverage={row['coverage']['status']}; "
-                       f"files={row['coverage']['files_read']}, "
-                       f"skipped>={row['coverage']['files_skipped_at_least']}; "
-                       f"issues={','.join(row['coverage']['issues']) or '-'}; "
-                       f"scan limits={row['scan_limits']}; "
-                       f"shared account peers={','.join(row['shared_account_with_selected_fleet_bots']) or '-'}"
-                       for row in data['bots']))
+                     *(f"{row['bot']}: {_bot(row)}" for row in data["bots"]))
         selected.check(destination.paths.root, package=destination.paths.package,
                        message='active usage selection changed during read')
         data.update(selected.provenance)

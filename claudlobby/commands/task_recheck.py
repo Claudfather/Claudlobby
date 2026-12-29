@@ -40,7 +40,7 @@ def _dispatch(args) -> CommandOutput:
     from ..runtime_admission import (RuntimeIdentity, mutation_admission, runtime_release_id,
                                      runtime_provenance, runtime_route_matches)
     from .message_write import _bound_release
-    from ..task_recheck import digest, recheck, select
+    from ..task_recheck import digest, recheck, sweep
 
     _validate(args)
     if args.seed:
@@ -70,21 +70,23 @@ def _dispatch(args) -> CommandOutput:
             if (fleet_row is None or fleet_row[0] != bindings["fleet_uid"]
                     or manager_row is None or manager_row[0] != bindings["bots"][selected.fleet.manager]):
                 raise CommandFailure("conflict", "frozen fleet identities differ from Plane")
-            selection = select(conn, root=root, fleet_uid=bindings["fleet_uid"],
-                               now=datetime.now(timezone.utc), max_age_h=args.max_age_h,
-                               repeat_h=args.repeat_h,
-                               bot_uids=frozenset(bindings["bots"].values()))
+            selection = sweep(conn, root=root, fleet_uid=bindings["fleet_uid"],
+                              fleet=selected.fleet.name, manager=selected.fleet.manager,
+                              manager_uid=manager_row[0], now=datetime.now(timezone.utc),
+                              max_age_h=args.max_age_h, repeat_h=args.repeat_h,
+                              bot_uids=frozenset(bindings["bots"].values()))
         stamp.check(root, package=selected.paths.package,
                     message="active task selection changed during preview")
         body = (digest(selection, fleet=selected.fleet.name, manager=selected.fleet.manager,
                        max_age_h=args.max_age_h, by=args.by or "current caller")
-                if selection.rows else None)
+                if selection.rows or selection.reports else None)
         return CommandOutput({"fleet": selected.fleet.name, "manager": selected.fleet.manager,
                               "dry_run": True, "task_ids": [t.task_id for t in selection.rows],
                               "held": selection.held, "uncertain": selection.uncertain,
                               "uncertain_request_ids": list(selection.uncertain_request_ids),
                               "waiting": selection.waiting, "overflow": selection.overflow,
                               "standing_task_ids": list(selection.standing_task_ids),
+                              "reports_without_receipt": _reports(selection),
                               "issues": [asdict(issue) for issue in selection.issues],
                               "selection_notes": list(_selection_notes(selection, args)),
                               "digest": body, **stamp.provenance}, release_id=release_id,
@@ -128,6 +130,7 @@ def _dispatch(args) -> CommandOutput:
             "waiting": None if result.replayed else result.selection.waiting,
             "overflow": None if result.replayed else result.selection.overflow,
             "standing_task_ids": list(result.selection.standing_task_ids),
+            "reports_without_receipt": None if result.replayed else _reports(result.selection),
             "issues": [asdict(issue) for issue in result.selection.issues],
             "selection_notes": None if result.replayed else list(_selection_notes(result.selection, args)),
             "replayed": result.replayed, "recording": "committed",
@@ -143,8 +146,11 @@ def _dispatch(args) -> CommandOutput:
     if result.replayed:
         lines = (f"recheck: original receipt names {len(result.task_ids)} task(s);"
                  " no new selection or delivery was attempted",)
-    elif result.task_ids:
-        lines = (f"recheck: {len(result.task_ids)} task(s) named in one manager digest",)
+    elif result.message_id is not None:
+        named = [f"{count} {what}" for count, what in (
+            (len(result.task_ids), "task(s)"),
+            (len(result.selection.reports), "report(s) without a receipt")) if count]
+        lines = (f"recheck: {' and '.join(named)} named in one manager digest",)
         lines += _selection_notes(result.selection, args)
     else:
         lines = ("recheck: no task is eligible for this sweep"
@@ -154,12 +160,19 @@ def _dispatch(args) -> CommandOutput:
     return CommandOutput(data, release_id=release_id, lines=lines + _standing(result.selection))
 
 
+def _reports(selection) -> dict:
+    return {"count": len(selection.reports), "message_ids": list(selection.reports), "held": selection.reports_held}
+
+
 def _selection_notes(selection, args) -> tuple[str, ...]:
     """Explain the canonical selector's exclusions without making a new selection."""
     notes = []
     if selection.held:
         notes.append(f"recheck: {selection.held} task(s) held by the {args.repeat_h:g}h repeat window;"
                      " wait for that window to pass before another recheck")
+    if selection.reports_held:
+        notes.append(f"recheck: {selection.reports_held} report(s) without a receipt were named by a digest that has"
+                     f" none either; they are named again once its {args.repeat_h:g}h repeat window has passed")
     if selection.uncertain:
         ids = ", ".join(selection.uncertain_request_ids)
         notes.append(f"recheck: {selection.uncertain} task(s) held for uncertain prior delivery;"

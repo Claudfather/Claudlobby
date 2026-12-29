@@ -102,6 +102,30 @@ def test_reload_refuses_mismatched_selected_context_before_effect(tmp_path, chan
     assert not (root / "state/reload-fleet.log").exists()
 
 
+@pytest.mark.parametrize("broken, says, names", [
+    ("folder", "selected bot reload path is missing or redirected: worker", ["worker"]),
+    ("socket", "selected bot has no private tmux socket: worker", ["worker"]),
+    ("plugin", "claude plugin update claudna@Claudfather failed (exit 3)", []),
+])
+def test_the_alert_of_a_reload_names_the_bot_that_stopped_it(tmp_path, broken, says, names):
+    """#1585: a cause that is about one bot passes its name on, so `event list --bot` finds it. The alert's own door
+    has its tests in test_alert_names_its_bots.py."""
+    _root, bots, _calls, env, args = _script_host(tmp_path)
+    raised = tmp_path / "raised"
+    with (tmp_path / "native/lib-common.sh").open("a") as library:
+        library.write('\nemit_failure_alert() { printf "%s\\n" "$@" >> "$RAISED"; }\n')
+    if broken == "folder":
+        (bots / "worker").rename(bots / "elsewhere")
+    elif broken == "socket":
+        (bots / "worker/bot.conf").write_text("")
+    else:
+        (tmp_path / "tools/claude").write_text("#!/bin/bash\nexit 3\n")
+    result = subprocess.run(args, env={**env, "RAISED": str(raised)}, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 1, result.stderr
+    told = raised.read_text().splitlines()
+    assert told[:2] == [str(bots), "reload_failed"] and told[2].startswith(says) and told[3:] == names
+
+
 def test_killed_plugin_refresh_is_raised_once_by_next_selected_run(tmp_path):
     root, _bots, _calls, env, args = _script_host(tmp_path)
     marker = tmp_path / "plugin-entered"

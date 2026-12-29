@@ -1947,36 +1947,9 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     ``ready_``: the project is ready, but the team's projects did not change. No grant is read or
     written: the card's yes is the only authority.
     """
-    from .operator_context import require_operator_context
-    from .owner_stdio import StdioRefused
     from ..plane import team_projects
-    from ..plane.owner_setup import _linux
-    from ..plane.owner_source import STARTED
-    if ssh is not None or not _linux():
-        raise StdioRefused("not_here")
-    if state not in STARTED:
-        raise StdioRefused("not_started")
-    require_operator_context(paths.root)
-    ready = False
-    try:
-        change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
-        consent.approve(project["intent"], change.card, expires_at=change.expires_at, long=True)
-        approved = getattr(consent, "approved_proposal", None)
-        change.approved(*(approved() if callable(approved) else (None, None)))
-        consent.check_cancel()
-        change.stands()
-        ready = change.prepare()
-        return CommandOutput(change.apply())
-    except team_projects.ProjectInUse as exc:
-        raise StdioRefused(exc.code, data={"task_title": exc.title}) from None
-    except BaseException as exc:
-        if isinstance(exc, AccessDenied):
-            if not ready or exc.code == "change_unconfirmed":
-                raise StdioRefused(exc.code) from None
-            exc = StdioRefused(exc.code)
-        if not ready:
-            raise
-        raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
+    return _change_run(paths, state, lambda: team_projects.plan_change(
+        store, package, project["intent"], project["fleet"], project["name"]), consent=consent, ssh=ssh)
 
 
 def _settings_run(paths, store, package, state, asked, *, consent, ssh):
@@ -1996,18 +1969,22 @@ def _settings_run(paths, store, package, state, asked, *, consent, ssh):
 
 def _bot_run(paths, store, package, state, asked, *, consent, ssh):
     """The computer run with the new-bot intent (``add_bot``: ``{"fleet", "bot"}``, the bot as ``{"from", "name", "voice",
-    "model", "job"}``): one more bot for one team, on one ``add_bot`` card, through ``plane/team_bot.py``.
+    "model", "job"}``, and ``project`` where the person named the team's first one): one more bot for one team, on one
+    ``add_bot`` card, through ``plane/team_bot.py``.
 
-    Refused, asked, bound and dispatched as the settings intent is, with ``plan_bot``'s refusals in its order. The card
-    says who the bot is, what it may do and asks first, what another bot may do because of it, and which bots restart
-    with what each is at. The answer is ``bot_joining`` with the change's request id."""
+    Refused, asked, bound and dispatched as the settings intent is, with ``plan_bot``'s refusals in its order;
+    ``team_file_differs`` carries the bot and the place. The card
+    says who the bot is, what it may do and asks first, what another bot may do because of it, which project the team gets
+    with it, and which bots restart with what each is at. That project is made as a New's is, and ``ready_`` stands before
+    a later ending in the same way. The answer is ``bot_joining`` with the change's request id."""
     from ..plane import team_bot
-    return _change_run(paths, state, lambda: team_bot.plan_bot(store, package, asked["fleet"], asked["bot"]),
-                       consent=consent, ssh=ssh)
+    return _change_run(paths, state, lambda: team_bot.plan_bot(
+        store, package, asked["fleet"], asked["bot"], asked.get("project")), consent=consent, ssh=ssh)
 
 
 def _change_run(paths, state, plan, *, consent, ssh):
-    """One change of a team on one card of its own: the ``team_projects.CardChange`` that ``plan()`` works out."""
+    """One change of a team on one card of its own: the ``team_projects.CardChange`` that ``plan()`` works out. A refusal
+    says more in its ``data`` where it has some."""
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
     from ..plane.owner_setup import _linux
@@ -2017,6 +1994,7 @@ def _change_run(paths, state, plan, *, consent, ssh):
     if state not in STARTED:
         raise StdioRefused("not_started")
     require_operator_context(paths.root)
+    ready = False
     try:
         change = plan()
         consent.approve(change.action, change.card, expires_at=change.expires_at, long=True)
@@ -2024,9 +2002,17 @@ def _change_run(paths, state, plan, *, consent, ssh):
         change.approved(*(approved() if callable(approved) else (None, None)))
         consent.check_cancel()
         change.stands()
+        ready = change.prepare()
         return CommandOutput(change.apply())
-    except AccessDenied as exc:
-        raise StdioRefused(exc.code) from None
+    except BaseException as exc:
+        if isinstance(exc, AccessDenied):
+            data = getattr(exc, "data", None)
+            if not ready or data or exc.code == "change_unconfirmed":
+                raise StdioRefused(exc.code, data=data) from None
+            exc = StdioRefused(exc.code)
+        if not ready:
+            raise
+        raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
 
 
 def _team_running_run(paths, store, package, state, asked, *, consent, ssh):

@@ -224,7 +224,7 @@ if [ "$_launch_rc" -ne 0 ]; then
         printf '%s\n' "$_launch_reason" > "$_launch_refused" 2>/dev/null || true
         _launch_bot="${BOT_ID:-${BOT_DIR##*/}}"
         emit_failure_alert "$(dirname "$BOT_DIR")" "native_launch_refused" \
-            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. A person decides whether to start it on a new conversation from its saved handoff: claudlobby${FLEET_NAME:+ --fleet $FLEET_NAME} bot start $_launch_bot --fresh" || true
+            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. A person decides whether to start it on a new conversation from its saved handoff: claudlobby${FLEET_NAME:+ --fleet $FLEET_NAME} bot start $_launch_bot --fresh" "$_launch_bot" || true
     fi
     rm -f "$_launch_err"
     exit 3
@@ -238,7 +238,7 @@ CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-promp
 # A fresh session's first input is this start's own: the resume command, then the startup
 # prompt, once Telegram is up. Until both are in, this file has the message door and
 # keepalive's /compact and its line after a compaction wait, for as long as the process it names is running
-# (turn_marks.py, still_starting).
+# and for an hour at most (turn_marks.py, still_starting).
 # Every start that gets that far removes it. Found here, it is from a start that was cut off.
 _starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
 _cut_off=""
@@ -264,7 +264,7 @@ case "$_cut_off:$_start_cause" in
         if [ "$_cuts" = 2 ] && [ "$_start_cause" != retry ]; then _cut_page=1; _cuts=paged; fi
         printf '%s\n' "$_cuts" 2>/dev/null >"$_cut_count" || true
         [ -z "$_cut_page" ] || emit_failure_alert "$(dirname "$BOT_DIR")" "start_cut_off" \
-            "${BOT_ID:-${BOT_DIR##*/}}'s last two starts were cut off before the bot was ready, and it is being started again now: look for the cause at the end of logs/startup.log in its folder." || true
+            "${BOT_ID:-${BOT_DIR##*/}}'s last two starts were cut off before the bot was ready, and it is being started again now: look for the cause at the end of logs/startup.log in its folder." "${BOT_ID:-${BOT_DIR##*/}}" || true
         ;;
 esac
 
@@ -355,6 +355,8 @@ printf 'set +a\n' >> "$BOT_ENV_FILE"
 if [ -n "${_sb_restore_account:-}" ]; then
     printf '[ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" = %q ] || { echo "start-bot: account settings changed during restore" >&2; exit 7; }\n' \
         "$_sb_restore_account" >> "$BOT_ENV_FILE"
+    printf '[ "${FLEET_MISSION_FILE:-}" = %q ] || { echo "start-bot: selected charter changed during restore" >&2; exit 7; }\n' \
+        "${FLEET_MISSION_FILE:-}" >> "$BOT_ENV_FILE"
     printf 'unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL\n' >> "$BOT_ENV_FILE"
 fi
 
@@ -808,7 +810,7 @@ esac
 if [ -n "$_plugin_failures" ]; then
     _plugin_reason="${BOT_DIR##*/} start: $_plugin_failures; the session started on the plugins as installed"
     printf '%s plugin_update_failed: %s\n' "$(ts_iso)" "$_plugin_reason" >> "$LOG"
-    emit_failure_alert "$(dirname "$BOT_DIR")" "plugin_update_failed" "$_plugin_reason" || true
+    emit_failure_alert "$(dirname "$BOT_DIR")" "plugin_update_failed" "$_plugin_reason" "${BOT_DIR##*/}" || true
 fi
 
 echo "$BOT_LABEL started"

@@ -145,8 +145,8 @@ Source authoring with `bot create`
 or `library create` requires the operator or an explicitly equipped author.
 `bot create` is for a team that has not started yet, and prints the commands
 the operator runs next. A team that already runs gets a new bot only through
-the operator's `bot add`. Any other reviewed change goes live with the
-operator's `claudlobby host update apply`.
+the operator's `bot add`. Any other reviewed change of the team's settings goes live with
+the operator's `claudlobby config apply`.
 
 Use this guide for task, assignment, message, and request reads; the admitted
 task and assignment lifecycle; and ordinary message send and reply. The

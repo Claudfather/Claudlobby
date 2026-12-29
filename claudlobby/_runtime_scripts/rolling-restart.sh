@@ -221,7 +221,7 @@ rr_fail() {
     local fleet="$1" bot_id="$2" bots_dir="$3" why="$4"
     echo "$(ts_iso) FAILED: $bot_id — $why" >> "$LOG"
     emit_failure_alert "$bots_dir" "rolling_restart_stalled" \
-        "rolling-restart[$fleet]: $bot_id $why — halted before the rest of the fleet" || true
+        "rolling-restart[$fleet]: $bot_id $why — halted before the rest of the fleet" "$bot_id" || true
     FAILED=$((FAILED + 1))
     [ "$CONTINUE_ON_FAIL" -eq 1 ]
 }

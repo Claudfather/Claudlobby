@@ -76,6 +76,30 @@ def test_native_entry_executes_exact_committed_command_without_runtime_environme
         pass
 
 
+def test_software_update_routes_only_exact_local_calls_to_the_updater(native):
+    installation, _, _, _, run, _ = native
+    cli, root = str(installation.cli), str(installation.data_root)
+    updater = installation.bin / "claudlobby-update"
+    updater.write_text(f"#!{Path(sys.executable).resolve()}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+    updater.chmod(0o755)
+    for arguments, expected in (
+            (["update"], ["update"]),
+            (["--host", "local", "update", "--json"], ["update", "--json"]),
+            (["--json", f"--root={root}", "--host=local", "update"], ["--json", "update"]),
+            (["--root", root, "update", "--help"], ["update", "--help"])):
+        result = run([cli, *arguments])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == ["--root", root, *expected]
+    for invalid in (["upd"], ["--host", "remote", "update"], ["update", "--host=local"],
+                    ["--host=local", "--host=remote", "update"], ["--hos=local", "update"],
+                    ["--root", root + "/other", "update"], ["--roo", root, "update"],
+                    ["--root", root, "--root", root, "update"], ["update", "--root", root],
+                    ["--fleet", "example", "update"], ["--seed", "update"], ["update", "a" * 40],
+                    ["--j", "update"], ["update", "--j"], ["--json", "update", "--json"]):
+        result = run([cli, *invalid])
+        assert result.returncode != 0 and not result.stdout and "Traceback" not in result.stderr, invalid
+
+
 @pytest.mark.parametrize("change", ["argv", "environment", "phase", "unit", "working", "file", "fingerprint"])
 def test_native_entry_refuses_unapproved_or_changed_native_binding(native, change):
     installation, marker, snapshot, save, run, original = native
@@ -444,7 +468,8 @@ read -r finish
 
 @pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
                                  "pane", "other_account", "missing_env", "missing_conf", "missing_tier",
-                                 "skill", "link", "mount", "nested", "flags", "alias", "plugins", "lost_plugin"])
+                                 "no_charter", "charter_added", "pane_charter",
+                                 "charter", "skill", "link", "mount", "nested", "flags", "alias", "plugins", "lost_plugin"])
 def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
     from claudlobby.config_plan import ConfigPlanBuilder
 
@@ -472,8 +497,14 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
         account.symlink_to(trust)
     default = Path.home() / ".claude/settings.json"
     selected = default if cut == "other_account" else account
-    builder = ConfigPlanBuilder(installation.data_root, ("example",),
-                                effects={"restore_accounts": {str(directory): str(selected)}})
+    charter = account.parent / "charter.md"
+    charter.write_text("Reviewed mission.")
+    has_charter = cut not in {"no_charter", "charter_added", "pane_charter"}
+    builder = ConfigPlanBuilder(installation.data_root, ("example",), effects={
+        "restore_accounts": {str(directory): str(selected)},
+        "restore_charters": {str(directory): str(charter)} if has_charter else {}})
+    if has_charter:
+        builder.input(charter)
     builder.input(account)
     if cut == "other_account":
         builder.input(default)
@@ -519,8 +550,10 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     plugins = script[script.index('_plugin_failures=""'):script.index("# The last look at Claude")]
     command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))
     launch = script[script.index("# Startup may have waited"):script.index("# Spawn marker")]
-    if cut == "missing_tier":
+    if cut in {"missing_tier", "pane_charter"}:
         (directory / ".env").write_text("EXAMPLE=\n")
+    if cut == "charter_added":
+        (directory / ".env").write_text(f"FLEET_MISSION_FILE={charter}\n")
     if cut == "flags":
         (directory / ".env").write_text("CLAUDE_FLAGS=--unexpected\n")
     if cut in {"plugins", "lost_plugin"}:
@@ -530,12 +563,14 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
         (account.parent / "plugins").mkdir()
         (account.parent / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {
             "example@test": [{"scope": "user", "installPath": str(plugin.parent.parent)}]}}))
-    process = start(CLAUDE_CONFIG_DIR=str(account.parent), COMMON=str(scripts / "lib-common.sh"),
+    process = start(CLAUDE_CONFIG_DIR=str(account.parent), FLEET_MISSION_FILE=str(charter) if has_charter else "",
+                    COMMON=str(scripts / "lib-common.sh"),
                     CUT=cut, body="\n".join(["""set -euo pipefail
 . "$COMMON"
 . "$LIB_DIR/runtime-admission.sh"
 bot_session_spawn() {
     if [ "$CUT" = pane ]; then export CLAUDE_CONFIG_DIR="$BOT_DIR/other"; fi
+    if [ "$CUT" = pane_charter ]; then echo FLEET_MISSION_FILE=other > "$BOT_DIR/.env"; fi
     if [ "$CUT" = missing_env ]; then rm "$BOT_ENV_FILE"; fi
     if [ "$CUT" = missing_tier ]; then rm "$BOT_DIR/.env"; fi
     if [ "$CUT" = missing_conf ]; then rm "$BOT_DIR/bot.conf"; fi
@@ -560,6 +595,8 @@ seed_claude_profile "$BOT_DIR"
             link.symlink_to(replacement)
         elif cut == "lost_plugin":
             plugin.unlink()
+        elif cut == "charter":
+            charter.write_text("Later mission.")
         elif cut == "skill":
             skill.write_bytes(b"changed")
         elif cut in {"mount", "nested"}:
@@ -572,7 +609,7 @@ seed_claude_profile "$BOT_DIR"
             (account if cut == "account" else settings).write_bytes(other)
     output, errors = process.communicate("ready\n", timeout=10)
     assert not (directory / "plugin-call").exists()
-    if cut in {"verified", "absent", "linked", "leaf", "alias", "plugins"}:
+    if cut in {"verified", "absent", "linked", "leaf", "alias", "plugins", "no_charter"}:
         assert process.returncode == 0 and "--approved --name spawned" in output, errors
     else:
         assert process.returncode and "spawned" not in output and errors, (output, errors)

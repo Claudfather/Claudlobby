@@ -453,7 +453,7 @@ def test_another_value_at_fault_beside_a_bots_own_key_is_not_set_for_that_bot(ru
 def test_the_fix_of_a_key_in_fleet_yaml_is_made_there(run, level, at_fault, fix):
     run(check(row(level=level, result="rejected", at_fault=at_fault)), at())
     text = run.sent[0][1].split("To fix: ")[1]
-    assert text.startswith(f"{fix} which a person applies with `claudlobby host update apply`, then run `claudlobby "
+    assert text.startswith(f"{fix} which a person applies with `claudlobby config apply`, then run `claudlobby "
                            "--fleet f host credentials check`")
     assert "connector keys set" not in text and ".env" not in text
 
