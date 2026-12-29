@@ -224,6 +224,26 @@ def _launch(installation, *args, **env):
                           env=constructed_env(**env), capture_output=True, text=True, timeout=30)
 
 
+def test_source_update_requires_the_installed_launcher(capsys):
+    from claudlobby.__main__ import main
+
+    with pytest.raises(SystemExit) as help_requested:
+        main(["update", "--help"])
+    assert help_requested.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "installed launcher" in help_text and "--json" in help_text
+    assert main(["update"]) == 6
+    assert "installed launcher" in capsys.readouterr().err
+    assert main(["update", "--json"]) == 6
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["error"]["code"] == "unavailable" and "installed launcher" in answer["error"]["message"]
+    assert main(["--host", "example", "--json", "update"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_argument"
+    with pytest.raises(SystemExit) as abbreviated:
+        main(["update", "--j"])
+    assert abbreviated.value.code == 2
+
+
 def test_stable_launcher_executes_actual_source_cli_without_resource_copies(tmp_path):
     installation = _stable_launcher(tmp_path)
     shutil.copytree(REPO / "claudlobby", installation.source / "claudlobby", dirs_exist_ok=True,
@@ -830,7 +850,7 @@ def test_setup_wait_refuses_unknown_or_unhealthy_status_without_runtime_import(t
     assert not installation.environment.exists()
 
 
-def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys):
+def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys, monkeypatch):
     import os
     from claudlobby.installation import _setup_wait, InstallationError
     installation = _stable_launcher(tmp_path)
@@ -839,6 +859,20 @@ from pathlib import Path
 root=Path(sys.argv[sys.argv.index('--root')+1]);(root/'read-pid').write_text(str(os.getpid()))
 while True:time.sleep(.1)
 """)
+    real = subprocess.Popen
+
+    def running(*args, **kwargs):
+        """The read's time counts from here, so a slow computer cannot spend it before the reader runs."""
+        process = real(*args, **kwargs)
+        try:
+            _until_file(installation.data_root / "read-pid")
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", running)
     with pytest.raises(InstallationError, match="original operation"):
         _setup_wait(installation, _SETUP_BINDING, constructed_env(), seconds=.5, read_seconds=.2)
     child = int((installation.data_root / "read-pid").read_text())

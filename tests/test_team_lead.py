@@ -32,6 +32,7 @@ from claudlobby.team_choices import BOTS_MAX, takes_lead
 from claudlobby.team_from_choices import TEAMS, Differs, as_made, led_by
 from tests.test_add_team_or_bot import _Killed, _native, _publication
 from tests.test_message_write_cli import _human
+from tests.test_projects_edit import from_git_checkouts
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_task_write_cli import _call
 from tests.test_team_answer import Team, permissions, tasks, tmp_path  # noqa: F401
@@ -170,10 +171,8 @@ def test_what_a_person_chose_stays_with_each_bot(made):  # noqa: F811
     assert (after["manager"], after["display_name"], after["mission"]) == ("pat1", "Meine Läden", "Sell coffee: too.")
     assert all({key: after["bots"][name][key] for key in mine} == mine for name in ("pat0", "pat1"))
     assert after["bots"]["pat1"]["mission"] == "Only mornings. # really"
-    # The new lead's first words have the names of today; nothing else tells the two ways apart.
-    words = after["bots"]["pat1"].pop("startup_prompt")
-    assert 'Your person calls you "Zoë". You lead the team "Meine Läden".' in words
-    assert by_hand["bots"]["pat1"].pop("startup_prompt") != words and after == by_hand
+    # The new lead's first words name nobody, so nothing tells the two ways apart.
+    assert "Zoë" not in after["bots"]["pat1"]["startup_prompt"] and after == by_hand
 
 
 @pytest.mark.parametrize("change,bot,place", [
@@ -356,6 +355,17 @@ def _sends_meanwhile(join, monkeypatch, capsys, led, says, fleet=TEAM):
     monkeypatch.setattr(message_operations, "read_recipient_box", lambda *args, **options: None)
     monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
     return sent, typed
+
+
+def test_another_bot_leads_whatever_the_modes_of_the_two_checkouts(leads, tmp_path, monkeypatch):  # noqa: F811
+    """As for one more bot (tests/test_team_bot.py): the skills that the new lead gains come from two checkouts of one version."""
+    case, was = leads.computer.case, _kept(leads)["zoe", ".claude/skills"]["files"]
+    _, outcomes = from_git_checkouts(case, case.native.package, tmp_path / "checkouts", monkeypatch, lead_edit)
+    leads()
+    done, skills = leads.work(), _kept(leads)["zoe", ".claude/skills"]["files"]
+    assert outcomes and not any(outcomes)
+    assert (done["phase"], done["health_errors"]) == ("done", {}) and _runs_it(leads) == "zoe"
+    assert skills.keys() - was.keys() and {file["mode"] for file in skills.values()} <= {0o644, 0o755}
 
 
 def test_a_message_sent_while_the_team_restarts_for_another_lead_arrives_once(leads, monkeypatch, capsys):

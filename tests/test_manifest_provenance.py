@@ -119,33 +119,16 @@ class TestTheRecord:
         assert manifest_warnings(manifest_provenance(_fleet(), paths)) == []
 
 
-class TestTheStampInBotConf:
-    def _bot(self):
-        return BotConfig(bot_id="worker", name="worker", expertise=[])
-
-    def test_bot_conf_carries_only_the_manifest_hash(self, tmp_path):
-        """Nothing VOLATILE may land here: diff compares bot.conf as exact text,
-        so a timestamp or a commit id would read as permanent drift on every bot
-        on every run. The hash changes only when the manifest does."""
+class TestBotConfSaysNothingAboutTheManifest:
+    def test_an_edit_that_changes_nothing_for_a_bot_leaves_its_bot_conf_as_it_is(self, tmp_path):
+        """diff compares bot.conf as exact text, and an update restarts the bots whose
+        files change. composed.json is where the manifest's state is told."""
         paths = _paths(tmp_path, in_git=True)
-        conf = compose_bot_conf(self._bot(), _fleet(), paths)
-        assert "export FLEET_MANIFEST_SHA256=" in conf
-        for volatile in ("composed_at", "FLEET_MANIFEST_COMMIT",
-                         "FLEET_MANIFEST_BRANCH", "FLEET_COMPOSED_AT"):
-            assert volatile not in conf, volatile
-
-    def test_the_stamp_is_stable_across_composes(self, tmp_path):
-        paths = _paths(tmp_path, in_git=True)
-        a = compose_bot_conf(self._bot(), _fleet(), paths)
-        b = compose_bot_conf(self._bot(), _fleet(), paths)
-        assert a == b, "an unchanged manifest must compose byte-identically"
-
-    def test_the_stamp_moves_when_the_manifest_does(self, tmp_path):
-        paths = _paths(tmp_path, in_git=True)
-        before = compose_bot_conf(self._bot(), _fleet(), paths)
+        bot = BotConfig(bot_id="worker", name="worker", expertise=[])
+        before = compose_bot_conf(bot, _fleet(), paths)
+        assert "MANIFEST" not in before and "COMPOSED" not in before
         paths.fleet_yaml.write_text(FLEET_YAML + "# an edit\n")
-        after = compose_bot_conf(self._bot(), _fleet(), paths)
-        assert before != after, "a changed manifest MUST move the stamp"
+        assert compose_bot_conf(bot, _fleet(), paths) == before
 
 
 class TestChangeDetection:

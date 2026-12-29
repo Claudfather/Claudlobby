@@ -116,6 +116,21 @@ def test_trust_counts_quarantine_with_reasons(tmp_path):
     assert reasons["ev_worse.json"] == "(no reason recorded)"
 
 
+def test_a_damaged_reason_costs_only_what_cannot_be_read_of_it(tmp_path):
+    _seed(tmp_path)
+    q = tmp_path / "state" / "plane" / "spool" / "quarantine"
+    q.mkdir(parents=True)
+    for name, reason in (("ev_bad.json", b"schema violation: \xff\xfe sender\n"), ("ev_fine.json", b"too large\n")):
+        (q / name).write_text("{}")
+        (q / (name + ".reason")).write_bytes(reason)
+    answer = TestClient(create_app(tmp_path, package=source_package()), raise_server_exceptions=False).get("/api/trust")
+    assert (answer.status_code, answer.json()["state"]) == (200, "ok")
+    data = answer.json()["data"]
+    assert data["quarantined"] == 2
+    assert {r["event"]: r["reason"] for r in data["quarantine_reasons"]} == {
+        "ev_bad.json": "schema violation: \ufffd\ufffd sender", "ev_fine.json": "too large"}
+
+
 def test_trust_emitter_freshness_is_data_driven(tmp_path):
     _seed(tmp_path)
     body = TestClient(create_app(tmp_path, package=source_package())).get("/api/trust").json()

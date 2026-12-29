@@ -273,7 +273,7 @@ def test_each_place_that_names_the_old_file_is_told_with_its_line(crew, files, s
         f"{more} still names the old file, {old}, in line 2, so change that there first.",
         f"{config} still names the old file, {old}, in line 3, so change that there first.",
         f"the env: of dan in {theirs.paths.fleet_yaml} still names the old file, {old}, so change that first, and run "
-        "`claudlobby host update apply`."]
+        "`claudlobby config apply`."]
 
 
 @pytest.mark.parametrize("typed", ["made-up-key-typed-in-the-line-1234", "/made0up/key+typed0in0the0line1234==",

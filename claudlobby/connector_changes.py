@@ -1307,9 +1307,9 @@ class KeyFileChange(KeyChange):
             content = read_file(Path(value))
         self._is_in(Path(value), content)
 
-    def take_copy(self, file: Path, content: bytes) -> None:
+    def take_copy(self, file: Path | None, content: bytes) -> None:
         """Make a copy of ``file``, which has ``content`` in it, the one to save. When the bots get such a copy already,
-        there is nothing to save."""
+        there is nothing to save. A key that came in no file has None, and can be tested only once it is saved."""
         self._is_in(file, content)
         self.copied, self.value, self.kept = content, "", False
         here = _plain_path(self.lines[-1]) if self.lines else None
@@ -1317,7 +1317,7 @@ class KeyFileChange(KeyChange):
             if here and Path(here).is_relative_to(self.folder) and read_file(Path(here)) == content:
                 super().take(here)
 
-    def _is_in(self, file: Path, content: bytes) -> None:
+    def _is_in(self, file: Path | None, content: bytes) -> None:
         self.file, self.text, self.what = file, content.decode(errors="replace").strip(), "key"
         self.had.clear()
         try:

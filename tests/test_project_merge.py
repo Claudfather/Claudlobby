@@ -18,6 +18,7 @@ from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # 
 from tests.test_project_create import git
 from tests.test_releases import installed  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
+from tests.test_task_permissions import unreadable_task
 from tests.test_task_write_cli import active  # noqa: F401
 
 IDENTITY = ("Lead", "lead@example.invalid")
@@ -227,6 +228,20 @@ def test_only_an_approved_exact_request_merges_once(estate, shop, tmp_path):
     ((where, told),) = merged_last(conn, ["example"]).items()
     assert where == ("example", "shop") and told.pop("at")
     assert told == {"branch": "task/shop-page", "task_id": task.task_id, "task_title": "Add the shop page"}
+
+
+def test_a_recorded_merge_is_answered_when_the_task_view_fails(estate, shop, tmp_path, monkeypatch):
+    bare, work = shop
+    conn, lead, _worker, human, task, project = _team(estate, bare)
+    commit = _commit(work, "task/shop-page", "page", "page")
+    permission = _ask(lead, project, task, "task/shop-page", commit, tmp_path)[0].permission
+    _decide(human, permission)
+    unreadable_task(monkeypatch)
+    request_id = str(uuid4())
+    merged = _do(lead, project, "task/shop-page", commit, permission, request_id)
+    assert (merged.after, merged.replayed) == (commit, False) and _main(bare) == commit
+    assert _do(lead, project, "task/shop-page", commit, permission, request_id).replayed
+    assert conn.execute("SELECT COUNT(*) FROM events WHERE event='project_merged'").fetchone()[0] == 1
 
 
 def _merged(estate, bare, tmp_path, commit, branch="task/two"):

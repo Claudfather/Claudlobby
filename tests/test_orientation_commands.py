@@ -1,6 +1,7 @@
 """Read orientation from real composition without claiming live enforcement."""
 
 import builtins
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -299,7 +300,161 @@ def test_project_show_names_a_folder_project_and_its_source(staging_case, monkey
     assert project["validation"]["source_path"] == str(case.paths.fleet_yaml)
     assert _call(capsys, case.root, "project", "list")["items"] == [project]
     assert main(["--root", str(case.root), "project", "show", "first-team"]) == 0
-    assert f"first-team folder: {folder}" in capsys.readouterr().out
+    assert f"folder: {folder}" in capsys.readouterr().out.splitlines()
+
+
+def _said(capsys, root, *operation):
+    """A read as text, after its first line, which names the team that is read."""
+    assert main(["--root", str(root), *operation]) == 0
+    first, *rest = capsys.readouterr().out.splitlines()
+    assert first == f"Fleet primary; manager primary-manager; data {root}."
+    return rest
+
+
+def _declare(case, change):
+    doc = yaml.safe_load(case.paths.fleet_yaml.read_text())
+    change(doc["fleet"])
+    case.paths.fleet_yaml.write_text(yaml.safe_dump(doc))
+
+
+def test_project_reads_as_text_say_the_title_the_repositories_and_what_closes_work(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    _write(case.root / "projects.yaml", """projects:
+  website:
+    title: Website
+    repos: [example-org/site, example-org/docs]
+    mission_file: projects/website.md
+  billing:
+    title: "Billing\\nAPI"
+    repos: [example-org/billing]
+    validation: {tier: auto}
+  ledger:
+    repos: [example-org/ledger]
+    validation: {tier: human}
+  shop:
+    title: Shop
+    repos: [example-org/shop]
+    validation: {tier: preview}
+  notes:
+    title: Notes
+    validation: {tier: made-up}
+""")
+    _write(case.root / "projects/website.md", "# Website\n")
+    website = "website\tWebsite\texample-org/docs, example-org/site\tcloses on a reviewer's approval"
+
+    assert _said(capsys, case.root, "project", "list") == [
+        "billing\tBilling API\texample-org/billing\tcloses on green CI",
+        "ledger\tledger\texample-org/ledger\tcloses on the operator's approval",
+        "notes\tNotes\tno repository\tcloses on made-up, an unknown tier",
+        "shop\tShop\texample-org/shop\tcloses on a preview link the operator has approved",
+        website]
+    assert _said(capsys, case.root, "project", "show", "website") == [
+        website, f"mission file: projects/website.md (under {case.root})", "declared in projects.yaml"]
+
+
+def test_project_reads_as_text_for_no_project_a_folder_and_a_git_project(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    assert _said(capsys, case.root, "project", "list") == ["Fleet primary has no project."]
+
+    folder = case.root.parent / "notes"
+    folder.mkdir()
+    _declare(case, lambda fleet: fleet["bots"]["primary-worker"].update(mounts={"project": str(folder)}))
+    line = f"notes\tfolder {folder}\tno repository\tcloses on a reviewer's approval"
+    assert _said(capsys, case.root, "project", "list") == [line]
+    assert _said(capsys, case.root, "project", "show", "notes") == [line, "from fleet.yaml", f"folder: {folder}"]
+
+    origin = Path.home().resolve() / "shared" / "shop.git"  # the loader takes a local origin inside the home only
+
+    def git(fleet):
+        del fleet["bots"]["primary-worker"]["mounts"]
+        fleet["bots"]["primary-worker"]["projects"] = [
+            {"name": "shop", "origin": {"local": str(origin)}},
+            {"name": "site", "origin": {"github": "example-org/site"}}]
+    _declare(case, git)
+    assert _said(capsys, case.root, "project", "list") == [
+        "shop\tshop\ta local repository\tcloses on a reviewer's approval",
+        "site\tsite\texample-org/site\tcloses on a reviewer's approval"]
+    assert _said(capsys, case.root, "project", "show", "shop") == [
+        "shop\tshop\ta local repository\tcloses on a reviewer's approval", "from fleet.yaml",
+        f"origin: {origin} (each bot's copy: projects/shop); a merge asks the owner"]
+    assert _said(capsys, case.root, "project", "show", "site") == [
+        "site\tsite\texample-org/site\tcloses on a reviewer's approval", "from fleet.yaml",
+        "origin: example-org/site on GitHub (each bot's copy: projects/site); a merge asks the owner"]
+
+
+def test_fleet_context_and_bot_reads_as_text(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    _write(case.root / "missions/fleet.md", "# Mission\n")
+
+    def declare(fleet):
+        fleet.update(mission="Ship the product.\nKeep it working.\n", mission_file="missions/fleet.md")
+        fleet["bots"]["primary-worker"].update(role="site engineer", mission="Own the checkout\npage.\n")
+        fleet["bots"]["primary-manager"].update(role="manager")
+    _declare(case, declare)
+
+    assert _said(capsys, case.root, "fleet", "show") == [
+        "Declared bots: primary-manager, primary-worker.",
+        "Declared mission: Ship the product. Keep it working.", "Mission pointer: missions/fleet.md"]
+    assert _said(capsys, case.root, "context", "show") == ["Bot: not selected.", "Install: managed."]
+    assert _said(capsys, case.root, "context", "show", "--bot", "primary-worker") == [
+        "Bot: primary-worker.", "Install: managed."]
+    for read in ("show", "capabilities"):
+        assert _said(capsys, case.root, "bot", read, "primary-worker")[:3] == [
+            "primary-worker: worker; runtime permission enforcement unknown.",
+            "role: site engineer", "mission: Own the checkout page."]
+    assert _said(capsys, case.root, "bot", "show", "primary-manager")[:3] == [
+        "primary-manager: manager; runtime permission enforcement unknown.",
+        "mission: none of its own; fleet show has the team's.", "Effective expertise: stage-role"]
+
+    # A mission that is no text loads today, and the read still answers.
+    _declare(case, lambda fleet: fleet["bots"]["primary-manager"].update(mission=["Ship it."]))
+    assert _said(capsys, case.root, "bot", "show", "primary-manager")[1] == "mission: not a text; see fleet.yaml."
+
+    monkeypatch.setattr(context, "get_resources", lambda: replace(case.package, installation=None))
+    assert _said(capsys, case.root, "context", "show") == [
+        "Bot: not selected.", "Install: not managed; see claudlobby host setup."]
+
+
+def test_a_bot_is_sent_to_fleet_show_only_for_a_mission_the_team_has(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    _write(case.root / "missions/fleet.md", "# Mission\n")
+
+    def neither(fleet):
+        fleet.pop("mission", None)
+        fleet.pop("mission_file", None)
+    _declare(case, neither)
+    assert "mission: none of its own." in _said(capsys, case.root, "bot", "show", "primary-manager")
+
+    # A mission file alone is the team's mission: fleet show names it.
+    _declare(case, lambda fleet: fleet.update(mission_file="missions/fleet.md"))
+    assert "mission: none of its own; fleet show has the team's." in _said(
+        capsys, case.root, "bot", "show", "primary-manager")
+
+
+def test_reads_say_what_changed_since_the_bots_files_were_written(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    _write(case.root / "missions/fleet.md", "# Mission\n")
+    _write(case.root / "projects.yaml", "projects:\n  website:\n    repos: [example-org/site]\n")
+    _declare(case, lambda fleet: fleet.update(mission="Ship it.", mission_file="missions/fleet.md"))
+    reads = (("context", "show"), ("fleet", "show"), ("bot", "show", "primary-worker"),
+             ("bot", "capabilities", "primary-worker"), ("project", "list"), ("project", "show", "website"))
+    said = "Changed since the bots' files were written: "
+    for read in reads:  # no record of what was written: nothing is said
+        assert not [line for line in _said(capsys, case.root, *read) if line.startswith(said)], read
+    composer.write_manifest_provenance(context.load_context(case.paths).fleet, case.paths)
+    for read in reads:
+        assert not [line for line in _said(capsys, case.root, *read) if line.startswith(said)], read
+
+    case.paths.fleet_yaml.write_text(case.paths.fleet_yaml.read_text() + "# edited\n")
+    for read in reads:
+        assert _said(capsys, case.root, *read)[-1] == said + "fleet.yaml.", read
+    _write(case.root / "missions/fleet.md", "# Another mission\n")
+    assert _said(capsys, case.root, "context", "show")[-1] == said + "fleet.yaml, missions/fleet.md."
 
 
 def test_registry_freshness_names_selected_fleet_and_incomplete_scan(staging_case, monkeypatch, capsys):
@@ -474,9 +629,10 @@ def test_the_names_people_see_are_beside_the_names_commands_use(staging_case, mo
         assert ("Shown as: Zoë" in capsys.readouterr().out) is (name is not None)
 
 
-def test_a_shown_name_and_a_mark_change_nothing_a_bot_is_given(staging_case):
-    """What it was made from is never where its rules, permissions or job come from. Only the checksum of an
-    edited team file differs, as after any edit."""
+def test_a_shown_name_and_a_mark_change_nothing_a_bot_may_do(staging_case):
+    """What it was made from is never where its rules, permissions or job come from, and nothing says so. Its shown
+    name is told to each bot of the team, in its instructions and nowhere else. The checksum of an edited team file
+    differs too, as after any edit."""
     fleet = context.load_context(staging_case.paths).fleet
     bot = fleet.bots["primary-worker"]
 
@@ -486,8 +642,16 @@ def test_a_shown_name_and_a_mark_change_nothing_a_bot_is_given(staging_case):
         return {name: file and file.content for name, file in files.items()}
 
     before = given()
-    bot.display_name, bot.made_from = "Zoë", "store.lead"
+    bot.made_from = "store.lead"
     assert given() == before
+    bot.display_name = "Zoë"
+    after = given()
+    assert {name for name in after if after[name] != before[name]} == {(one, "CLAUDE.md") for one in fleet.bots}
+    for name in fleet.bots:
+        own, was = after[name, "CLAUDE.md"], before[name, "CLAUDE.md"]
+        own, was = (text.decode() if isinstance(text, bytes) else text for text in (own, was))
+        added = [line for line in own.splitlines() if line not in was.splitlines()]
+        assert len(added) == 2 and added[1] == f"  - {'You (`primary-worker`)' if name == 'primary-worker' else '`primary-worker`'}: Zoë"
 
 
 def test_published_empty_host(no_team, monkeypatch, capsys):
@@ -603,3 +767,26 @@ def test_bot_show_still_answers_when_the_claude_md_render_fails(staging_case, mo
     assert detail["claude_md_size"]["state"] == "unknown"
     assert detail["claude_md_size"]["reason"].startswith("TemplateSyntaxError: ")
     assert detail["composed"]["files"]["CLAUDE.md"]["state"] == "absent"
+
+
+@pytest.mark.parametrize("applied", ["from another revision", "not there", "damaged"])
+def test_overview_reads_say_that_the_configuration_cannot_be_read(staging_case, monkeypatch, capsys, applied):
+    case = staging_case
+    package, path = case.package, case.root / "state/config.json"
+    if applied == "from another revision":
+        package = replace(package, source_revision="b" * 40)
+    elif applied == "not there":
+        path.unlink()
+    else:
+        path.write_bytes(b"not json")
+    monkeypatch.setattr(context, "get_resources", lambda: package)
+    said = "current configuration cannot be read; see claudlobby host update status"
+
+    for read in (("context", "show"), ("fleet", "show"), ("bot", "show", "primary-worker"),
+                 ("bot", "capabilities", "primary-worker"), ("project", "list"), ("project", "show", "any")):
+        assert main(["--root", str(case.root), "--json", *read]) == 4, read
+        result = json.loads(capsys.readouterr().out)
+        assert result["error"] == {"code": "conflict", "message": said, "retryable": False, "hint": None}, read
+    assert main(["--root", str(case.root), "fleet", "show"]) == 4
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", said + "\n")

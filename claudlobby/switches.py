@@ -179,6 +179,12 @@ class Switch:
     #: an opt-out whose off value Git update REFUSES, before it stops any bot:
     #: its disarm line names that refusal instead of offering the value
     off_refused: bool = False
+    #: BOT_CONF only: its one reader loads the bot's bot.conf and no .env level,
+    #: so it is on for the bots whose own setting says so and for no other.
+    per_bot: bool = False
+    #: per_bot only: its reader loads the bot's .env levels after bot.conf, so
+    #: a level that sets it wins over the bot's own setting, an empty one too.
+    levels_win: bool = False
     #: ENROLL_HOST only: the end of an update puts the unit in or takes it away
     #: itself, so off is an ordinary setting here and no update refuses it
     update_owns_unit: bool = False
@@ -226,7 +232,7 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
     if sw.carrier == COMPOSE_BOT:
         return (
             f"bots.<bot>.{sw.config}: true in fleet.yaml on an independent canary root with ONE armed bot first, then"
-            f" that installation's own claudlobby --root CANARY_DATA host update apply ({sw.takes_effect}); widen to"
+            f" that installation's own claudlobby --root CANARY_DATA config apply ({sw.takes_effect}); widen to"
             f" defaults.{sw.config} once it has run clean",
             f"{sw.config}: false at bots.<bot> or defaults in fleet.yaml, then"
             f" {APPLY_SETTINGS} ({sw.takes_effect_off})",
@@ -258,7 +264,8 @@ SWITCHES: tuple[Switch, ...] = (
     Switch(key="claudna-session-summary", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
            config="claudna.session_summary",
            why_opt_in="model spend (one Haiku call per sealed segment, in the background of the bot's session)",
-           what="let clauDNA summarize this bot's sealed segments; session-export carries the journey to the plane",
+           what="let clauDNA summarize this bot's sealed segments; session-export carries the journey to the plane "
+                "(claudna.harvest: true turns them on too: set both false for none)",
            takes_effect="recorded when the bot's next session opens: bot.conf is read at session start",
            takes_effect_off="from the next session on, sealed segments export as skipped: disabled"),
     Switch(key="claudna-harvest", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
@@ -296,8 +303,9 @@ SWITCHES: tuple[Switch, ...] = (
         job="plane-expire",
         plane=True,
         target_workflow=True,
-        what="age the attention queue: a terminal `expired` task event for a "
-             "deadline nothing closed in 7 days",
+        what="age the attention queue: a terminal `expired` task event for an "
+             "assignment over 7 days past its deadline with no task activity in "
+             "those 7 days",
     ),
     Switch(
         key="plane-recording",
@@ -524,10 +532,12 @@ SWITCHES: tuple[Switch, ...] = (
         key="boot-capture-stamp",
         scope=DOOR,
         polarity=OPT_IN,
-        # start-bot.sh runs before any session exists and loads the bot conf
-        # itself; a .env tier assignment is not in that environment.
+        # start-bot.sh loads the bot's bot.conf and then every .env level
+        # (source_env_tiered), both before it sends anything to the pane.
         carrier=BOT_CONF,
         env="BOOT_CAPTURE_ENABLED",
+        per_bot=True,
+        levels_win=True,
         why_opt_in="no deployment gate, and more sharply than boot-capture: "
                    "this half has no enrollment step at all, so a root pull "
                    "reaches every bot start immediately",
@@ -543,6 +553,7 @@ SWITCHES: tuple[Switch, ...] = (
         # conf arms it there and nowhere else; a .env tier never reaches it.
         carrier=BOT_CONF,
         env="KEEPALIVE_LIMIT_RESUME_ENABLED",
+        per_bot=True,
         why_opt_in="no deployment gate: claudlobby/_runtime_scripts/ is in "
                    "force on every bot at publication, and this door types into "
                    "a bot's pane, so one armed bot is the only canary",
@@ -580,10 +591,12 @@ SWITCHES: tuple[Switch, ...] = (
         carrier=ENROLL_FLEET,
         job="manager-checkin",
         plane=True,
-        why_opt_in="model spend — one manager turn per idle beat — and it "
+        why_opt_in="model spend — a manager turn for each /checkin sent — and it "
                    "injects into a live session",
-        what="every 15 min, inject /checkin into an idle MANAGER equipped "
-             "with the checkin skill — by default every leaf manager (a "
+        what="every 15 min, send /checkin to an idle MANAGER with the checkin "
+             "skill only when one is due (something changed, or it has been quiet "
+             "for hours; sooner, once, for a report whose notice never arrived). "
+             "By default every leaf manager (a "
              "manager with at least one in-fleet report that is not itself "
              "a manager), plus any manager that declares it",
     ),
@@ -803,6 +816,8 @@ class SwitchState:
     #: overrides the switch's derived arm line when a RUNTIME fact changes it
     #: (today: the [plane-ui] extra being absent).
     arm_override: str = ""
+    #: a per-bot switch: every bot it is on for
+    bots: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -834,7 +849,7 @@ def _env_state(cascade, sw: Switch) -> tuple[bool | None, str]:
     leaves the door at its default, which is the honest reading of
     ``export FLAG=``.
     """
-    if not sw.env:
+    if not sw.env or sw.per_bot:
         return None, ""
     res = cascade.get(sw.env)
     if res is None:
@@ -859,6 +874,10 @@ def _bot_config_value(bot, dotted: str) -> bool:
     return value is True
 
 
+def _some(bots: list[str]) -> str:
+    return ", ".join(bots[:4]) + (f" (+{len(bots) - 4} more)" if len(bots) > 4 else "")
+
+
 def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
                   sweep_on: bool | None,
                   per_bot: dict[str, tuple[list[str], int]] | None = None,
@@ -868,7 +887,7 @@ def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
         if sweep_on is None:
             return None, ""
         return sweep_on, "fleet.yaml sweep:"
-    if sw.carrier == COMPOSE_BOT:
+    if sw.carrier == COMPOSE_BOT or sw.per_bot:
         # PER BOT, so neither an env var nor a job can say it: read every
         # bot's own resolved value. On means on for at least one bot, and the
         # source names which, because a canary is exactly one bot of many.
@@ -878,9 +897,9 @@ def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
         on, total = seen
         if not on:
             return False, "fleet.yaml"
-        shown = ", ".join(on[:4]) + (f" (+{len(on) - 4} more)" if len(on) > 4 else "")
-        return True, (f"fleet.yaml {sw.config} — {len(on)} of"
-                      f" {total} bot(s): {shown}")
+        where = f"{sw.env} in fleet.yaml env: or a .env" if sw.levels_win else (
+            f"fleet.yaml {sw.config or f'env: {sw.env}'}")
+        return True, f"{where} — {len(on)} of {total} bot(s): {_some(on)}"
     if not sw.job:
         return None, ""
     if sw.scope == HOST_SERVICE:
@@ -950,6 +969,8 @@ def resolve(
     fleet_jobs: dict = {}
     sweep_on: bool | None = None
     per_bot: dict[str, tuple[list[str], int]] = {}
+    by_level: dict[str, list[str]] = {}  # a levels_win switch's bots that a .env level decides for
+    levels_unread = unresolved
     if fleet is not None:
         # FleetConfig.defaults IS the merged system<fleet tier (config.py
         # writes it there), so a fleet's `enroll: true` override is already
@@ -963,6 +984,18 @@ def resolve(
                 per_bot[s.key] = (sorted(b.bot_id for b in fleet.bots.values()
                                          if _bot_config_value(b, s.config)),
                                   len(fleet.bots))
+            elif s.per_bot:
+                found = {b.bot_id: _env_tiers.with_fleet_yaml({}, b.bot_id, b, paths) for b in fleet.bots.values()}
+                if s.levels_win and not levels_unread:
+                    try:
+                        levels = {bot: _env_tiers.resolve(paths, bot, fleet.name) for bot in found}
+                    except _env_tiers.ResolverUnavailable:
+                        levels_unread = True
+                    else:
+                        found = {bot: {**own, **levels[bot]} for bot, own in found.items()}
+                        by_level[s.key] = sorted(bot for bot in found if s.env in levels[bot])
+                if not (s.levels_win and levels_unread):
+                    per_bot[s.key] = (sorted(bot for bot in found if _env_tiers.armed(found[bot], s.env)), len(found))
 
     rows: list[SwitchState] = []
     for sw in SWITCHES:
@@ -980,7 +1013,7 @@ def resolve(
         # Two armed, loaded jobs on a live fleet both printed `off (opt-in)`
         # beside an arm hint. The default stands in only for a flag that
         # EXISTS and was not read.
-        if not sw.env and enrolled is not None:
+        if (not sw.env or sw.per_bot) and enrolled is not None:
             env_ok = True
         else:
             env_ok = sw.default_on if env_on is None else env_on
@@ -1007,11 +1040,17 @@ def resolve(
         if host_jobs_unread and sw.scope in (HOST_JOB, HOST_SERVICE):
             detail, reason, unknown = host_jobs_unread, "host-override", True
             source = "?"
-        elif unresolved and sw.env:
+        elif (levels_unread and sw.levels_win) or (unresolved and sw.env and not sw.per_bot):
             detail, reason, unknown = RESOLVER_DETAIL, "resolver", True
         elif fleet is None and sw.fleet_scoped:
             detail, reason, unknown = NO_FLEET_DETAIL, "no-fleet", True
             source = "?"
+        elif by_level.get(sw.key):
+            detail = (f"a .env sets {sw.env} for {_some(by_level[sw.key])}, and a .env wins over"
+                      " a bot's own env: in fleet.yaml")
+        elif sw.per_bot and not sw.levels_win and sw.env in cascade:
+            detail = (f"the {cascade[sw.env].tier} .env sets {sw.env} too, and that reaches no bot:"
+                      " only a bot's own env: in fleet.yaml counts")
 
         arm_override = ""
         extra = missing_extra(sw.job) if sw.job else ""
@@ -1023,13 +1062,14 @@ def resolve(
             detail = (f"{extra} does not import in this install — no unit is"
                       " composed (a supervised unit that cannot start is a"
                       " crash loop, not an honest failure)")
-            arm_override = extra_install_line(extra) + f", then {APPLY_SETTINGS} with the full commit that has it"
+            arm_override = extra_install_line(extra) + ", then claudlobby host update apply with the full commit that has it"
 
         rows.append(
             SwitchState(
                 switch=sw, on=on, source=source, detail=detail,
                 unknown=unknown, unknown_reason=reason,
                 arm_override=arm_override,
+                bots=tuple(per_bot[sw.key][0]) if sw.key in per_bot else (),
             )
         )
     rows.sort(key=lambda r: (r.switch.polarity != OPT_IN, r.switch.key))

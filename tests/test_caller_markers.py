@@ -25,7 +25,7 @@ COPIES = {
     "claudlobby/host_update_operations.py": [
         (*BOT_SESSION, "FLEET_NAME", "CLAUDLOBBY_FLEET", "FLEET_ROOT", "CLAUDLOBBY_UPDATE_SCHEDULED")],
     # The updater still runs when the application cannot be imported.
-    "claudlobby/git_update.py": [BOT_SESSION, BOT_OR_TIMER, BOT_OR_TIMER],
+    "claudlobby/git_update.py": [BOT_SESSION, BOT_OR_TIMER],
     # The canary harness runs outside the installed package.
     "harness/fleet-canary/assignment.py": [(*BOT_OR_TIMER, "CLAUDLOBBY_NATIVE_ADMITTED")],
 }
@@ -42,6 +42,7 @@ def _copies(source):
     return [names for _, names in sorted(found, key=lambda row: row[0])]
 
 
+@pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
 def test_each_copy_matches_the_home_and_no_other_file_keeps_one():
     found = {}
     for folder in ("claudlobby", "harness"):

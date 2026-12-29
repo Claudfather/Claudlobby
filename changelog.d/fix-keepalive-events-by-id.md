@@ -1,0 +1,3 @@
+### Fixed — keepalive's events are recorded under the bot's ID (#1563)
+
+`claudlobby event list --bot` and a bot's own brief look for the bot's ID, and `keepalive.sh` recorded its events under the bot's `name`. For a bot whose `name` in `fleet.yaml` is another word than its ID, both left them out: a restart, the steps of a compaction, a recovery prompt and the others. These events are now recorded under the ID. For such a bot, `event list --bot ID` lists them, `fleet uptime` counts its restarts, and its brief shows a compaction that was not proven and a carry-on line that did not go in. Rows recorded before stay under the name. For a bot whose name is its ID, or differs from it only in capital letters, both find the same rows as before.

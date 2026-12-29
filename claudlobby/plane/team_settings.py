@@ -2,8 +2,9 @@
 
 The computer run's settings intent (``host_owner_setup._settings_run``) makes one change per run, on the card
 ``change_settings``, whatever number of fields a person changed. The change itself is the reviewed updater's
-(``settings_edit``): only those fields of the team file change, and every bot on the computer restarts once all of them
-have finished their step. A bot that somebody stopped stays stopped.
+(``settings_edit``): only those fields of the team file change. A bot restarts for it only if one of its own files changes,
+or something else that it reads only when it starts did since (``stays_up``), once all of those have finished their step.
+The card names them, and the others keep running. A bot that somebody stopped stays stopped.
 
 - ``plan_settings`` refuses before any card, writing nothing, and makes the card.
 - ``SettingsChange.apply`` hands the reviewed change to the updater and does not wait for the restart; the overview
@@ -51,7 +52,7 @@ def plan_settings(access, package, fleet, target, wanted):
         preview, review = settings_edit.preview_unlabelled(package, fleet, target, wanted)
     except MissionError as exc:
         raise AccessDenied(exc.code) from None
-    bots, changes = restarting(access, package, fleet), preview["changes"]
+    bots, changes = restarting(access, package, fleet, preview["restarts"]), preview["changes"]
     card = {"bots": bots, "changes": {key: _shown(key, change) for key, change in changes.items()},
             "expires_at": access._now() + PLAN_SECONDS, "fleet": fleet, "request_id": preview["request_id"],
             "target": target}
@@ -59,7 +60,7 @@ def plan_settings(access, package, fleet, target, wanted):
     return SettingsChange(access, package, owner,
                           with_names(card, access.root, package.installation,
                                      [*about, *((bot["fleet"], bot["bot"]) for bot in bots)]),
-                          {key: change["new"] for key, change in changes.items()}, review)
+                          {key: change["new"] for key, change in changes.items()}, review, preview["restarts"])
 
 
 class SettingsChange(CardChange):
@@ -68,9 +69,10 @@ class SettingsChange(CardChange):
     action, kind, begun = ACTION, "settings", "settings_changing"
     told = ("busy", "already_set")
 
-    def __init__(self, access, package, owner, card, values, review):
+    def __init__(self, access, package, owner, card, values, review, restarts):
         super().__init__(access, package, owner, card)
-        self._values, self._review = values, review
+        self._values, self._review, self.only = values, review, restarts
+        self._named = sorted(f"{bot['fleet']}/{bot['bot']}" for bot in card["bots"])
 
     @contextmanager
     def _locked(self):
@@ -83,4 +85,4 @@ class SettingsChange(CardChange):
         from .. import settings_edit
         return self._hand_over(lambda: settings_edit.apply_settings(
             self.package, self.fleet, self.card["target"], self._values, self.request_id, self._review(self.label),
-            authorize=self.authority, guard=self._locked, by=BY))
+            restarts=self._named, authorize=self.authority, guard=self._locked, by=BY))

@@ -14,6 +14,7 @@ from tests.test_maintenance_jobs import (
     GONE, NOT_ROOT, SIZE, _complains, _full_disk, _one_script_error, _run, _signal_root)
 
 KEPT_FILE = "state/disk-monitor-projects.txt"
+FOLDERS = "state/disk-monitor-folders.txt"      # when the folders were last measured, once a day
 WHO = "Nobody Invented <nobody@example.invalid>"
 SAID = "commit: words of an invented message"
 
@@ -48,10 +49,11 @@ def one_bot(tmp_path):
 
 @pytest.fixture
 def report(tmp_path, scratch_plane_env):
-    """Run the script and give the lines of the projects part of its log, and the run."""
+    """Run the script on a new day and give the lines of the projects part of its log, and the run."""
     def run(root, extra_env=None, *, ends=0, serve=False):
         log = root / "state" / "logs" / "disk-monitor.log"
         log.unlink(missing_ok=True)                 # one run's lines alone
+        (root / FOLDERS).unlink(missing_ok=True)
         done = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path, extra_env,
                     scratch_plane_env=scratch_plane_env, serve=serve)
         assert done.returncode == ends, done.stdout + done.stderr
@@ -262,7 +264,7 @@ def test_the_folders_are_measured_once_a_week_and_the_day_is_said(one_bot, repor
     _checkout(projects / "first", _head_line(45))
     first, _ = report(root)
     kept = root / KEPT_FILE
-    assert list((root / "state").glob("disk-monitor*")) == [kept]
+    assert sorted((root / "state").glob("disk-monitor*")) == [root / FOLDERS, kept]
     _checkout(projects / "second", _head_line(46))
 
     def age_the_kept_file(seconds):
@@ -334,7 +336,9 @@ def test_a_kept_file_that_cannot_be_written_fails_the_job_after_the_report(
     _one_script_error(root, "disk-monitor.sh", f"could not write {root / KEPT_FILE}")
 
 
-def test_with_no_free_disk_space_the_run_measures_and_leaves_no_half_file(tmp_path, one_bot, *, scratch_plane_env):
+def test_with_no_free_disk_space_the_run_measures_nothing_and_leaves_no_half_file(
+        tmp_path, one_bot, *, scratch_plane_env):
+    """The report would go to the log, and no line gets into that."""
     root, projects = one_bot
     _checkout(projects / "first", _head_line(45))
     env = _full_disk(tmp_path)
@@ -343,7 +347,22 @@ def test_with_no_free_disk_space_the_run_measures_and_leaves_no_half_file(tmp_pa
                 f'exec {shutil.which("du")} "$@"\n')
     done = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path, env, scratch_plane_env=scratch_plane_env)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert f"-h -d1 {projects}\n" in (tmp_path / "du-calls").read_text(), done.stderr
+    assert not (tmp_path / "du-calls").exists(), done.stderr
     # The script itself makes no temporary file; the report of the failed run is another matter.
     assert not re.search(r"disk-monitor\.sh: line \d+: cannot create temp file", done.stderr), done.stderr
     assert list((root / "state").glob("disk-monitor*")) == []
+
+
+def test_a_work_trees_age_is_read_when_head_goes_on_after_the_bytes(tmp_path, one_bot, report):
+    """A `head` may make one more call after its bytes are out, and fail when the reader has gone. This stand-in
+    makes that certain: asked for the start of a .git file, it writes it and then a megabyte more."""
+    root, projects = one_bot
+    _checkout(projects / "tree", _head_line(40), git_dir=tmp_path / "admin")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    head = shutil.which("head")
+    _write_exec(bindir / "head", f'#!/bin/bash\n"{head}" "$@" || exit\n'
+                                 f'if [ "$1" = -c ] && [ "${{3##*/}}" = .git ]; then\n'
+                                 f'    exec "{head}" -c 1000000 /dev/zero\nfi\n')
+    lines, _ = report(root, {"PATH": f"{bindir}:{os.environ['PATH']}"})
+    assert _unsized(lines[2:]) == ["    tree: HEAD unmoved for 40 days"], lines

@@ -4,6 +4,7 @@ the computer run's settings intent (host_owner_setup._settings_run), and what th
 The computer is tests/test_team_projects.py's ``running``: started by the computer run, with its first team running, the
 updater's own stages, the real team file and the real reviewed updater (settings_edit). ``press`` with a text asks for that mission.
 """
+from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
 import json
@@ -31,8 +32,9 @@ TEXT = "Sell tea to people who like it, and answer them the same day."
 ENGINEER = "bot:engineer"
 
 
-def waits_in_vain(monkeypatch, installation, *busy):
-    """The updater's job from start to end, when these bots are at work for the whole wait."""
+@contextmanager
+def native_job(monkeypatch):
+    """The updater's job runs here from start to end, its closing included."""
     retained = updater._retained_job
 
     def job(store):
@@ -43,6 +45,12 @@ def waits_in_vain(monkeypatch, installation, *busy):
         patch.setattr(updater, "_retained_job", job)
         patch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
         patch.setattr(updater, "_record_event", lambda *_args: None)
+        yield patch
+
+
+def waits_in_vain(monkeypatch, installation, *busy):
+    """The updater's job from start to end, when these bots are at work for the whole wait."""
+    with native_job(monkeypatch) as patch:
         patch.setattr(operation, "_wait_for_all", lambda store, adapter, *rest, **how: operation._give_up(
             store, adapter, busy=list(busy), limit_s=1800))
         with pytest.raises(UpdateError, match="still at work"):
@@ -145,10 +153,11 @@ def test_four_things_change_on_one_card_and_what_the_bot_may_do_stays(press):
     assert after == before
     assert press.told()["settings_change"] == {"request_id": asked, "target": ENGINEER, "set": wanted, "state": "done", "busy": []}
     now = _published(press)
-    # Its instructions and its start; the lead's table names each model; every bot.conf carries the file's fingerprint.
-    assert _changed(was, now) == {("engineer", "CLAUDE.md"), ("lead", "CLAUDE.md"),
-                                  *((bot, "bot.conf") for bot in ("engineer", "lead", "reviewer"))}
+    # Its instructions and its start; the lead's table names each model; everybody is told its new name. What any of them may
+    # do is the same.
+    assert _changed(was, now) == {("engineer", "bot.conf"), *((bot, "CLAUDE.md") for bot in ("engineer", "lead", "reviewer"))}
     folder = press.computer.root / "local/web-app/runtime/bots/engineer"
+    assert "  - `engineer`: Zo\u00eb" in (folder.parent / "reviewer/CLAUDE.md").read_text().split("\n")
     assert "--model haiku" in (folder / "bot.conf").read_text() and TEXT in (folder / "CLAUDE.md").read_text()
 
     # What is set already is not on the next card, and with nothing left there is none. The card says the given names.
@@ -167,7 +176,7 @@ def test_a_team_gets_a_name_and_the_next_cards_say_it(press):
     assert "names" not in press.channel.scopes[0]
     assert press.computer.case.run_job()["phase"] == "done"
     assert press.fleet()["display_name"] == "B\u00fcro am Markt"
-    assert {name for _, name in _changed(was, _published(press))} == {"bot.conf"}
+    assert _changed(was, _published(press)) == {(bot, "CLAUDE.md") for bot in ("engineer", "lead", "reviewer")}
     plan = team_running.plan_running(press.computer.access, press.computer.case.native.package, "web-app", "stop")
     assert plan.card["names"] == {"teams": {"web-app": "B\u00fcro am Markt"}, "bots": {}}
     channel = Channel()
@@ -182,8 +191,7 @@ def test_another_model_for_the_lead_reaches_the_skills_that_ask_for_a_light_one(
     assert press.computer.case.run_job()["phase"] == "done"
     now = _published(press)
     assert ("lead", ".claude/skills") in now
-    assert _changed(was, now) <= {("lead", "CLAUDE.md"), ("lead", ".claude/skills"),
-                                  *((bot, "bot.conf") for bot in ("engineer", "lead", "reviewer"))}
+    assert _changed(was, now) <= {("lead", "CLAUDE.md"), ("lead", ".claude/skills"), ("lead", "bot.conf")}
 
 
 @pytest.mark.parametrize("code,wanted,target", [
@@ -261,7 +269,7 @@ def test_a_change_that_would_let_a_bot_do_more_is_a_conflict(press, monkeypatch,
 
 def test_what_stays_in_the_files_that_a_change_may_reach():
     def start(flags, more=b""):
-        return b"BOT_NAME=ivo\nCLAUDE_FLAGS='" + flags + b"'\nexport FLEET_MANIFEST_SHA256=" + flags[-3:] + b"\n" + more
+        return b"BOT_NAME=ivo\nCLAUDE_FLAGS='" + flags + b"'\n" + more
 
     def skill(head, text=b"Do it.\nmodel: any\n"):
         return b"---\nname: x\n" + head + b"---\n" + text

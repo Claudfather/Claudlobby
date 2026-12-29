@@ -17,6 +17,7 @@ import shutil
 import tempfile
 
 from .config_plan import RenderedConfiguration, PlanError, _digest, _json, _sync, path_state, read_plan, read_rendered
+from .git_update import left_running
 
 
 class ConfigInstallError(PlanError):
@@ -158,6 +159,31 @@ def change_effect(change) -> str:
     return "mode" if _modeless(before) == _modeless(after) else "content"
 
 
+def _is_of(target: str, homes) -> bool:
+    return any(Path(target).is_relative_to(home) for home in homes)
+
+
+def bots_reached(render) -> set[str]:
+    """The bots ("team/bot") for which a render writes something anew: in their folder, their service among it, or their
+    Telegram list. ``render`` may still be in memory (``config_plan.ConfigPlanBuilder``)."""
+    changes = render.changes.values() if isinstance(render.changes, dict) else render.changes
+    anew = [change.target for change in changes if change_effect(change) != "unchanged"]
+    return {bot for bot, homes in render.effects["bot_paths"].items() if any(_is_of(target, homes) for target in anew)}
+
+
+def _published_here(plan: RenderedConfiguration, operation: dict) -> list:
+    """The changes that this update writes or proves: all of the plan but those of the bots that it leaves running
+    (``stays_up``). Nothing changes in their files, and such a bot may write some of them itself meanwhile, like the
+    answers to its own questions about Telegram."""
+    running = left_running(operation)
+    if not running:
+        return list(plan.changes)
+    if reached := bots_reached(plan).intersection(running):
+        raise ConfigInstallError(f"publication would change a bot that keeps running: {', '.join(sorted(reached))}")
+    homes = [home for bot in running for home in plan.effects["bot_paths"][bot]]
+    return [change for change in plan.changes if not _is_of(change.target, homes)]
+
+
 def _backup(path: Path, node: dict, contents: dict, staged: set[str], plan: RenderedConfiguration) -> None:
     if node["kind"] == "file":
         if node["sha256"] in staged:
@@ -193,6 +219,17 @@ def _shared_outputs(plan):
     return shared
 
 
+def missing_review_output(plan, current):
+    """A changed output needs its verified old copy for comparison. An exact repair does not."""
+    published = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    for change in plan.changes:
+        old = published.get(change.target)
+        if old and old["kind"] not in ("directory", "absent") and old != change.after:
+            if change.before["node"] != _desired(old):
+                return True
+    return False
+
+
 def check_publication_targets(plan, current):
     """A software update cannot repair drift by overwriting someone's changed settings."""
     _shared_outputs(plan)
@@ -208,14 +245,14 @@ def check_publication_targets(plan, current):
             raise ConfigInstallError("an update would omit a published output")
 
 
-def _prepare_rows(plan):
+def _prepare_rows(plan, changes):
     rows, contents = {}, {}
     shared = _shared_outputs(plan)
     staged = {path.name for path in (plan.directory / "files").iterdir()}
     reserved = [plan.data_root / "state" / name
                 for name in ("activations", "config-plans", "releases", "plane", "owner", "update-work")
                 ] + [plan.data_root / "state/update.json", plan.data_root / "state/config.json"]
-    for change in plan.changes:
+    for change in changes:
         target = Path(change.target)
         # The leaf itself may be an owned symlink into the old selected
         # release. Replacement renames that leaf; it does not write through
@@ -485,7 +522,7 @@ def _apply(directory, journal):
     _save(directory, journal)
 
 
-def _publication(plan: RenderedConfiguration, store, *, required: bool, committed=False):
+def _publication(plan: RenderedConfiguration, store, *, required: bool):
     """Bind recovery to the locked current update, never a nested journal."""
     operation = store.load()
     if (operation is None or store.root != plan.data_root
@@ -512,7 +549,7 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool, committe
             or journal.get("directory") != str(directory)
             or journal.get("fingerprint") != plan.fingerprint):
         raise ConfigInstallError("configuration publication identity changed")
-    expected = {change.target: change for change in plan.changes}
+    expected = {change.target: change for change in _published_here(plan, operation)}
     actual = {row["target"]: row for row in journal["rows"]}
     if len(actual) != len(journal["rows"]) or not set(expected).issubset(actual):
         raise ConfigInstallError("configuration publication coverage changed")
@@ -542,13 +579,17 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool, committe
     journal = {**journal, "_plan": plan, "_persist": persist}
     _check_rows(journal)
     if "update_intent" in plan.effects and operation["phase"] != "prepare":
-        # The journal has just checked each destination at its actual boundary, including
-        # shared inputs. Once stopping has begun, excluded edits stay on disk.
+        # The journal checks shared destinations. The last full pre-stop check in
+        # _verify_prepared_update binds the declarations. Later edits stay pending.
         omit = set(shared)
-        # Once the approved snapshot is committed, a later declaration edit
-        # belongs to the next review and must not strand stopped services.
-        if committed or plan.effects["update_intent"] == "software":
-            omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
+        omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
+        # Host jobs (including restart notice) were rendered from the same snapshot.
+        if plan.effects["update_intent"] == "settings":
+            omit.update(plan.effects.get("settings_sources", ()))
+            omit.add(plan.effects.get("host_policy_path"))
+        # Live inputs take precedence even when the same file also supplies copied settings.
+        for role in ("restore_accounts", "restore_charters"):
+            omit.difference_update(map(os.path.abspath, plan.effects.get(role, {}).values()))
         replace(plan, inputs={key: row for key, row in plan.inputs.items() if key not in omit},
                 changes=()).check_inputs()
     return directory, journal, persist
@@ -564,7 +605,7 @@ def prepare_publication(plan: RenderedConfiguration, store) -> str:
     if existing is not None:
         return existing["status"]
     plan.check_inputs()
-    rows, contents = _prepare_rows(plan)
+    rows, contents = _prepare_rows(plan, _published_here(plan, store.load()))
     authored = plan.effects.get("authored_edit")
     ordered = sorted(rows, key=lambda path: (path != authored, path))
     journal = {"schema": 2, "directory": str(directory), "fingerprint": plan.fingerprint,
@@ -599,15 +640,17 @@ def apply_publication(plan: RenderedConfiguration, store) -> str:
     directory, journal, _ = _publication(plan, store, required=True)
     if journal["status"] not in {"prepared", "applying", "applied"}:
         raise ConfigInstallError("configuration publication cannot resume from this state")
-    if journal["status"] == "prepared" and plan.effects.get("authored_edit"):
-        plan.check_inputs()  # Local edits after quiescence must also refuse before publication.
+    # Local edits after quiescence must also refuse before publication. Beside bots that run on it's the team's file and
+    # everything that is written anew (`_check_rows`): such a bot may write what a render reads of it.
+    if journal["status"] == "prepared" and plan.effects.get("authored_edit") and not left_running(operation):
+        plan.check_inputs()
     _apply(directory, journal)
     return journal["status"]
 
 
-def verify_publication(plan: RenderedConfiguration, store, *, applied: bool, committed=False) -> None:
+def verify_publication(plan: RenderedConfiguration, store, *, applied: bool) -> None:
     """The frozen render, journal and live outputs must agree on both sides of the commit."""
-    _, journal, _ = _publication(plan, store, required=True, committed=committed)
+    _, journal, _ = _publication(plan, store, required=True)
     expected = "applied" if applied else "prepared"
     if journal["status"] != expected or any(row["status"] != ("applied" if applied else "pending")
                                             or "work" in row for row in journal["rows"]):

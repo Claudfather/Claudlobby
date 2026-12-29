@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pytest
+import yaml
 
 from claudlobby import git_update as updater, update_entry, update_operation, update_services
 from claudlobby.git_update import UpdateStore, read_update
@@ -138,11 +139,16 @@ def test_continue_refuses_an_ordinary_update_before_it_dispatches(tmp_path, monk
 
 
 @pytest.mark.parametrize("version", ["same", "newer", "none", "no-tested-branch"])
-def test_apply_closes_the_stopped_update_and_starts_again_from_the_changed_file(tmp_path, monkeypatch, capsys, version):
-    """`no-tested-branch`: without a commit, from Claudlobby's own source before its branch `tested` exists. A newer
-    version is there. The installed one stays all the same, and the change goes in."""
-    case, _, _ = _stopped(tmp_path, monkeypatch, "update")
+def test_apply_closes_the_stopped_update_without_publishing_the_changed_file(tmp_path, monkeypatch, capsys, version):
+    case, before, untouched = _stopped(tmp_path, monkeypatch, "update")
     stood = read_update(case.installation)["request_id"]
+    runs = list(case.dispatches)
+    source = yaml.safe_load(untouched)
+    bots = source["fleet"]["bots"]
+    bots["lead"]["guardrails"] = ["no-push-main"]
+    bots["engineer"]["model"] = "haiku"
+    edit = yaml.safe_dump(source).encode()
+    _file(case).write_bytes(edit)
     target = {"same": case.later}.get(version)
     if version == "newer":
         target = case.add_target("Later still")
@@ -153,16 +159,14 @@ def test_apply_closes_the_stopped_update_and_starts_again_from_the_changed_file(
             installation, installed, "refs/heads/main", case.later, None))
     else:
         monkeypatch.setattr(updater, "_fetch_prepared_target", lambda installation, asked: asked or found)
-    assert updater.apply_or_continue(case.installation, target=target,
-                                     from_prepared_remote=True)["job"] == {"dispatch": "started"}
-    done = case.run_job()
-    assert done["phase"] == "done" and done["health_errors"] == {} and done["request_id"] != stood
-    assert done["target"] == (target or found) and _running(case)
+    with pytest.raises(updater.UpdateError, match="config apply"):
+        updater.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
+    _closed(case, before)
+    assert case.dispatches == runs and _file(case).read_bytes() == edit
+    assert _config(case)["fleets"]["web-app"]["fleet"].encode() == untouched
     said = capsys.readouterr().err
-    assert (f"The stopped update to {case.later} is closed." in said) is (done["target"] != case.later)
-    assert (f"could not be read from the source. Your version stays {installed}." in said) is (
-        version == "no-tested-branch")
-    assert _config(case)["fleets"]["web-app"]["fleet"].endswith("# a note\n")
+    assert (f"The stopped update to {case.later} is closed." in said) is ((target or found) != case.later)
+    assert ("could not be read from the source" in said) is (version == "no-tested-branch")
     # The closed one still answers for itself.
     with pytest.raises(updater.UpdateError, match=f"^Update {stood} was closed at .*: {CHANGED}this update started. "
                                                   "No bot was stopped, and the update was closed. "

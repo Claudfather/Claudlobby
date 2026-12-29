@@ -836,7 +836,7 @@ def test_what_fleet_yaml_gives_a_bot_wins_over_every_env_file(crew, set_key, whe
         assert _line(out, "tester") == f"  tester runs with the value of its own {place}."
     else:
         assert f"runs without {KEY}." in _line(out, "tester")
-        assert f"{place} is empty" in out and "Delete that line and apply that with `claudlobby host update apply`, then" in out
+        assert f"{place} is empty" in out and "Delete that line and apply that with `claudlobby config apply`, then" in out
     assert f"{folder / '.env'} has it, in line 1," in out  # which is of no use to it, and still holds the old key
 
 

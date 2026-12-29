@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "974df8c887f4b237e4600e7f6b5a8e3f82002681765f5f216dbc87c6f3e8c06f",
+      "instruction_sha256": "292dbf4029eec779191b94c0c6e0e14ee63bef73774d7bb7872f33a5bca6e400",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,9 +79,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "27b660462832319873dd275629f5dd4f12b1f44764fbe9cb70ba7235773e5cf1",
+            "SKILL.md": "01e253d073baefd7d549f73f4cddea6db32eca48e8976b86540ab477042dc46b",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "f345bc35018da758ddb882ca278e134c22f136404f5bafa3ca2b09cbf10fe4c7",
+            "command-reference.md": "f4bf27dfd3b8e1438de09c8b8539b596c5b31682ed46caf70ae53f346b110d82",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "ba9f5bd283db36d5faa65fb1a85a84b0d20e92dcc9e01996a1c982e0f4b18a87",
@@ -406,12 +406,12 @@
             "org.example.claudlobby-canary.manager",
             "/tmp"
           ],
-          "timeout": 10
+          "timeout": 75
         }
       ]
     },
     "worker": {
-      "instruction_sha256": "74fb92d2d449a8099bb62f39c8e1aeaddb51708127b295007ff32438b3b9c23f",
+      "instruction_sha256": "cbea8dbee930eb561229749679d2ce3634bd97dc378dfdb5497e78b76f0ec961",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -446,9 +446,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "27b660462832319873dd275629f5dd4f12b1f44764fbe9cb70ba7235773e5cf1",
+            "SKILL.md": "01e253d073baefd7d549f73f4cddea6db32eca48e8976b86540ab477042dc46b",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "f345bc35018da758ddb882ca278e134c22f136404f5bafa3ca2b09cbf10fe4c7",
+            "command-reference.md": "f4bf27dfd3b8e1438de09c8b8539b596c5b31682ed46caf70ae53f346b110d82",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "ba9f5bd283db36d5faa65fb1a85a84b0d20e92dcc9e01996a1c982e0f4b18a87",
@@ -729,7 +729,7 @@
             "org.example.claudlobby-canary.worker",
             "/tmp"
           ],
-          "timeout": 10
+          "timeout": 75
         }
       ]
     }
