@@ -40,21 +40,25 @@ def _config_field(key, bot):
     return scope, field
 
 
-def _unread(fleet, bot):
-    """The sentence for what explain would read of a bot's own lines and can't, or None."""
+def unread_secret_files(bot) -> list[str]:
+    """What `config validate` says of each `secret_files:` entry of ``bot`` that ends a read of it."""
     from dataclasses import replace
 
     from ..path_audit import settings_without_text
 
+    # A secret file's path is joined to a folder, so one that holds something and is no text ends the read.
+    joined = {name: path for name, path in bot.secret_files.items() if path and not isinstance(path, str)}
+    return [f"bot '{found.bot_id}': {found.source} — {found.reason}: {found.shown}"
+            for found in settings_without_text(replace(bot, env={}, secret_files=joined))]
+
+
+def _unread(fleet, bot):
+    """The sentence for what explain would read of a bot's own lines and can't, or None."""
     for one in [fleet.bots[bot]] if bot else fleet.bots.values():
         if one.env_refusal:
             return one.env_refusal
     if bot:
-        # A secret file's path is joined to a folder, so one that holds something and is no text ends the read.
-        own = fleet.bots[bot]
-        joined = {name: path for name, path in own.secret_files.items() if path and not isinstance(path, str)}
-        for found in settings_without_text(replace(own, env={}, secret_files=joined)):
-            return f"bot '{found.bot_id}': {found.source} — {found.reason}: {found.shown}"
+        return next(iter(unread_secret_files(fleet.bots[bot])), None)
     return None
 
 
