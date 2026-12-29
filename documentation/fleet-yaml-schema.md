@@ -588,7 +588,7 @@ overridable per bot; the merge is per-field, and a bot may opt out of a fleet de
 fleet:
   defaults:
     github_app:
-      slug: my-fleet-app          # App URL slug — with bot_user_id, commits carry the App's email
+      slug: my-fleet-app          # App URL slug — its issues count as the team's; with bot_user_id, commits carry the App's email
       bot_user_id: 1234567        # the App BOT USER id (not the App id); connector link github --existing says it
       # orgs: [MyOrg]             # optional: route only these orgs via the App
 ```
