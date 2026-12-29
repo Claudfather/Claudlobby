@@ -5680,10 +5680,33 @@ _session_plugin_paths() {
     return "$found"
 }
 
+# _session_plugin_off <plugin> <bot_dir> <its paths, one a line>
+# rc 0 when the bot's own settings turn this plugin off: its folder is in the
+# profile, but the bot's session doesn't load it. A command names the plugin
+# alone, the settings (.claude/settings.local.json) its marketplace too, so one
+# that is on is enough, and so is a folder whose marketplace they don't name.
+# Any doubt is a no: no file, one that jq can't read, a value other than false,
+# or a launch with plugins or settings of its own, which the file doesn't show.
+_session_plugin_off() {
+    local settings="${2:-}/.claude/settings.local.json" off="" path=""
+    [ -n "${2:-}" ] && [ -f "$settings" ] || return 1
+    case "${CLAUDE_FLAGS:-}${CLAUDE_CODE_PLUGIN_DIRS:+ --plugin-dir}" in *--plugin-*|*--setting*) return 1 ;; esac
+    off="$(trap - ERR; jq -r --arg plugin "$1@" '
+        [.enabledPlugins | to_entries[] | select(.key | startswith($plugin))]
+        | if all(.value == false) then .[].key[($plugin | length):] else empty end' "$settings" 2>/dev/null)" || return 1
+    while IFS= read -r path; do
+        path="${path%/*}"
+        case $'\n'"$off"$'\n' in *$'\n'"${path##*/}"$'\n'*) ;; *) return 1 ;; esac
+    done <<EOF
+$3
+EOF
+}
+
 # session_command_status <command> [bot_dir] — echo one status token. Serves
 # explicit handoff commands; routine continuation does not inject a Skill.
 #   rc 0 -> INJECT      available | unverifiable
-#   rc 1 -> SKIP        no-command | provider-absent:<plugin>
+#   rc 1 -> SKIP        no-command | provider-absent:<plugin> (not installed) |
+#                       plugin-off:<plugin> (the bot's own settings turn it off)
 #
 # FAIL OPEN when the answer cannot be established, and that asymmetry is
 # deliberate rather than lazy. Injecting a command that does not resolve costs
@@ -5707,6 +5730,9 @@ _session_command_resolve() {
             plugin="${_SESSION_COMMAND_FIRST#/}"; plugin="${plugin%%:*}"
             _SESSION_COMMAND_PATHS="$(_session_plugin_paths "$plugin" "$_SESSION_COMMAND_ACCOUNT" || true)"
             if [ -n "$_SESSION_COMMAND_PATHS" ]; then
+                if _session_plugin_off "$plugin" "$bot_dir" "$_SESSION_COMMAND_PATHS"; then
+                    _SESSION_COMMAND_STATUS="plugin-off:$plugin"; return 1
+                fi
                 _SESSION_COMMAND_STATUS=available; return 0
             fi
             _SESSION_COMMAND_STATUS="provider-absent:$plugin"; return 1 ;;
