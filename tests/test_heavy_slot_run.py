@@ -205,6 +205,22 @@ class TestTheSlot:
         assert _run(se, "ls").returncode == EX_REFUSED
         assert EX_REFUSED != 2
 
+    def test_a_type_check_takes_the_slot_when_asked(self, se):
+        # #2043: the hook sends none. Asked for, one runs as every plain run does.
+        (se.tmp / "bin" / "tsc").write_text(STUB)
+        (se.tmp / "bin" / "tsc").chmod(0o755)
+        first, second = se.tmp / "first", se.tmp / "second"
+        first.mkdir()
+        second.mkdir()
+        assert _run(se, "tsc", "--noEmit", "src/a.ts", STUB_RC=2, STUB_DIR=first).returncode == 2
+        assert len(_ran(first)) == 1
+        rec = _record(se)
+        assert (rec["state"], rec["exit"], rec["shape"]) == ("released", 2, "tsc --noEmit")
+        p = _hold(se)
+        r = _run(se, "tsc", "--noEmit", BOT_ID="beta", STUB_DIR=second)
+        assert r.returncode == 75 and _ran(second) == []
+        assert _release(se, p) == 0
+
     def test_a_second_job_is_refused_naming_the_holder(self, se):
         p = _hold(se)
         second = se.tmp / "second"
@@ -344,7 +360,7 @@ class TestTheSlot:
 
     def test_the_wrapper_runs_only_heavy_jobs(self, se):
         r = _run(se, "ls")
-        assert r.returncode == EX_REFUSED and "not a heavy job" in r.stderr
+        assert r.returncode == EX_REFUSED and "`ls` is not on the slot's list of heavy jobs" in r.stderr
         assert r.stderr.startswith("heavy-slot: NOT RUN: ")
         (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]
         assert refused["data"]["where"] == "family" and refused["data"]["shape"] == "ls"
