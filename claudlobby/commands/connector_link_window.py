@@ -12,11 +12,11 @@ from pathlib import Path
 
 from ..command_result import CommandFailure, CommandOutput
 from .connector_keys import _names, _s
-from .connector_keys_window import WindowHere, on_this_screen
+from .connector_keys_window import _UNDER_WAY, WindowHere, on_this_screen
 
 _GUIDE = "documentation/runbooks/github-app-setup.md"
 #: While one of these lasts, an App can be there that is not saved.
-_FETCHES = frozenset({"fetching", "saving", "restarting"})
+_FETCHES = _UNDER_WAY - {"started"}
 #: For a process that has told nothing. The first one is asked at once, so its page came back from GitHub, and took no step.
 _CAME_BACK = {"state": "started", "step": "made"}
 
@@ -34,14 +34,8 @@ class _Window(WindowHere):
     def __init__(self, *, root: Path, fleet: str | None, bot: None = None):
         from ..github_link import begin_link
 
-        self.fleet, self._root = begin_link(root=root, fleet=fleet).context.fleet.name, root
+        self.fleet, self.root = begin_link(root=root, fleet=fleet).context.fleet.name, root
         self.begin()
-
-    def begin(self):
-        from ..plane.key_process import KeyProcess
-
-        self.process = KeyProcess(self._root, fleet=self.fleet, link=self.link, is_admitted=True)
-        return self.process
 
     @property
     def is_done(self) -> bool:
@@ -55,7 +49,8 @@ class _Window(WindowHere):
     @property
     def last(self) -> dict:
         """The state, or the one before it when it only says that nothing came of a step."""
-        return self.state.get("before", self.state) or _CAME_BACK
+        state = self.state
+        return state.get("before", state) or _CAME_BACK
 
     @property
     def command(self) -> str:
@@ -76,7 +71,7 @@ def _end(window: _Window) -> CommandOutput:
     if state["state"] == "not_made":
         raise CommandFailure("unavailable", f"the key of the new App did not come: {state['why']}; nothing was changed",
                              hint=at_github)
-    if state.get("may_be_saved") or state["state"] in {*_FETCHES, "started"}:
+    if state.get("may_be_saved") or state["state"] in _UNDER_WAY:
         raise CommandFailure("unavailable", "the window stopped before its end, so an App may be saved here or not", hint=(
             f"`{window.command}` shows the one that is saved. If it shows none, {at_github}"))
     if state["state"] == "failed" and state["is_saved"]:

@@ -34,7 +34,7 @@ from typing import Any, Callable, NamedTuple
 from starlette.responses import JSONResponse
 
 from . import key_page
-from .key_page import AWAY_SECONDS, BEGIN, FILES, HEADERS, OPEN_PATH, RETURN_PATH, STEPS, WINDOW_PATH, is_json
+from .key_page import AWAY_SECONDS, BEGIN, FILES, HEADERS, OPEN_PATH, RETURN_PATH, WINDOW_PATH, is_json
 from .key_process import KeyProcess
 from .owner_access import AccessDenied
 from .owner_connected_http import _token
@@ -221,7 +221,7 @@ class KeyPassHTTP(_KeyDoor):
         await self._blocking(self.access.connected().authorize, token, whose.owner.principal,
                              host_uid=whose.owner.host_uid, operational_origin=self.config.operational_origin)
         payload = await asyncio.wait_for(_json(receive, 1024), 5)
-        if payload.keys() not in ({"fleet", "bot", "key"}, {"fleet", "link"}) or not _is_row(**payload):
+        if not _is_row(payload):
             raise InvalidRequest
         value = await self._blocking(self.windows.new_pass, Row(**payload), whose)
         return {"version": 1, "pass": value, "expires_in": PASS_SECONDS}, 200
@@ -293,8 +293,12 @@ class KeyWindowHTTP(_KeyDoor):
             away=partial(self._blocking, self.windows.away, window), until=_DEADLINE.get() - 1), 200
 
 
-def _is_row(fleet: Any, bot: Any = None, key: Any = None, link: Any = "github") -> bool:
-    return (isinstance(fleet, str) and bool(_A_TEAM.fullmatch(fleet))
-            and isinstance(link, str) and link in STEPS
-            and (bot is None or isinstance(bot, str) and bool(_A_TEAM.fullmatch(bot)))
-            and (key is None or isinstance(key, str) and bool(_A_KEY.fullmatch(key))))
+def _is_row(asked: dict[str, Any]) -> bool:
+    """Whether that is what a window can be for: a key or several, or the team's link."""
+    def is_called(name: str, form: re.Pattern) -> bool:
+        return isinstance(asked[name], str) and bool(form.fullmatch(asked[name]))
+
+    if asked.keys() == {"fleet", "link"}:
+        return is_called("fleet", _A_TEAM) and asked["link"] == "github"
+    return (asked.keys() == {"fleet", "bot", "key"} and is_called("fleet", _A_TEAM)
+            and (asked["bot"] is None or is_called("bot", _A_TEAM)) and (asked["key"] is None or is_called("key", _A_KEY)))

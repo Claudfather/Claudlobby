@@ -50,6 +50,7 @@ STEPS: dict[str | None, dict[str, dict[str, tuple[type, ...]]]] = {
 BEGIN = {None: frozenset({"open", "enter", "paste"}), "github": frozenset({"open", "go", "made"})}
 #: How long a page can be at GitHub, whose code is good for no longer.
 AWAY_SECONDS = 3600
+#: What stands in the page that comes back, so nothing that means something in HTML. ``github_app.whose`` has the exact form.
 _AN_ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,100}")
 _FOLDER = Path(__file__).with_name("key_window")
 
@@ -104,9 +105,7 @@ async def answer(receive, *, link: str | None, process: Callable[[], KeyProcess 
         return {"state": "ended"}
     if step == "state" and asked.keys() == {"seen"} and type(asked["seen"]) is int:
         return await _told(process(), until, asked["seen"])
-    if link and step == "away" and asked.keys() == {"account"} and type(asked["account"]) is str:
-        if not _AN_ACCOUNT.fullmatch(asked["account"]):
-            raise InvalidRequest
+    if link and step == "away" and _fits(asked, {"account": (str,)}) and _AN_ACCOUNT.fullmatch(asked["account"]):
         return {"state": "away", "back": await away(asked["account"])}
     if type(step) is not str or step not in STEPS[link] or not _fits(asked, STEPS[link][step]):
         raise InvalidRequest

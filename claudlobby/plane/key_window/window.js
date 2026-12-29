@@ -15,9 +15,10 @@ const isHere = location.hostname === "127.0.0.1";
 const PC = isHere ? "this computer" : location.hostname.split(".")[0], IT = isHere ? "This computer" : PC;
 /** Whether GitHub sent the browser here, to an address of its own that has no window without what it brings. */
 const isBack = location.pathname === "/key/return";
-const AGAIN = LINK || isBack ? `To go on, ${isHere ? "run the command again" : "open the window for GitHub in the app again"}.`
+const isForGithub = Boolean(LINK) || isBack;
+const AGAIN = isForGithub ? `To go on, ${isHere ? "run the command again" : "open the window for GitHub in the app again"}.`
   : isHere ? "To add a key, run the command again." : "To add a key, press Add key in the app again.";
-document.title = LINK || isBack ? `Link GitHub on ${PC}` : `Add a key on ${PC}`;
+document.title = isForGithub ? `Link GitHub on ${PC}` : `Add a key on ${PC}`;
 
 /** What `open` gave: whom the window is for, and which keys it takes. */
 let page = null;
@@ -27,6 +28,8 @@ const UNCHANGED = LINK ? "Nothing was changed." : "No key was changed.", IS_SAVE
   PERHAPS = "It may have been saved. Look at the list of keys and at your bots.";
 /** What became of the keys, as far as the page knows, and whether the window has ended. */
 let fate = UNCHANGED, isOver = false;
+/** Whether the page is on its way to GitHub. It is not over then, and says nothing of an end. */
+let isLeaving = false;
 /** The next step that the page takes by itself, and whether the one under way is such a one: nobody pressed for it. */
 let next = 0, isQuiet = false;
 
@@ -116,11 +119,11 @@ async function act(name, given = {}, isBySelf = false) {
 
 /** Take a step without a press, after a while. One that only looks waits until somebody sees the page. */
 function later(after, name, given = {}) {
-  const go = () => act(name, given, true);
+  const take = () => act(name, given, true);
   clearTimeout(next);
   next = setTimeout(() => {
-    if (name === "look" && document.visibilityState === "hidden") document.addEventListener("visibilitychange", go, {once: true});
-    else go();
+    if (name === "look" && document.visibilityState === "hidden") document.addEventListener("visibilitychange", take, {once: true});
+    else take();
   }, after);
 }
 
@@ -428,8 +431,6 @@ function show(state) {
 
 /** What the person asked for, the App as it was last looked at, and whether they want another one in its place. */
 let wish = {account: ACCOUNT, workflows: false}, its = null, isAnew = false;
-/** Whether the page is on its way to GitHub. It is not over then, and says nothing of an end. */
-let isLeaving = false;
 const LOOK_AGAIN_MS = 5000;
 const APP_IS_SAVED = "The App is saved. Open the window again to see how it stands.",
   KEY_IS_GONE = "The key of the new App was not saved, and it is gone with this window. GitHub gives it to nobody again. On the App’s page it can make another one.",

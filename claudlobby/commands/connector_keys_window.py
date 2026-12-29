@@ -57,11 +57,14 @@ def _list(fleet: str | None) -> str:
 class WindowHere:
     """A window as its command has it: the process, which ``begin`` starts, and what is told at the end."""
 
-    #: As ``KeyProcess`` has it.
+    #: As ``KeyProcess`` has them.
     link: str | None = None
+    bot: str | None = None
+    key: str | None = None
+    root: Path
+    fleet: str
     #: The states in which the page has something to do for a person.
     opens = frozenset({"ready"})
-    fleet: str
     process: KeyProcess
 
     @property
@@ -75,7 +78,10 @@ class WindowHere:
 
     def begin(self) -> KeyProcess:
         """Start the process, or another one for a page that comes back."""
-        raise NotImplementedError
+        from ..plane.key_process import KeyProcess
+
+        self.process = KeyProcess(self.root, fleet=self.fleet, bot=self.bot, key=self.key, link=self.link, is_admitted=True)
+        return self.process
 
     def end(self) -> CommandOutput:
         raise NotImplementedError
@@ -89,14 +95,8 @@ class _Window(WindowHere):
 
         read = read_for(root=root, fleet=fleet, names=names, bot=bot)
         self.fleet, self.bot, self.level, self.path = read.context.fleet.name, bot, read.level.tier, read.level.path
-        self._root, self._key = root, names[0] if names else None
+        self.root, self.key = root, names[0] if names else None
         self.begin()
-
-    def begin(self) -> KeyProcess:
-        from ..plane.key_process import KeyProcess
-
-        self.process = KeyProcess(self._root, fleet=self.fleet, bot=self.bot, key=self._key, is_admitted=True)
-        return self.process
 
     @property
     def is_done(self) -> bool:
@@ -160,7 +160,7 @@ def _wait(terminal, window: WindowHere, door) -> None:
 
     def goes_on() -> bool:
         # The process is asked for twice, since a page that comes back in between has another one.
-        return window.process.is_running or (door.is_away or window.process.is_running)
+        return window.process.is_running or door.is_away or window.process.is_running
 
     def ended() -> None:
         while goes_on():
