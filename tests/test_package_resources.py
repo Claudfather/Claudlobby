@@ -850,7 +850,7 @@ def test_setup_wait_refuses_unknown_or_unhealthy_status_without_runtime_import(t
     assert not installation.environment.exists()
 
 
-def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys):
+def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys, monkeypatch):
     import os
     from claudlobby.installation import _setup_wait, InstallationError
     installation = _stable_launcher(tmp_path)
@@ -859,6 +859,20 @@ from pathlib import Path
 root=Path(sys.argv[sys.argv.index('--root')+1]);(root/'read-pid').write_text(str(os.getpid()))
 while True:time.sleep(.1)
 """)
+    real = subprocess.Popen
+
+    def running(*args, **kwargs):
+        """The read's time counts from here, so a slow computer cannot spend it before the reader runs."""
+        process = real(*args, **kwargs)
+        try:
+            _until_file(installation.data_root / "read-pid")
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", running)
     with pytest.raises(InstallationError, match="original operation"):
         _setup_wait(installation, _SETUP_BINDING, constructed_env(), seconds=.5, read_seconds=.2)
     child = int((installation.data_root / "read-pid").read_text())
