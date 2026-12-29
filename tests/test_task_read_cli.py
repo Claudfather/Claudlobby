@@ -893,7 +893,7 @@ def _report(root, n, task_id, assignment_id, transition, words, at="2026-09-01T1
     from claudlobby.plane.emit_api import emit_batch
     from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
 
-    status = "blocked" if transition == "returned_blocked" else transition
+    status = "blocked" if transition in ("returned_blocked", "blocked_waiting") else transition
     field = "reason" if status in ("blocked", "failed") else "summary"
     emit_batch(root, encode_report_facts(
         ReportPayload(status, **{field: words}, **also), fleet="example", sender="bot:example/worker",
@@ -1001,6 +1001,113 @@ def test_task_show_puts_the_last_report_into_one_line_of_at_most_280_characters(
     }
     events = _call(capsys, root, "task", "show", "wi_long")["data"]["events"]
     assert [json.loads(event["detail"])["summary"] for event in events] == ["x" * 400]
+
+
+def test_assignment_show_says_the_task_who_holds_it_or_how_it_ended_and_its_last_report(active, monkeypatch, capsys):
+    root, fleet, worker, manager_name, manager = _team_in_new_york(active, monkeypatch)
+    names = ("held", "person", "blocked", "done", "failed", "dropped", "handed", "later", "returned", "expired",
+             "replaced", "torn", "two")
+    wi = {name: f"wi_{n:032x}" for n, name in enumerate(names, start=1)}  # a report takes a whole ID
+    asg = {name: f"asg_{n:032x}" for n, name in enumerate(names, start=1)}
+    after = {name: f"asg_{100 + n:032x}" for n, name in enumerate(names, start=1)}  # who came next
+    conn = sqlite3.connect(db_file(root))
+
+    def passed_on(name, assignee, assignment=None):
+        """Another assignment of the same task, made at 11:00 UTC with no deadline."""
+        assignment = assignment or after[name]
+        _assignment(conn, assignment, wi[name], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL, occurred_at='2026-09-01T11:00:00Z' "
+                     "WHERE assignment_id=?", (assignee, assignment))
+
+    def ending(name, event, assignment=True, **also):
+        """An ending that no report carries, recorded at 11:00 UTC."""
+        recorded = _event(conn, wi[name], asg[name] if assignment else None, event, fleet_uid=fleet, **also)
+        conn.execute("UPDATE events SET occurred_at='2026-09-01T11:00:00Z' WHERE event_id=?", (recorded,))
+
+    with conn:
+        conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
+                     "VALUES ('actor_person', 'actor', 'human:alex', 't', 't')")
+        for name in names:
+            _task(conn, wi[name], fleet_uid=fleet)
+            _assignment(conn, asg[name], wi[name], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL", (worker,))
+        conn.execute("UPDATE assignments SET expected_by='2099-01-02T15:00:00Z' WHERE assignment_id=?", (asg["held"],))
+        conn.execute("UPDATE assignments SET assignee_uid='actor_person', expected_by='2026-09-02T00:00:00Z' "
+                     "WHERE assignment_id=?", (asg["person"],))
+        conn.execute("UPDATE work_items SET title=? WHERE work_item_id=?", ("Paint\x1b[2J\nthe door", wi["person"]))
+        _assignment(conn, after["two"], wi["two"], fleet_uid=fleet)
+    _report(root, 1, wi["held"], asg["held"], "progress", "Started")
+    _report(root, 2, wi["blocked"], asg["blocked"], "blocked_waiting", "Waiting for access")
+    _report(root, 3, wi["done"], asg["done"], "completed", "Done and checked")
+    _report(root, 4, wi["failed"], asg["failed"], "failed", "The data never came")
+    _report(root, 5, wi["dropped"], asg["dropped"], "progress", "Half done")
+    _report(root, 6, wi["handed"], asg["handed"], "progress", "First half is in")
+    _report(root, 7, wi["returned"], asg["returned"], "returned_blocked", "I lack the access this needs")
+    _report(root, 8, wi["torn"], asg["torn"], "returned_blocked", "Cannot keep it")
+    _report(root, 9, wi["held"], asg["held"], "progress", "Waiting for the test data")
+    with conn:
+        ending("dropped", "cancelled", assignment=False, actor_uid=manager,
+               detail=json.dumps({"reason": "Nobody needs it"}))
+        for name in ("handed", "later"):
+            ending(name, "reassigned", actor_uid="actor_person", source_ref="request:r",
+                   detail=json.dumps({"reason": "The release\nneeds \x1b[2J worker"}))
+            passed_on(name, manager)
+        ending("expired", "expired", emitter="attention-expiry",
+               detail=json.dumps({"summary": "expired by the attention sweep"}))
+        ending("replaced", "superseded", emitter="dispatch-task")
+        passed_on("torn", manager)
+        passed_on("torn", worker, f"asg_{200:032x}")
+    conn.close()
+    _report(root, 10, wi["handed"], after["handed"], "progress", "The successor's words")
+    _report(root, 11, wi["later"], after["later"], "completed", "Finished by the successor")
+
+    since, at, then = "since 2026-08-31 20:00 EDT", "2026-09-01 06:00 EDT", "2026-09-01 07:00 EDT"
+    held_by = f"held by\tworker\t{since}"
+    reassigned = f"ended\treassigned\t{then}\tby human:alex\tThe release needs \\u001b[2J worker"
+    nothing = "instructions_state\tnone"
+    expected = {
+        "held": ["active", f"holder\tworker\t{since}\tdue 2099-01-02 10:00 EST",
+                 f"report\t{at}\tworker\tWaiting for the test data", nothing],
+        "person": ["assigned", f"holder\thuman:alex\t{since}\tdue 2026-09-01 20:00 EDT late"],
+        "blocked": ["blocked", f"holder\tworker\t{since}\tdue —", f"report\t{at}\tworker\tWaiting for access",
+                    nothing],
+        "done": ["closed", held_by, f"ended\tcompleted\t{at}\tby worker",
+                 f"report\t{at}\tworker\tDone and checked", nothing],
+        "failed": ["closed", held_by, f"ended\tfailed\t{at}\tby worker",
+                   f"report\t{at}\tworker\tThe data never came", nothing],
+        "dropped": ["closed", held_by, f"ended\twithdrawn\t{then}\tby {manager_name}\tNobody needs it",
+                    f"report\t{at}\tworker\tHalf done", nothing],
+        "handed": ["closed", held_by, reassigned, f"holder now\t{manager_name}\tsince {then}\tdue —",
+                   f"report\t{at}\tworker\tFirst half is in", nothing],
+        "later": ["closed", held_by, reassigned, "holder now\t—", nothing],
+        "returned": ["closed", held_by, f"ended\treturned\t{at}\tby worker", "holder now\tnobody",
+                     f"report\t{at}\tworker\tI lack the access this needs", nothing],
+        "expired": ["closed", held_by, f"ended\texpired\t{then}\tby unknown\texpired by the attention sweep",
+                    "holder now\tnobody", nothing],
+        "replaced": ["closed", held_by, f"ended\tsuperseded\t{then}\tby unknown\t(result missing)",
+                     "holder now\tnobody", nothing],
+        "torn": ["closed", held_by, f"ended\treturned\t{at}\tby worker",
+                 "holder now\tunknown\t2 assignments are open", f"report\t{at}\tworker\tCannot keep it", nothing],
+        "two": ["assigned", f"holder\tworker\t{since}\tdue —", nothing],
+    }
+    for name, (state, *lines) in expected.items():
+        title = "Paint\\u001b[2J\\nthe door" if name == "person" else "Keep my title"
+        assert main(["--root", str(root), "assignment", "show", asg[name]]) == 0
+        assert capsys.readouterr().out.splitlines() == [
+            f"{asg[name]}\t{state}\t{wi[name]}", f"task\t{title}", *lines], name
+
+    def not_for_a_program(*args):
+        raise AssertionError("--json built the lines a person reads")
+
+    monkeypatch.setattr("claudlobby.commands.task_read._assignment_lines", not_for_a_program)
+    data = _call(capsys, root, "assignment", "show", asg["handed"])["data"]
+    assert sorted(data) == ["assignment", "config_fingerprint", "delivery", "events", "fleet", "instructions_state",
+                            "manager", "source_revision", "task"]
+    assert data["task"]["title"] == "Keep my title" and data["instructions_state"] == "none"
+    unknown = "asg_" + "f" * 32  # exit statuses stay: 3 for an ID on no record, with and without --json
+    assert _call(capsys, root, "assignment", "show", unknown, expected=3)["error"]["code"] == "not_found"
+    assert main(["--root", str(root), "assignment", "show", unknown]) == 3
+    assert capsys.readouterr().out == ""
 
 
 def test_task_show_keeps_its_first_line_the_prefix_note_the_pull_requests_and_its_json(active, github, monkeypatch,

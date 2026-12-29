@@ -190,6 +190,7 @@ def test_an_update_says_what_is_new_and_counts_the_rest(case, capsys):
 PASTED = "made_up_token_0123456789"
 
 
+@pytest.mark.every_push(reason="it guards that no token is shown")
 def test_a_token_pasted_in_place_of_its_name_is_in_no_line_and_no_list(case, capsys, monkeypatch):
     _token_env(case, PASTED)
     answer, said = _update(case, capsys)

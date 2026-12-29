@@ -112,7 +112,7 @@ scoped to one.
   `OPEN_ASSIGNMENTS_AT_SQL` per actor — the same count `claudlobby brief --bot`,
   fleet-pulse and `dispatch-overdue.py` show), `attention` and `overdue` (the
   attention queue's rows and its deadline arm), `orphaned` (the watchdog's
-  `.spawn` split; `null` with a reason when the view's root holds no bot
+  `.spawn` split of what its own clock calls overdue; `null` with a reason when the view's root holds no bot
   directories for the fleet, or an overdue dispatch went to a bot whose folder,
   or the `data` folder in it, can't be opened), the newest report and the 24-hour report count,
   `last_activity_at` (ledger time) and the capture policy. The host card: recorder

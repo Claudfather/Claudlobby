@@ -15,7 +15,7 @@ away and writes `compact_cancelled`.
 - The file is the fact a reader acts on and the row is the audit trail. The
   file is written first, and a plane that refuses the row does not refuse the
   request (`recording: degraded`), as with the stop door's record (#2243).
-- `--carry-on` adds `carry_on: true` (#3779): once the compaction is proven,
+- `--carry-on` adds `carry_on: true` (#3779): once the request is over,
   keepalive sends the bot one fixed line. A request without it has no such key.
   A pending request, a close's included, is rewritten with the key: its ID, its
   age and who asked stay, so a close's is still held to the floor.

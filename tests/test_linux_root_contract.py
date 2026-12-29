@@ -1077,7 +1077,7 @@ def no_gh(tmp_path, monkeypatch):
 
 def test_the_delivery_check_without_gh_says_it_could_not_list(no_gh):
     from claudlobby import delivery
-    assert delivery._open_prs("example/repo") == ([], "could not list open PRs for example/repo")
+    assert delivery._open_prs("example/repo") == ([], "open PRs could not be listed")
 
 
 def test_composition_without_gh_leaves_out_its_credential_helper(no_gh):

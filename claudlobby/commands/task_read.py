@@ -162,6 +162,64 @@ def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _reported(event) -> bool:
+    """Whether a task's event is a report, as `assignment progress` and its like record one."""
+    from ..task_state import TASK_EMITTER
+
+    return event.emitter == TASK_EMITTER and (event.source_ref or "").startswith("report:")
+
+
+def _last_report(history):
+    return max(filter(_reported, history), key=lambda event: event.ingest_seq, default=None)
+
+
+def _one_line(event) -> str:
+    """The words an event was recorded with, as one line, cut as `task list --since` cuts them."""
+    from ..finished_tasks import SUMMARY, shortened, words_of
+
+    text, state = words_of(event)
+    return visible(" ".join((f"(result {state})" if text is None else shortened(text, SUMMARY)).split()))
+
+
+def _who(names: dict):
+    """Writes a uid as its name in ``names``, else as it is, and "unknown" where the record does not say who."""
+    def who(uid) -> str:
+        return visible(names.get(uid, uid)) if uid else "unknown"
+
+    return who
+
+
+def _held(held, who, clock) -> str:
+    """Who holds an open assignment, since when and until when."""
+    from datetime import datetime, timezone
+
+    from ..plane.time import instant_key
+
+    now = instant_key(datetime.now(timezone.utc).isoformat())
+    return f"{who(held.assignee_uid)}\tsince {clock(held.occurred_at)}\tdue {_deadline(held, clock, now)}"
+
+
+def _holder_line(label: str, task, who, clock) -> str:
+    """Who holds a task that has not ended, or "nobody", or "unknown" where the record does not say."""
+    if task.current_assignment:
+        return f"{label}\t{_held(task.current_assignment, who, clock)}"
+    if task.state is None:
+        open_ones = sum(item.current for item in task.assignments)
+        return f"{label}\tunknown" + (f"\t{open_ones} assignments are open" if open_ones > 1 else "")
+    return f"{label}\tnobody"
+
+
+def _ended_line(word: str, end, who, clock) -> str:
+    line = f"ended\t{word}\t{clock(end.occurred_at)}\tby {who(end.actor_uid)}"
+    if not _reported(end):  # a cancellation or a handover: its reason is on no report line
+        line += f"\t{_one_line(end)}"
+    return line
+
+
+def _report_line(report, who, clock) -> str:
+    return f"report\t{clock(report.occurred_at)}\t{who(report.actor_uid)}\t{_one_line(report)}"
+
+
 def _show_lines(conn, task, bots: dict) -> tuple[str, ...]:
     """What `task show` prints for a person under its first line, tab-separated: who holds the task or how it
     ended, then the last report recorded on it, from any of its assignments.
@@ -169,44 +227,49 @@ def _show_lines(conn, task, bots: dict) -> tuple[str, ...]:
     Where the record does not say who, it reads "unknown". A report's words are one line, cut as `task list
     --since` cuts them.
     """
-    from datetime import datetime, timezone
-
-    from ..finished_tasks import SUMMARY, shortened, words_of
-    from ..plane.time import instant_key
-    from ..task_state import TASK_EMITTER
-
-    def reported(event) -> bool:
-        return event.emitter == TASK_EMITTER and (event.source_ref or "").startswith("report:")
-
     held, end = task.current_assignment, task.terminal_event
-    report = max(filter(reported, task.history), key=lambda event: event.ingest_seq, default=None)
+    report = _last_report(task.history)
     names = _names(conn, (uid for uid in (held and held.assignee_uid, end and end.actor_uid,
                                            report and report.actor_uid) if uid), bots)
-    clock = _recorded_clock()
+    who, clock = _who(names), _recorded_clock()
 
-    def who(uid) -> str:
-        return visible(names.get(uid, uid)) if uid else "unknown"
-
-    def words(event) -> str:
-        text, state = words_of(event)
-        return visible(" ".join((f"(result {state})" if text is None else shortened(text, SUMMARY)).split()))
-
-    if end:
-        line = f"ended\t{task.state}\t{clock(end.occurred_at)}\tby {who(end.actor_uid)}"
-        if not reported(end):  # a cancellation: its reason is on no report line
-            line += f"\t{words(end)}"
-    elif held:
-        now = instant_key(datetime.now(timezone.utc).isoformat())
-        line = (f"holder\t{who(held.assignee_uid)}\tsince {clock(held.occurred_at)}"
-                f"\tdue {_deadline(held, clock, now)}")
-    elif task.state is None:
-        open_ones = sum(item.current for item in task.assignments)
-        line = "holder\tunknown" + (f"\t{open_ones} assignments are open" if open_ones > 1 else "")
-    else:
-        line = "holder\tnobody"
+    line = _ended_line(task.state, end, who, clock) if end else _holder_line("holder", task, who, clock)
     if not report:
         return (line,)
-    return (line, f"report\t{clock(report.occurred_at)}\t{who(report.actor_uid)}\t{words(report)}")
+    return (line, _report_line(report, who, clock))
+
+
+#: How `assignment show` words an ending whose recorded name is another word.
+_ENDING_WORDS = {"cancelled": "withdrawn", "returned_blocked": "returned"}
+
+
+def _assignment_lines(conn, view, bots: dict) -> tuple[str, ...]:
+    """What `assignment show` prints for a person under its first line, tab-separated: the task's title, who holds
+    this assignment, or who held it and how it ended, then the last report recorded on this assignment.
+
+    Where the task went on after the assignment ended, a line says who holds the task now: "nobody" while it
+    waits, "unknown" where the record does not say, and "—" once the task has ended too.
+    """
+    assignment, task = view.assignment, view.task
+    end, successor = assignment.terminal_event, task.current_assignment
+    report = _last_report(assignment.history)
+    names = _names(conn, (uid for uid in (assignment.assignee_uid, successor and successor.assignee_uid,
+                                           end and end.actor_uid, report and report.actor_uid) if uid), bots)
+    who, clock = _who(names), _recorded_clock()
+
+    lines = [f"task\t{visible(task.title)}"]
+    if end is None:
+        lines.append(f"holder\t{_held(assignment, who, clock)}")
+    else:
+        lines.append(f"held by\t{who(assignment.assignee_uid)}\tsince {clock(assignment.occurred_at)}")
+        lines.append(_ended_line(_ENDING_WORDS.get(end.event, end.event), end, who, clock))
+        if task.terminal_event is None:
+            lines.append(_holder_line("holder now", task, who, clock))
+        elif task.terminal_event.event_id != end.event_id:  # the task ended later
+            lines.append("holder now\t—")
+    if report:
+        lines.append(_report_line(report, who, clock))
+    return tuple(lines)
 
 
 def _landed(pulls: list[dict]) -> str:
@@ -384,6 +447,8 @@ def _read(args) -> CommandOutput:
                     data["delivery"]["waiting"] = waits
                 lines = (f"{view.assignment.assignment_id}\t{view.assignment.state}\t"
                          f"{view.task.task_id}",)
+                if not args.json:
+                    lines += _assignment_lines(conn, view, bindings["bots"])
                 if delivery:
                     lines += (f"delivery\t{delivery.message_id}\t{delivery.receipt_observation}\t"
                               f"{delivery.integrity_verdict}",)
