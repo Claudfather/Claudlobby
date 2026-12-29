@@ -477,10 +477,31 @@ def test_checkin_show_as_text_gives_the_reason_and_what_was_held_back(active, ca
     actor, at = rows[made["dispatch"]]
     assert _text(capsys, root, "checkin", "show", made["dispatch"]) == [
         f"{made['dispatch']}\t{actor}\tdispatch",
-        f"when: {at}\tproject: example\ttask: {made['task']} (open)",
+        f"when: {at}\tproject: example\ttask: {made['task']} (assigned)",
         "reason: The sprint task is ready.",
         "why not ask: Nothing needs a person yet."]
 
+
+def test_checkin_show_as_text_says_how_a_task_stands_after_it_was_handed_on(active, capsys, tmp_path, monkeypatch):  # noqa: F811
+    root, release = active
+    made = _three_decisions(capsys, root, tmp_path)
+
+    def stands() -> str:
+        return _text(capsys, root, "checkin", "show", made["dispatch"])[1].split("\t")[2]
+
+    handed = _call(capsys, root, "task", "reassign", made["task"], "--bot", "manager",
+                   "--reason", "Handed on.", "--request-id", str(uuid4()))["data"]
+    assert stands() == f"task: {made['task']} (assigned)"
+    with monkeypatch.context() as generated:
+        for key, value in {"CLAUDLOBBY_ROOT": str(root), "FLEET_NAME": "example",
+                           "BOT_ID": "manager", "CLAUDLOBBY_INSTALLATION": str(release.directory)}.items():
+            generated.setenv(key, value)
+        _call(capsys, root, "assignment", "accept", handed["assignment_id"], "--request-id", str(uuid4()))
+        # 5: the completion is recorded and no session of a manager hears of it. The next read is the proof.
+        assert main(["--root", str(root), "--json", "assignment", "complete", handed["assignment_id"],
+                     "--summary", "Done.", "--request-id", str(uuid4())]) in (0, 5)
+        capsys.readouterr()
+    assert stands() == f"task: {made['task']} (completed)"
 
 def test_checkin_as_text_says_that_a_record_cant_be_read(active, capsys):  # noqa: F811
     from claudlobby.commands.task_read import _recorded_clock

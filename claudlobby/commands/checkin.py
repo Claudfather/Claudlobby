@@ -136,7 +136,8 @@ def _list_line(row: dict, clock) -> str:
 
 def _show_lines(row: dict, checkin_id: str, clock) -> tuple[str, ...]:
     """One decision and why it was made. The words of a question to a person are no part of its record."""
-    tasks = ",".join(f"{_task_of(link)} ({link['outcome']})" for link in row["dispatches"])
+    # How the task stands. A link's outcome says how the assignment made with this check-in ended.
+    tasks = ",".join(f"{_task_of(link)} ({link['task_state'] or link['outcome']})" for link in row["dispatches"])
     lines = (_who(row, checkin_id),
              f"when: {clock(row['occurred_at'])}\tproject: {_said(row['project_key']) or '—'}\ttask: {tasks or '—'}")
     if row["record"] is None:
