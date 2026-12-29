@@ -322,7 +322,7 @@ def test_a_process_that_was_killed_is_told_and_a_press_begins_another_one():
 
 
 NOTHING, SAVED = "Nothing was changed.", "The App is saved."
-MAY_BE, GONE = "Any other new one at GitHub for this team can’t be used here", "GitHub gives it to nobody again."
+MAY_BE, GONE = "After that you can delete any other new one for this team at GitHub", "GitHub gives it to nobody again."
 
 
 @pytest.mark.parametrize("told, says", [
