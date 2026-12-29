@@ -468,15 +468,7 @@ class Case:
                 snapshot = read_current_config(
                     store.root, installation=self.installation, revision=revision
                 )
-                if updater._notice_incomplete(record):
-                    update_entry._verify_notice(store, record, snapshot)
-                authorized = {
-                    "directory": snapshot["supervision"]["directory"],
-                    "revision": snapshot["revision"],
-                    "publication": snapshot["fingerprint"],
-                    "has_fleets": bool(snapshot["fleets"]),
-                    "pending_files": updater._pending_files(snapshot),
-                }
+                authorized = update_entry._publication_facts(store, snapshot, self.native)
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
             update_entry._retire_unconsented_render(store)

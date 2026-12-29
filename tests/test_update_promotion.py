@@ -1511,6 +1511,38 @@ def test_legacy_software_apply_requires_clean_frozen_files_and_only_joins_live(t
     assert case.dispatches == runs + [active["request_id"]] and read_update(case.installation) == active
 
 
+def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from claudlobby.active_config import read_current_config
+    from tests.test_team_run import _refused_mission
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    previous = read_current_config(case.root, installation=case.installation)
+    refused = _refused_mission(SimpleNamespace(case=case, root=case.root), monkeypatch)
+    assert git_update.settled_update(refused) and refused["publication_basis"]["publication"] == previous["fingerprint"]
+    manifest = Path(previous["fleets"]["web-app"]["manifest"])
+    pending = manifest.read_bytes() + b"\n# still pending\n"
+    manifest.write_bytes(pending)
+    target = case.add_target()
+    monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *a, **kw: target)
+
+    def finish(installation, args, **kwargs):
+        case.run_job()
+        return follow(installation, args, **kwargs)
+
+    follow = git_update._follow_progress
+    monkeypatch.setattr(git_update, "_follow_progress", finish)
+    code, result = _settings_command(case, monkeypatch, capsys, "update")
+    assert code == 0 and result["outcome"] == "updated" and result["revision"] == target, result
+    assert manifest.read_bytes() == pending and result["pending_files"] == 1
+    assert read_current_config(case.root, installation=case.installation)["fleets"] == previous["fleets"]
+
+
 def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, monkeypatch, capsys):
     import re
     from uuid import uuid4
@@ -1582,6 +1614,13 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
         git_update.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
     manifest.write_bytes(edit)
     assert read_update(case.installation) == unfinished and case.dispatches == runs
+    # Reviewed edits and additions cannot displace the same uncertain predecessor.
+    with UpdateStore(case.installation) as store, pytest.raises(UpdateError, match="previous update outcome"):
+        git_update._prepare_update_locked(store, target=before["revision"],
+                                         reserve_mission=lambda: pytest.fail("reserved over missing outcome"))
+    with pytest.raises(UpdateError, match="previous update outcome"):
+        _start(case)
+    assert read_update(case.installation) == unfinished and case.dispatches == runs
     # Recover only the original completed publication. No new dispatch or replay.
     original = unfinished["request_id"]
     with monkeypatch.context() as patch:
@@ -1596,6 +1635,10 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
     assert reconciled["request_id"] == original and reconciled["consumers"] == unfinished["consumers"]
     assert not reconciled.get("job_outcome") and case.dispatches == runs
     assert run()[1]["outcome"] == "current"
+    # An enrolled bot that was already down has no deliberate stop evidence.
+    engineer = next(key for key, row in previous["consumers"].items()
+                    if row["intent"]["declaration"].get("bot") == "engineer" and row["intent"]["bot_binding"])
+    case.native.states[engineer] = "enabled loaded inactive"
     pointer(target)
     with pytest.raises(UpdateError, match="config apply"):
         git_update.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
@@ -1641,6 +1684,8 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
     assert code == 0 and completed["outcome"] == "updated", completed
     assert completed["request_id"] == request and completed["revision"] == target
     assert completed["pending_files"] == 1 and completed["settings"] == "preserved"
+    assert read_update(case.installation)["consumers"][engineer]["intent"]["disposition"] == "stopped"
+    assert completed["sessions"]["stopped"] == 0 and completed["sessions"]["unknown"] >= 1
     assert set(completed["sessions"]) == {"resumed", "stopped", "unknown"}
     assert "restored" in completed["schedules"]
     assert run()[0] == 6  # unverified selection cannot report current

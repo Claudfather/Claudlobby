@@ -1165,6 +1165,12 @@ def healthy_done(record):
             and record.get("stage_error") is None and not _notice_incomplete(record))
 
 
+def _legacy_notice_failed(record):
+    """An ordinary completed job can retry just its recorded final effect by request ID."""
+    return (healthy_done(record) and not record.get("update_intent") and bool(record.get("job_dispatch"))
+            and str((record.get("restart_notice") or {}).get("job", "")).startswith("failed: "))
+
+
 def settled_update(record):
     """Whether the computer is as its last clean update left it: ``record`` is ``healthy_done``, or a
     mission or project change that was refused before it changed anything, prepared over a record that
@@ -3164,10 +3170,12 @@ def _restart_notice_failed(record):
     said = str(job.get("job") or "")
     if not said.startswith("failed: ") or not healthy_done(record):
         return None
+    retry = (f"Run host update continue --expected-request {record['request_id']} to retry only the notice."
+             if _legacy_notice_failed(record) else "The next update tries again.")
     return ("The update is done and its bots are back, but the job update-restart-notice, which tells the alert chat "
             "when the computer restarts in the middle of an update, could not be "
             f"{'put in' if job['on'] else 'taken away'}: {said.removeprefix('failed: ').rstrip('.')}. "
-            "The next update tries again.")
+            f"{retry}")
 
 
 def _not_recorded(record):
@@ -4195,11 +4203,13 @@ def _installed_software(store, record, authorized):
     """Require one complete installed revision even when no update will run."""
     installation = store.installation
     revision = _head(installation)
-    if not record or not (healthy_done(record) or record.get("declined_render")):
+    if not record or not (settled_update(record) or record.get("declined_render")):
         raise UpdateError("verify the previous update before updating software")
-    published = record["candidate_config"] if record.get("config_committed") else record["publication_basis"]
+    published = record["candidate_config"] if record.get("config_committed") else record.get("publication_basis")
+    if not published:
+        raise UpdateError("published settings unknown: no verified previous render")
     if not record.get("config_committed"):
-        # A declined proposal has no dispatched worker of its own.
+        # A declined proposal or settled refusal keeps the preceding publication.
         enrolled = authorized.get("restart_notice")
         if type(enrolled) is not bool or enrolled is not published.get("restart_notice"):
             raise UpdateError("restart notice enrollment unverified")
@@ -4219,6 +4229,8 @@ def _installed_software(store, record, authorized):
 
 def _check_selection(record, intent, target, expected, *, continuing):
     """A new selection can never consent to, close or revive an earlier operation."""
+    if _missing_outcome(record):
+        raise UpdateError("previous update outcome unverified")
     if not _pending(record):
         return
     if _notice_incomplete(record):
@@ -4448,9 +4460,12 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
         if from_prepared_remote and not (update_intent or convert_sealed) and _same_apply(stood, target):
             _require_expected_request(stood, expected_request_id)
             return _attach_live(store, stood)
-        if (_missing_outcome(stood) and expected_request_id == stood["request_id"] and not
+        if (stood and expected_request_id == stood["request_id"] and not
                 (update_intent or target or from_prepared_remote or initialization or convert_sealed or prepare_only)):
-            return _verify_completion(store, stood)
+            if _legacy_notice_failed(stood):
+                return _continue_notice(store, stood)
+            if _missing_outcome(stood):
+                return _verify_completion(store, stood)
         if _notice_incomplete(stood):
             if (update_intent or target or from_prepared_remote or initialization or convert_sealed
                     or expected_request_id != stood["request_id"]):
@@ -6254,7 +6269,9 @@ def _progress_state(frame, record, observation, now):
         try:
             elapsed = _elapsed(facts["entered"], now)
         except UpdateError:
-            if phase != "done" or worker not in _INACTIVE:
+            if worker not in _INACTIVE:
+                raise
+            if phase != "done" and not (observation.get("repeated") and _restarted(record)):
                 raise
             # A later boot has a different monotonic origin. Check the saved
             # clocks against one another without claiming a live duration.
@@ -6319,7 +6336,7 @@ def _progress_state(frame, record, observation, now):
                 or record["maintenance"] or errors != failures
                 or any(not isinstance(detail, str) for detail in failures.values())):
             return "unknown", "inspect"
-        if _notice_incomplete(record):
+        if _notice_incomplete(record) or _legacy_notice_failed(record):
             return "health_issues", "continue"
         if record.get("notice_reconciled") and worker in {"inactive", "failed"} and healthy_done(record):
             return "healthy", "verify_schedules"
@@ -7506,9 +7523,8 @@ def _software_cli(installation, argv):
             rows = {key: row for key, row in done["consumers"].items() if row["intent"]["bot_binding"]}
             resumed = sum(row["intent"]["disposition"] == "running" and not row.get("stop_asked")
                           and bool(row.get("times", {}).get("ready")) and _unit_done(row, "restore") for row in rows.values())
-            stopped = sum(_unit_done(row, "restore") and (row["intent"]["disposition"] == "stopped"
-                          or row["intent"]["disposition"] == "uninstalled" and _preserved_stop(done, key))
-                          for key, row in rows.items())
+            # Native inactivity alone cannot establish that the operator stopped a bot.
+            stopped = sum(_unit_done(row, "restore") and _preserved_stop(done, key) for key, row in rows.items())
             unknown = len(rows) - resumed - stopped
             details["sessions"] = dict(resumed=resumed, stopped=stopped, unknown=unknown)
             message += f" {resumed} sessions back, {stopped} left stopped, {unknown} unverified."

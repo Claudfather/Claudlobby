@@ -6380,6 +6380,19 @@ def test_progress_reports_partial_restore_errors_before_the_final_health_map(mon
     assert "PRIVATE" not in json.dumps(frame) + updater._progress_text(frame)
     assert frame["schedules"]["success_after_restore"] is None
 
+    now = {"at": 9000, "monotonic": 2}
+    observed = {"key": updater._observation_key(record), "state": "inactive", "deadline": 3, "repeated": True}
+    monkeypatch.setattr(updater, "_boot", lambda: None)
+    assert updater.progress_view(record, observed, now)["state"] == "unknown"
+    from uuid import uuid4
+    record["runner_progress"]["boot"] = str(uuid4())
+    boot = str(uuid4())
+    monkeypatch.setattr(updater, "_boot", lambda: boot)
+    after = updater.progress_view(record, observed, now)
+    assert after["state"] == "interrupted" and after["next"] == "continue"
+    assert after["request_id"] == frame["request_id"] and after["entry_elapsed_s"] is None
+    assert updater.progress_view(record, {**observed, "repeated": False}, now)["next"] == "inspect"
+
     monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
     updater._begin_progress(record, entering=True)
     record["job_clock"]["entered_at"] = 130
