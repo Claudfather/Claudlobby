@@ -1548,9 +1548,10 @@ def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_pa
 
 
 @pytest.mark.parametrize("signal_saved", [True, False])
-def test_failed_worker_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch, signal_saved):
+def test_failed_worker_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch, capsys, signal_saved):
     import signal
     from tests.test_update_addition import _computer, _start, _team
+    from tests.test_update_apply_stays import _host_update
 
     case = _computer(tmp_path, monkeypatch, owner="on")
     _reads_the_levels(monkeypatch)
@@ -1599,9 +1600,13 @@ def test_failed_worker_after_restore_can_be_verified_without_replay(tmp_path, mo
     with pytest.raises(InterruptedError, match="reached reservation"):
         edit()
     case.job_state = "failed"
-    assert git_update._read_progress(case.installation, request)["next"] == "continue"
-    result = git_update.apply_or_continue(case.installation, expected_request_id=request)
-    assert result["dispatch"] == "completion_verified"
+    frame = git_update._read_progress(case.installation, request)
+    assert frame["next"] == "continue"
+    message, code = git_update._last_words(case.installation, frame, None)
+    advice = message.partition("claudlobby host update ")[2].split()
+    assert code == 6 and advice == ["continue", "--expected-request", request]
+    code, out, _ = _host_update(monkeypatch, capsys, case, *advice)
+    assert code == 0 and "Verified the installed revision" in out
     verified = read_update(case.installation)
     assert verified.pop("completion_verified")["attempt"] == saved["job_outcome"]["attempt"]
     assert verified == saved and case.dispatches == runs

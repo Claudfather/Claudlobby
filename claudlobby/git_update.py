@@ -6770,6 +6770,9 @@ def _why_it_ended(installation, record):
 
 def _last_words(installation, frame, away):
     """How the update that a person waited for ended, with the command that goes on, and the exit status."""
+    if frame["state"] == "interrupted" and frame["phase"] == "done" and frame["next"] == "continue":
+        return ("Restoration was recorded. Verify the original request with\n"
+                f"{_CONTINUE} --expected-request {frame['request_id']}"), 6
     if frame["state"] == "request_changed":
         if frame["stopped"]:  # it closed itself, so no other one took its place
             return frame["stopped"], 6
