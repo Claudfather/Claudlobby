@@ -187,13 +187,15 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
     previous_skills = committed_trees.get(str(skill_tree), {})
 
     library = paths.package.library
-    package_root = library.resolve() if previous_skills else None
+    package_root = library.resolve() if committed_trees else None
 
     def stage_skill(name, source, asset):
         item = (asset.content, asset.mode)
         if (package_root is not None and source.is_relative_to(library)
                 and asset.resolved.is_relative_to(package_root)):
-            item = _with_committed_mode(name, item, previous_skills)
+            # A file that isn't published yet, such as each of a new bot, has the mode that Git keeps. Another checkout
+            # of the same version has other permissions, but the same executable bit.
+            item = _with_committed_mode(name, (asset.content, 0o755 if asset.mode & 0o100 else 0o644), previous_skills)
         frozen[name] = item
 
     for leaf, source in sources.items():
