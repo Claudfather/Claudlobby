@@ -4374,8 +4374,14 @@ def _installed_software(store, record, authorized):
             or not fingerprint or authorized.get("publication") != fingerprint
             or _digest(_lock_bytes(installation, revision, "requirements-runtime.lock")) != lock):
         raise UpdateError("installed publication differs from the managed revision")
-    for target, name in ((installation.cli, "installation.py"), (installation.bin / "claudlobby-update", "git_update.py")):
-        source = installation.source / "claudlobby" / name
+    # A restored checkout may predate the standalone package. Match setup's
+    # choice from the installed revision, never from an untracked file.
+    launchers = ("claudlobby/standalone/installation.py", "claudlobby/installation.py")
+    tracked = _git(installation, "ls-tree", "--name-only", revision, "--", *launchers).stdout.decode().splitlines()
+    if len(tracked) != 1 or tracked[0] not in launchers:
+        raise UpdateError("managed revision must contain exactly one recognized launcher")
+    for target, name in ((installation.cli, tracked[0]), (installation.bin / "claudlobby-update", "claudlobby/git_update.py")):
+        source = installation.source / name
         if (not _plain(target).is_file() or not os.access(target, os.X_OK)
                 or target.read_bytes() != f"#!{authorized['interpreter']}\n".encode() + _plain(source).read_bytes()):
             raise UpdateError("installed launcher or updater differs from the managed revision")
