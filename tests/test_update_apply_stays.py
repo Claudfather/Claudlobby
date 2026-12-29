@@ -545,7 +545,7 @@ def test_one_apply_shows_a_whole_update_until_its_end(
     monkeypatch.setattr(updater, "_observe_progress", look)
     terminal.sleep = wait
     if bot.startswith("busy-"):
-        request = updater.apply_or_continue(case.installation, target=later, from_prepared_remote=True)["update"]
+        request = updater.apply_or_continue(case.installation, target=later, update_intent="software")["update"]
         capsys.readouterr()
         args = ["--root", str(case.root), "update"]
         if bot == "busy-json":

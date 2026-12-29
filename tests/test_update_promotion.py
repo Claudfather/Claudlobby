@@ -1469,7 +1469,7 @@ def test_declined_settings_carry_only_the_previous_publication_into_software(tmp
 
 
 @pytest.mark.parametrize("edit", [False, True])
-def test_legacy_software_apply_requires_clean_frozen_files_and_only_joins_live(tmp_path, monkeypatch, edit):
+def test_legacy_software_apply_requires_clean_frozen_files_and_only_joins_live(tmp_path, monkeypatch, capsys, edit):
     from contextlib import nullcontext
     from tests.test_update_addition import _boots_again, _computer
 
@@ -1500,6 +1500,10 @@ def test_legacy_software_apply_requires_clean_frozen_files_and_only_joins_live(t
     active = read_update(case.installation)
     case.job_state = "running"
     monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *a, **k: pytest.fail("refetched"))
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_follow_progress", lambda *a, **k: pytest.fail("followed an explicit apply"))
+        code, conflict = _settings_command(case, patch, capsys, "update")
+        assert code == 7 and conflict["outcome"] == "conflict" and conflict["request_id"] == active["request_id"]
     for named in (target, None):
         for busy in (False, True):
             with UpdateStore(case.installation) if busy else nullcontext():
@@ -1543,7 +1547,8 @@ def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_pa
     assert read_current_config(case.root, installation=case.installation)["fleets"] == previous["fleets"]
 
 
-def test_late_sigterm_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch):
+@pytest.mark.parametrize("signal_saved", [True, False])
+def test_failed_worker_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch, signal_saved):
     import signal
     from tests.test_update_addition import _computer, _start, _team
 
@@ -1556,22 +1561,26 @@ def test_late_sigterm_after_restore_can_be_verified_without_replay(tmp_path, mon
         assert git_update.healthy_done(store.load())
         signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
 
-    with monkeypatch.context() as patch, pytest.raises(SystemExit) as ended:
-        patch.setattr(git_update, "_finish", interrupt)
+    if signal_saved:
+        with monkeypatch.context() as patch, pytest.raises(SystemExit) as ended:
+            patch.setattr(git_update, "_finish", interrupt)
+            git_update._run_native_update(case.installation)
+        assert ended.value.code == 143
+    else:
+        # A kill after the finished write leaves no signal in the durable record.
         git_update._run_native_update(case.installation)
-    assert ended.value.code == 143
     case.job_state = "failed"
     saved = read_update(case.installation)
     request = saved["request_id"]
-    assert saved["job_outcome"]["result"] == "finished" and saved["runner_progress"]["ended"] == "SIGTERM"
-    # A failed service alone gives no permission to reconcile a finished result.
-    ordinary = dict(saved, runner_progress=dict(saved["runner_progress"]))
-    ordinary["runner_progress"].pop("ended")
+    assert saved["job_outcome"]["result"] == "finished"
+    assert saved["runner_progress"].get("ended") == ("SIGTERM" if signal_saved else None)
+    # One observation of a failed service never proves completion.
     now = git_update._point()
-    observed = {"key": git_update._observation_key(ordinary), "state": "failed", "deadline": now["monotonic"]}
-    assert git_update.progress_view(ordinary, observed, now)["state"] == "unknown"
+    observed = {"key": git_update._observation_key(saved), "state": "failed", "deadline": now["monotonic"]}
+    assert git_update.progress_view(saved, observed, now)["state"] == "unknown"
     with pytest.raises(UpdateError, match="inspect the original"):
         git_update.apply_or_continue(case.installation, update_intent="settings")
+
     def reserve():
         raise InterruptedError("reached reservation")
 

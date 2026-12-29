@@ -951,7 +951,7 @@ def _validate(installation, record):
             raise ValueError()
         if "completion_verified" in record:
             verified = record["completion_verified"]
-            if (not healthy_done(record) or not _interrupted_finish(record)
+            if (not healthy_done(record) or not _completion_attempt(record)
                     or type(verified) is not dict or set(verified) != {"attempt", "at"}
                     or type(verified["attempt"]) is not int or verified["attempt"] != record["job_dispatch"]["attempt"]
                     or type(verified["at"]) is not int or verified["at"] < record["job_clock"]["entered_at"]):
@@ -4150,31 +4150,34 @@ def _require_previous_worker(store, record, *, verify_notice=False):
         _verify_notice_enrollment(record, jobs, previous, adapter, directory)
 
 
-def _interrupted_finish(record):
-    """A lost final write or a saved completion followed by a SIGTERM exit."""
+def _completion_attempt(record):
+    """An entered attempt with no final write, or the matching finished attempt.
+
+    The worker can die after saving its result. Its exit signal need not be known.
+    """
     dispatch = record.get("job_dispatch") or {}
     outcome = record.get("job_outcome")
     if not outcome:
         return dispatch.get("state") == "entered"
     return (dispatch.get("state") == "finished" and outcome.get("result") == "finished"
-            and outcome.get("attempt") == dispatch["attempt"]
-            and (record.get("runner_progress") or {}).get("ended") == "SIGTERM")
+            and outcome.get("attempt") == dispatch["attempt"])
 
 
-def _needs_verification(record):
+def _can_verify_completion(record):
     return (healthy_done(record) and not record.get("notice_reconciled")
-            and not record.get("completion_verified") and _interrupted_finish(record))
+            and not record.get("completion_verified") and _completion_attempt(record))
 
 
 def _verify_completion(store, record):
     """Verify the completed restoration without replaying it or changing the worker's result."""
-    _installed_software(store, record, _authorize_operator(store))
+    authorized = _authorize_operator(store)
     observed = _observe_progress(store, record)
     frame = progress_view(record, observed, _point())
     if frame["state"] == "healthy":
         return {"update": record, "dispatch": "nothing_pending"}
     if frame["next"] != "continue":
         raise UpdateError("cannot verify the original worker and completed restoration")
+    _installed_software(store, record, authorized)
     jobs, installation, adapter, directory, latest = _original_worker(store, record)
     if latest["state"] != observed["state"] or latest["state"] not in _INACTIVE:
         raise UpdateError("the original worker changed during verification")
@@ -4258,7 +4261,7 @@ def _installed_software(store, record, authorized):
 
 def _check_selection(record, intent, target, expected, *, continuing):
     """A new selection can never consent to, close or revive an earlier operation."""
-    if _needs_verification(record) and not record.get("job_outcome"):
+    if _can_verify_completion(record) and not record.get("job_outcome"):
         raise UpdateError("previous update outcome unverified")
     if not _pending(record):
         return
@@ -4370,7 +4373,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             fleet_apply = (from_prepared_remote and not software and not conversion
                            and authorized.get("has_fleets") is not False
                            and (record is not None or authorized.get("has_fleets")))
-            replacing = target is not None and _needs_verification(record)
+            replacing = target is not None and record and record.get("job_dispatch")
             if (update_intent or fleet_apply or replacing) and record and record.get("config_committed"):
                 _require_previous_worker(store, record, verify_notice=software or fleet_apply)
             receipt = _source_receipt(installation) if update_intent else None
@@ -4484,7 +4487,7 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
                 (update_intent or target or from_prepared_remote or initialization or convert_sealed or prepare_only)):
             if _legacy_notice_failed(stood):
                 return _continue_notice(store, stood)
-            if _needs_verification(stood):
+            if _can_verify_completion(stood):
                 return _verify_completion(store, stood)
         if _notice_incomplete(stood):
             if (update_intent or target or from_prepared_remote or initialization or convert_sealed
@@ -4623,13 +4626,12 @@ def start_addition(installation, *, files, previous_config, settings, package=No
                             if bot is None else {"bot": bot})
     with UpdateStore(installation) as store:
         authorized = _authorize_operator(store)
-        previous = store.load()
-        _check_selection(previous, None, None, None, continuing=False)
-        if _needs_verification(previous):
-            _require_previous_worker(store, previous)
+        _check_selection(store.load(), None, None, None, continuing=False)
         record = clear_unfinalized_addition(store, admitted=True)
         if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
+        if record and record.get("config_committed") and record.get("job_dispatch"):
+            _require_previous_worker(store, record)
         if _promotion_required(installation, record):
             raise UpdateError("first-team addition cannot retain a proposal for canary approval")
         current = read_current_config(store.root, installation=installation)
@@ -5997,7 +5999,8 @@ def _observe_progress(store, record):
     # submission and rechecks the exact reserved attempt under lock.
     repeated = False
     recheck = record["job_dispatch"]["state"] == "entered" or record.get("update_intent")
-    if state in _INACTIVE and recheck and not record.get("job_outcome"):
+    if (state in _INACTIVE and recheck and not record.get("job_outcome")
+            or state == "failed" and _can_verify_completion(record)):
         time.sleep(0.2)
         repeated = observe() == state
         if not repeated:
@@ -6373,11 +6376,11 @@ def _progress_state(frame, record, observation, now):
                 and frame["units"]["done"] == frame["units"]["total"]):
             if worker == "inactive" and outcome and outcome["result"] == "finished":
                 return "healthy", "verify_schedules"
-            if worker in _INACTIVE and _interrupted_finish(record):
+            if worker in _INACTIVE and _completion_attempt(record):
                 if verified := record.get("completion_verified"):
                     if verified["attempt"] == dispatch["attempt"] and facts["entered"]["at"] <= verified["at"] <= now["at"]:
                         return "healthy", "verify_schedules"
-                elif outcome or observation.get("repeated"):
+                elif observation.get("repeated"):
                     return "interrupted", "continue"
         return "unknown", "inspect"
     _require_continuable(record, frame["request_id"])
@@ -7500,7 +7503,7 @@ def _software_cli(installation, argv):
                 record = found
         if not current:
             args.expected_request = record["request_id"]
-            if record.get("update_intent") != "software":
+            if record.get("update_intent") != "software" or record.get("require_clean"):
                 if _notice_incomplete(record):
                     return result("incomplete", 6, "Finish the previous restart notice first.", "inspect",
                                   reason="notice_unverified")
