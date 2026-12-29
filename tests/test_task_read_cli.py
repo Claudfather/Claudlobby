@@ -921,31 +921,34 @@ def _team_in_new_york(active, monkeypatch):
 
 def test_task_show_says_who_has_the_task_or_how_it_ended_and_what_was_last_reported(active, monkeypatch, capsys):
     root, fleet, worker, manager_name, manager = _team_in_new_york(active, monkeypatch)
+    names = ("held", "person", "nobody", "done", "failed", "dropped", "handed", "two", "odd")
+    wi = {name: f"wi_{n:032x}" for n, name in enumerate(names, start=1)}  # a report takes a whole ID
+    asg = {name: f"asg_{n:032x}" for n, name in enumerate(names, start=1)}
     conn = sqlite3.connect(db_file(root))
     with conn:
         conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
                      "VALUES ('actor_person', 'actor', 'human:alex', 't', 't')")
-        for name in ("held", "person", "nobody", "done", "failed", "dropped", "handed", "two", "odd"):
-            _task(conn, f"wi_{name}", fleet_uid=fleet)
+        for name in names:
+            _task(conn, wi[name], fleet_uid=fleet)
             if name != "nobody":
-                _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet)
+                _assignment(conn, asg[name], wi[name], fleet_uid=fleet)
         conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL", (worker,))
-        conn.execute("UPDATE assignments SET expected_by='2099-01-02T15:00:00Z' WHERE assignment_id='asg_held'")
+        conn.execute("UPDATE assignments SET expected_by='2099-01-02T15:00:00Z' WHERE assignment_id=?", (asg["held"],))
         conn.execute("UPDATE assignments SET assignee_uid='actor_person', expected_by='2026-09-02T00:00:00Z' "
-                     "WHERE assignment_id='asg_person'")
-        _assignment(conn, "asg_two_b", "wi_two", fleet_uid=fleet)
-        _event(conn, "wi_odd", "asg_odd", "accepted", emitter="somebody.else", fleet_uid=fleet)
-    _report(root, 1, "wi_held", "asg_held", "progress", "Started")
-    _report(root, 2, "wi_done", "asg_done", "completed", "Done and checked")
-    _report(root, 3, "wi_failed", "asg_failed", "failed", "The data never came")
-    _report(root, 4, "wi_dropped", "asg_dropped", "progress", "Half done")
-    _report(root, 5, "wi_handed", "asg_handed", "returned_blocked", "Cannot keep it")
-    _report(root, 6, "wi_held", "asg_held", "progress", "Waiting for the test data")
+                     "WHERE assignment_id=?", (asg["person"],))
+        _assignment(conn, "asg_two_b", wi["two"], fleet_uid=fleet)
+        _event(conn, wi["odd"], asg["odd"], "accepted", emitter="somebody.else", fleet_uid=fleet)
+    _report(root, 1, wi["held"], asg["held"], "progress", "Started")
+    _report(root, 2, wi["done"], asg["done"], "completed", "Done and checked")
+    _report(root, 3, wi["failed"], asg["failed"], "failed", "The data never came")
+    _report(root, 4, wi["dropped"], asg["dropped"], "progress", "Half done")
+    _report(root, 5, wi["handed"], asg["handed"], "returned_blocked", "Cannot keep it")
+    _report(root, 6, wi["held"], asg["held"], "progress", "Waiting for the test data")
     with conn:
-        _assignment(conn, "asg_next", "wi_handed", fleet_uid=fleet)
+        _assignment(conn, "asg_next", wi["handed"], fleet_uid=fleet)
         conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL WHERE assignment_id='asg_next'",
                      (manager,))
-        ended = _event(conn, "wi_dropped", None, "cancelled", fleet_uid=fleet, actor_uid=manager,
+        ended = _event(conn, wi["dropped"], None, "cancelled", fleet_uid=fleet, actor_uid=manager,
                        detail=json.dumps({"reason": "Nobody needs it"}))
         conn.execute("UPDATE events SET occurred_at='2026-09-01T11:00:00Z' WHERE event_id=?", (ended,))
     conn.close()
@@ -966,12 +969,12 @@ def test_task_show_says_who_has_the_task_or_how_it_ended_and_what_was_last_repor
         "odd": ["unresolved", "holder\tunknown"],
     }
     for name, (state, *lines) in expected.items():
-        assert _shown(capsys, root, f"wi_{name}") == [f"wi_{name}\t{state}\tKeep my title", *lines], name
+        assert _shown(capsys, root, wi[name]) == [f"{wi[name]}\t{state}\tKeep my title", *lines], name
     # `task list` says the same of who holds a task, since when and until when.
     assert main(["--root", str(root), "task", "list", "--state", "all"]) == 0
     listed = {line.split("\t")[0]: line.split("\t")[2:5] for line in capsys.readouterr().out.splitlines()}
     for name in ("held", "person"):
-        assert listed[f"wi_{name}"] == expected[name][1].split("\t")[1:], name
+        assert listed[wi[name]] == expected[name][1].split("\t")[1:], name
 
 
 def test_task_show_puts_the_last_report_into_one_line_of_at_most_280_characters(active, monkeypatch, capsys):
@@ -1001,10 +1004,11 @@ def test_task_show_puts_the_last_report_into_one_line_of_at_most_280_characters(
 def test_task_show_keeps_its_first_line_the_prefix_note_the_pull_requests_and_its_json(active, github, monkeypatch,
                                                                                        capsys):
     root, fleet, _, _, _ = _team_in_new_york(active, monkeypatch)
+    held = "asg_" + "a" * 32
     with sqlite3.connect(db_file(root)) as conn:
         _task(conn, TASK_HEX, fleet_uid=fleet)
-        _assignment(conn, "asg_hex", TASK_HEX, fleet_uid=fleet)
-    _report(root, 1, TASK_HEX, "asg_hex", "progress", "Written down", pr_url=_PULL + "1", pr_role="authored")
+        _assignment(conn, held, TASK_HEX, fleet_uid=fleet)
+    _report(root, 1, TASK_HEX, held, "progress", "Written down", pr_url=_PULL + "1", pr_role="authored")
     github.pulls = {_PULL + "1": OPEN}
 
     lines = _shown(capsys, root, "wi_c0ffee11")
