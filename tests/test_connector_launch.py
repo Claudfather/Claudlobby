@@ -180,10 +180,10 @@ def test_update_selection_rechecks_the_pinned_copy_without_warming(fleet_dir, mo
     monkeypatch.setattr(mcp_direct, "install_copy", lambda *_a, **_kw: pytest.fail("unexpected install"))
     directory = _package_dir(fleet_dir, as_of=AS_OF)
     key = "team/lead"
-    assert _connector_digest(paths, [(key, data)]) is None
+    assert _connector_digest(paths, [(key, data)], {}) is None
     assert not directory.exists()
     script = write_npm_package(directory, name=BARE)
-    choice = _connector_digest(paths, [(key, data)])
+    choice = _connector_digest(paths, [(key, data)], {})
     assert choice
     bot = paths.bot_runtime("lead")
     builder = ConfigPlanBuilder(fleet_dir, effects={"bot_paths": {key: [str(bot)]},

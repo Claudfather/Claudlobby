@@ -546,9 +546,9 @@ def test_a_request_that_needs_the_proof_is_refused_without_it(tmp_path, monkeypa
     _unreadable_once(monkeypatch)
     with updater.UpdateStore(case.installation) as store:
         with pytest.raises(UpdateError, match="changed during observation"):
-            update_entry._retire_completed_render(store, case.native, require_basis=True)
+            update_entry._retire_completed_render(store, case.native, require_basis="software")
         assert store.load() == last and (store.work / "render").is_dir()
-        update_entry._retire_completed_render(store, case.native, require_basis=True)
+        update_entry._retire_completed_render(store, case.native, require_basis="software")
         assert store.load()["retired_basis"]["request_id"] == last["request_id"]
 
 
