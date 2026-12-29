@@ -251,17 +251,45 @@ BEGAN = [f'Your person calls you "{lead}". You work alone, as the team "{team}".
 BEGAN += ["If your person gave you and the team names, your instructions say them. You work alone, as a team of one. "
           "Its mission, if it has one, is there too. Do not start on it by yourself."]
 WAITS = " Before you wait, once: "
+#: Team files as every version wrote them from 24 December 2026 (7301701c7) on until the greeting kept the marks of a name
+#: (2502c6a6 still did), by their own ``make``. ``HOME`` stands for the account's home.
+MADE_BEFORE = Path(__file__).parent / "fixtures/teams_made_before"
 
 
+def made_before(made, which):
+    """One of them, on this test's computer."""
+    text = (MADE_BEFORE / f"{which}.yaml").read_text().replace("HOME", str(Path.home().resolve()))
+    return text.replace("/home/example/account", str(made.folder / "account")).encode()
+
+
+def went_on(which):
+    """What its lead read behind ``WAITS``."""
+    team = yaml.safe_load((MADE_BEFORE / f"{which}.yaml").read_bytes())["fleet"]
+    return team["bots"][team["manager"]]["startup_prompt"].partition(WAITS)[2]
+
+
+@pytest.mark.parametrize("then", [None, went_on("alone")], ids=["today", "before"])
 @pytest.mark.parametrize("words", BEGAN)
-def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words):
+def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words, then):
     shipped = SHIPPED["chief-of-staff"]["bots"]["chief-of-staff"]["startup_prompt"]
 
     def older(team):
         first, _, rest = team["bots"]["pat0"]["startup_prompt"].partition(WAITS)
-        assert first.startswith(shipped)
-        team["bots"]["pat0"]["startup_prompt"] = f"{shipped} {words}{WAITS}{rest}"
+        assert first.startswith(shipped) and rest != then
+        team["bots"]["pat0"]["startup_prompt"] = f"{shipped} {words}{WAITS}{then or rest}"
     assert _grown(made, "chief", older)[1] == made(_choices(["cast.max", "cast.ivo"]))[0].content
+
+
+def test_a_team_that_an_earlier_version_made_gets_another_bot(made):
+    """Its lead was told to leave the apostrophe of a name out. The file comes out as that of the whole team made today."""
+    before = made_before(made, "alone")
+    assert b"leave that mark out" in before and b"leave that mark out" not in made(_choices(["cast.max"]))[0].content
+    whole = _choices(["cast.max", "cast.ivo"], name="Zoë's shop")
+    whole["bots"][0]["name"], whole["bots"][1]["name"] = "Max O'Hara Jr.", "Ivo O'Neill"
+    today, _, _ = made(whole)
+    joins = {key: value for key, value in whole["bots"][1].items() if key != "id"}
+    assert one_more(joins, made.package).grown(before, today.names.bots["b1"], today.names.project, made.package,
+                                               Path.home().resolve() / "claudfather-projects") == today.content
 
 
 @pytest.mark.parametrize("which", GROW)

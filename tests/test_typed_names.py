@@ -41,6 +41,12 @@ def test_each_bot_is_told_its_own_name_the_teams_and_the_others(composed):
     assert _names(told["kay"]) == ["  - This team (`shop`): Zo\u00eb & Co", "  - `pat`: Max", "  - `ivo`: \u8336 24/7"]
 
 
+def test_a_name_is_written_as_typed_also_under_a_message(composed):
+    told = composed("Zo\u00eb's shop", pat="Ivo \u00d6.")["pat"]
+    assert "or sign a message: letter for letter, with every mark, also a dot at the end." in told
+    assert _names(told) == ["  - You (`pat`): Ivo \u00d6.", "  - This team (`shop`): Zo\u00eb's shop"]
+
+
 def test_the_short_names_stay_where_the_computer_reads_them(composed):
     """A review's header on GitHub and a message's address need the bot's short name (``review_rules``)."""
     told = composed(None, pat="Max", kay=None)["kay"]
