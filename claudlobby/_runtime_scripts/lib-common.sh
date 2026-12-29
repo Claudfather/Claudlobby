@@ -5617,13 +5617,20 @@ session_md_handoff_epoch() {
 # session resumes from. It asks the CLI's private
 # _handoff-files door, since a script cannot import the package a managed
 # installation loads from its source. Without CLAUDLOBBY_CLI, or with no answer
-# in 5 s (said on stderr), it prints <bot_dir>/.claude/session.md alone: the
-# one file these readers read before #2924.
+# in time (said on stderr), it prints <bot_dir>/.claude/session.md alone: the
+# one file these readers read before #2924. `watch` has 5 s. `resume` has 30: a
+# start asks it once, and that file may be the wrong one. A slow answer holds up
+# the start's own two prompts. A message waits for those 60 s at most, and the
+# start's wait for the channel uses the same 60 s (message_transport.py,
+# _await_start). `bot start --fresh` and `bot restart --fresh` of a bot with a
+# channel wait for them too, inside their ceiling (rolling-restart.sh,
+# rr_bot_ceiling).
 handoff_files() {
     local bot_dir="${2:?Usage: handoff_files watch|resume <bot_dir> [session_id]}"
-    local out="" line="" kept=""
+    local out="" line="" kept="" limit=5
+    if [ "$1" = resume ]; then limit=30; fi
     case "${CLAUDLOBBY_CLI:-}" in
-        /*) out="$(with_timeout 5 "$CLAUDLOBBY_CLI" _handoff-files "$@" || true)" ;;
+        /*) out="$(with_timeout "$limit" "$CLAUDLOBBY_CLI" _handoff-files "$@" || true)" ;;
     esac
     while IFS= read -r line; do
         case "$line" in
@@ -5751,7 +5758,8 @@ fresh_handoff_verdict() {
 # handoff's last_updated, else its mtime, is under RESUME_MAX_AGE_S (86400) old.
 # The handoff is the one the session this fresh one replaced saved (#2924):
 # handoff_files names that session's own file when it has one, else
-# .claude/session.md, which is also the file read with no session ID.
+# .claude/session.md, which is also the file read with no session ID. When it
+# got no answer, the log says so.
 # A handoff that is too old, or that no command can read, is a resume_skipped
 # event with the reason (#1638). No handoff records nothing: a new bot has none,
 # and `none` also stands for a file with no time to judge it by.
@@ -5763,7 +5771,7 @@ fresh_session_resume() {
     local command="${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}"
     [ "$mode" = fresh ] || return 0
     if [ -n "$sid" ]; then
-        handoff="$(handoff_files resume "$bot_dir" "$sid" || true)"
+        handoff="$(handoff_files resume "$bot_dir" "$sid" 2>> "$log" || true)"
         handoff="${handoff%%$'\n'*}"
     fi
     fresh_handoff_verdict "$handoff" "$bot_dir"
@@ -5773,15 +5781,16 @@ fresh_session_resume() {
             "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
         # 10#: a limit may be written with leading zeros, and JSON takes none.
         emit_fleet_event resume_skipped startup \
-            "{\"reason\":\"too_old\",\"handoff\":\"$handoff\",\"age_s\":$_FRESH_HANDOFF_AGE,\"limit_s\":$((10#$_FRESH_HANDOFF_LIMIT))}" \
-            || true
+            "$(printf '{"reason":"too_old","handoff":"%s","age_s":%s,"limit_s":%s}' "$(json_escape "$handoff")" \
+                "$_FRESH_HANDOFF_AGE" "$((10#$_FRESH_HANDOFF_LIMIT))")" || true
         return 0
     fi
     if [ "$_FRESH_HANDOFF" = no_command ]; then
         printf '%s RESUME SKIP — fresh session and handoff, but no resume command [%s]; it stays at %s\n' \
             "$(ts_iso)" "$_SESSION_COMMAND_STATUS" "$handoff" >> "$log"
         emit_fleet_event resume_skipped startup \
-            "{\"reason\":\"$_SESSION_COMMAND_STATUS\",\"handoff\":\"$handoff\"}" || true
+            "$(printf '{"reason":"%s","handoff":"%s"}' "$(json_escape "$_SESSION_COMMAND_STATUS")" \
+                "$(json_escape "$handoff")")" || true
         return 0
     fi
     printf '%s RESUME — injecting resume command [%s; fresh session]: %s\n' \
@@ -6898,9 +6907,12 @@ service_is_active() {
 # worse than the false positives this predicate exists to remove.
 #
 # Budgeted against ONE PHASE, not the whole boot, which is why the composed boot
-# stagger cannot eat it (see the age read below): the ExecStart phase is bounded
-# by start-bot.sh's own RC_READY_TIMEOUT_S (90s default), so 300s is >3x headroom
-# and stays correct however long the host ladder grows. Matches the 300s default
+# stagger cannot eat it (see the age read below). In the ExecStart phase
+# start-bot.sh waits up to 200s for the channel with the package's defaults
+# (RC_READY_TIMEOUT_S, derived in boot.py) and, in a fresh session, up to 30s to
+# learn which handoff to judge. 300s holds both, without much to spare, since the
+# plugin steps, the start's two prompts and the channel check stand in the same
+# phase. How long the host ladder grows does not matter to it. Matches the 300s default
 # the bridge grace already uses. Override per-bot with KEEPALIVE_BOOT_GRACE_S
 # (documented in documentation/environment-variables.md).
 _BOOT_GRACE_S_DEFAULT=300
