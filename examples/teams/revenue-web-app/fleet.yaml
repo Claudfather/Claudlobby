@@ -9,7 +9,11 @@ fleet:
   accounts:
     default: ~/.claude
 
+  # Default plugins stay off, as in local-project: setup installs none into the
+  # selected Claude profile.
   plugins:
+    include_defaults: false
+    additional: []
     startup_policy: verify-existing
 
   defaults:
