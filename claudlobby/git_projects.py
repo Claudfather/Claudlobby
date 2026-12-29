@@ -723,5 +723,5 @@ def merge_project(ctx, request_id: str, project, *, branch: str, commit: str, pe
                          "branch": branch, "commit": commit, "before": recorded[0], "after": recorded[1],
                          "commit_subject": subject, "operation_request_id": request_id}}, previous)
             receipt = _prepare(store, ctx, "project.merge", semantic, (raw,), task_id, permission.assignment_id)
-            _commit(store, ctx, conn, receipt, (raw,), check)
+            _commit(store, ctx, conn, receipt, (raw,), check, read_task=False)
             return MergeResult(request_id, project.name, task_id, permission_id, branch, commit, *recorded, False)
