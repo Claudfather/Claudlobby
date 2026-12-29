@@ -63,7 +63,12 @@ def _context(args):
 def _release(context):
     if context.paths.package.installation is not None:
         from ..active_config import runtime_read_stamp
-        stamp = runtime_read_stamp(context.paths.root, package=context.paths.package)
+        from ..config_plan import PlanError
+        try:
+            stamp = runtime_read_stamp(context.paths.root, package=context.paths.package)
+        except PlanError as exc:
+            raise CommandFailure(
+                "conflict", "current configuration cannot be read; see claudlobby host update status") from exc
         stamp.check(context.paths.root, package=context.paths.package)
         return {"runtime_kind": "git", **stamp.provenance,
                 "executing_source_revision": context.paths.package.source_revision,
