@@ -57,9 +57,9 @@ def _refused(cli, capsys, argv) -> tuple[str, str]:
     return printed.out, printed.err
 
 
-def _says(name: str, words, reason: str, *, in_json: bool) -> tuple[str, str]:
+def _says(name: str, words, reason: str, *, in_json: bool, hint: str = "") -> tuple[str, str]:
     """Standard output and standard error, whole, so that a value has no place to stand in."""
-    message, hint = f"invalid argument: {reason}", f"inspect claudlobby {' '.join(words)} --help"
+    message, hint = f"invalid argument: {reason}", hint or f"inspect claudlobby {' '.join(words)} --help"
     if not in_json:
         return "", f"{message}\n{hint}\n"
     return json.dumps({
@@ -240,6 +240,27 @@ def test_the_reason_does_not_come_from_argparses_words(cli, capsys, monkeypatch)
                          (["bot", "compact", "alpha", "--cancel", "--carry-on"],
                           "--cancel and --carry-on can't be used together")):
         assert _refused(cli, capsys, argv) == _says(".".join(argv[:2]), argv[:2], reason, in_json=False)
+
+
+A_BOT_FILE = ("Write the bot in a file and name it with --config: `name: designer`, "
+              "`expertise: [software-engineering]`, `mission: Draw each page before it is built.` "
+              "The jobs: claudlobby library list")
+
+
+@pytest.mark.parametrize("line, reason, hint", [
+    ("bot add", "--config is missing", A_BOT_FILE),
+    (f"bot add --start {KEY}", "--config is missing", A_BOT_FILE),
+    (f"bot add {KEY}", "--config is missing", A_BOT_FILE),
+    # each other wrong line, and the command beside it, point at the help page
+    ("bot add --config", "--config lacks its value", ""),
+    (f"bot add --config {KEY} {KEY}", "there is a word too many", ""),
+    ("fleet add", "--config is missing", ""),
+])
+def test_bot_add_without_its_file_says_what_to_write(cli, capsys, line, reason, hint):
+    words = line.split()[:2]
+    for in_json in (False, True):
+        assert _refused(cli, capsys, ["--json"] * in_json + line.split()) == _says(
+            ".".join(words), words, reason, in_json=in_json, hint=hint)
 
 
 @pytest.mark.parametrize("given, reason", [
