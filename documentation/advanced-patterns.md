@@ -192,7 +192,7 @@ claudlobby --fleet example --json message list --since 72h --from manager --kind
 claudlobby --json message list --since 30m --to manager
 ```
 
-Without `--json` it prints a line a message, newest first and tab-separated:
+Without `--json` it prints one line per message, newest first and tab-separated:
 ID, time, from, to, kind, receipt observation and integrity verdict, then what
 the page holds. A program passes `--json`. `--not-arrived` lists only the
 messages to a bot with no receipt on record.

@@ -18,7 +18,7 @@ def _receipt_data(observation) -> dict:
 
 
 def _list_lines(data: dict, since_at: str, until: str | None, fleet_uid: str) -> tuple[str, ...]:
-    """A line a message, tab-separated: ID, time, from, to, kind, receipt observation and integrity verdict,
+    """One line per message, tab-separated: ID, time, from, to, kind, receipt observation and integrity verdict,
     then what the page holds.
 
     The last two are the words of `message receipt`, both `not_applicable` where the receiver is no bot. A bot of

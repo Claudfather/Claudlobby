@@ -472,7 +472,7 @@ def _five(root):
     return ids
 
 
-def test_message_list_reads_as_a_line_a_message(active, monkeypatch, capsys):  # noqa: F811
+def test_message_list_reads_as_one_line_per_message(active, monkeypatch, capsys):  # noqa: F811
     root, _ = active
     ids = _five(root)
     _generated(monkeypatch, root, "worker")

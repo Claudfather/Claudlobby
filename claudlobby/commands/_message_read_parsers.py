@@ -23,7 +23,7 @@ def register_message_read_subparsers(sub):
 
     listing = children.add_parser("list", help="List permitted message metadata and receipts")
     listing.description = (
-        "One line a message, tab-separated, newest first. The columns in order: ID, time, from, to, kind, receipt "
+        "One line per message, tab-separated, newest first. The columns in order: ID, time, from, to, kind, receipt "
         "observation, integrity verdict. The last two are the words of `message receipt`. The text of a message is "
         "not shown.")
     listing.add_argument("--json", action="store_true", help="One schema-1 result object")
