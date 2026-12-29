@@ -311,14 +311,14 @@ def new_lead(was: str, work: dict | None, shown: str | None = None) -> str:
 def _send_to(lead: str) -> str:
     """A lead takes work from the person alone, so a request that another bot passes on to it would lie there."""
     return (f" If your person asks you for new work, a review or an approval, tell them at once that {lead} runs the team now "
-            f"and is the one to ask. Don't pass it on: {lead} can't take it from you.")
+            f"and is the one to ask. Don't pass the request on: {lead} can't take it from you.")
 
 
 def led_until_now(lead: str, shown: str | None = None) -> str:
     """What the bot reads that ran the team until now. A request of its own that is open now can't be used any more.
-    ``shown`` is ``lead`` as ``called`` has it."""
-    return (f"{shown or lead} runs this team now. Hand it what you can't finish. If you asked for an approval as the lead and "
-            f"didn't use it, {lead} has to ask for it anew.{_send_to(lead)}")
+    ``shown`` is ``lead`` as ``called`` has it. It never begins the line: typed into a window, a name could be a command."""
+    return (f"From now on {shown or lead} runs this team. Hand it what you can't finish. If you asked for an approval as the "
+            f"lead and didn't use it, {lead} has to ask for it anew.{_send_to(lead)}")
 
 
 def first_lead(was: str, work: dict | None, shown: str | None = None) -> str:
@@ -334,9 +334,9 @@ def first_lead(was: str, work: dict | None, shown: str | None = None) -> str:
 
 
 def worked_alone(lead: str, shown: str | None = None) -> str:
-    """What the bot reads that worked alone until now."""
-    return (f"{shown or lead} runs this team now and gives you your work. Go on with the tasks that you have, and report to {lead}, "
-            f"who closes them. If you were given an approval to put a change into the project, or for a task that isn't yours, "
+    """What the bot reads that worked alone until now. No name begins the line, as in ``led_until_now``."""
+    return (f"From now on {shown or lead} runs this team and gives you your work. Go on with the tasks that you have, and report "
+            f"to {lead}, who closes them. If you were given an approval to put a change into the project, or for a task that isn't yours, "
             f"and didn't use it, {lead} has to ask for it anew.{_send_to(lead)}")
 
 

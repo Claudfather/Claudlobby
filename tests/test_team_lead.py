@@ -315,9 +315,9 @@ def test_another_bot_leads_on_one_card(leads):
     assert leads.lines == [
         ("zoe", "You run this team now. Before that it was dee. Open tasks: 0. Your team restarted for a change of who runs a team "
                 "and is back. Carry on with your work."),
-        ("dee", "Zo\u00eb (zoe) runs this team now. Hand it what you can't finish. If you asked for an approval as the lead and didn't use it, "
+        ("dee", "From now on Zo\u00eb (zoe) runs this team. Hand it what you can't finish. If you asked for an approval as the lead and didn't use it, "
                 "zoe has to ask for it anew. If your person asks you for new work, a review or an approval, tell them at once that zoe "
-                "runs the team now and is the one to ask. Don't pass it on: zoe can't take it from you.")]
+                "runs the team now and is the one to ask. Don't pass the request on: zoe can't take it from you.")]
 
     # And back: the same file and the same rules as before.
     leads.refuses("already_set", "zoe")
@@ -813,12 +813,14 @@ def test_what_the_new_lead_reads_first(work, words):
 
 
 @pytest.mark.parametrize("typed,said", [
-    (None, "zoe"), ("Zoe", "zoe"), ("Zoë", "Zoë (zoe)"), ("Zoe O'Hara Jr.", "Zoe O'Hara Jr. (zoe)"), ("`Zoe`\n*now*", "Zoe now (zoe)")])
+    (None, "zoe"), ("Zoe", "zoe"), ("Zoë", "Zoë (zoe)"), ("Zoe O'Hara Jr.", "Zoe O'Hara Jr. (zoe)"), ("`Zoe`\n*now*", "Zoe now (zoe)"), ("/clear", "/clear (zoe)")])
 def test_a_bot_is_called_as_people_call_it_with_its_short_name(typed, said):
     team = SimpleNamespace(bots={"zoe": SimpleNamespace(display_name=typed)})
     assert called(team, "zoe") == said
     for says in (led_until_now, worked_alone):
-        assert says("zoe", said) == said + says("zoe").removeprefix("zoe")
+        # The line is typed into the bot's window: a name at its start could be a command there.
+        assert says("zoe", said) == says("zoe").replace("From now on zoe runs", f"From now on {said} runs")
+        assert says("zoe", said).startswith(f"From now on {said} runs this team")
 
 
 # --- the start frame --------------------------------------------------------------------------------
