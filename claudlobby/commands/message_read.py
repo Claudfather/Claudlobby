@@ -17,6 +17,59 @@ def _receipt_data(observation) -> dict:
             "integrity_verdict": observation.integrity_verdict}
 
 
+def _list_lines(data: dict, since_at: str, until: str | None, fleet_uid: str) -> tuple[str, ...]:
+    """One line per message, tab-separated: ID, time, from, to, kind, receipt observation and integrity verdict,
+    then what the page holds.
+
+    The last two are the words of `message receipt`, both `not_applicable` where the receiver is no bot. A bot of
+    the selected fleet goes by its name and another as FLEET/NAME, which --from and --to take. Times are written
+    as `task list` writes them, in this computer's zone.
+    """
+    from datetime import datetime, timezone
+
+    from ..message_queries import _utc_key
+    from ..plain_words import local_zone, visible, when
+
+    try:
+        zone = local_zone()
+    except (OSError, ValueError):
+        zone = timezone.utc
+
+    def clock(recorded: str) -> str:
+        moment = datetime.fromisoformat(_utc_key(recorded))  # as the query reads it: any number of fraction digits
+        try:
+            return when(moment, zone)
+        except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
+            return when(moment, timezone.utc)
+
+    def party(identity: dict | None) -> str:
+        if identity is None:
+            return "-"
+        alias = identity["alias"]
+        if alias.startswith("bot:"):
+            alias = alias[4:]
+            if identity["fleet_uid"] == fleet_uid:
+                alias = alias.split("/", 1)[1]
+        return visible(alias)
+
+    lines = []
+    for item in data["items"]:
+        to = item["destination"]
+        observation, verdict = item["receipt_observation"], item["integrity_verdict"]
+        if to is None or not to["alias"].startswith("bot:"):
+            observation = verdict = "not_applicable"
+        elif observation == "pending":
+            observation = "unavailable"  # as `message receipt` words proof that is still queued
+        lines.append("\t".join((item["message_id"], clock(item["occurred_at"]), party(item["sender"]), party(to),
+                                visible(item["message_class"]), observation, verdict)))
+    summary = f"Messages on this page: {len(lines)}, since {clock(since_at)}"
+    if until is not None:
+        summary += f" until {clock(until)}"
+    if not data["next_cursor"]:
+        return (*lines, summary + ". This is the last page.")
+    return (*lines, summary + ". The list goes on: --cursor continues it.", f"next_cursor: {data['next_cursor']}")
+
+
 def _read(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..active_config import runtime_read_stamp
@@ -51,8 +104,10 @@ def _read(args) -> CommandOutput:
         if args.public_command == "message.list":
             data = list_messages(ctx, since=args.since, until=args.until, sender=args.sender,
                                  recipient=args.recipient, kind=args.kind, limit=args.limit,
-                                 cursor=args.cursor, selection=selected.cursor_scope)
-            lines = ()
+                                 cursor=args.cursor, selection=selected.cursor_scope,
+                                 not_arrived=args.not_arrived)
+            since_at = data.pop("since_at")  # for the lines only: --json keeps its fields
+            lines = () if args.json else _list_lines(data, since_at, args.until, ctx.fleet_uid)
         else:
             # A point read also takes a prefix of a readable message's ID (#2380).
             message_id = resolve_message_reference(ctx, args.message_id)

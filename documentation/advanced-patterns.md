@@ -192,9 +192,14 @@ claudlobby --fleet example --json message list --since 72h --from manager --kind
 claudlobby --json message list --since 30m --to manager
 ```
 
-Use an ISO timestamp with an offset for exact bounds. `--since` is inclusive,
-`--until` is exclusive and defaults to the first page's query time. The window
-is at most seven days. A bare bot name resolves in the selected fleet, and
+Without `--json` it prints one line per message, newest first and tab-separated:
+ID, time, from, to, kind, receipt observation and integrity verdict, then what
+the page holds. A program passes `--json`. `--not-arrived` lists only the
+messages to a bot with no receipt on record.
+
+Use an ISO timestamp with an offset for exact bounds. `--since` is inclusive
+and defaults to `24h`; `--until` is exclusive and defaults to the first page's
+query time. The window is at most seven days. A bare bot name resolves in the selected fleet, and
 `FLEET/BOT` or `bot:FLEET/BOT` names a bot in a specific fleet. Rows in
 `data.items` carry metadata only. They sort newest first, breaking timestamp
 ties by message ID. Continue with `data.next_cursor` and the same window and
@@ -207,10 +212,9 @@ receipt history (`no_history`). A send and `message receipt --wait` keep looking
 until their wait is over in both of the last two cases, because a new bot's first
 receipt can still be on its way. A human destination has `not_applicable`.
 `received_at` is the recorded receiver timestamp when present. Check
-`integrity_verdict` for byte-level delivery confirmation. Delivery-state
-filtering would need a way to evaluate receipt
-and queue evidence across all matching rows before taking a page. This read
-observes delivery for the returned page.
+`integrity_verdict` for byte-level delivery confirmation. `--not-arrived` asks
+only whether a receipt is on record. No filter goes by verdict or by queued
+proof: this read looks at those for the returned page only.
 
 Read reports with `claudlobby --json fleet reports list`, optionally filtering
 with `--bot`, `--status`, or `--since RFC3339_CUTOFF`. The cutoff must be a
