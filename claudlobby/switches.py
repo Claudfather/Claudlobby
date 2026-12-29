@@ -259,7 +259,7 @@ SWITCHES: tuple[Switch, ...] = (
            config="claudna.session_summary",
            why_opt_in="model spend (one Haiku call per sealed segment, in the background of the bot's session)",
            what="let clauDNA summarize this bot's sealed segments; session-export carries the journey to the plane "
-                "(claudna.harvest: true turns summaries on too: set both false for none)",
+                "(claudna.harvest: true turns them on too: set both false for none)",
            takes_effect="recorded when the bot's next session opens: bot.conf is read at session start",
            takes_effect_off="from the next session on, sealed segments export as skipped: disabled"),
     Switch(key="claudna-harvest", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
@@ -584,10 +584,10 @@ SWITCHES: tuple[Switch, ...] = (
         plane=True,
         why_opt_in="model spend — a manager turn for each /checkin sent — and it "
                    "injects into a live session",
-        what="every 15 min, send /checkin to an idle MANAGER equipped with the "
-             "checkin skill only if one is due: 45 min or more since the last "
-             "and something changed or 6 h passed, or sooner, once, for an "
-             "unseen report whose notice never arrived. By default every leaf manager (a "
+        what="every 15 min, send /checkin to an idle MANAGER with the checkin "
+             "skill only when one is due (something changed, or it has been quiet "
+             "for hours; sooner, once, for a report whose notice never arrived). "
+             "By default every leaf manager (a "
              "manager with at least one in-fleet report that is not itself "
              "a manager), plus any manager that declares it",
     ),

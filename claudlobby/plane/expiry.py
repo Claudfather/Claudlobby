@@ -34,8 +34,8 @@ laws:
     SKIPPED and disclosed — never emitted under a fabricated fleet
     (unreachable through ingest, which requires a fleet; defensive).
   - **On by default.** ``PLANE_EXPIRE_ENABLED=0`` stops the scheduled
-    wrapper (``plane-expire.sh``); ``plane expire`` run by hand does not
-    read it and records the events.
+    wrapper (``plane-expire.sh``); ``plane expire`` run by hand ignores
+    it.
 """
 
 from __future__ import annotations
