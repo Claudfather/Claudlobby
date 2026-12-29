@@ -99,6 +99,7 @@ claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes fro
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
 claudlobby --fleet F connector keys set NAME... [--bot BOT]  # ask for keys at your terminal, test them, save them for the team or one bot and offer the restarts; for one key also --stdin or --file PATH; with --window in this computer's browser
 claudlobby --fleet F connector keys remove NAME [--bot BOT]  # say what the bots get instead of a key, remove it on your yes and offer the restarts
+claudlobby --fleet F connector link github  # give the team a GitHub App of its own: a page in this computer's browser goes to GitHub, where you confirm it, and its key comes straight here; for a team that has one, see how it stands
 claudlobby --fleet F connector link github --existing  # give the team a GitHub App that exists: asks for its ID and key file, shows what GitHub says of it, saves on your yes and says the lines for fleet.yaml
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
@@ -361,8 +362,14 @@ repository, when the age of a checkout can't be told, or when there are very man
 `connector link github --existing` saves the three values of a GitHub App together, also when no bot uses them yet. It asks at
 a person's terminal for the App ID and the path of its `.pem`, and GitHub says the rest: [GitHub App
 setup](runbooks/github-app-setup.md#step-3--link-the-app-to-a-team). When bots of the team sign in as that App already, the new
-values are tested for them and the restarts are offered, as with `set`. Without `--existing` it refuses: it can't make an App at
-GitHub yet.
+values are tested for them and the restarts are offered, as with `set`.
+
+Without `--existing` a page in the browser of this computer has GitHub make the App. It needs a screen here, and is refused over
+SSH. The page asks for the code that the terminal shows, then goes to GitHub, where you confirm the App, and comes back. This
+computer fetches the App's key and saves it at once, for GitHub gives it only that time. Choose the App's repositories at GitHub,
+and the page sees it, saves where the App is and restarts the bots that use the team's App without a further question. The
+command waits for all that, and for up to an hour while the page is at GitHub. Ctrl-C ends it, and a save that has begun is
+finished. Run it again to go on where it broke off. A team that has an App on an account gets no second one.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

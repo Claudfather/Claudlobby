@@ -243,7 +243,8 @@ def test_missing_handles_make_no_decision_and_are_recorded(tmp_path, rules, miss
     log = _breadcrumbs(tmp_path)
     payload = {"tool_name": "mcp__github__add_issue_comment", "tool_input": {"body": "@worker-2"}}
     assert _guard(tmp_path, payload, missing_handles=missing, guard=tmp_path / GUARD.name, **rules) == ""
-    assert "no bot-handles manifest" in log.read_text()
+    root = tmp_path if missing else ""
+    assert f"no bot-handles manifest in {root}/runtime/_host (run: claudlobby config apply)" in log.read_text()
 
 
 def test_the_names_are_this_computers_own_whatever_a_setting_says(tmp_path):

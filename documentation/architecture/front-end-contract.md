@@ -416,6 +416,23 @@ file, none that every team on the computer reads, and none that no bot needs. Th
 At the computer's own screen a person can open the same window with `claudlobby connector keys set --window`. The website has
 no part in that.
 
+### The same window for a GitHub App
+
+A person gives a team its own name on GitHub in that window too. Ask for the pass with `{"fleet": TEAM, "link": "github"}`, and
+do the rest as for a key. The window then
+
+1. asks whose repositories the team's bots are to work in, and says what the App may do there,
+2. sends the person to GitHub in the same tab, with GitHub's form for a new App filled in. They confirm it there,
+3. comes back from GitHub at `https://COMPUTER/key/return`, once, within an hour. The computer fetches the App's key from GitHub
+   and saves it,
+4. sends the person to GitHub in a tab of its own, to choose the App's repositories, and sees by itself when that is done. It
+   restarts the bots whose settings give them the team's App, and says what is left to do in `fleet.yaml`.
+
+For a team that has an App the window shows how that one stands, so a person can come back to it. It makes no second one,
+unless the first is on no account yet. The website learns nothing from it here either: read `keys` again.
+
+At the computer's own screen `claudlobby --fleet TEAM connector link github` opens the same window.
+
 ## Setup operations
 
 `POST /api/owner/connected/setup/OPERATION`, JSON up to 32 KiB, with exactly the fields listed. 15 seconds

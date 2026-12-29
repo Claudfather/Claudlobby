@@ -146,7 +146,7 @@ def test_the_help_is_the_step_the_key_checks_own_message_names(level, key, at_fa
     assert help_["command"] is None or f"`{help_['command']}`" in said
     # The key window opens for just what that command sets, and its door takes the row as it is.
     row = help_["window"]
-    assert (row is None) == (help_["command"] is None) and (row is None or _is_row(**row) and help_["command"] == (
+    assert (row is None) == (help_["command"] is None) and (row is None or _is_row(row) and help_["command"] == (
         f"claudlobby --fleet {row['fleet']} connector keys set {row['key']}" + (f" --bot {row['bot']}" if row["bot"] else "")))
     if help_["code"] != "set_key":
         place = {"change_shared_file": level, "change_team_file": "fleet" if level == "fleet" else "worker",

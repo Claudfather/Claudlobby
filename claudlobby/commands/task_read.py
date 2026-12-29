@@ -131,6 +131,24 @@ def _none_listed(args, fleet: str) -> str:
     return f"No {further}{what} in fleet {fleet}" + (f" matches {given}." if given else ".")
 
 
+def _command(root, fleet: str, *words: str) -> str:
+    """A command about *fleet*, written for a shell; without a *root*, it finds the one of the place it is run in."""
+    return shlex.join(["claudlobby", *(() if root is None else ("--root", str(root))), "--fleet", fleet, *words])
+
+
+def _issue_lines(destination, issues, moment: str | None) -> tuple[str, ...]:
+    """That the team's record has *issues*, how many of them are blocking, and the command that shows them; nothing
+    without any. They are the whole team's on every page: a task that can't be resolved is in no state's list."""
+    if not issues:
+        return ()
+    blocking = sum(issue.blocking for issue in issues)
+    then = () if moment is None else ("--as-of", moment)
+    command = _command(destination.paths.root, destination.fleet.name, "task", "list", "--state", "all", *then, "--json")
+    return (f"The whole team's record, not only this list, has {len(issues)} issue{'' if len(issues) == 1 else 's'} "
+            f"({blocking or 'none'} blocking).",
+            f"inspect {command}")
+
+
 def _list_lines(conn, tasks, bots: dict, moment: str | None) -> tuple[str, ...]:
     """A line a task, tab-separated: ID, state, who holds it, since when, its deadline and title.
 
@@ -360,12 +378,9 @@ def _read(args) -> CommandOutput:
         bot_uid = None
         if args.public_command == "task.list" and args.bot is not None:
             if args.bot not in destination.fleet.bots:
-                command = ["claudlobby"]
-                if args.root is not None:
-                    command.extend(["--root", str(destination.paths.root)])
-                command.extend(["--fleet", destination.fleet.name, "bot", "list"])
-                raise CommandFailure("not_found", "bot is not in the active fleet",
-                                     hint=f"inspect {shlex.join(command)}")
+                command = _command(None if args.root is None else destination.paths.root, destination.fleet.name,
+                                   "bot", "list")
+                raise CommandFailure("not_found", "bot is not in the active fleet", hint=f"inspect {command}")
             bot_uid = bindings["bots"][args.bot]
 
         # connect_ro cannot initialize an absent DB, and query_only prevents
@@ -413,17 +428,15 @@ def _read(args) -> CommandOutput:
                 if moment is not None:
                     data.update(as_of=moment, record_starts=record_starts)
                 lines = _list_lines(conn, page.items, bindings["bots"], moment)
+                also = _issue_lines(destination, page.issues, moment)
                 if args.merged:
                     from ..review_queries import task_report_pr_urls
                     pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                                for task in page.items}
-                elif page.next_cursor:
-                    lines += (f"next_cursor: {page.next_cursor}",)
-                elif not lines:
-                    none, issues = _none_listed(args, destination.fleet.name), len(page.issues)
-                    if issues:  # a task that can't be resolved is in no state's list
-                        none += f" The record also has {issues} issue{'' if issues == 1 else 's'} (--json)."
-                    lines = (none,)
+                else:
+                    lines = (lines or (_none_listed(args, destination.fleet.name),)) + also
+                    if page.next_cursor:
+                        lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
                 from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
                 task = show_task(conn, args.task_id, fleet_uid=bindings["fleet_uid"], prefix=True)
@@ -464,7 +477,7 @@ def _read(args) -> CommandOutput:
             lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
                            for pr in outcomes)
         elif args.public_command == "task.list" and args.merged:
-            lines = _keep_merged(data, page.items, lines, pr_urls)
+            lines = _keep_merged(data, page.items, lines, pr_urls) + also
             if page.next_cursor:
                 lines += (f"next_cursor: {page.next_cursor}",)
         selected.check(destination.paths.root, package=destination.paths.package,

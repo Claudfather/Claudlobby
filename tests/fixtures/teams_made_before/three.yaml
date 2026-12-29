@@ -3,7 +3,7 @@ fleet:
   manager: dee
   service_prefix: com.claudlobby.zoe-s-shop
   accounts:
-    default: /home/someone/account
+    default: /home/example/account
   plugins:
     include_defaults: false
     additional: []

@@ -1,7 +1,7 @@
 {
   "door": "POST /api/owner/connected/key-window",
-  "about": "A pass for the window in which a person types a key. The computer itself serves that window, and the website's page only opens it. A pass opens one window once and changes nothing by itself.",
-  "command_line": "`claudlobby connector keys set` asks for the same keys at a terminal of the person's own and needs no pass.",
+  "about": "A pass for the window in which a person types a key, or gives a team its GitHub App. The computer itself serves that window, and the website's page only opens it. A pass opens one window once and changes nothing by itself.",
+  "command_line": "`claudlobby connector keys set` asks for the same keys at a terminal of the person's own, and `claudlobby connector link github` opens the window for GitHub on the computer's own screen. Neither needs a pass.",
   "guesses": {},
   "cases": {
     "for-one-key-of-a-team": {
@@ -58,8 +58,25 @@
         "expires_in": 120
       }
     },
+    "for-a-github-app": {
+      "about": "`link` in place of `bot` and `key`: the window sends the person to GitHub to confirm an App for the team, and GitHub sends the browser back to the computer. For a team that has an App it shows how that one stands.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "link": "github"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "pass": "ppppppppppppppppppppppppppppppppppppppppppp",
+        "expires_in": 120
+      }
+    },
     "a-field-too-many": {
-      "about": "Only these three fields, and each in its form. An address has no place here.",
+      "about": "Only these fields, and each in its form. An address has no place here.",
       "world": "key_window",
       "request": {
         "post": "/api/owner/connected/key-window",
