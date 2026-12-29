@@ -15,7 +15,7 @@
 # of the fleet update lifecycle (reload-fleet.sh marks bots; keepalive performs
 # the /reload at the next such tick). The compaction path (compact_tick, #1053) types /compact
 # ONLY for a pending request (data/.compact-request), once its guards hold, and
-# after its proof one fixed line to a bot that asked for it (#3779). The
+# then one fixed line to a bot that asked for it (#3779). The
 # later press (held_press_tick, #3041) types nothing: it presses ONE Enter, once
 # per message, into a box holding one tracked delivery whose own Enter did not
 # take, seen the same at two looks at least 60 s apart, so the Enter submits
@@ -561,12 +561,16 @@ fi
 # is looked at again each tick; one still not ready after 10 minutes ends it. A
 # send that did not work or was cut off is never repeated. Both are
 # compaction_carry_on_failed (critical). Where a note to leave the bot alone ended
-# the request, the line says that the compaction was not done, and until when.
+# the request, the line says that the compaction was not done, and until when. Where
+# no proof came, or the request ran out unsent, it says that no proof came and that
+# the bot can ask again; a proof that came by the time it is typed brings back the
+# words of a proof. After a request that ran out, _compact_carry_expired looks first.
 _COMPACT_SENT="$BOT_DIR/data/.compact-sent"
 _COMPACT_SKIPPED="$BOT_DIR/data/.compact-skipped"
 _COMPACT_CARRY="$BOT_DIR/data/.compact-carry-on"
 _COMPACT_CARRY_LINE="Your compaction is done. Carry on with your open work."
-_COMPACT_CARRY_S=600   # a pane not ready this long after the proof ends the line
+_COMPACT_UNPROVEN_LINE="No proof of your compaction came. Carry on with your open work, and ask for it again if your context is still too big."
+_COMPACT_CARRY_S=600   # a pane not ready this long once the line is owed ends it
 _COMPACT_PROOF_S=600   # compaction-slot.py's LEASE_S: the proof's deadline
 
 # _compact_transcripts: the bot's transcript directory, as transcript_usage's
@@ -689,6 +693,38 @@ _compact_turn_since() {
     return 1
 }
 
+# _compact_carry_owe <epoch> [<end>]: note the line owed for the request, from that
+# epoch on. <end>: until when the bot is left alone, `unproven` (no proof came) or
+# `expired` (the request ran out unsent; the epoch is then the request's own).
+_compact_carry_owe() {
+    if ! printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date +%s)" "$1" "$rid" "$by" "$req_at" "${2:+$'\t'$2}" 2>/dev/null \
+        > "$_COMPACT_CARRY"; then
+        _compact_carry_end compaction_carry_on_failed note_not_written; return 1
+    fi
+}
+
+# _compact_carry_expired: the line of a request that ran out unsent. A turn that runs
+# goes first, however long: the bot does not know that its request is over. Then the
+# line is owed from now on, unless the bot asked again, was compacted or began a new
+# session since the request. rc 1: nothing to type at this tick.
+_compact_carry_expired() {
+    local out
+    if [ -e "$BOT_DIR/data/.compact-request" ]; then
+        _compact_carry_end compaction_carry_on_skipped asked_again; return 1
+    fi
+    if ! why=$(trap - ERR; _compact_markers_idle); then
+        echo "$(ts_iso) COMPACT — the carry-on line of request $rid waits: $why" >> "$LOG"; return 1
+    fi
+    out=$(trap - ERR; _compact_guard proof --transcripts "$transcripts" --since "$t0") || out=""
+    case "$out" in
+        proven*) _compact_carry_end compaction_carry_on_skipped compacted_since_request; return 1 ;;
+        *'"session_after":true'*) _compact_carry_end compaction_carry_on_skipped new_session_since_request; return 1 ;;
+    esac
+    end=$(trap - ERR; bot_left_alone "$BOT_DIR") || end=unproven
+    owed=$(date +%s); t0="$owed"
+    _compact_carry_owe "$t0" "$end"
+}
+
 # _compact_carry_locked <frame> <line>: run under the pane's send lock. The run that
 # renames the note types the line. A note still renamed once the lock is free
 # belongs to a send that was cut off (6). A 4 typed nothing: the line stays owed.
@@ -714,18 +750,23 @@ _compact_carry_end() {
     echo "$(ts_iso) COMPACT — the carry-on line of request $rid: ${1##*_}${2:+, $2}${3:+ ($3)}" >> "$LOG"
 }
 
-# _compact_carry_on: the line owed after a proof, or after a note ended the
-# request (its sixth field: until when): send it, wait, or end it.
+# _compact_carry_on: the line owed to a request that is over: send it, wait, or end
+# it. The note's sixth field, <end> of _compact_carry_owe, chooses its words.
 _compact_carry_on() {
     local note="$_COMPACT_CARRY" owed="" t0="" rid="" by="" req_at="" end="" why="" frame="" out rc=0
     local line="$_COMPACT_CARRY_LINE"
     [ -e "$note" ] || note="$note.typing"
     IFS=$'\t' read -r owed t0 rid by req_at end < "$note" 2>/dev/null || true
-    case "$end" in *[!0-9TZ:-]*) t0="" ;; esac   # nothing but a time is typed from it
+    case "$end" in unproven | expired) ;; *[!0-9TZ:-]*) t0="" ;; esac   # nothing but a time is typed from it
     case "$owed:$t0" in
         :*|*:|*[!0-9:]*) _compact_carry_end compaction_carry_on_failed note_unreadable; return 0 ;;
     esac
-    [ -z "$end" ] || line="Your compaction was not done: you are left alone until $end. Carry on with your open work."
+    if [ "$end" = expired ] && [ "$note" = "$_COMPACT_CARRY" ]; then _compact_carry_expired || return 0; fi
+    case "$end" in
+        "") ;;
+        unproven | expired) line="$_COMPACT_UNPROVEN_LINE" ;;
+        *) line="Your compaction was not done: you are left alone until $end. Carry on with your open work." ;;
+    esac
     if [ "$note" = "$_COMPACT_CARRY" ]; then
         if _compact_turn_since "$t0"; then
             _compact_carry_end compaction_carry_on_skipped turn_since_compaction; return 0
@@ -733,6 +774,10 @@ _compact_carry_on() {
         if stop_is_waiting "$TMUX_SOCKET"; then why="a stop is waiting"; else _compact_look || true; fi
     fi
     if [ -z "$why" ]; then
+        if [ "$end" = unproven ]; then   # the proof can still have come since
+            out=$(trap - ERR; _compact_guard proof --transcripts "$transcripts" --since "$t0") || out=""
+            case "$out" in proven*) line="$_COMPACT_CARRY_LINE" ;; esac
+        fi
         out=$(trap - ERR; _pane_with_send_lock carry-on "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
             _compact_carry_locked "$frame" "$line") || rc=$?
         case "$rc" in
@@ -770,10 +815,7 @@ _compact_proof() {
             "$(epoch_to_iso_utc "$t0")" "$(json_escape "$at")" "$(json_escape "$trig")" \
             "$(_compact_num "$pre")" "$(_compact_num "$post")" "$(json_escape "$lease")"
         emit_fleet_event compaction_proven keepalive "$row" "$BOT_DIR" || true
-        if [ "$carry" = 1 ] && ! printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$t0" "$rid" "$by" "$req_at" 2>/dev/null \
-            > "$_COMPACT_CARRY"; then
-            _compact_carry_end compaction_carry_on_failed note_not_written
-        fi
+        [ "$carry" != 1 ] || _compact_carry_owe "$t0" || true
         rm -f "$_COMPACT_SENT"
         echo "$(ts_iso) COMPACT — proven: boundary at $at, $pre to $post tokens" >> "$LOG"
     elif [ "$(( now - t0 ))" -ge "$_COMPACT_PROOF_S" ]; then
@@ -783,6 +825,7 @@ _compact_proof() {
             "$(epoch_to_iso_utc "$t0")" "$(( now - t0 ))" "$(json_escape "${state:-unknown} ${at:-}")" \
             "$(json_escape "$lease")"
         emit_fleet_event compaction_not_proven keepalive "$row" "$BOT_DIR" || true
+        [ "$carry" != 1 ] || _compact_carry_owe "$t0" unproven || true
         rm -f "$_COMPACT_SENT"
         echo "$(ts_iso) COMPACT — NOT proven: no compact_boundary row in $(( now - t0 ))s since the send (${state:-unknown} ${at:-}); nothing resent" >> "$LOG"
     else
@@ -806,11 +849,8 @@ _compact_left_alone() {
     echo "$(ts_iso) COMPACT — request $rid dropped unsent: bot is left alone until $end" >> "$LOG"
     [ "$carry" = 1 ] || return 0
     now=$(date +%s)
-    if printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$now" "$rid" "$by" "$req_at" "$end" 2>/dev/null > "$_COMPACT_CARRY"; then
-        _compact_carry_on
-    else
-        _compact_carry_end compaction_carry_on_failed note_not_written
-    fi
+    _compact_carry_owe "$now" "$end" || return 0
+    _compact_carry_on
 }
 
 compact_tick() {
@@ -848,6 +888,9 @@ compact_tick() {
             emit_fleet_event compaction_skipped keepalive "$data" "$BOT_DIR" || true
             _compact_request_over
             echo "$(ts_iso) COMPACT — request $rid dropped unsent: $reason" >> "$LOG"
+            if [ "$reason:$carry" = request_expired:1 ] && _compact_carry_owe "$req_epoch" expired; then
+                _compact_carry_on
+            fi
             return 0 ;;
         skip)
             _compact_once "$rid" "$reason" "$data"

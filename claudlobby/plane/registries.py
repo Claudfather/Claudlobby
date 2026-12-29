@@ -352,8 +352,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "compaction_proven": "notice",
     "compaction_not_proven": "critical",
     "compaction_skipped": "notice",
-    # #3779: the one line that a request made with --carry-on gets after its
-    # proof: sent; skipped, since a turn had begun without it; or failed,
+    # #3779: the one line that a request made with --carry-on gets once it is
+    # over: sent; skipped, since the bot did not need it; or failed,
     # critical, since nothing sends it again and the bot can stand idle with
     # open work.
     "compaction_carry_on_sent": "notice",
