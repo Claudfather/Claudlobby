@@ -406,8 +406,9 @@ leaves the choice open. These options only describe what you want to preview.
 On a managed host whose installed launcher supports `claudlobby update --help`,
 use `claudlobby update` to change software and `claudlobby config apply` to
 review settings. Migrate scripts that used a new `host update apply` for both.
-After the first team is published that spelling requires clean declarations
-and unchanged effective settings. Earlier launchers keep their earlier behavior.
+After the first team is published that spelling requires clean declarations. It
+takes a later version with the texts, defaults and jobs that version changes.
+Earlier launchers keep their earlier behavior.
 See [managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)
 for release selection, job verification and recovery.
 

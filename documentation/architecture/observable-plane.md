@@ -783,7 +783,7 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   authored fleet configuration with the recorded Plane projection. Incomplete
   authored enumeration or drift is a conflict, never a match; even a match
   does not prove that the reviewed configuration was applied or is running.
-  Apply authored changes with `claudlobby host update apply`.
+  Apply authored changes with `claudlobby config apply`.
 - **The stdlib readers** (`claudlobby/_runtime_scripts/plane-readers.py`, `claudlobby/_runtime_scripts/plane-lookup.py`) — the
   plane answered from bash doors without paying the package import: the open
   list and the overdue set (SQL pinned byte-identical to

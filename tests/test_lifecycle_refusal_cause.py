@@ -295,6 +295,21 @@ def test_each_door_names_a_generated_unit_that_differs_from_its_committed_config
     assert capsys.readouterr().err.splitlines()[0] == body["error"]["message"]
 
 
+def test_start_names_the_installed_copy_without_changing_it(cold, monkeypatch, capsys):
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    source = worker.root / "runtime/bots/worker/com.example.worker.service"
+    installed = worker.host.directory / source.name
+    content = installed.read_bytes()
+    source.unlink()
+    refused = worker.call("bot", "start", "worker", expected=4)
+    assert refused["data"]["drift"] == [{"path": str(source), "state": "missing"}]
+    hint = refused["error"]["hint"]
+    assert str(installed) in hint and "backup" in hint
+    assert "claudlobby config diff" in hint and "bot.conf" in hint and "claudlobby config apply" in hint
+    assert "host update apply" not in hint
+    assert installed.read_bytes() == content and worker.native.actions == []
+
+
 @pytest.mark.parametrize("command", ["bot start", "fleet stop", "bot session"])
 def test_a_configuration_failure_that_is_not_drift_keeps_its_line_and_its_text_private(
         command, cold, monkeypatch, capsys):

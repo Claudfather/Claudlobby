@@ -1,7 +1,7 @@
 """The composed library files that told bots to stage `config plan` and hand the
 operator `host activate` name what the git runtime does instead: the operator's
-`host update apply`, from a shell outside any bot session (#2751). Every rule
-they carried stays."""
+`config apply` for settings and `host update apply` for a version, from a shell
+outside any bot session (#2751, #3440). Every rule they carried stays."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ FILES = (GUARDRAIL, CANARY, *INTEGRATIONS, ADD_BOT)
 # neither `config plan` nor `host activate`, and no plan or release to name.
 RETIRED = re.compile(r"\bconfig plan\b|\bhost activate\b|PLAN_ID|<plan-id>|RELEASE_ID|--release\b|\bsealed\b")
 
-EQUIPPING = ("Then the operator applies the reviewed change with `claudlobby host update apply` "
+EQUIPPING = ("Then the operator applies the reviewed change with `claudlobby config apply` "
              "from a shell outside any bot session.")
 
 # Each rule the files carried, as it reads now.
@@ -38,7 +38,7 @@ GUARDS = {
     GUARDRAIL: (
         "use your `projects/` checkout — never branch or commit from the active data root at `{{CLAUDLOBBY_ROOT}}`",
         "Give a reviewed config change to the operator, who applies it with "
-        "`claudlobby host update apply` from their own shell outside a generated bot session.",
+        "`claudlobby config apply` from their own shell outside a generated bot session.",
     ),
     CANARY: (
         "**Hard gate.** Mandatory for every runtime change, before merge.",
@@ -100,7 +100,7 @@ def test_each_walkthrough_step_names_the_operators_update():
     # The numbered "Wire/Attach the MCP" step points at *Equipping a bot*.
     for path in INTEGRATIONS:
         step = next(line for line in path.read_text().split("\n\n") if "*Equipping a bot*)" in line)
-        assert "host update apply" in step, path.name
+        assert "claudlobby config apply" in step, path.name
 
 
 def test_a_bot_composing_the_guardrail_and_the_protocol_is_told_the_update(fleet_dir):
@@ -115,7 +115,7 @@ def test_a_bot_composing_the_guardrail_and_the_protocol_is_told_the_update(fleet
     md = compose_claude_md(fleet.bots["lead"], fleet,
                            Paths(root=fleet_dir, fleet_dir=fleet_dir, package=source_package()))
     assert "### Canary Rollout" in md and "### Claudlobby dev work uses projects/ checkout" in md
-    assert "`claudlobby host update apply` from their own shell outside a generated bot session." in md
+    assert "`claudlobby config apply` from their own shell outside a generated bot session." in md
     assert "with `host update continue` from an external shell" in md
     assert "config plan --release" not in md
     assert "host activate <plan-id>" not in md and "host activate PLAN_ID --install-directory" not in md

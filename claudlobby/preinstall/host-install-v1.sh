@@ -89,11 +89,13 @@ UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"},
 # The updater's exit, before any dispatch, for an undispatched team preparation:
 # continue --expected-request, and apply for that team's own target.
 NOT_CONTINUABLE_EXIT = 7
+# The updater's exit when apply counted edits in team files that are not in use yet.
+EDITS_PENDING_EXIT = 10
 # Each update action's refusals; any other code is answered as unavailable (exit 6),
 # and a malformed request as invalid_request (exit 2). closed: only for a client that asked with closed_version.
 UPDATE_REFUSALS = {"update-status": set(),
                    "update": {"not_prepared", "installed_changed", "already_current", "update_in_progress",
-                              "not_forward", "needs_reset", "closed"},
+                              "not_forward", "needs_reset", "edits_pending", "closed"},
                    "update-continue": {"not_prepared", "no_such_request", "nothing_to_continue", "not_continuable",
                                        "closed"}}
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -2282,6 +2284,9 @@ def update_execute(action, value, deadline):
             answer = dispatched(result, target=target)
             if answer is not None:
                 return answer
+            if result.returncode == EDITS_PENDING_EXIT:
+                # Before closed: the same call can have closed an older update first.
+                raise Refusal("edits_pending")
             after = closed_notes(found["data"]) if closed else {}
             if after.keys() - before.keys():
                 # Only what update-status then names too. It names none while an update is unfinished, such as

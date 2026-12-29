@@ -3,6 +3,7 @@
 from dataclasses import replace
 import json
 import os
+import sqlite3
 from uuid import uuid4
 
 import pytest
@@ -122,6 +123,29 @@ def test_lost_commit_response_reuses_original_fact_and_never_reapproves(estate, 
     monkeypatch.setattr(emit_api, "emit_batch", emit)
     assert _decision(human, permission, request_id=request_id).replayed
     assert conn.execute("SELECT COUNT(*) FROM events WHERE emitter=?", (permissions.EMITTER,)).fetchone()[0] == 2
+
+
+def unreadable_task(monkeypatch):
+    """After this, the task view that `_commit` can build fails, as it does on a Plane that stops answering."""
+    def fail(*_args, **_kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(tasks, "show_task", fail)
+
+
+def test_a_recorded_request_and_decision_are_answered_when_the_task_view_fails(estate, monkeypatch):
+    ctx, conn, worker, human, task = _setup(estate)
+    unreadable_task(monkeypatch)
+    permission = _request(worker, task)
+    assert permission.state == "pending"
+    request_id = str(uuid4())
+    first = _decision(human, permission, request_id=request_id)
+    assert (first.permission.state, first.recording, first.replayed) == ("approved", "committed", False)
+    assert _decision(human, permission, request_id=request_id).replayed
+    assert conn.execute("SELECT COUNT(*) FROM events WHERE emitter=?", (permissions.EMITTER,)).fetchone()[0] == 2
+    # A command that answers with the task still says so when the task cannot be read.
+    with pytest.raises(tasks.TaskOperationUnavailableError):
+        tasks.accept(worker, str(uuid4()), task.assignment_id)
 
 
 @pytest.mark.parametrize("damage", ["truncate", "missing_revocation_proof"])

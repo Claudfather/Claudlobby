@@ -462,7 +462,7 @@ def request_permission(ctx: TaskOperationContext, request_id: str, task_id: str,
                     permission_id=permission_id, task_id=task_id, assignment_id=aid,
                     scope=asdict(scope), reason=reason), previous)
                 receipt = _prepare(store, ctx, "task.permission.request", semantic, (raw,), task_id, aid)
-            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read)
+            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read, read_task=False)
             with _read_snapshot(conn, admit_read):
                 return PermissionResult(request_id, _read(ctx, conn, permission_id), False)
 
@@ -518,7 +518,7 @@ def decide_permission(ctx: TaskOperationContext, request_id: str, permission_id:
                          **runtime), previous)
                 receipt = _prepare(store, ctx, operation, semantic, (raw,), permission.task_id,
                                    permission.assignment_id)
-            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read)
+            _commit(store, ctx, conn, receipt, (raw,), check, admit_read=admit_read, read_task=False)
             with _read_snapshot(conn, admit_read):
                 return PermissionResult(request_id, _read(ctx, conn, permission_id), False)
 

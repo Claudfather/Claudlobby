@@ -263,7 +263,8 @@ class UnitDriftError(PlanError):
     say whether that candidate keeps the unit or drops it.
     """
 
-    def __init__(self, rows):
+    def __init__(self, rows, *, installed_directory=None):
+        self.installed_directory = installed_directory
         self.rows = tuple(dict(row) for row in rows)
         named = []
         for row in self.rows:
@@ -318,7 +319,9 @@ def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclara
             continue
         result.append(unit_declaration(item))
     if drifted:
-        raise UnitDriftError(drifted)
+        placement = snapshot.get("supervision") or {}
+        directory = placement.get("directory") if placement.get("manager") == platform else None
+        raise UnitDriftError(drifted, installed_directory=directory)
     return tuple(result)
 
 

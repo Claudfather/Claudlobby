@@ -486,7 +486,7 @@ def _channel_names(root: Path) -> dict:
     try:
         loaded = json.loads(p.read_text())
         names = loaded if isinstance(loaded, dict) else {"_malformed": True}
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # bytes that are no text, no JSON, or JSON nested past Python's limit
         names = {"_malformed": True}
     except OSError:
         return {}

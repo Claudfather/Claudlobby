@@ -2,6 +2,7 @@
 
 import builtins
 from dataclasses import asdict
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -885,3 +886,242 @@ def test_the_merged_list_is_of_todays_open_tasks(active, github, capsys):
     assert capsys.readouterr().out.splitlines() == [
         "Tasks on this page: 0. With a pull request: 0. This is the last page."]
     assert github.asked == []
+
+
+def _report(root, n, task_id, assignment_id, transition, words, at="2026-09-01T10:00:00Z", **also):
+    """Record worker's report *n* on a task, as `assignment progress` and its like record one."""
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
+
+    status = "blocked" if transition == "returned_blocked" else transition
+    field = "reason" if status in ("blocked", "failed") else "summary"
+    emit_batch(root, encode_report_facts(
+        ReportPayload(status, **{field: words}, **also), fleet="example", sender="bot:example/worker",
+        recipient="bot:example/manager", msg_id=f"msg_{n:032x}",
+        event_ids=(f"ev_{2 * n:032x}", f"ev_{2 * n + 1:032x}"), occurred_at=at,
+        link=ReportLink(task_id, assignment_id, transition)), require_commit=True)
+
+
+def _shown(capsys, root, reference):
+    """The lines `task show` prints for a person."""
+    assert main(["--root", str(root), "task", "show", reference]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def _team_in_new_york(active, monkeypatch):
+    """The made-up team's identities, with times read in New York."""
+    from claudlobby.activation_identity import read_current_identity_bindings
+
+    root, host = active
+    zone = ZoneInfo("America/New_York")
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: zone)
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    return (root, bindings["fleet_uid"], bindings["bots"]["worker"], bindings["manager"],
+            bindings["bots"][bindings["manager"]])
+
+
+def test_task_show_says_who_has_the_task_or_how_it_ended_and_what_was_last_reported(active, monkeypatch, capsys):
+    root, fleet, worker, manager_name, manager = _team_in_new_york(active, monkeypatch)
+    names = ("held", "person", "nobody", "done", "failed", "dropped", "handed", "two", "odd")
+    wi = {name: f"wi_{n:032x}" for n, name in enumerate(names, start=1)}  # a report takes a whole ID
+    asg = {name: f"asg_{n:032x}" for n, name in enumerate(names, start=1)}
+    conn = sqlite3.connect(db_file(root))
+    with conn:
+        conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
+                     "VALUES ('actor_person', 'actor', 'human:alex', 't', 't')")
+        for name in names:
+            _task(conn, wi[name], fleet_uid=fleet)
+            if name != "nobody":
+                _assignment(conn, asg[name], wi[name], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL", (worker,))
+        conn.execute("UPDATE assignments SET expected_by='2099-01-02T15:00:00Z' WHERE assignment_id=?", (asg["held"],))
+        conn.execute("UPDATE assignments SET assignee_uid='actor_person', expected_by='2026-09-02T00:00:00Z' "
+                     "WHERE assignment_id=?", (asg["person"],))
+        _assignment(conn, "asg_two_b", wi["two"], fleet_uid=fleet)
+        _event(conn, wi["odd"], asg["odd"], "accepted", emitter="claudlobby.tasks.v9", fleet_uid=fleet)  # a producer this version does not know
+    _report(root, 1, wi["held"], asg["held"], "progress", "Started")
+    _report(root, 2, wi["done"], asg["done"], "completed", "Done and checked")
+    _report(root, 3, wi["failed"], asg["failed"], "failed", "The data never came")
+    _report(root, 4, wi["dropped"], asg["dropped"], "progress", "Half done")
+    _report(root, 5, wi["handed"], asg["handed"], "returned_blocked", "Cannot keep it")
+    _report(root, 6, wi["held"], asg["held"], "progress", "Waiting for the test data")
+    with conn:
+        _assignment(conn, "asg_next", wi["handed"], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL WHERE assignment_id='asg_next'",
+                     (manager,))
+        ended = _event(conn, wi["dropped"], None, "cancelled", fleet_uid=fleet, actor_uid=manager,
+                       detail=json.dumps({"reason": "Nobody needs it"}))
+        conn.execute("UPDATE events SET occurred_at='2026-09-01T11:00:00Z' WHERE event_id=?", (ended,))
+    conn.close()
+
+    since, at = "since 2026-08-31 20:00 EDT", "2026-09-01 06:00 EDT"
+    expected = {
+        "held": ["active", f"holder\tworker\t{since}\tdue 2099-01-02 10:00 EST",
+                 f"report\t{at}\tworker\tWaiting for the test data"],
+        "person": ["assigned", f"holder\thuman:alex\t{since}\tdue 2026-09-01 20:00 EDT late"],
+        "nobody": ["queued", "holder\tnobody"],
+        "done": ["completed", f"ended\tcompleted\t{at}\tby worker", f"report\t{at}\tworker\tDone and checked"],
+        "failed": ["failed", f"ended\tfailed\t{at}\tby worker", f"report\t{at}\tworker\tThe data never came"],
+        "dropped": ["cancelled", f"ended\tcancelled\t2026-09-01 07:00 EDT\tby {manager_name}\tNobody needs it",
+                    f"report\t{at}\tworker\tHalf done"],
+        "handed": ["assigned", f"holder\t{manager_name}\t{since}\tdue —",
+                   f"report\t{at}\tworker\tCannot keep it"],
+        "two": ["unresolved", "holder\tunknown\t2 assignments are open"],
+        "odd": ["unresolved", "holder\tunknown"],
+    }
+    for name, (state, *lines) in expected.items():
+        assert _shown(capsys, root, wi[name]) == [f"{wi[name]}\t{state}\tKeep my title", *lines], name
+    # `task list` says the same of who holds a task, since when and until when.
+    assert main(["--root", str(root), "task", "list", "--state", "all"]) == 0
+    listed = {line.split("\t")[0]: line.split("\t")[2:5] for line in capsys.readouterr().out.splitlines()}
+    for name in ("held", "person"):
+        assert listed[wi[name]] == expected[name][1].split("\t")[1:], name
+
+
+def test_task_show_puts_the_last_report_into_one_line_of_at_most_280_characters(active, monkeypatch, capsys):
+    from claudlobby.task_state import TASK_EMITTER
+
+    root, fleet, worker, _, _ = _team_in_new_york(active, monkeypatch)
+    words = {"broken": "One\nTwo\x1b[2J\tThree", "long": "x" * 400, "quiet": None, "empty": ""}
+    with sqlite3.connect(db_file(root)) as conn:
+        for n, (name, said) in enumerate(words.items()):
+            _task(conn, f"wi_{name}", fleet_uid=fleet)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet)
+            _event(conn, f"wi_{name}", f"asg_{name}", "progress", emitter=TASK_EMITTER, fleet_uid=fleet,
+                   actor_uid=worker, source_ref=f"report:msg_{n:032x}",
+                   detail=json.dumps({"progress": 10} if said is None else {"summary": said}))
+        conn.execute("UPDATE events SET occurred_at='some day' WHERE work_item_id='wi_quiet'")
+
+    at = "2026-08-31 20:00 EDT"
+    assert {name: _shown(capsys, root, f"wi_{name}")[2] for name in words} == {
+        "broken": f"report\t{at}\tworker\tOne Two\\u001b[2J Three",
+        "long": f"report\t{at}\tworker\t" + "x" * 279 + "…",
+        "quiet": "report\tsome day\tworker\t(result withheld)",
+        "empty": f"report\t{at}\tworker\t",  # an older row can hold no more than that: kept, not withheld
+    }
+    events = _call(capsys, root, "task", "show", "wi_long")["data"]["events"]
+    assert [json.loads(event["detail"])["summary"] for event in events] == ["x" * 400]
+
+
+def test_task_show_keeps_its_first_line_the_prefix_note_the_pull_requests_and_its_json(active, github, monkeypatch,
+                                                                                       capsys):
+    root, fleet, _, _, _ = _team_in_new_york(active, monkeypatch)
+    held = "asg_" + "a" * 32
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, TASK_HEX, fleet_uid=fleet)
+        _assignment(conn, held, TASK_HEX, fleet_uid=fleet)
+    _report(root, 1, TASK_HEX, held, "progress", "Written down", pr_url=_PULL + "1", pr_role="authored")
+    github.pulls = {_PULL + "1": OPEN}
+
+    lines = _shown(capsys, root, "wi_c0ffee11")
+    assert lines[0] == f"{TASK_HEX}\tactive\tKeep my title"
+    assert [line.split("\t")[0] for line in lines[1:]] == [
+        "holder", "report", f"resolved from prefix wi_c0ffee11: {TASK_HEX}", _PULL + "1"]
+    assert lines[-1] == f"{_PULL}1\topen"
+
+    def not_for_a_program(*args):
+        raise AssertionError("--json built the lines a person reads")
+
+    monkeypatch.setattr("claudlobby.commands.task_read._show_lines", not_for_a_program)
+    data = _call(capsys, root, "task", "show", TASK_HEX)["data"]
+    assert set(data) >= {"fleet", "manager", "task", "events", "pull_requests"}
+    assert data["task"]["task_id"] == TASK_HEX and len(data["events"]) == 1
+
+
+
+def _listed(capsys, root, *argv):
+    """The lines `task list` prints for a person."""
+    assert main(["--root", str(root), "task", "list", *argv]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def _example(active):
+    """The made-up fleet's uid and its worker's."""
+    from claudlobby.activation_identity import read_current_identity_bindings
+
+    root, host = active
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    return root, bindings["fleet_uid"], bindings["bots"]["worker"]
+
+
+SINCE = ("--state", "completed", "--since", "2026-09-11T00:00:00+02:00")
+
+
+def test_an_empty_task_list_says_that_there_is_none_and_of_what(active, capsys):
+    root, _, _ = _example(active)
+
+    assert _listed(capsys, root) == ["No open tasks in fleet example."]
+    assert _listed(capsys, root, "--state", "open") == ["No open tasks in fleet example."]
+    assert _listed(capsys, root, "--state", "all") == ["No task in fleet example matches --state all."]
+    assert _listed(capsys, root, "--bot", "worker") == ["No open task in fleet example matches --bot worker."]
+    assert _listed(capsys, root, "--state", "blocked", "--bot", "worker") == [
+        "No task in fleet example matches --state blocked --bot worker."]
+    assert _listed(capsys, root, *SINCE) == [
+        "No task in fleet example matches --state completed --since 2026-09-11T00:00:00+02:00."]
+    assert _listed(capsys, root, *SINCE, "--bot", "worker") == [
+        "No task in fleet example matches --state completed --bot worker --since 2026-09-11T00:00:00+02:00."]
+    with sqlite3.connect(db_file(root)) as conn:  # as-of needs a record that says when it starts
+        conn.execute("INSERT INTO ingest_ledger (event_id, family, ingested_at) VALUES ('ledger_start', 'events', "
+                     "'2026-09-01T00:00:00Z')")
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:00Z'")
+    moment = datetime.now(timezone.utc).isoformat()
+    assert _listed(capsys, root, "--as-of", moment) == [f"No open task in fleet example matches --as-of {moment}."]
+
+
+def test_an_empty_later_page_says_that_there_is_no_further_task(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+    with conn:
+        for name in ("first", "second"):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+    page = _call(capsys, root, "task", "list", "--limit", "1")["data"]
+    [rest] = {"wi_first", "wi_second"} - {item["task_id"] for item in page["items"]}
+    with conn:  # it ends between the two reads
+        _assignment(conn, "asg_rest", rest, fleet_uid=fleet_uid)
+        _event(conn, rest, "asg_rest", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps({"summary": "Done."}))
+
+    assert _listed(capsys, root, "--limit", "1", "--cursor", page["next_cursor"]) == [
+        "No further open task in fleet example."]
+
+
+def test_an_empty_task_list_claims_no_none_where_a_part_could_not_be_read(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+
+    def unjudged(name):
+        """A finish written by a version nobody knows: the task's state can't be told."""
+        with conn:
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            _event(conn, f"wi_{name}", f"asg_{name}", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+                   detail=json.dumps({"summary": "Done."}))
+            conn.execute("UPDATE events SET emitter='claudlobby.tasks.v9', occurred_at='2026-09-12T08:00:00+00:00' "
+                         "WHERE work_item_id=?", (f"wi_{name}",))
+
+    unjudged("one")
+    assert len(_call(capsys, root, "task", "list")["data"]["issues"]) == 1
+    assert _listed(capsys, root) == ["No open tasks in fleet example. The record also has 1 issue (--json)."]
+    assert _call(capsys, root, "task", "list", *SINCE)["data"]["unread"] == ["example"]
+    assert _listed(capsys, root, *SINCE) == [
+        "Some of this team's tasks could not be read, so more may have ended than are listed."]
+    unjudged("two")
+    assert _listed(capsys, root, "--state", "blocked") == [
+        "No task in fleet example matches --state blocked. The record also has 2 issues (--json)."]
+
+
+def test_an_empty_task_list_prints_the_json_and_exit_status_it_did(active, capsys):
+    root, _, _ = _example(active)
+
+    assert main(["--root", str(root), "--json", "task", "list"]) == 0
+    out = capsys.readouterr().out
+    result = json.loads(out)
+    data = result["data"]
+    assert out == json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n"
+    assert {key: result[key] for key in ("command", "error", "ok", "request_id", "schema_version")} == {
+        "command": "task.list", "error": None, "ok": True, "request_id": None, "schema_version": 1}
+    assert sorted(data) == ["bot", "config_fingerprint", "events", "fleet", "issues", "items", "manager",
+                            "next_cursor", "source_revision"]
+    assert (data["bot"], data["events"], data["fleet"], data["issues"], data["items"], data["next_cursor"]) == (
+        None, [], "example", [], [], None)
+    assert not any(word in out for word in ("No open", "No task", "matches"))

@@ -409,9 +409,18 @@ def _dispatch(args) -> CommandOutput:
         raise CommandFailure("release_mismatch", "selected bot release differs from this executable", data=data) from exc
     except (ActivationError, PlanError, OperationContextError) as exc:
         message = "selected bot configuration or activation is incomplete"
+        hint = None
         if drift_cause(exc, data):  # a drifted unit stopped the bot's binding (#2954)
             message = f"{message}: {data['cause']}"
-        raise CommandFailure("conflict", message, data=data) from exc
+            missing = next((row["path"] for row in exc.rows if row["state"] == "missing"), None)
+            if missing and action in {"start", "restart"}:
+                source = "a backup"
+                if exc.installed_directory:
+                    copy = Path(exc.installed_directory) / Path(missing).name
+                    source = f"the matching copy at {copy} if available, or a backup"
+                hint = (f"Updates cannot replace a missing service file. Restore {missing} from {source}. "
+                        f"Run claudlobby config diff. If it lists bot.conf instead, run {APPLY_SETTINGS}.")
+        raise CommandFailure("conflict", message, data=data, hint=hint) from exc
     except (InventoryError, OSError) as exc:
         raise native_state_refusal("bot", exc, data) from exc
     if action == "handoff" and getattr(args, "check", False):

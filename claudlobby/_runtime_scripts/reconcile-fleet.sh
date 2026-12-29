@@ -110,7 +110,7 @@ if [ -n "$orphan" ]; then
     printf '    For the repair command for each orphan, run claudlobby --root %q --fleet %q fleet reconcile\n' "$CLAUDLOBBY_ROOT" "$FLEET"
 fi
 echo "  ⚠ missing:  ${missing:-(none)}"
-echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for a changed setting: claudlobby host update apply)"
+echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for a changed setting: claudlobby config apply)"
 echo "  ↻ restarting: ${restarting:-(none)}   ← restarting for an update; back on its own (nothing to start)"
 echo "  🚨 unbound: ${unbound:-(none)}   ← if non-empty, investigate before killing"
 

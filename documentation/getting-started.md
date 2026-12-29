@@ -131,11 +131,7 @@ Wait for the answer, with your message's ID in place of `msg_...`:
 
 One wait lasts at most 60 seconds. `direct reply not observed` means that no reply has come yet: run the command again. If `fleet status` shows your lead idle and there is still no reply, write to it again and ask it to reply to your message.
 
-Once a reply has come, the command prints two IDs: yours, then the reply's. Read the reply with the second one:
-
-```bash
-"$CLI" --root "$DATA" --fleet example message show msg_...
-```
+Once a reply has come, the command prints it. The first line has two IDs, your message's and the reply's. The second says who wrote the reply and to whom, and ends in `captured` when the text is complete. The text follows.
 
 A message is not a task. To see your team's open tasks:
 
@@ -143,4 +139,4 @@ A message is not a task. To see your team's open tasks:
 "$CLI" --root "$DATA" --fleet example task list
 ```
 
-With none open, it prints `task.list: complete`. With `--state all`, the list has the finished tasks too.
+With none open, it prints `No open tasks in fleet example.` With `--state all`, the list has the finished tasks too.

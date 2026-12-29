@@ -47,6 +47,9 @@ if [ -n "${CLAUDLOBBY_SWEEP_GENERATION:-}" ]; then
     _published_alert_members="$CLAUDLOBBY_SWEEP_BOTS"
 fi
 install_error_trap "$BOT_DIR"
+# The bot's ID, which is also the name of its folder and of its tmux session. The compaction slot and the
+# record know the bot by it; BOT_NAME, which the bot signs with, can be another word.
+THIS_BOT="${BOT_ID:-$(basename "$BOT_DIR")}"
 TMUX_SESSION="$(tmux_session_name "$BOT_DIR")"
 # Per-bot tmux server socket (see start-bot.sh) — same SSOT resolver so the
 # watchdog checks the bot on its OWN server, not the shared default socket.
@@ -63,17 +66,19 @@ LOG="$BOT_DIR/keepalive.log"
 # a FLEET EVENT on the plane through the one door (emit_fleet_event:
 # provenance, alias-anchored), so `claudlobby event list` and `uptime` see it; the
 # per-tick verdicts BUSY / IDLE / HELD / UNKNOWN ride the heartbeat sample the same
-# tick emits (plane_presence_samples) and are not fleet events. (The
+# tick emits (plane_presence_samples) and are not fleet events. An event
+# names the bot by its ID, which emit_fleet_event takes itself: `event list
+# --bot` looks for that one, and BOT_NAME can be another word (#1563). (The
 # keepalive-<day>.jsonl file this once wrote had no reader in the estate —
 # measured, 867 rows/bot/day — and went with the F18 closure.)
 emit_keepalive_event() {
     local ev_state="$1"
     local ev_detail="${2:-}"
     case "$ev_state" in
-        RESTART)     emit_fleet_event keepalive_restart keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" "$BOT_NAME" || true ;;
-        BRIDGE_HEAL) emit_fleet_event bridge_heal keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" "$BOT_NAME" || true ;;
-        SKIP)        emit_fleet_event keepalive_skip keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" "$BOT_NAME" || true ;;
-        RELOAD)      emit_fleet_event keepalive_reload keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" "$BOT_NAME" || true ;;
+        RESTART)     emit_fleet_event keepalive_restart keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" || true ;;
+        BRIDGE_HEAL) emit_fleet_event bridge_heal keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" || true ;;
+        SKIP)        emit_fleet_event keepalive_skip keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" || true ;;
+        RELOAD)      emit_fleet_event keepalive_reload keepalive "{\"detail\":\"$(json_escape "$ev_detail")\"}" "$BOT_DIR" || true ;;
     esac
 }
 
@@ -605,7 +610,7 @@ _compact_once() {
     if [ -f "$_COMPACT_SKIPPED" ] && grep -qxF "$key" "$_COMPACT_SKIPPED" 2>/dev/null; then
         return 0
     fi
-    emit_fleet_event compaction_skipped keepalive "$3" "$BOT_DIR" "$BOT_NAME" || true
+    emit_fleet_event compaction_skipped keepalive "$3" "$BOT_DIR" || true
     printf '%s\n' "$key" >> "$_COMPACT_SKIPPED" 2>/dev/null || true
 }
 
@@ -619,7 +624,7 @@ _compact_request_over() {
 _compact_release() {
     [ -n "$1" ] && [ "$1" != "-" ] || return 0
     python3 -S -E "$LIB_DIR/compaction-slot.py" release --fleet "$FLEET_NAME" \
-        --bot "$BOT_NAME" --lease "$1" >>"$LOG" 2>&1 || true
+        --bot "$THIS_BOT" --lease "$1" >>"$LOG" 2>&1 || true
 }
 
 # _compact_num <value>: a JSON number, or null.
@@ -705,7 +710,7 @@ _compact_carry_end() {
     [ -z "${2:-}" ] || printf -v more ',"reason":"%s","detail":"%s"' "$2" "$(json_escape "${3:-}")"
     printf -v row '{"request_id":"%s","by":"%s","requested_at":"%s"%s}' \
         "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" "$more"
-    emit_fleet_event "$1" keepalive "$row" "$BOT_DIR" "$BOT_NAME" || true
+    emit_fleet_event "$1" keepalive "$row" "$BOT_DIR" || true
     echo "$(ts_iso) COMPACT — the carry-on line of request $rid: ${1##*_}${2:+, $2}${3:+ ($3)}" >> "$LOG"
 }
 
@@ -764,7 +769,7 @@ _compact_proof() {
             "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" \
             "$(epoch_to_iso_utc "$t0")" "$(json_escape "$at")" "$(json_escape "$trig")" \
             "$(_compact_num "$pre")" "$(_compact_num "$post")" "$(json_escape "$lease")"
-        emit_fleet_event compaction_proven keepalive "$row" "$BOT_DIR" "$BOT_NAME" || true
+        emit_fleet_event compaction_proven keepalive "$row" "$BOT_DIR" || true
         if [ "$carry" = 1 ] && ! printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$t0" "$rid" "$by" "$req_at" 2>/dev/null \
             > "$_COMPACT_CARRY"; then
             _compact_carry_end compaction_carry_on_failed note_not_written
@@ -777,7 +782,7 @@ _compact_proof() {
             "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" \
             "$(epoch_to_iso_utc "$t0")" "$(( now - t0 ))" "$(json_escape "${state:-unknown} ${at:-}")" \
             "$(json_escape "$lease")"
-        emit_fleet_event compaction_not_proven keepalive "$row" "$BOT_DIR" "$BOT_NAME" || true
+        emit_fleet_event compaction_not_proven keepalive "$row" "$BOT_DIR" || true
         rm -f "$_COMPACT_SENT"
         echo "$(ts_iso) COMPACT — NOT proven: no compact_boundary row in $(( now - t0 ))s since the send (${state:-unknown} ${at:-}); nothing resent" >> "$LOG"
     else
@@ -797,7 +802,7 @@ _compact_left_alone() {
     _compact_request_over
     emit_fleet_event compaction_skipped keepalive "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","reason":"left_alone","request":"dropped","until":"%s","guard":%s}' \
         "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" "$(json_escape "$end")" "$data")" \
-        "$BOT_DIR" "$BOT_NAME" || true
+        "$BOT_DIR" || true
     echo "$(ts_iso) COMPACT — request $rid dropped unsent: bot is left alone until $end" >> "$LOG"
     [ "$carry" = 1 ] || return 0
     now=$(date +%s)
@@ -823,7 +828,7 @@ compact_tick() {
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
     ! stop_is_waiting "$TMUX_SOCKET" || return 0
     out=$(trap - ERR; _compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
-        --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
+        --fleet "${FLEET_NAME:-}" --bot "$THIS_BOT" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
         --reflect "$(bot_conf_get "$BOT_DIR" CLAUDNA_PRECOMPACT_REFLECT "")") || {
         echo "$(ts_iso) COMPACT — compact-guard.py failed; the request stays" >> "$LOG"
@@ -840,7 +845,7 @@ compact_tick() {
     case "$verdict" in
         none) return 0 ;;
         drop)
-            emit_fleet_event compaction_skipped keepalive "$data" "$BOT_DIR" "$BOT_NAME" || true
+            emit_fleet_event compaction_skipped keepalive "$data" "$BOT_DIR" || true
             _compact_request_over
             echo "$(ts_iso) COMPACT — request $rid dropped unsent: $reason" >> "$LOG"
             return 0 ;;
@@ -856,7 +861,7 @@ compact_tick() {
     _compact_look || { echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0; }
     rc=0
     slot=$(trap - ERR; python3 -S -E "$LIB_DIR/compaction-slot.py" take --fleet "${FLEET_NAME:-}" \
-        --bot "$BOT_NAME" --json 2>>"$LOG") || rc=$?
+        --bot "$THIS_BOT" --json 2>>"$LOG") || rc=$?
     case "$slot" in '{'*'}') ;; *) slot='{}' ;; esac
     if [ "$rc" -ne 0 ]; then
         srsn=$(printf '%s' "$slot" | sed -n 's/.*"reason": "\([a-z_]*\)".*/\1/p')
@@ -893,7 +898,7 @@ compact_tick() {
     emit_fleet_event compaction_sent keepalive "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","sent_at":"%s","lease":"%s","lease_ends_at":"%s","guard":%s}' \
         "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" \
         "$(epoch_to_iso_utc "$t0")" "$(json_escape "$lease")" "$(json_escape "$ends")" "$data")" \
-        "$BOT_DIR" "$BOT_NAME" || true
+        "$BOT_DIR" || true
     echo "$(ts_iso) COMPACT — sent /compact for request $rid (lease $lease until $ends)" >> "$LOG"
 }
 
@@ -939,7 +944,7 @@ _HELD_AFTER_EMPTY="$BOT_DIR/data/.held-after-empty"
 # "veto <why>" and returns 5.
 _held_press_locked() {
     local id="$1" sha="$2" row="$3" needle="$4" verdict="$5" before="${6:-}" frame out attached why left=0 since
-    if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then
+    if compaction_lease_left "${FLEET_NAME:-}" "$THIS_BOT" >/dev/null 2>&1; then
         printf 'veto compacting'; return 5
     fi
     frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
@@ -966,9 +971,9 @@ _held_press_locked() {
     # committed or not read back means no Enter for this message, ever, and the
     # box pages as held.
     since=$(epoch_to_iso_utc "$(( $(date +%s) - 120 ))")
-    fleet_event_commit delivery_enter_repaired keepalive "$row" "$BOT_DIR" "$BOT_NAME" \
+    fleet_event_commit delivery_enter_repaired keepalive "$row" "$BOT_DIR" \
         || { printf 'veto press_record_uncommitted:%s' "$?"; return 5; }
-    fleet_event_recorded delivery_enter_repaired "$needle" "$since" "$BOT_NAME" \
+    fleet_event_recorded delivery_enter_repaired "$needle" "$since" "$THIS_BOT" \
         || { printf 'veto press_record_unread:%s' "$?"; return 5; }
     bot_tmux "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter >/dev/null 2>&1 \
         || { printf 'veto send_failed'; return 5; }
@@ -1085,7 +1090,7 @@ work_resume_tick() {
     PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$prompt" || rc=$?
     if [ "$rc" -eq 0 ]; then
         echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt: $what" >> "$LOG"
-        emit_fleet_event work_resume_prompt keepalive "$data" "$BOT_DIR" "$BOT_NAME" || true
+        emit_fleet_event work_resume_prompt keepalive "$data" "$BOT_DIR" || true
         return 0
     fi
     if [ "$rc" -eq 4 ] && { (umask 177; printf '%s' "$owed" >"$BOT_DIR/data/.interrupted"); } 2>/dev/null; then
@@ -1168,7 +1173,7 @@ _signin_restart_locked() {
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
     ! stop_is_waiting "$TMUX_SOCKET" || return 5
-    if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
+    if compaction_lease_left "${FLEET_NAME:-}" "$THIS_BOT" >/dev/null 2>&1; then return 5; fi
     if _left_alone "new Claude sign-in"; then return 7; fi
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
@@ -1372,7 +1377,7 @@ _limit_resume_event() {
     echo "$(ts_iso) LIMIT RESUME — reset $2 ($1), menu $4, outcome $5" >> "$LOG"
     emit_fleet_event keepalive_limit_resume keepalive \
         "{\"reset_epoch\":$1,\"reset\":\"$(json_escape "$2")\",\"limit\":\"$(json_escape "$3")\",\"menu\":\"$4\",\"outcome\":\"$5\"}" \
-        "$BOT_DIR" "$BOT_NAME" || true
+        "$BOT_DIR" || true
 }
 
 # _limit_resume <reset> <name> <text>

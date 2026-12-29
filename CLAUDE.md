@@ -34,7 +34,7 @@ The template `claude.md.j2` owns all top-level structure — library files suppl
 
 ### Key concepts
 
-- **MCP fragments** — JSON wire configs in `library/mcp/` with `${ENV_VAR}` placeholders. Never real tokens.
+- **Connectors** — one folder per service in `library/connectors/`: `connector.yaml` (server, keys and tools, with `${ENV_VAR}` placeholders) and `guide.md`. Never real tokens.
 - **Tools** — Composited bot scripts in `library/tools/<name>/` (`tool.yaml` + Jinja template), rendered per-bot into `<bot_dir>/tools/` (0755) with compose-time params; secrets stay runtime env reads. See `library/tools/README.md`.
 
 The other key concepts (expertise, skills, guardrails, protocols, plugins and voices) are in [`documentation/architecture/overview.md`](documentation/architecture/overview.md).
