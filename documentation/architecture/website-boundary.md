@@ -13,6 +13,10 @@ browser straight to their computer, so no page of the website can read it. The c
 website only opens it. At the computer's own screen `connector keys set --window` opens it too. No other secret and no other
 screen has a page here ([how it opens](front-end-contract.md#the-window-that-takes-a-key)).
 
+**The same window takes the key that GitHub hands over** when a person gives a team a GitHub App of its own. The person
+confirms the App on GitHub's own page, and their computer fetches its key from GitHub itself. No page has that key at any time,
+neither the website's nor the window's ([how it goes](front-end-contract.md#the-same-window-for-a-github-app)).
+
 Every action a screen offers is one from that list, the same one a person could type.
 Each computer keeps its own records; the browser combines them. Running Claudlobby from
 the command line needs no website account.

@@ -77,7 +77,7 @@ class Window:
         """Drop what only the steps so far were about."""
 
     @property
-    def _is_saved(self) -> bool:
+    def is_saved(self) -> bool:
         return self.is_done
 
     def _step(self, step: Callable[[], dict], failed: str = "refused") -> dict:
@@ -90,7 +90,7 @@ class Window:
         except Exception as exc:  # noqa: BLE001 - the page has to hear that it went wrong
             self._forget()
             self.state = {"state": failed if isinstance(exc, CommandFailure) else "failed"} | self._in_words(exc)
-        self.state |= {"number": self._number, "is_saved": self._is_saved}
+        self.state |= {"number": self._number, "is_saved": self.is_saved}
         return self.state
 
     def _in_words(self, exc: Exception) -> dict:
@@ -103,7 +103,7 @@ class Window:
 
     def _tell(self, state: str, **more: str) -> None:
         """How far a step is that is still under way."""
-        self._say({"state": state, **more, "number": self._number, "is_saved": self._is_saved})
+        self._say({"state": state, **more, "number": self._number, "is_saved": self.is_saved})
 
     def _refuse_a_file_of_all_teams(self, reading, command: str) -> None:
         if reading.of_all_teams and [team.fleet.name for team in connector_changes._sessions(self.root)[0]] != [self.fleet]:
