@@ -22,8 +22,21 @@ FILE, FLAGS = "local/web-app/fleet.yaml", ["--append-system-prompt", "private wo
 COPY = "@notionhq/notion-mcp-server@2.2.1 as of 2026-05-09"
 
 
-def _row(setting, state, starts=False):
-    return {"fleet": "web-app", "bot": "engineer", "setting": setting, "file": FILE, "state": state, "can_change_start": starts}
+OWN = "local/web-app/library/mcp/mine.json"
+SAYS = {"can_change_start": "It can change how the bot starts, its permissions included. ",
+        "own_program": "It starts a program that the team's own file names. ",
+        "copy_missing": "Its copy isn't on this computer yet, so the bot fetches it when it starts, and can be without this "
+                        "connector the first time. "}
+
+
+def _row(setting, state, *says, file=FILE):
+    return {"fleet": "web-app", "bot": "engineer", "setting": setting, "file": file, "state": state, **dict.fromkeys(says, True)}
+
+
+def _line(row):
+    state = "new or changed" if row["state"] == "new" else "in use already, not changed"
+    return (f"Can't be compared, so look at these before you say yes:\n  web-app/engineer  {row['setting']}  {state}. "
+            + "".join(words for key, words in SAYS.items() if key in row) + f"Read it in {row['file']}.\n")
 
 
 def _gone():
@@ -115,14 +128,11 @@ def test_a_flag_in_use_already_does_not_hold_back_another_edit(team):
     at = team(extra_flags=FLAGS)
     at.edit(model="haiku", permission_mode="plan", env={"OWN_NAME": "private words"})
     code, review = at.apply()
-    assert code == 6 and review["outcome"] == "review_needed" and review["gaps"] == [_row("extra_flags", "published", True)]
+    assert code == 6 and review["outcome"] == "review_needed" and review["gaps"] == [_row("extra_flags", "published", "can_change_start")]
     assert [row["setting"] for row in review["changes"]] == ["model", "permission_mode", "private", "declarations"]
     assert "private words" not in json.dumps(review)
     code, said = at.text()
-    assert code == 6 and "private words" not in said
-    assert ("Can't be compared, so look at these before you say yes:\n"
-            "  web-app/engineer  extra_flags  in use already, not changed. It can change how the bot starts, its "
-            f"permissions included. Read it in {FILE}.\n") in said
+    assert code == 6 and "private words" not in said and _line(*review["gaps"]) in said
     at.approved(review)
 
     # An ordinary software update still keeps only what it can compare, and touches nothing before it says so.
@@ -133,25 +143,23 @@ def test_a_flag_in_use_already_does_not_hold_back_another_edit(team):
     assert at.record == before and at.case.dispatches == at.runs
 
 
-@pytest.mark.parametrize("setting, engineer, starts", [
-    ("extra_flags", {"extra_flags": FLAGS}, True),
-    ("model", {"model": "claude-private-words"}, False),
-    ("model", {"model": "haiku --append-system-prompt words"}, True),
-    ("connector mine", {"connectors": ["mine"]}, False),
+@pytest.mark.parametrize("engineer, row", [
+    ({"extra_flags": FLAGS}, _row("extra_flags", "new", "can_change_start")),
+    ({"model": "claude-private-words"}, _row("model", "new")),
+    ({"model": "haiku --append-system-prompt words"}, _row("model", "new", "can_change_start")),
+    ({"connectors": ["mine"]}, _row("connector mine", "new", "own_program", file=OWN)),
 ])
-def test_an_edit_that_brings_one_names_it_and_goes_through_on_a_yes(team, setting, engineer, starts):
+def test_an_edit_that_brings_one_names_it_and_goes_through_on_a_yes(team, engineer, row):
     at = team()
-    own = at.file.parent / "library/mcp/mine.json"
+    own = at.case.root / OWN
     own.parent.mkdir(parents=True)
     own.write_text(json.dumps({"mine": {"command": "python3", "args": ["${FLEET_ROOT}/private-words.py"]}}))
     at.edit(**engineer)
     code, review = at.apply()
     assert code == 6 and review["outcome"] == "review_needed", review
-    assert review["gaps"] == [_row(setting, "new", starts)] and "connectors" not in at.case.trace
-    assert "words" not in json.dumps(review)
+    assert review["gaps"] == [row] and "words" not in json.dumps(review)
     code, said = at.text()
-    assert f"  web-app/engineer  {setting}  new or changed. " in said and "words" not in said
-    assert ("It can change how the bot starts, its permissions included." in said) is starts
+    assert _line(row) in said and "words" not in said
     at.approved(review)
 
 
@@ -164,7 +172,7 @@ def test_a_no_leaves_everything_as_it_was(team):
     assert at.case.dispatches == at.runs and at.file.read_bytes() == edits
     assert read_current_config(at.case.root, installation=at.case.installation) == config
     code, review = at.apply()  # and it can be asked again
-    assert code == 6 and review["gaps"] == [_row("extra_flags", "new", True)]
+    assert code == 6 and review["gaps"] == [_row("extra_flags", "new", "can_change_start")]
 
 
 def test_a_yes_does_not_cover_what_was_changed_after_it_was_named(team):
@@ -204,24 +212,17 @@ def _installer(monkeypatch, fails=None):
     return asked
 
 
-def test_a_new_connector_is_fetched_before_the_review_and_then_has_nothing_open(team, monkeypatch):
+def test_a_new_connector_without_its_copy_is_named_and_never_fetched_for_the_review(team, monkeypatch):
     at, asked = team(), _installer(monkeypatch)
     at.edit(connectors=["notion"])
+    code, said = at.text(reply="n")
+    row = _row("connector notion", "new", "copy_missing")
+    assert code == 6 and _line(row) in said and "Settings remain pending" in said
+    assert not asked and not (at.case.root / "state/mcp").exists() and at.case.dispatches == at.runs
     code, review = at.apply()
-    assert code == 6 and review["outcome"] == "review_needed" and "gaps" not in review, review
-    assert "connectors" in review["categories"] and asked == [COPY] and at.case.dispatches == at.runs
+    assert code == 6 and review["gaps"] == [row] and "connectors" in review["categories"]
     at.approved(review)
-    assert asked == [COPY]
-
-
-def test_a_new_connector_that_cannot_be_fetched_is_refused_with_the_reason(team, monkeypatch):
-    at, asked = team(), _installer(monkeypatch, fails="the registry did not answer")
-    before = at.record
-    at.edit(connectors=["notion"])
-    code, answer = at.apply()
-    assert code == 6 and answer["outcome"] == "refused" and asked == [COPY]
-    assert f"connector notion of web-app/engineer needs {COPY}, which could not be installed: the registry did not answer" in answer["why"]
-    assert at.record["request_id"] == before["request_id"] and at.case.dispatches == at.runs
+    assert not asked and "connectors" not in at.case.trace
 
 
 def test_a_connector_in_use_without_its_copy_does_not_hold_back_another_edit(team, monkeypatch):
@@ -230,7 +231,7 @@ def test_a_connector_in_use_without_its_copy_does_not_hold_back_another_edit(tea
     del asked[:]
     at.edit(model="haiku")
     code, review = at.apply()
-    assert code == 6 and review["gaps"] == [_row("connector notion", "published")] and not asked
+    assert code == 6 and review["gaps"] == [_row("connector notion", "published", "copy_missing")] and not asked
     # The daily job brings the copy between the review and the yes. The review said that it can't tell.
     _installer(monkeypatch)
     launch = mcp_direct.launcher(SimpleNamespace(lib=at.case.package(at.case.target).native))
@@ -238,3 +239,8 @@ def test_a_connector_in_use_without_its_copy_does_not_hold_back_another_edit(tea
     code, _answer = at.answer(review, "--approve")
     assert at.case.dispatches == [*at.runs, review["request_id"]]
     assert updater.healthy_done(at.case.run_job())
+    at.runs = list(at.case.dispatches)
+    # Now it can be compared, and a yes to that leaves nothing open.
+    code, review = at.apply()
+    assert code == 6 and review["categories"] == ["connectors"] and "gaps" not in review and not review["changes"], review
+    at.approved(review)

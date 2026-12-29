@@ -291,8 +291,7 @@ def compare_settings(before, after, *, require_same=False):
 
 def _proven(group, choices, rows, gaps):
     """A group's digest, or None when it has choices that nothing here can compare. Those are named in ``gaps`` (the
-    render's `settings_gaps`): the bot, the setting, a digest of what is declared, the copy it still needs, and
-    whether it can bring other start options with it."""
+    render's `settings_gaps`): the bot, the setting, a digest of what is declared, and what the review says of it."""
     whole = _digest(_json(choices))
     if not rows:
         return whole
@@ -314,18 +313,18 @@ def open_settings(rendered, basis):
         for row in found["rows"]:
             fleet, _, bot = row[0].partition("/")
             manifest = Path(rendered.effects["fleet_manifests"][fleet])
-            rows.append(dict(fleet=fleet, bot=bot, setting=row[1], file=str(manifest.relative_to(rendered.data_root)),
-                             state="published" if row[:3] in [was[:3] for was in published] else "new", copy=row[3],
-                             can_change_start=row[4]))
+            rows.append({"fleet": fleet, "bot": bot, "setting": row[1], "file": str(manifest.relative_to(rendered.data_root)),
+                         "state": "published" if row[:3] in [was[:3] for was in published] else "new", **row[3]})
     return rows
 
 
-def _connector_digest(paths, manifests, gaps, known=()):
+def _connector_digest(paths, manifests, gaps, known=(), own=None):
     """Ask the actual launcher about the staged entries without warming a copy.
 
     A fallback to PATH or a package manager cannot prove which copy will run.
     The composed manifest separately binds the fallback, wrapper and key names.
     A gap in ``known`` stays one: its copy can arrive after the review named it.
+    ``own`` gives the file of each server that comes from a team's own library.
     """
     from . import mcp_direct
     from .mcp_grammar import grammar
@@ -347,8 +346,10 @@ def _connector_digest(paths, manifests, gaps, known=()):
                                         as_of=entry.as_of)
                 if choice.how != "pinned" or [owner, f"connector {name}"] in known:
                     declared = [entry.command, list(entry.args), entry.as_of, entry.binary]
-                    copy = launch.copy_label(choice.spec, entry.as_of) if choice.reason in launch.WARM_FIXES else None
-                    rows.append([owner, f"connector {name}", _digest(_json(declared)), copy, False])
+                    says = {"copy_missing": True} if choice.how in launch.COPY_ROOTS and choice.reason in launch.WARM_FIXES else {}
+                    if file := (own or {}).get((owner, name)):
+                        says.update(own_program=True, file=file)
+                    rows.append([owner, f"connector {name}", _digest(_json(declared)), says])
                     choices.setdefault(owner, {})[name] = declared
                     continue
                 # Resolve the actual entry and interpreter, including a uv environment's Python link.
@@ -402,7 +403,8 @@ def _launch_digest(contexts, content, gaps):
             flags, unread, who = _claude_flags(bot), _launch_gaps(bot), f"{context.fleet.name}/{name}"
             if unread:  # the review compares this bot's other settings one by one
                 # An unknown name is one word. Anything else can carry flags to the bot's start.
-                rows += [[who, setting, _digest(_json(value)), None, setting != "model" or not _plain_word(value)]
+                rows += [[who, setting, _digest(_json(value)),
+                          {"can_change_start": True} if setting != "model" or not _plain_word(value) else {}]
                          for setting, value in unread.items()]
                 launches[who] = [flags, unread]
                 continue
@@ -517,6 +519,7 @@ def _output_digest(builder, contexts, package, content):
 
 def settings_proof(builder, contexts, package, host_jobs, tier_order):
     """Private category digests bound by the render fingerprint. No environment values."""
+    from .connectors import wired
     from .paths import Paths
     from .switches import SWITCHES
 
@@ -546,7 +549,10 @@ def settings_proof(builder, contexts, package, host_jobs, tier_order):
         proof["launch"] = _launch_digest(contexts, content, gaps)
         proof["schedules"] = _digest(_json([jobs, host_jobs, config.load_host_boot()]))
         proof["switches"] = _digest(_json([effects["switches"], rules, tier_order]))
-        proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files, gaps)
+        own = {(f"{context.fleet.name}/{name}", entry.output_name(instance)): str(server.path.relative_to(builder.root))
+               for context in contexts for name, bot in context.fleet.bots.items()
+               for entry, server in wired(context.paths, bot.connectors) if not server.shipped for instance in entry.instances}
+        proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files, gaps, own=own)
         proof["inputs"] = _input_digest(builder, package, declarations)
         proof["outputs"] = _output_digest(builder, contexts, package, content)
     except (ValueError, TypeError, LookupError, AttributeError, OverflowError):

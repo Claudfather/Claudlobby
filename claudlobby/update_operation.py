@@ -288,13 +288,8 @@ def _settings_review(record, current, candidate, rendered, rows, package):
                                                                  rendered.effects.get("settings_gaps", {})))
     if unknown := [key for key, value in comparison.items() if value == "unknown"]:
         raise UpdateError("cannot verify all settings for review: " + ", ".join(unknown))
-    gaps = open_settings(rendered, basis)
-    for gap in gaps:
-        if (copy := gap.pop("copy")) and gap["state"] == "new":
-            said = record.get("connectors") or {}
-            why = said.get(copy) or said.get("step") or "it was not tried"
-            raise UpdateError(f"{gap['setting']} of {gap['fleet']}/{gap['bot']} needs {copy}, which could not be installed: {why}")
     categories = [k for k, value in comparison.items() if value == "changed"]
+    gaps = open_settings(rendered, basis)
     review = {"gaps": gaps} if gaps else {}
     if basis.get("account_settings") != account_settings_digest(rendered, package):
         review["hold"] = "account_review_required"

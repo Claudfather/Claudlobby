@@ -393,10 +393,6 @@ def _render_candidate(store, record, package):
             raise
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
-    if intent == "settings":
-        from .config_evidence import open_settings
-        record["missing_copies"] = any(row["copy"] and row["state"] == "new"
-                                       for row in open_settings(rendered, record["publication_basis"]))
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
         record["render_warnings"] = warnings
