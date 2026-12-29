@@ -44,6 +44,7 @@ HELD = [
     "vitest run src/a.test.ts",
     "npx vitest related src/a.ts",
     "pnpm vitest src/a.test.ts",
+    "pnpm lint:a/pytest",
     "npm test -- src/a.test.ts",
     "npm run test:watch",
     "npm run build:watch",
@@ -98,6 +99,7 @@ LIGHT = [
     "npm run lint",
     "yarn lint:test",
     "pnpm typecheck",
+    "npm run 'lint: test'",
 ]
 
 

@@ -397,6 +397,14 @@ def test_the_hook_leaves_a_type_check_or_a_lint_alone(hs, command):
     assert hs.gate(command, "W") is None
 
 
+def test_a_name_with_a_space_or_a_slash_is_no_type_check_and_no_lint(hs):
+    """Such a word can name another job: the first is refused, and the second runs the pytest of a folder."""
+    assert not hs.heavy_family(["npm", "run", "lint: test"])
+    assert hs.gate("npm run 'lint: test'", "W") is None
+    assert hs.gate("pnpm lint:a/pytest", "W") == "W pnpm lint:a/pytest"
+    assert hs.heavy_family(["pnpm", "lint:a/pytest"])  # what the hook sends, the slot runs
+
+
 # --- ravi #2015: the wrapper path may need quoting (a space or a single quote) ---
 
 import os      # noqa: E402
