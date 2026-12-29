@@ -143,7 +143,7 @@ PY
 # here. Exit 1: the record or the installation's checkout cannot be read. Exit 2: the source did not answer.
 prepared_checkout() {
     local into="$1" code="$CLAUDLOBBY_INSTALLATION/src" source remote ref heads branch
-    source=$(prepared_source) && [ -d "$code/.git" ] || return 1
+    source=$(trap - ERR; prepared_source) && [ -d "$code/.git" ] || return 1
     remote=${source%%$'\n'*} ref=${source#*$'\n'}
     ref=${ref#refs/heads/}
     git init --quiet "$into" 2>>"$LOG" || return 1
@@ -151,8 +151,8 @@ prepared_checkout() {
     git -C "$into" config remote.origin.url "$remote" || return 1
     [ "$linked" = 0 ] || return 0 # no comparison: the address alone finds the siblings
     # What it has already, so that the fetch does not bring the whole history.
-    git -C "$into" update-ref refs/running "$(git -C "$code" rev-parse --verify HEAD 2>/dev/null)" 2>>"$LOG" || return 1
-    heads=$(with_timeout 120 git -C "$into" ls-remote --symref origin HEAD "refs/heads/$ref" 2>>"$LOG") || return 2
+    git -C "$into" update-ref refs/running "$(trap - ERR; git -C "$code" rev-parse --verify HEAD 2>/dev/null)" 2>>"$LOG" || return 1
+    heads=$(trap - ERR; with_timeout 120 git -C "$into" ls-remote --symref origin HEAD "refs/heads/$ref" 2>>"$LOG") || return 2
     branch=$(printf '%s\n' "$heads" | awk -F'\t' -v want="refs/heads/$ref" '
         $2 == want { own = want }
         $2 == "HEAD" && sub(/^ref: /, "", $1) { usual = $1 }
@@ -179,7 +179,7 @@ if ! git -C "$CLAUDLOBBY_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     if (trap - ERR; website_offers_updates 2>>"$LOG"); then
         linked=1
         log "[$name] the website offers this computer's updates — not compared here"
-        for _event in source_behind source_release_gap source_unknown; do currency_clear "$name" "$_event"; done
+        for marker in source_behind source_release_gap source_unknown; do currency_clear "$name" "$marker"; done
     fi
     source_root="$_LC_TMPDIR/source/$name" # its last part is the name in every notice
     rc=0
