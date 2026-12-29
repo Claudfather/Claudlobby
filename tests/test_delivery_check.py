@@ -244,6 +244,28 @@ class TestAnUnfinishedCheckIsNoCleanAnswer:
         f = delivery.check_repo("o/r", str(checkout))
         assert not f.clean and "#42" in f.bound_line()
 
+    def test_a_pr_from_a_fork_is_counted_and_takes_nothing_away(self, checkout, monkeypatch):
+        """Its branch is not in this repository, also when one here has its name."""
+        _stub(monkeypatch, open_prs=[{**self.PR, "isCrossRepository": True}],
+              all_pr_branches=["feat/stranded"], refs={"feat/stranded": "b" * 40})
+        f = delivery.check_repo("o/r", str(checkout))
+        assert f.clean and "1 open PR(s) from forks not compared" in f.bound_line(), f
+
+    def test_more_open_prs_than_it_lists(self, checkout, monkeypatch):
+        monkeypatch.setattr(delivery, "OPEN_PR_CAP", 1)
+        _stub(monkeypatch, open_prs=[self.PR], all_pr_branches=["feat/stranded"],
+              refs={"feat/stranded": "a" * 40})
+        f = delivery.check_repo("o/r", str(checkout))
+        assert not f.clean and "only the newest 1 open PRs" in f.bound_line()
+
+    def test_a_default_branch_of_another_name_is_no_gap(self, checkout, monkeypatch):
+        _git(checkout.parent / "remote.git", "branch", "-m", "main", "trunk")
+        _git(checkout, "fetch", "-q", "--prune", "origin")
+        _git(checkout, "remote", "set-head", "origin", "trunk")
+        _stub(monkeypatch, exact=0)
+        f = delivery.check_repo("o/r", str(checkout))
+        assert f.complete and f.no_pr == ["feat/stranded"], f
+
     def test_no_branch_list_keeps_a_stale_head(self, checkout, monkeypatch):
         _stub(monkeypatch, open_prs=[self.PR], refs={"feat/stranded": "b" * 40})
         self._refuse(monkeypatch, "for-each-ref")

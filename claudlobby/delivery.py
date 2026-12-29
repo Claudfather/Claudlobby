@@ -58,6 +58,9 @@ DEFAULT_WINDOW_DAYS = 7
 #: is confirmed exactly (see the module docstring).
 DEFAULT_PR_CAP = 400
 
+#: How many open PRs have their head compared with its branch.
+OPEN_PR_CAP = 200
+
 #: Hard ceiling on confirming calls, so a repo with a hundred stale branches
 #: cannot turn a doctor run into a hundred round trips. Anything past it is
 #: REPORTED AS UNCHECKED rather than silently assumed clean -- the one direction
@@ -97,6 +100,8 @@ class DeliveryFindings:
     #: Asides that take nothing away from the answer.
     notes: list[str] = field(default_factory=list)
     confirmations: int = 0
+    #: Open PRs whose branch is in a fork: this check is about this repo's own.
+    from_forks: int = 0
     pr_cap: int = DEFAULT_PR_CAP
     window_days: int = DEFAULT_WINDOW_DAYS
     #: False when the whole-run budget was already spent before this repo was
@@ -132,6 +137,8 @@ class DeliveryFindings:
         bits = [f"window {self.window_days}d",
                 f"PR-list cap {self.pr_cap}",
                 f"{self.confirmations} exact confirmation(s)"]
+        if self.from_forks:
+            bits.append(f"{self.from_forks} open PR(s) from forks not compared")
         if self.unchecked:
             bits.append(f"{len(self.unchecked)} branch(es) UNCHECKED — not a clean "
                         "answer for those")
@@ -164,7 +171,8 @@ def _open_prs(repo: str, deadline: float | None = None) -> tuple[list[dict], str
     """Every OPEN pr with its head ref AND head oid — one call, both halves of
     the stale-head comparison."""
     rc, out = _sh(["gh", "pr", "list", "--repo", repo, "--state", "open",
-                   "--limit", "200", "--json", "number,headRefName,headRefOid"],
+                   "--limit", str(OPEN_PR_CAP),
+                   "--json", "number,headRefName,headRefOid,isCrossRepository"],
                   deadline=deadline)
     if rc != 0 or not out:
         return [], "open PRs could not be listed"
@@ -226,14 +234,15 @@ def _has_pr_exactly(repo: str, branch: str, deadline: float | None = None
     return int(out) > 0
 
 
-def check_repo(repo: str, checkout: str, *, default_branch: str = "main",
+def check_repo(repo: str, checkout: str, *, default_branch: str | None = None,
                window_days: int = DEFAULT_WINDOW_DAYS,
                pr_cap: int = DEFAULT_PR_CAP,
                confirm_cap: int = DEFAULT_CONFIRM_CAP,
                budget_s: float = DEFAULT_BUDGET_S,
                deadline: float | None = None) -> DeliveryFindings:
     """Both halves for one repo. Local git where possible, network only where
-    the answer genuinely lives on GitHub.
+    the answer genuinely lives on GitHub. Without `default_branch` it is the one
+    the checkout knows for its origin, else `main`.
 
     `deadline` is a `time.monotonic()` instant SHARED across every repo in a
     run, which is how the caller bounds the whole run rather than each repo
@@ -271,8 +280,13 @@ def check_repo(repo: str, checkout: str, *, default_branch: str = "main",
     if note or ref_note:
         miss(f"{note or ref_note}, so no PR head was compared with its branch")
         prs = []
+    if len(prs) >= OPEN_PR_CAP:
+        f.miss(f"only the newest {OPEN_PR_CAP} open PRs were compared")
     uncompared: list[str] = []
     for pr in prs:
+        if pr.get("isCrossRepository"):
+            f.from_forks += 1
+            continue
         branch, head = pr.get("headRefName"), pr.get("headRefOid")
         ref = all_refs.get(branch)
         if not head or not ref:
@@ -296,6 +310,10 @@ def check_repo(repo: str, checkout: str, *, default_branch: str = "main",
         miss("the checkout's branches could not be listed, so no branch without "
              "a PR was looked for")
         return f
+    if default_branch is None:
+        rc, head = _sh(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                       cwd=checkout, deadline=deadline)
+        default_branch = head.removeprefix("origin/") if rc == 0 and head else "main"
     cutoff = time.time() - window_days * 86400
     recent: list[str] = []
     for line in out.splitlines():
