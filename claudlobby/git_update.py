@@ -2333,7 +2333,7 @@ def _application_environment(installation, python):
 
 
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
-                       mission_owner=False, require_basis=False):
+                       mission_owner=False, require_basis=None):
     """One fixed private stage in a fresh verified application process."""
     store._assert_locked()
     if stage not in _STAGES:
@@ -2347,7 +2347,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     if require_basis:
         if stage != "retire-render":
             raise UpdateError("publication proof is captured only at retirement")
-        args.append("--require-basis")
+        args.append(f"--require-basis={require_basis}")
     if runtime_fd is not None:
         _verify_inherited_lock(store.state / "runtime-use.lock", runtime_fd)
         inherited.append(runtime_fd)
@@ -2460,6 +2460,11 @@ def prepare_candidate_render(store, *, interpreter):
     store.save(record)
     record = _application_stage(store, "render", source=source, python=python)
     if record.get("update_intent"):
+        # A new connector's copy, at the version that the edit leads to. Nothing is started from it.
+        if record.get("missing_copies"):
+            _install_connectors(store, source=source, python=python)
+            _retire_candidate_render(store, store.load())
+            record = _application_stage(store, "render", source=source, python=python)
         if _held_switch_moved(store, record):
             raise UpdateError("settings changed during preparation")
         if record["update_intent"] == "software":
@@ -3602,7 +3607,7 @@ def _drop_replaced(store):
         path.unlink(missing_ok=True)
 
 
-def _keep_replaced(store, record, request_id, *, require_basis=False):
+def _keep_replaced(store, record, request_id, *, require_basis=None):
     """Retire the render of ``record``, the finished update that ``request_id`` is about to replace, and keep
     the record beside it: ``null`` when there is none.
 
@@ -3619,7 +3624,7 @@ def _keep_replaced(store, record, request_id, *, require_basis=False):
     saved = written.st_atime_ns, written.st_mtime_ns
     try:
         if not record.get("declined_render"):
-            _application_stage(store, "retire-render", **({"require_basis": True} if require_basis else {}))
+            _application_stage(store, "retire-render", **({"require_basis": require_basis} if require_basis else {}))
     finally:
         os.utime(finished, ns=saved)
     _write(kept, finished.read_bytes())
@@ -3990,7 +3995,8 @@ def close_refused_update(store, exc):
     try:
         why = _why_refused(store, record, exc)
         _note_closing(store, record, f"{_no_way_on(why)} Nothing was stopped or changed." if edits else
-                      f"The update to {record['target']} was refused while it was being prepared: "
+                      ("The settings change" if record.get("update_intent") == "settings" else f"The update to {record['target']}")
+                      + " was refused while it was being prepared: "
                       f"{why} Nothing was stopped, and the update was closed.",
                       by_itself=True, refused=True)
         close_untouched_update(store)
@@ -4424,7 +4430,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             with reservation as request:
                 intent["settled_before"] = settled_update(record)  # as found, before its render is retired
                 if reserve_mission is None and initial_scope is None and not conversion:
-                    _keep_replaced(store, record, request["request_id"], require_basis=bool(update_intent))
+                    _keep_replaced(store, record, request["request_id"], require_basis=update_intent)
                 elif record is not None and not record.get("declined_render"):
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
@@ -7352,6 +7358,13 @@ def _show_settings(held, review):
           f"Inspect paths with claudlobby config diff {held['awaiting_review']}.")
     if "promotion" in held:
         print("This installation also requires independent canary approval.")
+    if gaps := review.get("gaps"):
+        print("Can't be compared, so look at these before you say yes:")
+    for gap in gaps or ():
+        print(f"  {gap['fleet']}/{gap['bot']}  {gap['setting']}  "
+              + ("new or changed" if gap["state"] == "new" else "in use already, not changed")
+              + (". Such flags can change how the bot starts, its permissions included" if gap["setting"] == "extra_flags" else "")
+              + f". Read it in {gap['file']}.")
 
 
 def _settings_cli(installation, argv, *, deciding):
@@ -7442,7 +7455,7 @@ def _settings_cli(installation, argv, *, deciding):
     except KeyboardInterrupt:
         return _command_result(args, "interrupted", 130, "Interrupted. Check the original request.",
                                 next_step="inspect")
-    except (UpdateError, OSError, ValueError):
+    except (UpdateError, OSError, ValueError) as error:
         if args.revision and args.expected_request:
             with suppress(*_READ_ERRORS):
                 record = read_update(installation)
@@ -7460,8 +7473,8 @@ def _settings_cli(installation, argv, *, deciding):
                     return _command_result(args, "canary_required", 6,
                         "Verify the independent canary decision before continuing the original request.",
                         next_step="review_canary")
-        return _command_result(args, "refused", 6, "Check the review and update status before continuing.",
-                                next_step="inspect")
+        why = _redacted(_said(error))
+        return _command_result(args, "refused", 6, why, next_step="inspect", why=why)
 
 
 def _software_cli(installation, argv):

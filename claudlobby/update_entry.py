@@ -21,8 +21,9 @@ from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _veri
 from .installation import read_installation
 
 
-def _retire_completed_render(store, adapter=None, *, require_basis=False):
-    """Persist exact cleanup intent before removing completed owned render files."""
+def _retire_completed_render(store, adapter=None, *, require_basis=None):
+    """Persist exact cleanup intent before removing completed owned render files. ``require_basis`` is the kind of
+    update that needs the published settings: a software update cannot keep one that nothing here can compare."""
     store._assert_locked()
     record = store.load()
     if record is None or _pending(record):
@@ -33,13 +34,14 @@ def _retire_completed_render(store, adapter=None, *, require_basis=False):
     if (healthy_done(record) and not record.get("render_retirement")
             and (store.work / "render").exists() and adapter is not None):
         from .active_config import read_current_config
+        from .config_evidence import named_proof
         from .config_plan import PlanError, read_rendered
         from .config_staging import _publication_basis
         from .update_job import observe_restart_notice
 
         try:
             rendered = read_rendered(store.root, record["config_fingerprint"])
-            proof = rendered.effects.get("settings_proof")
+            proof = named_proof(rendered.effects.get("settings_proof"), rendered.effects.get("settings_gaps", {}))
             previous_notice = record.get("restart_notice") or {}
             if proof and all(proof.values()) and (require_basis or previous_notice.get("job") in {"off", "in place"}):
                 current = read_current_config(store.root, installation=store.installation)
@@ -52,7 +54,7 @@ def _retire_completed_render(store, adapter=None, *, require_basis=False):
                 raise
     if require_basis:
         basis = record.get("retired_basis" if record.get("config_committed") else "publication_basis")
-        if not basis:
+        if not basis or require_basis == "software" and basis.get("gaps"):
             raise UpdateError("published settings unknown: no verified previous render")
     _retire_render(store, record, record["config_fingerprint"], "completed")
 
@@ -391,6 +393,10 @@ def _render_candidate(store, record, package):
             raise
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
+    if intent == "settings":
+        from .config_evidence import open_settings
+        record["missing_copies"] = any(row["copy"] and row["state"] == "new"
+                                       for row in open_settings(rendered, record["publication_basis"]))
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
         record["render_warnings"] = warnings
@@ -477,7 +483,7 @@ def main(argv=None):
     parser.add_argument("request_id")
     parser.add_argument("runtime_fd", type=int, nargs="?")
     parser.add_argument("--mission-owner", action="store_true")
-    parser.add_argument("--require-basis", action="store_true")
+    parser.add_argument("--require-basis", choices=["software", "settings"])
     parser.add_argument("--initialization-scope")
     parser.add_argument("--convert-sealed", action="store_true")
     args = parser.parse_args(argv)
