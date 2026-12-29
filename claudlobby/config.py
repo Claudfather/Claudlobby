@@ -958,7 +958,7 @@ class BotConfig:
     reports_to: str | None = None  # bot_id this bot reports to
     manages: list[str] | None = None  # bot_ids this bot manages
     scope: ScopeConfig | None = None
-    display_name: str | None = None  # the name a person gave it, any script; only shown
+    display_name: str | None = None  # the name a person gave it, any script; shown, and told to the bots
     # Which offered bot a person chose it as, so that a screen keeps its face. Never a source of a rule, a
     # permission or a job: those are in the team file itself.
     made_from: str | None = None
@@ -1196,7 +1196,7 @@ class FleetConfig:
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     system_defaults: SystemDefaultsConfig = field(default_factory=SystemDefaultsConfig)
     defaults: dict[str, Any] = field(default_factory=dict)
-    display_name: str | None = None  # the name a person gave the team, any script; only shown
+    display_name: str | None = None  # the name a person gave the team, any script; shown, and told to its bots
     teams: dict[str, TeamConfig] = field(default_factory=dict)
     bots: dict[str, BotConfig] = field(default_factory=dict)
     sweep: SweepConfig | None = None
@@ -2537,7 +2537,8 @@ BOT_SHOWN_MAX = 40
 
 
 def _display_name(where: str, raw: Any, most: int) -> str | None:
-    """``display_name``: the name a person gave, in any script. Only shown, never a key, a path or a command."""
+    """``display_name``: the name a person gave, in any script. People see it and the team's bots are told it; it is
+    never a key, a path or a command."""
     if raw is None:
         return None
     text = _shaped(f"{where}: display_name", raw, str, "Zoë").strip()

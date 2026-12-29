@@ -94,6 +94,7 @@ from .supervision import build_supervision_spec, render_launchd_plist, render_sy
 from .runtime_admission import (
     RESIDENT_UNIT_PHASES, unit_systemd_command, unit_systemd_environment, wrap_unit_argv,
 )
+from .shown_text import has_hidden
 
 
 # ----------------------------------------------------------------------
@@ -2153,7 +2154,40 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
         lines.append("- **Direct reports (organizational):**")
         for mid in bot.manages:
             lines.append(f"  - {_ref(mid)}")
+
+    # The names that a person typed. They come last and by their own rules: a name is any text on one line,
+    # also in a file that nobody checked, and here it is a name and nothing else.
+    said = [line for line in (
+        name_line(f"You (`{bot.bot_id}`)", bot.display_name), name_line(f"This team (`{fleet.name}`)", fleet.display_name),
+        *(name_line(f"`{bot_id}`", other.display_name) for bot_id, other in fleet.bots.items() if bot_id != bot.bot_id),
+    ) if line]
+    if said:
+        lines.extend((NAMES_SAID, *said))
     return "\n".join(lines)
+
+
+#: What stands above the names that a person typed.
+NAMES_SAID = ("- **What people call you all:** People see the names below. Use them when you write to a person, "
+              "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
+              "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
+
+
+def name_line(whose: str, name: str | None) -> str | None:
+    """The line there for one typed name; None where nobody typed one, or nothing of it is left to say."""
+    plain = _plain_name(name)
+    return f"  - {whose}: {plain}" if plain else None
+
+
+#: What means something in Markdown, in HTML or to Claude Code inside a line.
+_NAME_SIGNS = frozenset("`*_~[]<>\\|@{};")
+
+
+def _plain_name(name: str | None) -> str:
+    """A typed name as plain words on one line: each sign of markup, line break or hidden character is a space.
+
+    The joiners that emoji and some scripts need stay, wherever they stand."""
+    kept = (" " if char in _NAME_SIGNS or has_hidden(f"a{char}a") else char for char in name or "")
+    return " ".join("".join(kept).split())
 
 
 # ----------------------------------------------------------------------

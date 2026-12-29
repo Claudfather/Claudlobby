@@ -670,7 +670,9 @@ after it, and after one that could not start.
 - **What the others may do** is compared before and after, and so are their hooks and how they start. A change refuses when
   the card would have no words for a difference. Two kinds of rules that only close something aren't on it: each of them
   gets the new bot's own folder closed to it, and with a first project the lead gets those that every bot with a project has,
-  which keep the project itself to its copies and to the merges the person approves.
+  which keep the project itself to its copies and to the merges the person approves. In a team that shares its
+  work already, each of them is also told what people call the new one. Nothing else that a bot other than the lead is told
+  there may differ.
 - **A team's file can give its bots more** than a team made in the workspace has: a connection, a hook, a plugin or another
   rule that allows something. The card has no words for that either, so such a team refuses with `permissions`, though
   `takes_bot` is `yes`. `claudlobby bot add` on the computer takes the bot. `team_file_differs`, below, can come with `yes` too.
