@@ -166,13 +166,19 @@ def test_the_same_commit_goes_on_with_the_one_that_was_cut_off(monkeypatch):
     assert not (case.root / "state/closed-updates").exists()
 
 
-def test_another_commit_closes_one_that_was_cut_off_and_starts(monkeypatch, capsys):
-    case, _, later = _cut_off(monkeypatch)
+def test_another_commit_closes_one_that_was_cut_off_and_starts(tmp_path, monkeypatch, capsys):
+    from tests.test_update_operation import _recorded_source, _switched_team
+
+    case, _ = _switched_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    later = case.add_target()
+    _cut(case, later, "render", -9)
     stood, other = read_update(case.installation)["request_id"], case.add_target("Another")
     monkeypatch.setattr(updater, "_fetch_prepared_target", lambda installation, asked: asked)
     result = updater.apply_or_continue(case.installation, target=other, from_prepared_remote=True)
     assert result["job"] == {"dispatch": "started"}
     record = read_update(case.installation)
+    assert "update_intent" not in record and record["require_clean"] is True
     assert (record["target"], record["phase"]) == (other, "quiesce") and record["request_id"] != stood
     assert f"The stopped update to {later} is closed." in capsys.readouterr().err
     # The closed one still answers for itself.

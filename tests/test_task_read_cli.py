@@ -2,11 +2,16 @@
 
 import builtins
 from dataclasses import asdict
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
 import shlex
 import sqlite3
+import subprocess
+import sys
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -508,11 +513,64 @@ def test_task_show_prints_each_event_once_and_keeps_every_fact(active, capsys):
     assert shown[TASK_HEX]["task"]["current_assignment_id"] == "asg_hex"
 
 
-def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, monkeypatch, capsys):
-    from claudlobby import review_queries
-    from claudlobby.activation_identity import read_current_identity_bindings
+_PULL = "https://github.com/example/repo/pull/"
+
+
+def _report_prs(root, reports, ended=()):
+    """Record a report for each (task, assignment, pull request) of *reports*. It completes a task of *ended*."""
     from claudlobby.plane.emit_api import emit_batch
     from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
+
+    for i, (task_id, assignment_id, url) in enumerate(reports, start=1):
+        status = "completed" if task_id in ended else "progress"
+        facts = encode_report_facts(
+            ReportPayload(status, summary="Written down", pr_role="authored", pr_url=url),
+            fleet="example", sender="bot:example/worker", recipient="bot:example/manager",
+            msg_id=f"msg_{i:032x}", event_ids=(f"ev_{2 * i:032x}", f"ev_{2 * i + 1:032x}"),
+            occurred_at="2000-01-01T12:00:00Z", link=ReportLink(task_id, assignment_id, status))
+        emit_batch(root, facts, require_commit=True)
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """Stands in for `gh`. GitHub knows the pull requests in ``pulls``, by link; ``asked`` has the links of each
+    question, ``calls`` its arguments. As the real one does, it answers null for one it can't find, prints the rest,
+    and ends with 1. An ``outage`` is what every call meets instead: an exception, or gh's exit status and output."""
+    from claudlobby import review_queries
+
+    here = SimpleNamespace(pulls={}, asked=[], calls=[], outage=None)
+    run = review_queries.subprocess.run
+
+    def gh(command, **options):
+        if command[0] != "gh":
+            return run(command, **options)
+        assert command[1:-1] == ["api", "graphql", "--hostname", "github.com", "-f"]
+        assert 0 < options["timeout"] <= 10
+        found = re.findall(r'(\w+):repository\(owner:"([^"]+)",name:"([^"]+)"\)'
+                           r"\{pullRequest\(number:(\d+)\)\{state mergedAt\}\}", command[-1])
+        links = {alias: f"https://github.com/{owner}/{name}/pull/{number}" for alias, owner, name, number in found}
+        here.asked.append(list(links.values()))
+        here.calls.append(command[1:])
+        if isinstance(here.outage, Exception):
+            raise here.outage
+        status, out = here.outage or (0, None)
+        if out is None:
+            data = {alias: {"pullRequest": here.pulls[link]} if link in here.pulls else None
+                    for alias, link in links.items()}
+            status, out = int(None in data.values()), json.dumps({"data": data})
+        return subprocess.CompletedProcess(command, status, out, "gh: said why" if status else "")
+
+    monkeypatch.setattr(review_queries.subprocess, "run", gh)
+    return here
+
+
+MERGED = {"state": "MERGED", "mergedAt": "2000-01-01T12:00:00Z"}
+CLOSED = {"state": "CLOSED", "mergedAt": None}
+OPEN = {"state": "OPEN", "mergedAt": None}
+
+
+def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, github, capsys):
+    from claudlobby.activation_identity import read_current_identity_bindings
 
     root, host = active
     fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
@@ -523,44 +581,22 @@ def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, monkeyp
             _task(conn, tid, fleet_uid=fleet)
             _assignment(conn, aid, tid, fleet_uid=fleet)
 
-    base = "https://github.com/example/repo/pull/"
-    urls = [base + str(n) for n in range(1, 7)]
-    unsupported = ["https://example.invalid/repo/pull/1", base + "1/../2", base + "1/%2e%2e/2"]
+    urls = [_PULL + str(n) for n in range(1, 7)]
+    unsupported = ["https://example.invalid/repo/pull/1", _PULL + "1/../2", _PULL + "1/%2e%2e/2"]
     duplicate = "https://github.com/Example/Repo/pull/1/files#discussion"
-    reports = [(task_id, assignment_id, url) for url in [*urls, duplicate, *unsupported]]
-    reports.append((other_id, other_assignment, base + "7"))
-    for i, (tid, aid, url) in enumerate(reports, start=1):
-        facts = encode_report_facts(
-            ReportPayload("progress", summary="In progress", pr_role="authored", pr_url=url),
-            fleet="example", sender="bot:example/worker", recipient="bot:example/manager",
-            msg_id=f"msg_{i:032x}", event_ids=(f"ev_{2 * i:032x}", f"ev_{2 * i + 1:032x}"),
-            occurred_at="2000-01-01T12:00:00Z", link=ReportLink(tid, aid, "progress"))
-        emit_batch(root, facts, require_commit=True)
+    _report_prs(root, [*((task_id, assignment_id, url) for url in [*urls, duplicate, *unsupported]),
+                       (other_id, other_assignment, _PULL + "7")])
 
-    answers = {
-        urls[0]: {"state": "MERGED", "mergedAt": "2000-01-01T12:00:00Z"},
-        urls[1]: {"state": "CLOSED", "mergedAt": None},
-        urls[2]: {"state": "OPEN", "mergedAt": None},
-        urls[3]: OSError("offline"),
+    github.pulls = {  # GitHub finds no fourth one
+        urls[0]: MERGED,
+        urls[1]: CLOSED,
+        urls[2]: OPEN,
         urls[4]: {"state": "CLOSED"},
         urls[5]: {"state": "OPEN", "mergedAt": "inconsistent"},
     }
-    reads = []
-
-    def github(args, *, timeout):
-        verb, view, url, flag, fields = args
-        assert (verb, view, flag, fields) == ("pr", "view", "--json", "state,mergedAt")
-        assert timeout > 0
-        reads.append(url)
-        answer = answers[url]
-        if isinstance(answer, OSError):
-            raise answer
-        return answer
-
-    monkeypatch.setattr(review_queries, "_gh", github)
     result = _call(capsys, root, "task", "show", task_id)
     assert result["command"] == "task.show" and result["error"] is None
-    assert reads == urls
+    assert github.asked == [urls]
     assert result["data"]["task"]["state"] == "active"
     outcomes = result["data"]["pull_requests"]
     assert [item["url"] for item in outcomes] == [*urls, *unsupported]
@@ -642,3 +678,557 @@ def test_task_list_prints_each_event_once_and_keeps_every_fact(active, capsys):
         closers = {item["terminal_event_id"], *(a["terminal_event_id"] for a in item["assignments"])}
         assert shown["events"] == [e for e in everything["events"] if e["task_id"] in held
                                    or e["assignment_id"] in held or e["event_id"] in closers]
+
+
+def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active, monkeypatch, capsys):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    zone = ZoneInfo("America/New_York")
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: zone, raising=False)
+    tasks = {"held": (worker, "2099-01-02T15:00:00Z"), "late": (worker, "2026-09-02T00:00:00Z"),
+             "open_ended": (worker, None), "person": ("actor_person", None), "gone": ("actor_gone", None),
+             "nobody": None, "done": (worker, "2026-09-02T00:00:00Z"), "two": (worker, None)}
+    with sqlite3.connect(db_file(root)) as conn:
+        conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
+                     "VALUES ('actor_person', 'actor', ?, 't', 't')", ("human:al\x1bex",))
+        for name, held in tasks.items():
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            if held:
+                _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+                conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=? WHERE work_item_id=?",
+                             (*held, f"wi_{name}"))
+        _event(conn, "wi_done", "asg_done", "completed", fleet_uid=fleet_uid, actor_uid=worker)
+        # Two bots hold one task at once: the record does not say who has it.
+        _assignment(conn, "asg_two_b", "wi_two", fleet_uid=fleet_uid)
+        conn.execute("UPDATE assignments SET assignee_uid=? WHERE assignment_id='asg_two_b'",
+                     (bindings["bots"][bindings["manager"]],))
+        conn.execute("UPDATE work_items SET title=? WHERE work_item_id='wi_person'", ("Paint\tthe\ndoor",))
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:01Z'")
+
+    def listed(*argv):
+        assert main(["--root", str(root), "task", "list", *argv]) == 0
+        return {line.split("\t")[0]: line for line in capsys.readouterr().out.splitlines()}
+
+    since = "since 2026-08-31 20:00 EDT"
+    unheld = "since —\tdue —\tKeep my title"
+    assert listed("--state", "all") == {
+        "wi_held": f"wi_held\tassigned\tworker\t{since}\tdue 2099-01-02 10:00 EST\tKeep my title",
+        "wi_late": f"wi_late\tassigned\tworker\t{since}\tdue 2026-09-01 20:00 EDT late\tKeep my title",
+        "wi_open_ended": f"wi_open_ended\tassigned\tworker\t{since}\tdue —\tKeep my title",
+        "wi_person": f"wi_person\tassigned\thuman:al\\u001bex\t{since}\tdue —\tPaint\\tthe\\ndoor",
+        "wi_gone": f"wi_gone\tassigned\tactor_gone\t{since}\tdue —\tKeep my title",
+        "wi_nobody": f"wi_nobody\tqueued\tnobody\t{unheld}",
+        "wi_done": f"wi_done\tcompleted\t—\t{unheld}",
+        "wi_two": f"wi_two\tunresolved\tunknown\t{unheld}",
+    }
+    assert set(listed("--bot", "worker", "--state", "assigned")) == {"wi_held", "wi_late", "wi_open_ended"}
+    # A deadline is late, or not, at the moment the list is of.
+    assert listed("--as-of", "2026-09-01T12:00:00Z")["wi_late"].split("\t")[4] == "due 2026-09-01 20:00 EDT"
+
+    def unreadable():
+        raise OSError("no zone file")
+
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", unreadable)
+    assert listed()["wi_held"].split("\t")[3:5] == ["since 2026-09-01 00:00 UTC", "due 2099-01-02 15:00 UTC"]
+
+
+@pytest.mark.parametrize("zone, recorded", [("Europe/Berlin", "9999-12-31T23:59:59Z"),
+                                            ("America/New_York", "0001-01-01T00:00:00Z")])
+def test_a_deadline_the_zone_cannot_write_is_listed_as_recorded(active, monkeypatch, capsys, zone, recorded):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: ZoneInfo(zone))
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, deadline in (("far", recorded), ("near", "2099-01-02T15:00:00Z")):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=? WHERE work_item_id=?",
+                         (worker, deadline, f"wi_{name}"))
+
+    assert main(["--root", str(root), "task", "list"]) == 0
+    due = {line.split("\t")[0]: line.split("\t")[4] for line in capsys.readouterr().out.splitlines()}
+    assert due["wi_far"] == f"due {recorded}" + (" late" if recorded.startswith("0001") else "")
+    assert due["wi_near"].startswith("due 2099-01-02 ")
+    assert main(["--root", str(root), "--json", "task", "list"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["data"]["items"]) == 2
+
+
+@pytest.mark.parametrize("outage", [
+    FileNotFoundError("gh"), subprocess.TimeoutExpired(["gh"], 10), (4, ""), (1, '{"message": "Bad credentials"}'),
+    (1, '{"data": null, "errors": [{"type": "RATE_LIMITED"}]}'), (0, "<html>unavailable</html>"), (0, "[]")],
+    ids=["no gh", "no answer in time", "not signed in", "login refused", "a limit", "not JSON", "another shape"])
+def test_a_pull_request_github_says_nothing_about_reads_unknown(github, outage):
+    from claudlobby.review_queries import fetch_pr_outcomes
+
+    github.pulls, github.outage = {_PULL + "1": MERGED}, outage
+    assert fetch_pr_outcomes([_PULL + "1"]) == [{"url": _PULL + "1", "state": "unknown"}]
+    assert github.asked == [[_PULL + "1"]]
+
+
+def test_pull_requests_are_asked_about_together_with_a_question_for_each_owner(github):
+    """A bot can have another login for each owner, so its gh refuses a call that names several."""
+    from claudlobby import review_queries
+    fetch_pr_outcomes = review_queries.fetch_pr_outcomes
+
+    other = "https://github.com/another/thing/pull/1"
+    links = [_PULL + "1", other, "https://github.com/Example/second.repo/pull/2/files", _PULL + "1#top", _PULL + "3"]
+    github.pulls = {_PULL + "1": MERGED, other: OPEN, "https://github.com/example/second.repo/pull/2": CLOSED}
+    assert [(row["url"], row["state"]) for row in fetch_pr_outcomes(links)] == [
+        (links[0], "merged"), (other, "open"), (links[2], "closed_unmerged"), (links[4], "unknown")]
+    assert github.asked == [[_PULL + "1", "https://github.com/example/second.repo/pull/2", _PULL + "3"], [other]]
+    reader = Path(review_queries.__file__).parent / "_runtime_scripts" / "gh-command.py"
+    assert [subprocess.run([sys.executable, "-S", "-E", "-B", str(reader), "owner", *call], capture_output=True,
+                           text=True, check=True).stdout.strip() for call in github.calls] == ["example", "another"]
+
+    github.asked.clear()
+    many = [f"{_PULL}{number}" for number in range(1, 502)]
+    github.pulls = dict.fromkeys(many, OPEN)
+    assert {row["state"] for row in fetch_pr_outcomes(many)} == {"open"}
+    assert [len(links) for links in github.asked] == [250, 250, 1]
+
+
+def test_the_merged_list_has_the_open_tasks_whose_pull_requests_are_merged(active, github, capsys):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    elsewhere = "https://example.invalid/repo/merge/1"
+    tasks = {  # each task's pull requests
+        "merged": [1], "replaced": [2, 1], "one_still_open": [1, 3], "closed": [2], "gone": [4],
+        "one_gone": [1, 4], "open_and_gone": [3, 4], "elsewhere": [elsewhere], "without": [], "ended": [1]}
+    names = {name: f"wi_{number:032x}" for number, name in enumerate(tasks, start=1)}
+    links = {name: [_PULL + str(pull) if isinstance(pull, int) else pull for pull in pulls]
+             for name, pulls in tasks.items()}
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, task_id in names.items():
+            _task(conn, task_id, fleet_uid=fleet_uid)
+            _assignment(conn, task_id.replace("wi_", "asg_"), task_id, fleet_uid=fleet_uid)
+        conn.execute("UPDATE assignments SET assignee_uid=?", (worker,))
+    _report_prs(root, [(names[name], names[name].replace("wi_", "asg_"), url)
+                       for name, urls in links.items() for url in urls], ended=[names["ended"]])
+    github.pulls = {_PULL + "1": MERGED, _PULL + "2": CLOSED, _PULL + "3": OPEN}
+
+    def listed(*argv):
+        assert main(["--root", str(root), "task", "list", *argv]) == 0
+        return capsys.readouterr().out.splitlines()
+
+    # Without the option nobody asks GitHub, and the answer has the fields it had.
+    plain = {line.split("\t")[0]: line for line in listed()}
+    everything = _call(capsys, root, "task", "list")["data"]
+    assert github.asked == [] and set(plain) == set(names.values()) - {names["ended"]}
+    assert not {"checked", "not_known"} & set(everything)
+
+    line = {name: plain[names[name]] + "\t" for name in names if name != "ended"}
+    merged, closed, gone = f"{_PULL}1 merged", f"{_PULL}2 closed without merging", f"{_PULL}4 unknown"
+    assert listed("--merged") == [
+        line["merged"] + merged,
+        line["replaced"] + f"{closed}, {merged}",
+        "not known\t" + line["gone"] + gone,
+        "not known\t" + line["one_gone"] + f"{merged}, {gone}",
+        "not known\t" + line["elsewhere"] + f"{elsewhere} unknown",
+        "Tasks on this page: 9. With a pull request: 8, of them 2 merged, 3 not merged, 3 not known. "
+        "This is the last page.",
+    ]
+    assert github.asked == [[_PULL + str(number) for number in (1, 2, 3, 4)]]
+
+    data = _call(capsys, root, "task", "list", "--merged")["data"]
+    assert set(data) == {*everything, "checked", "not_known"}
+    as_listed = {item["task_id"]: item for item in everything["items"]}
+    pull = {number: {"url": _PULL + str(number), "state": state}
+            for number, state in ((1, "merged"), (2, "closed_unmerged"), (4, "unknown"))}
+    assert data["items"] == [
+        {**as_listed[names["merged"]], "pull_requests": [pull[1]]},
+        {**as_listed[names["replaced"]], "pull_requests": [pull[2], pull[1]]}]
+    assert {event["task_id"] for event in data["events"]} == {names["merged"], names["replaced"]}
+    assert data["not_known"] == [
+        {"task_id": names[name], "title": "Keep my title", "pull_requests": pulls} for name, pulls in (
+            ("gone", [pull[4]]), ("one_gone", [pull[1], pull[4]]),
+            ("elsewhere", [{"url": elsewhere, "state": "unknown"}]))]
+    assert data["checked"] == {
+        "tasks": 9, "with_pull_requests": 8, "merged": 2, "not_merged": 3, "not_known": 3}
+    assert data["next_cursor"] is None
+
+    # A page of its own is asked about on its own, and says that the list goes on.
+    github.asked.clear()
+    first = _call(capsys, root, "task", "list", "--merged", "--limit", "1")["data"]
+    assert [item["task_id"] for item in first["items"]] == [names["merged"]] and github.asked == [[_PULL + "1"]]
+    assert first["checked"]["tasks"] == 1 and first["next_cursor"]
+    assert listed("--merged", "--limit", "1")[1:] == [
+        "Tasks on this page: 1. With a pull request: 1, of them 1 merged, 0 not merged, 0 not known. "
+        "The list goes on: --cursor continues it.",
+        f"next_cursor: {first['next_cursor']}"]
+    second = listed("--merged", "--limit", "1", "--cursor", first["next_cursor"])
+    assert second[0] == line["replaced"] + f"{closed}, {merged}"
+
+    # GitHub says nothing: that is no "not merged".
+    github.outage = OSError("no network")
+    lines = listed("--merged")
+    assert [text.split("\t")[0] for text in lines[:-1]] == ["not known"] * 8
+    assert "8, of them 0 merged, 0 not merged, 8 not known" in lines[-1]
+
+
+def test_the_merged_list_is_of_todays_open_tasks(active, github, capsys):
+    root, _ = active
+    zone = "2026-09-01T00:00:00Z"
+    for argv, other in ((["--since", zone], "--since"), (["--as-of", zone], "--as-of"),
+                        *((["--state", state], f"--state {state}")
+                          for state in ("completed", "failed", "cancelled", "all"))):
+        refused = _call(capsys, root, "task", "list", "--merged", *argv, expected=2)["error"]
+        assert (refused["code"], refused["message"]) == (
+            "invalid_argument", f"--merged and {other} can't be used together")
+    assert github.asked == []
+    # Nothing to ask about: the page says so.
+    assert main(["--root", str(root), "task", "list", "--merged", "--state", "active"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Tasks on this page: 0. With a pull request: 0. This is the last page."]
+    assert github.asked == []
+
+
+def _report(root, n, task_id, assignment_id, transition, words, at="2026-09-01T10:00:00Z", **also):
+    """Record worker's report *n* on a task, as `assignment progress` and its like record one."""
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
+
+    status = "blocked" if transition in ("returned_blocked", "blocked_waiting") else transition
+    field = "reason" if status in ("blocked", "failed") else "summary"
+    emit_batch(root, encode_report_facts(
+        ReportPayload(status, **{field: words}, **also), fleet="example", sender="bot:example/worker",
+        recipient="bot:example/manager", msg_id=f"msg_{n:032x}",
+        event_ids=(f"ev_{2 * n:032x}", f"ev_{2 * n + 1:032x}"), occurred_at=at,
+        link=ReportLink(task_id, assignment_id, transition)), require_commit=True)
+
+
+def _shown(capsys, root, reference):
+    """The lines `task show` prints for a person."""
+    assert main(["--root", str(root), "task", "show", reference]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def _team_in_new_york(active, monkeypatch):
+    """The made-up team's identities, with times read in New York."""
+    from claudlobby.activation_identity import read_current_identity_bindings
+
+    root, host = active
+    zone = ZoneInfo("America/New_York")
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: zone)
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    return (root, bindings["fleet_uid"], bindings["bots"]["worker"], bindings["manager"],
+            bindings["bots"][bindings["manager"]])
+
+
+def test_task_show_says_who_has_the_task_or_how_it_ended_and_what_was_last_reported(active, monkeypatch, capsys):
+    root, fleet, worker, manager_name, manager = _team_in_new_york(active, monkeypatch)
+    names = ("held", "person", "nobody", "done", "failed", "dropped", "handed", "two", "odd")
+    wi = {name: f"wi_{n:032x}" for n, name in enumerate(names, start=1)}  # a report takes a whole ID
+    asg = {name: f"asg_{n:032x}" for n, name in enumerate(names, start=1)}
+    conn = sqlite3.connect(db_file(root))
+    with conn:
+        conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
+                     "VALUES ('actor_person', 'actor', 'human:alex', 't', 't')")
+        for name in names:
+            _task(conn, wi[name], fleet_uid=fleet)
+            if name != "nobody":
+                _assignment(conn, asg[name], wi[name], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL", (worker,))
+        conn.execute("UPDATE assignments SET expected_by='2099-01-02T15:00:00Z' WHERE assignment_id=?", (asg["held"],))
+        conn.execute("UPDATE assignments SET assignee_uid='actor_person', expected_by='2026-09-02T00:00:00Z' "
+                     "WHERE assignment_id=?", (asg["person"],))
+        _assignment(conn, "asg_two_b", wi["two"], fleet_uid=fleet)
+        _event(conn, wi["odd"], asg["odd"], "accepted", emitter="claudlobby.tasks.v9", fleet_uid=fleet)  # a producer this version does not know
+    _report(root, 1, wi["held"], asg["held"], "progress", "Started")
+    _report(root, 2, wi["done"], asg["done"], "completed", "Done and checked")
+    _report(root, 3, wi["failed"], asg["failed"], "failed", "The data never came")
+    _report(root, 4, wi["dropped"], asg["dropped"], "progress", "Half done")
+    _report(root, 5, wi["handed"], asg["handed"], "returned_blocked", "Cannot keep it")
+    _report(root, 6, wi["held"], asg["held"], "progress", "Waiting for the test data")
+    with conn:
+        _assignment(conn, "asg_next", wi["handed"], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL WHERE assignment_id='asg_next'",
+                     (manager,))
+        ended = _event(conn, wi["dropped"], None, "cancelled", fleet_uid=fleet, actor_uid=manager,
+                       detail=json.dumps({"reason": "Nobody needs it"}))
+        conn.execute("UPDATE events SET occurred_at='2026-09-01T11:00:00Z' WHERE event_id=?", (ended,))
+    conn.close()
+
+    since, at = "since 2026-08-31 20:00 EDT", "2026-09-01 06:00 EDT"
+    expected = {
+        "held": ["active", f"holder\tworker\t{since}\tdue 2099-01-02 10:00 EST",
+                 f"report\t{at}\tworker\tWaiting for the test data"],
+        "person": ["assigned", f"holder\thuman:alex\t{since}\tdue 2026-09-01 20:00 EDT late"],
+        "nobody": ["queued", "holder\tnobody"],
+        "done": ["completed", f"ended\tcompleted\t{at}\tby worker", f"report\t{at}\tworker\tDone and checked"],
+        "failed": ["failed", f"ended\tfailed\t{at}\tby worker", f"report\t{at}\tworker\tThe data never came"],
+        "dropped": ["cancelled", f"ended\tcancelled\t2026-09-01 07:00 EDT\tby {manager_name}\tNobody needs it",
+                    f"report\t{at}\tworker\tHalf done"],
+        "handed": ["assigned", f"holder\t{manager_name}\t{since}\tdue —",
+                   f"report\t{at}\tworker\tCannot keep it"],
+        "two": ["unresolved", "holder\tunknown\t2 assignments are open"],
+        "odd": ["unresolved", "holder\tunknown"],
+    }
+    for name, (state, *lines) in expected.items():
+        assert _shown(capsys, root, wi[name]) == [f"{wi[name]}\t{state}\tKeep my title", *lines], name
+    # `task list` says the same of who holds a task, since when and until when.
+    assert main(["--root", str(root), "task", "list", "--state", "all"]) == 0
+    listed = {line.split("\t")[0]: line.split("\t")[2:5] for line in capsys.readouterr().out.splitlines()}
+    for name in ("held", "person"):
+        assert listed[wi[name]] == expected[name][1].split("\t")[1:], name
+
+
+def test_task_show_puts_the_last_report_into_one_line_of_at_most_280_characters(active, monkeypatch, capsys):
+    from claudlobby.task_state import TASK_EMITTER
+
+    root, fleet, worker, _, _ = _team_in_new_york(active, monkeypatch)
+    words = {"broken": "One\nTwo\x1b[2J\tThree", "long": "x" * 400, "quiet": None, "empty": ""}
+    with sqlite3.connect(db_file(root)) as conn:
+        for n, (name, said) in enumerate(words.items()):
+            _task(conn, f"wi_{name}", fleet_uid=fleet)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet)
+            _event(conn, f"wi_{name}", f"asg_{name}", "progress", emitter=TASK_EMITTER, fleet_uid=fleet,
+                   actor_uid=worker, source_ref=f"report:msg_{n:032x}",
+                   detail=json.dumps({"progress": 10} if said is None else {"summary": said}))
+        conn.execute("UPDATE events SET occurred_at='some day' WHERE work_item_id='wi_quiet'")
+
+    at = "2026-08-31 20:00 EDT"
+    assert {name: _shown(capsys, root, f"wi_{name}")[2] for name in words} == {
+        "broken": f"report\t{at}\tworker\tOne Two\\u001b[2J Three",
+        "long": f"report\t{at}\tworker\t" + "x" * 279 + "…",
+        "quiet": "report\tsome day\tworker\t(result withheld)",
+        "empty": f"report\t{at}\tworker\t",  # an older row can hold no more than that: kept, not withheld
+    }
+    events = _call(capsys, root, "task", "show", "wi_long")["data"]["events"]
+    assert [json.loads(event["detail"])["summary"] for event in events] == ["x" * 400]
+
+
+def test_assignment_show_says_the_task_who_holds_it_or_how_it_ended_and_its_last_report(active, monkeypatch, capsys):
+    root, fleet, worker, manager_name, manager = _team_in_new_york(active, monkeypatch)
+    names = ("held", "person", "blocked", "done", "failed", "dropped", "handed", "later", "returned", "expired",
+             "replaced", "torn", "two")
+    wi = {name: f"wi_{n:032x}" for n, name in enumerate(names, start=1)}  # a report takes a whole ID
+    asg = {name: f"asg_{n:032x}" for n, name in enumerate(names, start=1)}
+    after = {name: f"asg_{100 + n:032x}" for n, name in enumerate(names, start=1)}  # who came next
+    conn = sqlite3.connect(db_file(root))
+
+    def passed_on(name, assignee, assignment=None):
+        """Another assignment of the same task, made at 11:00 UTC with no deadline."""
+        assignment = assignment or after[name]
+        _assignment(conn, assignment, wi[name], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL, occurred_at='2026-09-01T11:00:00Z' "
+                     "WHERE assignment_id=?", (assignee, assignment))
+
+    def ending(name, event, assignment=True, **also):
+        """An ending that no report carries, recorded at 11:00 UTC."""
+        recorded = _event(conn, wi[name], asg[name] if assignment else None, event, fleet_uid=fleet, **also)
+        conn.execute("UPDATE events SET occurred_at='2026-09-01T11:00:00Z' WHERE event_id=?", (recorded,))
+
+    with conn:
+        conn.execute("INSERT INTO identity_registry (uid, kind, alias, first_seen, last_seen) "
+                     "VALUES ('actor_person', 'actor', 'human:alex', 't', 't')")
+        for name in names:
+            _task(conn, wi[name], fleet_uid=fleet)
+            _assignment(conn, asg[name], wi[name], fleet_uid=fleet)
+        conn.execute("UPDATE assignments SET assignee_uid=?, expected_by=NULL", (worker,))
+        conn.execute("UPDATE assignments SET expected_by='2099-01-02T15:00:00Z' WHERE assignment_id=?", (asg["held"],))
+        conn.execute("UPDATE assignments SET assignee_uid='actor_person', expected_by='2026-09-02T00:00:00Z' "
+                     "WHERE assignment_id=?", (asg["person"],))
+        conn.execute("UPDATE work_items SET title=? WHERE work_item_id=?", ("Paint\x1b[2J\nthe door", wi["person"]))
+        _assignment(conn, after["two"], wi["two"], fleet_uid=fleet)
+    _report(root, 1, wi["held"], asg["held"], "progress", "Started")
+    _report(root, 2, wi["blocked"], asg["blocked"], "blocked_waiting", "Waiting for access")
+    _report(root, 3, wi["done"], asg["done"], "completed", "Done and checked")
+    _report(root, 4, wi["failed"], asg["failed"], "failed", "The data never came")
+    _report(root, 5, wi["dropped"], asg["dropped"], "progress", "Half done")
+    _report(root, 6, wi["handed"], asg["handed"], "progress", "First half is in")
+    _report(root, 7, wi["returned"], asg["returned"], "returned_blocked", "I lack the access this needs")
+    _report(root, 8, wi["torn"], asg["torn"], "returned_blocked", "Cannot keep it")
+    _report(root, 9, wi["held"], asg["held"], "progress", "Waiting for the test data")
+    with conn:
+        ending("dropped", "cancelled", assignment=False, actor_uid=manager,
+               detail=json.dumps({"reason": "Nobody needs it"}))
+        for name in ("handed", "later"):
+            ending(name, "reassigned", actor_uid="actor_person", source_ref="request:r",
+                   detail=json.dumps({"reason": "The release\nneeds \x1b[2J worker"}))
+            passed_on(name, manager)
+        ending("expired", "expired", emitter="attention-expiry",
+               detail=json.dumps({"summary": "expired by the attention sweep"}))
+        ending("replaced", "superseded", emitter="dispatch-task")
+        passed_on("torn", manager)
+        passed_on("torn", worker, f"asg_{200:032x}")
+    conn.close()
+    _report(root, 10, wi["handed"], after["handed"], "progress", "The successor's words")
+    _report(root, 11, wi["later"], after["later"], "completed", "Finished by the successor")
+
+    since, at, then = "since 2026-08-31 20:00 EDT", "2026-09-01 06:00 EDT", "2026-09-01 07:00 EDT"
+    held_by = f"held by\tworker\t{since}"
+    reassigned = f"ended\treassigned\t{then}\tby human:alex\tThe release needs \\u001b[2J worker"
+    nothing = "instructions_state\tnone"
+    expected = {
+        "held": ["active", f"holder\tworker\t{since}\tdue 2099-01-02 10:00 EST",
+                 f"report\t{at}\tworker\tWaiting for the test data", nothing],
+        "person": ["assigned", f"holder\thuman:alex\t{since}\tdue 2026-09-01 20:00 EDT late"],
+        "blocked": ["blocked", f"holder\tworker\t{since}\tdue —", f"report\t{at}\tworker\tWaiting for access",
+                    nothing],
+        "done": ["closed", held_by, f"ended\tcompleted\t{at}\tby worker",
+                 f"report\t{at}\tworker\tDone and checked", nothing],
+        "failed": ["closed", held_by, f"ended\tfailed\t{at}\tby worker",
+                   f"report\t{at}\tworker\tThe data never came", nothing],
+        "dropped": ["closed", held_by, f"ended\twithdrawn\t{then}\tby {manager_name}\tNobody needs it",
+                    f"report\t{at}\tworker\tHalf done", nothing],
+        "handed": ["closed", held_by, reassigned, f"holder now\t{manager_name}\tsince {then}\tdue —",
+                   f"report\t{at}\tworker\tFirst half is in", nothing],
+        "later": ["closed", held_by, reassigned, "holder now\t—", nothing],
+        "returned": ["closed", held_by, f"ended\treturned\t{at}\tby worker", "holder now\tnobody",
+                     f"report\t{at}\tworker\tI lack the access this needs", nothing],
+        "expired": ["closed", held_by, f"ended\texpired\t{then}\tby unknown\texpired by the attention sweep",
+                    "holder now\tnobody", nothing],
+        "replaced": ["closed", held_by, f"ended\tsuperseded\t{then}\tby unknown\t(result missing)",
+                     "holder now\tnobody", nothing],
+        "torn": ["closed", held_by, f"ended\treturned\t{at}\tby worker",
+                 "holder now\tunknown\t2 assignments are open", f"report\t{at}\tworker\tCannot keep it", nothing],
+        "two": ["assigned", f"holder\tworker\t{since}\tdue —", nothing],
+    }
+    for name, (state, *lines) in expected.items():
+        title = "Paint\\u001b[2J\\nthe door" if name == "person" else "Keep my title"
+        assert main(["--root", str(root), "assignment", "show", asg[name]]) == 0
+        assert capsys.readouterr().out.splitlines() == [
+            f"{asg[name]}\t{state}\t{wi[name]}", f"task\t{title}", *lines], name
+
+    def not_for_a_program(*args):
+        raise AssertionError("--json built the lines a person reads")
+
+    monkeypatch.setattr("claudlobby.commands.task_read._assignment_lines", not_for_a_program)
+    data = _call(capsys, root, "assignment", "show", asg["handed"])["data"]
+    assert sorted(data) == ["assignment", "config_fingerprint", "delivery", "events", "fleet", "instructions_state",
+                            "manager", "source_revision", "task"]
+    assert data["task"]["title"] == "Keep my title" and data["instructions_state"] == "none"
+    unknown = "asg_" + "f" * 32  # exit statuses stay: 3 for an ID on no record, with and without --json
+    assert _call(capsys, root, "assignment", "show", unknown, expected=3)["error"]["code"] == "not_found"
+    assert main(["--root", str(root), "assignment", "show", unknown]) == 3
+    assert capsys.readouterr().out == ""
+
+
+def test_task_show_keeps_its_first_line_the_prefix_note_the_pull_requests_and_its_json(active, github, monkeypatch,
+                                                                                       capsys):
+    root, fleet, _, _, _ = _team_in_new_york(active, monkeypatch)
+    held = "asg_" + "a" * 32
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, TASK_HEX, fleet_uid=fleet)
+        _assignment(conn, held, TASK_HEX, fleet_uid=fleet)
+    _report(root, 1, TASK_HEX, held, "progress", "Written down", pr_url=_PULL + "1", pr_role="authored")
+    github.pulls = {_PULL + "1": OPEN}
+
+    lines = _shown(capsys, root, "wi_c0ffee11")
+    assert lines[0] == f"{TASK_HEX}\tactive\tKeep my title"
+    assert [line.split("\t")[0] for line in lines[1:]] == [
+        "holder", "report", f"resolved from prefix wi_c0ffee11: {TASK_HEX}", _PULL + "1"]
+    assert lines[-1] == f"{_PULL}1\topen"
+
+    def not_for_a_program(*args):
+        raise AssertionError("--json built the lines a person reads")
+
+    monkeypatch.setattr("claudlobby.commands.task_read._show_lines", not_for_a_program)
+    data = _call(capsys, root, "task", "show", TASK_HEX)["data"]
+    assert set(data) >= {"fleet", "manager", "task", "events", "pull_requests"}
+    assert data["task"]["task_id"] == TASK_HEX and len(data["events"]) == 1
+
+
+
+def _listed(capsys, root, *argv):
+    """The lines `task list` prints for a person."""
+    assert main(["--root", str(root), "task", "list", *argv]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def _example(active):
+    """The made-up fleet's uid and its worker's."""
+    from claudlobby.activation_identity import read_current_identity_bindings
+
+    root, host = active
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    return root, bindings["fleet_uid"], bindings["bots"]["worker"]
+
+
+SINCE = ("--state", "completed", "--since", "2026-09-11T00:00:00+02:00")
+
+
+def test_an_empty_task_list_says_that_there_is_none_and_of_what(active, capsys):
+    root, _, _ = _example(active)
+
+    assert _listed(capsys, root) == ["No open tasks in fleet example."]
+    assert _listed(capsys, root, "--state", "open") == ["No open tasks in fleet example."]
+    assert _listed(capsys, root, "--state", "all") == ["No task in fleet example matches --state all."]
+    assert _listed(capsys, root, "--bot", "worker") == ["No open task in fleet example matches --bot worker."]
+    assert _listed(capsys, root, "--state", "blocked", "--bot", "worker") == [
+        "No task in fleet example matches --state blocked --bot worker."]
+    assert _listed(capsys, root, *SINCE) == [
+        "No task in fleet example matches --state completed --since 2026-09-11T00:00:00+02:00."]
+    assert _listed(capsys, root, *SINCE, "--bot", "worker") == [
+        "No task in fleet example matches --state completed --bot worker --since 2026-09-11T00:00:00+02:00."]
+    with sqlite3.connect(db_file(root)) as conn:  # as-of needs a record that says when it starts
+        conn.execute("INSERT INTO ingest_ledger (event_id, family, ingested_at) VALUES ('ledger_start', 'events', "
+                     "'2026-09-01T00:00:00Z')")
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:00Z'")
+    moment = datetime.now(timezone.utc).isoformat()
+    assert _listed(capsys, root, "--as-of", moment) == [f"No open task in fleet example matches --as-of {moment}."]
+
+
+def test_an_empty_later_page_says_that_there_is_no_further_task(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+    with conn:
+        for name in ("first", "second"):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+    page = _call(capsys, root, "task", "list", "--limit", "1")["data"]
+    [rest] = {"wi_first", "wi_second"} - {item["task_id"] for item in page["items"]}
+    with conn:  # it ends between the two reads
+        _assignment(conn, "asg_rest", rest, fleet_uid=fleet_uid)
+        _event(conn, rest, "asg_rest", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps({"summary": "Done."}))
+
+    assert _listed(capsys, root, "--limit", "1", "--cursor", page["next_cursor"]) == [
+        "No further open task in fleet example."]
+
+
+def test_an_empty_task_list_claims_no_none_where_a_part_could_not_be_read(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+
+    def unjudged(name):
+        """A finish written by a version nobody knows: the task's state can't be told."""
+        with conn:
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            _event(conn, f"wi_{name}", f"asg_{name}", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+                   detail=json.dumps({"summary": "Done."}))
+            conn.execute("UPDATE events SET emitter='claudlobby.tasks.v9', occurred_at='2026-09-12T08:00:00+00:00' "
+                         "WHERE work_item_id=?", (f"wi_{name}",))
+
+    unjudged("one")
+    assert len(_call(capsys, root, "task", "list")["data"]["issues"]) == 1
+    assert _listed(capsys, root) == ["No open tasks in fleet example. The record also has 1 issue (--json)."]
+    assert _call(capsys, root, "task", "list", *SINCE)["data"]["unread"] == ["example"]
+    assert _listed(capsys, root, *SINCE) == [
+        "Some of this team's tasks could not be read, so more may have ended than are listed."]
+    unjudged("two")
+    assert _listed(capsys, root, "--state", "blocked") == [
+        "No task in fleet example matches --state blocked. The record also has 2 issues (--json)."]
+
+
+def test_an_empty_task_list_prints_the_json_and_exit_status_it_did(active, capsys):
+    root, _, _ = _example(active)
+
+    assert main(["--root", str(root), "--json", "task", "list"]) == 0
+    out = capsys.readouterr().out
+    result = json.loads(out)
+    data = result["data"]
+    assert out == json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n"
+    assert {key: result[key] for key in ("command", "error", "ok", "request_id", "schema_version")} == {
+        "command": "task.list", "error": None, "ok": True, "request_id": None, "schema_version": 1}
+    assert sorted(data) == ["bot", "config_fingerprint", "events", "fleet", "issues", "items", "manager",
+                            "next_cursor", "source_revision"]
+    assert (data["bot"], data["events"], data["fleet"], data["issues"], data["items"], data["next_cursor"]) == (
+        None, [], "example", [], [], None)
+    assert not any(word in out for word in ("No open", "No task", "matches"))

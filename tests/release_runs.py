@@ -19,7 +19,6 @@ The branch has a history of its own, one commit for each change, and no other fi
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -31,7 +30,6 @@ from tests.main_runs import GitHub  # noqa: E402
 
 CONTEXT = "release tests"
 WRITER = "github-actions[bot]"  # the workflow's own token
-FRESH = timedelta(hours=12)
 FIRST = "de2903e1d15d5f24c893805e2d9123abd0c8815a"  # main has today's parts since this merge (#3780)
 BRANCH, FILE = "tested", "version"
 NIGHTLY_LABEL = "nightly-macos"
@@ -54,7 +52,7 @@ def _going(hub, commit, nightly, own_id, attempt):
             yield run
 
 
-def decide(hub, commit, nightly, own_id, attempt, now):
+def decide(hub, commit, nightly, own_id, attempt):
     """(whether to run the tests, why)."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise Refused("Give the full 40-character id of the commit, in small letters.")
@@ -68,14 +66,12 @@ def decide(hub, commit, nightly, own_id, attempt, now):
         return False, f"A run of this commit is going: {run['html_url']}"
     status = hub.release_status(commit)
     if status and status["state"] == "success":
-        passed = datetime.fromisoformat(status["created_at"].replace("Z", "+00:00"))
-        if not nightly or now - passed < FRESH:
-            return False, f"This commit already passed: {status['target_url']}"
+        return False, f"This commit already passed: {status['target_url']}"
     return True, f"Testing {commit}."
 
 
-def check(hub, commit, nightly, own_id, attempt, link, now):
-    run, why = decide(hub, commit, nightly, own_id, attempt, now)
+def check(hub, commit, nightly, own_id, attempt, link):
+    run, why = decide(hub, commit, nightly, own_id, attempt)
     print(why)
     # A pending one can be left from a run that died, with that run's link.
     if run and (hub.release_status(commit) or {"state": "pending"})["state"] == "pending":
@@ -170,8 +166,7 @@ def main(argv):
         result(hub, commit, nightly, env["CHECKED"] == "true", passed, own_id, link)
         return 0
     try:
-        run = check(hub, commit, nightly, own_id, int(env["GITHUB_RUN_ATTEMPT"]), link,
-                    datetime.now(timezone.utc))
+        run = check(hub, commit, nightly, own_id, int(env["GITHUB_RUN_ATTEMPT"]), link)
     except Refused as error:
         print(f"::error::{error}")
         return 1

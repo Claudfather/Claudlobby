@@ -361,6 +361,12 @@ RECEIPT_HISTORY_SQL = (
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
 )
 
+# Selects a row where the message of the outer `communications` row has its receipt, matched as below.
+MESSAGE_RECEIVED_SQL = (
+    "SELECT 1" + _RECEIPT_PARTIES_SQL + " JOIN events e ON e.msg_id=c.msg_id AND" + _RECEIPT_MATCH_SQL
+    + " WHERE c.msg_id=communications.msg_id"
+)
+
 DELIVERY_STATUS_SQL = (
     "SELECT c.msg_id AS msg_id, s.wire_bytes AS wire_bytes,"
     " r.received_bytes AS received_bytes,"

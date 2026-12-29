@@ -1533,7 +1533,7 @@ def _published_settings(case, previous=None):
 
 def _next_settings(case, current, record, previous):
     basis = config_staging._publication_basis(
-        case.package.installation, current, record, restart_notice_enrolled=True)
+        case.package.installation, current, record, restart_notice_enrolled=True, package=case.package)
     shutil.rmtree(previous.directory)
     target = replace(case.package, source_revision="b" * 40)
     return config_staging.render_git_configuration(
@@ -1580,7 +1580,7 @@ def test_software_update_uses_published_declarations(staging_case, monkeypatch, 
     from claudlobby.active_config import publish_current_config
     publish_current_config(candidate, installation=case.package.installation, expected_previous=current["fingerprint"])
     assert config_staging._publication_basis(case.package.installation, candidate, record,
-                                             restart_notice_enrolled=True)["publication"] == candidate["fingerprint"]
+                                             restart_notice_enrolled=True, package=case.package)["publication"] == candidate["fingerprint"]
     source.write_text(pending + "# later save\n")
     with pytest.raises(ConfigInputChanged, match="input changed"):
         plan.check_fresh()
@@ -1618,7 +1618,7 @@ def test_software_update_binds_mount_destination(staging_case, retarget):
     if link.is_symlink():
         alias.unlink()
         alias.symlink_to(second if retarget == "before" else case.root)
-        reason = "outputs changed" if retarget == "before" else "outputs unknown"
+        reason = "inputs changed" if retarget == "before" else "outputs unknown"
         with pytest.raises(ConfigInputChanged, match=reason):
             _next_settings(case, current, record, previous)
         assert link.readlink() == alias
@@ -1672,8 +1672,8 @@ def test_software_update_after_mount_removal(staging_case, unexpected):
 
 
 @pytest.mark.parametrize("change, category", [
-    ("default", "outputs changed"), ("policy", "inputs changed"), ("mode", "inputs changed"),
-    ("switch", "switches changed"), ("withdrawn", "outputs changed"), ("notice", "restart notice"),
+    ("policy", "inputs changed"), ("mode", "inputs changed"),
+    ("switch", "switches changed"), ("withdrawn", "launch unknown"), ("notice", "restart notice"),
     ("access", "inputs changed"), ("symlink", "declaration path"), ("new team", "omits local"),
     ("sync", "input changed")])
 def test_software_update_requires_equal_settings(staging_case, monkeypatch, change, category):
@@ -1683,9 +1683,7 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
     source = paths.fleet_yaml
     source.write_text(source.read_text().replace("primary-worker:\n", "primary-worker:\n      model: haiku\n"))
     rule = paths.overlay_library / "expertise/stage-role.md"
-    if change == "default":
-        monkeypatch.setattr(config, "DEFAULT_AUTO_COMPACT_WINDOW", 600000)
-    elif change == "policy":
+    if change == "policy":
         rule.write_text(rule.read_text() + "Changed under the same name.\n")
     elif change == "mode":
         rule.chmod(0o750)
@@ -1718,6 +1716,14 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
         _next_settings(case, current, record, previous)
     assert not previous.directory.exists()
     assert source.read_bytes() == pending + (b"# saved during render\n" if change == "sync" else b"")
+
+
+def test_software_update_takes_what_only_the_version_changes_in_the_generated_files(staging_case, monkeypatch):
+    case = staging_case
+    previous, current, record = _published_settings(case)
+    monkeypatch.setattr(config, "DEFAULT_AUTO_COMPACT_WINDOW", 600000)
+    before, after = previous.effects["settings_proof"], _next_settings(case, current, record, previous).effects["settings_proof"]
+    assert {key for key in before if before[key] != after[key]} == {"outputs"}
 
 
 @pytest.mark.parametrize("pinned", [False, True])
@@ -1775,7 +1781,7 @@ print(render_git_configuration([path], revision=package.source_revision,
         return read_rendered(case.root, fingerprint.strip())
 
     previous, current, record = _published_settings(case, render(installation.source))
-    basis = config_staging._publication_basis(installation, current, record, restart_notice_enrolled=True)
+    basis = config_staging._publication_basis(installation, current, record, restart_notice_enrolled=True, package=case.package)
     shutil.rmtree(previous.directory)
     checkout = shutil.copytree(installation.source, tmp_path / "candidate")
     command = checkout / "claudlobby/commands/host_update.py"
@@ -1810,7 +1816,7 @@ def test_software_update_requires_the_exact_committed_render(staging_case):
 
     def check(enrolled=True):
         return config_staging._publication_basis(case.package.installation, current, record,
-                                                 restart_notice_enrolled=enrolled)
+                                                 restart_notice_enrolled=enrolled, package=case.package)
 
     request = record["request_id"]
     record["request_id"] = "missing"

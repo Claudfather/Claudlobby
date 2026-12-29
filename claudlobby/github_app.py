@@ -1,7 +1,10 @@
 """What GitHub says of a GitHub App, asked with the App's own number and key (#3403): its name, the accounts that it is
 installed on, and what it may do and reach there. So nobody has to look up more than those two.
 
-Reads only, and keeps nothing. The requests, their limits and what an answer without success means are those of the key check
+And what it takes to have a new one made: whose account it is for (``whose``), the page at GitHub and what stands in its form
+(``to_make``), and the number and the key of the App that a person confirmed there (``take``).
+
+Keeps nothing. The requests, their limits and what an answer without success means are those of the key check
 (``key_checks``). What GitHub sends is checked for its form before it is shown or saved.
 """
 
@@ -12,6 +15,7 @@ from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import hashlib
 import re
+from secrets import token_hex
 import time
 from typing import Any, Iterator
 from urllib.parse import quote
@@ -32,6 +36,10 @@ NEEDS = {
 _LEVELS = ("read", "write", "admin")
 _ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}/[A-Za-z0-9._-]{1,100}")
+#: What GitHub sends the browser back with, once the person confirmed.
+_CODE = re.compile(r"[A-Za-z0-9_-]{1,200}")
+#: How long an App's name can be there.
+_NAME = 34
 _PAGE = 100
 #: By how many seconds this computer's clock can be behind GitHub's, or ahead of it, before GitHub takes no signature made here
 #: (``app_jwt``).
@@ -72,10 +80,16 @@ class App:
     name: str  # as in its address at GitHub, which is what its commits and posts are signed with
     owner: str
     installations: tuple[Installation, ...]
+    of_an_organization: bool = False
 
     @property
     def install_page(self) -> str:
         return f"https://github.com/apps/{self.name}/installations/new"
+
+    @property
+    def page(self) -> str:
+        """Where its owner changes or deletes it."""
+        return f"https://github.com/{_settings(self.owner, self.of_an_organization)}/apps/{self.name}"
 
 
 @dataclass(frozen=True)
@@ -97,7 +111,7 @@ def look_up(session, number: str, key: str) -> App:
     return App(number, _form(_GITHUB_APP_SLUG_RE, said.get("slug")), _account(account), tuple(
         Installation(str(_of(one, "id", int)), _account(_of(one, "account", dict)), _of(one, "permissions", dict, empty=True),
                      one.get("suspended_at") is not None)
-        for one in _pages(session, "/app/installations", jwt)))
+        for one in _pages(session, "/app/installations", jwt)), account.get("type") == "Organization")
 
 
 def reach(session, app: App, installation: Installation, key: str) -> Reach:
@@ -114,6 +128,49 @@ def reach(session, app: App, installation: Installation, key: str) -> Reach:
     return Reach(_of(user, "id", int), names)
 
 
+def whose(session, name: str) -> tuple[str, str | None]:
+    """The account called ``name``, as GitHub writes it, and whether it is a "person" or an "organization", or None where GitHub
+    doesn't say. The one question that is asked without a key."""
+    if not _ACCOUNT.fullmatch(name):
+        raise NotTold("that is no name of an account at GitHub")
+    reply = session.fetch("GET", f"{session.endpoints.github}/users/{name}", _github_headers())
+    said = reply.json()
+    if not isinstance(said, dict) or reply.status not in (200, 404):
+        return name, None
+    if reply.status == 404:
+        raise NotTold(f"GitHub knows no account called {name}")
+    return _account(said), {"User": "person", "Organization": "organization"}.get(str(said.get("type")))
+
+
+def to_make(team: str, account: str, *, of_an_organization: bool, workflows: bool) -> tuple[str, dict]:
+    """GitHub's page to make an App of ``account`` on, and what its form is sent: an App for that account alone, which GitHub
+    calls nowhere, with what bots' work needs and nothing else. The person can change the name there. No two at GitHub have
+    the same, so this one has something at its end that hardly any other has."""
+    permissions = {name: least for name, (_title, least, _why) in NEEDS.items()} | {"metadata": "read"}
+    return f"https://github.com/{_settings(account, of_an_organization)}/apps/new", {
+        "name": f"{team[:_NAME - len('-bots-0000')]}-bots-{token_hex(2)}", "url": f"https://github.com/{account}",
+        "description": f"What the bots of the team {team} work as.", "public": False,
+        "default_permissions": permissions | ({"workflows": "write"} if workflows else {})}
+
+
+def take(session, code: str) -> tuple[str, str]:
+    """The number and the key of the App that a person just confirmed, for the ``code`` that GitHub sent them back with. It gives
+    both only this once. Two more secrets come along, for what no App here does, and go nowhere."""
+    session.hold(_form(_CODE, code))
+    said = _json(session, session.fetch("POST", f"{session.endpoints.github}/app-manifests/{code}/conversions",
+                                        _github_headers()))
+    session.hold(*(one for name in ("pem", "client_secret", "webhook_secret") if isinstance(one := said.get(name), str)))
+    number, key = str(_of(said, "id", int)), _of(said, "pem", str)
+    _public, failed = _openssl(["pkey", "-pubout"], key.encode(), "that key")
+    if failed is not None and failed.result == "rejected":  # one that can't be tried just now is kept: there is no second
+        raise _odd()
+    return number, key
+
+
+def _settings(account: str, of_an_organization: bool) -> str:
+    return f"organizations/{account}/settings" if of_an_organization else "settings"
+
+
 def _signed(session, number: str, key: str) -> str:
     jwt, failed = app_jwt(session, number, key, "that file")
     if failed is not None:
@@ -127,7 +184,7 @@ def _refused(reply, number: str, key: str) -> NotTold:
     """GitHub's 401 has one text for every cause but the clock, which its answer tells."""
     if minutes := _clock_is_off(reply):
         return NotTold(f"this computer's clock is about {abs(minutes)} min {'ahead of' if minutes > 0 else 'behind'} GitHub's, "
-                       "and GitHub takes no signature with such a time", "Set the clock, then run the command again")
+                       "and GitHub takes no signature with such a time", "Set the clock, then try again")
     public, _failed = _openssl(["pkey", "-pubout", "-outform", "DER"], key.encode(), "that file")
     print_ = base64.b64encode(hashlib.sha256(public).digest()).decode()
     return NotTold(

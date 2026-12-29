@@ -10,6 +10,7 @@ A match says nothing about the remaining settings.
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -270,8 +271,17 @@ def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
 _CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "connectors", "inputs", "outputs")
 
 
+#: The way on for a person when a software update stops because a setting would change with the version.
+TAKE_THE_VERSION = ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
+                    "go in before it, with claudlobby config apply.")
+
+
 def compare_settings(before, after, *, require_same=False):
-    """Only complete proof in both revisions can establish equality."""
+    """Only complete proof in both revisions can establish equality.
+
+    ``require_same`` lets the generated files differ: with every setting the same, only the later version's own texts
+    can have changed them.
+    """
     def valid(proof):
         return isinstance(proof, dict) and set(proof) == set(_CATEGORIES)
 
@@ -282,22 +292,60 @@ def compare_settings(before, after, *, require_same=False):
         else:
             result[key] = "same" if before[key] == after[key] else "changed"
     if require_same:
-        differences = [f"{key} {state}" for key, state in result.items() if state != "same"]
+        differences = [f"{key} {state}" for key, state in result.items()
+                       if state != "same" and (key, state) != ("outputs", "changed")]
         if differences:
-            raise ConfigInputChanged("cannot preserve published settings: " + ", ".join(differences))
+            raise ConfigInputChanged(f"cannot preserve published settings: {', '.join(differences)}. {TAKE_THE_VERSION}")
     return result
 
 
-def _connector_digest(paths, manifests):
+def _proven(group, choices, rows, gaps):
+    """A group's digest, or None when it has choices that nothing here can compare. Those are named in ``gaps`` (the
+    render's `settings_gaps`): the bot, the setting, a digest of what is declared, and what the review says of it."""
+    whole = _digest(_json(choices))
+    if not rows:
+        return whole
+    gaps[group] = {"whole": whole, "rows": rows}
+    return None
+
+
+def named_proof(proof, gaps):
+    """A proof in which a group with named gaps stands for all of its choices, those included. It tells whether an
+    edit touched them. It never proves that another version reads them alike."""
+    return {key: value or gaps.get(key, {}).get("whole") for key, value in (proof or {}).items()}
+
+
+def _where(path, root):
+    """A file as the review names it: from the data folder on, or whole where the team's folder is kept elsewhere."""
+    path = Path(path)
+    return str(path.relative_to(root) if path.is_relative_to(root) else path)
+
+
+def open_settings(rendered, basis):
+    """What a settings review cannot compare, each with whether the settings now in use have it already."""
+    rows = []
+    for group, found in rendered.effects.get("settings_gaps", {}).items():
+        published = basis.get("gaps", {}).get(group, {}).get("rows", [])
+        for row in found["rows"]:
+            fleet, _, bot = row[0].partition("/")
+            manifest = _where(rendered.effects["fleet_manifests"][fleet], rendered.data_root)
+            rows.append({"fleet": fleet, "bot": bot, "setting": row[1], "file": manifest,
+                         "state": "published" if row[:3] in [was[:3] for was in published] else "new", **row[3]})
+    return rows
+
+
+def _connector_digest(paths, manifests, gaps, known=(), own=None):
     """Ask the actual launcher about the staged entries without warming a copy.
 
     A fallback to PATH or a package manager cannot prove which copy will run.
     The composed manifest separately binds the fallback, wrapper and key names.
+    A gap in ``known`` stays one: its copy can arrive after the review named it.
+    ``own`` gives the file of each server that comes from a team's own library.
     """
     from . import mcp_direct
     from .mcp_grammar import grammar
 
-    choices = {}
+    choices, rows = {}, []
     try:
         for owner, content in manifests:
             servers = json.loads(content, object_pairs_hook=unique_object)["mcpServers"]
@@ -312,14 +360,20 @@ def _connector_digest(paths, manifests):
                     return None
                 choice = launch.resolve(entry.command, entry.args, paths.root, grammar(paths), entry.binary,
                                         as_of=entry.as_of)
-                if choice.how != "pinned":
-                    return None
+                if choice.how != "pinned" or [owner, f"connector {name}"] in known:
+                    declared = [entry.command, list(entry.args), entry.as_of, entry.binary]
+                    says = {"copy_missing": True} if choice.how in launch.COPY_ROOTS and choice.reason in launch.WARM_FIXES else {}
+                    if file := (own or {}).get((owner, name)):
+                        says.update(own_program=True, file=file)
+                    rows.append([owner, f"connector {name}", _digest(_json(declared)), says])
+                    choices.setdefault(owner, {})[name] = declared
+                    continue
                 # Resolve the actual entry and interpreter, including a uv environment's Python link.
                 origins = [str(Path(path).resolve(strict=True)) for path in choice.argv[:2] if Path(path).is_absolute()]
                 if not origins:
                     return None
                 choices.setdefault(owner, {})[name] = [choice.how, choice.spec, entry.as_of, origins]
-        return _digest(_json(choices))
+        return _proven("connectors", choices, rows, gaps)
     except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
         return None
 
@@ -331,26 +385,45 @@ def verify_connector_selection(rendered, package):
     targets = {row.target: row for row in rendered.changes}
     files = ((owner, rendered.content(targets[str(Path(paths[0]) / ".mcp.json")]))
              for owner, paths in rendered.effects["bot_paths"].items())
-    choice = _connector_digest(Paths(rendered.data_root, package=package), files)
+    reviewed, gaps = rendered.effects.get("settings_gaps", {}), {}
+    known = [row[:2] for row in reviewed.get("connectors", {}).get("rows", [])]
+    choice = named_proof({"connectors": _connector_digest(Paths(rendered.data_root, package=package), files, gaps, known)}, gaps)
     if (package.installation is None or package.installation.data_root != rendered.data_root
-            or package.source_revision != rendered.revision or choice is None
-            or choice != rendered.effects.get("settings_proof", {}).get("connectors")):
+            or package.source_revision != rendered.revision or choice["connectors"] is None
+            or choice["connectors"] != named_proof(rendered.effects.get("settings_proof"), reviewed).get("connectors")):
         raise ConfigInputChanged("connector launch selection changed or is unknown")
 
 
-def _launch_digest(contexts, content):
-    """Bind the actual emitted selector words, rejecting ambiguous shell overrides."""
-    launches = {}
+def _plain_word(word):
+    return _literal_word(word) and not word.startswith("-")
+
+
+def _launch_gaps(bot):
+    """The settings of a bot whose effect on its start cannot be read here, each with its value."""
+    return {key: value for key, value, unread in (
+        ("agent_cli", bot.agent_cli, bot.agent_cli != "claude"),
+        ("extra_flags", bot.extra_flags, bot.extra_flags not in ([], ["--verbose"])),
+        ("model", bot.model, bot.model and (bot.model == "default" or not is_known_model(bot.model))),
+        ("channels", bot.channels, not all(map(_plain_word, bot.channels)))) if unread}
+
+
+def _launch_digest(contexts, content, gaps):
+    """Bind the actual emitted selector words, rejecting ambiguous shell overrides and naming what cannot be read."""
+    launches, rows = {}, []
     for context in contexts:
         for name, bot in context.fleet.bots.items():
-            if (bot.agent_cli != "claude" or bot.extra_flags or "CLAUDE_FLAGS" in bot.env
-                    or "CLAUDE_FLAGS" in bot.secret_files
-                    or bot.model and (bot.model == "default" or not is_known_model(bot.model))
+            if ("CLAUDE_FLAGS" in bot.env or "CLAUDE_FLAGS" in bot.secret_files
                     or bot.effort and bot.effort not in KNOWN_EFFORTS
-                    or bot.permission_mode and bot.permission_mode not in VALID_PERMISSION_MODES
-                    or any(not _literal_word(ch) or ch.startswith("-") for ch in bot.channels)):
+                    or bot.permission_mode and bot.permission_mode not in VALID_PERMISSION_MODES):
                 return None
-            flags = _claude_flags(bot)
+            flags, unread, who = _claude_flags(bot), _launch_gaps(bot), f"{context.fleet.name}/{name}"
+            if unread:  # the review compares this bot's other settings one by one
+                # An unknown name is one word. Anything else can carry flags to the bot's start.
+                rows += [[who, setting, _digest(_json(value)),
+                          {"can_change_start": True} if setting != "model" or not _plain_word(value) else {}]
+                         for setting, value in unread.items()]
+                launches[who] = [flags, unread]
+                continue
             if any(not _literal_word(word) for flag in flags for word in flag.split(" ")):
                 return None
             selectors = [flag.partition(" ")[0] for flag in flags]
@@ -363,14 +436,31 @@ def _launch_digest(contexts, content):
             if [line for line in lines if line.startswith("CLAUDE_FLAGS=")] != [
                     "CLAUDE_FLAGS=" + shlex.quote(" ".join(flags))]:
                 return None
-            launches[f"{context.fleet.name}/{name}"] = [
+            launches[who] = [
                 bot.agent_cli, flags, bot.account, bot.permissions, asdict(bot.tool_permissions),
                 sorted(bot.env), bot.secret_files, bot.credential_sources, bot.git_credentials]
-    return _digest(_json(launches))
+    return _proven("launch", launches, rows, gaps)
+
+
+def account_settings_digest(rendered, package):
+    """Bind each bot to its selected account and frozen policy, including older renders."""
+    from .active_config import context_from_plan
+    from .composer import account_settings_path
+
+    accounts = {}
+    for fleet in rendered.fleets:
+        context = context_from_plan(rendered, fleet, package=package)
+        for name, bot in context.fleet.bots.items():
+            path = os.path.abspath(account_settings_path(bot, context.fleet, context.paths))
+            if path not in rendered.inputs:
+                raise PlanError("the selected account policy is not in the render")
+            accounts[f"{fleet}/{name}"] = [path, rendered.inputs[path]]
+    return _digest(_json(accounts))
 
 
 def _input_digest(builder, package, declarations):
-    """Only paths inside this renderer's package have request-specific roots."""
+    """What a render finds outside its own package, whose files change with every version. Where a mount leads
+    belongs to the computer too."""
     root = Path(config.__file__).resolve().parents[1]
     if (package.system_yaml != root / "claudlobby/system.yaml" or package.library != root / "library"
             or package.templates != root / "templates" or package.native != root / "claudlobby/_runtime_scripts"):
@@ -390,15 +480,9 @@ def _input_digest(builder, package, declarations):
         if Path(path).is_relative_to(root):
             if state["resolved"] != path:
                 return None
-            if Path(path) == package.system_yaml:
-                # This package's defaults have their own resolved comparisons below.
-                if state["node"]["kind"] != "file":
-                    return None
-                continue
-            path = str(Path(path).relative_to(root))
-            state = dict(state, resolved=path)
+            continue
         external[path] = [observed["follow_links"], state]
-    return _digest(_json(external))
+    return _digest(_json([external, builder.effects.get("mount_sources", {})]))
 
 
 def _output_digest(builder, contexts, package, content):
@@ -446,6 +530,7 @@ def _output_digest(builder, contexts, package, content):
 
 def settings_proof(builder, contexts, package, host_jobs, tier_order):
     """Private category digests bound by the render fingerprint. No environment values."""
+    from .connectors import wired
     from .paths import Paths
     from .switches import SWITCHES
 
@@ -457,7 +542,7 @@ def settings_proof(builder, contexts, package, host_jobs, tier_order):
         return builder.contents[builder.changes[str(path)].after["sha256"]]
 
     owners, jobs = {}, {}
-    proof = dict.fromkeys(_CATEGORIES)
+    proof, gaps = dict.fromkeys(_CATEGORIES), {}
     try:
         for context in contexts:
             fleet = context.fleet
@@ -472,14 +557,19 @@ def settings_proof(builder, contexts, package, host_jobs, tier_order):
         rules = [(row.key, row.polarity, row.carrier, row.env, row.job, row.config) for row in SWITCHES]
         proof["declarations"] = _digest(_json(sources))
         proof["owners"] = _digest(_json([owners, effects["bot_paths"]]))
-        proof["launch"] = _launch_digest(contexts, content)
+        proof["launch"] = _launch_digest(contexts, content, gaps)
         proof["schedules"] = _digest(_json([jobs, host_jobs, config.load_host_boot()]))
         proof["switches"] = _digest(_json([effects["switches"], rules, tier_order]))
-        proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files)
+        own = {(f"{context.fleet.name}/{name}", entry.output_name(instance)): _where(server.path, builder.root)
+               for context in contexts for name, bot in context.fleet.bots.items()
+               for entry, server in wired(context.paths, bot.connectors) if not server.shipped for instance in entry.instances}
+        proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files, gaps, own=own)
         proof["inputs"] = _input_digest(builder, package, declarations)
         proof["outputs"] = _output_digest(builder, contexts, package, content)
     except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
         # An unsupported historical or authored configuration is never a basis
         # for automatic selection. Its ordinary validation contract is unchanged.
         pass
+    if gaps:
+        effects["settings_gaps"] = gaps
     return proof

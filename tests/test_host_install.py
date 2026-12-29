@@ -214,7 +214,7 @@ def test_actual_owned_child_timeout_drains_and_keeps_canonical_lock_until_exit(t
     module = payload(); lockpath = tmp_path / "preparation.lock"
     lock = module.lock_open(lockpath, True, True)
     ready = tmp_path / "ready"
-    runner = module.Runner(time.monotonic() + 4.4, (lock,))
+    runner = module.Runner(time.monotonic() + 64, (lock,))
     outcomes = []
     def work():
         try:
@@ -222,12 +222,13 @@ def test_actual_owned_child_timeout_drains_and_keeps_canonical_lock_until_exit(t
         except module.Refusal:
             outcomes.append("timed-out")
     thread = threading.Thread(target=work); thread.start()
-    until = time.monotonic() + 2
-    while not ready.exists() and time.monotonic() < until: time.sleep(0.01)
+    while not ready.exists() and thread.is_alive(): time.sleep(0.01)
     assert ready.exists()
     os.close(lock)
     with pytest.raises(module.Refusal) as error: module.lock_open(lockpath, False, True)
     assert error.value.state == "busy"
+    # The time runs out only now: counted from the start, a slow computer spent it before the child was ready.
+    runner.deadline = time.monotonic() + 4  # the runner keeps these four seconds for its own clean-up
     thread.join(5)
     assert not thread.is_alive() and outcomes == ["timed-out"] and runner.drained and not runner.active
     descriptor = module.lock_open(lockpath, False, True); os.close(descriptor)
@@ -2076,7 +2077,7 @@ def _rewrite(home, record, **changes):
 
 @pytest.mark.parametrize("case", ["stale", "current", "not_started", "untouched", "other_target", "health_errors",
                                   "undispatched_other", "preview_same_target", "addition", "not_forward",
-                                  "raced_preview", "refused"])
+                                  "raced_preview", "edits_pending", "refused"])
 def test_update_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
     setup = {"not_started": "in_use", "untouched": "untouched"}.get(case, "started")
@@ -2108,17 +2109,20 @@ def test_update_refuses_by_name(tmp_path, local_install_source, case):
         # Nothing on disk when the script read; under its lock the updater found a
         # Preview for this target and refused it (exit 7) before any dispatch.
         expected = "update_in_progress"
+    elif case == "edits_pending":
+        expected = "edits_pending"
     else:
         later, expected, exit_code = "c" * 40, "unavailable", 6
     path = family / "data/state/update.json"
     before = path.read_bytes() if path.exists() else None
     result, answer, children = invoke_update(tmp_path, home, "update", update_frame(
         expected_installed_revision=shown, target_revision=later),
-        {"apply": [7 if case == "raced_preview" else 6, ""]})
+        {"apply": [{"raced_preview": 7, "edits_pending": 10}.get(case, 6), ""]})
     assert (result.returncode, answer) == (exit_code, {"schema_version": 1, "operation": "host-update-v1",
                                                        "state": "refused" if exit_code == 4 else "unavailable",
                                                        "code": expected}), answer
-    assert len(_launched(children, "apply")) == (1 if case in {"not_forward", "raced_preview", "refused"} else 0)
+    assert len(_launched(children, "apply")) == (
+        1 if case in {"not_forward", "raced_preview", "edits_pending", "refused"} else 0)
     assert (path.read_bytes() if path.exists() else None) == before
     assert git("rev-parse", "HEAD") == revision
 
@@ -2146,7 +2150,7 @@ def test_update_continue_serves_what_is_unfinished(tmp_path, local_install_sourc
 
 
 @pytest.mark.parametrize("case", ["done", "other_id", "none", "preview", "prepared_team", "addition",
-                                  "raced_team", "raced_record", "updater_failed", "old_updater"])
+                                  "raced_team", "raced_record", "updater_failed", "edits_status", "old_updater"])
 def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
     home, family = _prepared(tmp_path, local_install_source, setup="started")
@@ -2174,6 +2178,9 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
         updater, expected = {"continue": [6, "", [str(path), replaced]]}, "no_such_request"
     elif case == "updater_failed":
         _record(home, revision, "start"); expected, exit_code = "unavailable", 6
+    elif case == "edits_status":
+        # Only apply counts edits: its status says nothing about an update that goes on.
+        _record(home, revision, "start"); updater, expected, exit_code = {"continue": [10, ""]}, "unavailable", 6
     else:
         # An updater that does not know the flag stops at its parser.
         _record(home, revision, "start"); updater, expected, exit_code = {"continue": [2, ""]}, "unavailable", 6
@@ -2184,14 +2191,15 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
                                                        "state": "refused" if exit_code == 4 else "unavailable",
                                                        "code": expected}), answer
     continued = _launched(children, "continue")
-    assert len(continued) == (1 if case in {"raced_team", "raced_record", "updater_failed", "old_updater"} else 0)
+    assert len(continued) == (
+        1 if case in {"raced_team", "raced_record", "updater_failed", "edits_status", "old_updater"} else 0)
     if case != "raced_record":
         assert (path.read_bytes() if path.exists() else None) == before
 
 
 CONTRACT = {"update-status": {"existing_installation"},
             "update": {"existing_installation", "not_prepared", "installed_changed", "already_current",
-                       "update_in_progress", "not_forward", "needs_reset", "closed"},
+                       "update_in_progress", "not_forward", "needs_reset", "edits_pending", "closed"},
             "update-continue": {"existing_installation", "not_prepared", "no_such_request", "nothing_to_continue",
                                 "not_continuable", "closed"}}
 

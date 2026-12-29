@@ -326,7 +326,7 @@ If all of those work, you're set.
 
 ## Next Steps
 
-Once the mini is reachable and Claude Code is installed, follow the [getting-started guide](../getting-started.md) to prepare one managed Git installation (with its data root kept separate) and an explicitly approved first fleet. Later source and configuration changes go through `host update status` and `host update apply`, described in the [update guide](../fleet-update-lifecycle.md#managed-git-delivery). A Mac already installed through the earlier sealed-release model is converted as [Converting an existing sealed host](../fleet-update-lifecycle.md#converting-an-existing-sealed-host) describes; do not run the walkthrough over its data root.
+Once the mini is reachable and Claude Code is installed, follow the [getting-started guide](../getting-started.md) to prepare one managed Git installation (with its data root kept separate) and an explicitly approved first fleet. Later settings go in with `config apply` and later versions with `host update apply`, described in the [update guide](../fleet-update-lifecycle.md#managed-git-delivery). A Mac already installed through the earlier sealed-release model is converted as [Converting an existing sealed host](../fleet-update-lifecycle.md#converting-an-existing-sealed-host) describes; do not run the walkthrough over its data root.
 
 - Every bot runs as the account you set up here, and inherits its `sudo` rules and groups. Read the README's [Safety model](../../README.md#safety-model) before the fleet starts.
 - For details on launchd vs systemd vs cron install patterns, see [install-patterns.md](../install-patterns.md).
