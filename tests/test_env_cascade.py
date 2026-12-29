@@ -703,6 +703,15 @@ def test_an_answer_that_failed_is_asked_again(wired: Path) -> None:
         assert len(read_tiers(_paths(wired))) == 4
 
 
+def test_nothing_is_kept_after_an_end_by_an_error(wired: Path) -> None:
+    script = wired / "lib/env-tiers.sh"
+    with pytest.raises(RuntimeError), places_kept():
+        assert read_tiers(_paths(wired))[0].path == wired / "fakehome/.env"
+        raise RuntimeError
+    script.write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
+    assert read_tiers(_paths(wired))[0].path == Path("/made/up/.env")
+
+
 def test_two_that_keep_places_never_share_them(wired: Path) -> None:
     """One inside the other, and one on another thread."""
     paths, script = _paths(wired), wired / "lib/env-tiers.sh"
