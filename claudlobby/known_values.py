@@ -203,7 +203,8 @@ DEFAULT_SKILL_OVERRIDES = MappingProxyType({"auto-mode-setup": "off"})
 # to 1000000 (per model also "auto") and drops any other value without a word.
 # Its end-of-turn autocompact offer appears only on a model with a native 1M
 # window: these, the `native_1m` models in Claude Code 2.1.316's registry, plus
-# the two 5.6 models and Fable 5.2, which Anthropic's model pages give a 1M window.
+# the 5.6 models, Fable 5.2 and Mythos 5.2, which Anthropic's model pages give a 1M
+# window.
 # 2.1.358's registry can no longer be read from the program.
 # With auto_compact_window: auto, a bot's settings name each of them "auto" in
 # modelSettings (#1388), and a model Claude Code adds later can show the offer
@@ -225,6 +226,7 @@ NATIVE_1M_MODELS: tuple[str, ...] = (
     "claude-fable-5-2",
     "claude-mythos-5",
     "claude-mythos-5-1",
+    "claude-mythos-5-2",
 )
 
 # ── Headless env vars (bot.conf) ─────────────────────────────────

@@ -1155,12 +1155,14 @@ bot-level overrides.
   environment takes precedence over the setting. Claude Code drops a value outside the range
   without a word, so the parser refuses one.
 - **The default, `700000`,** is the window a bot's conversation compacts within when no key is
-  set. With nothing set, a model with a native 1M window compacts within its 1M window: at about
-  967,000 tokens, Claude Code's docs say. The bound is a number of tokens, so it means the same
-  on any host, which is why it is a package default rather than a number each host tunes.
-- **`auto`** turns that bound off. It composes `modelSettings`, naming each model Claude Code
-  gives a native 1M window `{"autoCompactWindow": "auto"}`: Claude Code's own window, the one it
-  uses with nothing set.
+  set. With nothing set, a current model with a native 1M window has a window of 400,000 tokens
+  and compacts at about 367,000, or later in some cases, Claude Code's docs say; before 2.1.334
+  that window was 1M. So the default is larger than Claude Code's own window on these models. The
+  bound is a number of tokens, so it means the same on any host, which is why it is a package
+  default rather than a number each host tunes.
+- **`auto`** leaves the window to Claude Code. It composes `modelSettings`, naming each model
+  Claude Code gives a native 1M window `{"autoCompactWindow": "auto"}`: Claude Code's own window,
+  the one it uses with nothing set.
 - **Either form stops an offer nobody answers** (#1388). On a model with a native 1M window,
   Claude Code can end a turn past 200,000 tokens on "We recommend compacting earlier … Want to
   autocompact at 400k tokens instead?". The answer is kept per account and model in the global
@@ -1170,7 +1172,7 @@ bot-level overrides.
 A window set in user settings (`~/.claude/settings.json`) no longer reaches the bot: with a
 number on any model, with `auto` on the models below. Set it here instead. The models are
 `NATIVE_1M_MODELS` in `claudlobby/known_values.py`, from Claude Code 2.1.316's model registry plus
-Opus 5.6, Sonnet 5.6 and Fable 5.2, from Anthropic's model pages;
+Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2, from Anthropic's model pages;
 under `auto`, a model Claude Code adds later can ask again until it is added there.
 
 ```yaml

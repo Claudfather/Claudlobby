@@ -10,8 +10,9 @@ not from a pane.
 - The footer shows `N% until auto-compact` whenever Claude Code holds the
   conversation to an autocompact window, and `NN% context used` only when it
   holds it to none. It holds any window set in settings or in the environment.
-  With none set, it holds a model with a native 1M window to its own 1M window
-  by default. `auto_compact_window: auto` composes a per-model `"auto"`, which
+  With none set, it holds a current model with a native 1M window to 400,000
+  tokens by default (before 2.1.334, to its own 1M window).
+  `auto_compact_window: auto` composes a per-model `"auto"`, which
   Claude Code reads as none set, so the footer is the same under it.
 - In `N% until auto-compact`, N is the share left of the room up to the point
   where Claude Code compacts: the window less the autocompact buffer that
