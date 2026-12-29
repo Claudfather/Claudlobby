@@ -37,7 +37,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_task_write_cli import _call
 from tests.test_team_answer import Team, permissions, tasks, tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, TEAM, _kept, _rules, joining
-from tests.test_team_from_choices import SEATS, SHIPPED, _choices, _marks, made  # noqa: F401
+from tests.test_team_from_choices import SEATS, SHIPPED, WENT_ON, _choices, _marks, made  # noqa: F401
 from tests.test_team_from_choices import _rules as rules_of
 from tests.test_team_projects import Channel
 from tests.test_team_run_choices import computer  # noqa: F401
@@ -145,15 +145,19 @@ BEGAN += ["If your person gave you and the team names, your instructions say the
 WAITS = " Before you wait, once: "
 
 
+@pytest.mark.parametrize("went_on", [
+    None, WENT_ON.replace("they want you to do", "they want the team to do").replace("as your rules say", "as your team rules say")],
+    ids=["today", "before"])
 @pytest.mark.parametrize("words", BEGAN)
-def test_the_first_words_of_any_version_go_to_the_new_lead_in_todays(made, words):  # noqa: F811
+def test_the_first_words_of_any_version_go_to_the_new_lead_in_todays(made, words, went_on):  # noqa: F811
     marks = _marks("online-store")
     was = made(_choices(marks, team="online-store"))[0].content
 
     def older(team):
         first, _, rest = team["bots"]["pat0"]["startup_prompt"].partition(WAITS)
+        assert rest != went_on
         start = first[:first.index("Your person" if "Your person calls you" in first else "If your person")]
-        team["bots"]["pat0"]["startup_prompt"] = f"{start}{words}{WAITS}{rest}"
+        team["bots"]["pat0"]["startup_prompt"] = f"{start}{words}{WAITS}{went_on or rest}"
     assert _led(made, _changed(was, older), "pat1") == made(_choices(marks, team="online-store", lead=1))[0].content
 
 

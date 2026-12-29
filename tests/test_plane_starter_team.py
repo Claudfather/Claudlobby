@@ -360,8 +360,10 @@ def test_the_mission_is_the_goal_or_nothing_and_the_card_reads_the_same(world):
     assert OPENING_RULE in lead["tool_permissions"]["allow"]
     assert OPENING_RULE == "Bash(claudlobby --json message open --text *)", "the text form only: no file"
     assert TEAM_KICKOFF.isascii() and "{" not in TEAM_KICKOFF and "`" not in TEAM_KICKOFF and "$" not in TEAM_KICKOFF
-    # Single quotes keep the shell from substituting; an apostrophe inside would end them, so none is asked for.
-    assert "in single quotes, with no apostrophes or quote marks inside it" in TEAM_KICKOFF
+    # Single quotes keep the shell from substituting. An apostrophe inside is written as the lead's skill shows, not dropped.
+    assert "in single quotes. Write an apostrophe inside it the way /fleet-ops shows, and leave none out." in TEAM_KICKOFF
+    shown = (package.library / "skills/fleet-ops/SKILL.md").read_text(encoding="utf-8")
+    assert "A literal apostrophe can be written" in shown and r"'\''" in shown
     assert "opening_format" in TEAM_KICKOFF and "once more" in TEAM_KICKOFF
     for bot in ("engineer", "reviewer"):
         assert body["bots"][bot]["startup_prompt"] == template["bots"][bot]["startup_prompt"]

@@ -251,16 +251,26 @@ BEGAN = [f'Your person calls you "{lead}". You work alone, as the team "{team}".
 BEGAN += ["If your person gave you and the team names, your instructions say them. You work alone, as a team of one. "
           "Its mission, if it has one, is there too. Do not start on it by yourself."]
 WAITS = " Before you wait, once: "
+#: How they went on in every version until the greeting kept the marks of a name.
+WENT_ON = (
+    "greet the person who started the team in one or two short, plain sentences in your own words. Say who you are, name the "
+    "team, and ask them what they want you to do first. If a name has an apostrophe or a quote mark, leave that mark out. Send "
+    "it with claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms), where TEXT is your greeting on "
+    "one line, under 500 characters, in single quotes, with no apostrophes or quote marks inside it (write what is, not the short "
+    "form). If the command answers opening_format, rewrite the greeting by that rule and run it once more. If a message from them "
+    "has already reached you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you "
+    "as an explicit delivered human request; acknowledge it and admit only what they ask for, as your rules say.")
 
 
+@pytest.mark.parametrize("went_on", [None, WENT_ON], ids=["today", "before"])
 @pytest.mark.parametrize("words", BEGAN)
-def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words):
+def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words, went_on):
     shipped = SHIPPED["chief-of-staff"]["bots"]["chief-of-staff"]["startup_prompt"]
 
     def older(team):
         first, _, rest = team["bots"]["pat0"]["startup_prompt"].partition(WAITS)
-        assert first.startswith(shipped)
-        team["bots"]["pat0"]["startup_prompt"] = f"{shipped} {words}{WAITS}{rest}"
+        assert first.startswith(shipped) and rest != went_on
+        team["bots"]["pat0"]["startup_prompt"] = f"{shipped} {words}{WAITS}{went_on or rest}"
     assert _grown(made, "chief", older)[1] == made(_choices(["cast.max", "cast.ivo"]))[0].content
 
 
