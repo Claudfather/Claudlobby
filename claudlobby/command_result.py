@@ -172,8 +172,11 @@ def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[
 
     Read from the parsers themselves, and only once there is an error to word. No words: the line
     names no command, or a private one."""
-    words, stray, rest = [], None, iter(tokens)
+    words, stray, ended, rest = [], None, False, iter(tokens)
     for token in rest:
+        if token == "--":
+            ended = not words  # before the command, argparse takes what follows it for a word
+            continue
         if token.startswith("-"):
             options = parser._option_string_actions
             typed, given, _ = token.partition("=")
@@ -184,14 +187,16 @@ def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[
                 stray = stray or (None if word else typed)
                 if word or " " in token:
                     break  # argparse takes it for a word
-            elif option.nargs != 0 and not given:
-                next(rest, None)
+            else:
+                stray = stray or (typed if ended else None)
+                if option.nargs != 0 and not given:
+                    next(rest, None)
             continue
         group = next((action for action in parser._actions if isinstance(action, argparse._SubParsersAction)), None)
         if group is None or token not in group.choices or token.startswith("_"):
             break
         words.append(token)
-        parser, stray = group.choices[token], None
+        parser, stray, ended = group.choices[token], None, False
     return (words, parser.get_default("public_command") or ".".join(words),
             "--json" in tokens or parser.get_default("json") is True, stray)
 

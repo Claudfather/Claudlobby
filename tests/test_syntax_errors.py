@@ -190,6 +190,7 @@ def _wrong_lines(cli):
     for short in ("--json=", "--seed=", "--h=", "--h", "-h", "--fleet=x --fleet="):
         yield [*f"{short}{KEY}".split(), "--fleet"]
         yield [*f"{short}{KEY}".split(), "no-command"]
+        yield ["--", *f"{short}{KEY}".split()[-1:]]
     for words, parser in _commands(cli):
         if parser.get_default("public_command") is None:
             continue
@@ -273,6 +274,7 @@ def test_a_first_word_that_is_no_command_stays_with_argparse(cli, capsys, asked)
     (["--json", "--fleet", VALUE, "-x", VALUE], STRAY), ([f"--reason={VALUE} and more", "task", "list"], STRAY),
     ([f"--json={VALUE}", "no-command"], "--json takes no value"), (["--fleet"], "--fleet lacks its value"),
     ([f"--h={VALUE}"], "an option is shortened so that more than one fits"),
+    (["--", f"--fleet={VALUE}"], STRAY),
 ], ids=lambda given: " ".join(given) if isinstance(given, list) else "")
 def test_a_line_that_names_no_command_is_refused_with_registered_names_too(cli, capsys, line, reason):
     out, err = _refused(cli, capsys, line)
