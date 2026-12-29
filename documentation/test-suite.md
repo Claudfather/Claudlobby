@@ -268,8 +268,8 @@ commit with a green `release tests`, or nothing when there is none. The last job
 follows a result within minutes, also back to an older commit when the newest one turns red. If that job fails, re-run
 it: until then the file keeps the older answer. Don't delete the branch or write to it by hand. To read it: `git fetch origin tested && git show FETCH_HEAD:version`.
 
-The nightly is a release run of main's newest commit. The first look (below) after 03:00 UTC starts it, once a night, also when the
-commit passed before, unless that was in the last 12 hours, and beside a release run of the same commit that is going. GitHub starts a workflow's own schedule 6 to 11 hours late, so
+The nightly is a release run of main's newest commit. The first look (below) after 03:00 UTC starts it, once a night, also
+beside a release run of the same commit that is going. When the commit has already passed, it ends after its check and tests nothing. GitHub starts a workflow's own schedule 6 to 11 hours late, so
 the nightly does not wait for one. On a night without a merge and without the end of a run it still comes with the late
 timer, in the morning. A red nightly, or one that could not check its commit, opens or
 comments on a `nightly-macos` issue.
