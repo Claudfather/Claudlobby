@@ -937,7 +937,7 @@ def test_task_show_says_who_has_the_task_or_how_it_ended_and_what_was_last_repor
         conn.execute("UPDATE assignments SET assignee_uid='actor_person', expected_by='2026-09-02T00:00:00Z' "
                      "WHERE assignment_id=?", (asg["person"],))
         _assignment(conn, "asg_two_b", wi["two"], fleet_uid=fleet)
-        _event(conn, wi["odd"], asg["odd"], "accepted", emitter="somebody.else", fleet_uid=fleet)
+        _event(conn, wi["odd"], asg["odd"], "accepted", emitter="claudlobby.tasks.v9", fleet_uid=fleet)  # a producer this version does not know
     _report(root, 1, wi["held"], asg["held"], "progress", "Started")
     _report(root, 2, wi["done"], asg["done"], "completed", "Done and checked")
     _report(root, 3, wi["failed"], asg["failed"], "failed", "The data never came")
