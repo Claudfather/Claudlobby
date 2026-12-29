@@ -805,7 +805,9 @@ def _check(label: str, args: List[Tok], lenient: bool) -> Optional[str]:
 
 
 def _is_check_script(name: str) -> bool:
-    return name.split(":", 1)[0] in _CHECK_SCRIPTS and "watch" not in name
+    """Only a plain name counts: with a space or a slash in it, the word can name another job."""
+    return (name.split(":", 1)[0] in _CHECK_SCRIPTS and "watch" not in name
+            and re.fullmatch(r"[A-Za-z0-9:._-]+", name) is not None)
 
 
 def _script(pm: str, name: Optional[str], rest: List[Tok], lenient: bool) -> Optional[str]:
