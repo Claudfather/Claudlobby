@@ -88,7 +88,7 @@ def test_team_template_is_not_refused_on_an_account_without_plugins(tmp_path):
     (account / "plugins/installed_plugins.json").write_text('{"version": 2, "plugins": {}}')
 
     assert set(fleet.bots) == {"lead", "engineer", "reviewer"}
-    for bot in fleet.bots.values():  # the check that preparation and each start make
+    for bot in fleet.bots.values():  # each start makes this check; so does preparing an update or a settings change
         verify_required_plugins(account, required_plugins(bot, fleet), tmp_path / bot.name)
 
 
