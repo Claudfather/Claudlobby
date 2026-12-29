@@ -1238,6 +1238,22 @@ def observe_update_job(*args, native_target):
         record["candidate_config"] = {"revision": target, "fingerprint": SHA}
         verify = resumed["_installed_software"]
         assert verify(store, record, authorized) == target
+        if interrupted:
+            # Declining a settings change leaves the restored publication and
+            # its updater in place, even as the latest request changes.
+            authorized["restart_notice"] = False
+            record["retired_basis"] = {"revision": target, "publication": SHA, "render": SHA,
+                                       "request_id": record["request_id"], "settings": {"fleet": SHA},
+                                       "restart_notice": False}
+            store.save(record)
+            declined = "00000000-0000-4000-8000-000000000003"
+            git_update._keep_replaced(store, record, declined, require_basis="settings")
+            record = store.prepare_target(target, request_id=declined, update_intent="settings", source_receipt=SHA)
+            record["awaiting_review"] = SHA
+            with pytest.raises(git_update.SettingsDeclined):
+                git_update._decline_promotion(store, record)
+            record = store.load()
+            assert verify(store, record, authorized) == target
         updater.write_bytes(original + b"# changed\n")
         with pytest.raises(resumed["UpdateError"], match="launcher or updater differs"):
             verify(store, record, authorized)

@@ -3747,12 +3747,13 @@ def _keep_replaced(store, record, request_id, *, require_basis=None):
 
 
 def _check_predecessor(store, record):
-    """A missing, redirected or unrelated predecessor never authorizes cleanup."""
+    """Return the saved predecessor only if it proves the same publication."""
     kept = _plain(replaced_record(store, record["request_id"]))
     previous = read_update(store.installation, reader=lambda _: kept.read_bytes())
     if (not previous or _pending(previous) or previous["request_id"] == record["request_id"]
             or previous.get("retired_basis", previous.get("publication_basis")) != record["publication_basis"]):
         raise UpdateError("cannot verify the previous publication; keep this request for inspection")
+    return previous
 
 
 def _put_back_replaced(store, request_id):
@@ -4381,6 +4382,17 @@ def _installed_software(store, record, authorized):
     tracked = _git(installation, "ls-tree", "--name-only", revision, "--", *launchers).stdout.decode().splitlines()
     if len(tracked) != 1 or tracked[0] not in launchers:
         raise UpdateError("managed revision must contain exactly one recognized launcher")
+    # A declined proposal leaves both installed files untouched. Follow its
+    # saved predecessors back to the request that actually published them.
+    if tracked[0] == "claudlobby/installation.py" and record.get("declined_render"):
+        seen = set()
+        while record.get("declined_render"):
+            if record["request_id"] in seen:
+                raise UpdateError("repeated request in the previous publication")
+            seen.add(record["request_id"])
+            record = _check_predecessor(store, record)
+        if record["request_id"] != published.get("request_id") or not healthy_done(record) or record["target"] != revision:
+            raise UpdateError("cannot verify the request that published the installed revision")
     # A rollback to the flat layout keeps the original coordinator for this
     # request's package snapshot, including status and completion verification.
     # Only its exact Git bytes are valid, even after an interrupted restore.
