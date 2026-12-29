@@ -246,8 +246,6 @@ def test_reconcile_names_a_secret_file_that_is_no_text_as_validate_does(fleet_di
 
 @pytest.mark.parametrize("entry", ["keys/own", None, "", 0, False, [], {}], ids=repr)
 def test_reconcile_still_takes_an_entry_it_took(fleet_dir, capsys, entry):
-    rc_without, _ = _run(fleet_dir, capsys, *RECONCILE)
+    without = _run(fleet_dir, capsys, *RECONCILE)
     _write(fleet_dir, "bot", "secret_files", {"OWN_SETTING": entry})
-    rc, got = _run(fleet_dir, capsys, *RECONCILE)
-    assert rc == rc_without, got
-    assert got["error"] is None or got["error"]["code"] != "internal_error", got
+    assert _run(fleet_dir, capsys, *RECONCILE) == without
