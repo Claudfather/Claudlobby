@@ -33,6 +33,17 @@ This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no p
 - Claude Code's login lives in its config directory. Bots using the default Claude account share the installation user's Claude configuration. Alternate accounts select a different Claude configuration directory. Bot processes still run as the OS user that owns the installation.
 - A GitHub App identity uses its explicitly configured credentials and private key; see [GitHub App setup](documentation/runbooks/github-app-setup.md).
 
+## What leaves your computer
+
+The team runs on your computer, and its work goes out to the services it uses.
+
+- **Anthropic.** Each bot is a Claude Code session: what you and the team write, and the files and command output a bot reads, go to Anthropic under your Claude account. By default Claudlobby turns off Claude Code's error reports, surveys, `/bug` and self-update, but not its telemetry. It turns remote control on for a team's manager, so that session is reachable from your Claude account, unless the team file says `remote_control: false`, as the ready-made teams do.
+- **Services you give a team.** GitHub or another Git remote, Telegram and each connector (MCP server) get what a bot sends them, with that service's key. A bot can also reach anything else its [permissions](#safety-model) allow.
+- **Jobs that run by themselves.** Every hour the keys your bots need are tested with their providers. Every day Claudlobby asks Git for newer releases of itself and updates Claude Code from npm. Plugins, connector packages and installs are downloaded from GitHub, npm, PyPI and Anthropic.
+- **The website, only if you connect it.** Your browser talks to your computer directly over Tailscale, not through the website. claudfather.ai keeps your account and your computer's name and address, and your computer fetches the website's public keys from it. The command line needs no website account.
+
+We found no code in Claudlobby that sends analytics about you or your team to its makers. What each service does with what it gets is in its own terms: [Anthropic](https://www.anthropic.com/legal/privacy) and [Claude Code's data use](https://code.claude.com/docs/en/data-usage), [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [Telegram](https://telegram.org/privacy), [Tailscale](https://tailscale.com/privacy-policy), [claudfather.ai](https://claudfather.ai/privacy).
+
 ## Safety model
 
 **A bot is a Claude Code session that can run shell commands as the installation's OS user.** The selected Claude account controls provider configuration and credentials. Operating-system access follows the user running the native services.
