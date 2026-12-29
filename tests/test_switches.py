@@ -365,6 +365,53 @@ def test_an_armed_opt_in_names_what_armed_it(tmp_path):
         assert "1 opt-in (1 on, 0 off, 0 unknown)" in rendered
 
 
+_RESUME = "KEEPALIVE_LIMIT_RESUME_ENABLED"
+
+
+@pytest.mark.parametrize("own, shared, armed", [
+    ({}, None, []), ({"a": "1"}, None, ["a"]), ({"a": "1", "b": "0"}, None, ["a"]), ({"a": "1", "b": "1"}, None, ["a", "b"]),
+    ({}, "1", []), ({"a": "1"}, "0", ["a"]), ({"a": "0"}, "1", []), ({"a": ""}, "1", [])])
+def test_the_resume_switch_names_the_bots_that_have_it(tmp_path, own, shared, armed):
+    """#4153: keepalive reads a bot's bot.conf and no .env level, so the row says what the composed files say."""
+    from claudlobby.composer import compose_bot_conf
+
+    bots = {name: {"expertise": ["software-engineering"],
+                   "env": {"UNRELATED": "not-for-the-table", **({_RESUME: own[name]} if name in own else {})}}
+            for name in ("a", "b")}
+    (tmp_path / "fleet.yaml").write_text(yaml.safe_dump(
+        {"fleet": {"name": "sw-fleet", "service_prefix": "com.sw", "manager": "a", "bots": bots}}))
+    if shared is not None:
+        (tmp_path / ".env").write_text(f"{_RESUME}={shared}\n")
+    fleet, _ = load_fleet(tmp_path / "fleet.yaml")
+    paths = Paths(root=tmp_path, fleet_dir=tmp_path, package=source_package())
+    st = _state(sw.resolve(paths, fleet), "keepalive-limit-resume")
+    composed = [b.bot_id for b in fleet.bots.values()
+                if f"export {_RESUME}=1" in compose_bot_conf(b, fleet, paths).replace("'", "").splitlines()]
+    assert list(st.bots) == list(st.as_dict()["bots"]) == armed == composed
+    assert st.on is bool(armed) and not st.unknown
+    text = sw.format_table([st])
+    if armed:
+        assert f"{len(armed)} of 2 bot(s): {', '.join(armed)}" in text, text
+    else:
+        assert "off (opt-in)" in text
+    assert ("reaches no bot" in text) is (shared is not None)
+    assert "not-for-the-table" not in text + str(st.as_dict())
+
+
+def test_the_resume_switch_without_a_team_is_unknown_and_without_the_levels_is_not(tmp_path, monkeypatch):
+    import claudlobby.env_tiers as et
+
+    root = _root(tmp_path)
+    st = _state(sw.resolve(Paths(root=root, fleet_dir=root, package=source_package()), None), "keepalive-limit-resume")
+    assert st.unknown and st.unknown_reason == "no-fleet" and st.bots == ()
+
+    def boom(*a, **k):
+        raise et.ResolverUnavailable("no resolver")
+
+    monkeypatch.setattr(et, "read_tiers", boom)
+    assert not _state(_resolve(tmp_path), "keepalive-limit-resume").unknown, "it reads no .env level"
+
+
 def test_an_unreachable_resolver_says_so_rather_than_guessing(tmp_path,
                                                              monkeypatch):
     """Unreachable is not empty (source_state's rule). A table that quietly
