@@ -337,7 +337,7 @@ the tests by count: `.test_durations` holds none of them. The macOS harness is s
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time and runs on every push. Stale times
 make the shards uneven, and a test that became slow or quick is treated as before. Only a run of everything leaves a `test-durations` artifact. The file's times come from the Linux shards'
-JUnit reports: on 2026-12-24 from the nightly's, and from main's next run for the tests added after it. xdist cannot store times, and tests that are quick on Linux but slow on macOS
+JUnit reports: on 2026-12-29 from the nightly's. xdist cannot store times, and tests that are quick on Linux but slow on macOS
 can end up in one macOS shard, so compare both platforms' shards after a refresh. A PR's macOS job also keeps
 its six minutes by these times: the staler they are, the longer it runs, and so it does after a run on quick machines. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
