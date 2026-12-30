@@ -1801,8 +1801,7 @@ def _needs_package_reader(record):
 # reader and the job's notice took for the cause. Any other exception keeps its
 # traceback. The cut is written out here, not imported, because the stage may
 # run a source of another version.
-def _stage_import(stage=None, record=None):
-    retain = stage == "publish" and _needs_package_reader(record)
+def _stage_import(*, retain=False):
     return f"""import pathlib,sys
 source=pathlib.Path(sys.argv[1]); sys.path.insert(0,str(source))
 import claudlobby
@@ -2464,7 +2463,10 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             raise UpdateError('sealed conversion is accepted only at local authorization')
         args.append('--convert-sealed')
     try:
-        command = [str(python), "-I", "-B", "-c", _stage_import(stage, record), str(source), *args]
+        program = _STAGE_IMPORT
+        if stage == "publish" and _needs_package_reader(record):
+            program = _stage_import(retain=True)
+        command = [str(python), "-I", "-B", "-c", program, str(source), *args]
         result = _run_stage(store, stage, command, cwd=store.root, env=clean, pass_fds=tuple(inherited))
     except (OSError, subprocess.SubprocessError) as exc:
         record = store.load()
