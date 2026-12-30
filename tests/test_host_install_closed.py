@@ -76,6 +76,7 @@ def test_an_update_that_closed_itself_is_told_as_long_as_the_updater_tells_it(st
     # An older updater's note: the refusal comes from the new version, and the word for it is not in the note.
     (REFUSED, {"reason": local_files.untold(account=False)}, "needs_yes"),
     (REFUSED, {"reason": local_files.untold(account=True)}, "needs_yes"),
+    (REFUSED, {"reason": local_files.NOT_TAKEN}, "needs_yes"),
     (REFUSED, {"reason": local_files.why_unproven({"leads": {"mounts/disk -> /": None}}, "/data")}, "needs_yes"),
     (REFUSED, {"needs_yes": "yes"}, "refused"), (REFUSED, {"needs_yes": 1}, "refused"),
     (TIMED_OUT, {"needs_yes": True}, "timed_out"), (REFUSED, {"refused": "yes", "needs_yes": True}, "timed_out")])

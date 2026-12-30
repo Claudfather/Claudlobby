@@ -422,17 +422,17 @@ def _taken_as_they_are(rendered) -> bool | None:
         return None
 
 
-def _require_the_same_files(was, rendered):
+def _require_the_same_files(was, rendered, root):
     """``was``: the teams with their two lists, whose files were found as published, or were taken as they are. The one list
     can bring a file that no bot had, so ``rendered`` only has to have read the same ones."""
-    from .local_files import begins, changes
+    from .local_files import begins, changes, named
 
     found = changes(was.effects.get("local_files"), rendered.effects.get("local_files"))
     if found is None:
         raise UpdateError(_CANNOT_VERIFY)
     if found:
         raise UpdateError(begins(account=found.accounts or found.moved) + " That was while this update was being prepared. "
-                          "To see it, run claudlobby host update apply again.")
+                          f"To see it, run claudlobby host update apply again. Changed: {named(found, root)}.")
 
 
 def _require_published_inputs(store, record, rendered, account):
@@ -442,7 +442,7 @@ def _require_published_inputs(store, record, rendered, account):
     from .active_config import read_current_config
     from .config_evidence import compare_settings, refused_inputs
     from .config_plan import _digest, _json
-    from .local_files import why_unproven
+    from .local_files import NOT_TAKEN, why_unproven
     from .update_operation import _require_published_declarations
 
     current = read_current_config(store.root, installation=store.installation, revision=record["before"])
@@ -467,8 +467,7 @@ def _require_published_inputs(store, record, rendered, account):
                 record["files_taken"] = shown
                 store.save(record)  # The lists can bring a second question, and a run can be cut off there.
                 return
-            why = ("you didn't say yes to this computer's own files as they are now. To see it again and answer, "
-                   "run claudlobby host update apply")
+            why = NOT_TAKEN
         if untold:
             record["needs_yes"] = True
             store.save(record)
@@ -542,7 +541,7 @@ def _render_candidate(store, record, package):
             raise
         raise MissionConflict(str(exc)) from exc
     if as_published and files:
-        _require_the_same_files(was, rendered)
+        _require_the_same_files(was, rendered, store.root)
     elif as_published:
         _require_published_inputs(store, record, rendered, account_settings_digest(rendered, package))
     record["candidate_render"] = rendered.fingerprint

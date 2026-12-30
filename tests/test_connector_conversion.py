@@ -859,10 +859,12 @@ def test_a_yes_that_brings_a_bot_the_teams_own_skill_is_enough(monkeypatch):
         rendered = real(*args, **options)
         rendered.effects["local_files"]["leads"]["the home folder"] = "/home/user"
         return rendered
-    for name, changes in (("File", saves), ("Mount", leads_elsewhere)):  # One that did change, after the yes, is one all the same.
+    for name, changes, named in (("File", saves, r"\.gitconfig"), ("Mount", leads_elsewhere, "the home folder")):
+        # One that did change, after the yes, is one all the same.
         with monkeypatch.context() as patch:
             patch.setattr(config_staging, "render_git_configuration", changes)
-            with pytest.raises(UpdateError, match="local files changed since publication.*run claudlobby host update apply again"):
+            with pytest.raises(UpdateError, match="local files changed since publication.*run claudlobby host update apply "
+                                                  rf"again\. Changed: \S*{named}\."):
                 updater.apply_or_continue(case.installation, target=case.add_target(name), from_prepared_remote=True)
         git.unlink(missing_ok=True)
     skills = case.root / "local/web-app/runtime/bots"
