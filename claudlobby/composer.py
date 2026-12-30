@@ -1893,7 +1893,7 @@ def link_mounts(bot: BotConfig, bot_dir: Path, log) -> None:
     for name, target_path in resolve_mount_sources(bot, bot_dir, log).items():
         link = mounts_dir / name
         if link.is_symlink():
-            if link.resolve() == target_path.resolve():
+            if os.path.realpath(link) == os.path.realpath(target_path):
                 continue
             link.unlink()
         link.symlink_to(target_path)
@@ -1918,14 +1918,15 @@ def resolve_mount_sources(bot: BotConfig, bot_dir: Path, log) -> dict[str, Path]
             log(f"  mount '{name}': could not resolve target {target_path} — skipping")
             continue
         link = bot_dir / "mounts" / name
-        if link.is_symlink():
-            if link.resolve() == target_path.resolve():
+        # os.path, because pathlib raises below a folder that can't be opened, and before Python 3.13 for links in a circle.
+        if os.path.islink(link):
+            if os.path.realpath(link) == os.path.realpath(target_path):
                 sources[name] = target_path
                 continue  # already correct
-        elif link.exists():
+        elif os.path.exists(link):
             log(f"  mount '{name}': non-symlink already exists at {link} — skipping")
             continue
-        if not target_path.exists():
+        if not os.path.exists(target_path):
             log(
                 f"  mount '{name}' target does not exist: {target_path} — creating dangling symlink"
             )

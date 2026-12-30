@@ -280,6 +280,9 @@ def test_a_team_that_started_with_a_left_out_mount_goes_on(tmp_path, monkeypatch
     said, = [row for row in team.record["render_warnings"] if row["category"] == "mount-left-out"]
     assert said["bots"] == ["engineer"]
     team.runs = list(team.case.dispatches)
+    # The mount stays, left out all along: another change of the file isn't refused for it.
+    team.edit(model="haiku")
+    team.approved(team.apply()[1])
     team.edit(mounts={})
     team.approved(team.apply()[1])
 

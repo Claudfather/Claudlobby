@@ -137,17 +137,22 @@ def test_mount_resolution_is_read_only_and_linker_uses_its_skip_rules(tmp_path):
     target.mkdir()
     missing = Path.home() / "missing-target"
     (mounts / "stale").symlink_to(target)
+    (mounts / "circle").symlink_to(mounts / "circle")
+    closed = Path.home() / "closed"
+    closed.mkdir(mode=0)
     bot = BotConfig("worker", "worker", [], mounts={
         "allowed": str(target), "missing": str(missing),
         "occupied": str(target), "escape": str(tmp_path / "outside"),
+        "circle": str(target), "closed": str(closed / "notes"),
     })
     before, messages = _tree(directory), []
     resolved = resolve_mount_sources(bot, directory, messages.append)
-    assert resolved == {"allowed": target, "missing": missing}
+    assert resolved == {"allowed": target, "missing": missing, "circle": target, "closed": closed / "notes"}
     assert _tree(directory) == before
     assert any("escapes home" in message for message in messages)
     assert any("non-symlink" in message for message in messages)
     link_mounts(bot, directory, messages.append)
+    closed.chmod(0o700)
     assert all((mounts / name).readlink() == path for name, path in resolved.items())
     assert (mounts / "occupied").is_dir()
     assert not (mounts / "escape").exists()
