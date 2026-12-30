@@ -30,7 +30,7 @@ from pathlib import Path
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
                                   preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
-from .config_install import (prepare_publication, apply_publication, check_publication_targets,
+from .config_install import (apply_publication, check_publication_targets, look_before_publication, prepare_publication,
                              PublicationConflict, verify_authored_publication, verify_publication)
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
@@ -253,10 +253,21 @@ def _added_fleets(record, rendered, current, package):
     return sorted(added)
 
 
+def _the_one_that_leaves(rows, leaves):
+    """``(rows, left)``: the services without that of the bot that an approved change takes off its team, and where it is, as
+    the record keeps it. Nothing of this update stops or starts it: ``_settle`` proves that it is down."""
+    if leaves is None:
+        return rows, None
+    row, = (row for row in rows if (row["declaration"]["scope"], row["declaration"]["fleet"], row["declaration"]["bot"]) == (
+        "bot", *leaves))
+    return [other for other in rows if other is not row], {
+        "target": row["target"], "unit": Path(row["declaration"]["source"]).name, "bot_binding": row["bot_binding"]}
+
+
 def _left_running(rows, edit, rendered, root, *, approved):
     """``(rows, stays)``: what this update stops, and the running bots that it leaves alone, as the record keeps them.
 
-    The approval of a change of a team's settings named every bot that restarts for it. Here it is asked once more, before
+    The approval of a change of a team's settings, or of one bot less, named every bot that restarts for it. Here it is asked once more, before
     anything stops: a change that needs another one to restart is refused, for nobody was told of that. ``approved``: it
     was asked by an earlier run of this same update."""
     named = (edit or {}).get("restarts")
@@ -519,13 +530,15 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         _check_selection(existing, rendered, current, candidate)
     # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
     edit = existing.get("mission_edit") if existing and not approved else None
-    if edit and edit.get("kind") in {"projects", "settings", "bot", "lead"}:
+    if edit and edit.get("kind") in {"projects", "settings", "bot", "lead", "off"}:
         if edit["kind"] == "projects":
             from .projects_edit import check_candidate
         elif edit["kind"] == "bot":
             from .bot_edit import check_candidate
         elif edit["kind"] == "lead":
             from .lead_edit import check_candidate
+        elif edit["kind"] == "off":
+            from .off_edit import check_candidate
         else:
             from .settings_edit import check_candidate
         try:
@@ -540,11 +553,14 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     elif edit:
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, edit)
-    validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
+    changes = (existing or {}).get("mission_edit") or {}
+    leaves = (changes["fleet"], changes["bot"]) if changes.get("kind") == "off" else None
+    validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline, leaves=leaves)
     if not addition and current is not None:
         from .lead_edit import identities_with
-        # The approved change of a team's lead is in the record also once its candidate was checked.
-        if identities_with(current["identities"], (existing or {}).get("mission_edit")) != candidate["identities"]:
+        from .off_edit import identities_without
+        # The approved change of a team's bots is in the record also once its candidate was checked.
+        if (identities_with if leaves is None else identities_without)(current["identities"], changes) != candidate["identities"]:
             raise UpdateError("identity changes require an explicit configuration scope")
     schema = _schema(store, rendered.revision, initialize=True) if initialize else _schema(store, rendered.revision)
     previous = current["fingerprint"] if current is not None else None
@@ -557,7 +573,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             _prepare_initial_unit_directory(install_directory, manager, directories)
         try:
             rows = freeze_service_intent(current, adapter, install_directory,
-                                         candidate_snapshot=candidate, rendered=rendered, baseline=baseline)
+                                         candidate_snapshot=candidate, rendered=rendered, baseline=baseline,
+                                         leaves=leaves)
         except UnitDriftError as exc:
             # Each drifted unit, and whether this candidate keeps it (#2945).
             raise exc.against(candidate, platform.system()) from exc
@@ -568,6 +585,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         review = {}
         if typed and existing["update_intent"] == "settings":
             review["review_activity"] = _review_schedules(existing, rows)
+        rows, left = _the_one_that_leaves(rows, leaves)
         rows, stays = _left_running(rows, existing.get("mission_edit") if existing else None, rendered, store.root,
                                     approved=approved)
         scope = consumer_scope(rows)
@@ -586,7 +604,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         record.pop("review_activity", None)  # The verified observations now live in consumers.
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
                       sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows},
-                      **({"stays": stays} if stays else {}))
+                      **({"stays": stays} if stays else {}), **({"leaves": left} if left else {}))
         store.save(record)
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
@@ -1034,10 +1052,80 @@ def _settle(store, adapter):
     """What must hold before the first stop: no file changed since the update was prepared, and nobody is at work. The
     wait can take a while, so the files are looked at again after it: later, a change is found with every bot down."""
     _refuse_a_change(store, adapter)
+    leaves = store.load().get("leaves") is not None
+    if leaves:
+        _refuse_a_team_that_runs(store, adapter)
     if _wait_for_all(store, adapter):
         _refuse_a_change(store, adapter)
-    if left_running(store.load()) and _wait_for_commands(store, adapter):
+    if (leaves or left_running(store.load())) and _wait_for_commands(store, adapter):
         _refuse_a_change(store, adapter)
+    if leaves:  # a start that began before this change was on record has ended by now, and a later one is refused
+        _refuse_a_team_that_runs(store, adapter)
+
+
+def _refuse_a_team_that_runs(store, adapter):
+    """End a change that takes a bot off its team where a bot of the team is up, or where its stop isn't through; and where
+    what the bot leaves can't be moved as it is."""
+    from .bot_left import refuse_unmovable
+    from .bot_operations import BotLifecycleError, _confirm_stopped
+    record = store.load()
+    fleet, bot, left = record["mission_edit"]["fleet"], record["mission_edit"]["bot"], record["leaves"]
+    team = {bot: (left["target"], left["unit"], left["bot_binding"]), **{
+        row["declaration"]["bot"]: (row["target"], Path(row["declaration"]["source"]).name, row["bot_binding"])
+        for row in (item["intent"] for item in record["consumers"].values())
+        if row["bot_binding"] and row["declaration"]["fleet"] == fleet}}
+    up = []
+    for name, (target, unit, (_, label, tmpdir)) in sorted(team.items()):
+        try:
+            _confirm_stopped(adapter, Path(record["native_install_directory"]) / unit, target,
+                             Path(tmpdir) / f"tmux-{os.getuid()}" / label)
+        except BotLifecycleError:
+            up.append(f"{fleet}/{name}")
+    if up:
+        _give_up(store, adapter, busy=up, up=True)
+    try:
+        refuse_unmovable(store.root, *_what_it_leaves(record))
+    except (ValueError, OSError) as exc:
+        _give_up(store, adapter, unread=f"{fleet}/{bot}", why=_said(exc))
+
+
+def _what_it_leaves(record):
+    """The folder of the bot that leaves, and that of its keys."""
+    from .bot_left import keys_of
+    edit = record["mission_edit"]
+    return Path(record["leaves"]["bot_binding"][0]), keys_of(record["data_root"], edit["fleet"], edit["bot"])
+
+
+def _set_aside(store, record):
+    """Move what the bot leaves to its place, before any file of the team is written anew: until then the others have the
+    rules about its folder, and those about the place they all have. Every bot that restarts is down."""
+    import yaml
+    from .bot_left import set_aside
+    edit = record["mission_edit"]
+    home, keys = _what_it_leaves(record)
+    before = yaml.safe_load(read_current_config(store.root, installation=store.installation)["fleets"][edit["fleet"]]["fleet"])
+    record["leaves"]["folder"] = set_aside(store.root, record["request_id"], home, keys, {
+        **{key: edit[key] for key in ("fleet", "bot", "bot_uid", "shown")}, "folder": str(home), "keys": str(keys),
+        "at": _epoch(), "declared": before["fleet"]["bots"].get(edit["bot"])})
+    store.save(record)
+
+
+def _end_with_the_bot(store, record, package):
+    """The last of a change that takes a bot off its team: its stop is no longer asked for, and what the owner approved for it
+    is taken back. The change isn't done before that is written, and each part can run again."""
+    from .plane.team_off import take_back
+    from .resources import get_resources
+    from .stop_request import withdraw
+    edit, left = record["mission_edit"], record["leaves"]
+    if left.get("ended"):
+        return
+    package = package or get_resources(installation=store.installation, limit=None)
+    withdraw(store.root, left["bot_binding"][1])
+    if edit["taken_back"] is not None:
+        take_back(store.root, package, edit["fleet"], edit["bot_uid"], edit["taken_back"], left.setdefault("asked", {}),
+                  lambda: store.save(record))
+    left["ended"] = True
+    store.save(record)
 
 
 #: Seconds that an update which leaves bots running looks for a moment without any claudlobby command. Most commands end
@@ -1674,6 +1762,9 @@ def publish_operation(store):
     if record['phase'] in {'environment', 'publish'}:
         record["phase"] = "publish"
         store.save(record)
+        if record.get("leaves") is not None:
+            look_before_publication(rendered, store)  # a file that somebody saved since stops it before the folder moves
+            _set_aside(store, record)
         apply_publication(rendered, store)
         record = store.load()
         record["phase"] = "commit"
@@ -2064,6 +2155,8 @@ def restore_operation(store, adapter):
         _resume_restarted(store, record, getattr(adapter, "package", None))
         record["restarted_notified"] = True
         store.save(record)  # the step below can be cut off as well, and they are told once
+    if record.get("leaves") is not None:
+        _end_with_the_bot(store, record, getattr(adapter, "package", None))
     _record_changed_teams(store, record, current)
     if record.get("update_intent"):
         _check_committed(store, record)

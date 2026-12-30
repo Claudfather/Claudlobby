@@ -36,6 +36,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from . import connectors, defaults, dotenv, github_login, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
+from .bot_left import left_rules
 from .context import native_environment
 from .git_projects import commit_identity, commit_title
 from .standalone.installation import _SWAP_WAIT_S
@@ -3328,6 +3329,8 @@ def compose_settings_local(
                 f"Edit(/{sibling_dir}/**)",
             )
         )
+    # What bots left behind when they were taken off a team, on every team's bots.
+    deny_patterns.extend(left_rules(paths.root))
 
     # Layer 0b: shared-config isolation (#1665), OPT-IN per bot. The bot dir
     # Layer 0 names is not where most cross-bot content lives: transcripts,

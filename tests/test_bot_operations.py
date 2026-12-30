@@ -1660,6 +1660,14 @@ def test_only_adopt_checkpoints_the_exact_orphan_and_resumes_it(cold, monkeypatc
     native.session = "unknown"
     call("bot", "start", "worker", "--adopt", expected=4)
     native.session = "ready"
+    listed = "worker\n"
+    with monkeypatch.context() as change:
+        # A removal that begins after the readiness fence must leave the orphan running.
+        fences = len(native.fence_args)
+        change.setattr(bot_operations.planned_restart, "taking_off",
+                       lambda *_: "worker-b" if len(native.fence_args) > fences else None)
+        refused = call("bot", "start", "worker", "--adopt", expected=4)
+        assert "being taken off" in refused["error"]["message"] and native.actions == []
     listed = "neighbour\n"
     refused = call("bot", "start", "worker", "--adopt", expected=6)
     assert refused["data"]["native_outcome"] == "unattempted" and native.actions == []

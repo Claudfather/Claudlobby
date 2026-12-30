@@ -35,24 +35,31 @@ def _unit(bot):
     return f"com.claudlobby.web-app.{bot}.service"
 
 
-@pytest.fixture
-def up(press, monkeypatch, tmp_path):  # noqa: F811
-    """``press`` with bots that can be looked at. Each started after everything it reads; ``up.sessions`` says how one is seen."""
-    case, resolve, answer = press.computer.case, directory.resolve_paths, press.computer.case.native.call
+def can_look(case, root, monkeypatch, tmp_path, sessions):  # noqa: F811
+    """What a look at a running bot needs on this computer: ``sessions`` says how one is seen. Gives the program that they run."""
+    resolve = directory.resolve_paths
     monkeypatch.setattr(directory, "resolve_paths", lambda **asked: resolve(**{**asked, "package": case.native.package}))
     monkeypatch.setattr(directory, "is_generated_caller", lambda: False)
     monkeypatch.setattr(env_tiers, "read_tiers", _REAL_LEVELS)
     monkeypatch.setattr(nothing_to_do, "_START_S", 0)
     monkeypatch.setattr(nothing_to_do, "observe_sessions", lambda found, _deadline: {
-        (context.fleet.name, bot): (press.sessions.get(bot, "ready"), lambda: None)
+        (context.fleet.name, bot): (sessions.get(bot, "ready"), lambda: None)
         for context in found.contexts for bot in context.fleet.bots})
-    press.root, press.sessions = press.computer.root, {}
-    link, press.claude = press.root / "state/bin/claude", tmp_path / "claude"
-    press.claude.write_text("#!/bin/sh\n")
-    press.claude.chmod(0o755)
+    link, claude = root / "state/bin/claude", tmp_path / "claude"
+    claude.write_text("#!/bin/sh\n")
+    claude.chmod(0o755)
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(press.claude)
+    link.symlink_to(claude)
     nothing_to_do._claude.cache_clear()
+    return claude
+
+
+@pytest.fixture
+def up(press, monkeypatch, tmp_path):  # noqa: F811
+    """``press`` with bots that can be looked at. Each started after everything it reads; ``up.sessions`` says how one is seen."""
+    case, answer = press.computer.case, press.computer.case.native.call
+    press.root, press.sessions = press.computer.root, {}
+    press.claude = can_look(case, press.root, monkeypatch, tmp_path, press.sessions)
     press.home = lambda bot: press.root / "local/web-app/runtime/bots" / bot
     press.key = press.root / "local/web-app/.env"  # one that every bot of the team starts with
     press.key.write_text("SHOP=1\n")

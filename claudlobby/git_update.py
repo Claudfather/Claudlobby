@@ -77,7 +77,9 @@ class MissionConflict(UpdateError):
 # whether the team `grows` into one that shares the work, and the first `project` it gets with that, or none; in
 # `rights` the digest of what everybody may do and is told; and only where the new bot runs the team from then on, the one
 # that `was` alone until then, with its registered number), or another lead (`kind: lead`: the bot that leads from then
-# on and the one that `was` it, each with its registered number; the team's whole `file` with that; and `rights`).
+# on and the one that `was` it, each with its registered number; the team's whole `file` with that; and `rights`), or a
+# bot that leaves (`kind: off`: the `bot` with its registered number, and in `shown` its name for people; the team's whole
+# `file` without it; `rights`; `restarts` as above; and in `taken_back` the approvals that go with it, or None).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
 _SETTINGS_EDIT = {"kind", "target", "fleet", "snapshot", "source", "proposed", "set", "authority", "review"}
@@ -86,6 +88,8 @@ _BOT_EDIT = {"kind", "fleet", "name", "shown", "file", "grows", "project", "righ
 _LED_EDIT = _BOT_EDIT | {"was", "was_uid"}
 _LEAD_EDIT = {"kind", "fleet", "lead", "lead_uid", "was", "was_uid", "file", "rights", "snapshot", "source", "proposed",
               "authority", "review"}
+_OFF_EDIT = {"kind", "fleet", "bot", "bot_uid", "shown", "file", "rights", "restarts", "taken_back", "snapshot", "source",
+             "proposed", "authority", "review"}
 # config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
 _PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 _PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
@@ -119,6 +123,17 @@ def _valid_restarts(names):
             and names == sorted(set(names)))
 
 
+def _valid_taken_back(taken):
+    """None, or `{"alias", "reason", "permissions": [{"id", "scope"}]}`: the approvals that the owner takes back with a
+    change, each with the digest of what it covers, in whose name, and why, as `decide_permission` records it."""
+    return taken is None or (
+        type(taken) is dict and set(taken) == {"alias", "reason", "permissions"} and type(taken["permissions"]) is list
+        and all(isinstance(taken[key], str) and taken[key] for key in ("alias", "reason")) and taken["permissions"] != []
+        and all(type(one) is dict and set(one) == {"id", "scope"} and isinstance(one["id"], str) and one["id"]
+                and isinstance(one["scope"], str) and _SHA.fullmatch(one["scope"]) for one in taken["permissions"])
+        and len({one["id"] for one in taken["permissions"]}) == len(taken["permissions"]))
+
+
 def _valid_edit(edit):
     if type(edit) is not dict:
         return False
@@ -133,6 +148,10 @@ def _valid_edit(edit):
         shape = set(edit) == _LEAD_EDIT and edit["lead"] != edit["was"]
         digests = ("source", "proposed", "rights", "snapshot", "review")
         texts = ("fleet", "lead", "lead_uid", "was", "was_uid", "file", "authority")
+    elif edit.get("kind") == "off":
+        shape = set(edit) == _OFF_EDIT and _valid_restarts(edit["restarts"]) and _valid_taken_back(edit["taken_back"])
+        digests = ("source", "proposed", "rights", "snapshot", "review")
+        texts = ("fleet", "bot", "bot_uid", "shown", "file", "authority")
     elif edit.get("kind") in {"projects", "settings"}:
         shape = (set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"]) if edit["kind"] == "projects"
                  else set(edit) - {"restarts"} == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"])
@@ -1050,6 +1069,12 @@ def _validate(installation, record):
                         for key, item in record["stays"].items())
                 and not set(left_running(record)).intersection(mission["restarts"])):
             raise ValueError()
+        off = (mission or {}).get("kind") == "off"
+        if "leaves" in record and not (off and type(record["leaves"]) is dict
+                                       and record["leaves"].get("target") not in record["scope"]):
+            raise ValueError()
+        if off and "consumers" in record and "leaves" not in record:  # the two are written together
+            raise ValueError()
         if refused and mission is None:
             raise ValueError()
         ended_without_consent = refused or (declined is not None and record["phase"] == "done")
@@ -1157,6 +1182,7 @@ def mission_outcome(record):
                **({"kind": kind, "change": edit["change"]} if kind == "projects"
                   else {"kind": kind, "name": edit["name"]} if kind == "bot"
                   else {"kind": kind, "name": edit["lead"]} if kind == "lead"
+                  else {"kind": kind, "name": edit["bot"]} if kind == "off"
                   else {"kind": kind, "target": edit["target"], "fields": sorted(edit["set"])} if kind == "settings"
                   else mission_target_fields(mission_target(edit))),
                "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"]}
@@ -3951,6 +3977,8 @@ def _held_up(record):
         why = _redacted(_short_paths(record, out["why"]))[:200].rstrip(".")
         return f"{out['unread']} could not be looked at: {why}."
     busy = out["busy"]
+    if out.get("up"):
+        return f"{_named(busy)} {'were' if len(busy) > 1 else 'was'} not stopped."
     return f"{_named(busy)} {'were' if len(busy) > 1 else 'was'} still at work after {_minutes(out['limit_s'])}."
 
 
@@ -6083,7 +6111,7 @@ _LEGACY_FIELDS = frozenset("""
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
     stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors registry_scans
-    render_warnings stays
+    render_warnings stays leaves
 """.split())
 
 
