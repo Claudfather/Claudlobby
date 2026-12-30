@@ -393,11 +393,33 @@ def _untyped_upgrade(store, record):
         before, target, "--", "claudlobby/git_update.py", check=False).returncode != 0
 
 
+def _taken_as_they_are(rendered) -> bool | None:
+    """Whether the person takes the computer's own files as they are now, where nobody can say what changed in them. None
+    without a terminal."""
+    from .commands.connector_keys import NoTerminal, open_terminal
+    from .local_files import as_they_are
+
+    accounts = as_they_are(rendered.effects["local_files"])
+    try:
+        with open_terminal() as terminal:
+            terminal.say("", "The last update kept no list of this computer's own files that this version can compare, so "
+                         "nobody can say whether one of them changed since. They say how your bots behave, and what may run "
+                         "without asking:",
+                         "  the files that you wrote for a team, the host settings and ~/.gitconfig,",
+                         "  and the settings of each Claude account that a bot uses. In them now:",
+                         *("    " + line for line in accounts), "",
+                         "With yes, the update takes these files as they are, and from now on it keeps a list that names what "
+                         "changes. Without it, nothing changes here.", "")
+            return terminal.ask("Type yes to go on: ") == "yes"
+    except NoTerminal:
+        return None
+
+
 def _require_published_inputs(store, record, rendered, package):
     """An explicit apply accepts the version's own changes. Local inputs such as a team's
     library and templates need settings review even when its declarations are unchanged."""
     from .active_config import read_current_config
-    from .config_evidence import account_settings_digest, compare_settings
+    from .config_evidence import account_settings_digest, compare_settings, refused_inputs
     from .update_operation import _require_published_declarations
 
     current = read_current_config(store.root, installation=store.installation, revision=record["before"])
@@ -408,16 +430,17 @@ def _require_published_inputs(store, record, rendered, package):
     if (isinstance(basis, dict) and basis.get("publication") == current["fingerprint"]
             and basis.get("revision") == current["revision"]):
         inputs = compare_settings(basis.get("settings"), rendered.effects.get("settings_proof"))["inputs"]
-        if inputs == "same":
-            return
-        if inputs == "changed" and record.get("require_clean"):
-            if (basis.get("account_settings")
-                    and basis["account_settings"] != account_settings_digest(rendered, package)):
-                raise UpdateError("The selected Claude account or its settings.json changed. "
-                                  "Verify the original account and policy before retrying.")
-            # The older publication has a single digest for all remaining local inputs.
-            raise UpdateError("local files changed since publication. Check team files, host settings and ~/.gitconfig. "
-                              "Use claudlobby config apply only to review changes you intend to publish.")
+        if inputs != "unknown":
+            why, untold = refused_inputs(basis, rendered.effects, store.root, account_settings_digest(rendered, package))
+            if why is None:
+                return
+            if record.get("require_clean"):
+                if untold and (taken := _taken_as_they_are(rendered)) is not None:
+                    if taken:
+                        return
+                    why = ("you didn't say yes to this computer's own files as they are now. To see it again and answer, "
+                           "run claudlobby host update apply")
+                raise UpdateError(why)
     raise UpdateError("cannot verify local inputs for the current publication. "
                       "Check claudlobby host update status --full")
 

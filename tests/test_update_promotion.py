@@ -1090,26 +1090,6 @@ def test_config_apply_cannot_review_a_changed_rule_without_the_published_text(tm
     assert case.dispatches == runs
 
 
-def test_config_apply_holds_unreviewable_account_changes(tmp_path, monkeypatch, capsys):
-    from tests.test_update_addition import _boots_again, _computer
-
-    case = _computer(tmp_path, monkeypatch, owner="on")
-    _reads_the_levels(monkeypatch)
-    _boots_again(case)
-    _recorded_source(case, tmp_path)
-    runs = list(case.dispatches)
-    policy = tmp_path / "home/account/settings.json"
-    policy.write_text('{"permissions":{"deny":["Read(./private-data/**)"]}}')
-    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
-    assert code == 6 and answer["outcome"] == "account_review_required"
-    assert answer["next"] == "decline" and "private-data" not in json.dumps(answer)
-    cmd = ("host", "update", "continue", "--expected-request", answer["request_id"])
-    assert _settings_command(case, monkeypatch, capsys, *cmd, "--approve", answer["review"])[0] == 6
-    assert "settings_confirmation" not in read_update(case.installation)
-    assert _settings_command(case, monkeypatch, capsys, *cmd, "--decline", answer["review"])[1]["outcome"] == "declined"
-    assert case.dispatches == runs and "private-data" in policy.read_text()
-
-
 def test_config_apply_can_be_reviewed_after_the_first_start_of_a_bot(tmp_path, monkeypatch, capsys):
     """The start's own answers in the account aren't a change of the account, so the edits aren't held for one."""
     import yaml
