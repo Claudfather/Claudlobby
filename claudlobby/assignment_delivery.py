@@ -15,7 +15,7 @@ import sqlite3
 import time
 from typing import Callable
 
-from . import handover_history, waiting_messages
+from . import delivery_notes, handover_history, waiting_messages
 from .message_context import MessageRoute
 from .message_operations import (MessageConflict, RenderedNativeEnvelope, _idle_only, _may_be_in, _record,
                                  send_committed_native_attempt)
@@ -45,6 +45,10 @@ class NoLongerWanted(Exception):
     """Instructions that waited must not go in any more. The text says why."""
 
 
+class NotesChanged(ReceiptConflict):
+    """A repeated request whose vault notes can't be found again as first sent. Nothing is sent."""
+
+
 @dataclass(frozen=True)
 class AssignmentDeliveryResult:
     request_id: str
@@ -61,6 +65,7 @@ class AssignmentDeliveryResult:
     native_returncode: int | None = None  # the transport's, when it observed one
     replaces: str | None = None   # the message with the older instructions that still waited, and end now
     history: dict | None = None   # what went along of the task's history (handover_history); None: nothing did
+    notes: dict | None = None     # what a search for vault notes answered (delivery_notes); None: none was asked for
 
 
 def _scope(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
@@ -170,26 +175,39 @@ def _recorded_workstreams(conn, ctx: TaskOperationContext, task, previous):
             yield workstream_id
 
 
-def _texts(conn, ctx: TaskOperationContext, view, body: MessageBody, previous, still_wait):
+def _texts(conn, ctx: TaskOperationContext, view, body: MessageBody, previous, still_wait, notes: str):
     """The text a delivery may carry, with what it answers about the task's history, in the order tried.
 
-    A first try puts the history under the lead's words when a bot held the task before. A repeat types what was first
-    recorded: the message on record, else the lead's words alone, else, with no text on record, the history from before
-    the assignment. The frozen fact decides, as for ``_recorded_workstreams``.
+    A first try puts ``notes``, the block of vault notes a search found, under the lead's words, and under them the
+    history when a bot held the task before. A repeat types what was first recorded: the message on record, else the
+    lead's words alone, else, with no text on record, the history from before the assignment, with the notes where the
+    search found them again. The frozen fact decides, as for ``_recorded_workstreams``.
     """
-    def told(found):
-        return (body, None) if found is None else (MessageBody(body.text + found.text), found.facts)
+    def told(words, found):
+        return (words, None) if found is None else (MessageBody(words.text + found.text), found.facts)
 
-    def composed(**options):
-        return told(handover_history.under(conn, view.task, view.assignment, words=body.text,
-                                           bots={name: actor.uid for name, actor in ctx.bots.items()}, **options))
+    def composed(words, **options):
+        return told(words, handover_history.under(conn, view.task, view.assignment, words=words.text,
+                                                  bots={name: actor.uid for name, actor in ctx.bots.items()},
+                                                  **options))
 
+    noted = MessageBody(body.text + notes) if notes else body
     if previous is None:
-        yield composed(still_wait=still_wait)
+        yield composed(noted, still_wait=still_wait)
         return
-    yield told(handover_history.on_record(conn, previous.intent.message_id, words=body.text))
+    yield told(body, handover_history.on_record(conn, previous.intent.message_id, words=body.text))
     yield body, None
-    yield composed()
+    yield composed(body)
+    if notes:
+        yield noted, None
+        yield composed(noted)
+
+
+def _words_on_record(ctx: TaskOperationContext, message_id: str) -> bool:
+    """Whether the record holds the whole text of this message, so that a repeat needs no new search."""
+    with _reader(ctx) as conn:
+        return conn.execute("SELECT 1 FROM communications WHERE msg_id = ? AND privacy = 'full' AND NOT truncated "
+                            "AND body IS NOT NULL", (message_id,)).fetchone() is not None
 
 
 def _native_envelope(route: MessageRoute, body: MessageBody, task_id: str,
@@ -203,7 +221,8 @@ def _native_envelope(route: MessageRoute, body: MessageBody, task_id: str,
 def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
             request_id: str, assignment_id: str, body: MessageBody, *,
             retry_uncertain: bool = False, keep: Callable[[str], None] | None = None, waiting: bool = False,
-            ended: str | None = None, transport: Callable = native_send) -> AssignmentDeliveryResult:
+            ended: str | None = None, notes: str | None = None,
+            transport: Callable = native_send) -> AssignmentDeliveryResult:
     """Record intent under the task lock; send only after exact committed proof.
 
     ``keep``, ``waiting`` and ``ended`` are for instructions that wait until their worker is free (#3578), as in
@@ -211,12 +230,14 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
     record, and nothing is typed. While their copy waits, every other run of the request answers ``held`` and types
     nothing. ``waiting`` is the framework's own delivery from that copy: it types only into an idle pane, never after an
     attempt that may have typed the text, and raises NoLongerWanted when they must not go in any more
-    (no_longer_wanted). ``ended`` types nothing and records a failed attempt with this reason.
+    (no_longer_wanted). ``ended`` types nothing and records a failed attempt with this reason. ``notes`` are the words
+    to search the lead's vault for (delivery_notes); what is found goes under the lead's words.
     """
     _scope(ctx, route, package, body, waiting)
     modes = _load_capture_config(ctx.root)
     semantic = semantic_digest({"assignment_id": assignment_id,
-                                "body": body.text.encode("utf-8")})
+                                "body": body.text.encode("utf-8"),
+                                **({} if notes is None else {"notes": notes.encode("utf-8")})})
     at = datetime.now(timezone.utc).isoformat()
     with locked_request(ctx.root, ctx.fleet_uid, request_id) as store:
         previous = store.load()
@@ -232,6 +253,10 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
             raise TaskConflictError("waiting instructions come from the bot that led the team when it gave them")
         # The copies that wait, before anything is read from the record.
         still_wait, replaces, history = waiting_messages.message_ids(ctx.root), None, None
+        # Before the task is locked: a search may take as long as delivery_notes.SECONDS.
+        found, noted = None, None
+        if notes is not None and (previous is None or not _words_on_record(ctx, previous.intent.message_id)):
+            found = delivery_notes.search(ctx, notes, under=body.text)
         waits = keep is not None if previous is None else not waiting and previous.intent.message_id in still_wait
         with _reader(ctx) as conn:
             first = show_assignment(conn, assignment_id, fleet_uid=ctx.fleet_uid)
@@ -242,7 +267,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
         def held(recording: str, persisted: bool) -> AssignmentDeliveryResult:
             return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id, recording, "held",
                                             "not_requested", persisted, bool(previous), None, waiting_messages.CODE,
-                                            replaces=replaces, history=history)
+                                            replaces=replaces, history=history, notes=noted)
 
         def submit() -> AssignmentDeliveryResult:
             """One native attempt at the delivery on record."""
@@ -252,7 +277,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                 return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
                                                 "committed", "not_requested", "unknown", False,
                                                 bool(previous), None, "request_history_unavailable",
-                                                replaces=replaces, history=history)
+                                                replaces=replaces, history=history, notes=noted)
             native_transport = transport
             if ended is not None:
                 def native_transport(*_args, **_options):
@@ -269,7 +294,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                 return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
                                                 "committed", "not_requested", "unknown", True,
                                                 bool(previous), None, type(exc).__name__,
-                                                replaces=replaces, history=history)
+                                                replaces=replaces, history=history, notes=noted)
             return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
                                             "committed", native.delivery,
                                             native.transmission_recording, native.request_persisted,
@@ -278,7 +303,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                                                     if native.observation else None),
                                             native_returncode=(native.observation.native_returncode
                                                                if native.observation else None),
-                                            replaces=replaces, history=history)
+                                            replaces=replaces, history=history, notes=noted)
 
         with _locked_task(store, task_id) as check:
             with _reader(ctx) as conn:
@@ -290,7 +315,9 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                 # A retry tries each text and each workstream its first record may
                 # name (``_texts``, ``_recorded_workstreams``); every other field must match.
                 for (text, history), workstream_id in (
-                        (told, workstream_id) for told in _texts(conn, ctx, view, body, previous, still_wait)
+                        (told, workstream_id) for told in _texts(
+                            conn, ctx, view, body, previous, still_wait,
+                            delivery_notes.block(found.lines) if found else "")
                         for workstream_id in _recorded_workstreams(conn, ctx, view.task, previous)):
                     raw = _communication(route, text, request_id, task_id, assignment_id,
                                          message_id, event_id, at, workstream_id)
@@ -307,7 +334,15 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                     if previous is None or previous.intent == intent:
                         break
                 if previous is not None and previous.intent != intent:
+                    if found is not None:  # searched again, because the record does not hold what was first sent
+                        raise NotesChanged("the vault notes this request first went with can't be found again, "
+                                           "so nothing was sent")
                     raise ReceiptConflict("delivery fact or capture policy differs from frozen request")
+                if notes is not None:
+                    lines = delivery_notes.lines_of(text.text[len(body.text):])
+                    noted = delivery_notes.answer(found) if previous is None else {
+                        "lines": lines, "note": "the notes are those of the message first recorded" if lines
+                        else "no note went along with the message first recorded"}
                 proof = (reconcile_facts(conn, (fact,)).status if previous else "unrecorded")
                 if proof == "conflict":
                     raise ReceiptConflict("delivery communication differs from frozen request fact")
@@ -351,7 +386,8 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                         return AssignmentDeliveryResult(
                             request_id, task_id, assignment_id, message_id,
                             "committed", "not_requested", "unknown", False,
-                            bool(previous), None, "request_history_unavailable", replaces=replaces, history=history)
+                            bool(previous), None, "request_history_unavailable",
+                            replaces=replaces, history=history, notes=noted)
                 elif receipt.stages[0].status == "unknown":
                     receipt = store.outcome(0, "committed")
                 elif receipt.stages[0].status != "committed":

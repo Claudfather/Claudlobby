@@ -10,6 +10,7 @@ import re
 import sqlite3
 from typing import NamedTuple
 
+from . import delivery_notes
 from .finished_tasks import _result, shortened, words_of
 from .plain_words import visible
 from .plane.contracts import cap_body
@@ -33,7 +34,7 @@ _MARKS = re.compile("|".join(" *".join(map(re.escape, mark)) for mark in ("⟦pl
 
 class History(NamedTuple):
     text: str     # goes right after the lead's words
-    facts: dict   # what the command answers about it
+    facts: dict | None   # what the command answers about it; None: only the vault notes are under the words
 
 
 def _may_have_been_typed(conn: sqlite3.Connection, assignment, still_wait) -> bool:
@@ -87,7 +88,10 @@ def on_record(conn: sqlite3.Connection, message_id: str, *, words: str) -> Histo
     if row is None or not row[0] or not row[0].startswith(f"{first}\n\n## "):
         return None
     under_them = row[0][len(first):]
-    told = ", with the task's history" if under_them.startswith(f"\n\n{HEADING}\n") else ""
+    rest = delivery_notes.after(under_them)
+    if not rest:
+        return History(under_them, None)
+    told = ", with the task's history" if rest.startswith(f"\n\n{HEADING}\n") else ""
     return History(under_them, {"state": "as_first_recorded", "note": f"the message is the one first recorded{told}"})
 
 
