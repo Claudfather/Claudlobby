@@ -4,7 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import goal_tasks, project_work, review_queries, task_operations as tasks, workstream_operations as ws
+from claudlobby import (goal_tasks, project_work, review_queries, task_operations as tasks,
+                        task_permissions as permissions, workstream_operations as ws)
 from claudlobby.brief import plane_session
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import workstream
@@ -19,6 +20,7 @@ from tests.test_releases import installed  # noqa: F401
 from tests.test_task_move_cli import readers  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_task_read_cli import _PULL
+from tests.test_task_state import _assignment
 from tests.test_task_write_cli import _call, active  # noqa: F401
 from tests.test_workstream_backfill_cli import _text
 
@@ -125,6 +127,19 @@ def test_a_task_goes_by_its_own_project_else_by_its_goals_and_the_rest_is_only_c
     assert lines[-1] == "open tasks that name no project: 1. All: claudlobby task list"
 
 
+def test_the_tasks_of_an_archived_goal_keep_its_project(shop):
+    ended = {key: shop.end(shop.task(f"Of the {key}", shop.goal(f"Goal of the {key}", project=key), project=None))
+             for key in ("shop", "blog")}
+    before = {key: shop.stands(key) for key in ended}
+    ws.apply(shop.ctx, "prune", {}, request_id=str(uuid4()))
+    for key, task_id in ended.items():
+        assert shop.stands(key) == before[key]
+        work, lines = before[key]
+        assert [row["task_id"] for row in work["tasks"]] == [task_id]
+        day = project_work.day(work["tasks"][0]["ended_at"])
+        assert lines == ["ended: 1", f"  Of the {key} | completed {day} | no pull request"]
+
+
 def test_a_goal_over_two_projects_stands_in_both_with_only_the_tasks_of_the_one_that_is_shown(shop):
     ours, theirs = shop.task("Shop part", shop.id), shop.task("Blog part", shop.id, project="blog")
     for key, task_id in (("shop", ours), ("blog", theirs)):
@@ -211,7 +226,7 @@ def test_a_goal_that_waits_for_a_person_is_counted_also_when_it_is_not_shown(sho
     assert work["counts"]["goals_waiting"] == 6 and len(work["goals"]) == 5
 
 
-def test_a_line_has_80_columns_and_only_words_are_cut(shop):
+def test_a_line_has_80_characters_and_only_words_are_cut(shop):
     long = "\x1b[2J" + "many words " * 12
     goal = shop.goal(long, "ws-checkout", step="then " + long)
     ended, asked, held = (shop.task(long, goal) for _ in range(3))
@@ -226,10 +241,14 @@ def test_a_line_has_80_columns_and_only_words_are_cut(shop):
     assert question.startswith(f"  {written}many words") and f" | worker | question: is it {written}" in question
     assert about.startswith(f"  ws-checkout | {written}many") and f" | 1 of 3 ended | next: then {written}" in about
     assert "… | worker since " in busy and busy.endswith(", active")
-    # An address and an ID are never cut, so a line with a long one is longer.
+    # An address, an ID and what a request asks for are never cut, so a line with a long one is longer.
     assert last.endswith(f"… | completed {_day(shop, ended)} | {_PULL}9")
     name = shop.goal("Its ID stays whole", "ws-" + "long-" * 11 + "id", step="then this and that")
     assert any(line.startswith(f"  {name} | Its ID stays whole | ") for line in shop.stands()[1])
+    target = "the page " + "of the shop " * 9 + "in May"
+    permissions.request_permission(shop.as_bot("worker"), str(uuid4()), held, reason="It is ready.",
+                                   scope=permissions.PermissionScope("deploy", target, "Only this page."))
+    assert any(line.endswith(f"… | worker | asks to deploy: {target}") for line in shop.stands()[1])
 
 
 def test_a_team_that_keeps_no_texts_gets_the_words_the_other_reads_use(shop):
@@ -239,6 +258,41 @@ def test_a_team_that_keeps_no_texts_gets_the_words_the_other_reads_use(shop):
     shop.ask(asked)
     _, lines = shop.stands()
     assert lines[1] == "  New prices | worker | question: (its words are not on record)"
+    ws.apply(shop.ctx, "block", {"id": shop.goal("Prices", "ws-prices"), "note": "Which one?", "on": "human:owner"},
+             request_id=str(uuid4()))
+    assert "  ws-prices | the goal waits for human:owner: (its note is not on record)" in shop.stands()[1]
+
+
+def test_what_cannot_be_read_gets_a_plain_word_and_the_rest_still_shows(shop):
+    untitled, broken = shop.task("To be blank"), shop.done("Its report is damaged")
+    asked, twice = shop.task("Request is damaged"), shop.task("Two hold it")
+    shop.hand(asked)
+    request = shop.request(asked)
+    shop.decline(request)
+    shop.hand(twice)
+    for table in ("events", "work_items"):
+        shop.conn.execute(f"DROP TRIGGER IF EXISTS {table}_no_update")
+    shop.conn.execute("UPDATE events SET detail='{' WHERE work_item_id=? AND source_ref LIKE 'report:%'", (broken,))
+    shop.conn.execute("UPDATE events SET detail='{' WHERE source_ref=? AND event<>'permission_requested'",
+                      ("permission:" + request,))
+    shop.conn.execute("UPDATE work_items SET title='' WHERE work_item_id=?", (untitled,))
+    _assignment(shop.conn, "asg_" + "f" * 32, twice, fleet_uid=shop.ctx.fleet_uid)  # nothing says which one holds it
+    shop.conn.commit()
+    lines = shop.stands()[1]
+    assert f"  (no title) | nobody since {_day(shop, untitled)}" in lines
+    assert (f"  Request is damaged | worker since {_day(shop, asked)}, active"
+            " | not every request for a yes can be read") in lines
+    assert lines[lines.index("unresolved: 1") + 1] == "  Two hold it | its record doesn't add up"
+    assert f"  Its report is damaged | completed {_day(shop, broken)} | a report can't be read" in lines
+
+
+def test_a_merge_into_a_project_kept_on_this_computer_stands_where_a_pull_request_would(shop, monkeypatch):
+    task_id = shop.done("Kept here")
+    merge = {"task_id": task_id, "project": "shop", "branch": "feat/kept", "commit": "0123456789abcdef" + "0" * 24}
+    monkeypatch.setattr(goal_tasks, "recorded_merges",
+                        lambda conn, root, *, after, wanted: [one for one in [merge] if wanted(one)])
+    assert shop.stands()[1] == [
+        "ended: 1", f"  Kept here | completed {_day(shop, task_id)} | merged into main of shop at 0123456789ab"]
 
 
 def test_several_pull_requests_show_the_newest_as_recorded_and_count_the_others(shop):

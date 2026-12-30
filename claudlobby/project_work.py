@@ -1,8 +1,9 @@
 """How a project stands: what waits for a person, its open goals with their next step, who has each task, what ended.
 
 ``project show`` prints it below what the configuration says. It only reads, and each fact comes from the reader that
-already has it: the goals from the registry of ``workstream list``, the tasks from the one of ``workstream show``. It
-asks GitHub nothing, so a pull request is shown by its address alone.
+already has it: the goals from the registry of ``workstream list``, the tasks from the one of ``workstream show``. A
+goal that ``workstream prune`` archived is in neither, and still gives its tasks their project. It asks GitHub nothing,
+so a pull request is shown by its address alone.
 """
 
 from __future__ import annotations
@@ -12,13 +13,14 @@ import re
 
 from .goal_tasks import read_goal
 from .plain_words import local_zone, visible
+from .plane.queries import FLEET_WORKSTREAM_PROJECTS_SQL
 from .plane.time import instant_key
 from .task_state import read_tasks
 from .workstream_operations import TASK_WORKSTREAM_ID
 
 #: The most goals, open tasks and ended tasks that are shown.
 GOALS, OPEN, ENDED = 5, 10, 3
-#: The columns of a line, and the least that is left of a title or of a person's words when they are cut to fit in.
+#: The characters of a line, and the least that is left of a title or of a person's words when they are cut to fit in.
 WIDTH, LEAST = 80, 20
 
 
@@ -30,8 +32,8 @@ def read_project(conn, key: str, *, registry, root, host_uid, fleet_uid) -> dict
     can stand in two."""
     team = read_tasks(conn, fleet_uid=fleet_uid)
     streams = registry(team.tasks)
-    projects = {task.task_id: task.project_key or (streams.get(task.workstream_id) or {}).get("project")
-                for task in team.tasks}
+    named = {wid: project for wid, project in conn.execute(FLEET_WORKSTREAM_PROJECTS_SQL, (fleet_uid,)) if project}
+    projects = {task.task_id: task.project_key or named.get(task.workstream_id) for task in team.tasks}
     here = {task_id for task_id, project in projects.items() if project == key}
     goals = [row for wid, row in streams.items()
              if not TASK_WORKSTREAM_ID.fullmatch(wid) and row["status"] in ("active", "blocked")
@@ -137,7 +139,7 @@ def _work(row: dict) -> str:
 
 def _line(*names: str, title: str | None = None, fixed=(), last: tuple[str, str] = ("", "")) -> str:
     """One line. The title and the words after *last*'s first part are cut to fit into ``WIDTH``, and nothing else is: a
-    line with a long ID or a long address is longer."""
+    line with a long ID, a long address or a long target of a request is longer."""
     parts = [*names, "", *fixed] if title is not None else [*names, *fixed]
     ends = [last[0]] if last != ("", "") else []
     room = WIDTH - 2 - len(" | ".join([*parts, *ends]))
@@ -153,7 +155,7 @@ def _line(*names: str, title: str | None = None, fixed=(), last: tuple[str, str]
 
 
 def _fit(text: str, limit: int) -> str:
-    """*text* with its control characters written out, cut between two characters so that it has *limit* columns."""
+    """*text* with its control characters written out, cut between two of its own so that it has *limit* at most."""
     if len(visible(text)) <= limit:
         return visible(text)
     text = text[:limit]
