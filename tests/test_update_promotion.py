@@ -594,6 +594,34 @@ def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatc
     assert manifest.read_bytes() == pending
 
 
+def test_first_upgrade_decline_can_finish_closing_after_checkout_removal(tmp_path, monkeypatch):
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    previous, runs = read_update(case.installation), list(case.dispatches)
+    target = case.add_target()
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    held = read_update(case.installation)
+    monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", held["before"])
+    _decline(directory, held)
+
+    def interrupt(store, request_id):
+        assert request_id == held["request_id"] and not Path(held["candidate_source"]).exists()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_put_back_replaced", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])
+    with UpdateStore(case.installation) as store:
+        assert git_update.closing_update(store, store.load())["refused"]
+        # The reader is gone, so even trying to enter the retirement stage is a failure.
+        monkeypatch.setattr(git_update, "_application_stage", lambda *a: pytest.fail("retiring twice"))
+        restored = git_update.close_untouched_update(store)
+    assert restored["request_id"] == previous["request_id"] and restored["candidate_config"] == previous["candidate_config"]
+    assert case.dispatches == runs
+
+
 def test_software_preparation_refusal_then_notice_only_recovery(tmp_path, monkeypatch):
     from claudlobby import update_entry, update_job
     from claudlobby.active_config import read_current_config

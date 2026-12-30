@@ -888,6 +888,11 @@ def _review_decision(installation):
 
 def _finish_refusal(store, record):
     """Keep the original receipt without holding the update lane."""
+    if record.get("declined_render") and _first_upgrade_candidate_stage(record, "retire-render"):
+        # Keep the old worker and publication together for a later first upgrade.
+        _note_closing(store, record, "The first upgrade was declined.", refused=True)
+        close_untouched_update(store)
+        return
     record = _retire_candidate_render(store, record)
     if record.get("mission_edit"):
         record["mission_refused"] = True
@@ -4010,7 +4015,16 @@ def close_untouched_update(store):
             reason = _changed_since(record, changed["path"]) + " No bot was stopped, and " + (
                 "the start was cleared." if adds else "the update was closed.")
         _note_closing(store, record, reason, file=file, by_itself=by_itself, down=down)
-    _application_stage(store, "retire-render")  # the marks on the bots, then the render
+    # A first upgrade retires through its own checkout. Before creation or
+    # after removal, only a provably empty retirement can finish without it.
+    retired = False
+    if _first_upgrade_candidate_stage(record, "retire-render") and not os.path.lexists(store.work / "render"):
+        if record["phase"] == "prepare":
+            retired = not record.get("candidate_render") and not record.get("render_retirement")
+        else:
+            retired = (record.get("render_retirement") or {}).get("fingerprint") == record["config_fingerprint"]
+    if not retired:
+        _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
     if "promotion" in record:
         # The refusal or restored record can lack enrollment. Keep it
@@ -4349,7 +4363,7 @@ def _pending_files(snapshot):
     return count
 
 
-def _installed_software(store, record, authorized):
+def _installed_software(store, record, authorized, *, first_updater=None):
     """Require one complete installed revision even when no update will run."""
     installation = store.installation
     revision = _head(installation)
@@ -4371,8 +4385,15 @@ def _installed_software(store, record, authorized):
         raise UpdateError("installed publication differs from the managed revision")
     for target, name in ((installation.cli, "installation.py"), (installation.bin / "claudlobby-update", "git_update.py")):
         source = installation.source / "claudlobby" / name
-        if (not _plain(target).is_file() or not os.access(target, os.X_OK)
-                or target.read_bytes() != f"#!{authorized['interpreter']}\n".encode() + _plain(source).read_bytes()):
+        header = f"#!{authorized['interpreter']}\n".encode()
+        if not _plain(target).is_file() or not os.access(target, os.X_OK):
+            raise UpdateError("installed launcher or updater differs from the managed revision")
+        content = target.read_bytes()
+        if content == header + _plain(source).read_bytes():
+            continue
+        # Only the pinned installer can recognize its own entry after a pre-cutover close.
+        if not (revision == _FIRST_UPGRADE_PREDECESSOR and name == "git_update.py"
+                and first_updater is not None and content == header + _plain(first_updater).read_bytes()):
             raise UpdateError("installed launcher or updater differs from the managed revision")
     return revision
 

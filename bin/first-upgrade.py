@@ -193,9 +193,8 @@ def main():
                 and u._head(inst) == predecessor
                 and rec["phase"] in {"prepare", "quiesce"}
                 and not rec.get("job_dispatch")
-                and not rec.get("job_support")
-                and not rec.get("awaiting_review"),
-                "Inspect the original request and its review or worker before continuing",
+                and not rec.get("job_support"),
+                "Inspect the original request and worker before continuing",
             )
             auth = u._authorize_operator(store)
             u._source_receipt(inst, expected=rec["source_receipt"])
@@ -209,7 +208,7 @@ def main():
             current = read_current_config(store.root, installation=inst, revision=predecessor)
             auth["publication"] = current["fingerprint"]
             u._require_previous_worker(store, rec, verify_notice=False)
-            u._installed_software(store, rec, auth)
+            u._installed_software(store, rec, auth, first_updater=source / "claudlobby/git_update.py")
             receipt = u.prepared_source(inst)
             require(
                 receipt["ref"] == receipt["revision"] == BOOT and u._OWN_SOURCE.fullmatch(receipt["remote"]),
@@ -256,9 +255,14 @@ def main():
             )
             if not args.apply:
                 return
+            # Even an undispatched review must be continued by a reader that understands it.
+            require_release(source, args.target)
+            installation.install_updater(inst, interpreter=Path(auth["interpreter"]))
             rec["retired_basis"] = basis
             store.save(rec)
             request = u._prepare_update_locked(store, target=args.target, update_intent="software")
+        if args.resume:
+            u._require_expected_request(request, args.resume, store.state)
         require(
             request["before"] == predecessor
             and request["target"] == args.target
@@ -276,7 +280,12 @@ def main():
         u._application_stage(store, "check-inputs")
         u._check_dispatch_decision(store, request)
         require_release(source, args.target)
-        installation.install_updater(inst, interpreter=Path(auth["interpreter"]))
+        updater = u._plain(inst.bin / "claudlobby-update")
+        expected = f"#!{auth['interpreter']}\n".encode() + (source / "claudlobby/git_update.py").read_bytes()
+        require(
+            os.access(updater, os.X_OK) and updater.read_bytes() == expected,
+            "The first-upgrade worker changed. Inspect the original request.",
+        )
     outcome = u.apply_or_continue(inst, expected_request_id=request["request_id"])
     state = outcome["update"]
     print(
