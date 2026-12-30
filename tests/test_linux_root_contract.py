@@ -871,11 +871,11 @@ TOOLS = {
         "/bin/bash", "/bin/ps", "awk", "basename", "bash", "busctl", "cat", "chmod", "cksum", "comm",
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
-        "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
+        "readlink", "rm", "rmdir", "sed", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
         "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uptime", "wc", "/usr/bin/systemctl")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/bin/open", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
-    **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
+    **{name: "user" for name in ("claudron", "npm", "uv")},
     "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
@@ -950,6 +950,7 @@ UNRESOLVED = {
     "claudlobby/project_folder.py": 1, "claudlobby/project_folder_scan.py": 4, "claudlobby/project_result.py": 1,
     "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
+    "claudlobby/standalone/pane_send.py": 2,  # selected tmux binary for exact pane calls and session listing
     "claudlobby/vault_key_files.py": 1,  # git, found the same way as the folder scan finds it
     "claudlobby/validator.py": 1,  # a declared tool's name, looked up on this computer and never run
 }
@@ -979,7 +980,6 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/plane-expire.sh": ["$CLAUDLOBBY_CLI"],
     "claudlobby/_runtime_scripts/plane-prune.sh": ["$CLAUDLOBBY_CLI"],
     "claudlobby/_runtime_scripts/plane-view.sh": ["$CLAUDLOBBY_CLI"],
-    "claudlobby/_runtime_scripts/pre-stop-handoff.sh": ["$CLAUDLOBBY_CLI"],
     "claudlobby/_runtime_scripts/reconcile-fleet.sh": ["$_TMUX_BIN"],
     "claudlobby/_runtime_scripts/reload-fleet.sh": ["$@", "$CLAUDLOBBY_CLI", "$_claude"],
     "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],

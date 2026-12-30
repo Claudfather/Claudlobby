@@ -49,12 +49,19 @@ FRAME="$TMPD/frame"
 plain() {
     LC_ALL=C sed -e "s/$E\\[[0-9;:]*m//g" -e "s/$E\\]8;[^$E]*$E\\\\//g" -e "s/$E(.//g" -e 's/ *$//' "$FRAME"
 }
-bot_tmux() {
-    case " $* " in
-        *' -e '*) [ -z "${FAIL_E:-}" ] && cat "$FRAME" ;;
-        *) [ -z "${FAIL_PLAIN:-}" ] && plain ;;
-    esac
-}
+export FRAME E FAIL_E FAIL_PLAIN
+_TMUX_BIN="$TMPD/tmux"
+{
+    echo '#!/bin/bash'
+    declare -f plain
+    cat <<'TMUX'
+case " $* " in
+    *' -e '*) [ -z "${FAIL_E:-}" ] && cat "$FRAME" ;;
+    *) [ -z "${FAIL_PLAIN:-}" ] && plain ;;
+esac
+TMUX
+} > "$_TMUX_BIN"
+chmod 700 "$_TMUX_BIN"
 
 # screen <box line> [line above the box]: a whole frame around one box line.
 screen() {
@@ -143,7 +150,7 @@ if command -v tmux >/dev/null 2>&1; then
     RT_SOCK="panecapture$$"
     rt() { tmux -L "$RT_SOCK" "$@"; }
     trap 'rt kill-server 2>/dev/null; rm -rf "$TMPD" "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$RT_SOCK"' EXIT
-    bot_tmux() { shift; rt "$@"; }
+    _TMUX_BIN="$(command -v tmux)"
     # rt_screen <session>: draw FRAME in a pane 30 columns wide, so long lines wrap.
     rt_screen() {
         rt new-session -d -s "$1" -x 30 -y 14 "cat '$FRAME'; sleep 60"

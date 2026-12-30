@@ -374,25 +374,8 @@ svc_disenroll "$BOT5" reaper_log "" "$T/bin/launchctl"
 assert_contains "empty label wins before unsupported OS" "callback:BOT_SERVICE unset — no supervised unit to remove" "$(cat "$FAKE_LOG")"
 assert_eq "unsupported empty label invokes no supervision action" "2" "$(wc -l < "$FAKE_LOG" | tr -d ' ')"
 echo ""
-echo "=== selected bot start observes the current private session first ==="
 reset_fakes
-as_os Linux
-assert_eq "steady Linux unit with no socket is recoverably absent" "absent" \
-    "$(FAKE_SUBSTATE=exited svc_bot_session_observe "$BOT" svc-alpha "$T")"
-assert_eq "Linux unit still starting is indeterminate, not dead" "unknown" \
-    "$(FAKE_SUBSTATE=running svc_bot_session_observe "$BOT" svc-alpha "$T")"
 as_os Darwin
-assert_eq "launchd active with no socket needs explicit inspection" "unknown" \
-    "$(svc_bot_session_observe "$BOT" svc-alpha "$T")"
-target="gui/$(id -u)/svc-alpha"
-installed="$HOME/Library/LaunchAgents/svc-alpha.plist"
-assert_eq "exact inactive launchd job with no private socket is absent" "absent" \
-    "$(FAKE_STATE=inactive svc_bot_session_observe "$BOT" svc-alpha "$T" "$installed" "$target")"
-assert_eq "exact active launchd job without a socket stays unknown" "unknown" \
-    "$(FAKE_STATE=active svc_bot_session_observe "$BOT" svc-alpha "$T" "$installed" "$target")"
-assert_eq "failed exact native read without a socket stays unknown" "unknown" \
-    "$(FAKE_LIST_EXIT=3 svc_bot_session_observe "$BOT" svc-alpha "$T" "$installed" "$target")"
-
 # A changed bot.conf may not authorize a stop on the frozen socket.
 write_bot_conf "$T/identity-bot" "foreign" "other"
 rc=0

@@ -257,7 +257,7 @@ def test_a_command_refuses_while_the_note_stands_and_works_once_it_is_gone(worke
         f"worker is left alone until {note.end} (set by operator: a look), so it was not {done}")
     assert refused["error"]["hint"] == WAY_ON and refused["error"]["retryable"] is False
     assert refused["data"]["left_alone"] == _in_json(note)
-    assert worker.native.actions == [] and "svc_bot_control_exact" not in worker.native.calls
+    assert worker.native.actions == [] and "pane_control" not in worker.native.calls
     assert worker.request() is None and not (worker.dir / "data/.stopped").exists() and worker.rows == []
     worker.call("bot", "leave-alone", "worker", "--end")
     worker.call("bot", argv[0], "worker", *argv[1:])

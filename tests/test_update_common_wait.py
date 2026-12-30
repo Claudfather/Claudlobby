@@ -15,6 +15,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from claudlobby.standalone.pane_process import SessionPane
 from claudlobby import (
     bot_operations, git_update as updater, mission_edit, projects_edit, update_operation as operation, update_services,
 )
@@ -68,15 +69,14 @@ class Sessions:
     def activation_snapshot(self, file, target):
         return UP  # every unit is as the update found it
 
-    def call(self, function, *args, timeout=30):
-        label = args[1]
-        if function == "svc_bot_session_observe":
-            return SimpleNamespace(returncode=0, stdout="absent" if label in self.gone else "ready", stderr="")
-        assert function == "svc_bot_native_session", function
+    def session_state(self, bot_dir, label, *args):
+        return "absent" if label in self.gone else "ready"
+
+    def native_session(self, bot_dir, label, tmpdir, **kwargs):
         self.looks.append(label)
         if label in self.gone | self.unreadable:
-            return SimpleNamespace(returncode=3, stdout="", stderr="no session")
-        return SimpleNamespace(returncode=0, stdout=f"11\t22\t{'unready' if label in self.busy else 'idle'}", stderr="")
+            return None
+        return SessionPane(11, 22, label not in self.busy)
 
 
 @pytest.fixture
@@ -405,13 +405,13 @@ def _answering(case, monkeypatch, clock, leads, fleet="web-app", lead="lead"):
 
     def call(function, *args, timeout=30):
         assert function != "svc_activation_snapshot"
-        if function == "svc_bot_native_session":
-            unit = args[1] + ".service"
-            up = (case.native.states[unit].endswith(" active") and args[1] not in case.unreadable
-                  and unit not in case.gone)
-            turn = "unready" if args[1] in case.busy else "idle"
-            return SimpleNamespace(returncode=0 if up else 3, stdout=f"2\t3\t{turn}", stderr="")
         return answer(function, *args, timeout=timeout)
+
+    def observe(bot_dir, label, tmpdir, **kwargs):
+        unit = label + ".service"
+        if not case.native.states[unit].endswith(" active") or label in case.unreadable or unit in case.gone:
+            return None
+        return SessionPane(2, 3, label not in case.busy)
 
     def job(store):
         jobs, *rest = retained(store)
@@ -426,6 +426,7 @@ def _answering(case, monkeypatch, clock, leads, fleet="web-app", lead="lead"):
             patch.setattr(update_services, "session_gone", gone)
             return went_down(record, adapter)
     monkeypatch.setattr(case.native, "call", call)
+    monkeypatch.setattr(case.native, "native_session", observe, raising=False)
     monkeypatch.setattr(updater, "_retained_job", job)
     monkeypatch.setattr(operation, "session_gone", gone, raising=False)
     monkeypatch.setattr(operation, "bots_that_went_down", down)

@@ -135,7 +135,7 @@ bot_tmux() {
             for a in "$@"; do [ "$prev" = "-t" ] && target="$a"; prev="$a"; done
             bf=$(box_file "$sock" "$target")
             if [ -s "$bf" ]; then
-                _BOX_TEXT="$(cat "$bf")" LC_ALL=C awk -v re="$_PANE_INPUT_GLYPH_RE" '
+                _BOX_TEXT="$(cat "$bf")" LC_ALL=C awk -v re='^[[:space:]]*(>|❯)' '
                     { line[NR] = $0; if (match($0, re)) { last = NR; glyph = substr($0, 1, RLENGTH) } }
                     END { for (i = 1; i <= NR; i++)
                               print (i == last ? glyph "\302\240" ENVIRON["_BOX_TEXT"] : line[i]) }' \
@@ -147,6 +147,17 @@ bot_tmux() {
     esac
     return 0
 }
+
+# The Python writer runs the same fake tmux in a child process.
+export PANE_LOG BOXES FIXTURES
+_TMUX_BIN="$TMPD/tmux"
+{
+    echo '#!/bin/bash'
+    declare -f box_file bot_tmux
+    echo '[ "$1" = -L ] || exit 2'
+    echo 'shift; bot_tmux "$@"'
+} > "$_TMUX_BIN"
+chmod 700 "$_TMUX_BIN"
 
 # make_payload <letter> <tokens>: numbered tokens, so no two chunks are alike
 # (the identical-chunk rule never fires) and every byte names its sender.
@@ -461,7 +472,8 @@ assert_eq "...and says on stderr that it went WITHOUT the lock" "loud" "$r"
 cap_refresh; r=$(grep -cE '"send_unlocked"' "$CAPTURE" || true)
 assert_eq "...and records a send_unlocked" "1" "$r"
 
-# The same for a lock helper that cannot run (here: its python fails).
+# Watchdog callbacks still hold the lock across the send and their own records.
+# A failed lock helper must still warn and let the callback run.
 REAL_PY=$(command -v python3)
 SHIM="$TMPD/shim"
 mkdir -p "$SHIM"
@@ -469,14 +481,15 @@ cat > "$SHIM/python3" <<SHIMEOF
 #!/bin/bash
 # Fail only the lock helper when LOCK_PY_FAIL is set.
 case "\$*" in
-    *pane-send-lock*) [ -z "\${LOCK_PY_FAIL:-}" ] || exit 1 ;;
+    */standalone/pane_lock.py*) [ -z "\${LOCK_PY_FAIL:-}" ] || exit 1 ;;
 esac
 exec "$REAL_PY" "\$@"
 SHIMEOF
 chmod +x "$SHIM/python3"
 : > "$PANE_LOG"; cap_reset
 rc=0
-PATH="$SHIM:$PATH" LOCK_PY_FAIL=1 pane_send_verified sockX botP "sent anyway" 2>"$TMPD/pyfail.err" || rc=$?
+PATH="$SHIM:$PATH" LOCK_PY_FAIL=1 _pane_with_send_lock compact 1 sockX botP \
+    _pane_send_verified_locked sockX botP "sent anyway" 2>"$TMPD/pyfail.err" || rc=$?
 r=$(submitted sockX botP)
 assert_eq "a lock helper that fails: the send still goes out" "sent anyway" "$r"
 cap_refresh; r=$(grep -cE '"send_unlocked"' "$CAPTURE" || true)

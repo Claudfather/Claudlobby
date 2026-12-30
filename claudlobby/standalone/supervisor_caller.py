@@ -1,8 +1,31 @@
 """Kernel membership predicates for the supervisor adapter: 0 external, 1 member, 3 unknown."""
 
+from __future__ import annotations
+
 from pathlib import Path
 import re
 import subprocess
+
+
+def claude_ancestor(pid: int, *, run) -> int | None:
+    """The nearest Claude on this caller's parent chain. Never search other sessions."""
+    def field(name):
+        result = run(["ps", "-o", name + "=", "-p", str(pid)], limit=5)
+        return result.stdout.strip() if not result.returncode else ""
+
+    for _ in range(32):
+        if pid <= 1:
+            break
+        name = field("comm")
+        if not name:
+            break
+        if name.rsplit("/", 1)[-1] == "claude" or re.search(r"(?:^|/)claude(?: |$)", field("args")):
+            return pid
+        parent = field("ppid")
+        if not parent.isdecimal() or int(parent) == pid:
+            break
+        pid = int(parent)
+    return None
 
 
 def ancestry(pid: int, *, run=None) -> list[int]:
@@ -120,3 +143,18 @@ def each(caller: str, checks: list[str], *, run=None) -> list[int]:
     except (OSError, ValueError, subprocess.SubprocessError):
         return [3] * len(pairs)
     return results
+
+
+if __name__ == "__main__":  # claude-session-pid.sh also serves the bot health skills
+    import sys
+
+    def query(argv, *, limit):
+        return subprocess.run(argv, capture_output=True, text=True, timeout=limit)
+
+    try:
+        owner = claude_ancestor(int(sys.argv[1]), run=query)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        owner = None
+    if owner is None:
+        sys.exit(3)
+    print(owner)

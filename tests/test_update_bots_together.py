@@ -190,11 +190,10 @@ def test_the_watch_allows_for_the_wait_that_a_unit_still_has_ahead(tmp_path, mon
     seen = {}
 
     def native(_adapter, _row, function, *args, timeout=None):
-        if function == "svc_bot_session_observe":
-            return "ready"
         seen.update(function=function, limit=args[2], timeout=timeout)
         return "session-ready"
     monkeypatch.setattr(services, "_native", native)
+    monkeypatch.setattr(services, "_session_state", lambda *_args: "ready")
     row = {"bot_binding": [str(tmp_path), "example", str(tmp_path)], "target": unit.name}
     assert services._wait_bot_readiness({"readiness": {"ceiling": 210, "token": "fence"}}, row, None, tmp_path, unit)
     assert seen == {"function": "svc_activation_bot_ready", "limit": "224", "timeout": 254}

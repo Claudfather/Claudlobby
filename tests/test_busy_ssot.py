@@ -5,9 +5,9 @@ pane regexes: keepalive.sh (marker-first + `esc to interrupt`), sprint-trigger.s
 (a spinner-verb list; since retired), and bot-sweep-cron.sh (a different verb list). The verb
 lists silently degrade when Claude Code's rendering changes.
 
-This suite pins the single source of truth in lib-common.sh:
+This suite pins the shared pane reader and its shell callers:
 
-  - `_BUSY_PATTERN_BASE` / `pane_is_busy <text>` — the one busy pattern,
+  - `pane_state._BUSY` / `pane_is_busy <text>` — the one busy pattern,
     operator-extensible via KEEPALIVE_BUSY_PATTERNS (mirror of pane_is_idle).
   - `bot_dir_for_session <session>` — session name -> bot dir (the resolution
     tmux_socket_for_session already uses, exposed for marker lookups).
@@ -291,18 +291,18 @@ def test_bot_sweep_cron_uses_ssot():
 
 
 def test_busy_pattern_defined_exactly_once():
-    """`esc to interrupt` may appear as a pattern definition only in
-    lib-common.sh (_BUSY_PATTERN_BASE) — no consumer re-declares the literal."""
+    """The CLI and all shell consumers share the pane reader's one definition."""
+    sources = [*LIB_DIR.glob("*.sh"), *(LIB_DIR.parent / "standalone").glob("*.py")]
     hits = [
-        f"{sh.name}:{i}"
-        for sh in LIB_DIR.glob("*.sh")
-        for i, line in enumerate(sh.read_text().splitlines(), 1)
+        f"{source.name}:{i}"
+        for source in sources
+        for i, line in enumerate(source.read_text().splitlines(), 1)
         if "sc to interrupt" in line
         and "=" in line
         and not line.lstrip().startswith("#")
     ]
-    assert [h.split(":", 1)[0] for h in hits] == ["lib-common.sh"], (
-        f"busy pattern must be defined once, in lib-common.sh; found: {hits}"
+    assert [h.split(":", 1)[0] for h in hits] == ["pane_state.py"], (
+        f"busy pattern must be defined once, in pane_state.py; found: {hits}"
     )
 
 

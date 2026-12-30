@@ -381,7 +381,7 @@ def test_browser_owner_and_host_reporter_follow_the_publication(host):
     with (host.lib / "lib-common.sh").open("a") as script:
         script.write(f'\ncheck_tmux_session() {{ [ "$1" = b2 ]; }}\n'
                      'pane_capture() { echo "> "; }\nbot_tmux() { :; }\n'
-                     'pane_send_verified() { printf "%s\\n" "$*" >> ' + shlex.quote(str(pushed)) + '; }\n')
+                     'bot_tmux_send() { printf "%s\\n" "$*" >> ' + shlex.quote(str(pushed)) + '; }\n')
     host.pending()
     _publish_pulses(host, "F", "G")
     host.reads([unit("claudlobby-disk-monitor.service", scope="host")])

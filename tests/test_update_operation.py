@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.pane_process import SessionPane
 from claudlobby import update_operation as operation
 from claudlobby import bot_operations, env_tiers
 from claudlobby.git_update import UpdateError
@@ -117,13 +118,14 @@ class SessionAdapter:
     def __getattr__(self, name):
         return getattr(self.inner, name)
 
-    def call(self, function, *args, timeout=30):
-        if function == "svc_bot_session_observe":
-            self.calls.append((function, args))
-            return SimpleNamespace(returncode=0, stdout=self.answer, stderr="")
-        if function == "svc_bot_native_session" and self.inner is None:  # a ready session has no turn to end here
-            return SimpleNamespace(returncode=0 if self.answer == "ready" else 3, stdout="11\t22\tidle", stderr="")
-        return self.inner.call(function, *args, timeout=timeout)
+    def session_state(self, *args):
+        self.calls.append(("session_state", args))
+        return self.answer
+
+    def native_session(self, *args, **kwargs):
+        if self.inner is not None:
+            return self.inner.native_session(*args, **kwargs)
+        return SessionPane(11, 22, True) if self.answer == "ready" else None
 
 
 class FailingObserver:
@@ -132,9 +134,14 @@ class FailingObserver:
     def __init__(self):
         self.calls = []
 
-    def call(self, function, *args, timeout=30):
-        self.calls.append((function, args))
-        return SimpleNamespace(returncode=3, stdout="", stderr="observer refused")
+    def native_session(self, *args, **kwargs):
+        self.calls.append(("native_session", args))
+        return None
+
+    def session_state(self, *args):
+        from claudlobby.supervision_inventory import InventoryError
+        self.calls.append(("session_state", args))
+        raise InventoryError("observer refused")
 
 
 @pytest.fixture
@@ -285,7 +292,7 @@ def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, privat
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
     # The look at the bot, and then the one that decides whether the update may close itself.
-    assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", *["svc_bot_session_observe"] * 2]
+    assert [name for name, _ in adapter.calls] == ["native_session", *["session_state"] * 2]
     assert events == []  # it is found before the first stop
 
 
@@ -406,7 +413,7 @@ def test_update_adopts_running_session_but_leaves_stopped_bot_and_optional_hando
     assert stopped == ["bot"] and result["request_id"] == "original"
     assert (optional.read_bytes(), optional.stat().st_ino) == retained
     assert bool(adapter.calls) == (disposition == "running")
-    assert all(name == "svc_bot_native_session" for name, _ in adapter.calls)
+    assert all(name == "native_session" for name, _ in adapter.calls)
 
 
 @pytest.mark.parametrize("interrupt_second_entry", [False, True])
@@ -1952,7 +1959,7 @@ def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatc
 
     def observe(name, *args, **kwargs):
         result = call(name, *args, **kwargs)
-        if name == "svc_bot_session_observe" and args[-1] == bot:
+        if name == "session_state" and args[-1] == bot:
             observations.append(result.stdout)
         return result
 

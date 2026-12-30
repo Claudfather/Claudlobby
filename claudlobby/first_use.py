@@ -4,8 +4,8 @@ Two of them show until a person has opened Claude once on the account: `claude a
 bot's window can be the first to show them. The third asks whether to trust the bot's folder. A start enters it as
 trusted before it launches Claude, so it only asks when that entry could not be made or went missing, or when the folder
 lies in a git repository: then it asks about the repository. The fourth asks whether the bot's instructions may bring in
-files from outside its folder, and only a person answers that. lib-common.sh's `pane_first_use` knows the four, and a
-start answers with the line of its `bot_first_use`. This module reads that line, and has the words for a person.
+files from outside its folder, and only a person answers that. A start reports the screen in its readiness
+answer. For a pending launch, read its current pane before telling a person how to proceed.
 """
 from __future__ import annotations
 
@@ -59,11 +59,28 @@ def waiting(adapter, bot_dir: Path) -> FirstUse | None:
     None too when nobody can tell.
     """
     from .native_session import NativeSessionError, read
+    from .paths import tmux_socket_for_bot
+    from .standalone.pane_state import first_use_screen
+
+    bot_dir = Path(bot_dir)
     try:
-        launch = read(Path(bot_dir))
+        launch = read(bot_dir)
         if launch is None or not launch["pending"]:
             return None
-        seen = adapter.call("svc_bot_first_use", bot_dir, launch["tmpdir"])
-    except (NativeSessionError, OSError, subprocess.SubprocessError):
+        label = tmux_socket_for_bot(bot_dir)
+        if not label or label != launch["label"]:
+            return None
+        frame = adapter.session_screen(bot_dir, label, launch["tmpdir"])
+        if not frame or not (screen := first_use_screen(frame.splitlines())):
+            return None
+        # An old screen must not authorize replacing a session that just reported its start.
+        if read(bot_dir) != launch:
+            return None
+        # Keep the default account implicit, just as the compositor does. Use the
+        # pending launch's actual account for an explicit selector.
+        conf = (bot_dir / "bot.conf").read_text()
+        own = any(line.strip().removeprefix("export ").startswith("CLAUDE_CONFIG_DIR=")
+                  for line in conf.splitlines())
+        return FirstUse(screen, launch["account"] if own else "")
+    except (NativeSessionError, OSError, ValueError, subprocess.SubprocessError):
         return None
-    return answered(seen.stdout) if seen.returncode == 0 else None

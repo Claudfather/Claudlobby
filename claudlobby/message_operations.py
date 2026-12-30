@@ -941,7 +941,7 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
     ``first`` is the caller's receipt observation after its own wait. Only when it
     found no receipt (``missing`` or ``no_history``; never ``unavailable``, where the
     proof is still queued) does this look at the recipient's box. Each look presses
-    ONE Enter, and only on held_delivery_match's text or chip verdict; a chip only
+    ONE Enter, and only on the pane reader's text, tail or chip verdict; a chip only
     when ``box_before`` (the owner's read_box just before its send) is ``empty``,
     since a chip carries no message id. An owner that sent nothing itself, a
     repeated request, passes None: it presses only on text that carries this

@@ -64,6 +64,10 @@ class Timings:
         if (module, name) == ("claudlobby.directory_observations", "enroll"):
             return "enrollment_batch" if len(frame.f_locals["group"]) > 1 else "individual"
         if module == "claudlobby.standalone.supervision_inventory":
+            if name == "session_state":
+                return "session"
+            if name == "plain_session":
+                return "plain_session"
             if type(frame.f_locals.get("self")).__name__ == "OnePassAdapter":
                 if name == "caller_statuses" and frame.f_locals["self"]._launchd_domain:
                     return "ancestry_batch"

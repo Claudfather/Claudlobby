@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.pane_process import SessionPane
 from claudlobby import bot_operations, update_operation as operation, update_services
 from claudlobby.git_update import UpdateError
 from claudlobby.standalone.supervisor import UnitState
@@ -31,13 +32,11 @@ class Units:
     def __init__(self):
         self.masked, self.slow, self.busy, self.asked = set(), set(), set(), []
 
-    def call(self, function, *args, timeout=30):
-        if function == "svc_bot_native_session":
-            turn = "unready" if args[1] in self.busy else "idle"
-            return SimpleNamespace(returncode=0, stdout=f"11\t22\t{turn}", stderr="")
-        if function == "svc_bot_session_observe":
-            return SimpleNamespace(returncode=0, stdout="ready", stderr="")
-        raise AssertionError(function)
+    def native_session(self, bot_dir, label, tmpdir, **kwargs):
+        return SessionPane(11, 22, label not in self.busy)
+
+    def session_state(self, *args):
+        return "ready"
 
     def unit_state(self, file, target):
         self.asked.append(target)
@@ -319,15 +318,15 @@ def test_a_bot_that_takes_up_work_while_it_stands_in_line_goes_back_to_its_wait(
 
 def test_a_look_in_the_line_that_runs_out_of_time_names_its_bot_and_quotes_no_command(scene, monkeypatch):
     """The computer is so busy that the last look before a stop gets no answer. The alert has this one line."""
-    call, slow, asked = scene.units.call, set(), threading.Event()
+    observe, slow, asked = scene.units.native_session, set(), threading.Event()
 
-    def answers(function, *args, **kwargs):
-        if function == "svc_bot_native_session" and args[1] in slow:
+    def answers(bot_dir, label, tmpdir, **kwargs):
+        if label in slow:
             asked.set()
-            raise subprocess.TimeoutExpired(["/bin/bash", "-c", "a whole script"], 30)
-        return call(function, *args, **kwargs)
-    monkeypatch.setattr(scene.units, "call", answers)
-    with pytest.raises(UpdateError, match="^one/w2 did not stop: bash did not end within 30 s$"):
+            raise subprocess.TimeoutExpired(["/usr/bin/tmux", "-L", "private-label"], 30)
+        return observe(bot_dir, label, tmpdir, **kwargs)
+    monkeypatch.setattr(scene.units, "native_session", answers)
+    with pytest.raises(UpdateError, match="^one/w2 did not stop: tmux did not end within 30 s$"):
         _quiesce_with_a_line(scene, lambda: slow.add("w2"), moved=lambda _scene: asked.is_set())
     assert "w2" not in scene.began and "stop" not in scene.store.record["consumers"]["w2"], "it was not touched"
 

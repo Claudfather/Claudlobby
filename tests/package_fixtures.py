@@ -41,6 +41,13 @@ def git_package(root: Path) -> PackageResources:
 class RecordedQuiet:
     """Reuse the service fixtures' recorded responses and call logs."""
 
+    def session_state(self, *args):
+        from claudlobby.supervision_inventory import InventoryError
+        answer = self.call("session_state", *args)
+        if answer.returncode:
+            raise InventoryError("private bot session observation is unavailable")
+        return answer.stdout.strip()
+
     def unit_owner(self, file, directory, *, data=None):
         from claudlobby.standalone.unit_owner import Ownership, owner_status
         if data is not None:

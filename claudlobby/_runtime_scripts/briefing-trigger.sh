@@ -74,13 +74,14 @@ SOCKET="$(tmux_socket_for_bot "$BOT_DIR" 2>/dev/null || true)"
 # on the same capture. A capture that reads nothing shows no box to type into
 # either.
 not_ready() {
-    local pane
+    local pane state
     REASON=""
     if ! check_tmux_session "$BOT" "$SOCKET"; then REASON=session_absent
     elif bot_is_busy "$SOCKET" "$BOT" "$BOT_DIR"; then REASON=bot_busy
     elif ! pane=$(trap - ERR; pane_capture "$SOCKET" "$BOT" 2>/dev/null) || [ -z "$pane" ]; then REASON=pane_unreadable
-    elif pane_is_held "$pane" || pane_box_end_held "$pane"; then REASON=input_held
-    elif pane_is_menu "$pane"; then REASON=menu_open
+    elif ! state=$(pane_input_state "$pane"); then REASON=pane_unreadable
+    elif [ "${state%% *}" = held ]; then REASON=input_held
+    elif [ "${state%% *}" = menu ]; then REASON=menu_open
     fi
 }
 
