@@ -1,26 +1,37 @@
 // The key window's page (#3404). It asks for each step and shows the state that this computer gives back (key_window.py).
 // All of it goes on the page as text. What is typed is sent once, and its field is emptied at that moment.
+// The window that gives a team its GitHub App (#3403, github_window.py) has views of its own, at the end.
 "use strict";
 {
 const main = document.getElementById("window");
 const mark = document.querySelector("meta[name=key-window]");
 let token = mark.content;
+/** What the window links the team to, if that is what it is for, and the account that its person went to GitHub for. */
+const LINK = mark.dataset.link, ACCOUNT = mark.dataset.account;
 mark.remove();
 /** Whether the key command opened it, on the computer's own screen (key_window_here.py). */
 const isHere = location.hostname === "127.0.0.1";
 /** The computer that has the keys, and the same where a sentence begins with it. */
 const PC = isHere ? "this computer" : location.hostname.split(".")[0], IT = isHere ? "This computer" : PC;
-const AGAIN = isHere ? "To add a key, run the command again." : "To add a key, press Add key in the app again.";
-document.title = `Add a key on ${PC}`;
+/** Whether GitHub sent the browser here, to an address of its own that has no window without what it brings. */
+const isBack = location.pathname === "/key/return";
+const isForGithub = Boolean(LINK) || isBack;
+const AGAIN = isForGithub ? `To go on, ${isHere ? "run the command again" : "open the window for GitHub in the app again"}.`
+  : isHere ? "To add a key, run the command again." : "To add a key, press Add key in the app again.";
+document.title = isForGithub ? `Link GitHub on ${PC}` : `Add a key on ${PC}`;
 
 /** What `open` gave: whom the window is for, and which keys it takes. */
 let page = null;
 /** The step of the last press, whether it is still under way, and the state on the page as text. */
 let step = "", isWaiting = false, onPage = "";
-const UNCHANGED = "No key was changed.", IS_SAVED = "What you entered is saved.",
+const UNCHANGED = LINK ? "Nothing was changed." : "No key was changed.", IS_SAVED = "What you entered is saved.",
   PERHAPS = "It may have been saved. Look at the list of keys and at your bots.";
 /** What became of the keys, as far as the page knows, and whether the window has ended. */
 let fate = UNCHANGED, isOver = false;
+/** Whether the page is on its way to GitHub. It is not over then, and says nothing of an end. */
+let isLeaving = false;
+/** The next step that the page takes by itself, and whether the one under way is such a one: nobody pressed for it. */
+let next = 0, isQuiet = false;
 
 // --- words and elements -----------------------------------------------------------------
 
@@ -60,18 +71,20 @@ const button = (words, press, more = {}) => el("button", {type: "button", click:
 const go = (...buttons) => el("div", {class: "go"}, ...buttons);
 const close = (words, more) => button(words, () => { leave(); window.close(); }, more);
 const notNow = () => close("Not now");
-const hint = words => words ? p(words.startsWith("claudlobby ") ? el("code", words) : sentence(words)) : "";
+/** Words with commands in them, between backticks. */
+const marked = words => words.split("`").map((one, at) => at % 2 ? el("code", one) : one);
+const hint = words => words ? p(words.startsWith("claudlobby ") ? el("code", words) : marked(sentence(words))) : "";
 /** How many there are, and of what. */
 const count = keys => `${keys.length} ${keys.every(key => key.kind === "key") ? s(keys, "key", "keys") : s(keys, "value", "keys and values")}`;
 const FOOT = () => p({class: "foot"}, icon("lock"),
-  el("span", `This window comes from ${PC} itself. The key goes straight there. The website and the chat can’t see it.`));
+  el("span", `This window comes from ${PC} itself. ${LINK ? "GitHub gives the App’s key straight to it" : "The key goes straight there"}. The website and the chat can’t see it.`));
 
 /** Whom the keys are for: the team, or one bot of it alone. */
 const whose = () => page.bot ? `${page.bot} alone, in ${page.team}` : page.team;
 
 // --- what is asked ----------------------------------------------------------------------
 
-const UNDER_WAY = new Set(["started", "checking", "saving", "restarting"]);
+const UNDER_WAY = new Set(["started", "checking", "fetching", "saving", "restarting"]);
 
 /** It takes along nothing that another web app on this computer has left in the browser: the door refuses a request with that. */
 async function post(body, more = {}) {
@@ -85,9 +98,12 @@ async function post(body, more = {}) {
 }
 
 /** Take a step, and show what comes of it until that is settled. */
-async function act(name, given = {}) {
+async function act(name, given = {}, isBySelf = false) {
+  if (isOver) return;
+  clearTimeout(next);
   step = name;
   isWaiting = true;
+  isQuiet = isBySelf;
   show({state: "started", step});
   let told = await post({step, ...given}).catch(() => null), isSilent = false;
   while (!isOver) {
@@ -101,10 +117,23 @@ async function act(name, given = {}) {
   }
 }
 
+/** Take a step without a press, after a while. One that only looks waits until somebody sees the page. */
+function later(after, name, given = {}) {
+  const take = () => act(name, given, true);
+  clearTimeout(next);
+  next = setTimeout(() => {
+    if (name === "look" && document.visibilityState === "hidden") document.addEventListener("visibilitychange", take, {once: true});
+    else take();
+  }, after);
+}
+
+const begin = () => act("open", LINK ? {again: false} : {});
+
 /** End the window: here at once, and on the computer, which forgets what was typed. A save that has begun goes on. */
 function leave() {
   if (isOver) return;
   if (token) post({step: "end"}, {keepalive: true}).catch(() => {});
+  if (isLeaving) return void (isOver = true);
   over("This window is closed", fate, "You can close this tab.");
 }
 
@@ -130,9 +159,10 @@ function code(notice) {
     const told = await post({code: typed.value}).catch(() => null);
     if (isOver) return;
     if (told?.state === "wrong_code") return code(box("failed", p(el("b", "That isn’t the code.")), p("Look at the terminal, and type it again.")));
-    if (!told?.token) return show({state: "ended"});
+    // What the window came to that this code opened, or the command that is gone, only the terminal knows.
+    if (!told?.token) return over("This window has ended", "Its code works once, and only while the command runs. The terminal says what came of it.", AGAIN);
     token = told.token;
-    act("open");
+    begin();
   }
   draw("Type the code from your terminal", p({class: "lead"}, "It’s in the terminal where you ran the command. If you ran none, close this page."), notice,
     el("div", {class: "field"}, el("label", {for: "code"}, "Code"), typed), go(press), small("To stop, press Ctrl-C in the terminal."), FOOT());
@@ -339,7 +369,7 @@ function saved(state) {
 
 /** Something that ends here, with a way to begin again. */
 function stopped(title, ...words) {
-  draw(title, ...words, go(button("Try again", () => act("open"), {class: "primary"}), notNow()), FOOT());
+  draw(title, ...words, go(button("Try again", begin, {class: "primary"}), notNow()), FOOT());
 }
 /** What the process ended with. The app's window can begin another one, and the command's ends with it. */
 const gone = (title, words) => isHere ? over(title, words, AGAIN) : stopped(title, p(words));
@@ -387,14 +417,213 @@ function draw(title, ...rest) {
 }
 
 function show(state) {
+  isWaiting = UNDER_WAY.has(state.state) || state.state === "offline";
+  if (LINK) return showLink(state);
   const text = JSON.stringify(state);
   if (text === onPage) return;
   onPage = text;
-  isWaiting = UNDER_WAY.has(state.state) || state.state === "offline";
   // What came of a save is known once the computer has said so. Until then, and when it can't say, it may be there.
   if (state.is_saved) fate = IS_SAVED;
   else if (fate !== IS_SAVED) fate = step === "save" && (isWaiting || state.state === "ended" || state.may_be_saved) ? PERHAPS : UNCHANGED;
   (VIEWS[state.state] ?? VIEWS.unopened)(state, "");
+}
+
+// --- a GitHub App for the team ------------------------------------------------------------------
+
+/** What the person asked for, the App as it was last looked at, and whether they want another one in its place. */
+let wish = {account: ACCOUNT, workflows: false}, its = null, isAnew = false;
+const LOOK_AGAIN_MS = 5000;
+const APP_IS_SAVED = "The App is saved. Open the window again to see how it stands.",
+  KEY_IS_GONE = "The key of the new App was not saved, and it is gone with this window. GitHub gives it to nobody again. On the App’s page it can make another one.",
+  MAY_BE_THERE = "If an App is saved here, the window shows it when you open it again. Any other new one at GitHub for this team can’t be used here, and you can delete it there.";
+
+/** What came of it as far as the page knows. An App at GitHub without its key here is of no use, so that is never kept quiet. */
+function fateOfLink(state) {
+  const was = state.before ?? state;
+  if (was.state === "unsaved") return KEY_IS_GONE;
+  if (["made", "keep"].includes(step) && (!was.is_saved || ["fetching", "not_made"].includes(was.state))) return MAY_BE_THERE;
+  return was.is_saved || step === "look" ? APP_IS_SAVED : UNCHANGED;
+}
+
+function showLink(state) {
+  const {at, ...said} = state, text = JSON.stringify(said);  // `at` is another one each time
+  if (state.state === "started" && isQuiet) return;
+  fate = fateOfLink(state);
+  const view = OF_GITHUB[state.state] ?? OF_GITHUB.unopened, isNew = text !== onPage;
+  // These two have the page ask again, whether they have something new or not.
+  if (!isNew && view !== OF_GITHUB.waits && view !== held) return;
+  onPage = text;
+  view(state, isNew);
+}
+
+/** Another page, in a tab of its own. Every one of them is GitHub's. */
+const out = (address, words, more = {}) => address.startsWith("https://github.com/")
+  ? el("a", {href: address, target: "_blank", rel: "noopener noreferrer", ...more}, words) : el("code", address);
+const forTeam = ({team}) => p({class: "lead"}, `For ${team}, on ${PC}.`);
+const command = state => state.command ? p(el("code", state.command)) : "";
+
+/** Before GitHub: for which account, and what the App may do there. */
+function asks(state, notice) {
+  page = state;
+  const account = el("input", {...PLAIN, id: "account", type: "text", value: wish.account || state.accounts[0] || "",
+    input: () => { press.disabled = !account.value.trim(); }, keydown: event => event.key === "Enter" && !press.disabled && send()});
+  const workflows = el("input", {id: "workflows", type: "checkbox"});
+  const press = button("Go on at GitHub", send, {class: "primary", disabled: !account.value});
+  workflows.checked = wish.workflows;
+  function send() {
+    wish = {account: account.value.trim(), workflows: workflows.checked};
+    act("go", {...wish, kind: null});
+  }
+  draw(`Give ${state.team} its own name on GitHub`, p({class: "lead"}, `On ${PC}.`), notice,
+    p("GitHub calls this an App. Your bots work and sign with its name, and only in the repositories that you choose there."),
+    its?.app ? p(`${its.app.name} stays saved until the new one is there. Then delete it: `, out(its.app.page, "its page at GitHub"), ".") : "",
+    el("div", {class: "field"}, el("label", {for: "account"}, "Whose repositories?"), account,
+      small("The name of the person or the organization at GitHub."),
+      state.accounts.length > 1 ? small(`${state.team} works on repositories of ${and(state.accounts)}. One App reaches those of one account.`) : ""),
+    el("details", el("summary", "What may it do there?"),
+      el("ul", each(state.asks, one => el("li", `${one.name}: ${one.level === "read" ? "read" : "read and write"}, ${one.why}`)))),
+    el("label", {class: "tick", for: "workflows"}, workflows, el("span", "Let bots change the files of GitHub Actions",
+      small("Such a file can read the repository’s secrets."))),
+    state.bots.length ? p(`${and(state.bots)} ${s(state.bots, "is", "are")} to use an App already. ${s(state.bots, "It gets", "They get")} this one, and ${s(state.bots, "restarts", "restart")} once it has its repositories.`) : "",
+    state.hides.length ? small(`There is one for ${and(state.hides)} too. ${state.team} gets this one instead.`) : "",
+    state.missing.length ? box("told", p(`${and(state.missing)} is not on ${PC}. The bots need it for their work at GitHub.`)) : "",
+    small(`Sign in to GitHub in this browser first. For an organization you have to be one of its owners. GitHub gives the App’s key only once, so ${PC} saves it at once, in a file that only the bots’ account can open.`),
+    go(press, notNow()), FOOT());
+}
+
+/** To GitHub's own page, with the form filled in. What brings the browser back goes along in the address. */
+async function depart({account, address, form}) {
+  working("To GitHub…");
+  const told = await post({step: "away", account}).catch(() => null);
+  if (isOver) return;
+  if (told?.state !== "away") return show(told ?? {state: "unopened"});
+  const sent = el("form", {method: "post", action: `${address}?state=${encodeURIComponent(told.back)}`},
+    el("input", {type: "hidden", name: "manifest", value: JSON.stringify({...form, redirect_url: `${location.origin}/key/return`})}));
+  function send() {
+    isLeaving = true;
+    sent.submit();
+  }
+  draw("To GitHub…", p("GitHub shows the App with everything filled in. Confirm it there, and you come back here."), sent,
+    go(button("If nothing happens, press here", send)), FOOT());
+  send();
+}
+
+/** The App is saved, and nobody chose its repositories yet. */
+function waits(state, notice) {
+  const {app} = state;
+  its = state;
+  if (!app && !state.why) return working("One moment…", "Asking GitHub how the App stands.");
+  const isNotTheirs = state.wanted_for ? box("failed", p(el("b", `${app.name} belongs to ${app.owner}, not to ${state.wanted_for}.`)),
+    p(`So it can’t reach repositories of ${state.wanted_for}. Start again, signed in to GitHub as somebody who can make one there.`)) : "";
+  draw(!app ? "The App is saved" : state.suspended.length ? `${app.name} is suspended` : "Choose its repositories", forTeam(state), notice, isNotTheirs,
+    !app ? [p(`GitHub didn’t say how it stands: ${sentence(state.why)}`), hint(state.hint)]
+      : state.suspended.length ? p(`GitHub stopped it for ${and(state.suspended)}. Lift that in the settings there, under the installed Apps.`)
+      : [p(`${app.name} is there, and its key is on ${PC}. Now say at GitHub which repositories it may work in.`),
+        state.of_others.length ? small(`It can’t reach ${and(state.of_others)}, which ${s(state.of_others, "doesn’t", "don’t")} belong to ${app.owner}.`) : "",
+        small("When GitHub says that an owner has to approve it, you can close this window until they did.")],
+    p({role: "status"}, "This page sees by itself when that is done."), each(state.gaps ?? [], one => small(one)),
+    go(app && !state.suspended.length ? out(app.install_page, "Choose at GitHub", {class: "primary"}) : "",
+      state.can_begin_again && app ? button(state.wanted_for ? "Start again" : "Make another App instead", anew) : "", close("Close")), FOOT());
+}
+/** A press while the page is looking comes right after that: the computer takes one step at a time. */
+function anew() {
+  isAnew = true;
+  working("One moment…");
+  if (!isWaiting) later(0, "open", {again: true});
+}
+
+function linked(state) {
+  const {app, repositories, restarts} = state, more = repositories.length - 10;
+  const alone = [...restarts.now, ...restarts.left_alone], down = [...restarts.stopping, ...restarts.not_running];
+  const steps = [];  // lines that begin with a space are for the settings file, and stay as they are
+  for (const one of state.next) if (one.startsWith(" ") && Array.isArray(steps.at(-1))) steps.at(-1).push(one); else if (one) steps.push(one.startsWith(" ") ? [one] : one);
+  draw(`${app.name} is linked`, forTeam(state),
+    line("ok", repositories.length ? `It reaches ${repositories.length} ${s(repositories, "repository", "repositories")} of ${state.account}: ${and(more > 0 ? [...repositories.slice(0, 10), `${more} more`] : repositories)}.`
+      : `It is on ${state.account}, and reaches no repository there.`),
+    state.not_reached.length ? line("unsure", `${and(state.not_reached)} ${s(state.not_reached, "is", "are")} not among them, and ${state.team} works there. Add ${s(state.not_reached, "it", "them")} `, out(app.install_page, "at GitHub"), ".") : "",
+    state.lacks.length ? [each(state.lacks, one => line("bad", `It lacks ${one}.`)), p("Add that on ", out(app.page, "the App’s page"), `, then approve it for ${state.account}.`)] : "",
+    each(Object.entries(state.restarted), ([bot, problem]) => problem ? line("bad", `${bot} was not restarted: ${sentence(problem)}`) : line("ok", `${bot} was restarted with it.`)),
+    alone.length ? line("unsure", `${and(alone)} ${s(alone, "gets", "get")} it at the next restart.`) : "",
+    down.length ? line("unsure", `${and(down)} ${s(down, "gets", "get")} it at the next start.`) : "",
+    each(state.gaps, one => small(one)),
+    each(steps, one => typeof one === "string" ? p(marked(one)) : el("pre", one.join("\n"))),
+    go(close("Close this window", {class: "primary"})), FOOT());
+}
+
+/** The new App can be of no use now. Which one is saved is shown first, so that nobody deletes that one. */
+function notMade(state) {
+  const why = [p(sentence(state.why)), hint(state.hint)];
+  if (state.is_saved) draw("No key came for that App", forTeam(state), ...why, p(`${PC} has an App for this team, and that one stays as it is. Look at it first: another one that GitHub has for this team can’t be used here, and you can delete it there.`),
+    go(button("See the one that is saved", begin, {class: "primary"}), close("Close")), FOOT());
+  else draw("No key came for the App", forTeam(state), ...why, p("Nothing was changed here. But GitHub may have made the App, and without its key it is of no use. You find it there in the settings of the account, under Developer settings, GitHub Apps. Delete it, and start again."),
+    p("Or have GitHub make a key for it on its page, and give that to this command:"), command(state), go(button("Start again", begin, {class: "primary"}), notNow()), FOOT());
+}
+
+function unsaved(state, notice) {
+  draw("The key isn’t saved yet", forTeam(state), notice, box("failed", p(sentence(state.why)), hint(state.hint)),
+    p(`GitHub gives it only once. ${IT} still has it, for 15 minutes or until this window closes.`),
+    go(button("Save it again", () => act("keep"), {class: "primary"}), close("Close, and lose the key")),
+    small("If it is lost, have GitHub make another key on the App’s page, and give that to this command:"), command(state), FOOT());
+}
+
+/** The computer took nothing of the last step, as when an update holds it up. What can wait is asked for again by itself. */
+function held(state, isNew) {
+  const {before} = state, words = `${IT} is busy just now, maybe with an update.`, notice = box("told", p(words));
+  if (step === "made") {
+    if (isNew) working("GitHub made the App", `${words} It fetches the App’s key as soon as it can. Leave this page open.`);
+    later(LOOK_AGAIN_MS, "made", wish.made);
+  } else if (step === "look" && its) {
+    if (isNew) waits(its, notice);
+    later(LOOK_AGAIN_MS, "look");
+  } else if (before?.state === "unsaved") unsaved(before, notice);
+  else if (page) asks(page, box("failed", p(el("b", words)), p("Nothing was changed. Try again in a minute.")));
+  else stopped("Not just now", p(words), p("Nothing was changed. Try again in a minute."));
+}
+
+const OF_GITHUB = {
+  ready: state => {
+    isAnew = false;
+    asks(state, state.why ? box("failed", p(el("b", sentence(state.why))), hint(state.hint)) : "");
+  },
+  which: state => draw(`Is ${state.account} a person or an organization?`, forTeam(state), p("GitHub has a page for each, and it didn’t say."),
+    go(...[["A person", "person"], ["An organization", "organization"]].map(([words, kind]) => button(words, () => act("go", {...wish, account: state.account, kind}))), notNow()), FOOT()),
+  go: depart,
+  started: () => step === "made" ? OF_GITHUB.fetching() : step === "keep" ? working("Saving…") : working("One moment…"),
+  fetching: () => working("Fetching the key…", `GitHub made the App. Its key comes straight to ${PC}.`),
+  saving: () => working("Saving…"),
+  restarting: state => working("Saved", `${state.bot} restarts with it now.`),
+  offline: () => working(`No answer from ${PC}`, `This window goes on asking.${isHere ? "" : " Is Tailscale on, and the computer awake?"}`),
+  waits: (state, isNew) => {
+    if (isAnew && state.can_begin_again) return later(0, "open", {again: true});
+    const isTold = Boolean(state.app || state.why);
+    if (isNew || isAnew && isTold) waits(state, "");
+    if (isTold) isAnew = false;  // it is on an account by now, or GitHub doesn't say
+    later(isTold ? LOOK_AGAIN_MS : 0, "look");
+  },
+  linked,
+  not_made: notMade,
+  unsaved: state => unsaved(state, ""),
+  closed: state => draw("This window can’t go on", forTeam(state), p(sentence(state.why)), hint(state.hint),
+    p(fate), go(close("Close this window", {class: "primary"})), FOOT()),
+  failed: state => stopped("Something went wrong", small(sentence(state.why)), p(fate)),
+  lost: () => gone("It stopped before the end", fate),
+  // Nothing that was typed is lost with it, but for a key that was not saved. So the page goes on by itself.
+  forgotten: state => state.before?.state === "unsaved" || isHere ? gone("It waited for 15 minutes", fate) : later(0, "open", {again: false}),
+  busy: held,
+  not_now: held,
+  unopened: held,
+  too_long: held,
+  ended: () => over("This window has ended", fate, AGAIN),
+};
+
+/** GitHub sent the browser back. Its code is for one use, so it leaves the address before anything else: a page that is loaded
+    again, or found among the visited ones, asks for nothing. */
+function comeBack() {
+  const code = new URLSearchParams(location.search).get("code");
+  history.replaceState(null, "", location.pathname);
+  if (!token) return over("This page opens once", MAY_BE_THERE, AGAIN);
+  wish.made = {code, account: ACCOUNT};
+  act("made", wish.made);
 }
 
 // --- the page comes and goes -------------------------------------------------------------------
@@ -402,7 +631,8 @@ function show(state) {
 addEventListener("pagehide", leave);
 // One that the browser shows again from its memory has ended when it went away.
 addEventListener("pageshow", event => event.persisted && over("This window has ended", AGAIN));
-if (token) act("open");
+if (isBack) comeBack();
+else if (token) begin();
 else if (isHere) code("");
-else over("This link no longer opens the window", "Each link works once, and only for a moment. No key was changed.", AGAIN);
+else over("This link no longer opens the window", "Each link works once, and only for a moment. Press the button in the app again.");
 }

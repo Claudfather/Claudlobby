@@ -12,7 +12,8 @@ THE RULE (`list`)
 
     1. Its author can triage the repo: GitHub's triage role or above (triage,
        write, maintain, admin), read from the repository permission API, or the
-       author is listed in ISSUE_INTAKE_TRUSTED_AUTHORS / --trusted-author.
+       author is listed in ISSUE_INTAKE_TRUSTED_AUTHORS / --trusted-author, or is
+       the team's own GitHub App (BOTS).
     2. It carries the trust label (--trust-label, else ISSUE_INTAKE_TRUST_LABEL),
        the latest application of that label was by someone who can triage the
        repo, and nobody has changed its title or body since.
@@ -31,9 +32,11 @@ WHY TRIAGE, FOR BOTH PATHS
     change is not asked: GitHub reports the editor of the newest body edit only.
 
 BOTS
-    The permission API reports `none` for a GitHub App's bot account, so a fleet
-    that files issues as an App lists that account in ISSUE_INTAKE_TRUSTED_AUTHORS.
-    Any spelling matches: `NAME[bot]` (REST), `app/NAME` (gh issue list).
+    The permission API reports `none` for a GitHub App's bot account. The team's own
+    App is listed automatically: the composer writes ISSUE_INTAKE_TEAM_APP, once
+    `github_app:` has its `slug`. A person lists any other App in
+    ISSUE_INTAKE_TRUSTED_AUTHORS. Any spelling matches: `NAME[bot]` (REST), `app/NAME`
+    (gh issue list).
 
 MERGED REFERENCES (`list --json ...,mergedReferences`)
     Named among the --json fields, `mergedReferences` gives each kept issue the
@@ -370,7 +373,7 @@ def shown(row):
 
 
 def listed_authors(flag_values):
-    raw = os.environ.get("ISSUE_INTAKE_TRUSTED_AUTHORS", "")
+    raw = " ".join(os.environ.get(name, "") for name in ("ISSUE_INTAKE_TRUSTED_AUTHORS", "ISSUE_INTAKE_TEAM_APP"))
     return [a for a in re.split(r"[\s,]+", raw) if a] + list(flag_values or [])
 
 

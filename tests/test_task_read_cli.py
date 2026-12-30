@@ -709,7 +709,9 @@ def test_a_listed_line_says_who_holds_the_task_since_when_and_until_when(active,
 
     def listed(*argv):
         assert main(["--root", str(root), "task", "list", *argv]) == 0
-        return {line.split("\t")[0]: line for line in capsys.readouterr().out.splitlines()}
+        *rows, said, _ = capsys.readouterr().out.splitlines()
+        assert said == "The whole team's record, not only this list, has 1 issue (1 blocking)."  # wi_two's
+        return {line.split("\t")[0]: line for line in rows}
 
     since = "since 2026-08-31 20:00 EDT"
     unheld = "since —\tdue —\tKeep my title"
@@ -1142,6 +1144,22 @@ def _listed(capsys, root, *argv):
     return capsys.readouterr().out.splitlines()
 
 
+def _issues(root, count, blocking=None, *moment):
+    """The two lines that `task list` prints where the record has issues."""
+    command = shlex.join(["claudlobby", "--root", str(root), "--fleet", "example", "task", "list", "--state", "all",
+                          *moment, "--json"])
+    return [f"The whole team's record, not only this list, has {count} issue{'' if count == 1 else 's'} "
+            f"({count if blocking is None else blocking} blocking).", f"inspect {command}"]
+
+
+def _followed(capsys, line):
+    """What the command on *line* answers, run as a shell would split it."""
+    inspect, claudlobby, *argv = shlex.split(line)
+    assert (inspect, claudlobby) == ("inspect", "claudlobby")
+    assert main(argv) == 0
+    return json.loads(capsys.readouterr().out)["data"]
+
+
 def _example(active):
     """The made-up fleet's uid and its worker's."""
     from claudlobby.activation_identity import read_current_identity_bindings
@@ -1208,13 +1226,119 @@ def test_an_empty_task_list_claims_no_none_where_a_part_could_not_be_read(active
 
     unjudged("one")
     assert len(_call(capsys, root, "task", "list")["data"]["issues"]) == 1
-    assert _listed(capsys, root) == ["No open tasks in fleet example. The record also has 1 issue (--json)."]
+    assert _listed(capsys, root) == ["No open tasks in fleet example.", *_issues(root, 1)]
     assert _call(capsys, root, "task", "list", *SINCE)["data"]["unread"] == ["example"]
     assert _listed(capsys, root, *SINCE) == [
         "Some of this team's tasks could not be read, so more may have ended than are listed."]
     unjudged("two")
     assert _listed(capsys, root, "--state", "blocked") == [
-        "No task in fleet example matches --state blocked. The record also has 2 issues (--json)."]
+        "No task in fleet example matches --state blocked.", *_issues(root, 2)]
+
+
+def test_a_task_list_with_tasks_also_says_that_the_record_has_issues(active, capsys):
+    root, fleet_uid, worker = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+    with conn:
+        for name in ("first", "second"):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_first", "wi_first", fleet_uid=fleet_uid)
+        conn.execute("UPDATE assignments SET assignee_uid=?", (worker,))
+    shown = _listed(capsys, root)
+    assert [line.split("\t")[0] for line in shown] == ["wi_first", "wi_second"]  # a clean record: tasks only
+
+    with conn:  # a finish written by a version nobody knows: this task's state can't be told
+        _task(conn, "wi_odd", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_odd", "wi_odd", fleet_uid=fleet_uid)
+        _event(conn, "wi_odd", "asg_odd", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps({"summary": "Done."}))
+        conn.execute("UPDATE events SET emitter='claudlobby.tasks.v9' WHERE work_item_id='wi_odd'")
+    also = _issues(root, 1)
+
+    assert _listed(capsys, root) == [*shown, *also]
+    assert _listed(capsys, root, "--bot", "worker") == [shown[0], *also]  # the whole team's, whatever the filter
+    result = _call(capsys, root, "task", "list", "--limit", "1")  # the JSON and the exit status say it as they did
+    assert sorted(result["data"]) == ["bot", "config_fingerprint", "events", "fleet", "issues", "items", "manager",
+                                      "next_cursor", "source_revision"]
+    [issue] = result["data"]["issues"]
+    assert (issue["task_id"], issue["blocking"]) == ("wi_odd", True)
+    assert "whole team" not in json.dumps(result) and "inspect" not in json.dumps(result)
+    cursor = result["data"]["next_cursor"]
+    assert _listed(capsys, root, "--limit", "1") == [shown[0], *also, f"next_cursor: {cursor}"]
+    assert _listed(capsys, root, "--limit", "1", "--cursor", cursor) == [shown[1], *also]
+    assert _listed(capsys, root, "--merged") == [
+        "Tasks on this page: 2. With a pull request: 0. This is the last page.", *also]
+
+    # The command shows the task that the list left out, and its issue.
+    found = _followed(capsys, also[-1])
+    assert found["issues"] == [issue]
+    assert [item["task_id"] for item in found["items"] if item["state"] is None] == ["wi_odd"]
+
+
+def test_issues_that_block_nothing_are_not_an_alarm_and_the_command_keeps_the_moment(active, capsys):
+    root, fleet_uid, _ = _example(active)
+    conn = sqlite3.connect(db_file(root))  # one connection: the helpers number their rows by it
+    with conn:
+        _task(conn, "wi_one", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_one", "wi_one", fleet_uid=fleet_uid)
+        conn.execute("UPDATE assignments SET occurred_at='some day'")  # only a list of a past moment needs the time
+        conn.execute("INSERT INTO ingest_ledger (event_id, family, ingested_at) VALUES ('ledger_start', 'events', "
+                     "'2026-09-01T00:00:00Z')")
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-09-01T00:00:00Z'")
+    assert len(_listed(capsys, root)) == 1  # now: no issue
+
+    then = ("--as-of", "2026-09-05\n12:00:00+00:00")  # read as a time, but it would cut the command in two
+    moment = ("--as-of", "2026-09-05T12:00:00.000000Z")
+    lines = _listed(capsys, root, *then)
+    assert lines[1:] == _issues(root, 1, "none", *moment)
+    [issue] = _followed(capsys, lines[-1])["issues"]
+    assert (issue["code"], issue["blocking"]) == ("unreadable_time", False)
+
+    with conn:  # and one that blocks: two bots hold the same task
+        _task(conn, "wi_two", fleet_uid=fleet_uid)
+        for name in ("a", "b"):
+            _assignment(conn, f"asg_{name}", "wi_two", fleet_uid=fleet_uid)
+    assert _listed(capsys, root, *then)[1:] == _issues(root, 2, 1, *moment)
+
+
+class TestARootThatAShellWouldSplit:
+    @pytest.fixture
+    def tmp_path(self, tmp_path_factory):  # noqa: F811 — the root of `active` below
+        return tmp_path_factory.mktemp("it's $(a) root")
+
+    def test_the_command_can_be_copied_as_it_stands(self, active, capsys):
+        root, fleet_uid, _ = _example(active)
+        assert " " in str(root)
+        with sqlite3.connect(db_file(root)) as conn:  # two hold it at once: the record does not say who has it
+            _task(conn, "wi_two", fleet_uid=fleet_uid)
+            for name in ("a", "b"):
+                _assignment(conn, f"asg_{name}", "wi_two", fleet_uid=fleet_uid)
+        lines = _listed(capsys, root)
+        assert lines == ["No open tasks in fleet example.", *_issues(root, 1)]
+        assert [item["task_id"] for item in _followed(capsys, lines[-1])["items"]] == ["wi_two"]
+        hint = _call(capsys, root, "task", "list", "--bot", "nobody", expected=3)["error"]["hint"]
+        assert shlex.split(hint) == ["inspect", "claudlobby", "--root", str(root), "--fleet", "example", "bot", "list"]
+
+
+def test_a_command_quotes_the_root_and_the_team_for_a_shell():
+    from claudlobby.commands.task_read import _command
+
+    said = _command(Path("/srv/it's $(a) root"), "blue; team", "bot", "list")
+    assert subprocess.run(["sh", "-c", f"printf '%s\\n' {said}"], capture_output=True, text=True,
+                          check=True).stdout.splitlines() == [
+        "claudlobby", "--root", "/srv/it's $(a) root", "--fleet", "blue; team", "bot", "list"]
+
+
+def test_the_command_names_the_root_that_was_found_when_none_was_given(active, capsys, monkeypatch):
+    root, fleet_uid, _ = _example(active)
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_two", fleet_uid=fleet_uid)
+        for name in ("a", "b"):
+            _assignment(conn, f"asg_{name}", "wi_two", fleet_uid=fleet_uid)
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(root))
+    assert main(["task", "list"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == _issues(root, 1)
+    assert main(["task", "list", "--bot", "nobody"]) == 3
+    assert "inspect claudlobby --fleet example bot list" in capsys.readouterr().err
 
 
 def test_an_empty_task_list_prints_the_json_and_exit_status_it_did(active, capsys):

@@ -198,16 +198,9 @@ class TestGuardrailAndResourceDefaults:
 
 
 class TestRenderedBytes:
-    """Byte-level: each bot's rendered CLAUDE.md, settings and bot.conf.
-
-    `bot.conf` records the manifest's own digest (`FLEET_MANIFEST_SHA256`), which
-    any edit to fleet.yaml changes, comments included. That line is the one
-    allowed to differ, and it must differ, or the second render did not read the
-    edited file.
-    """
+    """Byte-level: each bot's rendered CLAUDE.md, settings and bot.conf."""
 
     FILES = ("CLAUDE.md", ".claude/settings.local.json", "bot.conf")
-    DIGEST = re.compile(r"^export FLEET_MANIFEST_SHA256=.*$", re.M)
 
     def _render(self, fleet_dir: Path) -> dict[str, dict[str, str]]:
         from tests.package_fixtures import git_package
@@ -248,9 +241,6 @@ class TestRenderedBytes:
         for bot_id, files in with_copies.items():
             for name in self.FILES:
                 a, b = files[name], without_copies[bot_id][name]
-                if name == "bot.conf":
-                    assert self.DIGEST.search(a) and a != b, f"{bot_id}: digest did not move"
-                    a, b = self.DIGEST.sub("", a), self.DIGEST.sub("", b)
                 assert a == b, f"{bot_id}: {name} differs"
 
 

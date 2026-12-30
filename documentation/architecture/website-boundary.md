@@ -13,6 +13,10 @@ browser straight to their computer, so no page of the website can read it. The c
 website only opens it. At the computer's own screen `connector keys set --window` opens it too. No other secret and no other
 screen has a page here ([how it opens](front-end-contract.md#the-window-that-takes-a-key)).
 
+**The same window takes the key that GitHub hands over** when a person gives a team a GitHub App of its own. The person
+confirms the App on GitHub's own page, and their computer fetches its key from GitHub itself. No page has that key at any time,
+neither the website's nor the window's ([how it goes](front-end-contract.md#the-same-window-for-a-github-app)).
+
 Every action a screen offers is one from that list, the same one a person could type.
 Each computer keeps its own records; the browser combines them. Running Claudlobby from
 the command line needs no website account.
@@ -333,20 +337,22 @@ The `settings` intent changes what one team or one of its bots is called, its mi
 model: the start carries `{"fleet", "target", "set"}`, `target` being `team` or `bot:NAME` and `set` one or more of
 those four. It is refused `not_here` or `not_started` as above, then by the computer's operator gate, then by
 `plan_settings` in `plane/team_settings.py`, which lists those refusals in order. Its one card, `change_settings`,
-shows every field before and after and every bot that restarts, with what it is at. On its yes the computer dispatches
+shows every field before and after and every bot that restarts, with what it is at; the others keep running
+(`stays_up.py`). On its yes the computer dispatches
 one reviewed update for all of them (`settings_edit.py`) and answers `settings_changing` with its request ID
-without waiting for the bots. That update changes those lines of the team file and what follows from them in the
+without waiting for the bots. A bot that the card doesn't name never restarts for it. That update changes those lines of the team file and what follows from them in the
 bots' own instructions and starts; a difference in what a bot may do ends it. The `overview` read tells each team's
 mission and where a change stands.
 
 ### One more bot from the workspace
 
 The `add_bot` intent adds one bot to a team that runs already: the start carries `{"fleet", "bot"}`, the bot chosen as for a
-new team. It is refused as the `settings` intent is, then by `plan_bot` in `plane/team_bot.py`, which lists those refusals in
+new team, and `project` where the person names the team's first one. It is refused as the `settings` intent is, then by `plan_bot` in `plane/team_bot.py`, which lists those refusals in
 order. Its one card, `add_bot`, says who the bot is, what it may do and asks first, what another bot may do because of
-it, and every bot that restarts. On its yes the computer dispatches one reviewed update (`bot_edit.py`) and answers
-`bot_joining` with its request ID. The team file gains what `bot add` writes for that bot
-(`bot_add.splice_bot`). What every bot may do is worked out for the card and again before anything stops: a difference that
+it, the first project if the team gets one, and every bot that restarts. On its yes the computer makes that project, dispatches
+one reviewed update (`bot_edit.py`) and answers `bot_joining` with its request ID. The team file gains what `bot add` writes for
+that bot (`bot_add.splice_bot`). A chief of staff that worked alone and the website team also get the rules for sharing the work:
+their file comes out as if the bot had been there from the start (`OneMore.grown`). What every bot may do is worked out for the card and again before anything stops: a difference that
 the card had no words for ends it. The `overview` read tells whether a team takes a bot, and where one that joins stands.
 
 Each of these intents may be the first guide a page sends to a started computer
