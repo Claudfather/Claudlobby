@@ -3,10 +3,12 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import time
 
 import pytest
 
+from tests.conftest import constructed_env
 from tests.test_host_install import (REVISION, add_setup_state, create_paths, frame, invoke_fixture,  # noqa: F401
                                      invoke_update, local_install_source, payload, profile, snapshot,
                                      update_frame)
@@ -36,6 +38,12 @@ def _killed(tmp_path, home, local_install_source, crash):
         os.close(lock)
 
 
+def _commits(source):
+    count = subprocess.run(["/usr/bin/git", "-C", str(source), "rev-list", "--count", "HEAD"],
+                           env=constructed_env(), capture_output=True, check=True, timeout=15)
+    return int(count.stdout)
+
+
 @pytest.mark.parametrize("crash, reads", WINDOWS)
 def test_a_prepare_killed_at_any_point_is_finished_by_the_next_one(tmp_path, local_install_source, crash, reads):
     home = tmp_path / "account"; home.mkdir(mode=0o700)
@@ -50,6 +58,9 @@ def test_a_prepare_killed_at_any_point_is_finished_by_the_next_one(tmp_path, loc
         info, record = folder.lstat(), json.loads((folder / "request.json").read_text())
         assert (record["device"], record["inode"], record["uid"]) == (info.st_dev, info.st_ino, os.geteuid())
         assert record["revision"] == local_install_source[2]
+    if crash == "download":  # only the source that stays brings its history, which updates read, and only its env pip
+        assert (_commits(folder / "source"), _commits(family / "install/src")) == (1, 2)
+        assert [(path / "bin/pip").exists() for path in (folder / "probe", family / "install/env")] == [False, True]
     before = snapshot(home)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
     assert status.returncode == 0, (status.stdout, status.stderr)
