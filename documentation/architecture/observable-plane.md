@@ -488,7 +488,7 @@ Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
 Stop the foreground server with Ctrl-C, then apply the setting with
-`claudlobby host update apply` through the existing operator CLI. This is an
+`claudlobby config apply` through the existing operator CLI. This is an
 explicit handover after the computer is started or after first-team setup, not
 a second server during guided launch. A foreground collision refuses activation before pausing the fleet.
 Upgrades quiesce an already-managed owner service through the normal producer
@@ -726,7 +726,7 @@ program keeps refusing.
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon with no task event in it — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
 | `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
-| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. With more than eight they take turns: first those not asked about yet for their current assignment, then the one whose last ask is the longest ago. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
+| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. With more than eight they take turns: first those not asked about yet for their current assignment, then the one whose last ask is the longest ago. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. While the lead is stopped on purpose, a sweep is such a no-op, whatever is due. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
 
 Dormancy is a compose-time fact where the composer can make it one (an unarmed
 `unit: service` job composes NO units) and a self-gate where it cannot (host
@@ -1065,6 +1065,8 @@ escalation resolution, task completion or nudge. The existing communication
 schema owns its links; no new lifecycle vocabulary or database migration applies.
 
 ```bash
+claudlobby --fleet example task feedback wi_11111111111111111111111111111111 \
+  --text "Please consider this in the next iteration."
 claudlobby --fleet example --json task feedback wi_11111111111111111111111111111111 \
   --actor human:reviewer --expected-assignment none \
   --text "Please consider this in the next iteration." --request-id 11111111-1111-4111-8111-111111111111
@@ -1072,17 +1074,26 @@ claudlobby --root DATA_ROOT host owner allow-feedback --target-fleet example --a
 claudlobby --root DATA_ROOT host owner revoke-feedback --fleet-uid fleet_11111111111111111111111111111111
 ```
 
-The local CLI requires an existing explicit human actor and a required
-`--expected-assignment ASG_ID` or `none`. It never registers an actor implicitly
-or takes its identity from an ambient account, generated bot or fleet timer. `none` is an
-explicit selection, not an omitted precondition. Terminal tasks select null even
-when they have historical assignments. The canonical operation checks the current
-selection under the task lock; unresolved work and stale selections refuse.
+At a terminal a person gives the task and the text (the first form above). The
+command then makes the request ID, selects the task's current assignment or null,
+and takes the human actor when exactly one is on record. It says whom it writes
+as and whose the task is, and prints the whole command before it records, so that
+a repeat is the same request. With more than one human actor on record it names
+them, five at most, prints the whole command with `--actor` to fill in, and
+stops; with none it refuses. With `--json`, or away from a terminal, `--actor`,
+`--expected-assignment ASG_ID` or `none`, and `--request-id` are required (the
+second form).
+
+The CLI never registers an actor implicitly or takes its identity from an ambient
+account, generated bot or fleet timer. Terminal tasks select null even when they
+have historical assignments. The canonical operation checks the current selection
+under the task lock; unresolved work and stale selections refuse.
 Authored text is bounded by `MessageBody` (16,384 UTF-8 bytes); normal capture
 policy still controls readable retention. Receipts retain digests, not plaintext.
 
-The local `task feedback` CLI uses an explicitly named, already registered human
-actor. It does not require an owner session or feedback grant. Generated bot,
+The local `task feedback` CLI uses an already registered human actor, named with
+`--actor` or, at a terminal, the only one on record. It does not require an owner
+session or feedback grant. Generated bot,
 fleet, service and release carriers are refused, including empty markers; manual
 root and fleet selection remains supported. The owner adapter requires its own
 verified session and exact feedback grant for both submission and inspection.

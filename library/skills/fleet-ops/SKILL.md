@@ -444,6 +444,6 @@ an approval covers those exact terms only while the task and its assignment stay
 unchanged. The decisions (`approve`, `decline`, `revoke`) are a local operator's
 and are denied to generated bots.
 
-Two commands are not yours to run. `task feedback` takes an explicit local human
-and refuses every generated bot session. `task recheck` is run by the fleet timer,
-which sends the manager one digest of overdue work.
+Two commands are not yours to run. `task feedback` is for a local human and refuses
+every generated bot session. `task recheck` is run by the fleet timer, which sends
+the manager one digest of overdue work.

@@ -516,12 +516,12 @@ bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 mkdir -p "$BOT_DIR/data" 2>/dev/null || true
 printf '%s\n' "$(host_boot_id)" 2>/dev/null >"$BOT_DIR/data/.spawn" || true
 # A new session's pane is not the last one's. keepalive's markers about the
-# pane, data/.held (its box holds text) and data/.unknown (keepalive cannot read
-# it), carry the epoch of the run they first saw, and a restart ends that run,
-# so they go here; fleet-pulse would otherwise read a fresh one from before the
-# restart as hours old (#997). data/.limit stays: a usage limit belongs to the
-# account, and it outlives a restart.
-rm -f "$BOT_DIR/data/.held" "$BOT_DIR/data/.unknown" 2>/dev/null || true
+# pane, data/.held (its box holds text), data/.unknown (keepalive cannot read it)
+# and data/.menu (a menu waits on it), carry the epoch of the run they first saw,
+# and a restart ends that run, so they go here; fleet-pulse would otherwise read
+# a fresh one from before the restart as hours old (#997). data/.limit stays: a
+# usage limit belongs to the account, and it outlives a restart.
+rm -f "$BOT_DIR/data/.held" "$BOT_DIR/data/.unknown" "$BOT_DIR/data/.menu" 2>/dev/null || true
 # One record per session started: why (taken at the top) and whether it
 # continues the retained conversation or opens a fresh one.
 emit_fleet_event "bot_session_started" "startup" \

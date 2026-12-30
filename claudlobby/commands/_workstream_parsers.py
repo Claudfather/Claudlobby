@@ -12,6 +12,10 @@ def register_workstream_subparsers(sub):
         parser = children.add_parser(verb)
         if verb in ("show", "progress", "renew", "block", "unblock", "close"):
             parser.add_argument("id", metavar="WORKSTREAM_ID")
+        if verb == "show":
+            parser.description = ("What waits for a person, then each task with who has it and its pull requests. "
+                                  "GitHub is asked whether those are merged, for 10 seconds at most.")
+            parser.add_argument("--all", action="store_true", help="show every ended task, not only the newest 10")
         if verb == "open":
             parser.add_argument("title", metavar="TITLE")
             parser.add_argument("--id")

@@ -4530,6 +4530,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 _require_fast_forward(installation, before, target)
             if target is None:
                 return record
+            if from_prepared_remote and authorized.get("notes_it_ends"):
+                _say(authorized["notes_it_ends"])
             intent = {'initialization_scope': initial_scope} if initial_scope is not None else {}
             if update_intent:
                 intent.update(update_intent=update_intent, source_receipt=receipt)
