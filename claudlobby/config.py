@@ -881,7 +881,8 @@ class GithubAppConfig:
     identity (F-identity variant a: the bot's name +
     ``<id>+<slug>[bot]@users.noreply.github.com``); omitting either keeps the
     operator identity flowing through the include (variant b) — one field
-    pair, no code fork. ``orgs`` scopes the App helper (and the ssh→https
+    pair, no code fork. ``slug`` alone names the App whose issues the intake
+    takes as the team's. ``orgs`` scopes the App helper (and the ssh→https
     rewrite, and whether the gh fallback is kept) to those orgs; empty means
     host-generic github.com.
     """
