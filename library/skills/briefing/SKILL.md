@@ -53,7 +53,9 @@ Section vocabulary — what each renders (drawing from whichever equipped source
 
 Read **only** sources listed in `BRIEFING_SOURCES` and equipped on this bot. Follow each integration's guide and use only authorized read operations.
 
-For example, read Printify orders with the Printify skill when its guide and skill are present, even without an MCP server. Use the `orders` summary and omit customer details. If `jq` is missing, report Printify as unavailable because the helper would return raw orders.
+For example, read Printify orders with the Printify skill when its guide and skill are present, even without an MCP server. Check for `jq` first. If missing, skip the read and report Printify as unavailable because the helper would return raw orders.
+
+For briefings, use only the customer-free `orders 10` summary. Never use `order`, `raw` or the skill's pagination instructions. The summary counts only the returned page. If it contains 10 orders, keep those results and mark Printify coverage incomplete in the footer. Never give an all-clear on partial coverage.
 
 If the bot has no authorized way to read a listed source, label it `not equipped` in the footer. If an equipped read fails, label it `unavailable`. Keep results from the other sources. Never invent a result.
 
@@ -74,6 +76,6 @@ Deliver through the bot's normal Telegram reply path.
 2. Read `BRIEFING_SOURCES` and the slot's `BRIEFING_SECTIONS_<SLOT>` (upper-cased slot) from the environment — the slot's canonical defaults apply when the section variable is unset (see Configuration).
 3. For each configured section, pull from the mapped source — skipping any source not equipped on this bot.
 4. Assemble in mobile format: lead with what needs attention, tight sections, plain text.
-5. Deliver to Telegram, listing any skipped or unavailable sources in one footer line.
+5. Deliver to Telegram, listing any skipped, unavailable or incomplete sources in one footer line.
 
 $ARGUMENTS
