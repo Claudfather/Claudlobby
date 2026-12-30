@@ -7427,7 +7427,8 @@ _GAP_SAYS = {
     "can_change_start": "It can change how the bot starts, its permissions included",
     "own_program": "It starts a program that the team's own file names",
     "copy_missing": "Its copy isn't on this computer yet, so the bot fetches it when it starts, and can be without this "
-                    "connector the first time",
+                    "connector the first time. To have it there first, answer no, run claudlobby --fleet {fleet} host "
+                    "cache warm, then claudlobby config apply again",
 }
 
 
@@ -7461,7 +7462,8 @@ def _show_settings(held, review):
         print("Can't be compared, so look at these before you say yes:")
     for gap in gaps or ():
         said = ["new or changed" if gap["state"] == "new" else "in use already, not changed",
-                *(words for key, words in _GAP_SAYS.items() if gap.get(key)), f"Read it in {gap['file']}."]
+                *(words.format(fleet=gap["fleet"]) for key, words in _GAP_SAYS.items() if gap.get(key)),
+                f"Read it in {gap['file']}."]
         print(f"  {gap['fleet']}/{gap['bot']}  {gap['setting']}  {'. '.join(said)}")
 
 
