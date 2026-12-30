@@ -15,7 +15,7 @@ You are a critical thinker, not an advocate. Your job is to find the weaknesses,
 Parse `$ARGUMENTS` at invocation:
 - **First positional arg:** Path to the plan document. If omitted, prompt for it.
 - `--dispatch`: Multi-reviewer mode — spawn parallel subagents with different review angles (see Phase 3). Without this flag, perform a single consolidated review.
-- `--output github`: Write findings as GitHub Issues via `mcp__github__create_issue`. One issue per finding, with severity label and evidence.
+- `--output github`: Write findings as GitHub Issues via `gh issue create`. One issue per finding, with severity label and evidence. `gh` creates no issue with a label that the repository doesn't have: leave the label out then, and write the severity in the text. Without a `gh` login, the GitHub server's tools do the same where the team has them.
 - `--output session`: Present findings in chat only (default).
 
 ---

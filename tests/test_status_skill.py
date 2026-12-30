@@ -122,6 +122,29 @@ def test_status_consumes_the_shipped_read_door_not_raw_state() -> None:
     assert "state/" not in text.replace("`state/`", ""), "reaches into raw state files"
 
 
+def test_shared_skills_name_no_tool_of_the_github_server() -> None:
+    """A team can let its bots use the computer's own GitHub login. Such a bot has `gh` and no GitHub server."""
+    named = [str(p.relative_to(SKILLS)) for p in sorted(SKILLS.rglob("*.md"))
+             if p != SKILLS / "README.md" and "mcp__github__" in p.read_text(encoding="utf-8")]
+    assert named == []
+
+
+@pytest.mark.parametrize(
+    "skill", ["adversarial-review", "prs", "selfcheck", "status-personal", "sweep", "sweep-personal"]
+)
+def test_a_skill_that_asks_with_gh_names_the_way_without_a_gh_login(skill: str) -> None:
+    text = " ".join((SKILLS / skill / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "Without a `gh` login, the GitHub server's tools do the same where the team has them" in text
+
+
+@pytest.mark.parametrize("skill", ["selfcheck", "status-personal"])
+def test_the_github_check_goes_by_ghs_exit_code_and_prints_the_login_name_alone(skill: str) -> None:
+    text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "| GitHub | `gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login` |" in text
+    told = " ".join(text.split())
+    assert "`0` is a working login" in told and "`4` means that no login is set up" in told
+
+
 @pytest.mark.parametrize("path", [STATUS, SELFCHECK])
 def test_no_jinja_placeholders_because_skills_are_symlinked_not_rendered(
     path: pathlib.Path,

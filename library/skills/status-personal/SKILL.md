@@ -31,19 +31,23 @@ cannot resolve; it never guesses.*
 
 ### 2. MCP Server Connectivity
 
-Test each MCP server with a lightweight read-only call. Run in parallel.
+Test each MCP server with a lightweight read-only call, and GitHub with `gh`. Run in parallel.
 
 | Server | Test |
 |--------|------|
 | Notion | `mcp__notion__API-get-self` |
 | Gmail | `mcp__<gmail_server_namespace>__gmail_get_profile` |
 | Calendar | `mcp__<calendar_server_namespace>__list_calendars` |
-| GitHub | `mcp__github__get_me` |
+| GitHub | `gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login` |
 | Home Assistant | `mcp__homeassistant__get_version` |
 | Docker | `mcp__docker__list_containers` |
 | Telegram plugin | passive — confirm `mcp__plugin_telegram_telegram__reply` is available |
 
 Adjust the table to match your actual `.mcp.json` servers.
+
+For GitHub, the exit code of `gh` decides: `0` is a working login, and the name it prints is all you report of
+it. `4` means that no login is set up. With any other code the login did not work: report the error line that
+begins with `gh:`. Without a `gh` login, the GitHub server's tools do the same where the team has them.
 
 ### 3. Cron Jobs
 
