@@ -33,8 +33,8 @@ IDLE_SECONDS = 300
 ADMISSION_SECONDS = 1800
 #: How long a guide run's admission reads a started computer's operator gate again while the unit catalog
 #: still moves under it. Connecting and the guide's prelude (up to 15 s each) come first, and a person waits
-#: for the first card, so the gate's refusal comes within two minutes of the start. The run's own later gates
-#: read for the full time.
+#: for the first card, so the gate's refusal comes within two minutes of the start. A check that
+#: the run makes later reads for the full time.
 ADMISSION_GATE_SETTLE_S = 60
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
