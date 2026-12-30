@@ -572,7 +572,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         for targets in builder.effects["bot_paths"].values():
             for access in targets[1:]:
                 if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
-                    raise ConfigInputChanged("channel access inputs changed")
+                    # Only what every render puts back: a rule that the team's file sets, or how the file is written.
+                    raise ConfigInputChanged("cannot preserve published settings: " + local_files.why_refused(
+                        local_files.Changes([access], [], []), root))
         compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"],
                          files=local_files.changes(published_review.get("local_files"), builder.effects.get("local_files")))
         builder.effects["published_review"] = published_review
