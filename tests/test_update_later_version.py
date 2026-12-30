@@ -217,6 +217,9 @@ def test_first_upgrade_must_disclose_and_bind_new_scheduled_event_deletion(capsy
     assert change(job, {"PLANE_PRUNE_SYSTEM_EVENTS_ENABLED": "1"}) is None
     with pytest.raises(ValueError, match="custom retention"):
         change(dict(job, script=job["script"] + " --days 1"), {})
+    # Only the stock launcher honors the timer's off switch.
+    with pytest.raises(ValueError, match="custom retention"):
+        change({"script": "$CLAUDLOBBY_CLI --root $CLAUDLOBBY_ROOT plane prune"}, {"PLANE_PRUNE_ENABLED": "0"})
 
 
 def test_first_upgrade_refusal_does_not_recommend_the_old_apply(case, monkeypatch):

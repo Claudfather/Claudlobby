@@ -37,10 +37,11 @@ def changed_resources(directory, entries, git):
 
 def retention_change(job, switches):
     # The job fields stayed the same when the separate event opt-in was removed.
-    if (job.get("enroll") is False or switches.get("PLANE_PRUNE_ENABLED") == "0"
-            or switches.get("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED") == "1"):
+    if job.get("enroll") is False:
         return None
     require(job["script"] == "$CLAUDLOBBY_NATIVE_DIR/plane-prune.sh", "Cannot verify custom retention policy")
+    if switches.get("PLANE_PRUNE_ENABLED") == "0" or switches.get("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED") == "1":
+        return None
     return ("Scheduled cleanup will start deleting tool_call and wip_uncommitted events after 30 days. "
             "Only an existing backlog triggers a one-time checked copy. Other events and the ledger stay.")
 
