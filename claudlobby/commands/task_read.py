@@ -416,12 +416,14 @@ def _read(args) -> CommandOutput:
                 since, _window = _since_window(args.since, None)
                 since = instant_key(since)
                 first = conn.execute("SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1").fetchone()
-                found, said = recap.recap(conn, fleet_uid=bindings["fleet_uid"], since=since,
+                found, said, issues = recap.recap(conn, fleet_uid=bindings["fleet_uid"], since=since,
                                           names_of=lambda uids: _names(conn, uids, bindings["bots"]))
                 data = {"fleet": destination.fleet.name, "since": since,
                         "until": instant_key(datetime.now(timezone.utc).isoformat()),
-                        "record_starts": instant_key(first[0]) if first else None, **found}
-                lines = () if args.json else recap.lines(data, said, clock=_recorded_clock(), one_line=_one_line)
+                        "record_starts": instant_key(first[0]) if first else None, **found,
+                        "issues": [asdict(issue) for issue in issues]}
+                lines = () if args.json else (*recap.lines(data, said, one_line=_one_line),
+                                              *_issue_lines(destination, issues, None))
             elif args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
                 from ..review_queries import checkers

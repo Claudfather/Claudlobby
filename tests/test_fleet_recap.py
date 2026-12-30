@@ -6,8 +6,11 @@ from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 
+import pytest
+
 from claudlobby.__main__ import main
 from claudlobby.plane.db import db_file
+from claudlobby.plane.time import SINCE_FORMS
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_read_cli import _call, _report, active  # noqa: F401 — active release fixture
@@ -21,9 +24,32 @@ def _ago(**back) -> str:
     return (NOW - timedelta(**back)).isoformat()
 
 
+def _stamp(form="%m-%d %H:%M", **back) -> str:
+    """A time ago as the recap writes it in UTC, the zone these cases read in."""
+    return (NOW - timedelta(**back)).strftime(form)
+
+
+def _day(**back) -> str:
+    return _stamp("%m-%d", **back)
+
+
+@pytest.fixture(autouse=True)
+def utc(monkeypatch):
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: timezone.utc)
+
+
 def _ids(root, host):
     from claudlobby.activation_identity import read_current_identity_bindings
     return read_current_identity_bindings(root, "example", package=host.package)
+
+
+def _wid(name, kind="wi"):
+    """A whole ID that keeps the made-up name readable to the test; a report takes no other."""
+    return f"{kind}_{name.encode().hex():0>32}"
+
+
+def _name(task_id):
+    return bytes.fromhex(task_id.removeprefix("wi_")).lstrip(b"\0").decode()
 
 
 class Record:
@@ -32,21 +58,26 @@ class Record:
     def __init__(self, root, host):
         self.root, bindings = root, _ids(root, host)
         self.fleet_uid, self.worker = bindings["fleet_uid"], bindings["bots"]["worker"]
+        self.conn = sqlite3.connect(db_file(root))  # one for all: the shared helper counts this connection's changes
 
-    def task(self, name, *events, holder=None, fleet_uid=None):
-        """A task with one assignment and ``events``, each (word, time, detail or None)."""
+    def task(self, name, *events, holder=None, fleet_uid=None, admitted=None, **row):
+        """A task with one assignment and ``events``, each (word, time, detail or None). A ``cancelled`` one names
+        no assignment, as `task withdraw` records it. The record itself began ten days ago; *row* is written
+        with every row, as an older producer's name."""
         fleet_uid = fleet_uid or self.fleet_uid
-        with sqlite3.connect(db_file(self.root)) as conn:
-            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
-            conn.execute("UPDATE work_items SET title=? WHERE work_item_id=?", (f"Task {name}", f"wi_{name}"))
-            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
-            conn.execute("UPDATE assignments SET assignee_uid=? WHERE work_item_id=?",
-                         (holder or self.worker, f"wi_{name}"))
+        tid, aid = _wid(name), _wid(name, "asg")
+        with self.conn as conn:
+            _task(conn, tid, fleet_uid=fleet_uid, **row)
+            conn.execute("UPDATE work_items SET title=?, occurred_at=? WHERE work_item_id=?",
+                         (f"Task {name}", admitted or _ago(days=5), tid))
+            _assignment(conn, aid, tid, fleet_uid=fleet_uid, **row)
+            conn.execute("UPDATE assignments SET assignee_uid=? WHERE work_item_id=?", (holder or self.worker, tid))
             for word, at, detail in events:
-                _event(conn, f"wi_{name}", f"asg_{name}", word, fleet_uid=fleet_uid, actor_uid=self.worker,
+                _event(conn, tid, None if word == "cancelled" else aid, word, fleet_uid=fleet_uid,
+                       actor_uid=self.worker, **row,
                        **({} if detail is None else {"detail": json.dumps(detail)}))
-                conn.execute("UPDATE events SET occurred_at=? WHERE work_item_id=? AND event=?",
-                             (at, f"wi_{name}", word))
+                conn.execute("UPDATE events SET occurred_at=? WHERE work_item_id=? AND event=?", (at, tid, word))
+            conn.execute("UPDATE ingest_ledger SET ingested_at=? WHERE ingested_at='t'", (_ago(days=10),))
 
 
 def _recap(capsys, root, *argv):
@@ -59,7 +90,7 @@ def _text(capsys, root, *argv):
 
 
 def _named(rows):
-    return [row["task_id"].removeprefix("wi_") for row in rows]
+    return [_name(row["task_id"]) for row in rows]
 
 
 def test_recap_has_each_section_and_only_what_ended_in_the_window(active, capsys):
@@ -78,19 +109,40 @@ def test_recap_has_each_section_and_only_what_ended_in_the_window(active, capsys
     assert data["finished"][0]["pr_urls"] == [] and data["blocked"][0]["blocked_reason"] == "waits for a test account"
     since, until = (datetime.fromisoformat(data[key].replace("Z", "+00:00")) for key in ("since", "until"))
     assert timedelta(days=7) <= until - since < timedelta(days=7, minutes=5) and data["record_starts"]
-    lines = _text(capsys, root)
-    assert lines[0].startswith("recap of example since ")
-    assert [line for line in lines if not line.startswith((" ", "recap", "the record"))] == [
-        "finished (1)", "blocked, failed or withdrawn (3)", "open (1)"]
-    assert any("Task done" in line and "no pull request on record" in line for line in lines)
-    assert any("Task lost" in line and "The new host has no key" in line for line in lines)
+    assert _text(capsys, root) == [
+        f"recap of example since {_stamp(days=7)}",
+        "finished (1)",
+        f"  {_stamp(days=2)}  Task done  no pull request on record",
+        "blocked, failed or withdrawn (3)",
+        f"  blocked since {_day(days=2)}  Task stuck    worker: waits for a test account",
+        f"  failed {_day(days=1)}         Task lost     The new host has no key",
+        f"  withdrawn {_day(days=4)}      Task dropped  replaced",
+        "open (1)",
+        f"  since {_day(days=5)}  Task going  worker",
+    ]
+
+
+def test_recap_lists_open_tasks_by_the_time_each_was_admitted(active, capsys):
+    root, host = active
+    record = Record(root, host)
+    record.task("newer", admitted=_ago(days=2))
+    record.task("older", ("progress", _ago(hours=1), None), admitted=_ago(days=9))
+    rows = _recap(capsys, root)["open"]
+    assert _named(rows) == ["older", "newer"]
+    assert [datetime.fromisoformat(row["admitted_at"].replace("Z", "+00:00")) for row in rows] == [
+        NOW - timedelta(days=9), NOW - timedelta(days=2)]
+    assert _text(capsys, root)[1:] == [
+        "finished (0)", "blocked, failed or withdrawn (0)", "open (2)",
+        f"  since {_day(days=9)}  Task older  worker",
+        f"  since {_day(days=2)}  Task newer  worker",
+    ]
 
 
 def test_recap_names_the_pull_request_a_report_named(active, capsys):
     root, host = active
     record = Record(root, host)
     record.task("done")
-    _report(root, 1, "wi_done", "asg_done", "completed", "Shipped.", at=_ago(days=1), pr_url=PULL, pr_role="authored")
+    _report(root, 1, _wid("done"), _wid("done", "asg"), "completed", "Shipped.", at=_ago(days=1), pr_url=PULL, pr_role="authored")
     assert _recap(capsys, root)["finished"][0]["pr_urls"] == [PULL]
     assert any("Task done" in line and line.endswith(PULL) for line in _text(capsys, root))
 
@@ -99,10 +151,11 @@ def test_recap_of_an_empty_window_and_of_nothing_at_all(active, capsys):
     root, host = active
     nothing = _text(capsys, root)
     assert len([line for line in nothing if "nothing finished, failed or withdrawn, and nothing open." in line]) == 1
-    Record(root, host).task("old", ("completed", _ago(days=30), {"summary": "Long ago."}))
+    record = Record(root, host)
+    record.task("old", ("completed", _ago(days=30), {"summary": "Long ago."}))
     data = _recap(capsys, root)
     assert data["totals"]["finished"] == 0
-    Record(root, host).task("going")
+    record.task("going")
     assert "finished (0)" in _text(capsys, root)
     # A window that begins after the record did has no line about where the record begins.
     later = datetime.now(timezone.utc).isoformat()
@@ -118,21 +171,23 @@ def test_recap_shows_twenty_a_section_and_says_how_many_there_are(active, capsys
     data = _recap(capsys, root)
     assert data["totals"]["finished"] == 23 and len(data["finished"]) == 20
     assert _named(data["finished"])[:2] == ["e22", "e21"]  # the newest ends first
-    assert any(line.startswith("finished (23, newest 20; all: task list --state completed --since ")
-               for line in _text(capsys, root))
+    heading = next(line for line in _text(capsys, root) if line.startswith("finished ("))
+    assert heading.startswith("finished (23, newest 20; all: task list --state completed --since ")
+    command = heading.split("all: ")[1].rstrip(")").split()
+    assert len(_call(capsys, root, *command)["data"]["items"]) == 23  # the command the line names runs
 
 
 def test_recap_of_a_task_handed_on_and_of_an_expired_assignment(active, capsys):
     root, host = active
     record = Record(root, host)
     record.task("passed", ("reassigned", _ago(days=2), None))
-    with sqlite3.connect(db_file(root)) as conn:
-        _assignment(conn, "asg_next", "wi_passed", fleet_uid=record.fleet_uid)
-        conn.execute("UPDATE assignments SET assignee_uid=? WHERE assignment_id='asg_next'", (record.worker,))
+    with record.conn as conn:
+        _assignment(conn, _wid("next", "asg"), _wid("passed"), fleet_uid=record.fleet_uid)
+        conn.execute("UPDATE assignments SET assignee_uid=? WHERE assignment_id=?", (record.worker, _wid("next", "asg")))
     record.task("lapsed", ("expired", _ago(days=1), None))
-    rows = {row["task_id"]: row for row in _recap(capsys, root)["open"]}
-    assert rows["wi_passed"]["holder"] == "worker" and rows["wi_lapsed"]["holder"] is None
-    assert rows["wi_lapsed"]["expired_at"] and rows["wi_passed"]["expired_at"] is None
+    rows = {_name(row["task_id"]): row for row in _recap(capsys, root)["open"]}
+    assert rows["passed"]["holder"] == "worker" and rows["lapsed"]["holder"] is None
+    assert rows["lapsed"]["expired_at"] and rows["passed"]["expired_at"] is None
     lines = _text(capsys, root)
     assert any("Task passed" in line and "worker (handed on " in line for line in lines)
     assert any("Task lapsed" in line and "nobody (its assignment expired " in line for line in lines)
@@ -146,3 +201,31 @@ def test_recap_is_of_one_team(active, capsys):
     record.task("their_open", fleet_uid="fleet_" + "0" * 32)
     data = _recap(capsys, root)
     assert (_named(data["finished"]), data["open"]) == (["ours"], [])
+
+
+def test_recap_says_that_the_record_has_issues_where_a_task_cannot_be_resolved(active, capsys):
+    root, host = active
+    record = Record(root, host)
+    record.task("two")
+    assert _recap(capsys, root)["issues"] == []
+    with record.conn as conn:  # a second current assignment: nothing says which one holds it
+        _assignment(conn, _wid("other", "asg"), _wid("two"), fleet_uid=record.fleet_uid)
+    data = _recap(capsys, root)
+    assert data["open"] == [] and "multiple_current_assignments" in [issue["code"] for issue in data["issues"]]
+    said, inspect = _text(capsys, root)[-2:]  # as `task list` says it: the task is in no section
+    assert said.startswith("The whole team's record") and inspect.startswith("inspect claudlobby ")
+
+
+def test_recap_files_an_ending_by_the_state_it_left_the_task_in(active, capsys):
+    root, host = active
+    Record(root, host).task("carried", ("superseded", _ago(days=1), None), emitter="dispatch-task")
+    data = _recap(capsys, root)
+    assert _named(data["withdrawn"]) == ["carried"] and data["withdrawn"][0]["state"] == "cancelled"
+    assert data["totals"]["open"] == 0
+
+
+def test_recap_refuses_a_since_that_names_no_time(active, capsys):
+    root, _ = active
+    for typed in (["--since", "1w"], ["--since", "0d"], ["--since", "-1d"]):
+        error = _call(capsys, root, "fleet", "recap", *typed, expected=2)["error"]
+        assert (error["code"], error["message"]) == ("invalid_argument", SINCE_FORMS), typed
