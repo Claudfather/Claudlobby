@@ -244,4 +244,3 @@ def test_recap_cuts_a_long_title_and_long_words_as_the_finished_list_does(active
     assert (done["summary"], done["title"]) == (shortened("word " * 400, SUMMARY), shortened("title " * 400, TITLE))
     assert stuck["blocked_reason"] == shortened("word " * 400, SUMMARY)
     assert max(map(len, _text(capsys, root))) < TITLE + SUMMARY + 100
-
