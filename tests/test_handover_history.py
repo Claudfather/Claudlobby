@@ -242,6 +242,15 @@ def test_little_room_holds_the_request_and_says_that_the_report_is_missing(team)
     assert result.history["note"] == "the task's history went along: its request, without the earlier report"
 
 
+def test_a_task_admitted_without_a_text_brings_its_title_and_the_answer_says_so(team):
+    result = team.admit(body=None).assign("caller").hand_on("worker").deliver()
+    assert 'Task: "Repair the export"' in team.typed[0] and "First asked" not in team.typed[0]
+    assert result.history["note"] == "the task's history went along: its title, no reports"
+    words = "w" * (cap_for("communication", "body") - 400)
+    result = team.admit(body=None).assign("caller").progress("x" * 400).hand_on("worker").deliver(words)
+    assert result.history["note"] == "the task's history went along: its title, without the earlier report"
+
+
 def test_a_history_that_cannot_be_read_never_stops_the_delivery(team, monkeypatch):
     def breaks(*_args):
         raise ValueError("unreadable")
