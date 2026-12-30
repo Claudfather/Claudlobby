@@ -12,7 +12,7 @@ The command shows the request, installed revision, affected members, changed set
 
 The preview includes effective permission mode changes and any enrollment or removal of the restart notice job after restoration. A session must resume on its original account. If a member switches accounts or the account settings change, the command cannot verify that binding and policy. The command returns `account_review_required` and refuses approval. Decline that request, verify the account separately and restore the reviewed policy before trying again. A changed proposal that has already closed returns `stale` and asks for a new review.
 
-<a id="files-put-right"></a>A generated file that is not as it was published is named before the question, one line each, also beside an edit of your own. `config diff` lists the same files.
+<a id="files-put-right"></a>A generated file that is not as it was published is named before the question, one line each, also beside an edit of your own. `config diff` lists them too. Two are never named: the stamp `composed.json`, and a bot's Telegram `access.json`, which the running bot writes as well. There a yes keeps what was added and sets only what `fleet.yaml` says.
 
 | The review says | What your yes does |
 |---|---|
