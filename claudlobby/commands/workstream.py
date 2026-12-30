@@ -99,19 +99,39 @@ def _registry(session, destination):
                                           lease_days=destination.fleet.workstreams.lease_days)
 
 
+def _goal(args, session, destination, bindings):
+    """The row that ``workstream list`` has of it, and its tasks."""
+    from ..goal_tasks import read_goal
+    from ..task_queries import TaskQueryError
+    from ..task_state import TaskStateError
+
+    row = _registry(session, destination)["workstreams"].get(_shown_id(args.id))
+    if row is None:
+        raise CommandFailure("not_found", "workstream is not live in selected fleet")
+    try:
+        return row, read_goal(session.conn, row["task_ids"], root=destination.paths.root,
+                              host_uid=bindings["host_uid"], fleet_uid=bindings["fleet_uid"], every=args.all)
+    except (TaskQueryError, TaskStateError) as exc:
+        raise CommandFailure("unavailable", f"the fleet's task state is unreadable: {exc}") from exc
+
+
 def _read(args, destination, selected, bindings):
     from ..workstreams import format_list, format_show
 
+    if args.workstream_action == "show":
+        from ..goal_tasks import ask_github
+
+        row, found = _session_read(destination, bindings, lambda session: _goal(args, session, destination, bindings))
+        # The local read is over before GitHub is asked.
+        ask_github(found)
+        selected.check(destination.paths.root, package=destination.paths.package,
+                       message='active workstream selection changed during read')
+        return CommandOutput({"fleet": destination.fleet.name, "workstream": row, **found, **selected.provenance},
+                             release_id=selected.release_id, lines=(format_show(row, found),))
     registry = _session_read(destination, bindings, lambda session: _registry(session, destination))
     selected.check(destination.paths.root, package=destination.paths.package,
                    message='active workstream selection changed during read')
     entries = registry["workstreams"]
-    if args.workstream_action == "show":
-        row = entries.get(_shown_id(args.id))
-        if row is None:
-            raise CommandFailure("not_found", "workstream is not live in selected fleet")
-        return CommandOutput({"fleet": destination.fleet.name, "workstream": row, **selected.provenance},
-                             release_id=selected.release_id, lines=(format_show(row),))
     return CommandOutput({"fleet": destination.fleet.name, "workstreams": entries,
                           "updated": registry["updated"], **selected.provenance}, release_id=selected.release_id,
                          lines=(format_list(entries),))

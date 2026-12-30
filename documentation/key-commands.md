@@ -119,8 +119,9 @@ claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a 
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
 claudlobby message send --to BOT --to BOT --text TEXT --request-id UUID  # bots only: the same text to up to 10 bots of one team, a message of its own for each
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
-claudlobby workstream list  # the fleet's workstream registry
-claudlobby workstream show ID  # one workstream
+claudlobby workstream list  # the fleet's workstream registry, with titles
+claudlobby workstream show ID  # how far a goal is: what waits for a person, then each task with who has it and its pull requests; GitHub is asked whether those are merged, for 10 seconds at most
+claudlobby workstream show ID --all  # every ended task too, not only the newest 10
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do

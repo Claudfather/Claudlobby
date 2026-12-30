@@ -13,7 +13,6 @@ from ..command_result import CommandFailure, CommandOutput
 from ..plain_words import visible
 from ..reference_hints import note_prefix
 
-_PR_STATE_LABELS = {"closed_unmerged": "closed without merging"}
 MATCH_PAGE = 50  # the most tasks a `--match` page holds
 
 
@@ -373,17 +372,12 @@ def _keep_merged(data: dict, tasks, lines: tuple[str, ...], pr_urls: dict[str, l
     A merged task's line is the one of *lines* and its pull requests. One that isn't known begins with "not known"
     instead of its ID, so that no reader of the IDs takes it for a merged one.
     """
-    from ..review_queries import fetch_pr_outcomes, pr_key
+    from ..review_queries import pr_outcomes_by_task, pr_words
 
-    asked = fetch_pr_outcomes([url for urls in pr_urls.values() for url in urls])
-    outcomes = {pr_key(pull["url"]): pull for pull in asked}
     found = {"merged": [], "not_merged": [], "not_known": []}
-    for task, line in zip(tasks, lines):
-        pulls = [outcomes[key] for key in dict.fromkeys(map(pr_key, pr_urls[task.task_id]))]
+    for task, line, pulls in zip(tasks, lines, pr_outcomes_by_task([pr_urls[task.task_id] for task in tasks])):
         if pulls:
-            states = ", ".join(f"{visible(pull['url'])} {_PR_STATE_LABELS.get(pull['state'], pull['state'])}"
-                               for pull in pulls)
-            found[_landed(pulls)].append((task, pulls, f"{line}\t{states}"))
+            found[_landed(pulls)].append((task, pulls, f"{line}\t{pr_words(pulls)}"))
 
     data.update(_task_page([task for task, _, _ in found["merged"]]))
     for item, (_, pulls, _) in zip(data["items"], found["merged"]):
@@ -529,7 +523,7 @@ def _read(args) -> CommandOutput:
                     if page.next_cursor:
                         lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
-                from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
+                from ..review_queries import fetch_pr_outcomes, pr_state_words, task_report_pr_urls
                 task = show_task(conn, args.task_id, fleet_uid=bindings["fleet_uid"], prefix=True)
                 pr_urls = task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
@@ -565,8 +559,7 @@ def _read(args) -> CommandOutput:
             # Release the local read snapshot before waiting for remote PRs.
             outcomes = fetch_pr_outcomes(pr_urls)
             data["pull_requests"] = outcomes
-            lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
-                           for pr in outcomes)
+            lines += tuple(f"{visible(pr['url'])}\t{pr_state_words(pr)}" for pr in outcomes)
         elif args.public_command == "task.list" and args.merged:
             lines = _keep_merged(data, page.items, lines, pr_urls) + also
             if page.next_cursor:
