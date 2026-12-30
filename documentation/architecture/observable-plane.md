@@ -488,7 +488,7 @@ Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
 Stop the foreground server with Ctrl-C, then apply the setting with
-`claudlobby host update apply` through the existing operator CLI. This is an
+`claudlobby config apply` through the existing operator CLI. This is an
 explicit handover after the computer is started or after first-team setup, not
 a second server during guided launch. A foreground collision refuses activation before pausing the fleet.
 Upgrades quiesce an already-managed owner service through the normal producer

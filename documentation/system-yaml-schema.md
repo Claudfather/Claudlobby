@@ -569,8 +569,8 @@ that registry, not this file.
 Output locations:
 
 - **Host jobs** compose to the installation's host-unit set, one per
-  host. **Fleet jobs** compose with their selected fleet. The Git update
-  (`claudlobby host update apply`) records both, enrolls declared units and turns off a fleet job that `fleet.yaml`
+  host. **Fleet jobs** compose with their selected fleet. Applying an edit
+  (`claudlobby config apply`) records both, enrolls declared units and turns off a fleet job that `fleet.yaml`
   turned off (removing a host job or service is currently refused)
   through the native owner; it is effectful, not a preview ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)).
   `config diff` compares published output with current disk state; it does not
