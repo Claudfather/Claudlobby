@@ -103,7 +103,7 @@ def test_the_website_team_gets_the_rules_for_several_jobs(site):
     done, now = site.work(), _kept(site)
     assert (done["phase"], done["health_errors"]) == ("done", {}) and site.told()["bot_change"]["state"] == "done"
     assert site.file.read_bytes() == whole and _up(site, "lee", "ed", "rae", "sol")
-    assert {key for key in was if was[key] != now[key]} == {(name, file) for name in rules for file in bot_edit.TEAM_FILES}
+    assert {key for key in was if was[key] != now[key]} == {(name, file) for name in rules for file in ("CLAUDE.md", bot_edit.SETTINGS)}
     for name, (allow, deny) in rules.items():
         new_allow, new_deny = _rules(site, name)
         assert set(allow) - set(new_allow) == ({bot_edit._PROJECT_FILES} if name == "lee" else set()) and set(deny) <= set(new_deny)

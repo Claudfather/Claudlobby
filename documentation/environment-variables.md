@@ -42,7 +42,6 @@ one fleet sets it — it is the interface. Reasoning from "anything credential-a
 | `CLAUDLOBBY_AGENT_CLI` | `bots.<name>.agent_cli` | The bot's agent CLI (`claude` or `codex`; `codex` is refused by the validator until #2149). Names the rule the plane's session uid is derived with (`derive_session_uid(id, agent_cli)`, #2145 F2), for the task, report and message doors that record the caller's session (#2145 P1, Half B); absent means `claude` |
 | `CLAUDLOBBY_ROOT` | Detected | Absolute path to the claudlobby data root |
 | `FLEET_ROOT` | Derived | The fleet's overlay folder, the one holding `fleet.yaml` |
-| `FLEET_MANIFEST_SHA256` | Derived | SHA-256 of the `fleet.yaml` the bot was composed from |
 | `CLAUDLOBBY_NATIVE_DIR`, `CLAUDLOBBY_LIBRARY_DIR`, `CLAUDLOBBY_CLI` | Derived | Where the packaged scripts, the packaged library and the CLI are |
 
 ## Fleet Context

@@ -337,9 +337,10 @@ The `settings` intent changes what one team or one of its bots is called, its mi
 model: the start carries `{"fleet", "target", "set"}`, `target` being `team` or `bot:NAME` and `set` one or more of
 those four. It is refused `not_here` or `not_started` as above, then by the computer's operator gate, then by
 `plan_settings` in `plane/team_settings.py`, which lists those refusals in order. Its one card, `change_settings`,
-shows every field before and after and every bot that restarts, with what it is at. On its yes the computer dispatches
+shows every field before and after and every bot that restarts, with what it is at; the others keep running
+(`stays_up.py`). On its yes the computer dispatches
 one reviewed update for all of them (`settings_edit.py`) and answers `settings_changing` with its request ID
-without waiting for the bots. That update changes those lines of the team file and what follows from them in the
+without waiting for the bots. A bot that the card doesn't name never restarts for it. That update changes those lines of the team file and what follows from them in the
 bots' own instructions and starts; a difference in what a bot may do ends it. The `overview` read tells each team's
 mission and where a change stands.
 

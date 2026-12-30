@@ -111,16 +111,16 @@ def _waiting(access, installation):
         raise AccessDenied("goal_unsent")
 
 
-def restarting(access, package, fleet):
+def restarting(access, package, fleet, only=None):
     """The bots that a change may restart, this team's first: all that nobody stopped, each with its step. One of them
-    that is down stays down, unless it comes up before the change stops the first bot. ``too_many_bots`` when a card
-    can't name them all."""
+    that is down stays down, unless it comes up before the change stops the first bot. ``only`` ("team/bot"): the change
+    leaves every other one running. ``too_many_bots`` when a card can't name them all."""
     from . import team_running
     from .team_start import _committed
     fleets = sorted(_committed(access.root, package.installation), key=lambda name: (name != fleet, name))
     bots = [{"bot": bot.name, "fleet": name, "step": bot.step} for name in fleets
             for bot in team_running._looked_at(access.root, name, team_running._bots(access.root, package, name))
-            if bot.state != "stopped"]
+            if bot.state != "stopped" and (only is None or f"{name}/{bot.name}" in only)]
     if len(bots) > RESTART_LIMIT:
         raise AccessDenied("too_many_bots")
     return bots
@@ -377,6 +377,8 @@ class CardChange:
 
     action = kind = begun = None
     told = ("busy",)
+    #: The bots ("team/bot") that the change can restart; None for every one.
+    only = None
 
     def __init__(self, access, package, owner, card, added=None):
         self.access, self.package, self.owner, self.card, self.added = access, package, owner, card, added
@@ -433,7 +435,7 @@ class CardChange:
         """Under the update lock: ``preview_lapsed`` when a bot restarts that the card didn't name."""
         named = {(bot["fleet"], bot["bot"]) for bot in self.card["bots"]}
         try:
-            now = restarting(self.access, self.package, self.fleet)
+            now = restarting(self.access, self.package, self.fleet, self.only)
         except AccessDenied:
             raise AccessDenied("preview_lapsed") from None
         if any((bot["fleet"], bot["bot"]) not in named for bot in now):
