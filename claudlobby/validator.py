@@ -2737,7 +2737,7 @@ def _validate_library_frontmatter(paths: Paths, report: ValidationReport) -> Non
                 continue
             seen.add(resolved)
             try:
-                text = md.read_text(encoding="utf-8")
+                text = paths.library_text(md)
             except OSError as exc:
                 report.warn("library-unreadable", f"library file unreadable: {md} ({exc})")
                 continue
