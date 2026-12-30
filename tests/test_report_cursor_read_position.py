@@ -20,6 +20,7 @@ from uuid import uuid4
 import pytest
 
 from claudlobby.__main__ import main
+from claudlobby.plane.time import SINCE_FORMS
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
 from tests.test_message_read_cli import _generated, _readers_for_test_process
 from tests.test_reads_group_by_workstream import _report
@@ -308,3 +309,36 @@ def test_a_cursor_that_is_more_than_a_moved_position_is_refused_as_invalid(activ
     assert plain
     edited = _recoded(plain, lambda value: value["scope"].update(moved))
     assert listed(*since, "--cursor", edited, expected=2)["error"]["code"] == "invalid_argument"
+
+
+def test_a_since_counted_back_from_now_keeps_its_moment_over_the_pages(active, monkeypatch, capsys):  # noqa: F811
+    """`--since 3650d` is counted once: a later page takes the moment from its cursor, whose scope
+    would differ from a second count."""
+    _root, listed, _ack = _viewer(active, monkeypatch, capsys)
+    back = ("--since", "3650d")
+    pages = _pages(listed, back)
+    assert [item["message_id"] for page in pages for item in page["items"]] == [
+        f"msg_{number:032x}" for number in LISTED["unfiltered"]]
+    assert len(pages) == 3
+    timed = listed(*FILTERS["since"], "--limit", "2")["data"]
+    assert set(pages[0]) == set(timed)  # the answer has the same keys as with a time
+    for cursor, flags in ((pages[0]["next_cursor"], ("--since", "3651d")), (pages[0]["next_cursor"], FILTERS["since"]),
+                          (pages[0]["next_cursor"], ()), (timed["next_cursor"], back)):
+        refused = listed(*flags, "--limit", "2", "--cursor", cursor, expected=2)["error"]
+        assert refused["code"] == "invalid_argument", flags
+
+
+def test_a_since_counted_back_from_now_reads_unacknowledged_as_a_time_does(active, monkeypatch, capsys):  # noqa: F811
+    _root, listed, _ack = _viewer(active, monkeypatch, capsys)
+    pages = _pages(listed, ("--unacknowledged", "--since", "3650d"))
+    timed = _pages(listed, ("--unacknowledged", "--since", "2026-01-01T00:00:00Z"))
+    assert [page["items"] for page in pages] == [page["items"] for page in timed] and pages[0]["items"]
+    assert all(page["ack_cursor"] is None for page in pages)
+
+
+def test_a_report_since_that_names_no_time_is_refused_without_saying_it_back(active, monkeypatch, capsys):  # noqa: F811
+    _root, listed, _ack = _viewer(active, monkeypatch, capsys)
+    for typed in (("--since", "0d"), ("--since", "-1d"), ("--since=-1d",), ("--since", "1w"),
+                  ("--since", "yesterday"), ("--since", "2026-09-28T12:00:30")):
+        error = listed(*typed, expected=2)["error"]
+        assert (error["code"], error["message"]) == ("invalid_argument", SINCE_FORMS), typed

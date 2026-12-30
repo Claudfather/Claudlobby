@@ -1,8 +1,19 @@
 """Command implementations for the claudlobby CLI."""
 
 from importlib import import_module
+import re
 
 from ..command_result import execute
+
+# What argparse reads as a value though it begins with a dash: its own two forms of a negative number, and a
+# number with letters such as `-1d`.
+_DASH_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$|^-\d+[A-Za-z]+$")
+
+
+def since_value(parser) -> None:
+    """Let a `--since -1d` typed with a space reach the command, which refuses it with the forms it takes. argparse
+    would otherwise take `-1d` for an option and say that `--since` lacks its value."""
+    parser._negative_number_matcher = _DASH_NUMBER
 
 
 def lazy(module: str, *, request_id: bool = False):
