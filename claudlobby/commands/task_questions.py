@@ -165,7 +165,7 @@ def dispatch(args):
                 except (CommandFailure, EOFError, KeyboardInterrupt) as exc:
                     raise CommandFailure("conflict", _NOT_CONFIRMED) from exc
                 if getattr(args, "left_out", False):
-                    words = ("--text", text) if args.text is not None else ("--file", str(Path(args.file).expanduser().absolute()))
+                    words = (f"--text={text}",) if args.text is not None else ("--file", str(Path(args.file).expanduser().absolute()))
                     again = left_out.command(args, selected.fleet.name, "task", "question", "answer", args.question_id, *words)
                     terminal.write("\n" + left_out.recording("answer.", again) + "\n\n")
         with mutation_admission(root, identity=RuntimeIdentity.current(), expected_release=expected) as release:

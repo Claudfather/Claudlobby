@@ -1,0 +1,3 @@
+### Fixed — The command printed for a repeat of an answer or a comment reads back as the same words
+
+`claudlobby task question answer` and `claudlobby task feedback` print the whole command, so that a repeat never sends twice. That line now holds the text as `--text=…`, and bash, the 3.2 of a Mac too, and zsh read it back as it was given. Three rare texts were refused before: one word that begins with `-`, in zsh one word that begins with `=`, and in bash 3.2 several lines with an apostrophe before a `!`. With standard input closed and an option left out, both commands, `task permission approve` and `task permission decline` now name what is missing, as they do away from a terminal, instead of ending in an internal error.
