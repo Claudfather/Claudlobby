@@ -242,7 +242,7 @@ def test_the_reason_does_not_come_from_argparses_words(cli, capsys, monkeypatch)
         assert _refused(cli, capsys, argv) == _says(".".join(argv[:2]), argv[:2], reason, in_json=False)
 
 
-A_BOT_FILE = ("Write the bot in a file and name it with --config: `name: designer`, "
+A_BOT_FILE = ("Write the bot in a file, one line each, and name it with --config: `name: designer`, "
               "`expertise: [software-engineering]`, `mission: Draw each page before it is built.` "
               "The jobs: claudlobby library list")
 

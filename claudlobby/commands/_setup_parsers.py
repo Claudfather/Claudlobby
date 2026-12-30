@@ -13,7 +13,7 @@ TEAMS_WITHOUT_PROJECT = ("chief-of-staff",)
 READY_MADE_TEAMS = PROJECT_TEAMS + TEAMS_WITHOUT_PROJECT
 TEMPLATES = ("revenue-web-app", "local-project", *READY_MADE_TEAMS)
 #: What `bot add` says without its file: the three lines that make a bot, and where the jobs stand.
-BOT_FILE = ("Write the bot in a file and name it with --config: `name: designer`, "
+BOT_FILE = ("Write the bot in a file, one line each, and name it with --config: `name: designer`, "
             "`expertise: [software-engineering]`, `mission: Draw each page before it is built.` "
             "The jobs: claudlobby library list")
 
