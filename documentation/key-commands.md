@@ -73,6 +73,8 @@ claudlobby canary down <ID>  # only the ID printed by up or list; up prints this
 # Operations
 claudlobby bot start <bot>  # start a declared bot through the lifecycle owner; one that waits at Claude's first-use screens is started again
 claudlobby fleet start  # enroll and start the selected fleet's bots; on Linux they come up together, also when this command is ended before they are up
+claudlobby fleet stop  # each bot finishes its step and stops, the lead last; fleet start brings them back; scheduled jobs go on
+claudlobby --json assignment reschedule ASSIGNMENT_ID --expected-by RFC3339|none --reason "…" --request-id UUID  # 7 quiet days past its deadline end an assignment (the task stays open); this moves it
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
 claudlobby --fleet F fleet pause --reason "…"  # hold the check-in beat until resume (a person or the fleet's manager); no bot is stopped, and other timers keep running (the health check, scheduled briefings, the audit sweep)

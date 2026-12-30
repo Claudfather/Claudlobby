@@ -73,7 +73,13 @@ def _walk_voices(paths) -> list[dict]:
 
 
 def _list(paths) -> CommandOutput:
+    from ..plane.team_words import PARTS
+
     categories = {kind: _walk_markdown(paths, kind) for kind, _label in _MARKDOWN}
+    for job in categories["expertise"]:
+        # A team's own file can say something else, so only a shipped job gets its line.
+        if job["source"] == "base" and ("expertise", job["name"]) in PARTS:
+            job["line"] = PARTS["expertise", job["name"]][0]
     services = (*connectors.servers(paths), *connectors.all_guides(paths))
     own = {service.name for service in services if not service.shipped}
     categories["connectors"] = [{"name": name, "source": "overlay" if name in own else "base"}
@@ -89,7 +95,8 @@ def _list(paths) -> CommandOutput:
         lines.append(f"{label}:")
         for item in categories[kind]:
             name = f"voices/{item['name']}" if kind == "voices" else item["name"]
-            lines.append(f"  {name}{' (override)' if item['source'] == 'overlay' else ''}")
+            said = f": {item['line']}" if "line" in item else ""
+            lines.append(f"  {name}{' (override)' if item['source'] == 'overlay' else ''}{said}")
     overlay = None
     if paths.fleet_dir:
         overlay = (paths.fleet_dir.relative_to(paths.root).as_posix()
