@@ -66,7 +66,7 @@ owner asks for a second look.
 
 When you asked more than one, the merge needs `APPROVE` from every one of them,
 on the same full commit. If any of them says `CHANGES`, don't request the merge,
-whatever the others said, and don't try `--checked` either. Send the changes to
+whatever the others said. Don't try `--checked` then either. Send the changes to
 the engineer, then have every one of them review the new commit: an approval of
 an earlier commit doesn't count.
 Never leave a reviewer out to get past its `CHANGES`. If the reviewers can't both

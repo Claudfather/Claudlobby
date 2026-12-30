@@ -116,7 +116,7 @@ def test_a_mission_changes_on_one_card(press, target):
     assert press.told() == {"mission": TEXT if target == "team" else before.get("mission") or "", "mission_more": False,
                             "takes_bot": "made_another_way", "takes_lead": "made_another_way",
                             "settings_change": {**change, "state": "done"},
-                            "projects_change": None, "bot_change": None, "lead_change": None}
+                            "projects_change": None, "bot_change": None, "lead_change": None, "checkers": ["reviewer"]}
     kept = mission_texts.texts(press.installation, "web-app", target)[0]
     assert (kept["mission"], kept["by"]) == (TEXT, team_settings.BY)
     press.refuses("already_set", f" {TEXT} ", target)
