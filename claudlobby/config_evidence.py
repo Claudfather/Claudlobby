@@ -448,16 +448,15 @@ def _launch_digest(contexts, content, gaps):
     return _proven("launch", launches, rows, gaps)
 
 
-#: What each start of a bot enters in its Claude account's settings: `seed_permission_consent` in lib-common.sh.
+#: What an ordinary start of a bot enters in its Claude account's settings: `seed_permission_consent` in lib-common.sh.
 _ANSWERS = {"skipAutoPermissionPrompt": True, "skipDangerousModePermissionPrompt": True}
 
 
 def account_after_start(state, content):
-    """An account's settings as the next start of a bot leaves them, or None when it changes nothing there.
+    """An account's settings as the next start of a bot leaves them, or None to compare them as they are.
 
-    A new computer is published before its first bot starts. Compared as they are, its settings would look edited
-    from then on, and no later version could be taken. So a publication records them with our own answers in place,
-    byte for byte. Whatever else is written there is still a change.
+    A new computer is published before its first bot starts, and that start would then count as somebody's edit. So a
+    publication records the settings with our own answers in place, byte for byte. Anything else written there is a change.
     """
     try:
         held = json.loads(content) if content else {}
@@ -466,7 +465,7 @@ def account_after_start(state, content):
             return None
         text = (json.dumps(after, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
     except (ValueError, TypeError, RecursionError):
-        return None  # not settings that a start can add to
+        return None  # no plain JSON object: a start mostly replaces such a file, and that is a change
     node = state["node"]
     linked = node["kind"] == "symlink"
     file = {"kind": "file", "mode": (node["content"] if linked else node).get("mode", 0o600), "sha256": _digest(text)}

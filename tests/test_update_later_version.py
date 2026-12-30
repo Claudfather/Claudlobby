@@ -19,12 +19,11 @@ from claudlobby.active_config import read_current_config
 from claudlobby.git_update import read_update
 from claudlobby.update_operation import _require_published_declarations
 from tests import no_team_start
-from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
+from tests.test_claude_file_lock import CONSENT, _bash
 from tests.test_update_addition import _boots_again, _computer
 from tests.test_update_operation import _reads_the_levels, _recorded_source
 
-LIBRARY = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts/lib-common.sh"
 LINE = "A line that the later version brings."
 SKILL, TEMPLATE, DEFAULTS = "library/skills/_decision-fork-examples.md", "templates/claude.md.j2", "claudlobby/system.yaml"
 CHECK = """    creds-check:
@@ -370,13 +369,12 @@ def test_named_apply_distinguishes_the_selected_account_from_an_unrelated_one(ca
 
 def _a_bot_starts(account):
     """What the start script itself enters in the account, by its own function."""
-    subprocess.run(["/bin/bash", "-c", '. "$1"; seed_permission_consent', "-", str(LIBRARY)], check=True, capture_output=True,
-                   env=constructed_env(HOME=account.parent, CLAUDE_CONFIG_DIR=account))
+    assert _bash(account.parent, CONSENT, CLAUDE_CONFIG_DIR=account).returncode == 0
     return account / "settings.json"
 
 
-@pytest.mark.parametrize("off", [False, True])
-def test_the_first_start_of_a_bot_is_no_edit_of_the_account(case, tmp_path, off):
+@pytest.mark.parametrize("off, command", [(False, "host update apply"), (True, "host update apply"), (False, "update")])
+def test_the_first_start_of_a_bot_is_no_edit_of_the_account(case, tmp_path, monkeypatch, capsys, off, command):
     """A new computer is published before any bot has started, and its first bot's start answers two questions of
     Claude's in the account's settings. ``off``: somebody took an answer back, and the next start gives it again."""
     settings = tmp_path / "home/account/settings.json"
@@ -386,9 +384,12 @@ def test_the_first_start_of_a_bot_is_no_edit_of_the_account(case, tmp_path, off)
     if off:
         settings.write_text(settings.read_text().replace("true", "false", 1))
     held = settings.read_bytes()
-    _apply(case, target=case.later)
-    assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == case.later
-    assert settings.read_bytes() == held
+    if command == "update":
+        assert _update(case, monkeypatch, capsys)[0] == 0
+    else:
+        _apply(case, target=case.later)
+        assert updater.healthy_done(case.run_job())
+    assert updater._head(case.installation) == case.later and settings.read_bytes() == held
 
 
 @pytest.mark.parametrize("change", [
