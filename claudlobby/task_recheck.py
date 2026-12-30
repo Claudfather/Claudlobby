@@ -9,12 +9,13 @@ import re
 import sqlite3
 import time
 
-from .paths import load_lib_module
+from .paths import load_lib_module, tmux_socket_for_bot
 from .plane.ids import ID_PATTERNS, mint_msg_id
 from .plane.queries import DELIVERY_STATUS_SQL, ESCALATION_IGNORED
 from .request_facts import reconcile_facts
 from .request_queries import RequestQueryError, read_request
 from .request_receipts import MessageRouteBinding, ReceiptConflict, locked_request, semantic_digest
+from .stop_record import deliberate_stop
 from .task_defaults import DEFAULT_MAX_AGE_H, DEFAULT_REPEAT_H
 from .task_operations import (TaskConflictError, TaskOperationContext, TaskOperationUnavailableError,
                               TaskRecordingError, _existing, _identities, _prepare, _provenance,
@@ -84,6 +85,8 @@ class RecheckResult:
     recipient_uid: str | None
     body: str | None
     replayed: bool
+    #: Since when and by whom the lead is stopped on purpose, where that is why nothing was asked.
+    lead_stopped: dict | None = None
 
     @property
     def task_id(self) -> None:
@@ -406,6 +409,18 @@ def _frozen_task_ids(conn: sqlite3.Connection, receipt) -> tuple[str, ...]:
     return tuple(row[0] for row in rows if row[0] is not None)
 
 
+def lead_stopped(context) -> dict | None:
+    """``since`` and ``by`` of a lead that was stopped on purpose, its service gone with it; None for one that runs,
+    is down in any other way, or whose record nobody can trust."""
+    folder = context.paths.bot_runtime(context.fleet.manager)
+    try:
+        label = tmux_socket_for_bot(folder)  # the unit's label by construction
+    except ValueError:
+        return None
+    stop = deliberate_stop(folder, label)
+    return {"since": stop["since"], "by": stop["by"]} if stop and stop["state"] == "recorded" else None
+
+
 def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: float,
             repeat_h: float, by: str | None = None) -> RecheckResult:
     """Commit all row asks before one native digest; a replay never resends."""
@@ -452,7 +467,12 @@ def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: flo
                                       max_age_h=max_age_h, repeat_h=repeat_h,
                                       bot_uids=frozenset(bot.uid for bot in ctx.bots.values()))
                     conn.rollback()  # Proof reads after emit must see the newly committed facts.
-                    if not selection.rows and not selection.reports:
+                    stopped = lead_stopped(ctx.context)
+                    if stopped:
+                        # Nobody is there to ask, on purpose. What is due stays unasked, so the first round after the
+                        # start names it.
+                        selection = replace(selection, rows=(), overflow=len(selection.rows) + selection.overflow)
+                    if stopped or not selection.rows and not selection.reports:
                         provenance = _provenance(ctx, conn, by)
                         _identities(ctx, conn, (ctx.caller, provenance))
                         raw = _raw(ctx, request_id, "system", {
@@ -474,7 +494,7 @@ def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: flo
                         except OSError as exc:
                             raise TaskRecordingError(request_id, "no-op receipt outcome persistence failed",
                                                      recording="committed", request_persisted=False) from exc
-                        return RecheckResult(request_id, selection, (), None, None, None, False)
+                        return RecheckResult(request_id, selection, (), None, None, None, False, stopped)
                     provenance = _provenance(ctx, conn, by)
                     _identities(ctx, conn, (ctx.caller, provenance, manager))
                     body = digest(selection, fleet=ctx.context.fleet.name,

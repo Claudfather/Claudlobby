@@ -410,6 +410,101 @@ def test_a_leading_zero_in_the_reminder_days_is_read_in_base_10(
     assert f.markers("old") == (["stopped_reminded"] if reminded else []), f.markers("old")
 
 
+REMINDER = "FLEET REMINDER (f): "
+
+
+def _led_by(f, lead):
+    """Every bot of the fleet names its lead, as the composer writes it; the lead has no session."""
+    for name in f.names:
+        with (f.bots_dir / name / "bot.conf").open("a") as conf:
+            conf.write(f"MANAGER_TMUX={lead}\nMANAGER_TMUX_SOCKET=t2243-{lead}\n")
+
+
+def _reminders(f):
+    text = f.capture.read_text() if f.capture.exists() else ""
+    return [line for line in text.splitlines() if line.startswith(REMINDER)]
+
+
+def _aged(marker, seconds):
+    at = marker.stat().st_mtime - seconds
+    os.utime(marker, (at, at))
+
+
+def test_a_stopped_lead_is_one_reminder_for_the_team_in_its_chat(tmp_path, *, scratch_plane_env):
+    f = Fleet(tmp_path)
+    lead = f.bot("lead", record=4 * 86400)
+    f.bot("before", record=5 * 86400)  # its folder comes before the lead's
+    f.bot("worker", record=4 * 86400)
+    _led_by(f, "lead")
+    since = json.loads((lead / "data/.stopped").read_text())["stopped_at"]
+    said = [f"{REMINDER}lead, the lead of the team, is stopped: on purpose since {since} by bot:f/m, 4 days ago. While"
+            " it is, nobody leads the team. A reminder, not an outage: if the team should run again,"
+            " claudlobby --fleet f fleet start starts it."]
+    f.sweep(scratch_plane_env)
+    assert _reminders(f) == said and f.pages() == []
+    assert (f.markers("lead"), f.markers("before"), f.markers("worker")) == (["stopped_reminded.paged"], [], [])
+    marker = f.root / "state/pulse/f.lead.stopped_reminded.paged"
+    _aged(marker, 3 * 86400 - 600)
+    f.sweep(scratch_plane_env)
+    assert _reminders(f) == said  # not yet three days since the last one
+    _aged(marker, 1200)
+    f.sweep(scratch_plane_env)
+    assert _reminders(f) == said * 2
+    (lead / "data/.stopped").unlink()  # what a start does
+    unit = f.home / ".config/systemd/user/com.t.lead.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Service]\n")
+    (f.units / "com.t.lead").write_text("ACTIVE=active\nSUB=exited\nNR=0\n")
+    f.sweep(scratch_plane_env)
+    assert "stopped_reminded.paged" not in f.markers("lead") and len(_reminders(f)) == 2
+    assert f.markers("worker") == ["stopped_reminded"]  # each bot's own reminder again, to the lead
+
+
+def test_a_reminder_the_chat_did_not_take_is_tried_on_the_next_sweep(tmp_path, *, scratch_plane_env):
+    f = Fleet(tmp_path)
+    f.bot("lead", record=4 * 86400)
+    _led_by(f, "lead")
+    post = f.libdir / "tg-post.sh"
+    takes = post.read_text()
+    post.write_text("#!/bin/bash\nexit 1\n")
+    refused = f.sweep(scratch_plane_env)
+    assert "ALERT-DELIVERY-FAILED escalation lead_stopped: tg-post exit 1 -- will retry next pass" in refused.stderr
+    assert f.markers("lead") == []
+    post.write_text(takes)
+    f.sweep(scratch_plane_env)
+    assert len(_reminders(f)) == 1 and f.markers("lead") == ["stopped_reminded.paged"]
+
+
+def test_with_no_chat_known_the_log_says_that_nobody_was_told(tmp_path, *, scratch_plane_env):
+    f = Fleet(tmp_path)
+    f.bot("lead", record=4 * 86400)
+    _led_by(f, "lead")
+    said = f.sweep(scratch_plane_env, FLEET_PULSE_ESCALATION_CHAT_ID="").stderr
+    assert "fleet-pulse: lead, the lead of f, is stopped and no chat is known, so nobody was reminded" in said
+    assert f.markers("lead") == [] and _reminders(f) == []
+
+
+@pytest.mark.parametrize("days, stopped_for", [("0", 40), ("3", 2)], ids=["switched off", "not yet three days"])
+def test_a_stopped_lead_is_no_reminder_when_off_or_too_early(
+    tmp_path, days, stopped_for, *, scratch_plane_env
+):
+    f = Fleet(tmp_path)
+    f.bot("lead", record=stopped_for * 86400)
+    f.bot("worker", record=40 * 86400)
+    _led_by(f, "lead")
+    f.sweep(scratch_plane_env, FLEET_PULSE_STOPPED_REMIND_DAYS=days)
+    assert _reminders(f) == [] and f.markers("lead") == [] and f.markers("worker") == []
+
+
+def test_a_lead_that_is_not_stopped_leaves_each_bots_own_reminder(tmp_path, *, scratch_plane_env):
+    f = Fleet(tmp_path)
+    f.bot("lead", unit="active")
+    f.bot("worker", record=4 * 86400)
+    _led_by(f, "lead")
+    f.sweep(scratch_plane_env)
+    assert _reminders(f) == [] and f.markers("worker") == ["stopped_reminded"]
+
+
 # --- F7 (b): every cause over its threshold in one sweep is one message ----------------------
 
 

@@ -7,18 +7,22 @@ from pathlib import Path
 import sqlite3
 import subprocess
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
-from claudlobby import application_tasks, message_operations, message_transport, operation_context, task_recheck
+from claudlobby import application_tasks, message_operations, message_transport, operation_context, stop_record
+from claudlobby import task_recheck
 from claudlobby.__main__ import main
 from claudlobby.message_transport import TransportOutcome
+from claudlobby.paths import tmux_socket_for_bot
 from claudlobby.plane.db import db_file
 from claudlobby.plane.emit_api import emit_batch
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — for active
 from tests.package_fixtures import source_package
 from tests.test_message_enter_repair import TAIL, _frame
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
+from tests.test_stop_record import _unit
 from tests.test_task_recheck import _admit, _recheck
 from tests.test_task_write_cli import active  # noqa: F401 — shared private activated fixture
 
@@ -241,3 +245,67 @@ def test_by_hand_a_digest_without_a_receipt_still_fails_and_names_both_ids(timer
     assert said["error"]["code"] == "notification_failed" and said["error"]["message"] == _unverified(timer)
     assert said["request_id"] == _request(timer.root, message) and said["data"]["message_id"] == message
     assert timer.looks == []
+
+
+@pytest.fixture
+def stopped(timer, monkeypatch):
+    """The lead was stopped on purpose: the stop door's record, and no unit file in a home of this case's own."""
+    home, folder = timer.root / "home", timer.root / "runtime/bots/manager"
+    monkeypatch.setenv("HOME", str(home))
+    record = stop_record.write_stop(folder, by="human:pat", reason="a quiet week", request_id="r-1")
+    return SimpleNamespace(folder=folder, home=home, named={"since": record["stopped_at"], "by": "human:pat"},
+                           words=f"recheck: the lead is stopped since {record['stopped_at']} by human:pat, so")
+
+
+def _asks(root):
+    with sqlite3.connect(db_file(root)) as conn:
+        return conn.execute("SELECT COUNT(*) FROM communications WHERE message_class='task_request'").fetchone()[0]
+
+
+def test_a_lead_stopped_on_purpose_is_asked_nothing_until_it_runs_again(timer, stopped):
+    assert timer.tick(NOTHING_TYPED) == (0, "recheck: no task is due\n")
+    for title in ("One", "Two"):
+        timer.admit(title)
+    for _round in range(2):
+        assert timer.tick(NOTHING_TYPED) == (0, f"{stopped.words} nothing was sent; 2 task(s) are due and are named"
+                                                " once it runs again\n")
+    assert timer.sent == [] and _asks(timer.root) == 0
+    stop_record.clear_stop(stopped.folder)  # what a start does
+    assert timer.tick(received=WIRE) == (0, "recheck: 2 task(s) named in one manager digest\n")
+    assert _asks(timer.root) == 2
+
+
+@pytest.mark.parametrize("left", ["no record", "a record nobody can read", "a record beside an installed service"])
+def test_a_lead_that_is_down_in_another_way_still_fails_the_run(timer, stopped, left):
+    timer.admit()
+    if left == "no record":
+        stop_record.clear_stop(stopped.folder)
+    elif left == "a record nobody can read":
+        stop_record.record_path(stopped.folder).write_text("not json\n")
+    else:
+        _unit(stopped.home, tmux_socket_for_bot(stopped.folder))
+    status, said = timer.tick(NOTHING_TYPED)
+    assert status == 5 and _unverified(timer) in said and _asks(timer.root) == 1
+
+
+def test_by_hand_and_in_a_preview_a_stopped_lead_is_named(timer, stopped, capsys):
+    ids = {timer.admit(f"Review {number}") for number in range(9)}  # one more than a digest names
+    before = _recheck(capsys, timer.root, dry_run=True)["data"]
+    assert before["lead_stopped"] == stopped.named and set(before["task_ids"]) < ids and before["overflow"] == 1
+    assert "Review" in before["digest"]
+    argv = ["--root", str(timer.root), "task", "recheck", "--max-age-h", "0", "--request-id", str(uuid4())]
+    assert main([*argv, "--dry-run"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{stopped.words} a run sends nothing; 9 task(s) are due and are named once it runs again",
+        before["digest"]]
+    request = str(uuid4())
+    said = _recheck(capsys, timer.root, request)["data"]
+    assert (said["lead_stopped"], said["task_ids"], said["overflow"], said["message_id"], said["notification"]) == (
+        stopped.named, [], 9, None, "not_requested")
+    again = _recheck(capsys, timer.root, request)["data"]
+    assert (again["replayed"], again["task_ids"], again["lead_stopped"]) == (True, [], None)
+    assert timer.sent == [] and _asks(timer.root) == 0
+    stop_record.clear_stop(stopped.folder)
+    timer.prepare(received=WIRE)
+    named = _recheck(capsys, timer.root)["data"]
+    assert named["lead_stopped"] is None and len(named["task_ids"]) == 8 and named["overflow"] == 1
