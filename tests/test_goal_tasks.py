@@ -128,7 +128,7 @@ def test_a_goal_names_each_task_who_has_it_and_its_pull_request_and_begins_with_
     row = next(row for row in found["tasks"] if row["task_id"] == text)
     assert row.pop("ended_at") and row == {
         "task_id": text, "title": "Write the text", "group": "ended", "state": "completed", "holder_alias": None,
-        "ended_by_alias": "bot:example/worker", "waits_for_person": [], "requests_unread": False,
+        "since": None, "ended_by_alias": "bot:example/worker", "waits_for_person": [], "requests_unread": False,
         "pull_requests": [{"url": _PULL + "39", "state": "merged"}], "merges": [], "reports_unread": 0}
 
 

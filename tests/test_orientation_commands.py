@@ -311,6 +311,13 @@ def _said(capsys, root, *operation):
     return rest
 
 
+def _shown(capsys, root, key):
+    """What ``project show`` says before its last line, which is on the work: these teams have no record of it."""
+    *said, last = _said(capsys, root, "project", "show", key)
+    assert last.startswith("How it stands can't be read: ")
+    return said
+
+
 def _declare(case, change):
     doc = yaml.safe_load(case.paths.fleet_yaml.read_text())
     change(doc["fleet"])
@@ -349,7 +356,7 @@ def test_project_reads_as_text_say_the_title_the_repositories_and_what_closes_wo
         "notes\tNotes\tno repository\tcloses on made-up, an unknown tier",
         "shop\tShop\texample-org/shop\tcloses on a preview link the operator has approved",
         website]
-    assert _said(capsys, case.root, "project", "show", "website") == [
+    assert _shown(capsys, case.root, "website") == [
         website, f"mission file: projects/website.md (under {case.root})", "declared in projects.yaml"]
 
 
@@ -363,7 +370,7 @@ def test_project_reads_as_text_for_no_project_a_folder_and_a_git_project(staging
     _declare(case, lambda fleet: fleet["bots"]["primary-worker"].update(mounts={"project": str(folder)}))
     line = f"notes\tfolder {folder}\tno repository\tcloses on a reviewer's approval"
     assert _said(capsys, case.root, "project", "list") == [line]
-    assert _said(capsys, case.root, "project", "show", "notes") == [line, "from fleet.yaml", f"folder: {folder}"]
+    assert _shown(capsys, case.root, "notes") == [line, "from fleet.yaml", f"folder: {folder}"]
 
     origin = Path.home().resolve() / "shared" / "shop.git"  # the loader takes a local origin inside the home only
 
@@ -376,10 +383,10 @@ def test_project_reads_as_text_for_no_project_a_folder_and_a_git_project(staging
     assert _said(capsys, case.root, "project", "list") == [
         "shop\tshop\ta local repository\tcloses on a reviewer's approval",
         "site\tsite\texample-org/site\tcloses on a reviewer's approval"]
-    assert _said(capsys, case.root, "project", "show", "shop") == [
+    assert _shown(capsys, case.root, "shop") == [
         "shop\tshop\ta local repository\tcloses on a reviewer's approval", "from fleet.yaml",
         f"origin: {origin} (each bot's copy: projects/shop); a merge asks the owner"]
-    assert _said(capsys, case.root, "project", "show", "site") == [
+    assert _shown(capsys, case.root, "site") == [
         "site\tsite\texample-org/site\tcloses on a reviewer's approval", "from fleet.yaml",
         "origin: example-org/site on GitHub (each bot's copy: projects/site); a merge asks the owner"]
 

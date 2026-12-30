@@ -976,7 +976,8 @@ beside `workstream`:
 
 - `tasks`: every task that has not ended and the 10 that ended last, or all of them with `--all`. Each has its
   `task_id`, its `title` (100 characters), the `group` it is shown in (`waiting`, `in_work`, `queued`, `unresolved` or
-  `ended`), its `state`, `holder_alias`, `ended_at` and `ended_by_alias`.
+  `ended`), its `state`, `holder_alias`, `since`, `ended_at` and `ended_by_alias`. `since` is when its holder got it or,
+  when nobody has it, when it was given back or admitted; it is null once the task has ended.
 - `tasks[].waits_for_person`: what a person has to answer or allow. `kind` is `question`, with `question_id` and
   `question`, which is null when its words are not on record, or what the yes is for (`merge`, `deploy`, `spend` or
   `delete`), with `permission_id` and `target`. Both texts have 160 characters at most. `tasks[].requests_unread` is
@@ -989,6 +990,18 @@ beside `workstream`:
   doesn't have.
 
 `refs` inside `workstream` stays empty: a link is recorded on a task's report, never on a goal.
+
+`claudlobby --json project show KEY` says how a project stands, in `work` beside `project`. Its `state` is `read`, or
+`unavailable` with only a `reason`. When it is `read`:
+
+- `goals`: at most 5 open goals, those that wait for a person first, then by their newest progress. Each has its
+  `workstream_id`, `title`, `next` step, `status`, `waiting_on` and `blocked_note` (null when it doesn't wait), how many
+  `tasks` it holds in all and its `open_task_ids`.
+- `tasks`: at most 10 open ones and the 3 that ended last, with the fields above. A pull request has only its `url`,
+  because GitHub isn't asked.
+- `counts` has `goals` and `goals_waiting`, those that wait for a person, beside the fields above. `left_out` says how
+  many `goals`, `open` and `ended` tasks aren't shown. `open_without_project` counts the team's open tasks that belong
+  to no project.
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
