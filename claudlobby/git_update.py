@@ -3698,6 +3698,12 @@ def _discard_candidate_checkout(store, record):
     if record.get("candidate_source") is None:
         return
     if _first_upgrade_candidate_stage(record, "retire-render"):
+        # Git can stop mid-add, before we verified the checkout or ran its renderer.
+        # Nothing reuses this request's path. Leave its contents alone and finish closing.
+        if record["phase"] == "prepare" and not record.get("candidate_python"):
+            _say(f"Kept the unfinished checkout for {record['request_id']}. "
+                 "Once this request closes, run the first-upgrade check again.")
+            return
         return _remove_candidate_checkout(store, record)
     source = _plain(store.work / ("candidate-" + record["request_id"]))
     if record["candidate_source"] != str(source):

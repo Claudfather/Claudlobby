@@ -617,6 +617,42 @@ def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatc
     assert manifest.read_bytes() == pending
 
 
+def test_first_upgrade_closes_an_interrupted_worktree_add(tmp_path, monkeypatch, capsys):
+    case, _ = _enrolled_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    previous, runs = read_update(case.installation), list(case.dispatches)
+    target = case.add_target()
+    real = git_update._git
+
+    def interrupt(installation, *args, **options):
+        if args[:2] == ("worktree", "add"):
+            real(installation, "worktree", "add", "--no-checkout", *args[2:])
+            real(installation, "worktree", "lock", "--reason", "initializing", args[3])
+            raise KeyboardInterrupt
+        return real(installation, *args, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_update, "_git", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    held = read_update(case.installation)
+    monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", held["before"])
+    source = Path(held["candidate_source"])
+    assert not held.get("candidate_python") and (source / ".git").is_file()
+    note = source / "keep"
+    note.write_text("do not discard")
+    with pytest.raises(UpdateError):
+        git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])
+    restored = read_update(case.installation)
+    assert restored["request_id"] == previous["request_id"]
+    assert restored["candidate_config"] == previous["candidate_config"]
+    assert "unfinished checkout" in capsys.readouterr().err
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    assert read_update(case.installation)["request_id"] != held["request_id"]
+    assert note.read_text() == "do not discard" and case.dispatches == runs
+
+
 @pytest.mark.parametrize("approved", [False, True])
 def test_first_upgrade_can_finish_closing_after_checkout_removal(tmp_path, monkeypatch, approved):
     from claudlobby import update_operation
