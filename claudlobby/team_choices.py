@@ -44,6 +44,9 @@ TRIES = 20
 SEVERAL_JOBS = "specialist-team"
 #: The job of the one bot that can work alone and take others: it becomes their lead.
 _CHIEF = ["chief-of-staff"]
+#: The bots that are made to lead (``team_from_choices``: the ones with the role ``lead``). One of them by itself leads too.
+LEADS = frozenset(("cast.dee", "project-team.lead", "product-engineering.lead", "online-store.lead", "platform-upkeep.lead",
+                   "data-platform.lead"))
 #: The website team as it is shipped, where all three bots work on one thing.
 _WEBSITE = ["project-team.engineer", "project-team.lead", "project-team.reviewer"]
 _MARK = re.compile(r"[a-z][a-z0-9.-]{0,39}")
@@ -237,19 +240,29 @@ def read_bot(value, places: Mapping[str, Place]) -> Bot:
     return _bot(_whole_bot({**value, "id": "b1"}), places)
 
 
+def _in_a_chat(team: Mapping) -> bool:
+    """Whether the bot that leads, or that is alone, is connected to a chat."""
+    lead = {**team["defaults"], **(team["bots"][team["manager"]] or {})}
+    return bool(lead.get("telegram") or lead.get("channels"))
+
+
 def takes_bot(team: Mapping) -> str:
     """Whether one more bot can join this team, as its file declares it: ``yes``, or why not in one fixed word.
 
     ``made_another_way``: not every bot of it was chosen in the workspace, so its lead may have rules that a bot from
-    there doesn't fit. ``works_alone``: a bot by itself that would have to stop doing its work to lead another; a chief of
-    staff leads. ``one_job``: its bots all work on one thing, and it isn't the website team as it is shipped, which can be
-    told how to share several jobs. ``full``: it has ``BOTS_MAX`` bots."""
+    there doesn't fit. ``needs_lead``: a bot by itself that would have to stop doing its work to lead another, so only a bot
+    that is made to lead (``LEADS``) can join, and leads from then on; a chief of staff or such a bot by itself takes any.
+    ``telegram``: the same, and it is connected to a chat, which would stay with it. ``one_job``: its bots all work on one
+    thing, and it isn't the website team as it is shipped, which can be told how to share several jobs. ``full``: it has
+    ``BOTS_MAX`` bots."""
     bots = team["bots"]
     if not all((bot or {}).get("made_from") for bot in bots.values()):
         return "made_another_way"
     lead = bots[team["manager"]]
     if len(bots) == 1:
-        return "yes" if lead["expertise"] == _CHIEF else "works_alone"
+        if lead["expertise"] == _CHIEF or lead["made_from"] in LEADS:
+            return "yes"
+        return "telegram" if _in_a_chat(team) else "needs_lead"
     if not lead.get("manages") or SEVERAL_JOBS not in lead["expertise"] and (
             lead["made_from"] != _WEBSITE[1] or sorted(bot["made_from"] for bot in bots.values()) != _WEBSITE):
         return "one_job"
@@ -265,8 +278,7 @@ def takes_lead(team: Mapping) -> str:
         return "one_bot"
     if takes_bot(team) in {"made_another_way", "one_job"}:
         return "made_another_way"
-    lead = {**team["defaults"], **(team["bots"][team["manager"]] or {})}
-    return "telegram" if lead.get("telegram") or lead.get("channels") else "yes"
+    return "telegram" if _in_a_chat(team) else "yes"
 
 
 def read(value, places: Mapping[str, Place]) -> Choices:

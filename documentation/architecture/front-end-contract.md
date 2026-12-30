@@ -651,34 +651,43 @@ could not start.
 already, with one yes and one restart. `runs/add-bot` has the card, the endings, and what `overview` says while the bot joins,
 after it, and after one that could not start.
 
-- **Which teams take one:** `takes_bot` in `overview` is `yes`, or says why not. `works_alone`: one bot by itself that would
-  have to stop doing its own work to lead another; a chief of staff takes one. `one_job`: its bots all work on one thing, and
-  aren't told how to share several jobs; the website team as it is shipped takes one.
-  `made_another_way`: a bot of it wasn't chosen in the workspace. `full`: it has 16 bots. Null when nobody can tell.
+- **Which teams take one:** `takes_bot` in `overview` is `yes`, or says why not. `needs_lead`: one bot by itself that would
+  have to stop doing its own work to lead another, so the only one it takes is a bot that is made to lead (below); a chief of
+  staff by itself takes any, and so does a bot that is made to lead. `telegram`: the same, but it is connected to a chat, which
+  would stay with it. `one_job`: its bots all work on one thing, and aren't told how to share several jobs; the website team as
+  it is shipped takes one. `made_another_way`: a bot of it wasn't chosen in the workspace. `full`: it has 16 bots. Null when
+  nobody can tell.
 - **The bot** is chosen as for [a team a person put together](#a-team-a-person-put-together) and has every field but `id`:
   `from` (one of the bots that can be added one by one, the marks that begin with `cast.`), `name`, `voice`, `model`, and
   `job`, which is "" for every bot but `cast.nova`. The computer gives it a short name that no bot of the team ever had. It
   comes out as if it had been on the team from the start, and gets the team's projects.
-- **A team that begins to share its work:** with that bot, a chief of staff that works alone and the website team as it is
+- **A team that begins to share its work:** with that bot, a bot that works alone and the website team as it is
   shipped get the rules for a team with several jobs, and everybody's instructions change. The team comes out as if the
   bot had been there from the start; what the person called or chose stays. The bot that leads puts the project's
   changes to the person and changes no files there itself.
-- **The first project** comes with a chief of staff's first other bot: a new, empty one on the computer, called as `project`
-  says, or else like the team. The form is a project's name, as in [Changing a team's projects](#changing-a-teams-projects). It is
+- **The first other bot of one that does its own work** (`needs_lead`) is `cast.dee`, and leads the team from the first moment.
+  The other one goes on with its work and its open tasks, and gives up what only a lead does. On the card, `lead` is then the
+  new bot itself and `others` has the one that was alone, with what it may do more or no longer. An approval that it was given,
+  didn't use and can't use from then on, one to put a change into the project above all, is named there too: the new lead asks
+  for it anew. One for another step of a task that the bot goes on with stays good, and isn't named. The new lead is told how
+  much work is open, and doesn't greet the person.
+- **The first project** comes with the first other bot of a team that has none: a new, empty one on the computer, called as
+  `project` says, or else like the team. The form is a project's name, as in [Changing a team's projects](#changing-a-teams-projects). It is
   made after the yes and before anything stops, so it stays when the bot can't join, and the next try uses it. `project` means
   nothing for a team that gets none.
 - **The card is `add_bot`,** made from the finished team. `bot` is one row as on the card of a new team. Check that `fleet`
   and the bot's `from`, `shown`, `voice` and `model` are what the person asked for, and `job` where `own_job` is true.
   `can`, `asks_first` and `connected` are about this bot alone; `nobody_checks` and `nobody_changes` about the whole team with
   it. `others` has each bot that may do more or less from then on, with what, in `can` and `no_longer`: the team's `lead`, who
-  may start, stop and look after the new one. `leads` is what the lead does from then on, and is empty when that stays as it
-  is. `project` is the first project that the team gets, with its `name` and `origin`, or null. `bots` are those that restart,
-  every bot of the computer that nobody stopped, each with its `fleet` and its `step`, as on
-  [a change of a team's card](#changing-a-team-or-a-bot).
+  may start, stop and look after the new one, or the bot that worked alone, where the new one leads. `leads` is what the
+  lead does from then on, and is empty when that stays as it is. `project` is the first project that the team gets, with its
+  `name` and `origin`, or null. `bots` are those that restart, every bot of the computer that nobody stopped, each with its
+  `fleet` and its `step`, as on [a change of a team's card](#changing-a-team-or-a-bot).
 - **What the others may do** is compared before and after, and so are their hooks and how they start. A change refuses when
   the card would have no words for a difference. Two kinds of rules that only close something aren't on it: each of them
-  gets the new bot's own folder closed to it, and with a first project the lead gets those that every bot with a project has,
-  which keep the project itself to its copies and to the merges the person approves. In a team that shares its
+  gets the new bot's own folder closed to it, and with a first project the lead, and a bot that worked alone and is led from
+  then on, get those that every bot with a project has, which keep the project itself to its copies and to the merges the
+  person approves. The bot that is led from then on also gets those that keep merges to the lead. In a team that shares its
   work already, each of them is also told what people call the new one. Nothing else that a bot other than the lead is told
   there may differ.
 - **A team's file can give its bots more** than a team made in the workspace has: a connection, a hook, a plugin or another
@@ -691,7 +700,9 @@ after it, and after one that could not start.
   the `name` that people see, the `project` that came with it or null, and `state` and `busy` as in `settings_change`.
 - **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`, `busy`, `goal_unsent`,
   `team_file_edited`, `name_text`, `name_reads_as_person`, `same_name` and `too_many_bots` as for a change of a team;
-  `team_stopped` when the team's lead doesn't run; the reason in `takes_bot`; `job_text` for a job that is missing, over 300
+  `team_stopped` when the team's lead doesn't run; the reason in `takes_bot`, but `works_alone` instead of `needs_lead`, for a
+  bot that isn't made to lead; `request_waits` while a request of the bot that works alone waits for the person's answer, which
+  nobody could use afterwards, and `unreadable` when what it asked for can't be read in time; `job_text` for a job that is missing, over 300
   characters or not one paragraph that can be seen; `bot_waiting` while a bot waits for a Claude usage limit and
   `bot_signed_out` while one is signed out of Claude, because it could not come back; `recording_off`, `telegram`,
   `permissions` and `not_editable` when the team's file or settings need somebody at the computer; for a first project
@@ -701,8 +712,9 @@ after it, and after one that could not start.
   A comment anywhere in the file is such a place (`comments`), because the file is written anew.
 - **The form is checked with the start,** as for a change of a team: every field is there, `from` is one of those marks, and
   `name` isn't empty.
-- **Refused after it:** `preview_lapsed`, also when the lead was stopped since; `goal_unsent`, `busy`, `bot_waiting`,
-  `bot_signed_out`, `needs_update` and `change_unconfirmed` as there, and for a first project `project_unavailable`,
+- **Refused after it:** `preview_lapsed`, also when the lead was stopped since, or the bot that works alone was given another
+  approval; `request_waits` when it asked for one, and `unreadable` when that can't be read in time; `goal_unsent`, `busy`,
+  `bot_waiting`, `bot_signed_out`, `needs_update` and `change_unconfirmed` as there, and for a first project `project_unavailable`,
   `copy_differs` and `unreadable`. Once that project was made, `ready_` stands before each of them but `change_unconfirmed`, as
   for a new project.
 - **Not checked:** whether the computer has the memory for one more bot. An idle one took about 300 MB on a small computer.
@@ -1019,7 +1031,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a `settings_change`'s, a `projects_change`'s, a `bot_change`'s or a `lead_change`'s `state` | `changing`, `done`, `refused`, *`failed`* |
 | a project change's `state` | `none` (null in `setup/state` and `overview`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
-| a team's `takes_bot` | `yes`, *`works_alone`*, *`one_job`*, *`made_another_way`*, *`full`*, *null* (nobody can tell): why the workspace can't add a bot to it |
+| a team's `takes_bot` | `yes`, `needs_lead` (only one that is made to lead), *`telegram`*, *`one_job`*, *`made_another_way`*, *`full`*, *null* (nobody can tell): why the workspace can't add a bot to it |
 | a team's `takes_lead` | `yes`, *`one_bot`*, *`made_another_way`*, *`telegram`*, *null* (nobody can tell): why the workspace can't let another bot run it |
 | a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*, *`team_file_elsewhere`* (its file isn't in the folder that the workspace changes): why its projects can't be changed here |
 | a project's `why` | null, `github_project`, *`project_has_bar`*: why it can't be taken off here |
