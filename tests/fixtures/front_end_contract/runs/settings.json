@@ -381,6 +381,7 @@
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "takes_off": "made_another_way",
         "checkers": [
           "reviewer"
         ],
@@ -395,13 +396,15 @@
         },
         "projects_change": null,
         "bot_change": null,
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "done": {
         "mission": "Sell tea to people who like it.",
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "takes_off": "made_another_way",
         "checkers": [
           "reviewer"
         ],
@@ -416,13 +419,15 @@
         },
         "projects_change": null,
         "bot_change": null,
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "refused": {
         "mission": "Sell tea to people who like it.",
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "takes_off": "made_another_way",
         "checkers": [
           "reviewer"
         ],
@@ -439,7 +444,8 @@
         },
         "projects_change": null,
         "bot_change": null,
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       }
     }
   }

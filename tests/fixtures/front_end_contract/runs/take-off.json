@@ -1,0 +1,397 @@
+{
+  "door": "The computer guide with `take_off`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here the page's own ending is `approved` for a yes, and what became of the change is in `off_change` in reads/overview.",
+  "command_line": "None yet. `claudlobby --fleet TEAM bot stop BOT` stops one bot, which stays on the team.",
+  "guesses": {
+    "cards[].scope.keys": "Only a key in a file of the bot's own counts. One that its whole team has stays with the team.",
+    "cards[].scope.projects": "The bot has a copy of these. Whether there is work in it that nobody merged isn't looked at."
+  },
+  "cases": {
+    "a-bot-with-nothing-left-to-do": {
+      "about": "The card of a bot with no open task, no approval and no key of its own, and the person said no. Zoë is the only one that changes files: `nobody_changes`.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "zoe"
+        }
+      },
+      "cards": [
+        {
+          "action": "take_off",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "lead": "dee",
+            "bot": {
+              "name": "zoe",
+              "shown": "Zoë",
+              "from": "cast.ivo",
+              "job": "Builds features, and finds the cause of a fault before fixing it.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "changes"
+            },
+            "nobody_checks": false,
+            "nobody_changes": true,
+            "others": [],
+            "projects": [],
+            "open": 0,
+            "keys": false,
+            "taken_back": [],
+            "taken_back_more": 0,
+            "takes_back": false,
+            "bots": [],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/zoe": "Zoë"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "runs-the-team": {
+      "about": "This bot runs the team. Refused with no card: another one has to run it first.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "dee"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "runs_team",
+        "data": {}
+      }
+    },
+    "a-request-waits": {
+      "about": "The bot asked for something that the person hasn't answered. Refused with no card: answer it first, then ask again.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "rhea"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "request_waits",
+        "data": {
+          "task_title": "Add the shop page"
+        }
+      }
+    },
+    "work-an-approval-and-keys": {
+      "about": "Two open tasks that nobody has then, an approval that Rhea never used and that is taken back with this yes, a copy of the project, and keys of its own. Rhea checks the others' work: `nobody_checks`. The person said no.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "rhea"
+        }
+      },
+      "cards": [
+        {
+          "action": "take_off",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "lead": "dee",
+            "bot": {
+              "name": "rhea",
+              "shown": "Rhea",
+              "from": "cast.rhea",
+              "job": "Reviews each change and tries to break it.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "checks"
+            },
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [],
+            "projects": [
+              "online-store"
+            ],
+            "open": 2,
+            "keys": true,
+            "taken_back": [
+              "Add the prices page"
+            ],
+            "taken_back_more": 0,
+            "takes_back": true,
+            "bots": [],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "the-team-runs": {
+      "about": "A bot of the team isn't stopped. Refused with no card: stop the team first.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "rhea"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "team_runs",
+        "data": {}
+      }
+    },
+    "the-team-was-started-again": {
+      "about": "Under way, but somebody starts a bot of the team before the computer has begun. What came of it is `refused` below.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "rhea"
+        }
+      },
+      "cards": [
+        {
+          "action": "take_off",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "lead": "dee",
+            "bot": {
+              "name": "rhea",
+              "shown": "Rhea",
+              "from": "cast.rhea",
+              "job": "Reviews each change and tries to break it.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "checks"
+            },
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [],
+            "projects": [
+              "online-store"
+            ],
+            "open": 0,
+            "keys": true,
+            "taken_back": [],
+            "taken_back_more": 0,
+            "takes_back": false,
+            "bots": [],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "bot_leaving",
+        "request_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "a-bot-leaves": {
+      "about": "Under way. Follow `off_change` in reads/overview; until it is `done` or `refused` the team can't be started.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "rhea"
+        }
+      },
+      "cards": [
+        {
+          "action": "take_off",
+          "scope": {
+            "fleet": "online-store",
+            "request_id": "00000000-0000-4000-8000-000000000004",
+            "lead": "dee",
+            "bot": {
+              "name": "rhea",
+              "shown": "Rhea",
+              "from": "cast.rhea",
+              "job": "Reviews each change and tries to break it.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "checks"
+            },
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [],
+            "projects": [
+              "online-store"
+            ],
+            "open": 0,
+            "keys": true,
+            "taken_back": [],
+            "taken_back_more": 0,
+            "takes_back": false,
+            "bots": [],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "bot_leaving",
+        "request_id": "00000000-0000-4000-8000-000000000004"
+      }
+    },
+    "a-change-already-runs": {
+      "about": "Refused with no card until that change is through; try again then.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "zoe"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "busy",
+        "data": {}
+      }
+    },
+    "two-bots": {
+      "about": "Rhea has left, so the one that runs the team would be alone.",
+      "world": "one_less",
+      "request": {
+        "take_off": {
+          "fleet": "online-store",
+          "bot": "zoe"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "two_bots",
+        "data": {}
+      }
+    },
+    "what-the-overview-says": {
+      "about": "The team's fields in reads/overview while it is stopped, after the change that found the team started again, while the last one runs, and after it. That bot's folder is in its place then: `folder`.",
+      "world": "one_less",
+      "stopped": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": null,
+        "off_change": null
+      },
+      "refused": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": null,
+        "off_change": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "bot": "rhea",
+          "name": "Rhea",
+          "folder": null,
+          "state": "refused",
+          "busy": [
+            "online-store/zoe"
+          ]
+        }
+      },
+      "changing": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": null,
+        "off_change": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "bot": "rhea",
+          "name": "Rhea",
+          "folder": null,
+          "state": "changing",
+          "busy": []
+        }
+      },
+      "done": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "takes_lead": "yes",
+        "takes_off": "two_bots",
+        "checkers": [],
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": null,
+        "lead_change": null,
+        "off_change": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "bot": "rhea",
+          "name": "Rhea",
+          "folder": true,
+          "state": "done",
+          "busy": []
+        }
+      }
+    }
+  }
+}

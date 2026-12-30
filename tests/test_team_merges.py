@@ -7,14 +7,18 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.active_config import resolve_active_context
+from claudlobby.bot_left import left_rules
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.plane import team_answer, team_merges
 from claudlobby.plane.mission_read import missions
+from claudlobby.review_queries import checkers
 from claudlobby.task_operations import TaskActor
-from tests.test_team_bot import TEAM
+from tests.test_bot_off import leaving
+from tests.test_team_bot import TEAM, _rules
 from tests.test_team_lead import leads  # noqa: F401
 from tests.test_team_answer import tmp_path  # noqa: F401
 from tests.test_team_from_choices import made, made_before, went_on  # noqa: F401
@@ -25,6 +29,10 @@ from tests.test_task_operations import estate  # noqa: F401
 
 @pytest.fixture
 def merges(leads, monkeypatch):  # noqa: F811
+    return merging(leads, monkeypatch)
+
+
+def merging(leads, monkeypatch):  # noqa: F811
     """``merges(do)`` is the website's run; ``merges.on()`` whose yes lets the team merge now."""
     home = leads.computer
     # This start kept no name for the person: tests/test_team_answer.py has where it comes from.
@@ -134,6 +142,37 @@ def test_a_team_file_that_changed_lapses_the_card(merges, monkeypatch):
     from claudlobby.active_config import runtime_read_stamp
     merges.stamp = runtime_read_stamp(merges.access.root, package=merges.leads.computer.case.native.package)
     merges.refuses("preview_lapsed", cards=1, during=stale)
+
+
+def test_the_only_bot_that_checks_leaves_while_the_team_merges_without_asking(computer, monkeypatch):  # noqa: F811
+    """The card, the overview, the grant and the merge itself then say the same: allowed, and nobody checks."""
+    off = leaving(computer, monkeypatch)
+    merges, package, before = merging(off, monkeypatch), computer.case.native.package, _rules(off, "dee")[1]
+    merges()
+    (grant,) = merges.access.local_action_status().merge_grants
+    off("rhea")
+    assert off.channel.scopes[0]["nobody_checks"] is True and off.told()["checkers"] == ["rhea"]
+    off.work()
+    assert (off.told()["off_change"]["state"], off.told()["checkers"]) == ("done", [])
+    fleet = resolve_active_context(root=merges.access.root, fleet=TEAM, package=package).fleet
+    assert team_merges.crew(fleet)["checkers"] == [] == sorted(checkers({bot: it.role for bot, it in fleet.bots.items()}))
+    # What the person allowed stands as it was, can be ended, and isn't allowed anew.
+    assert merges.access.local_action_status().merge_grants == (grant,)
+    assert team_merges.merging(merges.access.root) == {grant.fleet_uid}
+    merges.refuses("already_set")
+    assert merges("ask") == {"state": "merges_ask", "fleet": TEAM}
+    merges.refuses("no_checker")
+    # The lead keeps the rules about merging and about the records, and has those about what the bot left behind.
+    after = _rules(off, "dee")[1]
+    assert {"Bash(claudlobby plane emit*)", *left_rules(merges.access.root)} <= set(after)
+    assert all("/rhea/" in rule for rule in set(before) - set(after)) and set(after) <= set(before)
+
+
+def test_the_bot_that_checks_leaves_while_the_card_that_names_it_is_open(computer, monkeypatch):  # noqa: F811
+    off = leaving(computer, monkeypatch)
+    merges = merging(off, monkeypatch)
+    merges.refuses("preview_lapsed", cards=1, during=lambda: (off("rhea"), off.work()))
+    assert merges.channel.scopes[0]["checkers"] == ["rhea"] and merges.on() == []
 
 
 def test_a_team_checks_beside_its_lead(made):  # noqa: F811

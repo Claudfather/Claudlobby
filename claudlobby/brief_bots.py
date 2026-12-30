@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import leave_alone
 from .plain_words import visible
-from .status import SESSION_SILENT, BotStatus, left_alone_facts, short_count, stopping_facts
+from .status import SESSION_SILENT, BotStatus, left_alone_facts, screen_facts, short_count, stopping_facts
 from .stop_request import UNREADABLE, stopping_when
 from .uptime import _fmt_duration
 
@@ -32,7 +32,7 @@ _WINDOW_WAITS = {"HELD": "a text in its input box was never sent", "LIMIT": "its
 
 
 def _group(bs: BotStatus) -> str:
-    if bs.turn or bs.state in {"down", "signed_out", "first_use"}:
+    if bs.turn or bs.at_a_menu or bs.state in {"down", "signed_out", "first_use"}:
         return "needs_a_person"
     if bs.stopping == UNREADABLE or bs.stopping_nobody_looks:  # neither can be counted on to end by itself
         return "needs_a_person"
@@ -53,7 +53,9 @@ def _waits_at_its_window(bs: BotStatus) -> bool:
 
 def _since(bs: BotStatus, now: datetime) -> datetime | None:
     """Since when it stands as it does, None where nobody recorded that."""
-    if bs.turn and bs.turn["since"]:
+    if bs.at_a_menu:
+        said = bs.screen.menu_since
+    elif bs.turn and bs.turn["since"]:
         said = bs.turn["since"]
     elif bs.state == "working":
         return None if bs.busy_age_secs is None else now - timedelta(seconds=bs.busy_age_secs)
@@ -75,7 +77,7 @@ def _why_unknown(bs: BotStatus, now: datetime) -> str | None:
     """Why `fleet status` can't say how the bot stands, None where it can."""
     if bs.session_undetermined:
         return SESSION_SILENT
-    if bs.state not in {"unknown", "stale"} or _waits_at_its_window(bs):
+    if bs.state not in {"unknown", "stale"} or bs.at_a_menu or _waits_at_its_window(bs):
         return None
     if bs.plane_unreachable:
         return _NO_PLANE if bs.tmux_alive else f"{_GONE} and {_NO_PLANE}"
@@ -102,7 +104,7 @@ def _row(bs: BotStatus, now: datetime) -> dict:
         "open": bs.open_assignments,
         "task": {"task_id": first.task_id, "title": first.title} if first and bs.open_assignments else None,
         "context_tokens": context.get("tokens"),
-        **stopping_facts(bs), **left_alone_facts(bs),
+        **screen_facts(bs), **stopping_facts(bs), **left_alone_facts(bs),
         "unreadable": {field: why for field, why in unread.items() if why}}
 
 
@@ -153,12 +155,25 @@ def _kind(row: dict) -> str:
     """The words the first line counts a bot under."""
     turn = (row["turn"] or {}).get("state")
     return {"down": "down", "signed_out": "signed out of Claude", "first_use": "at Claude's first-use screens",
-            "stopped": "stopped on purpose", "restarting": "restarting for an update"}.get(row["state"]) or {
+            "stopped": "stopped on purpose", "restarting": "restarting for an update"}.get(row["state"]) or (
+        "at a menu or a question" if row["menu"] else None) or {
         "quiet": "quiet in the middle of a turn", "failed": "after a failed turn"}.get(turn) or (
         "with a stop that can't be read" if row["stopping"] == UNREADABLE else
         "with a stop that nothing is finishing" if row["stopping_nobody_looks"] else None) or {
         # A turn was open, the session is gone and nobody can say why: it needs a look and counts as unknown.
         "needs_a_person": "unknown", "idle_with_work": "idle with open work"}.get(row["group"], row["group"])
+
+
+def _behind_the_menu(row: dict) -> str | None:
+    """What else is known of a bot at a menu, None where it is nothing. No time: the line's time is the menu's."""
+    turn = row["turn"] or {}
+    if turn.get("state") == "quiet":
+        return "in the middle of a turn"
+    if turn.get("state") == "failed":
+        return f"its last turn ended on an error ({_reason(turn['error'])})"
+    if row["state"] == "blocked":
+        return "its tasks are blocked" if (row["open"] or 0) > 1 else "its task is blocked"
+    return _WINDOW_WAITS.get(row["pane_state"]) if row["state"] == "unknown" else None
 
 
 def _stands(row: dict) -> str:
@@ -173,6 +188,8 @@ def _stands(row: dict) -> str:
         return "signed out of Claude" + (f" for {ago}" if ago else "")
     if state == "first_use":
         return "at one of Claude's first-use screens"
+    if row["menu"]:
+        return "; ".join(filter(None, (f"at a menu or a question on its screen, seen for {ago}", _behind_the_menu(row))))
     if turn.get("state") == "quiet":
         return f"in the middle of a turn, no tool call for {ago}"
     if turn.get("state") == "failed":

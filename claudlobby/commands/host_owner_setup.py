@@ -1995,6 +1995,18 @@ def _lead_run(paths, store, package, state, asked, *, consent, ssh):
                        consent=consent, ssh=ssh)
 
 
+def _off_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the off intent (``take_off``: ``{"fleet", "bot"}``): one bot leaves a team whose bots are all
+    stopped, on one ``take_off`` card, through ``plane/team_off.py``.
+
+    Refused, asked, bound and dispatched as the lead intent is, with ``plan_off``'s refusals in its order. The card says what
+    the bot did, who may do more or no longer, how much of its work is open, what is taken back, what stays on the computer,
+    and which bots of other teams restart. The answer is ``bot_leaving`` with the change's request id."""
+    from ..plane import team_off
+    return _change_run(paths, state, lambda: team_off.plan_off(store, package, asked["fleet"], asked["bot"]),
+                        consent=consent, ssh=ssh)
+
+
 def _merges_run(paths, store, package, state, asked, *, consent, ssh):
     """The computer run with the merges intent (``checked_merges``: ``{"fleet", "do"}``): one team may merge a checked change
     into its own projects without asking from now on (``allow``), or asks again (``ask``), on one card, through
@@ -2117,9 +2129,10 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
     without the project intent (``args.project``, a dict), which goes to ``_project_run``. The
     running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``, the settings intent
-    (``args.settings``, a dict) to ``_settings_run``, the new-bot intent (``args.add_bot``, a dict) to ``_bot_run`` and the
-    lead intent (``args.set_lead``, a dict) to ``_lead_run``, and the merges intent (``args.checked_merges``, a dict) to
-    ``_merges_run``. A start carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
+    (``args.settings``, a dict) to ``_settings_run``, the new-bot intent (``args.add_bot``, a dict) to ``_bot_run``, the
+    lead intent (``args.set_lead``, a dict) to ``_lead_run``, the off intent (``args.take_off``, a dict) to ``_off_run`` and the
+    merges intent (``args.checked_merges``, a dict) to ``_merges_run``. A start carries at most one. ``ssh`` is as for
+    ``run``. ``args.intent_first`` (only ever ``True``) is a
     start with no binding: only with one of these intents but the link's, after ``_intent_first``'s
     checks.
     """
@@ -2164,7 +2177,9 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     leads = leads if type(leads) is dict else None
     merges = getattr(args, "checked_merges", None)
     merges = merges if type(merges) is dict else None
-    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more, leads, merges))
+    leaves = getattr(args, "take_off", None)
+    leaves = leaves if type(leaves) is dict else None
+    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more, leads, leaves, merges))
     if intents + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
@@ -2189,6 +2204,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh)
     if leads is not None:
         return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh)
+    if leaves is not None:
+        return _off_run(paths, store, package, state, leaves, consent=consent, ssh=ssh)
     if merges is not None:
         return _merges_run(paths, store, package, state, merges, consent=consent, ssh=ssh)
     carrier = {}

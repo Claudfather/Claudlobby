@@ -152,7 +152,7 @@ reading of `main`:
 | The task is open, was admitted for this project and is with the lead | `task_closed`, `other_project`, `task_not_held` |
 | The commit has everything `main` has, and is the branch's tip | `behind_main`, `branch_moved` |
 | The owner has agreed to every merge they were asked about for this task, or for a commit this one would bring | `owner_decides` |
-| Another bot that checks this team's work (its role is `reviewer`, or it is called that and has no role) was given the task, and every one that was opens its newest report with `APPROVE` and this full commit. No other bot's newest verdict on the task is `CHANGES` | `not_checked`, `not_approved` |
+| Another bot that checks this team's work (its role is `reviewer`, or it is called that and has no role) was given the task, and every one that was opens its newest report with `APPROVE` and this full commit. No other bot's newest verdict on the task is `CHANGES` | `not_checked`, `not_approved`, `checker_left` |
 | Each commit it would bring is, by author and committer, one of the team's bots and none that checked it | `other_author` |
 | It changes nothing the bots are told or run by, nor the usual files for checking a project or putting it online | `steering_files` |
 | The owner's grant is on | `not_allowed` |
@@ -164,6 +164,10 @@ in place of a permission. A merge that was cut off before its record is recorded
 by the next try, under any request; a commit `main` already holds is
 `already_merged`, a logged merge that `main` lost is `not_merged`, and a commit the shared
 repository doesn't have is `commit_missing`.
+A bot that has [left the team](front-end-contract.md#a-bot-leaves-a-team) can't stand for a merge: its `APPROVE` no longer
+counts, a commit of its own is `other_author`, and so the owner is asked. Its `CHANGES` still stands in the way, as
+`checker_left`, since it can't look again. An approval that was taken back with it counts as one the owner hasn't given. When the only
+bot that checks leaves, the grant stays on and every merge is asked for, until another one joins.
 On a computer that records task facts without their words no verdict can be read, so
 `--checked` never merges there and the lead uses `--request`. It catches mistakes, not a bot that sets out to cheat, since the
 bots on a computer share one account. A project that goes online by itself after a

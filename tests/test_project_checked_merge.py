@@ -18,6 +18,7 @@ from claudlobby.plane.identity import resolve_party
 from claudlobby.plane.inventory import merged_last
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.team_merges import room_merges
+from claudlobby.project_latest import approved
 from claudlobby.report_payload import ReportPayload
 from claudlobby.review_queries import checked_by, checkers
 from claudlobby.task_permissions import PermissionScope, request_permission
@@ -68,6 +69,13 @@ class Shop:
         fleet = self.lead.context.fleet
         bots = {**fleet.bots, bot: replace(fleet.bots[bot], role=role)}
         self.lead = replace(self.lead, context=replace(self.lead.context, fleet=replace(fleet, bots=bots)))
+
+    def leaves(self, bot):
+        """The team without this bot, as ``off_edit`` leaves it."""
+        fleet = self.lead.context.fleet
+        self.lead = replace(self.lead, bots={name: actor for name, actor in self.lead.bots.items() if name != bot},
+                            context=replace(self.lead.context, fleet=replace(fleet, bots={
+                                name: config for name, config in fleet.bots.items() if name != bot})))
 
     def commit(self, branch=BRANCH, files=None, *, base="origin/main", author="worker@example.invalid", committer=None,
                remove=(), move=()):
@@ -386,6 +394,52 @@ def test_a_bot_that_asked_for_changes_stands_in_the_way_without_its_role(team, t
     assert team.merge(task, commit).checked_by == ("other",)
 
 
+def test_the_word_of_a_bot_that_left_lets_nothing_merge(team):
+    task, commit = team.checked()
+    team.leaves("other")
+    assert "--request" in team.refuses("not_checked", task, commit)
+    # Another one that checks takes its place, also where the one that left never answered.
+    team.role(SPARE, "reviewer")
+    team.judge(task, commit, SPARE)
+    assert team.merge(task, commit).checked_by == (SPARE,)
+
+
+def test_a_bot_that_asked_for_changes_and_left_leaves_it_to_the_owner(team):
+    team.role(SPARE, "reviewer")
+    first = team.commit()
+    task = team.task()
+    team.judge(task, first, SPARE, "CHANGES")
+    second = team.commit()
+    team.judge(task, second)
+    team.refuses("not_approved", task, second)
+    team.leaves(SPARE)
+    assert "--request" in team.refuses("checker_left", task, second)
+    # One that can still look again is asked first.
+    team.role("worker", "reviewer")
+    team.judge(task, second, "worker", "CHANGES")
+    team.role("worker", "worker")
+    team.refuses("not_approved", task, second)
+
+
+def test_a_commit_by_a_bot_that_left_is_the_owners(team):
+    commit = team.commit(author="spare@example.invalid")
+    task, _ = team.checked(commit)
+    team.leaves(SPARE)
+    assert "--request" in team.refuses("other_author", task, commit)
+
+
+def test_an_approval_that_was_taken_back_with_the_bot_asks_again(team):
+    commit = team.commit()
+    task = team.task(to=SPARE)
+    asked = request_permission(replace(team.lead, caller=team.lead.bots[SPARE]), _id(), task, scope=gp.merge_scope(
+        "shop", BRANCH, commit), reason="Reviewed").permission
+    team.human = replace(team.human, bots=team.lead.bots)
+    _put(team, "revoked", asked)
+    team.leaves(SPARE)
+    team.judge(task, commit)
+    assert "--request" in team.refuses("owner_decides", task, commit)
+
+
 # --- whose commits, and what they change ---------------------------------------
 
 
@@ -566,6 +620,13 @@ def test_a_logged_merge_that_main_no_longer_holds_is_not_recorded(team, monkeypa
     team.refuses("not_merged", task, commit)
 
 
+def test_the_projects_folder_can_follow_a_checked_merge(team):
+    """``approved`` is where the team's `main` may be when the folder's latest is taken."""
+    start = _main(team.bare)
+    team.merge(*team.checked())
+    assert approved(team.lead.root, "shop", {"merges_after": 0, "mains": [start]}) == [_main(team.bare)] != [start]
+
+
 # --- beside it ------------------------------------------------------------------
 
 
@@ -577,7 +638,7 @@ def test_the_card_and_the_finished_work_read_as_they_did(team):
     team.judge(task, commit, SPARE, "CHANGES")
     shown = team.shown(task)
     uids = {bot: team.lead.bots[bot].uid for bot in checkers({"other": "reviewer", SPARE: "reviewer"})}
-    assert checked_by(shown, uids, commit, lead=team.lead.caller.uid) == ((), "not_approved")
+    assert checked_by(shown, uids, commit, lead=team.lead.caller.uid, team=set(uids.values())) == ((), "not_approved")
     bot, _, _, verdict = review_of(shown, uids, commit)
     assert (bot, verdict) == (SPARE, "changes")
 

@@ -478,6 +478,7 @@
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "yes",
+        "takes_off": "yes",
         "checkers": [
           "rhea"
         ],
@@ -490,13 +491,15 @@
           "was": "dee",
           "state": "changing",
           "busy": []
-        }
+        },
+        "off_change": null
       },
       "done": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "yes",
+        "takes_off": "yes",
         "checkers": [
           "rhea"
         ],
@@ -509,13 +512,15 @@
           "was": "dee",
           "state": "done",
           "busy": []
-        }
+        },
+        "off_change": null
       },
       "refused": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "yes",
+        "takes_off": "yes",
         "checkers": [
           "rhea"
         ],
@@ -530,7 +535,8 @@
           "busy": [
             "online-store/zoe"
           ]
-        }
+        },
+        "off_change": null
       }
     }
   }

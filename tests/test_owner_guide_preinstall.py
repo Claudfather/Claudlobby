@@ -938,8 +938,9 @@ def test_computer_with_the_project_key_takes_the_same_route(installed, tmp_path)
     assert snapshot(home) == before
 
 
-# The computer run's running-team, settings, new-bot, lead and merges intents: run_team, settings, add_bot, set_lead and checked_merges, held to the same rules as the project key.
-@pytest.mark.parametrize("key", ["run_team", "settings", "add_bot", "set_lead", "checked_merges"])
+# The computer run's running-team, settings, new-bot, lead, off and merges intents: run_team, settings, add_bot, set_lead, take_off and
+# checked_merges, held to the same rules as the project key.
+@pytest.mark.parametrize("key", ["run_team", "settings", "add_bot", "set_lead", "take_off", "checked_merges"])
 @pytest.mark.parametrize("extra", [{}, {"update_record": RECORD}, {"binding_sha256": None}])
 def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra, key):
     module = payload()
@@ -978,9 +979,16 @@ def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra
     *[(action, frame(set_lead=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, set_lead=True)) for action in ("setup", "status", "api")],
     ("computer", frame(update_record=RECORD, binding_sha256=None, set_lead=True)),
+    *[("computer", frame(update_record=None, take_off=value)) for value in (False, None, 1, "true", {"fleet": "web-app", "bot": "ivo"})],
+    *[("computer", frame(update_record=None, take_off=True, **{other: True}))
+      for other in ("link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead")],
+    ("computer", frame(take_off=True)),
+    *[(action, frame(take_off=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, take_off=True)) for action in ("setup", "status", "api")],
+    ("computer", frame(update_record=RECORD, binding_sha256=None, take_off=True)),
     *[("computer", frame(update_record=None, checked_merges=value)) for value in (False, None, 1, "true", {"fleet": "web-app", "do": "allow"})],
     *[("computer", frame(update_record=None, checked_merges=True, **{other: True}))
-      for other in ("link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead")],
+      for other in ("link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "take_off")],
     ("computer", frame(checked_merges=True)),
     *[(action, frame(checked_merges=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, checked_merges=True)) for action in ("setup", "status", "api")],

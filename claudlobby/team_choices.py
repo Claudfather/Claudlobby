@@ -240,10 +240,10 @@ def read_bot(value, places: Mapping[str, Place]) -> Bot:
     return _bot(_whole_bot({**value, "id": "b1"}), places)
 
 
-def _in_a_chat(team: Mapping) -> bool:
-    """Whether the bot that leads, or that is alone, is connected to a chat."""
-    lead = {**team["defaults"], **(team["bots"][team["manager"]] or {})}
-    return bool(lead.get("telegram") or lead.get("channels"))
+def in_a_chat(team: Mapping, bot: str | None = None) -> bool:
+    """Whether this bot is connected to a chat; without one, the bot that leads or that is alone."""
+    its = {**team["defaults"], **(team["bots"][bot or team["manager"]] or {})}
+    return bool(its.get("telegram") or its.get("channels"))
 
 
 def takes_bot(team: Mapping) -> str:
@@ -262,7 +262,7 @@ def takes_bot(team: Mapping) -> str:
     if len(bots) == 1:
         if lead["expertise"] == _CHIEF or lead["made_from"] in LEADS:
             return "yes"
-        return "telegram" if _in_a_chat(team) else "needs_lead"
+        return "telegram" if in_a_chat(team) else "needs_lead"
     if not lead.get("manages") or SEVERAL_JOBS not in lead["expertise"] and (
             lead["made_from"] != _WEBSITE[1] or sorted(bot["made_from"] for bot in bots.values()) != _WEBSITE):
         return "one_job"
@@ -278,7 +278,20 @@ def takes_lead(team: Mapping) -> str:
         return "one_bot"
     if takes_bot(team) in {"made_another_way", "one_job"}:
         return "made_another_way"
-    return "telegram" if _in_a_chat(team) else "yes"
+    return "telegram" if in_a_chat(team) else "yes"
+
+
+def takes_off(team: Mapping) -> str:
+    """Whether one of this team's bots can be taken off it, as its file declares it: ``yes``, or why not in one fixed word.
+    The bot that runs it never can.
+
+    ``one_bot``: it works alone. ``made_another_way``: as for ``takes_lead``. ``two_bots``: the one that runs it would be
+    alone then, which is another job than running a team."""
+    if len(team["bots"]) == 1:
+        return "one_bot"
+    if takes_bot(team) in {"made_another_way", "one_job"}:
+        return "made_another_way"
+    return "two_bots" if len(team["bots"]) == 2 else "yes"
 
 
 def read(value, places: Mapping[str, Place]) -> Choices:

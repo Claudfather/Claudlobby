@@ -1,0 +1,3 @@
+### Added — `workstream show` says how far a goal is
+
+`claudlobby workstream show ID` now names each task of the goal on a line of its own: its title, who has it, its pull requests and whether they are merged. What waits for a person stands first, with the question or the request for a yes, then what is in work, what is queued and what has ended. For a project that is kept on this computer the line names the merge. GitHub is asked for 10 seconds at most; a pull request it says nothing about reads `unknown`. The 10 tasks that ended last are shown, the last line counts the others, and `--all` shows them too. With `--json`, `tasks`, `counts` and `left_out` stand beside `workstream`, which stays as it was. `workstream list` shows titles. Both write control characters out.

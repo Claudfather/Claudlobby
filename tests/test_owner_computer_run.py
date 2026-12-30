@@ -1358,6 +1358,7 @@ def _routed(tmp_path, monkeypatch):
     monkeypatch.setattr(guide, "_settings_run", project_run)
     monkeypatch.setattr(guide, "_bot_run", project_run)
     monkeypatch.setattr(guide, "_lead_run", project_run)
+    monkeypatch.setattr(guide, "_off_run", project_run)
     monkeypatch.setattr(guide, "_merges_run", project_run)
     monkeypatch.setattr(guide, "_answer_run", lambda *a, **k: pytest.fail("routed to the answer run"))
     monkeypatch.setattr(guide, "_team_run", lambda *a, **k: pytest.fail("routed to the team run"))
@@ -1432,6 +1433,19 @@ def test_the_lead_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeyp
     assert seen == [("started", LEADS, None)] * 2 and computer.channel.cards == []
 
 
+LEAVES = {"fleet": "web-app", "bot": "reviewer"}
+
+
+def test_the_off_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_lead_run", lambda *a, **k: pytest.fail("routed to the lead run"))
+    run(take_off=LEAVES)
+    with lasting_service(computer):
+        run(take_off=LEAVES, intent_first=True)
+        assert run(take_off=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", LEAVES, None)] * 2 and computer.channel.cards == []
+
+
 MERGES = {"fleet": "web-app", "do": "allow"}
 
 
@@ -1446,7 +1460,7 @@ def test_the_merges_intent_goes_to_its_own_run_also_intent_first(tmp_path, monke
 
 
 @pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}}, {"run_team": RUNNING}, {"settings": SETTINGS}, {"add_bot": MORE},
-                                   {"set_lead": LEADS}, {"checked_merges": MERGES},
+                                   {"set_lead": LEADS}, {"take_off": LEAVES}, {"checked_merges": MERGES},
                                    {"answer": {"permission_id": "perm_" + "0" * 32, "decision": "approve"}}])
 def test_the_project_intent_never_goes_with_another(tmp_path, monkeypatch, other):
     computer, seen, run = _routed(tmp_path, monkeypatch)

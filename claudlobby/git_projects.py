@@ -822,9 +822,12 @@ def _agreed(ctx, conn, git_dir: Path, project, task, branch: str, commit: str, m
     if merge_stands_open(conn, task.task_id, concerns, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid):
         raise _ask_owner("owner_decides", "the owner was asked about this change, or about one that is in it, and hasn't agreed")
     who = checkers({bot: config.role for bot, config in fleet.bots.items()})
-    bots, why = checked_by(task, {bot: ctx.bots[bot].uid for bot in who if bot in ctx.bots}, commit, lead=ctx.caller.uid)
+    bots, why = checked_by(task, {bot: ctx.bots[bot].uid for bot in who if bot in ctx.bots}, commit,
+                           lead=ctx.caller.uid, team={ctx.bots[bot].uid for bot in fleet.bots if bot in ctx.bots})
     if why == "not_checked":
         raise _ask_owner(why, "no other bot that checks this team's work was given the task")
+    if why == "checker_left":
+        raise _ask_owner(why, "a bot that isn't on the team any more asked for changes and can't look again")
     if why is not None:
         raise ProjectGitError(why, "not every bot that was given the task to check found this commit good in its newest "
                               "report; have it mended or checked again")

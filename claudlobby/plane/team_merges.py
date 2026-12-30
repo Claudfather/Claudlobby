@@ -114,8 +114,7 @@ def room_merges(conn, *, root, host_uid, fleet_uid) -> dict:
     """The newest merges that ``claudlobby project merge`` made for one team, newest first: ``checked_by`` has the bots
     that checked one the team made by itself, and nobody for one that a person approved. Only a proven one counts."""
     from ..finished_tasks import TITLE, shortened
-    from ..task_permissions import proven_intent
-    from ..task_queries import TaskQueryError
+    from ..project_latest import merge_proven
     from ..task_state import TASK_EMITTER, _rows
     found = _rows(conn, "SELECT * FROM events INDEXED BY idx_events_fleet_system WHERE kind='system' AND fleet_uid=? "
                   "AND host_uid=? AND event='project_merged' AND emitter=? AND detail_truncated=0 "
@@ -124,12 +123,9 @@ def room_merges(conn, *, root, host_uid, fleet_uid) -> dict:
     for row in found[:SHOWN]:
         try:
             data = json.loads(row["detail"])
-            proof = proven_intent(root, conn, row, data["operation_request_id"], "project.merge",
-                                  caller_uid=row["subject_uid"])
+            proof = merge_proven(conn, root, row, data)
             told = {key: data[key] for key in ("project", "branch", "commit", "task_id")}
             by, checked = row["subject_alias"].rpartition("/")[2], list(data.get("checked_by") or ())
-        except TaskQueryError:
-            proof = None
         except (ValueError, TypeError, KeyError, AttributeError):
             continue  # nothing this owner writes
         if proof is None:

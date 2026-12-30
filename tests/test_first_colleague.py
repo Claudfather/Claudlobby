@@ -14,6 +14,7 @@ import yaml
 
 from claudlobby import bot_edit, git_projects, git_update, lead_edit, projects_edit, team_from_choices
 from claudlobby import update_operation as operation
+from claudlobby.bot_left import left_rules
 from claudlobby.commands.setup import OPENING_RULE
 from claudlobby.composer import WORKER_SUDO_DENY
 from claudlobby.git_update import MissionConflict, UpdateError, apply_or_continue, read_update
@@ -234,6 +235,7 @@ def test_a_bot_that_works_alone_gets_a_lead_on_one_card(ivo):
     allow, deny = rules_on_disk(ivo, "ivo")
     assert MERGE in rules[0] and MERGE not in allow and MERGE in rules_on_disk(ivo, "dee")[0]
     assert "Edit(./projects/**)" in allow and set(WORKER_SUDO_DENY) <= set(deny)
+    assert set(left_rules(ivo.computer.root)) <= set(rules[1]) & set(deny)  # so these two are no difference
     # What each of the two reads first. The new one greets nobody: its first words list the answer that it gets.
     assert [name for name, _ in ivo.lines] == ["dee", "ivo"] and ivo.lines[1][1] == worked_alone("dee")
     assert ivo.lines[0][1].startswith(first_lead("ivo", {"all": 0, "lead": 0, "was": 0}) + " Your team restarted for ")
@@ -506,9 +508,11 @@ def test_a_registry_that_says_anything_else_is_never_published(ivo, monkeypatch,
     (None, "You run this team now. Until now ivo worked alone."),
     ({"all": 0, "lead": 0, "was": 0}, "You run this team now. Until now ivo worked alone. Open tasks: 0."),
     ({"all": 1, "lead": 0, "was": 1}, "You run this team now. Until now ivo worked alone. Open tasks: 1, of them 1 with ivo, which goes on "
-                                      "with it and reports to you. You close them."),
+                                      "with it and reports to you. You close them. Before you ask your person about a task that ivo "
+                                      "has, read what ivo reports or ask ivo: the record can be older than the work."),
     ({"all": 3, "lead": 0, "was": 2}, "You run this team now. Until now ivo worked alone. Open tasks: 3, of them 2 with ivo, which goes on "
-                                      "with them and reports to you. You close them.")])
+                                      "with them and reports to you. You close them. Before you ask your person about a task that "
+                                      "ivo has, read what ivo reports or ask ivo: the record can be older than the work.")])
 def test_what_the_new_lead_reads_first(work, words):
     assert first_lead("ivo", work) == words
 

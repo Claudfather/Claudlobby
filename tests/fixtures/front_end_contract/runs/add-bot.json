@@ -362,6 +362,7 @@
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "yes",
+        "takes_off": "yes",
         "checkers": [
           "rhea"
         ],
@@ -375,13 +376,15 @@
           "state": "changing",
           "busy": []
         },
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "done": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "yes",
+        "takes_off": "yes",
         "checkers": [
           "rhea"
         ],
@@ -395,13 +398,15 @@
           "state": "done",
           "busy": []
         },
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "refused": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "yes",
+        "takes_off": "yes",
         "checkers": [
           "rhea"
         ],
@@ -417,7 +422,8 @@
             "online-store/zoe"
           ]
         },
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       }
     },
     "a-first-other-bot": {
@@ -677,6 +683,7 @@
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "one_bot",
+        "takes_off": "one_bot",
         "checkers": [],
         "settings_change": null,
         "projects_change": null,
@@ -688,7 +695,8 @@
           "state": "changing",
           "busy": []
         },
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       }
     },
     "the-website-team": {
@@ -1028,17 +1036,20 @@
         "mission_more": false,
         "takes_bot": "needs_lead",
         "takes_lead": "one_bot",
+        "takes_off": "one_bot",
         "checkers": [],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "changing": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "needs_lead",
         "takes_lead": "one_bot",
+        "takes_off": "one_bot",
         "checkers": [],
         "settings_change": null,
         "projects_change": null,
@@ -1050,13 +1061,15 @@
           "state": "changing",
           "busy": []
         },
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "done": {
         "mission": "Sell our tea.",
         "mission_more": false,
         "takes_bot": "yes",
         "takes_lead": "yes",
+        "takes_off": "two_bots",
         "checkers": [],
         "settings_change": null,
         "projects_change": null,
@@ -1068,7 +1081,8 @@
           "state": "done",
           "busy": []
         },
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       }
     }
   }

@@ -88,10 +88,12 @@
               "mission_more": false,
               "takes_bot": "yes",
               "takes_lead": "yes",
+              "takes_off": "yes",
               "settings_change": null,
               "projects_change": null,
               "bot_change": null,
               "lead_change": null,
+              "off_change": null,
               "checked_merges": false,
               "crew": [
                 {
@@ -204,10 +206,12 @@
               "mission_more": false,
               "takes_bot": "yes",
               "takes_lead": "yes",
+              "takes_off": "yes",
               "settings_change": null,
               "projects_change": null,
               "bot_change": null,
               "lead_change": null,
+              "off_change": null,
               "checked_merges": false,
               "crew": [
                 {
@@ -345,10 +349,12 @@
               "mission_more": false,
               "takes_bot": "yes",
               "takes_lead": "yes",
+              "takes_off": "yes",
               "settings_change": null,
               "projects_change": null,
               "bot_change": null,
               "lead_change": null,
+              "off_change": null,
               "checked_merges": false,
               "crew": [
                 {

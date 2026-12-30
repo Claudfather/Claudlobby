@@ -340,6 +340,7 @@
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "takes_off": "made_another_way",
         "checkers": [
           "reviewer"
         ],
@@ -352,13 +353,15 @@
           "busy": []
         },
         "bot_change": null,
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "done": {
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "takes_off": "made_another_way",
         "checkers": [
           "reviewer"
         ],
@@ -371,13 +374,15 @@
           "busy": []
         },
         "bot_change": null,
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       },
       "refused": {
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "takes_off": "made_another_way",
         "checkers": [
           "reviewer"
         ],
@@ -392,7 +397,8 @@
           ]
         },
         "bot_change": null,
-        "lead_change": null
+        "lead_change": null,
+        "off_change": null
       }
     }
   }

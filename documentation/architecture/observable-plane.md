@@ -488,7 +488,7 @@ Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
 Stop the foreground server with Ctrl-C, then apply the setting with
-`claudlobby host update apply` through the existing operator CLI. This is an
+`claudlobby config apply` through the existing operator CLI. This is an
 explicit handover after the computer is started or after first-team setup, not
 a second server during guided launch. A foreground collision refuses activation before pausing the fleet.
 Upgrades quiesce an already-managed owner service through the normal producer
@@ -1065,6 +1065,8 @@ escalation resolution, task completion or nudge. The existing communication
 schema owns its links; no new lifecycle vocabulary or database migration applies.
 
 ```bash
+claudlobby --fleet example task feedback wi_11111111111111111111111111111111 \
+  --text "Please consider this in the next iteration."
 claudlobby --fleet example --json task feedback wi_11111111111111111111111111111111 \
   --actor human:reviewer --expected-assignment none \
   --text "Please consider this in the next iteration." --request-id 11111111-1111-4111-8111-111111111111
@@ -1072,17 +1074,26 @@ claudlobby --root DATA_ROOT host owner allow-feedback --target-fleet example --a
 claudlobby --root DATA_ROOT host owner revoke-feedback --fleet-uid fleet_11111111111111111111111111111111
 ```
 
-The local CLI requires an existing explicit human actor and a required
-`--expected-assignment ASG_ID` or `none`. It never registers an actor implicitly
-or takes its identity from an ambient account, generated bot or fleet timer. `none` is an
-explicit selection, not an omitted precondition. Terminal tasks select null even
-when they have historical assignments. The canonical operation checks the current
-selection under the task lock; unresolved work and stale selections refuse.
+At a terminal a person gives the task and the text (the first form above). The
+command then makes the request ID, selects the task's current assignment or null,
+and takes the human actor when exactly one is on record. It says whom it writes
+as and whose the task is, and prints the whole command before it records, so that
+a repeat is the same request. With more than one human actor on record it names
+them, five at most, prints the whole command with `--actor` to fill in, and
+stops; with none it refuses. With `--json`, or away from a terminal, `--actor`,
+`--expected-assignment ASG_ID` or `none`, and `--request-id` are required (the
+second form).
+
+The CLI never registers an actor implicitly or takes its identity from an ambient
+account, generated bot or fleet timer. Terminal tasks select null even when they
+have historical assignments. The canonical operation checks the current selection
+under the task lock; unresolved work and stale selections refuse.
 Authored text is bounded by `MessageBody` (16,384 UTF-8 bytes); normal capture
 policy still controls readable retention. Receipts retain digests, not plaintext.
 
-The local `task feedback` CLI uses an explicitly named, already registered human
-actor. It does not require an owner session or feedback grant. Generated bot,
+The local `task feedback` CLI uses an already registered human actor, named with
+`--actor` or, at a terminal, the only one on record. It does not require an owner
+session or feedback grant. Generated bot,
 fleet, service and release carriers are refused, including empty markers; manual
 root and fleet selection remains supported. The owner adapter requires its own
 verified session and exact feedback grant for both submission and inspection.
