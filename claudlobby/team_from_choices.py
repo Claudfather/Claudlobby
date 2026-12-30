@@ -95,6 +95,11 @@ _BEGAN = re.compile(
     r"Its mission, if it has one, is there too\. Do not start on it by yourself\.")
 #: Where the prompt goes on in the same words for everybody.
 _GOES_ON = " Before you wait, once: "
+#: Earlier wordings of what it says there about the marks in a name, each with the one that took its place.
+_SAID_THEN = (("If a name has an apostrophe or a quote mark, leave that mark out. ",
+               "Write each name letter for letter, with every mark. "),
+              (", with no apostrophes or quote marks inside it (write what is, not the short form). ",
+               ". Write an apostrophe inside it the way /fleet-ops shows, and leave none out. "))
 
 
 class Differs(ValueError):
@@ -351,6 +356,14 @@ def led_by(content: bytes, lead: str, package, projects_directory: Path) -> byte
                    lambda choices, named: (replace(choices, lead=lead), named))
 
 
+def without(content: bytes, bot: str, package, projects_directory: Path) -> bytes:
+    """The file of a team that its bot ``bot`` isn't on any more. The others stay as they are, and learn who is still there."""
+    def change(choices, named):
+        return (replace(choices, bots=tuple(one for one in choices.bots if one.mark != bot)),
+                replace(named, bots={mark: name for mark, name in named.bots.items() if mark != bot}))
+    return _remade(content, _shipped(package), package, projects_directory, change)
+
+
 def as_made(path: Path, content: bytes, paths, package, projects_directory: Path) -> bool:
     """Whether every bot of the team in ``content`` may do exactly what it may on the same team made here, with this lead
     from the start. If not, somebody wrote something into the file by hand that no card has words for."""
@@ -383,17 +396,37 @@ def card_of_lead(team, was: str, paths, content: bytes, package) -> dict:
             "nobody_checks": "checks" not in members, "nobody_changes": not members & _CHANGES}
 
 
+def card_without(before, after, bot: str, paths, package) -> dict:
+    """What the card says of the team ``after`` that ``bot`` left, and of that bot as it is on the team ``before``: also what
+    it did and nobody does from then on."""
+    seats = _seats(_shipped(package))
+    rules = {name: starter_team._rules(it, paths) for name, it in before.bots.items()}
+
+    def check(rule):
+        return starter_team.holds(rule, before, paths, list(rules.values()))
+
+    does = {name: _does(it, rules[name][0]) for name, it in before.bots.items() if name != before.manager}
+    left = {does[name] for name in after.bots if name in does}
+    return {"bot": _row(before.bots[bot], seats[before.bots[bot].made_from], rules[bot][0], False, check),
+            "nobody_checks": does[bot] == "checks" and "checks" not in left,
+            "nobody_changes": does[bot] in _CHANGES and not left & _CHANGES}
+
+
 #: Nothing at this place.
 _NOTHING = object()
 
 
 def _carried(here, before, after, at: tuple[str, ...]):
     """``here`` with what differs between ``before`` and ``after``, in the order of ``after``."""
+    if after is _NOTHING and at[:2] == ("fleet", "bots") and len(at) == 3:
+        return after  # a bot that isn't on the team any more takes all of its own with it, also what somebody wrote there
     if not all(type(value) is dict for value in (here, before, after)):
         if before == after or here == after or at[:1] == ("fleet",) and at[1:2] == ("bots",) and at[3:] == ("mission",) and here != before:
             return here  # a mission that the person gave stays
         if at[3:] == ("startup_prompt",) and before is not _NOTHING:
             first, _, rest = str(here).partition(_GOES_ON)
+            for then, now in _SAID_THEN:  # ``before`` is made anew, so it has today's words already
+                rest = rest.replace(then, now)
             start, _, same = before.partition(_GOES_ON)
             began = _BEGAN.search(start)
             if began and rest == same and first.startswith(start[:began.start()]) and _BEGAN.fullmatch(

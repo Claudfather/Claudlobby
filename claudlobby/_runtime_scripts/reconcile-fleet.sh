@@ -112,7 +112,7 @@ echo "Fleet: $FLEET"
 echo "  ✓ healthy:  ${healthy:-(none)}"
 echo "  ⚠ orphan:   ${orphan:-(none)}"
 echo "  ⚠ missing:  ${missing:-(none)}"
-echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for a changed setting: claudlobby host update apply)"
+echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for a changed setting: claudlobby config apply)"
 echo "  ↻ restarting: ${restarting:-(none)}   ← restarting for an update; back on its own (nothing to start)"
 echo "  🚨 unbound: ${unbound:-(none)}   ← if non-empty, investigate before killing"
 
@@ -254,7 +254,9 @@ if [ "$ENROLL" = "--enroll" ] && [ -n "${orphan// /}" ]; then
             bot_tmux "$_osock" kill-session -t "$b" 2>/dev/null || true
             "$LIB_DIR/spin-up-bot.sh" "$bot_dir"
         else
-            echo "→ $b SKIPPED (no runtime dir at $bot_dir; compose it with claudlobby host update apply)"
+            echo "→ $b SKIPPED (no runtime dir at $bot_dir)"
+            echo "  only written into fleet.yaml so far: claudlobby --fleet $FLEET host doctor names the steps that add it"
+            echo "  ran here before: no update puts its folder back, restore it from a backup"
         fi
     done
 fi

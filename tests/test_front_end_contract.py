@@ -28,6 +28,7 @@ import pytest
 from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
 from claudlobby import git_update as updater, stop_request, task_operations as tasks, task_questions
 from claudlobby import task_permissions as permissions, workstream_operations
+from claudlobby.bot_left import keys_of
 from claudlobby.bot_operations import BotLifecycleError
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
@@ -41,7 +42,7 @@ from claudlobby.git_update import UpdateError
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
 from claudlobby.plane import (owner_answers, owner_key_window, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
-                              team_lead, team_projects, view)
+                              team_lead, team_off, team_projects, view)
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
@@ -72,6 +73,7 @@ from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, i
                                       taken, write)
 from tests.package_fixtures import source_package
 from tests.plane_setup import initialize_plane
+from tests.test_bot_off import off  # noqa: F401
 from tests.test_first_colleague import ivo  # noqa: F401
 from tests.test_plane_delivery import _nbytes, _sha
 from tests.test_bot_operations import _worker_cli
@@ -350,7 +352,9 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     team = Team(quiet, moment)
     monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
         FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes", "takes_lead": "yes",
-                "settings_change": None, "projects_change": None, "bot_change": None, "lead_change": None}})
+                "takes_off": "yes",
+                "settings_change": None, "projects_change": None, "bot_change": None, "lead_change": None,
+                "off_change": None}})
     claude.update(state="linked", can_replace=True)
     moment.ago(minutes=5)
     team.scan(library)
@@ -702,7 +706,7 @@ def key_window(connected_actions, monkeypatch):  # noqa: F811
     samples.name("example", FLEET)
 
     def ask(case, token=door[8], **row):
-        body = {"fleet": "example", "bot": None, "key": "LINEAR_API_KEY", **row}
+        body = {"fleet": "example", **({} if "link" in row else {"bot": None, "key": "LINEAR_API_KEY"}), **row}
         answer = door.client.post(owner_key_window.PASS_PATH, json=body, headers=session_headers(token))
         if answer.status_code == 200:
             samples.say(answer.json()["pass"], "p" * 43)
@@ -711,6 +715,7 @@ def key_window(connected_actions, monkeypatch):  # noqa: F811
     ask("for-one-key-of-a-team")
     ask("for-one-bot-alone", bot="lead")
     ask("for-several-keys", key=None)
+    ask("for-a-github-app", link="github")
     ask("a-field-too-many", computer="https://studio.example.ts.net")
     ask("over-the-websites-page", token=issue(door.access, door.owner.principal, lent=True).token)
     ask("no-session", token="none")
@@ -1601,6 +1606,47 @@ def another_lead(owner_clock, leads, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def one_less(owner_clock, off, monkeypatch):  # noqa: F811
+    samples = Samples()
+
+    def run(case, bot, **how):
+        ran(samples, "take-off", case, {"take_off": {"fleet": SHOP, "bot": bot}}, lambda: off.channel, lambda: off(bot, **how))
+        return off.told()
+
+    def waits(*_):
+        raise team_lead.RequestWaits("Add the shop page")
+    told, zoe = {"stopped": off.told()}, f"com.claudlobby.{SHOP}.zoe.service"
+    run("a-bot-with-nothing-left-to-do", "zoe", decline=True)
+    run("runs-the-team", "dee")
+    keys = keys_of(off.computer.root, SHOP, "rhea")
+    keys.mkdir(parents=True)
+    (keys / "shop.json").write_text("{}")
+    (off.folder / "rhea/projects" / SHOP).mkdir(parents=True)
+    with monkeypatch.context() as asked:
+        asked.setattr(team_off, "_work", waits)
+        run("a-request-waits", "rhea")
+        asked.setattr(team_off, "_work", lambda *_: (2, {"perm_1": ("Add the prices page", "0" * 64)}))
+        asked.setattr(team_answer, "_aliases", lambda *_: ({SHOP: "human:owner"}, {SHOP}))
+        asked.setattr(team_answer, "_context", lambda *_: None)
+        run("work-an-approval-and-keys", "rhea", decline=True)
+    off.down.discard((SHOP, "zoe"))
+    run("the-team-runs", "rhea")
+    off.down.add((SHOP, "zoe"))
+    run("the-team-was-started-again", "rhea")
+    off.native.states[zoe] = "enabled loaded active"
+    off.ends("was not stopped")
+    told["refused"] = off.told()
+    off.native.states.pop(zoe)
+    told["changing"] = run("a-bot-leaves", "rhea")
+    run("a-change-already-runs", "zoe")
+    off.work()
+    told["done"] = off.told()
+    run("two-bots", "zoe")
+    samples.add("runs/take-off", "what-the-overview-says", **told)
+    return samples
+
+
+@pytest.fixture
 def website_bot(owner_clock, site):  # noqa: F811
     samples = Samples()
     _first_other(samples, site, "the-website-team", "Sol", "cast.sol", decline=True)
@@ -1851,7 +1897,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "key_window", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "settings", "more_bot", "first_bot", "first_lead", "website_bot", "another_lead", "answers", "question_answers", "run_team", "updates", "start_again")
+          "settings", "more_bot", "first_bot", "first_lead", "website_bot", "another_lead", "one_less", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

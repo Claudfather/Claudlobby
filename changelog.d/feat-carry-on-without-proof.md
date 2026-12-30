@@ -1,0 +1,3 @@
+### Changed — a bot that asked to carry on after its compaction hears so without a proof too
+
+A bot that asks for its own compaction with `bot compact --carry-on` gets one line once it is over. Until now the line came only after a proof of the compaction, or where a note to leave the bot alone had ended the request; otherwise the bot stayed idle with its open work. Now it also comes when no proof came within 10 minutes and when the request expired, in these words: "No proof of your compaction came. Carry on with your open work, and ask for it again if your context is still too big." Nothing sends `/compact` again, and a bot that did not ask for the line gets none.

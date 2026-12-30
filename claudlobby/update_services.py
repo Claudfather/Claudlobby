@@ -65,8 +65,9 @@ def _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone):
             f"To leave {'it' if one else 'one'} down, use bot stop.")
 
 
-def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None):
-    """Reject unsupported roster or placement changes before maintenance."""
+def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None, leaves=None):
+    """Reject unsupported roster or placement changes before maintenance. ``leaves``: the one bot, as (team, bot), that an
+    approved change takes off its team."""
     if manager not in {"Linux", "Darwin"}:
         raise UpdateError("unsupported supervision platform")
     if old_snapshot is not None and any(old_snapshot.get(key) != candidate_snapshot.get(key)
@@ -93,7 +94,7 @@ def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, b
         raise UpdateError('sealed conversion must preserve the exact native consumer roster')
     gone = {source: old[source][2:4] for source in set(old) - set(candidate)}
     # The sweep or a briefing slot that left the file of a team that stays is turned off (`_follow_switches`).
-    removed = sorted(Path(source).name for source in gone if not (
+    removed = sorted(Path(source).name for source in gone if (old[source][1], *gone[source]) != ("bot", *(leaves or ())) and not (
         baseline is None and old[source][1] == "fleet" and own_setting(source)
         and gone[source][0] in candidate_snapshot.get("fleets", {})))
     if removed:
@@ -317,8 +318,9 @@ def _pause_refusal(rows, *, converts=False):
 
 
 def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None,
-                          _second_look=False):
-    """Freeze complete current declarations and actual native disposition."""
+                          _second_look=False, leaves=None):
+    """Freeze complete current declarations and actual native disposition. ``leaves`` as for ``validate_candidate_consumers``:
+    the row of that bot is among them."""
     install_directory = Path(install_directory)
     if not install_directory.is_absolute() or install_directory.resolve() != install_directory:
         raise UpdateError("native install directory must be absolute and unredirected")
@@ -454,10 +456,11 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
             time.sleep(min(60, max(plistlib.loads(_content(row["installed"][0])).get("ThrottleInterval", 10)
                                    for row in refused)))
             return freeze_service_intent(current_snapshot, adapter, install_directory, rendered=rendered,
-                                         candidate_snapshot=candidate_snapshot, baseline=baseline, _second_look=True)
+                                         candidate_snapshot=candidate_snapshot, baseline=baseline, _second_look=True,
+                                         leaves=leaves)
         raise _pause_refusal(refused, converts=baseline is not None)
     if candidate_snapshot is not None:
-        validate_candidate_consumers(current_snapshot, candidate_snapshot, manager, baseline=baseline)
+        validate_candidate_consumers(current_snapshot, candidate_snapshot, manager, baseline=baseline, leaves=leaves)
         if rendered is None:
             raise UpdateError("candidate native additions require exact staged bytes")
         old_sources = {row["declaration"]["source"] for row in rows}

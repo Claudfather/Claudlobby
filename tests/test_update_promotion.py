@@ -91,6 +91,7 @@ def test_a_different_render_under_the_original_request_needs_new_approval(tmp_pa
     assert read_update(case.installation)["promotion"] is None
 
 
+@pytest.mark.every_push(reason="it guards that nothing starts without its approval")
 def test_missing_or_unrelated_approval_never_dispatches(tmp_path, monkeypatch):
     case, target, directory = _start(tmp_path, monkeypatch)
     with pytest.raises(UpdateError, match="canary approval"):

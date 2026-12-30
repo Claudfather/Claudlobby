@@ -475,3 +475,91 @@ def test_every_json_answer_names_the_fleet_and_the_filters(scene):
     assert empty["items"] == [] and empty["fleet"] == F
     assert empty["filters"] == {"bot": "w9", "type": "bot_hold", "source": "pulse",
                                 "critical": True, "since": "24h"}
+
+
+def _shown_event(monkeypatch, capsys, root, event_id):
+    """The lines `event show` prints for a person, with times read in New York and this test's home folder."""
+    from zoneinfo import ZoneInfo
+
+    from claudlobby import context
+    from claudlobby.__main__ import main
+
+    package = source_package()
+    monkeypatch.setattr(context, "get_resources", lambda: package)
+    monkeypatch.setattr("claudlobby.plain_words.local_zone", lambda: ZoneInfo("America/New_York"))
+    monkeypatch.setenv("HOME", str(root / "user-home"))
+    for key in ("FLEET_NAME", "CLAUDLOBBY_FLEET", "BOT_ID", "BOT_NAME", "BOT_DIR", "FLEET_ROOT"):
+        monkeypatch.delenv(key, raising=False)
+    capsys.readouterr()
+    assert main(["--root", str(root), "--fleet", F, "event", "show", event_id]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def test_event_show_says_when_from_where_and_the_detail_a_field_a_line(tmp_path, monkeypatch, capsys):
+    root, _, _, _ = _scene(tmp_path)
+    reason = "the build did not finish " + "and on " * 40 + "until the end"
+    event_id = _land(root, "alpha", "made_up_later", "2026-06-10T10:00:00-04:00",
+                     {"attempts": 3, "job": "weekly-page", "reason": reason, "steps": ["fetch", "build"],
+                      "limits": {"a": 1, "b": 2}, "codes": [1, 2], "retried": True, "empty": ""},
+                     source="nightly-job")
+
+    assert _shown_event(monkeypatch, capsys, root, event_id) == [
+        f"{event_id}\tmade_up_later\talpha\t2026-06-10T14:00:00Z",
+        "when\t2026-06-10 10:00 EDT",
+        "source\tnightly-job",
+        f'reason="{reason}"',
+        "job=weekly-page",
+        "retried=true",
+        'steps="fetch, build"',
+        "attempts=3",
+        "limits={2 keys}",
+        "codes=[2 items]",
+    ]
+
+
+def test_event_show_masks_and_flattens_a_detail_as_the_list_does(tmp_path, monkeypatch, capsys):
+    root, _, _, _ = _scene(tmp_path)
+    token = "ghp_" + "x" * 36
+    event_id = _land(root, "alpha", "made_up_later", "2026-06-10T10:00:00-04:00",
+                     {"path": f"{root}/user-home/notes.txt", "api_token": "abc123", "note": f"used {token} once",
+                      "said": "first line\nsecond\tline\u001b[2J\u202eend"}, source="nightly\njob")
+
+    lines = _shown_event(monkeypatch, capsys, root, event_id)
+
+    assert lines[2] == "source\tnightly job"
+    assert sorted(lines[3:]) == [
+        "api_token=[redacted]", 'note="used [redacted] once"', "path=~/notes.txt",
+        'said="first line second line[2Jend"']
+    assert token not in "\n".join(lines) and "abc123" not in "\n".join(lines)
+
+
+def test_event_show_says_when_there_is_no_detail_and_when_it_was_cut(tmp_path, monkeypatch, capsys):
+    root, _, _, _ = _scene(tmp_path)
+    bare = _land(root, "fleet", "made_up_later", "2026-06-10T10:00:00-04:00")
+    cut = _land(root, "alpha", "made_up_later", "2026-06-10T10:05:00-04:00", {"message": "x" * 20_000})
+
+    assert _shown_event(monkeypatch, capsys, root, bare)[2:] == ["source\tpulse", "no detail"]
+    assert _shown_event(monkeypatch, capsys, root, cut)[1:] == [
+        "when\t2026-06-10 10:05 EDT", "source\tplane", "(truncated)"]
+
+
+def test_event_show_prints_the_json_and_exit_statuses_it_did(tmp_path):
+    root, _, _, _ = _scene(tmp_path)
+    event_id = _land(root, "alpha", "made_up_later", "2026-06-10T10:00:00-04:00",
+                     {"path": f"{root}/user-home/notes.txt", "said": "a\nb"})
+
+    def show(which):
+        return subprocess.run([sys.executable, "-m", "claudlobby", "--root", str(root), "--fleet", F, "--json",
+                               "event", "show", which], capture_output=True, text=True, timeout=180,
+                              env=plane_env(root))
+
+    found = show(event_id)
+    result = json.loads(found.stdout)
+    assert found.returncode == 0
+    assert found.stdout == json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n"
+    assert result["data"] == {"event": {
+        "event_id": event_id, "fleet": F, "occurred_at": "2026-06-10T14:00:00Z", "bot": "alpha",
+        "type": "made_up_later", "source": "pulse", "severity": None, "detail_truncated": False, "match": None,
+        "data": {"path": f"{root}/user-home/notes.txt", "said": "a\nb"}}}
+    missing = show("ev_" + "0" * 32)
+    assert (missing.returncode, json.loads(missing.stdout)["error"]["code"]) == (3, "not_found")

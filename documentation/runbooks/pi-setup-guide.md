@@ -442,7 +442,7 @@ wedges still completes. 10min is the sensible default.
 
 ## Host jobs
 
-`system.yaml` declares the host-level jobs. They are prepared and published with the fleet through the managed Git updater: first-time `fleet setup --plan-only` prepares them, `host update continue` applies the original operation, and later changes use `host update apply`. Follow the [cold-host walkthrough](../getting-started.md) and the [update guide](../fleet-update-lifecycle.md#managed-git-delivery) before enabling jobs; inspect their resulting state with `host doctor` and the systemd user journal.
+`system.yaml` declares the host-level jobs. They are prepared and published with the fleet through the managed Git updater: first-time `fleet setup --plan-only` prepares them, `host update continue` applies the original operation, and later changes to it use `config apply`. Follow the [cold-host walkthrough](../getting-started.md) and the [update guide](../fleet-update-lifecycle.md#managed-git-delivery) before enabling jobs; inspect their resulting state with `host doctor` and the systemd user journal.
 
 ## Installing the fleet
 
@@ -460,4 +460,4 @@ Each bot becomes a `systemd --user` unit with `Restart=on-failure`. View with `s
 - `"$CLI" --root "$DATA" --fleet FLEET bot restart BOT` — supervised bot restart
 - `"$CLI" --root "$DATA" --fleet FLEET fleet logs` — bounded bot log tails
 - `"$CLI" --root "$DATA" host job run disk-monitor` — request the selected, enabled disk check
-- Declare periodic bot prompts in fleet configuration and apply the reviewed change through `host update apply`; the private scheduled dispatcher is not a public command.
+- Declare periodic bot prompts in fleet configuration and apply the reviewed change through `config apply`; the private scheduled dispatcher is not a public command.

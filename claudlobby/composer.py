@@ -36,6 +36,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from . import connectors, defaults, dotenv, github_login, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
+from .bot_left import left_rules
 from .context import native_environment
 from .git_projects import commit_identity, commit_title
 from .installation import _SWAP_WAIT_S
@@ -1444,6 +1445,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
             pairs.append(f"{name}={src_type}:{src_repo}")
         lines.append(f"export FLEET_PLUGINS_MARKETPLACES={_shq(' '.join(pairs))}")
 
+    # The issue intake counts what the team's App filed as the team's own, whatever this bot signs in with (#3403). The App
+    # has a setting of its own: a person's list can stand in an .env level, and a list written here would take its place.
+    if bot.github_app and bot.github_app.slug:
+        lines.append(f"export ISSUE_INTAKE_TEAM_APP={_shq(bot.github_app.slug + '[bot]')}")
+
     # A well-formed anchored path (${FLEET_ROOT}/x, $BOT_DIR/y — anchor head, then
     # only path-safe segments) emits DOUBLE-quoted so the shell expands the
     # composer anchor at source time — mirrors the secret_files precedent below.
@@ -2164,7 +2170,8 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
 
 #: What stands above the names that a person typed.
 NAMES_SAID = ("- **What people call you all:** People see the names below. Use them when you write to a person, "
-              "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
+              "and yours when you tell one who you are or sign a message: letter for letter, with every mark, "
+              "also a dot at the end. The short ones stay for everything else: commands, files, "
               "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
 
 
@@ -3322,6 +3329,8 @@ def compose_settings_local(
                 f"Edit(/{sibling_dir}/**)",
             )
         )
+    # What bots left behind when they were taken off a team, on every team's bots.
+    deny_patterns.extend(left_rules(paths.root))
 
     # Layer 0b: shared-config isolation (#1665), OPT-IN per bot. The bot dir
     # Layer 0 names is not where most cross-bot content lives: transcripts,

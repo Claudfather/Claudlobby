@@ -28,6 +28,7 @@ from claudlobby.config_units import current_git_declarations
 from tests.conftest import constructed_env, fake_tmux_input_box
 from tests.package_fixtures import source_package
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
+from tests.test_lossless_restart import _enabled
 from tests.test_self_restart_handoff import _checkpointed, _stamp
 from tests.test_git_composition import candidate  # noqa: F401 — lightweight Git composition fixture
 
@@ -501,6 +502,25 @@ def test_the_wait_ends_on_a_save_in_the_file_the_readers_read(
     assert (tmp_path / "submitted").exists(), explicit.stderr
     assert explicit.stdout.strip() == said, explicit.stderr
     assert explicit.returncode == (0 if said == "handoff-saved" else 3), explicit.stderr
+
+
+@pytest.mark.parametrize("on, said", [(True, "handoff-saved"), (False, "handoff-skipped:capability")],
+                         ids=["on", "off"])
+def test_a_handoff_command_of_a_plugin_that_the_bot_has_off_is_not_typed(tmp_path, test_cli, on, said):
+    """The plugin's folder is in the profile, but the bot's own settings turn it off: its session has no such
+    command, so nothing is typed and nothing is waited for, and stderr says why."""
+    bot_dir, account = _worker_bot_dir(tmp_path), tmp_path / "account"
+    (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
+    (bot_dir / ".claude/settings.local.json").write_text(_enabled("claudna", Claudfather=on))
+    fresh = f"---\nlast_updated: {_stamp(datetime.now(timezone.utc))}\n---\nnew context\n"
+    save = f"printf %s {shlex.quote(fresh)} > {shlex.quote(str(handoff_file.legacy(bot_dir)))}"
+    explicit = _pre_stop_handoff(
+        tmp_path, bot_dir, "--explicit", cli=test_cli, TMUX_BIN=str(_pane_that_saves(tmp_path, save)),
+        CLAUDE_CONFIG_DIR=str(account),
+        PANE_SEND_SETTLE_S="0", PANE_SEND_SHOWN_TICKS="2", PANE_SEND_VERIFY_TICKS="1")
+    assert (explicit.stdout.strip(), explicit.returncode) == (said, 0), explicit.stderr
+    assert (tmp_path / "submitted").exists() is on
+    assert ("no session-handoff capability [plugin-off:claudna]" in explicit.stderr) is not on
 
 
 def test_the_recent_check_needs_no_interpreter_beside_the_cli(tmp_path, test_cli):

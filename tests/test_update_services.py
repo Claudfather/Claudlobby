@@ -1052,6 +1052,25 @@ def test_candidate_initial_and_added_bindings_allow_but_removal_refuses():
         services.validate_candidate_consumers(candidate, {**candidate, "units": []}, "Linux")
 
 
+def test_a_change_that_takes_a_bot_off_lets_only_that_bots_service_go():
+    def unit(name, fleet=None, bot=None):
+        return {"platform": "Linux", "source": f"/generated/{name}.service", "working_directory": "/root",
+                "scope": "bot" if bot else "host", "fleet": fleet, "bot": bot}
+    lead, scout, other, job = unit("a", "web-app", "lead"), unit("b", "web-app", "scout"), unit("c", "docs-site", "scout"), unit("nightly")
+    old = {"installation": "/install", "data_root": "/root", "units": [lead, scout, other, job],
+           "fleets": {name: {"manifest": f"/root/local/{name}/fleet.yaml"} for name in ("web-app", "docs-site")}}
+
+    def without(*gone):
+        services.validate_candidate_consumers(old, {**old, "units": [row for row in old["units"] if row not in gone]}, "Linux",
+                                              leaves=("web-app", "scout"))
+    without(scout)
+    without()
+    for also in (lead, other, job):  # another bot of its team, one of the same name in another team, a job of the computer
+        for gone in ((also,), (scout, also)):
+            with pytest.raises(UpdateError):
+                without(*gone)
+
+
 def test_a_bot_taken_out_of_its_teams_file_is_named_with_the_way_back():
     def unit(name, fleet=None, bot=None):
         return {"platform": "Linux", "source": f"/generated/{name}.service", "working_directory": "/root",

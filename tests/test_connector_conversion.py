@@ -233,6 +233,22 @@ def test_claudlobby_update_compares_what_is_published_and_writes_no_file(case, m
         _published(case, published_review=record["publication_basis"], rewritten={case.paths.fleet_yaml: (b"", b"")})
 
 
+@pytest.mark.parametrize("by_now", ["gone", "a folder"])
+def test_claudlobby_update_goes_on_where_a_compared_file_cannot_be_read_any_more(case, monkeypatch, by_now):
+    """That is an edit that waits as well, so nothing is said of the file's lists."""
+    record, path, compare = _put_in_use(case), case.paths.fleet_yaml, conversion._both
+
+    def both(*args):
+        seen = compare(*args)
+        path.unlink()
+        if by_now == "a folder":
+            path.mkdir()
+        return seen
+
+    monkeypatch.setattr(conversion, "_both", both)
+    assert _files(case, record) == {} and not {"lists_kept", "needs_yes"} & record.keys()
+
+
 def test_teams_that_cannot_be_rendered_as_they_are_say_so_themselves(case):
     path = case.paths.fleet_yaml
     path.write_text(path.read_text().replace("expertise: [stage-role]", "expertise: [nowhere]"))

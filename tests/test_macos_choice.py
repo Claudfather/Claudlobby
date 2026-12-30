@@ -247,6 +247,7 @@ def test_a_test_left_out_of_a_whole_file_is_not_run(tmp_path):
     assert "test_x.py::test_b" not in done.stdout
 
 
+@pytest.mark.every_push(reason="it reads every test file, so no changed file names it")
 def test_the_tests_that_exist_only_where_zsh_does_are_on_the_list(tmp_path):
     """Linux has no zsh, so such a case is never listed there, not even as skipped, and nothing else would
     notice it. It is found in files that ask `which` for "zsh". A test that Linux lists and skips asks for a

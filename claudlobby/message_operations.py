@@ -890,6 +890,8 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
 # rule for clog allow. The payload itself is never sent twice.
 
 _REPAIR_RECHECK_S = 12
+# The looks after which the message may be in, its receipt only late: a turn runs, or the box holds nothing to submit.
+_MAY_BE_IN = frozenset({"busy", "not-held"})
 
 
 @dataclass(frozen=True)
@@ -952,6 +954,11 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
     is visible and a misfire on someone else's paste can be found. It is recorded
     even when a receipt read after the press raises; the error then goes on up.
 
+    A look that presses nothing because a turn runs (``busy``) or because the box holds
+    nothing to submit (``not-held``) gives a late receipt one more ``recheck_s``, and no
+    look follows it. An open menu reads ``not-held`` too: there the wait finds nothing.
+    Any other look that presses nothing ends at once.
+
     Returns ``(None, first)`` when no look was due, else ``(repair, observation)``
     with the last receipt observation."""
     if getattr(first, "receipt_observation", None) not in {"missing", "no_history"}:
@@ -969,11 +976,11 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
                             before=box_before)
             attempts.append(EnterRepairAttempt(at.isoformat(), outcome.verdict, outcome.pressed,
                                                outcome.match, outcome.reason))
-            if not outcome.pressed:
+            if not outcome.pressed and outcome.verdict not in _MAY_BE_IN:
                 break
             expect = outcome.match
             observed = observe(wait)
-            if getattr(observed, "receipt_observation", None) == "received":
+            if not outcome.pressed or getattr(observed, "receipt_observation", None) == "received":
                 break
     finally:
         # A press is recorded even when the receipt read after it raised.

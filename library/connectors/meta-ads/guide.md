@@ -109,10 +109,10 @@ campaigns is a deliberate, separate, reviewed change.
    ```
    META_ACCESS_TOKEN=<your-long-lived-ads_read-token>
    ```
-7. **Attach the MCP** — add `meta-ads` to a bot's `connectors:` list, then
-   the operator applies the reviewed change with `claudlobby host update apply`
-   (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
-   isn't a cold download. **Verify** on
+7. **Attach the MCP** — add `meta-ads` to a bot's `connectors:` list. The operator
+   then runs `claudlobby --fleet <fleet> host cache warm`, which downloads the server,
+   and after it `claudlobby config apply`, which shows the change and applies it
+   (see *Equipping a bot*). **Verify** on
    first live use with `meta_ads_list_ad_accounts` (confirms the token sees the
    account), then a small `meta_ads_get_adaccount_insights` for the last 7 days.
 
@@ -183,7 +183,8 @@ campaigns → drill with `meta_ads_get_adset_insights` / `meta_ads_get_ad_insigh
   request Standard/Advanced access for real reporting volume — Development-tier apps
   throttle quickly.
 - **`npx` / Node required.** The host needs Node + `npx` on `PATH`. Install the
-  package first (`claudlobby host cache warm`) so first bot start isn't a 30–60s download.
+  package first (`claudlobby --fleet <fleet> host cache warm`) so first bot start isn't
+  a 30–60s download.
 - **Verify tool names on a version bump.** The 35 grants match `1.5.1`. If you bump
   the pin, re-confirm the tool list — a rename must update `server.tools.read_only`
   (`connector.yaml`), the one list of what the bot is granted, or the renamed tool
@@ -236,7 +237,7 @@ Set the one fleet `.env` var (gitignored — the real token lives only there):
 META_ACCESS_TOKEN=<your-long-lived-ads_read-token>
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply`
+Then the operator applies the reviewed change with `claudlobby config apply`
 from a shell outside any bot session. The 35 read-only tools compose in as auto-allowed
 `mcp__meta-ads__*` reads (the 19 write tools stay unregistered and prompt-gated, so
 nothing mutating runs unattended). `claudlobby host doctor` flags the `.env` var if

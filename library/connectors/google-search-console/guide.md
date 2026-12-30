@@ -127,10 +127,10 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
    GSC_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
    ```
    To reuse the GA4 service account, this is the *same* path as `GA4_SA_KEY_PATH`.
-6. **Attach the MCP** — add `google-search-console` to a bot's `connectors:` list, then
-   the operator applies the reviewed change with `claudlobby host update apply`
-   (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
-   isn't a cold download.
+6. **Attach the MCP** — add `google-search-console` to a bot's `connectors:` list. The
+   operator then runs `claudlobby --fleet <fleet> host cache warm`, which downloads the
+   server, and after it `claudlobby config apply`, which shows the change and applies it
+   (see *Equipping a bot*).
 7. **Verify the connection.** On first live use, run `list_properties` to confirm the
    SA sees the property, then a small `get_search_analytics` for the last 7 days on
    its `site_url`. A successful authenticated response is the proof — see gotchas on
@@ -229,9 +229,9 @@ low-CTR queries → `get_advanced_search_analytics` to see which page ranks for 
   `sc-domain:example.com` form (no scheme, no slash). A mismatch returns "not found"
   even when the SA has access.
 - **`uvx` / `uv` + Python required** (same prerequisite as `google-analytics`). The
-  host needs `uv` on PATH. `claudlobby host cache warm` installs the package, as of
-  the fragment's `server.as_of` date, into a copy under `state/mcp/uv/` that bots
-  start it from, so first bot start isn't a cold download.
+  host needs `uv` on PATH. `claudlobby --fleet <fleet> host cache warm` installs the
+  package, as of the fragment's `server.as_of` date, into a copy under `state/mcp/uv/`
+  that bots start it from, so first bot start isn't a cold download.
 - **A freshly-verified property returns `200` but ~zero rows for 24–48h.** Search
   Console backfills a new property over a day or two. An authenticated `200` proves
   *access*; rows prove *data*, and the data lags. Access-proven ≠ data-yet — say so,
@@ -285,7 +285,7 @@ GA4 SA by pointing at the same key file):
 GSC_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply`
+Then the operator applies the reviewed change with `claudlobby config apply`
 from a shell outside any bot session. The 15 read-only tools compose in as auto-allowed
 `mcp__google-search-console__*` reads (the five write tools stay prompt-gated, so
 nothing mutating runs unattended). `claudlobby host doctor` flags the `.env` var if

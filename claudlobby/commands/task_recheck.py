@@ -30,7 +30,12 @@ def _validate(args) -> None:
         raise CommandFailure("invalid_argument", "invalid --by provenance")
 
 
-def _dispatch(args) -> CommandOutput:
+#: The words of `box_after_a_send` that let the timer end well without a receipt, as its line says them.
+_BOX = {"empty": "is empty", "emptybusy": "is empty, and a turn is running",
+        "held": "holds text", "heldbusy": "holds text, and a turn is running"}
+
+
+def _dispatch(args, *, timed: bool = False) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..active_config import runtime_read_stamp
     from ..message_context import resolve_message_route
@@ -115,7 +120,7 @@ def _dispatch(args) -> CommandOutput:
                                  release_id=release_id)
         result = recheck(ctx, args.request_id, route=route.receipt_binding(),
                          max_age_h=args.max_age_h, repeat_h=args.repeat_h, by=args.by)
-        notification = None
+        notification, unproven = None, ""
         if result.message_id is not None:
             from ..application_tasks import _committed_notification
             notification = _committed_notification(ctx, route, selected.paths.package, result,
@@ -140,9 +145,14 @@ def _dispatch(args) -> CommandOutput:
     if notification is not None:
         data.update(notification)
         if notification["notification"] != "received" or notification["request_persisted"] is not True:
-            raise CommandFailure("notification_failed",
-                                 "recheck asks committed; manager digest is unverified; inspect request and receipt",
-                                 data=data, release_id=release_id)
+            box = _box_after(route, selected.paths, selected.fleet.manager, notification) if timed else None
+            if box is None:
+                raise CommandFailure("notification_failed",
+                                     "recheck asks committed; manager digest is unverified; "
+                                     f"inspect request {args.request_id} and message {result.message_id}",
+                                     data=data, release_id=release_id)
+            unproven = (f"; it was submitted and has no receipt yet, the manager's input box {box};"
+                        f" request {args.request_id}, message {result.message_id}")
     if result.replayed:
         lines = (f"recheck: original receipt names {len(result.task_ids)} task(s);"
                  " no new selection or delivery was attempted",)
@@ -150,7 +160,7 @@ def _dispatch(args) -> CommandOutput:
         named = [f"{count} {what}" for count, what in (
             (len(result.task_ids), "task(s)"),
             (len(result.selection.reports), "report(s) without a receipt")) if count]
-        lines = (f"recheck: {' and '.join(named)} named in one manager digest",)
+        lines = (f"recheck: {' and '.join(named)} named in one manager digest{unproven}",)
         lines += _selection_notes(result.selection, args)
     else:
         lines = ("recheck: no task is eligible for this sweep"
@@ -158,6 +168,20 @@ def _dispatch(args) -> CommandOutput:
                  else "recheck: no task is due",)
         lines += _selection_notes(result.selection, args)
     return CommandOutput(data, release_id=release_id, lines=lines + _standing(result.selection))
+
+
+def _box_after(route, paths, manager: str, notification: dict) -> str | None:
+    """What the manager's input box shows after a digest that has no receipt yet, where the timer may end well.
+
+    Only a submitted one counts: its asks come up again by themselves, while those of an uncertain send wait for its
+    receipt, and the failed run is what tells somebody. One that arrived altered has its answer. None also where the
+    look cannot name the box, or where nothing would page a held one."""
+    from ..message_transport import box_after_a_send
+
+    if (notification["notification"] != "submitted" or notification["transport"] != "submitted"
+            or notification["request_persisted"] is not True):
+        return None
+    return _BOX.get(box_after_a_send(paths.package, route.peer_destination, paths.bot_runtime(manager)))
 
 
 def _reports(selection) -> dict:
@@ -195,7 +219,7 @@ def _standing(selection) -> tuple[str, ...]:
             f" not re-checked: {', '.join(ids[:5])}{' …' if len(ids) > 5 else ''}",)
 
 
-def dispatch(args) -> CommandOutput:
+def dispatch(args, *, timed: bool = False) -> CommandOutput:
     from ..active_config import ActivationError as ActiveConfigError
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
@@ -213,7 +237,7 @@ def dispatch(args) -> CommandOutput:
     from ..task_state import TaskStateError
 
     try:
-        return _dispatch(args)
+        return _dispatch(args, timed=timed)
     except CommandFailure:
         raise
     except RecheckUnresolved as exc:
@@ -243,7 +267,8 @@ def dispatch(args) -> CommandOutput:
 
 
 def tick(args) -> int:
-    """Generated timer adapter: one fresh request, the same public owner."""
+    """Generated timer adapter: one fresh request, the same public owner. A digest that was submitted and has no
+    receipt yet ends the run well where a look can name the manager's input box; by hand it is a failure."""
     if os.environ.get("TASK_RECHECK_ENABLED") == "0":
         print("task-recheck: OFF here (TASK_RECHECK_ENABLED=0); no re-check will be sent")
         return 0
@@ -254,5 +279,5 @@ def tick(args) -> int:
     args.dry_run = False
     args.by = None
     args.public_command = "task.recheck"
-    return execute("task.recheck", lambda: dispatch(args), json_output=False,
+    return execute("task.recheck", lambda: dispatch(args, timed=True), json_output=False,
                    request_id=args.request_id)

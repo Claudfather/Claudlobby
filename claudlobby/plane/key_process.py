@@ -11,11 +11,16 @@ in the terminal then ends no save halfway.
     process.end()
 
 Each line of the pipe is JSON. Nothing else leaves the process: from before the first of them its output and its errors go
-nowhere, since either can hold a value, its arguments say only where it runs, and it leaves no memory dump.
+nowhere, since either can hold a value, its arguments say only where it runs, and it leaves no memory dump. One that ends
+by itself says so with its last line. One that ends without it, and that nobody told to end, is ``lost``: between two steps with
+the state ``before`` that, in the middle of a step with whether that one may have saved something.
 
 For the service it proves anew for each step that it belongs to it, as the app's own actions do, and keeps nothing of that until
 the next one: a proof holds up an update, and a window can stay open for hours. A command ``is_admitted`` once, before it
 starts this. An update waits for each command that runs, and this one for no longer than its window stands.
+
+A window that links a team to GitHub (``link="github"``) goes through the same process, with the steps of ``GithubWindow``:
+there the key comes from GitHub and not from a person.
 """
 
 from __future__ import annotations
@@ -41,14 +46,18 @@ sys.path.insert(0, sys.argv[1])
 from claudlobby.plane.key_process import main
 main(sys.argv[2])
 """
+#: The steps that can save, so that none of them is cut off: those of ``KeyWindow``, and those of ``GithubWindow``.
+SAVES = frozenset({"save", "made", "keep", "look"})
 _PR_SET_DUMPABLE = 4
 
 
 class KeyProcess:
-    """One such process, as who starts it has it. ``bot`` and ``key`` are those of ``KeyWindow``, and so are the steps.
-    ``is_admitted`` says that a command starts it which the operator runs, so that it asks no further."""
+    """One such process, as who starts it has it. ``bot`` and ``key`` are those of ``KeyWindow``, and so are the steps, or
+    ``link`` names what the team is linked to. ``is_admitted`` says that a command starts it which the operator runs, so that
+    it asks no further."""
 
-    def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None, is_admitted: bool = False):
+    def __init__(self, root: Path, *, fleet: str, bot: str | None = None, key: str | None = None, link: str | None = None,
+                 is_admitted: bool = False):
         source = Path(__file__).resolve().parents[2]
         self._process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _ENTRY, str(source), str(root)], cwd="/",
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
@@ -60,7 +69,8 @@ class KeyProcess:
         self._step: str | None = None
         self._is_ending = self._has_ended = False
         threading.Thread(target=self._listen, name="key-process", daemon=True).start()
-        self._send({"is_admitted": is_admitted, "row": {"fleet": fleet, "bot": bot, "key": key}})
+        self._send({"is_admitted": is_admitted, "link": link,
+                    "row": {"fleet": fleet} | ({} if link else {"bot": bot, "key": key})})
 
     def told(self) -> tuple[int, dict]:
         """The state, and which one it is, so that who asks again knows whether there is a new one."""
@@ -86,7 +96,7 @@ class KeyProcess:
         """Have it end, since its window did: now, or once the save that is under way is through with its restarts."""
         with self._lock:
             self._is_ending = True
-            if self._step == "save":
+            if self._step in SAVES:
                 return
         self.stop()
 
@@ -112,11 +122,13 @@ class KeyProcess:
             pass  # it has ended, or was told to, and `_listen` says so
 
     def _listen(self) -> None:
+        is_last = False
         with self._process.stdout as said:
             for line in said:
                 if not line.endswith(b"\n"):
                     break  # it was killed while it said this
                 told = json.loads(line)
+                is_last = told["is_last"]
                 with self._lock:
                     self._tell(told["state"])
                     if told["is_done"]:
@@ -127,7 +139,9 @@ class KeyProcess:
         self._process.wait()
         with self._lock:
             if self._step:
-                self._tell({"state": "lost", "may_be_saved": self._step == "save"})
+                self._tell({"state": "lost", "may_be_saved": self._step in SAVES})
+            elif not (self._is_ending or is_last):  # killed between two steps, and a page that asks for the next one has to hear it
+                self._tell({"state": "lost", "may_be_saved": False, "before": self._state.get("before", self._state)})
             self._step, self._is_ending, self._has_ended = None, True, True
         self.stop()
 
@@ -168,21 +182,24 @@ class _Work:
         for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(each, lambda *_: self._leave())
         threading.Thread(target=self._listen, daemon=True).start()
-        from ..key_window import KeyWindow
-
         begins = json.loads(self._lines.get())
         self._is_admitted = begins["is_admitted"]
-        window = KeyWindow(self.root, say=partial(self._say, is_done=False), leave=lambda: self._is_leaving, **begins["row"])
+        if begins["link"]:
+            from ..github_window import GithubWindow as Window
+        else:
+            from ..key_window import KeyWindow as Window
+        window = Window(self.root, say=partial(self._say, is_done=False), leave=lambda: self._is_leaving, **begins["row"])
         while not (window.is_done or self._is_leaving):
             try:
                 asked = json.loads(self._lines.get(timeout=FORGET_AFTER_S))
             except Empty:
-                self._say({"state": "forgotten"}, is_done=True)
+                self._say({"state": "forgotten", "before": window.state}, is_done=True, is_last=True)
                 break
             step = asked.pop("step")
             with self._lock:
-                self._is_saving = step == "save"
-            self._say(self._take(partial(getattr(window, step), **asked), window), is_done=True)
+                self._is_saving = step in SAVES
+            state = self._take(partial(getattr(window, step), **asked), window)
+            self._say(state, is_done=True, is_last=window.is_done)
             with self._lock:
                 self._is_saving = False
         os._exit(0)
@@ -195,7 +212,7 @@ class _Work:
         except AccessDenied:  # also while an update is under way. What this step brought is gone, what one before it did is not
             return {"state": "not_now", "before": window.state}
         except Exception as exc:  # noqa: BLE001 - its text can hold a value, and the page has to hear that it went wrong
-            return {"state": "failed", "why": type(exc).__name__, "is_saved": window.is_done}
+            return {"state": "failed", "why": type(exc).__name__, "is_saved": window.is_saved}
 
     def _listen(self) -> None:
         for line in self._asked:
@@ -209,9 +226,10 @@ class _Work:
             if not self._is_saving:
                 os._exit(0)
 
-    def _say(self, state: dict, *, is_done: bool) -> None:
+    def _say(self, state: dict, *, is_done: bool, is_last: bool = False) -> None:
+        """Say how far a step is, or that it ``is_done``, and whether that ``is_last``: the process ends with it by itself."""
         try:
-            self._said.write(json.dumps({"state": state, "is_done": is_done}).encode() + b"\n")
+            self._said.write(json.dumps({"state": state, "is_done": is_done, "is_last": is_last}).encode() + b"\n")
             self._said.flush()
         except OSError:
             pass  # the service is gone, which `_listen` hears too

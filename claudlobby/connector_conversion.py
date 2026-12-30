@@ -93,12 +93,20 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
                                   "To see it and answer, run claudlobby host update apply in a terminal on this computer."
                                   + (_EDITS_FIRST if _pending_files(current) != 0 else ""))
             # A file with an edit that waits can have other lists by now, and the update names it as waiting.
-            kept.update((str(path), None) for path, (old, _new) in files.items() if path.read_bytes() == old)
+            kept.update((str(path), None) for path, (old, _new) in files.items() if _still(path, old))
             if kept:
                 record["lists_kept"] = kept
             return {}
         if was == now or _agreed(store, record, files, names, was, now):
             return files
+
+
+def _still(path, content) -> bool:
+    """A file that is gone or can't be read by now is an edit that waits, like one that says something else."""
+    try:
+        return path.read_bytes() == content
+    except OSError:
+        return False
 
 
 def _stays(path, root) -> str | None:

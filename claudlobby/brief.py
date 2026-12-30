@@ -479,6 +479,9 @@ def _work_section(
          (manager or (task.current_assignment is not None
                       and task.current_assignment.assignee_uid in bot_uids))),
         key=lambda task: (task.ingest_seq, task.task_id))
+    # A bot that left the team keeps its open assignments until somebody else gets them.
+    on_team = {name.lower() for name in fleet.bots}
+    left = {uid: name for name, entry in plane.roster.items() if name not in on_team for uid in entry["uids"]}
     observations: dict = {}
     assigned_tasks = [task for task in tasks if task.current_assignment is not None]
     if not hasattr(doors, "assignment_attention"):
@@ -537,6 +540,7 @@ def _work_section(
                 "assignee_uid": assignment.assignee_uid,
                 "assigned_by_uid": assignment.assigned_by_uid,
                 "state": assignment.state,
+                "left_team": left.get(assignment.assignee_uid),  # the bot that has it, where that one isn't on the team
                 "dispatched_at": assignment.occurred_at,
                 "instructions_state": instructions.get(assignment.assignment_id),
             } if assignment else None),
@@ -1179,6 +1183,10 @@ def format_brief(brief: dict) -> str:
         items = work["items"]
         scope = "fleet intake" if work["scope"] == "fleet" else "assigned to this bot"
         out.append(f"  {scope}: {len(items)} open task(s)")
+        left = sum(1 for item in items if item["assignment"] and item["assignment"]["left_team"])
+        if left:
+            out.append(f"  {left} of them with a bot that isn't on the team any more: hand each to another one with "
+                       "claudlobby task reassign, or end it with claudlobby task withdraw")
         shown, more = rows(items)
         for header, item in _by_workstream(shown, items):
             if header:
@@ -1195,6 +1203,7 @@ def format_brief(brief: dict) -> str:
                     f"      assignment {assignment['assignment_id']}"
                     f"  due {_short(item['deadline'])}  attention {status}"
                     + (f"  instructions {told}" if told else "")
+                    + (f"  {assignment['left_team']} left the team" if assignment["left_team"] else "")
                 )
                 if told in _INSTRUCTIONS_NOTES:
                     out.append(f"      {_INSTRUCTIONS_NOTES[told]}")

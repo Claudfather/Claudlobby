@@ -1549,6 +1549,13 @@ def _give_way(root: Path, label: str, bot: str, *, effect_attempted: bool = Fals
                                 skip_reason="stopping", effect_attempted=effect_attempted)
 
 
+def _give_way_to_a_change(root: Path, fleet: str, *, effect_attempted: bool = False) -> None:
+    """No bot of a team starts while a change takes one of them off it: until that is through, the team stays down."""
+    if planned_restart.taking_off(root, fleet) is not None:
+        raise BotLifecycleError(f"a bot is being taken off {fleet}; start it when that is done",
+                                effect_attempted=effect_attempted, busy=True)
+
+
 def heed_note(bot_dir: Path, bot: str, *, by: str, done: str) -> None:
     """Whoever would restart, start, stop or compact a bot asks here first; ``done`` says which."""
     note = leave_alone.standing(bot_dir)
@@ -1822,6 +1829,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 _on_lock()
             destination, origin = resolve_operation_scope(root=root, fleet=fleet)
             by = check_operator(destination, origin, bot, self_child=restart and _self_child)
+            if running:
+                _give_way_to_a_change(root, destination.fleet.name)
             if _self_child and (not restart or origin is None or origin.bot_id != bot):
                 raise BotLifecycleError("self restart lost its exact generated origin")
             label = stop_label(destination, bot)
@@ -2126,6 +2135,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             # A stop asked for since this began wins, and so does a note, while there is a session to
             # leave alone: the last look before the effect.
             _give_way(root, label, bot, effect_attempted=stop_first)
+            _give_way_to_a_change(root, destination.fleet.name, effect_attempted=stop_first)
             if not stop_first:
                 heed()
             if fresh:
