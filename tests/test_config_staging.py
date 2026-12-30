@@ -1825,8 +1825,8 @@ def test_software_update_after_mount_removal(staging_case, unexpected):
 @pytest.mark.parametrize("change, category", [
     ("policy", "inputs changed"), ("mode", "inputs changed"),
     ("switch", "switches changed"), ("withdrawn", "launch unknown"), ("notice", "restart notice"),
-    ("access", "inputs changed"), ("symlink", "declaration path"), ("new team", "omits local"),
-    ("sync", "input changed")])
+    ("access", "inputs changed"), ("symlink", "linked declaration differs from its publication"),
+    ("new team", "omits local"), ("sync", "input changed")])
 def test_software_update_requires_equal_settings(staging_case, monkeypatch, change, category):
     case = staging_case
     previous, current, record = _published_settings(case)
@@ -1863,8 +1863,12 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
 
         monkeypatch.setattr(config_staging, "validate", save_during_render)
     pending = source.read_bytes()
-    with pytest.raises(PlanError, match=category):
+    with pytest.raises(PlanError, match=category) as refused:
         _next_settings(case, current, record, previous)
+    if change == "symlink":
+        assert isinstance(refused.value, ConfigInputChanged) and refused.value.path == str(paths.projects_yaml)
+        assert paths.projects_yaml.readlink() == paths.root / "another"
+        assert paths.projects_yaml.read_bytes() == b"projects: {}\n"
     assert not previous.directory.exists()
     assert source.read_bytes() == pending + (b"# saved during render\n" if change == "sync" else b"")
 
