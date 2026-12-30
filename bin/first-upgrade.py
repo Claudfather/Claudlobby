@@ -35,12 +35,14 @@ def changed_resources(directory, entries, git):
             yield str(file), {"sha256": node["sha256"], "commit": git["commit"]}
 
 
-def retention_change(job, switches):
-    # The job fields stayed the same when the separate event opt-in was removed.
-    if job.get("enroll") is False:
-        return None
-    require(job["script"] == "$CLAUDLOBBY_NATIVE_DIR/plane-prune.sh", "Cannot verify custom retention policy")
-    if switches.get("PLANE_PRUNE_ENABLED") == "0" or switches.get("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED") == "1":
+def retention_change(packaged, jobs, switches):
+    # Another timer can also invoke cleanup. Trust only the verified package commands.
+    for name, job in jobs.items():
+        if job.get("enroll") is not False:
+            require(job.get("script") == packaged[name].get("script"),
+                    "Cannot verify custom host job commands. Keep the current installation and pending edits.")
+    if (jobs["plane-prune"].get("enroll") is False or switches.get("PLANE_PRUNE_ENABLED") == "0"
+            or switches.get("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED") == "1"):
         return None
     return ("Scheduled cleanup will start deleting tool_call and wip_uncommitted events after 30 days. "
             "Only an existing backlog triggers a one-time checked copy. Other events and the ledger stay.")
@@ -164,7 +166,7 @@ def original(store, rec, current, package):
         restart_notice=False,
         request_id=rec["request_id"],
         host_defaults=times,
-        event_retention_change=retention_change(host_jobs["plane-prune"], prior.effects["switches"]["host"]),
+        event_retention_change=retention_change(jobs, host_jobs, prior.effects["switches"]["host"]),
         resources=resources,
         account_settings=evidence.account_settings_digest(prior, package),
     )

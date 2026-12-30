@@ -195,10 +195,31 @@ def test_apply_after_a_changed_default_leaves_local_edits_for_review(case, monke
     assert local.read_bytes() == edit and all(path.read_bytes() == content for path, content in files.items())
 
 
+def test_first_upgrade_checks_the_command_even_under_another_timer_name(tmp_path):
+    script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))
+    packaged = {
+        "plane-prune": {"script": "$CLAUDLOBBY_NATIVE_DIR/plane-prune.sh"},
+        "plane-expire": {"script": "$CLAUDLOBBY_NATIVE_DIR/plane-expire.sh"},
+    }
+    override = {
+        "plane-prune": {"enroll": False},
+        "plane-expire": {"enroll": True, "script": "$CLAUDLOBBY_CLI --root $CLAUDLOBBY_ROOT plane prune"},
+    }
+    jobs = config._apply_host_override(packaged, tmp_path / "system.yaml", override=(override, "example"))
+    with pytest.raises(ValueError, match="custom"):
+        script["retention_change"](packaged, jobs, {})
+    jobs["plane-expire"] = dict(packaged["plane-expire"], schedule="*-*-* 07:00:00")
+    assert script["retention_change"](packaged, jobs, {}) is None
+
+
 def test_first_upgrade_must_disclose_and_bind_new_scheduled_event_deletion(capsys):
     script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))
-    change, review = script["retention_change"], script["review_retention"]
+    review = script["review_retention"]
     job = {"script": "$CLAUDLOBBY_NATIVE_DIR/plane-prune.sh"}
+
+    def change(selected, switches):
+        return script["retention_change"]({"plane-prune": job}, {"plane-prune": selected}, switches)
+
     basis = {"event_retention_change": change(job, {})}
     args = SimpleNamespace(apply=False, accept_30_day_event_retention=False)
     review(basis, args)
@@ -215,10 +236,10 @@ def test_first_upgrade_must_disclose_and_bind_new_scheduled_event_deletion(capsy
     assert change(dict(job, enroll=False), {}) is None
     assert change(job, {"PLANE_PRUNE_ENABLED": "0"}) is None
     assert change(job, {"PLANE_PRUNE_SYSTEM_EVENTS_ENABLED": "1"}) is None
-    with pytest.raises(ValueError, match="custom retention"):
+    with pytest.raises(ValueError, match="custom host job"):
         change(dict(job, script=job["script"] + " --days 1"), {})
     # Only the stock launcher honors the timer's off switch.
-    with pytest.raises(ValueError, match="custom retention"):
+    with pytest.raises(ValueError, match="custom host job"):
         change({"script": "$CLAUDLOBBY_CLI --root $CLAUDLOBBY_ROOT plane prune"}, {"PLANE_PRUNE_ENABLED": "0"})
 
 
