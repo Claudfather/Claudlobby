@@ -262,7 +262,7 @@ def _mission_file(paths, rel: str | None) -> dict | None:
 def fleet_payload(paths, fleet, vault_rev: str | None) -> dict:
     defaults = fleet.defaults or {}
     tier_lists = {}
-    for k in ("skills", "mcp", "guardrails", "protocols", "expertise",
+    for k in ("skills", "connectors", "mcp", "guardrails", "protocols", "expertise",
               "permissions", "hooks"):
         tier_lists[k] = canonical_hash(defaults.get(k) or [])
     return {
@@ -370,15 +370,14 @@ def bot_payload(paths, fleet, bot, vault_rev: str | None) -> dict:
         "skills": sorted(_composer().resolve_effective_skills(
             bot, fleet, paths,
             is_manager=bot.bot_id in fleet.manager_bots())),
-        "mcp": sorted(getattr(m, "name", str(m)) for m in bot.mcp),
+        "mcp": sorted(entry.name for entry, _server in connectors.wired(paths, bot.connectors)),
         # EFFECTIVE sets, through the composer's own resolvers (one
-        # definition): the composer auto-pairs an integration for every MCP
-        # with a matching integrations/<name>.md and adds the available
+        # definition): the composer adds the available
         # default protocols at compose time, and a protocol's or an
         # integration's requires: brings skills (and, for an integration,
         # protocols) along with it (spec §10) — none of which the
-        # DECLARED lists carry, so a keyframe of bot.integrations/bot.protocols/
-        # bot.skills read every auto-paired integration, default protocol and
+        # DECLARED lists carry, so a keyframe of bot.protocols/
+        # bot.skills read every default protocol and
         # required skill as "unused" in the inventory while composed into the
         # bot's CLAUDE.md (#1405 gauntlet SEV-1). Lazy import: composer
         # imports the plane package.

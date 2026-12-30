@@ -25,13 +25,22 @@ The [setup walkthrough](documentation/getting-started.md) prepares one managed G
 
 **After startup, enrolled jobs keep running.** `claudlobby/system.yaml` declares the defaults and `claudlobby host doctor --switches` exposes their state. Claude updates can update the user's shared CLI; plugin refreshes can affect shared plugin installs. The browser reaper targets verified automation leftovers. Sibling repository updates remain opt-in. The retired `pull-root` job is not installed by this release; an already-installed old puller must be held and retired through the reviewed conversion procedure. [Existing-host conversion runbook](documentation/existing-host-release-conversion.md).
 
-This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no page, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. Every screen belongs to the optional website. Sending messages, nudging tasks and submitting feedback from it require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
+This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no page, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. Every screen but the window that takes a key belongs to the optional website. Sending messages, nudging tasks and submitting feedback from it require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
 
 **Where secrets live**
 
 - `.env` files resolve in host, root, fleet, then bot order, with the most specific assignment winning (`claudlobby/_runtime_scripts/env-tiers.sh`). Keep fleet tokens in the data overlay. `claudlobby config explain KEY` reports provenance without printing secret values.
 - Claude Code's login lives in its config directory. Bots using the default Claude account share the installation user's Claude configuration. Alternate accounts select a different Claude configuration directory. Bot processes still run as the OS user that owns the installation.
 - A GitHub App identity uses its explicitly configured credentials and private key; see [GitHub App setup](documentation/runbooks/github-app-setup.md).
+
+## What leaves your computer
+
+- **Anthropic.** Each bot is a Claude Code session: what you and the team write, and the files and command output a bot reads, go to Anthropic under your Claude account. By default Claudlobby [turns off](documentation/fleet-yaml-schema.md#botsnamedisable_nonessential_traffic) Claude Code's error reports, surveys, `/bug` and self-update, but not its telemetry. A team's manager has [remote control](documentation/fleet-yaml-schema.md#botsnameremote_control) on, so your Claude account can reach that session, unless the team file says `remote_control: false`, as the ready-made teams do.
+- **Services you give a team.** GitHub or another Git remote, Telegram and each connector (MCP server) get what a bot sends them, with that service's key. With Telegram set up, Claudlobby's own jobs send alerts there too. Plugins and connectors may send more by themselves. A bot can also reach anything else its [permissions](#safety-model) allow.
+- **Jobs that run by themselves.** Every hour the keys your bots need are tested with their providers. Every day Claudlobby asks Git for newer releases of itself and updates Claude Code from npm. Plugins, connector packages and installs are downloaded from GitHub, npm, PyPI and Anthropic.
+- **The website, only if you connect it.** Your browser talks to your computer directly over Tailscale, not through the website's servers. Tailscale's web certificate puts the computer's full name in a [public log](https://tailscale.com/kb/1153/enabling-https). claudfather.ai keeps your account and your computer's name and address, and your computer fetches the website's public keys from it. The command line needs no website account. [Website and host boundary](documentation/architecture/website-boundary.md)
+
+Claudlobby itself sends no analytics about you or your team to its makers. Each service's own terms: [Anthropic](https://www.anthropic.com/legal/privacy) and [Claude Code's data use](https://code.claude.com/docs/en/data-usage), [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [Telegram](https://telegram.org/privacy), [Tailscale](https://tailscale.com/privacy-policy), [claudfather.ai](https://claudfather.ai/privacy).
 
 ## Safety model
 
@@ -97,7 +106,7 @@ For a later change to your settings or to the version of Claudlobby, `"$CLI" --r
 
 ## What this repo gives you
 
-- `library/` includes 54 expertise profiles, 54 skills, 26 connectors, 29 guardrails and 41 protocols.
+- `library/` includes 54 expertise profiles, 54 skills, 26 connectors, 29 guardrails and 40 protocols.
 - `claudlobby` is the installed CLI and compositor. `claudlobby/_runtime_scripts/` provides the supervised runtime, and `harness/` holds development and measurement instruments.
 - `fleet.yaml.example` shows how to declare roles, capabilities and optional integrations.
 

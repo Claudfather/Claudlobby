@@ -841,7 +841,9 @@ def shell_tools():
 # only on a Mac; "user" ones core or the provider installs in user space; "refuses":
 # the feature stops with a message without it; "hardware": only on hardware that ships
 # it, and the probe skips it elsewhere; "operator": only on an operator's own
-# workstation, to reach another installation (--host), never by the set-up computer.
+# workstation, to reach another installation (--host), never by the set-up computer;
+# "desktop": a Linux desktop brings it, for a person who sits at its screen, and the
+# command says what to do by hand without it.
 TOOLS = {
     **{name: "base" for name in (
         "/bin/bash", "/bin/ps", "awk", "basename", "bash", "busctl", "cat", "chmod", "cksum", "cmp", "comm",
@@ -849,12 +851,13 @@ TOOLS = {
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
         "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uniq", "uptime", "wc")},
-    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
+    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/bin/open", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
     "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
+    "xdg-open": "desktop",
 }
 # Each caller of a card-optional tool, and the test that runs it without the tool.
 WITHOUT = {"gh": {
@@ -863,6 +866,7 @@ WITHOUT = {"gh": {
     "claudlobby/_runtime_scripts/public-write-guard.py": "tests/test_linux_root_contract.py::test_the_public_write_guard_without_gh_reads_visibility_unknown",
     "claudlobby/composer.py": "tests/test_linux_root_contract.py::test_composition_without_gh_leaves_out_its_credential_helper",
     "claudlobby/delivery.py": "tests/test_linux_root_contract.py::test_the_delivery_check_without_gh_says_it_could_not_list",
+    "claudlobby/github_window.py": "tests/test_github_window.py::test_what_stands_in_the_way_is_said_before_github",
     "claudlobby/key_checks.py": "tests/test_key_checks.py::test_without_gh_no_sign_in_is_checked_and_the_keys_still_are",
     "claudlobby/review_queries.py": "tests/test_linux_root_contract.py::test_pr_outcomes_without_gh_read_unknown",
 }}
@@ -924,6 +928,9 @@ UNRESOLVED = {
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
+    # The sweep runs the Python already bound by the installed launcher to verify
+    # the publication. $2 and $name are operands of negated [[ tests.
+    "claudlobby/_runtime_scripts/cli-context.sh": ["$2", "$CLAUDLOBBY_NATIVE_PYTHON", "$name"],
     # $JQ, in two guards: jq, or the Python that they already run.
     "claudlobby/_runtime_scripts/credential-echo-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
@@ -1070,7 +1077,7 @@ def no_gh(tmp_path, monkeypatch):
 
 def test_the_delivery_check_without_gh_says_it_could_not_list(no_gh):
     from claudlobby import delivery
-    assert delivery._open_prs("example/repo") == ([], "could not list open PRs for example/repo")
+    assert delivery._open_prs("example/repo") == ([], "open PRs could not be listed")
 
 
 def test_composition_without_gh_leaves_out_its_credential_helper(no_gh):

@@ -251,6 +251,7 @@ class Case:
         (source / "claudlobby/_runtime_scripts/supervisor.sh").write_text(
             "# fixture native support\n"
         )
+        shutil.copy2(REPO / "claudlobby/git_update.py", source / "claudlobby/git_update.py")
         (source / "requirements-runtime.lock").write_bytes(LOCK)
         self.before = _commit(installation, "Current source")
         (source / "templates/candidate.txt").write_text("target bytes\n")
@@ -335,9 +336,9 @@ class Case:
         monkeypatch.setattr(updater, "_application_stage", self.stage)
         monkeypatch.setattr(updater, "_independent_quiet", lambda store: None)
         monkeypatch.setattr(updater, "_prepare_job_support", self._job_support)
-        monkeypatch.setattr(updater, "_retained_job", lambda store: self._jobs(store))
+        monkeypatch.setattr(updater, "_retained_job", lambda store, **kwargs: self._jobs(store))
         monkeypatch.setattr(
-            updater, "_authorize_retained_operator", lambda store, adapter: None
+            updater, "_authorize_retained_operator", lambda store, adapter, **kwargs: None
         )
 
     def again(self, monkeypatch=None):
@@ -443,6 +444,7 @@ class Case:
         initialization=None,
         convert_sealed=False,
         mission_owner=False,
+        require_basis=None,
     ):
         """One application stage, as update_entry.main runs it, in this process."""
         store._assert_locked()
@@ -451,9 +453,7 @@ class Case:
         record = store.load()
         self.trace.append(stage)
         if stage == "authorize":
-            pending = record is not None and (
-                record["phase"] != "done" or record.get("health_errors")
-            )
+            pending = updater._pending(record) and not updater._notice_incomplete(record)
             scope = (
                 initialization
                 if initialization is not None
@@ -468,17 +468,14 @@ class Case:
                 snapshot = read_current_config(
                     store.root, installation=self.installation, revision=revision
                 )
-                authorized = {
-                    "directory": snapshot["supervision"]["directory"],
-                    "revision": snapshot["revision"],
-                }
+                authorized = update_entry._publication_facts(store, snapshot, self.native)
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
             update_entry._retire_unconsented_render(store)
         elif stage == "retire-render" and record["phase"] == "quiesce":
             update_entry._retire_closed_update(store)
         elif stage == "retire-render":
-            update_entry._retire_completed_render(store)
+            update_entry._retire_completed_render(store, self.native, require_basis=require_basis)
         elif stage == "render":
             update_entry._render_candidate(
                 store, record, self.package(record["target"])
@@ -500,7 +497,10 @@ class Case:
                 initialize=record.get("initialization_scope") is not None,
             )
         elif stage == "check-inputs":
-            update_operation.look_again(store, self.native)
+            if record.get("update_intent"):
+                update_operation.verify_prepared_update(store, self.native)
+            else:
+                update_operation.look_again(store, self.native)
         elif stage == "quiesce":
             update_operation.quiesce_operation(store, self.native)
         elif stage == "quiet":
@@ -553,7 +553,11 @@ class Case:
                 _publish_missing(job.source, job.content)
                 _publish_missing(job.installed, job.content)
 
+        from claudlobby import update_job
         jobs = SimpleNamespace(
+            verify_update_job_runner=lambda *args, **kwargs: {"native_member": True},
+            set_restart_notice=update_job.set_restart_notice,
+            observe_restart_notice=update_job.observe_restart_notice,
             _definition=lambda *_args, **_kwargs: job,
             prepare_update_job=prepare,
             bind_update_job=lambda *_args: None,
@@ -603,8 +607,15 @@ class Case:
             patch.setattr(updater, "_RUNTIME_POLL", 0.01)
             patch.setattr(updater, "_RUNTIME_STOP", 20)
             patch.setattr(time, "sleep", sleep)
-            with UpdateStore(self.installation) as store:
-                result = updater.run_prepared_update(store)
+            # Use the worker's real entry and outcome for dispatched jobs.
+            # The direct stage tests can also run without a native dispatch.
+            if (read_update(self.installation).get("job_dispatch") or {}).get("state") == "pending":
+                updater._run_native_update(self.installation)
+                # The worker saves the final outcome in its finally block.
+                result = read_update(self.installation)
+            else:
+                with UpdateStore(self.installation) as store:
+                    result = updater.run_prepared_update(store)
         self.polls = count[0]
         assert not at, f"the updater never waited for polls {sorted(at)}"
         return result

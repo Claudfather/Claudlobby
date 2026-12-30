@@ -229,11 +229,11 @@ _DELIVERY_MATCH = (
     " AND c.command_type = 'task' AND c.recipient_uid = a.assignee_uid"
     " AND c.fleet_uid = a.fleet_uid AND c.host_uid = a.host_uid")
 _DELIVERY_MSG = (
-    "COALESCE(a.dispatch_msg_id, (SELECT c.msg_id FROM communications c"
+    "COALESCE(a.dispatch_msg_id, (SELECT c.msg_id FROM communications c INDEXED BY idx_intents_work_item"
     " WHERE" + _DELIVERY_MATCH + " ORDER BY c.ingest_seq DESC LIMIT 1))")
 _TX_EXISTS = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
               f" AND e.msg_id = {_DELIVERY_MSG} AND e.event <> 'received')")
-_TX_ACTIVATED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
+_TX_SUBMITTED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
                  f" AND e.msg_id = {_DELIVERY_MSG}"
                  f" AND e.event IN ({_TX_ACTIVATION}))")
 _TX_FAILED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
@@ -361,6 +361,12 @@ RECEIPT_HISTORY_SQL = (
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
 )
 
+# Selects a row where the message of the outer `communications` row has its receipt, matched as below.
+MESSAGE_RECEIVED_SQL = (
+    "SELECT 1" + _RECEIPT_PARTIES_SQL + " JOIN events e ON e.msg_id=c.msg_id AND" + _RECEIPT_MATCH_SQL
+    + " WHERE c.msg_id=communications.msg_id"
+)
+
 DELIVERY_STATUS_SQL = (
     "SELECT c.msg_id AS msg_id, s.wire_bytes AS wire_bytes,"
     " r.received_bytes AS received_bytes,"
@@ -398,6 +404,12 @@ DELIVERY_STATUS_SQL = (
     "   AND e.msg_id=c.msg_id AND e.host_uid=c.host_uid AND e.fleet_uid IS c.fleet_uid))"
     " WHERE c.msg_id IN ({ph})"
 )
+
+# A message that DELIVERY_STATUS_SQL calls delivered went in, also where no submission-class fact is on record: nobody
+# saw its Enter, or its text was submitted later (#3001). For the arms and the status ladder it counts as activated.
+_TX_DELIVERED = ("EXISTS (SELECT 1 FROM (" + DELIVERY_STATUS_SQL.format(ph=_DELIVERY_MSG) + ") told"
+                 " WHERE told.delivery = 'delivered')")
+_TX_ACTIVATED = f"({_TX_SUBMITTED} OR {_TX_DELIVERED})"
 
 # --- the HUMAN arms (chunk M-A, #1481) ----------------------------------------
 # Two acts a person takes on ONE task, both already just task events: a
@@ -844,7 +856,7 @@ TASK_STATUS_SQL = (
     f"  WHEN {_DELIVERY_MSG} IS NULL THEN 'created_not_sent'"
     "  WHEN EXISTS (SELECT 1 FROM events x WHERE x.kind='transmission'"
     f"    AND x.msg_id = {_DELIVERY_MSG}"
-    f"    AND x.event IN ({_TX_OPEN})) THEN 'open'"
+    f"    AND x.event IN ({_TX_OPEN})) OR {_TX_DELIVERED} THEN 'open'"
     "  WHEN EXISTS (SELECT 1 FROM events x WHERE x.kind='transmission'"
     f"    AND x.msg_id = {_DELIVERY_MSG}"
     f"    AND x.event IN ({_TX_UNRESOLVED})"
@@ -977,12 +989,23 @@ REG_CURRENT_KEYS_SQL = (
     "SELECT entity_type, entity_uid FROM (WITH " + _REG_EFFECTIVE_ROWS
     + " WHERE rs.host_uid = ?)" + _REG_CURRENT_FROM_EFFECTIVE + ")"
 )
+
+
+def reg_current_types_sql(n: int) -> str:
+    """Bind n types before computing instant keys. Enumerating all hosts
+    uses idx_registry_partition without hiding aliases shared by hosts."""
+    ph = ",".join("?" * n)
+    return (
+        "WITH " + _REG_EFFECTIVE_ROWS
+        + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots)"
+        + f" AND rs.entity_type IN ({ph}))" + _REG_CURRENT_FROM_EFFECTIVE
+    )
+
+
 # One type alone, for a read every open screen repeats: no row of the library is keyed, sorted or parsed.
 # Its cost follows that type's whole history: about 13 ms for 20 bots with 100 versions each.
 REG_CURRENT_OF_TYPE_SQL = (
-    "SELECT entity_alias, payload FROM (WITH " + _REG_EFFECTIVE_ROWS
-    + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots) AND rs.entity_type = ?)"
-    + _REG_CURRENT_FROM_EFFECTIVE + ")"
+    "SELECT entity_alias, payload FROM (" + reg_current_types_sql(1) + ")"
 )
 
 # SCD2 windows: each F11-valid row opens at its occurred_at and closes at

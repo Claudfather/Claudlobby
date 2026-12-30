@@ -26,7 +26,7 @@ from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # 
 from tests.package_fixtures import source_package
 from tests.test_releases import installed  # noqa: F401
 from tests.test_task_operations import _manager_route, estate  # noqa: F401
-from tests.test_task_permissions import _git_cli
+from tests.test_task_permissions import _git_cli, unreadable_task
 from tests.test_task_write_cli import _call, active  # noqa: F401
 
 
@@ -82,6 +82,20 @@ def test_an_answer_ends_the_question_once_and_the_same_press_is_the_same_answer(
     asked.conn.execute("UPDATE events SET occurred_at='2026-01-01T00:00:00Z' WHERE emitter=?", (questions.EMITTER,))
     assert asked.read().state == "answered", "a clock set back changes nothing"
     assert asked.conn.execute("SELECT COUNT(*) FROM events WHERE emitter=?", (questions.EMITTER,)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("ends", ["answered", "withdrawn"])
+def test_a_recorded_end_is_answered_when_the_task_view_fails(asked, monkeypatch, ends):
+    unreadable_task(monkeypatch)
+    request_id = str(uuid4())
+
+    def end():
+        return (asked.answer(request_id=request_id) if ends == "answered"
+                else questions.withdraw_question(asked.worker, request_id, asked.id))
+
+    first = end()
+    assert (first.question.state, first.replayed) == (ends, False)
+    assert end().replayed and asked.waits() == (False, False)
 
 
 def test_only_a_person_answers_and_only_the_asker_or_the_lead_takes_it_back(estate):  # noqa: F811
@@ -481,6 +495,25 @@ def test_an_answer_is_recorded_sent_once_and_shown(desk):
     assert main(["--root", str(desk.root), "task", "question", "show", desk.id]) == 0
     printed = desk.capsys.readouterr().out
     assert "Open\\u001b[2J on Sundays?" in printed and "\x1b" not in printed
+
+
+@pytest.mark.parametrize("content", [None, b"", b"\xff\xfe made-up", b"a" * 20_000],
+                         ids=["missing", "empty", "not UTF-8", "too long"])
+def test_a_file_that_cannot_be_an_answer_is_an_input_error_and_changes_nothing(desk, tmp_path, content):
+    from claudlobby.__main__ import main
+    path = tmp_path / "private-name.txt"
+    if content is not None:
+        path.write_bytes(content)
+    says = ("The file given with --file is missing, is empty, is not UTF-8 text, or is too long for an answer.")
+    ask = ["task", "question", "answer", desk.id, "--file", str(path), "--request-id", str(uuid4())]
+    error = desk.call(*ask, expected=2)["error"]
+    assert (error["code"], error["message"]) == ("invalid_argument", says)
+    assert main(["--root", str(desk.root), *ask]) == 2
+    printed = desk.capsys.readouterr()
+    assert (printed.out, printed.err) == ("", says + "\n")
+    assert desk.events() == [] and desk.sent == [] and desk.shown == []
+    path.write_text("Yes, from the file.")
+    assert desk.call(*ask)["data"]["answer"] == "Yes, from the file."
 
 
 def test_an_answer_that_was_not_sent_goes_with_the_same_command_later(desk):

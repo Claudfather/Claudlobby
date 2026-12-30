@@ -61,7 +61,7 @@ def test_team_template_materializes_exact_scope_and_preserves_policy():
     assert defaults["jobs"]["manager-checkin"]["enroll"] is True
     assert defaults["jobs"]["reload-fleet"]["enroll"] is False
     assert fleet.plugins.startup_policy == "verify-existing"
-    assert "claudna@Claudfather" in fleet.plugins.required
+    assert not fleet.plugins.include_defaults and not fleet.plugins.required
     assert content == setup._template_config("revenue-web-app", "shop", "example-org/shop", goal)
     assert fleet.name == "shop" and fleet.service_prefix == "com.claudlobby.shop"
     assert fleet.mission.startswith(f"Approved goal: {goal}.")
@@ -74,6 +74,22 @@ def test_team_template_materializes_exact_scope_and_preserves_policy():
     assert all("task-scoped-effects" in bot.guardrails and not bot.dangerously_skip_permissions
                and not bot.channels and not bot.remote_control for bot in fleet.bots.values())
     assert fleet.projects_derived and all(p.validation.tier == "review" for p in fleet.projects.values())
+
+
+def test_team_template_is_not_refused_on_an_account_without_plugins(tmp_path):
+    from claudlobby.composer import required_plugins
+    from claudlobby.config import load_fleet_snapshot
+    from claudlobby.runtime_admission import verify_required_plugins
+
+    content = setup._template_config("revenue-web-app", "shop", "example-org/shop", "Improve checkout tests")
+    fleet, _ = load_fleet_snapshot(Path("/unused/fleet.yaml"), content, None)
+    account = tmp_path / "account"  # a made-up account with no plugin installed
+    (account / "plugins").mkdir(parents=True)
+    (account / "plugins/installed_plugins.json").write_text('{"version": 2, "plugins": {}}')
+
+    assert set(fleet.bots) == {"lead", "engineer", "reviewer"}
+    for bot in fleet.bots.values():  # each start makes this check; so does preparing an update or a settings change
+        verify_required_plugins(account, required_plugins(bot, fleet), tmp_path / bot.name)
 
 
 def test_team_template_missing_resource_refuses_without_checkout_fallback(tmp_path, monkeypatch):
@@ -1057,7 +1073,7 @@ def test_local_template_is_repo_free_scoped_and_operational(tmp_path, monkeypatc
         assert "do not admit or seek tasks" in fleet.bots[name].startup_prompt
     for bot in fleet.bots.values():
         assert bot.mounts == {"project": str(project)}
-        assert not bot.mcp and not bot.channels and (bot.scope is None or not bot.scope.repos)
+        assert not bot.connectors and not bot.channels and (bot.scope is None or not bot.scope.repos)
         assert not bot.remote_control and not bot.dangerously_skip_permissions
         assert "Wait" in bot.startup_prompt
         assert "Read(./mounts/project/**)" in bot.tool_permissions.allow

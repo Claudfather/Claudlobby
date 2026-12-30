@@ -21,6 +21,7 @@ from claudlobby.plane.spool import spool_write
 
 CLIENT = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/plane-socket-client.py"
 LEAD = "ev_" + "0" * 32
+SAID = "0123456789abcdef"  # what a spool entry says, as its name carries it
 
 
 def message(number):
@@ -91,10 +92,16 @@ def test_a_tag_says_which_message_a_batchs_transmissions_name(events, tag):
     (f"{LEAD}.np.json", False, False),
     (f"{LEAD}{tag_for(1)}.json", True, True),
     (f"{LEAD}{tag_for(2)}.json.inflight.42.ab12", False, True),
+    (f"{LEAD}.np.{SAID}.json", False, False),
+    (f"{LEAD}{tag_for(1)}.{SAID}.json", True, True),
+    (f"{LEAD}{tag_for(2)}.{SAID}.json.inflight.42.ab12", False, True),
     # A name with no tag, or one outside the grammar, says nothing: it is read.
     (f"1-{LEAD}.batch", True, True),
     (f".1-{LEAD}.batch.42.tmp", True, True),
     (f"{LEAD}.json", True, True),
+    (f"{LEAD}.{SAID}.json", True, True),
+    (f"{LEAD}.np.{SAID[:-1]}.json", True, True),
+    (f"1-{LEAD}.np.{SAID}.batch", True, True),
     (f".{LEAD}.tmp", True, True),
     ("1-ev_x.np.batch", True, True),
     (f"1-{LEAD}.m{'0' * 29}ABC.batch", True, True),
@@ -102,7 +109,8 @@ def test_a_tag_says_which_message_a_batchs_transmissions_name(events, tag):
     (f"1-{LEAD}.np.json", True, True),
     (f"{LEAD}.np.batch", True, True),
 ], ids=["staged-none", "staged-this", "staged-other", "temp-none", "temp-other", "spool-none",
-        "spool-this", "claimed-other", "staged-untagged", "temp-untagged", "spool-untagged",
+        "spool-this", "claimed-other", "spool-said-none", "spool-said-this", "claimed-said-other",
+        "staged-untagged", "temp-untagged", "spool-untagged", "spool-said-untagged", "said-too-short", "staged-said",
         "older-temp", "lead-not-an-id", "upper-case-tag", "temp-without-pid", "staged-prefix-spool-suffix",
         "spool-prefix-staged-suffix"])
 def test_only_a_whole_tagged_name_sets_an_entry_aside(name, for_message_1, for_any):
@@ -133,7 +141,8 @@ def test_no_name_sets_aside_an_entry_the_receipt_checks_own_match_finds():
         for name, content in ((f"1-{LEAD}{tag}.batch", {"events": events}),
                               (f".1-{LEAD}{tag}.batch.7.tmp", {"events": events}),
                               (f"{LEAD}{tag}.json", spooled),
-                              (f"{LEAD}{tag}.json.inflight.7.ab", spooled)):
+                              (f"{LEAD}{tag}.{SAID}.json", spooled),
+                              (f"{LEAD}{tag}.{SAID}.json.inflight.7.ab", spooled)):
             parsed = json.loads(json.dumps(content))
             for number in range(1, 4):
                 if message_queries._queued_proof(parsed, message(number)):
@@ -156,8 +165,8 @@ def test_both_writers_name_their_batches_by_the_messages_named(tmp_path):
     assert re.fullmatch(r"\d+-ev_[0-9a-f]{32}\.batch", third), third
     other = spool_write(tmp_path, client["_finalize"]([tool_call()]), "database is locked").name
     proof = spool_write(tmp_path, client["_finalize"]([transmission(message(2))]), "database is locked").name
-    assert re.fullmatch(r"ev_[0-9a-f]{32}\.np\.json", other), other
-    assert re.fullmatch(rf"ev_[0-9a-f]{{32}}{re.escape(tag_for(2))}\.json", proof), proof
+    assert re.fullmatch(r"ev_[0-9a-f]{32}\.np\.[0-9a-f]{16}\.json", other), other
+    assert re.fullmatch(rf"ev_[0-9a-f]{{32}}{re.escape(tag_for(2))}\.[0-9a-f]{{16}}\.json", proof), proof
 
 
 def test_a_batch_nested_past_the_walk_is_written_under_a_name_that_says_nothing(tmp_path):
@@ -173,14 +182,19 @@ def test_a_batch_nested_past_the_walk_is_written_under_a_name_that_says_nothing(
     [name] = [path.name for path in staged.iterdir()]
     assert re.fullmatch(r"\d+-ev_[0-9a-f]{32}\.batch", name), name
     spooled = spool_write(tmp_path, client["_finalize"](events), "database is locked").name
-    assert re.fullmatch(r"ev_[0-9a-f]{32}\.json", spooled), spooled
+    assert re.fullmatch(r"ev_[0-9a-f]{32}\.[0-9a-f]{16}\.json", spooled), spooled
 
 
 def test_the_spool_door_reads_an_entry_under_its_tagged_name(tmp_path, monkeypatch):
     from claudlobby.commands import plane_maintenance
-    name = spool_write(tmp_path, [{**transmission(message(1)), "event_id": LEAD}], "database is locked").name
-    assert name == f"{LEAD}{tag_for(1)}.json"
+    written = spool_write(tmp_path, [{**transmission(message(1)), "event_id": LEAD}], "database is locked")
+    name, older = written.name, f"{LEAD}{tag_for(1)}.json"
+    assert re.fullmatch(rf"{LEAD}{re.escape(tag_for(1))}\.[0-9a-f]{{16}}\.json", name), name
+    written.with_name(older).write_bytes(written.read_bytes())
     monkeypatch.setattr(plane_maintenance, "_root", lambda _args: tmp_path)
-    shown = plane_maintenance.spool(SimpleNamespace(spool_action="inspect", name=name))
-    assert shown.data["name"] == name and shown.data["entry"]["event_ids"] == [LEAD]
+    for one in (name, older):
+        shown = plane_maintenance.spool(SimpleNamespace(spool_action="inspect", name=one))
+        assert shown.data["name"] == one and shown.data["entry"]["event_ids"] == [LEAD]
+        assert plane_maintenance._SPOOL_NAME.fullmatch(one)
+        assert plane_maintenance._QUARANTINED_NAME.fullmatch(one)
     assert plane_maintenance._QUARANTINED_NAME.fullmatch(f"1-{LEAD}.np.batch.42.json")

@@ -51,6 +51,13 @@ def register_subparsers(sub, argv=()) -> None:
 
     from . import lazy
 
+    update = sub.add_parser(
+        "update", allow_abbrev=False, help="Update local software and keep published settings",
+        description="Run the installed launcher on this computer to update software. "
+                    "Pending settings stay on disk. Use claudlobby config apply to review them.")
+    update.add_argument("--json", action="store_true", help="Print one result object")
+    update.set_defaults(func=lazy(".releases"), public_command="update")
+
     canary = sub.add_parser("canary", help="Run isolated offline runtime fixtures")
     actions = canary.add_subparsers(dest="canary_action", required=True)
     for action, help_text in (("up", "Create a new two-bot fixture with its own recorder"),
@@ -135,6 +142,9 @@ def register_subparsers(sub, argv=()) -> None:
     pb.add_argument("--startup-wait", type=int, metavar="SECONDS",
                     help="Wait 1–300 seconds for this selected late startup to become active; "
                          "read the brief once afterward (not available with --boot)")
+    pb.add_argument("--start", action="store_true",
+                    help="An answer of limited size for a fresh session: whole counts, the most urgent rows, and "
+                         "the command for each list that is cut (not with --boot or --usage-since)")
     pb.add_argument(
         "--boot",
         action="store_true",
@@ -267,7 +277,7 @@ def register_subparsers(sub, argv=()) -> None:
     pex = psub.add_parser(
         "expire",
         help="Attention expiry sweep: emit `expired` for assignments overdue"
-        " past the horizon (7d; a Lane-B fact through ingest, idempotent)")
+        " past the horizon (7d) with no task event in it (a Lane-B fact through ingest, idempotent)")
     pex.add_argument("--after-days", type=int, default=None,
                      help="Days an overdue assignment must be QUIET (no task"
                      " event) before it expires (default 7; 0 = anything overdue"

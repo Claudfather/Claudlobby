@@ -41,14 +41,14 @@ def _env(bot: Path | None) -> dict[str, str]:
 
 
 def _run(
-    bot: Path | None, payload: str, script: Path = HOOK
+    bot: Path | None, payload: str, script: Path = HOOK, **env: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(script)],
         input=payload,
         capture_output=True,
         text=True,
-        env=_env(bot),
+        env={**_env(bot), **env},
         timeout=30,
     )
 
@@ -172,9 +172,9 @@ os.unlink = unlink
 """
     python = shutil.which("python3", path="/usr/bin:/bin")
     stub.parent.mkdir()
-    # The hook runs `python3 -S -E -c PROGRAM RECORD`: the same, with the hold before it.
+    # The hook runs `python3 -I -S -c PROGRAM RECORD`: the same, with the hold before it.
     stub.write_text(
-        f'#!/bin/bash\nexec {python} -S -E -c {shlex.quote(hold)}"$4" "$5"\n'
+        f'#!/bin/bash\nexec {python} -I -S -c {shlex.quote(hold)}"$4" "$5"\n'
     )
     stub.chmod(0o755)
     env = {**_env(bot), "PATH": f"{stub.parent}:/usr/bin:/bin"}
@@ -309,3 +309,45 @@ def test_it_is_composed_for_stopfailure_and_stop():
             event,
             commands,
         )
+
+
+# --- with no room for a temporary file ------------------------------------------------
+
+
+@pytest.fixture
+def no_here_documents(tmp_path):
+    """Shell settings under which bash cannot make a here-document: no byte gets into a file, and BASH_COMPAT=5.0 makes
+    a here-document a temporary file, as in the bash 3.2 that macOS ships. The hook's Python is started with the limit
+    lifted, so that it can write its record."""
+    limit = tmp_path / "no-bytes"  # bash reads it before the script
+    limit.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    python = shutil.which("python3", path=_env(None)["PATH"])
+    shim = bindir / "python3"
+    shim.write_text(f'#!/bin/sh\nulimit -S -f "$(ulimit -H -f)"\nexec {shlex.quote(python)} "$@"\n')
+    shim.chmod(0o755)
+    env = {"PATH": f"{bindir}:{_env(None)['PATH']}", "BASH_ENV": str(limit), "BASH_COMPAT": "5.0"}
+    tried = subprocess.run(["bash", "-c", "read -r _ <<A\nx\nA"], env=env, capture_output=True, timeout=30)
+    assert tried.returncode != 0, "this bash still makes a here-document, so the test would show nothing"
+    return env
+
+
+def test_a_limit_is_recorded_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    done = _run(bot, LIMIT, **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert _record(bot) == LINE
+
+
+def test_a_refused_sign_in_is_recorded_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    done = _run(bot, _payload("StopFailure", error="authentication_failed"), **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert (bot / "data/.signed-out").is_file()
+
+
+def test_a_newer_turn_clears_the_record_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    _earlier_stop(bot)
+    _prompt(bot)
+    done = _run(bot, STOP, **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert not (bot / "data/.usage-limit").exists()

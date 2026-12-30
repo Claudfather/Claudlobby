@@ -41,7 +41,7 @@ from .team_from_choices import MAY_RAISE, Differs, as_made, card_of_lead, led_by
 
 #: The files of the team's bots that the change may touch. The last two only for the two that change places.
 FILES = (*TEAM_FILES, ".claude/skills", "tools")
-#: Lines of ``bot.conf`` that say nothing of what a bot may do: its file's digest and who leads. And for the two bots, also
+#: Lines of ``bot.conf`` that say nothing of what a bot may do: who leads. And for the two bots, also
 #: the first words and the place in the start order.
 _CONF = (b"export MANAGER_TMUX=", b"export MANAGER_TMUX_SOCKET=")
 _TRADED_CONF = (*_CONF, b"STARTUP_PROMPT=", b"BOOT_PRIORITY=")

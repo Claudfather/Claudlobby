@@ -6,8 +6,10 @@ The rules are read from records made by hand. The last tests run whole updates o
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -16,7 +18,7 @@ import pytest
 
 from claudlobby import git_update as updater, planned_restart
 from claudlobby import update_operation as operation, update_services as services
-from claudlobby.installation import bots_not_put_back
+from claudlobby.installation import SweepRoster, bots_not_put_back
 from claudlobby.supervision_runtime import RuntimeEvidenceError
 from claudlobby.update_services import NoTelegramToken, service_is_back
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
@@ -442,6 +444,63 @@ DAY = 24 * 3600
 ENDED = 1_800_000_000
 
 
+@pytest.mark.parametrize("route", ["published", "refused", "missing", "moving", "explicit", "retained", "old",
+                                   "explicit-missing-sender", "next-fleet", "next-fleet-refuses", "other-chat"])
+def test_only_a_published_host_sender_can_advance_the_reminder(tmp_path, monkeypatch, route):
+    from tests.test_git_update import CHAT, TELEGRAM_STUB, _alert_bot, _attempts
+
+    state = tmp_path / "state"
+    state.mkdir()
+    installation = SimpleNamespace(data_root=tmp_path, native=tmp_path / "native")
+    record = finished(bot("ada"))
+    monkeypatch.setattr(updater, "read_update", lambda installation: record)
+    monkeypatch.setattr(updater, "_epoch", lambda: ENDED + DAY)
+    bots = tmp_path / "local/acme/runtime/bots"
+    first = _alert_bot(bots, "alpha", CHAT)
+    (first / "refuses").touch()
+    _alert_bot(bots, "middle", CHAT)
+    last = _alert_bot(bots, "zeta", CHAT)
+    door = (state / "update-work" / ("quiet-" + REQUEST)) if route in ("retained", "old") else installation.native
+    door.mkdir(parents=True)
+    for script in ("lib-common.sh", "supervisor.sh", "cli-context.sh"):
+        shutil.copy2(Path(__file__).parents[1] / "claudlobby/_runtime_scripts" / script, door)
+    (door / "tg-post.sh").write_text(TELEGRAM_STUB)
+    if route.startswith("explicit"):
+        with (door / "lib-common.sh").open("a") as helper:
+            helper.write(f'\nFLEET_PULSE_ESCALATION_CHAT_ID={CHAT}\n')
+            if route == "explicit":
+                helper.write(f'FLEET_PULSE_ESCALATION_STATE_DIR="{last}"\n')
+    if route == "moving":
+        (door / "tg-post.sh").write_text(TELEGRAM_STUB.replace(
+            "|| exit 3", '|| { echo "{}" > "$CLAUDLOBBY_ROOT/state/config.json"; exit 3; }'))
+    if route == "old":
+        (door / "cli-context.sh").write_text("# previous alert door\n")
+    if door != installation.native:
+        record["notice_support"] = {name: updater._digest((door / name).read_bytes()) for name in updater._NOTICE_SUPPORT}
+        record["quiet_support"] = {"supervisor.sh": updater._digest((door / "supervisor.sh").read_bytes())}
+    generation = hashlib.sha256(b"{}").hexdigest()
+    (state / "config.json").write_text(json.dumps({"fingerprint": generation}))
+    names = ("alpha",) if route == "refused" else ("alpha", "zeta")
+    teams = {"acme": (bots.parent.parent, names)}
+    if route in ("next-fleet", "next-fleet-refuses", "other-chat"):
+        # A bot can inherit the fleet chat without having a channel of its own.
+        (bots / "alpha/bot.conf").write_text(f'TELEGRAM_GROUP_CHAT_ID="-10042"\nTELEGRAM_STATE_DIR="{first}"\n')
+        if route != "other-chat":
+            later = tmp_path / "local/birch"
+            last = _alert_bot(later / "runtime/bots", "sender", CHAT)
+            teams = {"acme": (bots.parent.parent, ("alpha",)), "birch": (later, ("sender",))}
+            if route == "next-fleet-refuses":
+                (last / "refuses").touch()
+    roster = None if route == "missing" else SweepRoster(generation, teams, {})
+    accepted = route in ("published", "retained", "explicit", "next-fleet", "other-chat")
+    assert updater.remind_unfinished(installation, roster=roster) == accepted
+    expected = [(CHAT, str(first))] if route in ("published", "refused", "moving", "retained") else []
+    if accepted or route == "next-fleet-refuses":
+        expected.append((CHAT, str(last)))
+    assert _attempts(installation) == expected
+    assert json.loads((state / "update-reminder.json").read_bytes())["at"] == ENDED + (DAY if accepted else 0)
+
+
 @pytest.fixture
 def reminded(tmp_path, monkeypatch):
     """An unfinished update, a clock to turn, and an alert door that notes what it posts, and when."""
@@ -449,7 +508,7 @@ def reminded(tmp_path, monkeypatch):
     case = SimpleNamespace(installation=SimpleNamespace(data_root=tmp_path, native=tmp_path), posted=[], now=ENDED,
                            record=finished(bot("ada")), answers="carrier_accepted")
 
-    def send(store, door, text):
+    def send(store, door, text, roster):
         if case.answers == "carrier_accepted":
             case.posted.append((case.now, text))
         return case.answers, "scan:bot:worker"
@@ -457,12 +516,14 @@ def reminded(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "_send_notice", send)
     monkeypatch.setattr(updater, "_epoch", lambda: case.now)
 
+    case.remind = lambda: updater.remind_unfinished(case.installation, roster=object())
+
     def pulses(until):
         """Two teams' pulses, five minutes apart each."""
         while case.now < until:
             case.now += 300
             for _team in ("acme", "birch"):
-                updater.remind_unfinished(case.installation)
+                case.remind()
     case.pulses = pulses
     return case
 
@@ -492,21 +553,21 @@ def test_two_pulses_in_one_minute_send_one_reminder(reminded, monkeypatch):
 
     def slow(*args):
         if not others:  # the other team's pulse comes while this one is still sending
-            others.append(updater.remind_unfinished(reminded.installation))
+            others.append(reminded.remind())
         return send(*args)
     monkeypatch.setattr(updater, "_send_notice", slow)
-    assert updater.remind_unfinished(reminded.installation) is True
+    assert reminded.remind() is True
     assert others == [False] and len(reminded.posted) == 1
 
 
 @pytest.mark.parametrize("answer", ["failed", "unconfigured"])
 def test_a_reminder_that_did_not_go_out_is_tried_again(reminded, answer):
     reminded.now, reminded.answers = ENDED + DAY, answer
-    assert updater.remind_unfinished(reminded.installation) is False
+    assert reminded.remind() is False
     mark = json.loads((reminded.installation.data_root / "state/update-reminder.json").read_text())
     assert mark["at"] == ENDED, "it never says that one was sent which was not"
     reminded.answers, reminded.now = "carrier_accepted", reminded.now + 300
-    assert updater.remind_unfinished(reminded.installation) is True and len(reminded.posted) == 1
+    assert reminded.remind() is True and len(reminded.posted) == 1
 
 
 def test_a_full_disk_sends_no_reminder_at_every_pulse(reminded, monkeypatch, capsys):
@@ -517,7 +578,7 @@ def test_a_full_disk_sends_no_reminder_at_every_pulse(reminded, monkeypatch, cap
         raise OSError(errno.ENOSPC, "No space left on device")
     with monkeypatch.context() as patch:
         patch.setattr(updater.os, "pwrite", full)
-        assert not any(updater.remind_unfinished(reminded.installation) for _pulse in range(3))
+        assert not any(reminded.remind() for _pulse in range(3))
     assert reminded.posted == []
     assert "no reminder was sent, because its mark cannot be written: OSError" in capsys.readouterr().err
     reminded.pulses(reminded.now + 600)
@@ -539,7 +600,7 @@ def test_whatever_leaves_an_update_unfinished_is_reminded_of(reminded, left):
         "stopped": ({**finished(), "phase": "git", "stage_error": {"stage": "git", "detail": "the merge refused"}},
                     "the merge refused")}[left]
     reminded.now += DAY
-    assert updater.remind_unfinished(reminded.installation) and said in reminded.posted[0][1]
+    assert reminded.remind() and said in reminded.posted[0][1]
 
 
 @pytest.mark.parametrize("quiet", ["at work", "never sent off", "finished", "no update"])
@@ -552,7 +613,7 @@ def test_no_reminder_of_an_update_that_nobody_was_told_of(reminded, quiet):
         reminded.record = {**finished(), "phase": "quiesce", "job_dispatch": None, "job_outcome": None}
     else:
         reminded.record = finished() if quiet == "finished" else None
-    assert updater.remind_unfinished(reminded.installation) is False and reminded.posted == []
+    assert reminded.remind() is False and reminded.posted == []
 
 
 def test_a_run_that_was_killed_is_reminded_of_from_its_last_sign(reminded, monkeypatch):

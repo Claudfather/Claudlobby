@@ -176,63 +176,26 @@ def _checkin_id(a) -> int:
     return _with_plane(a.root, fn)
 
 
-# The recipient a report was addressed to.
-_RECIPIENT_SQL = "SELECT recipient_alias FROM communications WHERE msg_id = ?"
-
-
 def _checkin_early(a) -> int:
     """`--checkin-early --fleet F --bot B`: the msg id, one per line and oldest
     first, of each report that brings manager B's check-in beat before its
-    minimum gap (#2842). A worker's report reaches its manager by one send,
-    made right after the report is recorded, and nothing sends it again when
-    that send is refused. A check-in that ran before the report cannot have
-    shown it. So a report counts when all of these hold:
-
-    - B has not acknowledged it: it is past B's newest `reports_acked` and is
-      terminal or has no known status (`unacked_rows`, the rule the brief's
-      list and the overview card share; a progress note never counts).
-    - It was addressed to B.
-    - It occurred after B's newest `checkin_triggered`. The beat stamps that
-      row once it has sent `/checkin`, and the check-in then reads B's
-      unacknowledged reports, so it has shown every report from before the
-      stamp: a report brings the beat early at most once.
-    - Its notice has no receipt on the plane (`DELIVERY_SQL`, the stdlib twin
-      of the delivery read the message doors use), and B has recorded a
-      receipt before (`RECEIPT_HISTORY_SQL`). When B never has, a missing
-      receipt proves nothing: a note on stderr, and no report counts.
+    minimum gap (#2842). Which reports those are is one rule, shared with the
+    digest of `task recheck`: `reports_without_receipt` in plane-readers.py.
+    The trigger the early beat records is newer than the report, so a report
+    brings the beat early at most once. When B has never recorded a receipt, a
+    missing one proves nothing: a note on stderr, and no report counts.
 
     This reads committed rows only: a receipt still queued for ingest is the
     caller's to rule out, before this read. Empty = none (rc 0); unreachable =
     rc 3, and a fleet the plane never saw is unreachable, as for `--events`."""
     def fn(pr, conn):
-        newest = pr.fleet_events(conn, a.fleet, bot=a.bot, event_type="checkin_triggered",
-                                 descending=True, limit=1)
-        entry = pr.bot_entry(conn, a.fleet, a.bot)
-        if entry is None:
-            return 0      # no identity for B, so nothing was addressed to it
-        ack = pr.newest_ack(conn, entry["uids"])
-        acked = ack["seq"] if ack else None
-        rows = pr.report_rows(conn, a.fleet, since=newest[0]["_occurred_at"] if newest else None,
-                              since_seq=acked)
-        want = f"bot:{a.fleet}/{a.bot}".lower()
-        mine = []
-        for row in pr.unacked_rows(rows, acked):
-            msg = row["plane_msg_id"]
-            to = conn.execute(_RECIPIENT_SQL, (msg,)).fetchone() if msg else None
-            if to and (to[0] or "").lower() == want:
-                mine.append(msg)
-        if not mine:
-            return 0
-        marks = ",".join("?" * len(mine))
-        received = {r[0]: r[4] for r in conn.execute(pr.DELIVERY_SQL.format(ph=marks), mine)}
-        missing = [m for m in mine if received.get(m) is None]
-        shown = [m for m in missing if conn.execute(pr.RECEIPT_HISTORY_SQL, (m,)).fetchone()[0]]
-        if len(shown) < len(missing):
+        shown, unproven = pr.reports_without_receipt(conn, a.fleet, a.bot)
+        if unproven:
             print(f"plane-lookup: no receipt has ever been recorded for {a.bot!r}, so a missing"
-                  f" receipt proves nothing: {len(missing) - len(shown)} report(s) do not bring"
+                  f" receipt proves nothing: {unproven} report(s) do not bring"
                   " the check-in early", file=sys.stderr)
-        for m in shown:
-            print(m)
+        for msg, _at in shown:
+            print(msg)
         return 0
     return _with_plane(a.root, fn)
 
@@ -354,15 +317,17 @@ def _checkin_quiet(a) -> int:
 
 def _escalated(a) -> int:
     """`--escalated --fleet F`: `<event_id> <task_id> <by> <occurred_at>
-    <question>` per OPEN escalation, oldest first, TAB-separated so a question
-    containing spaces survives the read; newlines are stripped for the same
-    reason. Empty = nothing escalated (rc 0); unreachable = rc 3."""
+    <waits> <question>` per OPEN escalation, oldest first, TAB-separated so a
+    question containing spaces survives the read; newlines are stripped for the
+    same reason. `waits` is 0 once a person answered the question or it was taken
+    back, else 1; it stands before the question, which can be empty. Empty =
+    nothing escalated (rc 0); unreachable = rc 3."""
     def fn(pr, conn):
-        for row in pr.escalated_rows(conn, a.fleet):
+        for row in pr.escalated_rows(conn, a.fleet, root=a.root):
             question = " ".join((row["question"] or "").split())
             by = " ".join((row["by"] or "-").split()) or "-"
-            print("\t".join((row["event_id"], row["task_id"], by,
-                             row["occurred_at"], question)))
+            print("\t".join((row["event_id"], row["task_id"], by, row["occurred_at"],
+                             "1" if row["waits"] else "0", question)))
         return 0
     return _with_plane(a.root, fn)
 

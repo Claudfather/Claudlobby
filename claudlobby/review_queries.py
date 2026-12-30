@@ -5,11 +5,13 @@ GitHub identity is shared across fleets. No missing role is inferred as reviewed
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import json
 import re
 import subprocess
 import sqlite3
+import sys
 import time
 from urllib.parse import urlsplit
 
@@ -504,20 +506,24 @@ def load_review_rows(conn: sqlite3.Connection, since: int) -> list[dict]:
         rows.append({"ts": ts, "actor": actor, "_fleet": fleet, "bot": bot,
                      "status": status, "pr_url": data.get("pr_url") or "",
                      "summary": data.get("summary") or "",
-                     "task_id": work_id or "", "assignment_id": assignment_id,
+                     "task_id": work_id or "", "assignment_id": assignment_id, "msg_id": msg_id,
                      "artifacts": artifacts, "content": content})
     return rows
 
 
 def _reviewer_reports(task: Task, reviewer_uid: str) -> list[tuple[TaskEvent, str]]:
-    """The reviewer's own reports on work it was given in this task, oldest first, as (event, words)."""
+    """The reviewer's own reports on work it was given in this task, oldest first, as (event, words).
+
+    ``task review --ends-task`` ends the reviewer's assignment with its verdict. A report that ends it in other
+    words, such as "done", says nothing about the commit and leaves the verdict before it standing.
+    """
     owned = {a.assignment_id for a in task.assignments if a.assignee_uid == reviewer_uid}
     events = {event.event_id: event for event in task.history}
     for assignment in task.assignments:
         events.update({event.event_id: event for event in assignment.history})
     reports = []
     for event in sorted(events.values(), key=lambda event: event.ingest_seq):
-        if event.event != "progress" or event.assignment_id not in owned:
+        if event.event not in ("progress", "completed") or event.assignment_id not in owned:
             continue
         # Only the task owner's own report counts, and it always names its sender. An event with no actor
         # comes from generic ingest, which a bot may call with any fields, so it is never a review.
@@ -527,13 +533,18 @@ def _reviewer_reports(task: Task, reviewer_uid: str) -> list[tuple[TaskEvent, st
             summary = json.loads(event.detail or "")["summary"]
         except (ValueError, KeyError, TypeError):
             continue
-        if isinstance(summary, str):
+        if isinstance(summary, str) and (event.event == "progress" or _JUDGED.match(summary)):
             reports.append((event, summary))
     return reports
 
 
 #: How a reviewer's report opens when it judges a commit, which it names in full.
 _JUDGED = re.compile(r"\s*(APPROVE|CHANGES) ([0-9a-f]{40,64})(?![0-9a-f])")
+
+
+def verdict_on(approve: bool, commit: str) -> str:
+    """The opening of a report that judges ``commit``, for ``_JUDGED`` to read."""
+    return f"{'APPROVE' if approve else 'CHANGES'} {commit.lower()}"
 
 
 def _naming(reports: list[tuple[TaskEvent, str]], commit: str) -> tuple[TaskEvent, str, str] | None:
@@ -545,27 +556,40 @@ def _naming(reports: list[tuple[TaskEvent, str]], commit: str) -> tuple[TaskEven
     return event, summary, judged[1].lower() if judged and judged[2] == commit else "unclear"
 
 
-def reviewer_report(task: Task, reviewer_uid: str, commit: str) -> tuple[TaskEvent, str, str] | None:
-    """The reviewer's newest report that names ``commit``, as (event, words, verdict), else None.
+def checkers(roles: Mapping[str, str | None]) -> frozenset[str]:
+    """The bots of a team that check its work, by id: those with the role ``reviewer``, whatever they are called.
+
+    ``roles`` has each bot's role in the team's committed settings. A bot called ``reviewer`` counts too when it
+    was given no role of its own, which reads as None in the file and as ``worker`` once that is loaded.
+    """
+    return frozenset(bot for bot, role in roles.items()
+                     if role == "reviewer" or (bot == "reviewer" and role in (None, "worker")))
+
+
+def review_of(task: Task, uids: Mapping[str, str], commit: str) -> tuple[str, TaskEvent, str, str] | None:
+    """What the team's checkers (``uids``, by id) say about ``commit``, as (bot, event, words, verdict), else None.
 
     A report counts only when its text holds the full commit id. The verdict is the first line's
-    ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``.
+    ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``. Each checker's newest report on the commit
+    stands. Of several the newest is told, but one that asks for changes always goes before the others.
     """
-    return _naming(_reviewer_reports(task, reviewer_uid), commit)
+    found = [(bot, *report) for bot, uid in uids.items() if (report := _naming(_reviewer_reports(task, uid), commit))]
+    return max([it for it in found if it[3] == "changes"] or found, key=lambda it: it[1].ingest_seq, default=None)
 
 
-def newest_review(task: Task, reviewer_uid: str) -> dict | None:
-    """The review recorded on a task, by the rule an approval card uses, or None when there is none.
+def newest_review(task: Task, uids: Mapping[str, str]) -> dict | None:
+    """The review recorded on a task, by the rule an approval card uses (``review_of``), or None when there is none.
 
-    The commit is the one the reviewer judged last. Nothing records which commit a task ended with, so the
+    The commit is the one a checker judged last. Nothing records which commit a task ended with, so the
     answer names it and never says that the finished work is what was reviewed.
     """
-    reports = _reviewer_reports(task, reviewer_uid)
-    judged = [found[2] for _, summary in reports if (found := _JUDGED.match(summary))]
+    judged = [(event.ingest_seq, found[2]) for uid in uids.values()
+              for event, summary in _reviewer_reports(task, uid) if (found := _JUDGED.match(summary))]
     if not judged:
         return None
-    event, _, verdict = _naming(reports, judged[-1])
-    return {"verdict": verdict, "at": event.occurred_at, "commit": judged[-1]}
+    commit = max(judged)[1]
+    bot, event, _, verdict = review_of(task, uids, commit)
+    return {"by": bot, "verdict": verdict, "at": event.occurred_at, "commit": commit}
 
 
 def plane_epoch(conn: sqlite3.Connection) -> str | None:
@@ -578,9 +602,11 @@ def plane_epoch(conn: sqlite3.Connection) -> str | None:
     return row[0] if row else None
 
 
-def _gh(args: list[str], *, timeout: float = 60) -> dict | list:
+def _gh(args: list[str], *, timeout: float = 60, partial: bool = False) -> dict | list:
+    """What gh prints, read as JSON. *partial* also takes what it prints when it fails: a GraphQL answer that lacks
+    something ends with 1 and still holds the rest."""
     proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
-    if proc.returncode:
+    if proc.returncode and not (partial and proc.stdout):
         raise RuntimeError(f"gh failed (rc={proc.returncode}): {proc.stderr.strip()}")
     return json.loads(proc.stdout)
 
@@ -601,16 +627,20 @@ _PR_LINK = re.compile(
     r"(?:/(?:files|changes|commits|checks)(?:/[0-9a-f]{40})?)?/?(?:[?#].*)?",
     re.ASCII | re.IGNORECASE)
 _PR_OUTCOME_BUDGET_S = 10
+_PRS_A_QUESTION = 250
 
 
-def _pr_outcome(url: str, timeout: float) -> str:
-    try:
-        payload = _gh(["pr", "view", url, "--json", "state,mergedAt"], timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError):
+def pr_key(url: str) -> str:
+    """One spelling for each PR. A link that names no GitHub PR stays as it is."""
+    match = _PR_LINK.fullmatch(url)
+    return match[1].lower() if match else url
+
+
+def _pr_outcome(found: object) -> str:
+    """The state of a PR as GitHub gives it: "unknown" for one that it can't find or that contradicts itself."""
+    if not isinstance(found, dict) or "mergedAt" not in found:
         return "unknown"
-    if not isinstance(payload, dict) or "mergedAt" not in payload:
-        return "unknown"
-    state, merged_at = payload.get("state"), payload["mergedAt"]
+    state, merged_at = found.get("state"), found["mergedAt"]
     if state == "MERGED" and parse_ts(merged_at) is not None:
         return "merged"
     if merged_at is None:
@@ -621,19 +651,51 @@ def _pr_outcome(url: str, timeout: float) -> str:
     return "unknown"
 
 
+def _ask_about_prs(links: list[str], timeout: float) -> list[str]:
+    """The state of each PR of *links*, `pr_key` spellings with one owner, from one question to GitHub."""
+    parts = []
+    for i, link in enumerate(links):
+        owner, name, _, number = link.split("/")[3:]
+        parts.append(f'p{i}:repository(owner:"{owner}",name:"{name}")'
+                     f"{{pullRequest(number:{number}){{state mergedAt}}}}")
+    try:
+        answer = _gh(["api", "graphql", "--hostname", "github.com", "-f", "query=query{" + " ".join(parts) + "}"],
+                     timeout=timeout, partial=True)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError):
+        answer = None
+
+    def held(value: object, name: str) -> object:
+        return value.get(name) if isinstance(value, dict) else None
+
+    return [_pr_outcome(held(held(held(answer, "data"), f"p{i}"), "pullRequest")) for i in range(len(links))]
+
+
 def fetch_pr_outcomes(urls: list[str]) -> list[dict]:
-    """Read each distinct PR once within one time budget for the whole task."""
+    """The state of each distinct PR, asked of GitHub within one time budget for all of them.
+
+    There is a question for each owner, since a bot can have another login for each and its `gh` refuses a call
+    that names several.
+    """
     deadline = time.monotonic() + _PR_OUTCOME_BUDGET_S
-    outcomes = {}
+    outcomes, owners = {}, {}
     for url in urls:
-        match = _PR_LINK.fullmatch(url)
-        key = match[1].lower() if match else url
-        if key in outcomes:
-            continue
-        remaining = deadline - time.monotonic()
-        state = _pr_outcome(key, remaining) if match and remaining > 0 else "unknown"
-        outcomes[key] = {"url": url, "state": state}
+        key = pr_key(url)
+        if key not in outcomes:
+            outcomes[key] = {"url": url, "state": "unknown"}
+            if _PR_LINK.fullmatch(key):
+                owners.setdefault(key.split("/")[3], []).append(key)
+    for keys in owners.values():
+        for start in range(0, len(keys), _PRS_A_QUESTION):
+            asked, remaining = keys[start:start + _PRS_A_QUESTION], deadline - time.monotonic()
+            if remaining > 0:
+                for key, state in zip(asked, _ask_about_prs(asked, remaining)):
+                    outcomes[key]["state"] = state
     return list(outcomes.values())
+
+
+#: What is read of each pull request: what its verdicts need, and who opened it, when, and
+#: whether it is still open.
+PR_READ_FIELDS = review_rules.PR_FIELDS + ",createdAt,state,author"
 
 
 def fetch_payloads(repo: str, *, pr: int | None, limit: int) -> list[dict]:
@@ -651,7 +713,7 @@ def fetch_payloads(repo: str, *, pr: int | None, limit: int) -> list[dict]:
     payloads = []
     for number in prs:
         payload = _gh(["pr", "view", str(number), "--repo", repo,
-                       "--json", review_rules.PR_FIELDS])
+                       "--json", PR_READ_FIELDS])
         if not isinstance(payload, dict) or review_rules.missing_payload_fields(payload):
             raise ValueError("GitHub PR payload is incomplete")
         if (type(payload["number"]) is not int or payload["number"] != number
@@ -666,10 +728,33 @@ def fetch_payloads(repo: str, *, pr: int | None, limit: int) -> list[dict]:
     return payloads
 
 
+# A bot's `gh pr create` leaves two rows (github_signature.py): what it was about to send, and the link
+# GitHub answered with. The first has the same digits as the ID the second names.
+OPENED_SQL = (
+    "SELECT lower(json_extract(sent.detail, '$.data.link')), made.subject_alias"
+    " FROM events sent INDEXED BY idx_events_kind_seq"
+    " JOIN events made ON made.event_id = 'ev_' || substr(json_extract(sent.detail, '$.data.id'), 4)"
+    " WHERE sent.kind = 'system' AND sent.ingest_seq >= ? AND sent.event = 'github_post_sent'"
+    " AND sent.detail_truncated = 0 AND made.event = 'github_post' AND made.detail_truncated = 0"
+    " AND json_extract(made.detail, '$.data.kind') = 'pr create'"
+)
+
+
+def opened_by(conn: sqlite3.Connection, payloads: list[dict], repo: str) -> dict[int, str]:
+    """The bots of this computer that opened these pull requests, by number (``bot:FLEET/NAME``), from the
+    record of their `gh pr create`. A number is missing when no record names it: a person opened it, or
+    another computer or tool did."""
+    created = min((parse_ts(payload.get("createdAt")) or 0 for payload in payloads), default=0)
+    since = first_ledger_row(conn, lambda written: (parse_ts(written) or 0) >= created - _CLOCK_SPARE_S)
+    numbers = {f"https://github.com/{repo}/pull/{payload['number']}".lower(): payload["number"] for payload in payloads}
+    return {numbers[link]: bot for link, bot in conn.execute(OPENED_SQL, (since,)) if link in numbers}
+
+
 def assess_payloads(conn: sqlite3.Connection, payloads: list[dict], repo: str) -> dict:
     """Join one GitHub read to one host-wide Plane snapshot and assess verdicts."""
     rows = load_review_rows(conn, first_answering_row(conn, payloads))
     epoch = plane_epoch(conn)
+    openers = opened_by(conn, payloads, repo)
     results = []
     attribution = []
     incomplete_attribution = False
@@ -694,6 +779,7 @@ def assess_payloads(conn: sqlite3.Connection, payloads: list[dict], repo: str) -
         for event in matches:
             if event["_event_id"] in verdict_ids:
                 methods[event["method"]] = methods.get(event["method"], 0) + 1
+        assessed["opened_by"] = openers.get(payload["number"])
         assessed["observed_attribution"] = {
             "complete": not unresolved,
             "unresolved_events": [list(event["_event_id"]) for event in unresolved],
@@ -717,3 +803,131 @@ def assess_payloads(conn: sqlite3.Connection, payloads: list[dict], repo: str) -
             "summary": review_rules.summary_line(results),
             "review_state": "actionable" if outcome == 1 else
                             "incomplete" if outcome == 3 or incomplete_attribution else "assessed"}
+
+
+# ----------------------------------------------------------------------
+# `task review`: one bot's verdict, posted, and the status that follows (#2188)
+# ----------------------------------------------------------------------
+
+#: The commit status `task review` sets. Any login with the right may set it, the reviewed bot's
+#: included, so only a person's own approval on GitHub is independent.
+STATUS_CONTEXT = "Team review"
+
+
+class NotAccepted(RuntimeError):
+    """GitHub, or the `gh` on PATH, did not take what was sent. ``status`` is the HTTP status gh named, and
+    ``final`` says that GitHub refused it, so the same again gets the same answer. An expired login (401) is not
+    that: the next run gets a fresh one."""
+
+    def __init__(self, why: str, status: int | None = None):
+        super().__init__(why)
+        self.status = status
+        self.final = status is not None and 400 <= status < 500 and status not in (401, 408, 429)
+
+
+def _post(endpoint: str, document: dict) -> dict:
+    """POST one JSON document with the `gh` on PATH: a bot's is the wrapper that signs and records a post.
+    What it says on standard error goes on to this command's. It has no time limit: a post that is given up on can
+    still arrive."""
+    try:
+        proc = subprocess.run(["gh", "api", "--method", "POST", endpoint, "--input", "-"],
+                              input=json.dumps(document), capture_output=True, text=True)
+    except OSError as exc:
+        raise NotAccepted(f"gh could not run ({type(exc).__name__})") from exc
+    if proc.stderr:
+        print(proc.stderr.rstrip(), file=sys.stderr)
+    if proc.returncode:
+        named = re.search(r"\(HTTP ([0-9]{3})\)", proc.stderr)
+        limited = "rate limit" in proc.stderr.lower()
+        raise NotAccepted(f"gh exit {proc.returncode}" + (f", HTTP {named[1]}" if named else ""),
+                          int(named[1]) if named and not limited else None)
+    try:
+        answer = json.loads(proc.stdout)
+    except ValueError:
+        answer = None
+    return answer if isinstance(answer, dict) else {}
+
+
+def review_text(bot: str, approve: bool, commit: str, body: str) -> str:
+    """A verdict as `task review` posts it. ``review_rules`` reads the first line."""
+    return (f"**[{bot}] [VERDICT] {'approve' if approve else 'request changes'}** — reviewed at {commit}\n\n"
+            f"A bot wrote this review. It is not a person's approval.\n\n{body.strip()}")
+
+
+def post_review(repo: str, number: int, commit: str, text: str) -> dict:
+    """Post a review as a comment, never as an approval: under a login of its own a bot's formal approval
+    could count as the one a repository asks a person for. Returns it as `gh pr view` gives a review, with its URL."""
+    answer = _post(f"repos/{repo}/pulls/{number}/reviews", {"event": "COMMENT", "commit_id": commit, "body": text})
+    url = answer.get("html_url")
+    if (verdict_url_key(url, repo, number) or ("",))[0] != "pullrequestreview":
+        raise NotAccepted("the answer names no review on this pull request")
+    user = answer.get("user")
+    return {"id": answer.get("node_id"), "url": url, "body": text, "submittedAt": answer.get("submitted_at"),
+            "author": user if isinstance(user, dict) else None}
+
+
+def set_status(repo: str, commit: str, state: str, description: str, url: str) -> None:
+    _post(f"repos/{repo}/statuses/{commit}",
+          {"state": state, "context": STATUS_CONTEXT, "description": description, "target_url": url})
+
+
+def posted_review(conn: sqlite3.Connection, payload: dict, caller: str, text: str) -> dict | None:
+    """The caller's newest verdict on the pull request, when it says what ``text`` says, else None.
+
+    The signer may have changed handles, closed a code block and added its signature, so both are read as it
+    leaves them. An older verdict that says the same no longer stands, so it is posted anew."""
+    from .github_signature import Mentions, signatures, with_signature
+    mentions = Mentions()
+
+    def words(body):
+        return with_signature(mentions(body), "").split()
+
+    def anothers(body):  # two teams may each have a bot of this name: the signature's record tells them apart
+        signers = [row[0] for mark in signatures(body) for row in conn.execute(
+            "SELECT subject_alias FROM events WHERE event_id = ? AND event = 'github_post'", ("ev_" + mark[1][3:],))]
+        return bool(signers) and caller not in signers
+
+    opens = f"**[{caller.rsplit('/', 1)[1]}] [VERDICT] ".lower()
+    mine = [review for review in payload["reviews"]
+            if (review.get("body") or "").lower().startswith(opens) and not anothers(review["body"])]
+    newest = max(mine, key=lambda review: review.get("submittedAt") or "", default=None)
+    return newest if newest and words(newest["body"]) == words(text) else None
+
+
+def filed_report(conn: sqlite3.Connection, payload: dict, caller: str, repo: str, url: str, *,
+                 assignment: str | None = None, ended: bool = False) -> dict | None:
+    """The caller's reviewed report that names this review, or None. With ``assignment`` only one on that assignment
+    counts, since an approval card doesn't see another, and with ``ended`` only one that completed it."""
+    key = verdict_url_key(url, repo, payload["number"])
+    return next((row for row in load_review_rows(conn, first_answering_row(conn, [payload])) if row["actor"] == caller
+                 and assignment in (None, row["assignment_id"]) and (not ended or row["status"] == "completed")
+                 and any(verdict_url_key(named, repo, payload["number"]) == key for named in row["artifacts"])), None)
+
+
+def _login(author) -> str:
+    """A GitHub login as every read spells it: an App is `app/NAME`, `NAME` or `NAME[bot]`."""
+    login = author.get("login") if isinstance(author, dict) else None
+    return re.sub(r"^app/|\[bot\]$", "", login or "").casefold()
+
+
+def author_known(assessed: dict, payload: dict, review: dict) -> bool:
+    """Whether somebody else than the reviewer is known to have opened the pull request: another bot by its
+    record, or another login than the one the review went out under."""
+    opened, posted = _login(payload.get("author")), _login(review.get("author"))
+    return assessed["opened_by"] is not None or bool(opened and posted and opened != posted)
+
+
+def team_status(assessed: dict, caller: str, commit: str, known: bool, name) -> tuple[str, str] | None:
+    """The state and the words of the status, from what `task reviews` resolves for this pull request.
+    ``name`` gives a bot's name. None when the caller's own approval is not resolved yet."""
+    blocking, own = assessed["blocking"], assessed["resolved"].get(caller)
+    if blocking:
+        who = caller if caller in blocking else blocking[0]
+        said = (f"{name(who)} (a bot) asked for changes" if who.startswith("bot:")
+                else "A review with no report on record asks for changes")
+        return "failure", said[:140]
+    if own is None or own["verdict"] != review_rules.APPROVE or own["anchor"] != commit:
+        return None
+    if known:
+        return "success", f"{name(caller)} (a bot) approved this commit"[:140]
+    return "pending", f"{name(caller)} (a bot) approved; who opened this isn't recorded"[:140]

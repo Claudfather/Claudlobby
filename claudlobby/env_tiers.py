@@ -137,7 +137,7 @@ def resolver_path(paths: Paths) -> Path:
 
 
 def read_tiers(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None
+    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
 ) -> list[EnvTier]:
     """The four tiers in runtime sourcing order, least specific first.
 
@@ -185,7 +185,7 @@ def read_tiers(
             capture_output=True,
             text=True,
             env=env,
-            timeout=_RESOLVER_TIMEOUT_S,
+            timeout=_RESOLVER_TIMEOUT_S if timeout is None else timeout,
             check=False,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -261,10 +261,12 @@ def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
 
 
 def resolve(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None
+    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
 ) -> dict[str, Resolution]:
-    """Every var the runtime would see for *bot_name*, and where it came from."""
-    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name))
+    """Every var the runtime would see for *bot_name*, and where it came from. *timeout* is the resolver's limit
+    in seconds, for a reader that cannot wait the usual one."""
+    limit = {} if timeout is None else {"timeout": timeout}
+    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name, **limit))
 
 
 #: The two parts of a bot in fleet.yaml that give it a value. They stand where
@@ -287,11 +289,12 @@ def with_fleet_yaml(levels: dict, bot_name: str, bot, paths: Paths) -> Cascade:
     found.files, found.levels = getattr(levels, "files", ()), levels
 
     def given(value: object) -> str:
-        text = str(value)  # as written, but for the one form bot.conf leaves for the shell to read
+        # As written, but for the one form bot.conf leaves for the shell to read. Nothing written is no text.
+        text = "" if value is None else str(value)
         return _resolve_anchor_tokens(text, _anchor_values(bot, paths)) if is_safe_anchored_path(text) else text
 
     own = [(name, YAML_ENV, given(value)) for name, value in (getattr(bot, "env", None) or {}).items()]
-    own += [(name, YAML_FILE, str(paths.fleet_config_dir / value))
+    own += [(name, YAML_FILE, str(paths.fleet_config_dir / value) if value else "")  # no path is no file
             for name, value in (getattr(bot, "secret_files", None) or {}).items()]
     for name, part, value in own:
         before = getattr(found.get(name), "assignments", ())

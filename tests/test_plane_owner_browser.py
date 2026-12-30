@@ -3,6 +3,7 @@
 Identities come from trusted test code and all authority is under a disposable root; this is not a
 Tailscale ingress test.
 """
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -15,6 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 from claudlobby.commands import owner_api_stdio as ssh
 from claudlobby.plane import owner_connected_actions_http as actions
 from claudlobby.plane import owner_connected_http as reads
+from claudlobby.plane import owner_key_window as keys
 from claudlobby.plane import owner_pairing_http as pairing
 from claudlobby.plane import owner_setup_http as setup
 from claudlobby.plane.owner_access import AccessUnavailable, OwnerAccess, SESSION_SECONDS, _digest
@@ -23,6 +25,7 @@ from claudlobby.plane.owner_source import bind_source
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
 from tests.connected_session import HOST, ISSUER, ORIGIN, OWNER, connect, pair
 from tests.package_fixtures import source_package
+from tests.test_key_window_doors import page_with
 from tests.test_plane_owner_connected_http import assertion
 from tests.test_plane_owner_workspace_http import http, token as link_assertion
 from tests.test_plane_two_fleets import _Sampler, _seed
@@ -47,7 +50,16 @@ STARTS = {
          "binding_generation", "expires_at"}),
     reads.PREFIX + "issue": ("brings that signed statement and opens the session",
         {"version", "state", "token", "expires_in", "read_profile", "session_context"}),
+    "/key/window.js": ("the program of the window that takes a key, the same for everybody", None),
+    "/key/window.css": ("its look, the same for everybody", None),
 }
+#: What answers whoever asks, and whatever they bring.
+FILES = {"/key/window.js", "/key/window.css"}
+#: The page that a pass opens, also where GitHub sends it back to, and what it asks: the computer's own, so no other page's
+#: program is told how to ask.
+WINDOW = {keys.OPEN_PATH, keys.WINDOW_PATH, keys.RETURN_PATH, *FILES}
+#: That page without a window: all that someone without a pass is shown.
+CLOSED_PAGE = page_with()
 TASK = "wi_" + "a" * 32
 FLEET, ACTOR = "fleet_" + "1" * 32, "actor_" + "1" * 32
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -84,7 +96,7 @@ def addresses(app):
         if address.endswith("/"):
             found.update({address + name: method for name, method in beneath[address].items()})
         else:
-            found[address] = "GET" if address == ALIVE else "POST"
+            found[address] = "GET" if address in {ALIVE, keys.RETURN_PATH, *FILES} else "POST"
     return found
 
 
@@ -118,7 +130,7 @@ def sessions(store):
 def assert_refused(answer, *asked):
     assert answer.status_code in {400, 403, 404, 405}, (*asked, answer.status_code, answer.text)
     assert "set-cookie" not in answer.headers and "location" not in answer.headers, asked
-    if answer.content:
+    if answer.content and answer.text != CLOSED_PAGE:
         assert answer.json() in ({"state": "denied"}, {"state": "invalid_request"},
             {"state": "denied", "effect": "not_started"},
             {"state": "denied", "remediation": "A current owner read session is required."}), (*asked, answer.text)
@@ -134,7 +146,7 @@ def test_no_address_serves_the_paired_person_without_a_session(paired, mode, key
     assert STARTS.keys() <= everywhere.keys()
     # The website's own addresses start a connection only where it is configured, and only for a
     # request that brings no key. A person who is already paired cannot ask to pair.
-    starts = STARTS.keys() - {pairing.PATH} if mode == "workspace" and not key else {ALIVE}
+    starts = {ALIVE} if mode != "workspace" else {ALIVE, *FILES} if key else STARTS.keys() - {pairing.PATH}
     with TestClient(app, base_url=HOST, headers={**WEBSITE, **key}) as client:
         for address, own in everywhere.items():
             if address in starts:
@@ -155,7 +167,7 @@ def test_a_preflight_says_how_to_ask_and_nothing_else(paired, mode):
     store, apps = paired
     before = store.path.read_bytes()
     everywhere = {address: method for each in apps.values() for address, method in addresses(each).items()}
-    refused = {pairing.PATH, *(actions.PREFIX + name for name in actions._NOT_CARRIED)}
+    refused = {pairing.PATH, *WINDOW, *(actions.PREFIX + name for name in actions._NOT_CARRIED)}
     with TestClient(apps[mode], base_url=HOST, headers={"Origin": ORIGIN}) as client:
         for address, own in everywhere.items():
             if address == ALIVE:
@@ -234,7 +246,7 @@ def test_the_ssh_carrier_sends_only_the_start_of_a_connection_without_a_session(
         else:
             with pytest.raises(ValueError, match="invalid owner token"):
                 ssh.operation_request(operation, payload, None, None)
-    assert sent == STARTS.keys() - {ALIVE, WORKSPACE + "link"}  # It doesn't carry that question yet.
+    assert sent == STARTS.keys() - {ALIVE, *FILES, WORKSPACE + "link"}  # It doesn't carry that question yet.
 
 
 @pytest.mark.parametrize("mode", ["workspace", "pairing", "neither"])
@@ -257,7 +269,7 @@ def test_removed_addresses_and_the_old_cookie_get_the_refusal_of_any_unknown_add
                     assert (answer.status_code, answer.content, answer.headers) == (
                         unknown.status_code, unknown.content, unknown.headers), (method, path)
         for address, method in addresses(apps[mode]).items():
-            if address != ALIVE:
+            if address not in {ALIVE, *FILES}:
                 answer = client.request(method, address, content=b"{}", headers={**OLD_PAGE, "Origin": ORIGIN})
                 assert_refused(answer, method, address)
     assert store.path.read_bytes() == before
@@ -306,6 +318,23 @@ def test_owner_line_opens_no_private_route(paired):
     assert client.get("/owner").status_code == 200
     for path in ["/", "/api/tasks", "/owner/", "/owner.html"]:
         assert client.get(path, follow_redirects=False).status_code == 403
+
+
+def test_the_window_s_program_and_look_are_the_same_for_everybody(paired):
+    """Nobody is asked who they are, and nothing of the computer or of the person is in them."""
+    async def nobody(_scope):
+        pytest.fail("a file does not ask who is there")
+
+    store, _ = paired
+    client = TestClient(app_for(store.root, configured="workspace", verify=nobody), base_url=HOST)
+    for address in sorted(FILES):
+        stands = (Path(keys.__file__).parent / "key_window" / address.rpartition("/")[2]).read_bytes()
+        for headers in ({}, OLD_PAGE, {"Authorization": "Bearer " + OLD_TOKEN}):
+            answer = client.get(address, headers=headers)
+            assert (answer.status_code, answer.content) == (200, stands), address
+            assert "set-cookie" not in answer.headers and answer.headers["cache-control"] == "no-store"
+        assert_refused(client.get(address + "?next=/"), address)
+        assert_refused(client.get(address, headers={"Host": "other.example.test"}), address)
 
 
 def test_a_websocket_is_closed(paired):

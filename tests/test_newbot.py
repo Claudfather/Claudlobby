@@ -624,10 +624,10 @@ def test_bot_create_json_requires_complete_flags_and_only_authors_source(
     preview = json.loads(capsys.readouterr().out)
     assert preview["schema_version"] == 1 and preview["data"]["written"] is False
     assert (tmp_path / "fleet.yaml").read_text() == FLEET_WITH_BOTS
-    assert main(base + ["--name", "newbie", "--expertise", "orchestration",
+    assert main(base + ["--name", "newbie", "--expertise", "orchestration", "--connectors", "github,neon",
                         "--yes"]) == 0
     created = json.loads(capsys.readouterr().out)
-    assert created["data"]["written"] is True
+    assert created["data"]["written"] is True and "      connectors: [github, neon]\n" in created["data"]["stanza"]
     assert "newbie:" in (tmp_path / "fleet.yaml").read_text()
     assert not (tmp_path / "runtime" / "bots" / "newbie").exists()
     assert "telegram:" not in created["data"]["stanza"]

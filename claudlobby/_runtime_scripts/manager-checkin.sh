@@ -7,7 +7,7 @@
 #   not to wake is not a failure. rc 2 is the ONE refusal: a malformed call.
 #
 # ARMING is enrollment, not a flag: `defaults.jobs.manager-checkin.enroll: true`
-# in fleet.yaml, then claudlobby host update apply. The PER-BOT gate is the
+# in fleet.yaml, then claudlobby config apply. The PER-BOT gate is the
 # composed `checkin` skill (a copy, its SKILL.md translated for the bot's
 # agent CLI, #3312) -- that excludes a worker and an
 # opted-out manager outright (bot_is_manager is false for the worker; the
@@ -167,17 +167,17 @@ ck_trigger_pending() {
 # ck_early <bot_id> -- rc 0 when this beat comes before its minimum gap
 # (#2842). A worker's report reaches its manager by one send, made right after
 # the report is recorded, and nothing sends it again when that send is refused
-# (its box holding text, a menu open, its session missing). So the gap gives way
+# (text in its box, a menu, an unreadable pane, no session). So the gap gives way
 # when the Plane holds a report addressed to this manager that it has not
 # acknowledged, recorded after its newest checkin_triggered, whose notice has
 # no receipt: plane-lookup.py --checkin-early names each one. The trigger this
 # beat records is newer than the report, so a report brings the beat early
 # only once and the next tick waits its gap. The rest of the beat is the same
-# for an early one: the second busy check, then one send, which a held box or
-# an open menu refuses. A receipt the queue scan saw still queued for ingest
-# holds the beat to its gap, and so does a read that cannot answer. CK_EARLY
-# names the first such report, CK_EARLY_N counts them, CK_EARLY_NOTE says why
-# the gap held.
+# for an early one: the second busy check, then one send, which a held box, an
+# open menu or an unreadable pane refuses. A receipt the queue scan saw still
+# queued for ingest holds the beat to its gap, and so does a read that cannot
+# answer. CK_EARLY names the first such report, CK_EARLY_N counts them,
+# CK_EARLY_NOTE says why the gap held.
 ck_early() {
     local line rc
     CK_EARLY="" CK_EARLY_N=0 CK_EARLY_NOTE=""

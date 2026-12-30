@@ -8,7 +8,7 @@ One folder for each outside service a bot can use:
 | `guide.md` | What the bot reads under `## Integrations`, with no header. Sign-in, the few calls it makes, the traps, what a failure looks like, when to use something else |
 | anything else | A file only this service uses, such as `vercel/vercel_preview_gate.sh` |
 
-A bot equips a service in `fleet.yaml`. `mcp: [notion]` wires the server, and brings the guide and all the keys with it. `integrations: [vercel]` gives the guide and the keys the guide needs, and wires no server.
+A bot gets a service through `connectors:` in `fleet.yaml`: `connectors: [notion, vercel]`. It brings what the folder has: the server, the guide and their keys. `notion: {server: false}` leaves the server out, and brings the guide and the keys the guide needs. [More on the list](../../documentation/fleet-yaml-schema.md#botsnameconnectors).
 
 ## connector.yaml
 
@@ -94,7 +94,7 @@ A server with a `command` starts through `connector-launch.py`, which the compos
 2. An npx or uvx server runs from its installed copy, one for each pin and date, under `state/mcp/`. Without a copy it starts through npx or uvx as of the same day, which leaves an extra process running beside it, and that is recorded.
 3. The launcher replaces itself with the server.
 
-An update installs the copies its version needs, a daily job does it again, and `claudlobby --fleet <fleet> host cache warm` does it now. `host doctor`'s `mcp-launch` line names each server without a copy, and why. `not installed` and `its Python is gone`: run that command. `not an exact version pin`: pin it. `the copy has no '<command>' command`: correct the server's `args`. The other reasons have no fix, and the server keeps starting through npx. [The launcher's options](../../documentation/runtime-script-reference.md)
+`claudlobby host update apply` and a first start install the copies that they need, a daily job does it again, and `claudlobby --fleet <fleet> host cache warm` does it now. `claudlobby config apply` installs none, so when you add a service, run `host cache warm` before it. `host doctor`'s `mcp-launch` line names each server without a copy, and why. `not installed` and `its Python is gone`: run that command. `not an exact version pin`: pin it. `the copy has no '<command>' command`: correct the server's `args`. The other reasons have no fix, and the server keeps starting through npx. [The launcher's options](../../documentation/runtime-script-reference.md)
 
 ## A fleet's own service
 

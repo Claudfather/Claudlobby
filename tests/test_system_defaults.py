@@ -937,7 +937,7 @@ class TestSystemYamlStructure:
             assert name in d["jobs"], f"{name} missing from defaults.jobs"
 
     # host.jobs are host-global singletons, enrolled once by setup-system under
-    # a fixed claudlobby-<name> identity, all daily/persistent with 10-min
+    # a fixed claudlobby-<name> identity, the daily ones persistent with 10-min
     # jitter. claude-update stages the Claude binary (semantics of the retired
     # self-generating installer); notify-behind is the F5 source-currency nudge
     # (read-only — the auto-pull is a decoupled opt-in follow-up).
@@ -946,7 +946,6 @@ class TestSystemYamlStructure:
         [
             ("claude-update", "update-claude-code.sh", "*-*-* 04:00:00"),
             ("notify-behind", "notify-behind.sh", "*-*-* 08:00:00"),
-            ("disk-monitor", "disk-monitor.sh", "*-*-* 05:00:00"),
             ("fleet-memory-check", "fleet-memory-check.sh", "*-*-* 05:30:00"),
             (
                 "orphan-browser-reaper",
@@ -1175,7 +1174,6 @@ class TestComposeHostTimers:
         [
             ("claude-update", "update-claude-code.sh", "*-*-* 04:00:00"),
             ("notify-behind", "notify-behind.sh", "*-*-* 08:00:00"),
-            ("disk-monitor", "disk-monitor.sh", "*-*-* 05:00:00"),
             ("fleet-memory-check", "fleet-memory-check.sh", "*-*-* 05:30:00"),
             (
                 "orphan-browser-reaper",

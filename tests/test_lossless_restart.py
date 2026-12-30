@@ -16,6 +16,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import constructed_env, read_fleet_events
+from tests.test_plane_events_door import _serving
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB_COMMON = REPO_ROOT / "claudlobby/_runtime_scripts" / "lib-common.sh"
 START_BOT = REPO_ROOT / "claudlobby/_runtime_scripts" / "start-bot.sh"
@@ -29,6 +32,11 @@ def _run(snippet: str, *args: str) -> tuple[str, int]:
         text=True,
     )
     return proc.stdout.strip(), proc.returncode
+
+
+def _enabled(plugin: str = "someplugin", **marketplaces) -> str:
+    """A bot's own settings, as the composer writes them: each plugin by its name and its marketplace."""
+    return json.dumps({"enabledPlugins": {f"{plugin}@{name}": on for name, on in marketplaces.items()}})
 
 
 def _iso(dt: datetime) -> str:
@@ -49,7 +57,7 @@ def _session_md(tmp_path: Path, name: str, last_updated: str | None) -> Path:
 def _startup_block(tmp_path: Path, bot: Path, account: Path, *, mode: str, command: str,
                    session_id: str = "00000000-0000-4000-8000-000000000000", cli=None):
     """Run start-bot.sh from the bridge-readiness wait up to the idle mark, what a
-    session receives once its channel is up; return (payloads, log text, events).
+    session receives once its channel is up; return (payloads, log text, events), an event as its type and its fields.
     The CLI the resume gate asks is ``cli`` alone, never the caller's own."""
     sends, log, errors, events = (tmp_path / name for name in ("sends", "startup.log", "errors", "events"))
     source = START_BOT.read_text()
@@ -62,7 +70,7 @@ trap 'printf "ERR\n" >> "$ERRORS"' ERR
 pane_send_verified() { printf '%s\0' "$3" >> "$SENDS"; }
 inject_stamp() { printf stamp; }
 boot_send_settled() { :; }
-emit_fleet_event() { printf '%s\n' "$1" >> "$EVENTS"; }
+emit_fleet_event() { printf '["%s", %s]\n' "$1" "$3" >> "$EVENTS"; }
 ''' + block
     env = {**os.environ, "BOT_DIR": str(bot), "TMUX_SOCKET": "private", "TMUX_SESSION": "worker",
            "LOG": str(log), "_PANE_READY_TICKS_BOOT": "1", "_native_mode": mode,
@@ -78,7 +86,8 @@ emit_fleet_event() { printf '%s\n' "$1" >> "$EVENTS"; }
     assert result.returncode == 0, result.stderr
     assert not errors.exists(), result.stderr
     payloads = sends.read_bytes().decode().rstrip("\0").split("\0") if sends.exists() else []
-    return payloads, (log.read_text() if log.exists() else ""), (events.read_text() if events.exists() else "")
+    recorded = [tuple(json.loads(line)) for line in events.read_text().splitlines()] if events.exists() else []
+    return payloads, (log.read_text() if log.exists() else ""), recorded
 
 
 class TestNativeStartup:
@@ -126,19 +135,25 @@ emit_fleet_event() { :; }
         assert output.split("\t")[0] == ("payload" if complete else "partial")
 
 
-    @pytest.mark.parametrize("mode, handoff, command, sent, line", [
-        ("fresh", "recent", "/claudna:session resume --auto", True, "RESUME — injecting resume command [available; fresh session]"),
-        ("fresh", "legacy", "/claudna:session resume --auto", True, "RESUME — injecting"),
-        ("fresh", "garbled", "/claudna:session resume --auto", True, "RESUME — injecting"),
-        ("fresh", "stale", "/claudna:session resume --auto", False, "RESUME SKIP — fresh session; handoff older than 86400s"),
-        ("fresh", "absent", "/claudna:session resume --auto", False, None),
-        ("fresh", "recent", "", False, "RESUME SKIP — fresh session and handoff, but no resume command [no-command]"),
-        ("fresh", "recent", "/absent:session resume --auto", False, "[provider-absent:absent]"),
-        ("resume", "recent", "/claudna:session resume --auto", False, "NATIVE RESUME"),
+    @pytest.mark.parametrize("mode, handoff, command, sent, line, reason", [
+        ("fresh", "recent", "/claudna:session resume --auto", True,
+         "RESUME — injecting resume command [available; fresh session]", None),
+        ("fresh", "legacy", "/claudna:session resume --auto", True, "RESUME — injecting", None),
+        ("fresh", "garbled", "/claudna:session resume --auto", True, "RESUME — injecting", None),
+        ("fresh", "stale", "/claudna:session resume --auto", False,
+         "RESUME SKIP — fresh session; handoff older than 86400s", "too_old"),
+        ("fresh", "absent", "/claudna:session resume --auto", False, None, None),
+        ("fresh", "recent", "", False,
+         "RESUME SKIP — fresh session and handoff, but no resume command [no-command]", "no-command"),
+        ("fresh", "recent", "/absent:session resume --auto", False, "[provider-absent:absent]",
+         "provider-absent:absent"),
+        ("resume", "recent", "/claudna:session resume --auto", False, "NATIVE RESUME", None),
+        ("resume", "stale", "/claudna:session resume --auto", False, "NATIVE RESUME", None),
     ])
     def test_a_fresh_session_resumes_from_its_saved_handoff_before_startup(
-            self, tmp_path, mode, handoff, command, sent, line):
-        """#2696: the resume command precedes the authored startup only in a fresh session."""
+            self, tmp_path, mode, handoff, command, sent, line, reason):
+        """#2696: the resume command precedes the authored startup only in a fresh session. #1638: a saved handoff
+        that the new session isn't told to read is one event, with the reason; no handoff at all is none."""
         bot, account = tmp_path / "bot", tmp_path / "account"
         (bot / ".claude").mkdir(parents=True)
         (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
@@ -156,8 +171,24 @@ emit_fleet_event() { :; }
         startup = ["set +H; Authored startup."] if mode == "fresh" else []
         assert payloads == ([command] if sent else []) + startup
         assert (line in text) if line else "RESUME" not in text
-        skipped = handoff == "recent" and mode == "fresh" and not sent
-        assert events == ("resume_skipped\n" if skipped else "")
+        assert [(kind, fields["reason"], fields["handoff"]) for kind, fields in events] == (
+            [("resume_skipped", reason, str(checkpoint))] if reason else [])
+
+    @pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+    def test_a_fresh_start_types_no_command_of_a_plugin_that_the_bot_has_off(self, tmp_path, on):
+        """The authored startup still goes in, and the record says why the handoff was not read."""
+        bot, account = tmp_path / "bot", tmp_path / "account"
+        (bot / ".claude").mkdir(parents=True)
+        (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
+        (bot / ".claude/settings.local.json").write_text(_enabled("claudna", Claudfather=on))
+        checkpoint = bot / ".claude/session.md"
+        checkpoint.write_text(f"---\nlast_updated: {_iso(datetime.now(timezone.utc))}\n---\ncontext\n")
+        command = "/claudna:session resume --auto"
+        payloads, text, events = _startup_block(tmp_path, bot, account, mode="fresh", command=command)
+        assert payloads == ([command] if on else []) + ["set +H; Authored startup."]
+        assert ("[available; fresh session]" if on else "no resume command [plugin-off:claudna]") in text
+        assert events == ([] if on else [
+            ("resume_skipped", {"reason": "plugin-off:claudna", "handoff": str(checkpoint)})])
 
     @pytest.mark.parametrize("own, legacy, named, sent, line", [
         pytest.param("recent", "stale", True, True, "RESUME — injecting resume command [available; fresh session]",
@@ -191,10 +222,66 @@ emit_fleet_event() { :; }
             path.write_text(f"---\nlast_updated: {_iso(ages[age])}\n---\ncontext\n")
         command = "/claudna:session resume --auto"
         launching = fresh if named else "11111111-1111-4111-8111-111111111111"
-        payloads, text, _ = _startup_block(tmp_path, bot, account, mode="fresh", command=command,
-                                           session_id=launching, cli=test_cli)
+        payloads, text, events = _startup_block(tmp_path, bot, account, mode="fresh", command=command,
+                                                session_id=launching, cli=test_cli)
         assert payloads == ([command] if sent else []) + ["set +H; Authored startup."]
         assert line in text
+        judged = handoff_file.session_owned(bot, replaced) if named else bot / ".claude/session.md"
+        assert [fields["handoff"] for _, fields in events] == ([] if sent else [str(judged)])
+
+    @pytest.mark.parametrize("saved", [True, False], ids=["session-md", "no-session-md"])
+    def test_a_start_that_was_not_told_which_handoff_to_judge_says_so_in_its_log(self, tmp_path, saved):
+        """It judges .claude/session.md then. The event names that file for a session without one of its own too, and
+        with no file there is no event, so only the log tells."""
+        bot, account, cli = tmp_path / "bot", tmp_path / "account", tmp_path / "cli"
+        (bot / ".claude").mkdir(parents=True)
+        (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
+        cli.write_text("#!/bin/sh\necho 'why there is no answer' >&2\nexit 3\n")
+        cli.chmod(0o755)
+        checkpoint = bot / ".claude/session.md"
+        if saved:
+            checkpoint.write_text(f"---\nlast_updated: {_iso(datetime.now(timezone.utc))}\n---\ncontext\n")
+        command = "/claudna:session resume --auto"
+        payloads, text, events = _startup_block(tmp_path, bot, account, mode="fresh", command=command, cli=cli)
+        assert (payloads, events) == (([command] if saved else []) + ["set +H; Authored startup."], [])
+        assert text.splitlines()[:2] == [
+            "why there is no answer",
+            f"handoff_files: no answer from _handoff-files resume; reading {checkpoint} alone"]
+
+    @pytest.mark.parametrize("age, command, reason", [
+        pytest.param(timedelta(days=2), "/claudna:session resume --auto", "too_old", id="too-old"),
+        pytest.param(timedelta(0), '/ab"sent:session', 'provider-absent:ab"sent', id="no-command"),
+    ])
+    def test_a_quote_or_a_backslash_in_what_an_event_names_does_not_spoil_it(self, tmp_path, age, command, reason):
+        bot, account = tmp_path / 'a "quoted" and back\\slashed folder' / "bot", tmp_path / "account"
+        (bot / ".claude").mkdir(parents=True)
+        (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
+        checkpoint = bot / ".claude/session.md"
+        checkpoint.write_text(f"---\nlast_updated: {_iso(datetime.now(timezone.utc) - age)}\n---\ncontext\n")
+        _, _, events = _startup_block(tmp_path, bot, account, mode="fresh", command=command)
+        assert [(kind, fields["reason"], fields["handoff"]) for kind, fields in events] == [
+            ("resume_skipped", reason, str(checkpoint))]
+
+    def test_a_handoff_that_is_too_old_is_on_the_record_with_its_age_and_the_limit(self, tmp_path, scratch_plane_env):
+        """#1638: a manager reads there why a bot started with nothing. The limit is the one in force, whichever way
+        its number was written."""
+        bot = tmp_path / "local/f/runtime/bots/worker"
+        (bot / ".claude").mkdir(parents=True)
+        checkpoint = bot / ".claude/session.md"
+        saved = datetime.now(timezone.utc) - timedelta(hours=1)
+        checkpoint.write_text(f"---\nlast_updated: {_iso(saved)}\n---\ncontext\n")
+        with _serving(tmp_path, scratch_plane_env) as socket:
+            env = constructed_env(**scratch_plane_env(tmp_path, socket=socket), FLEET_NAME="f", BOT_ID="worker",
+                                  BOT_DIR=bot, LOG=tmp_path / "startup.log", RESUME_MAX_AGE_S="0600")
+            result = subprocess.run(
+                ["/bin/bash", "-c", '. "$1"; set -Eeuo pipefail; fresh_session_resume fresh "$BOT_DIR" private worker'
+                 ' "$LOG" 1', "_", str(LIB_COMMON)], env=env, capture_output=True, text=True, timeout=60)
+        assert (result.returncode, result.stderr) == (0, "")
+        [event] = [json.loads(line) for line in read_fleet_events(tmp_path).splitlines()]
+        age = event["data"].pop("age_s")
+        assert (event["type"], event["source"], event["bot"], event["data"]) == (
+            "resume_skipped", "startup", "worker", {"reason": "too_old", "handoff": str(checkpoint), "limit_s": 600})
+        assert 3600 <= age < 3600 + 60
 
 
 class TestIsoToEpoch:
@@ -266,6 +353,8 @@ class TestSessionResumeCapability:
     session its context silently, which is the failure this closes.
     """
 
+    _COMMAND = "/someplugin:session resume --auto"
+
     def _status(self, cmd: str, bot_dir: str = "", config_dir: str | None = None):
         pre = f'export CLAUDE_CONFIG_DIR="{config_dir}"; ' if config_dir else ""
         return _run(f'{pre}session_command_status "$2" "$3"', cmd, bot_dir)
@@ -307,6 +396,78 @@ class TestSessionResumeCapability:
         (bot / ".claude" / "skills" / "mysession").mkdir(parents=True)
         out, rc = self._status("/mysession", str(bot), config_dir=cfg)
         assert (out, rc) == ("available", 0)
+
+    @pytest.mark.parametrize("command, held, settings, answer", [
+        pytest.param(_COMMAND, "One", _enabled(One=False), ("plugin-off:someplugin", 1), id="off"),
+        pytest.param(_COMMAND, "One", _enabled(One=True), ("available", 0), id="on"),
+        pytest.param(_COMMAND, "", _enabled(One=False), ("provider-absent:someplugin", 1), id="no-folder"),
+        pytest.param(_COMMAND, "One", None, ("available", 0), id="no-settings-file"),
+        pytest.param(_COMMAND, "One", _enabled(One=False) + " {", ("available", 0), id="broken-settings-file"),
+        pytest.param(_COMMAND, "One", "{}", ("available", 0), id="no-plugin-named"),
+        pytest.param(_COMMAND, "One", _enabled(One=False).replace("some", "awesome"), ("available", 0),
+                     id="another-plugin-off"),
+        pytest.param(_COMMAND, "One", _enabled(One="false"), ("available", 0), id="no-clear-off"),
+        pytest.param(_COMMAND, "One Two", _enabled(One=False, Two=True), ("available", 0), id="one-of-two-on"),
+        pytest.param(_COMMAND, "One Two", _enabled(One=False, Two=False), ("plugin-off:someplugin", 1),
+                     id="two-off"),
+        pytest.param(_COMMAND, "One Two", _enabled(One=False), ("available", 0), id="one-of-two-not-named"),
+        pytest.param("/somebareskill --auto", "One", _enabled(One=False), ("unverifiable", 0), id="no-plugin"),
+    ])
+    def test_a_plugin_that_the_bots_own_settings_turn_off_is_not_there(
+            self, tmp_path, command, held, settings, answer):
+        """Its folder is in the profile, but this bot's session doesn't load it. The command names the plugin
+        alone, the settings its marketplace too: one that is on, or that they don't name, is enough."""
+        cfg = self._plugin_home(tmp_path, None)
+        for marketplace in held.split():
+            (Path(cfg) / "plugins/cache" / marketplace / "someplugin").mkdir(parents=True)
+        bot = tmp_path / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        if settings is not None:
+            (bot / ".claude/settings.local.json").write_text(settings)
+        assert self._status(command, str(bot), config_dir=cfg) == answer
+
+    @pytest.mark.parametrize("launch", [
+        "CLAUDE_FLAGS='--model made-up --plugin-dir /made/up/someplugin'",
+        "CLAUDE_FLAGS=--plugin-url=https://example.com/someplugin.zip",
+        "CLAUDE_FLAGS='--settings /made/up.json'",
+        "CLAUDE_CODE_PLUGIN_DIRS=/made/up/someplugin",
+    ], ids=["plugin-dir", "plugin-url", "settings", "plugin-dirs-variable"])
+    def test_a_launch_with_plugins_or_settings_of_its_own_is_not_judged_by_the_file(self, tmp_path, launch):
+        cfg = self._plugin_home(tmp_path, "someplugin")
+        bot = tmp_path / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        (bot / ".claude/settings.local.json").write_text(_enabled(SomeMarketplace=False))
+        out = _run(f'export CLAUDE_CONFIG_DIR="{cfg}"; {launch}; session_command_status "$2" "$3"',
+                   self._COMMAND, str(bot))
+        assert out == ("available", 0)
+
+    @pytest.mark.parametrize("where, text, answer", [
+        pytest.param("cfg/skills/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="skills-of-the-profile"),
+        pytest.param("bot/.claude/skills/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="skills-of-the-bot"),
+        pytest.param("cfg/plugins/synced/made-up/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="synced"),
+        pytest.param("cfg/settings.json", '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "/made/up/another"}}',
+                     ("available", 0), id="settings-of-the-profile"),
+        pytest.param("cfg/settings.json", "{", ("available", 0), id="broken-settings-of-the-profile"),
+        pytest.param("bot/.claude/settings.json", '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "/made/up/another"}}',
+                     ("plugin-off:someplugin", 1), id="settings-of-the-bot"),
+        pytest.param("bot/.claude/skills/another/SKILL.md", "", ("plugin-off:someplugin", 1), id="a-plain-skill"),
+        pytest.param("cfg/settings.json", _enabled(SomeMarketplace=True), ("plugin-off:someplugin", 1),
+                     id="on-in-the-profile"),
+    ])
+    def test_a_plugin_that_can_come_from_another_place_is_not_judged_by_the_marketplaces_copy(
+            self, tmp_path, where, text, answer):
+        """While that copy is off, Claude Code loads one of the same name from there. Any plugin there is enough,
+        whatever its name. A folder that the bot's own settings name is none: Claude Code doesn't take it from them."""
+        cfg = self._plugin_home(tmp_path, "someplugin")
+        bot = tmp_path / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        (bot / ".claude/settings.local.json").write_text(_enabled(SomeMarketplace=False))
+        (tmp_path / where).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / where).write_text(text)
+        assert self._status(self._COMMAND, str(bot), config_dir=cfg) == answer
 
     def test_a_colon_in_a_later_argument_is_not_read_as_a_plugin(self, tmp_path):
         # Only the FIRST token can carry a plugin qualifier. Scanning the whole

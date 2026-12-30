@@ -20,10 +20,11 @@ import pytest
 
 from claudlobby import credential_check, key_listing, key_problems
 from claudlobby.commands.connector_keys_read import STEPS
-from claudlobby.config import TelegramConfig
+from claudlobby.config import ConnectorEntry, GithubAppConfig, TelegramConfig
 from claudlobby.connector_changes import stopped_shell, unreached
 from claudlobby.credentials import DeclarationsUnreadable, Declared
 from claudlobby.doctor import DoctorReport, check_credentials
+from claudlobby.github_login import APP, COMPUTER, Login
 from claudlobby.key_checks import SIGN_IN, FleetCheck, FleetPlan, KeyResult
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like, tells_length
@@ -109,7 +110,7 @@ def test_the_names_in_json_are_these(crew, listed):  # noqa: F811
         "service": "claude", "level": "account", "file": str(crew.home / ".claude"), "key": None, "problem": None, "test": None,
         "bots": [{"bot": name, "runs_with": None, "stopping": False, "restart": None} for name in ("lead", "tester", "writer")],
         "to_sign_in": "claude auth login", "refused": []}]
-    assert set(found) == {"fleet", "keys", "sign_ins", "unread", "record_unusable"}
+    assert set(found) == {"fleet", "keys", "sign_ins", "github_logins", "unread", "record_unusable"}
 
 
 @pytest.mark.parametrize("how", ["pipe", "json", "bot"])
@@ -225,7 +226,7 @@ def test_an_empty_line_of_a_bots_own_hides_the_teams_value(crew, listed, place):
     block = listed("--bot", "writer", as_json=False)[KEY]
     assert "  Not set    an empty line in " in block and " hides the value of the team. Delete that line" in block
     assert block.splitlines()[1].endswith(". writer reads that value when it next starts")
-    assert ("claudlobby host update apply" in block) == (place == "env") and SET not in block
+    assert ("claudlobby config apply" in block) == (place == "env") and SET not in block
 
 
 def test_an_empty_line_of_a_bots_own_that_hides_nothing(crew, listed):  # noqa: F811
@@ -541,7 +542,7 @@ def test_a_missing_or_refused_key_comes_with_the_page_that_has_the_steps(crew, l
         _answer(crew, *((bot, KEY, "fleet", result, "") for bot in ("tester", "writer")))
         *_blocks, last = listed(as_json=False).values()
         assert (last == line) == there, result
-    assert set(listed()) == {"fleet", "keys", "sign_ins", "unread", "record_unusable"}
+    assert set(listed()) == {"fleet", "keys", "sign_ins", "github_logins", "unread", "record_unusable"}
     _works(crew, at=AT + timedelta(hours=1))
     crew.needs["lead"] = [decl("ACME_TOKEN", "mcp/acme"), decl("OTHER_TOKEN", "mcp/acme")]
     assert keys("list")[1].endswith(f"\n\n{line}\n") and keys("list")[1].count(STEPS) == 1  # though two are not set
@@ -692,7 +693,8 @@ def test_a_plane_that_cannot_be_read_leaves_the_rest(crew, listed):  # noqa: F81
 def test_the_keys_come_sorted_by_name_and_the_sign_ins_last(crew, listed):  # noqa: F811
     crew.needs["lead"] = [decl("ZETA_TOKEN", "mcp/zeta"), decl("ACME_TOKEN", "mcp/acme")]
     assert list(listed(as_json=False)) == [
-        "The keys of crew", "ACME_TOKEN", KEY, "ZETA_TOKEN", "Claude's sign-in", "A key that is missing or does not work"]
+        "The keys of crew", "ACME_TOKEN", KEY, "ZETA_TOKEN", "How the bots sign in to GitHub", "Claude's sign-in",
+        "A key that is missing or does not work"]
 
 
 def test_one_bot_alone(crew, listed, keys):  # noqa: F811
@@ -708,7 +710,7 @@ def test_one_bot_alone(crew, listed, keys):  # noqa: F811
 def test_a_team_with_no_key_says_so(crew, listed):  # noqa: F811
     crew.needs = {name: [] for name in crew.needs}
     assert listed()["keys"] == []
-    assert list(listed(as_json=False)) == ["No bot of crew uses a key.", "Claude's sign-in"]
+    assert list(listed(as_json=False)) == ["No bot of crew uses a key.", "How the bots sign in to GitHub", "Claude's sign-in"]
     assert "writer uses no key." in listed("--bot", "writer", as_json=False)
 
 
@@ -764,11 +766,11 @@ def test_a_bot_is_told_that_a_person_runs_what_is_refused_for_a_bot(crew, keys, 
     assert f"  Restart    writer runs with another value: {restart}\n" in text
     assert f"  Restart    writer runs with another sign-in. Once this account is signed in: {restart}\n" in text
     assert "to set it: a person runs `claudlobby --fleet crew connector keys set ACME_TOKEN`\n" in text
-    assert "Delete that line, which a person applies with `claudlobby host update apply`. tester" in text
+    assert "Delete that line, which a person applies with `claudlobby config apply`. tester" in text
     assert "  Sign in    a person runs `gh auth login`" in text
     assert "  Sign in    a person runs `env -u CLAUDE_CONFIG_DIR claude auth login`" in text
     assert "  Sign in    a person does this: run `claude setup-token`" in text
-    refused = [line for line in text.splitlines() if re.search("keys set|update apply|auth login|setup-token", line)]
+    refused = [line for line in text.splitlines() if re.search("keys set|config apply|auth login|setup-token", line)]
     assert len(refused) == 5 and all("a person" in line for line in refused)
 
 
@@ -1115,7 +1117,7 @@ def test_an_empty_sign_in_that_a_bots_shell_does_not_reach_leaves_the_next_one(s
 
 def test_a_sign_in_in_fleet_yaml_has_to_be_applied(crew, listed):  # noqa: F811
     crew.fleet.bots["writer"].env["CLAUDE_CODE_OAUTH_TOKEN"] = "made-up-sign-in"
-    assert "and apply that with `claudlobby host update apply`" in _claude(listed, "--bot", "writer")[-1]
+    assert "and apply that with `claudlobby config apply`" in _claude(listed, "--bot", "writer")[-1]
 
 
 def test_the_setup_page_is_named_only_where_it_can_sign_in(crew, monkeypatch):  # noqa: F811
@@ -1143,6 +1145,57 @@ def test_githubs_sign_in_comes_before_claudes(crew, listed):  # noqa: F811
     _answer(crew, ("writer", SIGN_IN, "computer", "rejected", refused), at=AT + timedelta(hours=1))
     test = listed()["sign_ins"][0]["test"]
     assert (test["state"], test["detail"]) == ("failing", refused)
+
+
+def _logs_in(crew, bot: str, *lines, **settings):  # noqa: F811
+    """Give ``bot`` these connectors and settings, as its fleet.yaml would."""
+    its = crew.fleet.bots[bot]
+    its.connectors = [*lines]
+    for name, value in settings.items():
+        setattr(its, name, value)
+
+
+def test_each_bot_is_listed_with_its_github_login(crew, listed):  # noqa: F811
+    assert listed(as_json=False)["How the bots sign in to GitHub"].splitlines()[1:] == [
+        "  lead, tester and writer: gh and git use this computer's sign-in"]
+    line = ConnectorEntry("github", server=False, login=APP, owners={"OtherOrg": Login("key", "OTHER_KEY"), "OneOrg": COMPUTER})
+    _logs_in(crew, "tester", line)
+    _logs_in(crew, "writer", line)
+    crew.needs["lead"] = [decl("GITHUB_PAT", "mcp/github")]
+    _logs_in(crew, "lead", ConnectorEntry("github"), ConnectorEntry("github-app"),
+             github_app=GithubAppConfig(orgs=["OneOrg"]), git_credentials={"OtherOrg": "OTHER_KEY"})
+    assert listed(as_json=False)["How the bots sign in to GitHub"].splitlines()[1:] == [
+        "  lead: gh uses the team's GitHub App; git uses what this computer has for it, for OneOrg the team's GitHub App, "
+        "for OtherOrg the key OTHER_KEY; its GitHub server uses the key GITHUB_PAT; its GitHub server uses the team's GitHub App",
+        "  tester and writer: gh and git use the team's GitHub App, for OneOrg this computer's sign-in, "
+        "for OtherOrg the key OTHER_KEY"]
+    app, computer, key = ({"login": kind, "key": name} for kind, name in (("app", None), ("computer", None), ("key", "OTHER_KEY")))
+    both = {**app, "owners": {"OneOrg": computer, "OtherOrg": key}}
+    assert listed()["github_logins"] == [
+        {"bot": "lead", "gh": {**app, "owners": {}}, "git": {**computer, "owners": {"OneOrg": app, "OtherOrg": key}},
+         "servers": [{"login": "key", "key": "GITHUB_PAT"}, app]},
+        *({"bot": bot, "gh": both, "git": both, "servers": []} for bot in ("tester", "writer"))]
+
+
+@pytest.mark.parametrize("name", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_a_token_that_gh_takes_first_is_its_login_unless_the_line_names_one(crew, listed, name):  # noqa: F811
+    crew.level.write_text(f"{BEFORE}{name}=made-up-token-7q9z\n")
+    _logs_in(crew, "lead", github_app=GithubAppConfig())
+    _logs_in(crew, "writer", ConnectorEntry("github", server=False, login=COMPUTER))
+    found = listed(as_json=False)["How the bots sign in to GitHub"]
+    assert found.splitlines()[1:] == [
+        f"  lead: gh uses the key {name}; git uses the team's GitHub App",
+        f"  tester: gh uses the key {name}; git uses what this computer has for it",
+        "  writer: gh and git use this computer's sign-in"]
+    assert "7q9z" not in found
+
+
+def test_a_key_that_the_line_names_is_listed_as_githubs(crew, listed):  # noqa: F811
+    crew.needs["lead"] = [decl("ONE_KEY", "github_login/OneOrg"), decl("MAIN_KEY", "github_login/*")]
+    shown = listed(as_json=False)
+    assert shown["ONE_KEY"].startswith("ONE_KEY, for GitHub for OneOrg\n")
+    assert shown["MAIN_KEY"].startswith("MAIN_KEY, for GitHub\n")
+    assert "  Not set    to set it: claudlobby --fleet crew connector keys set MAIN_KEY\n" in shown["MAIN_KEY"]
 
 
 # --- connector keys test -----------------------------------------------------

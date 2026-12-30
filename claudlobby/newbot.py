@@ -51,13 +51,12 @@ class NewBotInputs:
     model: str | None = None
     effort: str | None = None
     account: str | None = None
-    mcp: list[str] | None = None
+    connectors: list[str] | None = None
     skills: list[str] | None = None
     guardrails: list[str] | None = None
     protocols: list[str] | None = None
     resources: list[str] | None = None
     lessons: list[str] | None = None
-    integrations: list[str] | None = None
     remote_control: bool | None = None
     dangerously_skip_permissions: bool | None = None
     extra_flags: list[str] | None = None
@@ -126,8 +125,7 @@ def render_stanza(inp: NewBotInputs) -> str:
         lines.append(f"      extra_flags: {_yaml_list(inp.extra_flags)}")
     for label, vals in [
         ("skills", inp.skills),
-        ("mcp", inp.mcp),
-        ("integrations", inp.integrations),
+        ("connectors", inp.connectors),
         ("guardrails", inp.guardrails),
         ("protocols", inp.protocols),
         ("resources", inp.resources),
@@ -410,7 +408,8 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
     account = _ask("Account key (default/work/etc)", default="default")
 
     print()
-    mcp = _ask_pick("MCP servers:", sorted(server.name for server in connectors.servers(paths) if server.shipped))
+    chosen = _ask_pick("Connectors:", sorted(
+        {found.name for found in (*connectors.servers(paths), *connectors.all_guides(paths)) if found.shipped}))
     skills = _ask_pick("Skills:", _list_skills(paths.base_skills))
     guardrails = _ask_pick("Guardrails:", _list_dir(paths.base_guardrails))
     protocols = _ask_pick("Protocols:", _list_dir(paths.base_protocols))
@@ -479,7 +478,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
         model=model,
         effort=effort,
         account=account,
-        mcp=mcp or None,
+        connectors=chosen or None,
         skills=skills or None,
         guardrails=guardrails or None,
         protocols=protocols or None,

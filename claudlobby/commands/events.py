@@ -28,8 +28,10 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 
 from ..command_result import CommandFailure, CommandOutput
+from ..plane.registries import SYSTEM_EVENT_NAMED_BOTS
 
 #: The fields whose words say most about an event: a row shows them first, in this order.
 _SAID_FIRST = ("reason", "cause", "error", "message", "detail", "state", "outcome")
@@ -198,7 +200,7 @@ def _item(row: dict, fleet: str) -> dict:
     return {"event_id": row["_event_id"], "fleet": fleet, "occurred_at": row["ts"],
             "bot": row["bot"], "type": row["type"], "source": row["source"],
             "severity": row["_severity"], "data": row["data"],
-            "detail_truncated": row["_truncated"]}
+            "detail_truncated": row["_truncated"], "match": row["_match"]}
 
 
 def _plain(text: str) -> str:
@@ -287,6 +289,8 @@ def _fields(data: dict) -> list[tuple]:
 def _account(data: dict) -> str:
     """The last column of a plain row: what the event's data says, as ``name=value``. A text is cut before it is
     quoted, so no quote is left open, and a last "…" says that fields were left out."""
+    if data.keys() == {"reason", "bots"}:  # an alert: its sentence names them, and gets the column
+        data = {"reason": data["reason"]}
     fields = _fields(data)
     column = ""
     for at, (_, name, words, text) in enumerate(fields):
@@ -304,13 +308,22 @@ def _account(data: dict) -> str:
     return column
 
 
-def _line(item: dict, computer: bool) -> str:
+def _mark(item: dict, bot: str | None) -> str:
+    """What stands before the data of a row that ``--bot`` found by a name in it."""
+    if item["match"] != "names":
+        return ""
+    record = SYSTEM_EVENT_NAMED_BOTS[item["type"]].rpartition(".")[0]
+    fleet = item["data"][record].get("fleet") if record else None
+    return f"(names {bot} of another fleet) " if fleet and fleet != item["fleet"] else f"(names {bot}) "
+
+
+def _line(item: dict, computer: bool, every: bool = False, bot: str | None = None) -> str:
     """One row of the plain list, ending in what the event's data says. The computer's rows show their data whole
     (#2109), and a restart's row says who asked, and for which session (#1583)."""
     from ..finished_tasks import shortened
 
-    columns = [item["event_id"], item["occurred_at"], item["bot"], item["type"],
-               shortened(_plain(str(item["source"])), _TEXT)]
+    columns = [item["event_id"], item["occurred_at"], *([item["fleet"]] if every else []), item["bot"],
+               item["type"], shortened(_plain(str(item["source"])), _TEXT)]
     if item["detail_truncated"]:
         columns.append("(truncated)")
     elif computer:
@@ -319,9 +332,22 @@ def _line(item: dict, computer: bool) -> str:
         said = item["data"]
         columns.append(" ".join(f"{word}={json.dumps(said[word]).strip(chr(34))}"
                                 for word in ("by", "fresh", "ready", "cause") if word in said))
-    elif account := _account(item["data"]):
+    elif account := _mark(item, bot) + _account(item["data"]):  # the mark takes no room from the data
         columns.append(account)
     return "\t".join(columns)
+
+
+def _shown(item: dict) -> tuple[str, ...]:
+    """What `event show` prints under its first line: when, which script, and what the event's data says, a field a
+    line, written and masked as `event list` writes it and cut to no column."""
+    from .task_read import _recorded_clock
+
+    if item["detail_truncated"]:
+        detail = ("(truncated)",)
+    else:
+        detail = tuple(f"{_quoted(name)}={words(sys.maxsize)}"
+                       for _, name, words, _ in _fields(item["data"])) or ("no detail",)
+    return (f"when\t{_recorded_clock()(item['occurred_at'])}", f"source\t{_plain(str(item['source']))}", *detail)
 
 
 def _not_declared(paths, fleet: str, bot: str) -> bool:
@@ -335,10 +361,10 @@ def _not_declared(paths, fleet: str, bot: str) -> bool:
 
 
 def _computer_events(paths) -> sqlite3.Connection:
-    """An open plane connection for the events recorded for the computer (fleet ``_host``), or a refusal.
+    """An open plane connection for a read that is not one fleet's, or a refusal: the events recorded for the
+    computer (fleet ``_host``), or every fleet's.
 
-    They are about every fleet here, so no fleet and no bot narrows them, and only the operator reads them:
-    a generated bot session is refused before anything is read.
+    Only the operator reads them: a generated bot session is refused before anything is read.
     """
     from ..paths import load_lib_module
     from .operator_context import require_operator_context
@@ -353,11 +379,25 @@ def _computer_events(paths) -> sqlite3.Connection:
         raise CommandFailure("unavailable", f"Plane events are unreachable: {exc}", retryable=True) from exc
 
 
-def _looked_at(paths, fleet: str, filters: dict) -> tuple[str, ...]:
+def _nowhere_declared(paths, recorded: list[str], bot: str) -> bool:
+    """True only where every recorded fleet is declared here, every team file was read, and none has the bot."""
+    from ..context import declared_paths, load_context
+    names, bots = set(), set()
+    try:
+        for one in declared_paths(paths.root, paths.package):
+            fleet = load_context(one).fleet
+            names.add(fleet.name)
+            bots.update(name.lower() for name in fleet.bots)
+    except Exception:  # a team file that cannot be read: say nothing about the bot
+        return False
+    return set(recorded) <= names and bot.lower() not in bots
+
+
+def _looked_at(paths, fleet: str | None, filters: dict, recorded: list[str] = ()) -> tuple[str, ...]:
     """What an empty list was searched for, so that it is not read as
     "nothing is recorded"."""
     bot, since = filters["bot"], filters["since"]
-    asked = ["this computer" if fleet == "_host" else f"fleet {fleet}"]
+    asked = ["this computer" if fleet == "_host" else "all fleets" if fleet is None else f"fleet {fleet}"]
     if bot:
         asked.append(f"--bot {bot}")
     asked += [f"--{key} {filters[key]}" for key in ("type", "source") if filters[key] is not None]
@@ -366,8 +406,12 @@ def _looked_at(paths, fleet: str, filters: dict) -> tuple[str, ...]:
     asked.append(f"--since {since}" if since else "no --since")
     lines = (f"Looked at: {'; '.join(asked)}.",)
     if bot and bot != "fleet":
-        lines += ("--bot matches the bot an event is about, not a bot it only names.",)
-        if _not_declared(paths, fleet, bot):
+        lines += ("--bot finds the events recorded for the bot and those that list it by name,"
+                  " not a name that stands only in an event's text.",)
+        if fleet is None:
+            if _nowhere_declared(paths, recorded, bot):
+                lines += ("No bot of that name in any fleet.",)
+        elif _not_declared(paths, fleet, bot):
             lines += ("No bot of that name in this fleet.",)
     return lines
 
@@ -384,6 +428,12 @@ def dispatch(args) -> CommandOutput:
     if args.event_action == "list" and not 1 <= args.limit <= 1000:
         raise CommandFailure("invalid_argument", "--limit must be from 1 to 1000")
     computer = getattr(args, "host", False)
+    every = getattr(args, "all_fleets", False)
+    if every and args.fleet:
+        raise CommandFailure("invalid_argument", "--all-fleets reads every fleet: leave out --fleet")
+    if every and computer:
+        raise CommandFailure("invalid_argument", "--host and --all-fleets read different rows: leave out"
+                             " --all-fleets for the computer's, or --host for the fleets'")
     if computer and (args.fleet or args.bot):
         raise CommandFailure("invalid_argument", "--host reads what is recorded for this computer,"
                              " which belongs to no fleet and no bot: leave out --fleet and --bot")
@@ -396,7 +446,7 @@ def dispatch(args) -> CommandOutput:
             raise CommandFailure("invalid_argument", str(exc)) from exc
 
     try:
-        selected_fleet = None if computer else generated_selectors(fleet=args.fleet, seed=args.seed)[0]
+        selected_fleet = None if computer or every else generated_selectors(fleet=args.fleet, seed=args.seed)[0]
         paths = resolve_paths(root=args.root, fleet=selected_fleet, seed=args.seed)
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", str(exc)) from exc
@@ -405,8 +455,8 @@ def dispatch(args) -> CommandOutput:
     except (FileNotFoundError, OSError, RuntimeError) as exc:
         raise CommandFailure("unavailable", "event root or installed package is unavailable",
                              retryable=True) from exc
-    fleet = "_host" if computer else selected_fleet or resolve_fleet_name(paths)
-    conn, note = (_computer_events(paths), None) if computer else plane_events_conn(paths)
+    fleet = "_host" if computer else None if every else selected_fleet or resolve_fleet_name(paths)
+    conn, note = (_computer_events(paths), None) if computer or every else plane_events_conn(paths)
     if conn is None:
         raise CommandFailure("unavailable", f"Plane events are unreachable: {note}", retryable=True)
     try:
@@ -427,7 +477,9 @@ def dispatch(args) -> CommandOutput:
             if not rows:
                 raise CommandFailure("not_found", "event ID is not recorded in the selected fleet")
             item = _item(rows[0], fleet)
-            return CommandOutput({"event": item}, lines=(f"{item['event_id']}\t{item['type']}\t{item['bot']}\t{item['occurred_at']}",))
+            said = () if getattr(args, "json", False) else _shown(item)
+            return CommandOutput({"event": item}, lines=(
+                f"{item['event_id']}\t{item['type']}\t{item['bot']}\t{item['occurred_at']}", *said))
         filters = {"bot": args.bot, "type": args.type, "source": args.source,
                    "critical": args.critical, "since": typed}
         scope = {"root": str(paths.root), "fleet": fleet, **filters}
@@ -436,19 +488,26 @@ def dispatch(args) -> CommandOutput:
         if cursor:
             since = cursor[1]
         nothing = computer and conn.execute(pr.FLEET_UID_SQL, (fleet,)).fetchone() is None
-        rows = [] if nothing else pr.fleet_events(
-            conn, fleet, since=since, bot=args.bot, event_type=args.type, source=args.source,
-            critical_only=args.critical, descending=True, after=after, limit=args.limit + 1)
+        asked = {"since": since, "bot": args.bot, "named_in": SYSTEM_EVENT_NAMED_BOTS, "event_type": args.type,
+                 "source": args.source, "critical_only": args.critical, "after": after, "limit": args.limit + 1}
+        if every:
+            rows = pr.every_fleet_events(conn, **asked)
+        else:
+            rows = [] if nothing else pr.fleet_events(conn, fleet, descending=True, **asked)
         page = rows[:args.limit]
         next_cursor = (_cursor(scope, (page[-1]["_occurred_at"], page[-1]["_ingest_seq"]), since)
                        if len(rows) > args.limit else None)
         coverage = _events_coverage_line(conn, paths, typed)
-        items = [_item(row, fleet) for row in page]
+        items = [_item(row, row["_fleet"] if every else fleet) for row in page]
         # Only the plain list has words to build: --json gives the data as recorded and loads no masker.
-        said = () if getattr(args, "json", False) else tuple(_line(item, computer) for item in items)
-        lines = said if items else ("No events found.", *_looked_at(paths, fleet, filters))
+        said = () if getattr(args, "json", False) else tuple(
+            _line(item, computer, every, args.bot) for item in items)
+        lines = said if items else ("No events found.", *_looked_at(
+            paths, fleet, filters, pr.recorded_fleets(conn) if every else ()))
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
+        if every:
+            lines += ("The computer's own events are not in this list: `claudlobby event list --host` shows them.",)
         lines += (coverage,)
         return CommandOutput({"items": items, "next_cursor": next_cursor, "coverage": coverage,
                               "fleet": fleet, "filters": filters,

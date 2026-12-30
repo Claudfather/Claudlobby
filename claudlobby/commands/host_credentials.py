@@ -13,6 +13,7 @@ def _reconcile(args) -> CommandOutput:
     from ..credentials import DeclarationsUnreadable, exits_nonzero, format_report, reconcile
     from ..env_tiers import ResolverUnavailable
     from ..paths import InvalidPathSelector
+    from .config_explain import unread_secret_files
 
     try:
         fleet, _ = generated_selectors(fleet=args.fleet, seed=args.seed)
@@ -23,6 +24,9 @@ def _reconcile(args) -> CommandOutput:
         raise CommandFailure("not_found", "fleet declaration is missing") from exc
     except ValueError as exc:
         raise CommandFailure("conflict", "fleet declaration cannot be loaded") from exc
+    refused = [said for bot in context.fleet.bots.values() for said in unread_secret_files(bot)]
+    if refused:
+        raise CommandFailure("conflict", "\n".join(refused))
     try:
         findings, scope = reconcile(context.paths, context.fleet)
     except ResolverUnavailable as exc:

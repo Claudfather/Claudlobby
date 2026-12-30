@@ -13,16 +13,29 @@ Binary updates take effect on the next session start. Framework and authored con
 
 ## Managed Git delivery
 
-Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, separate data root; [Getting started](getting-started.md) defines `CLI`, `INSTALL` and `DATA`. There is one managed installation per host (`INSTALL/src` and `INSTALL/env`), so a framework change moves that installation, never a per-release copy. Edit reviewed authored configuration/library inputs, then run:
+From a local operator shell, the stable launcher (`INSTALL/bin/claudlobby`) selects its own installation. [Getting started](getting-started.md) defines `CLI`, `INSTALL` and `DATA`. Check the installed `"$CLI" update --help` before changing scripts. An older installation uses the updater it already has, even on the way to a newer release. If that version cannot exclude pending inputs, wait for a reviewed upgrade path. Leave authored files and synchronization alone.
 
 ```bash
-"$CLI" --root "$DATA" host update apply
-"$CLI" --root "$DATA" host update status --json
-"$CLI" --root "$DATA" config diff CONFIG_FINGERPRINT --json
-"$CLI" --root "$DATA" host update continue
+"$CLI" update
+"$CLI" host update status --progress
+"$CLI" config apply       # only when you want to review pending settings
 ```
 
-`apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
+**Software.** `update` follows the tested version of the official prepared source. It checks the installed revision, publication, launcher, updater and dependency lock. A verified same or older tested version leaves sessions running. A missing or divergent marker stops selection. A newer version may change what it ships, such as its skills, templates and scripts. It must preserve the published roster and the teams' effective settings: how each bot starts, the jobs and their times, the switches, the connectors, and your own files beside `fleet.yaml` and `projects.yaml` that a team uses. Excluded edits need no prompt. A host with a canary policy still needs its exact approval. When one of these would change, for example by a new default, or can't be compared, `update` stops before any bot does and names `host update apply`, which takes that version as it is. Runtime secrets are still read at startup.
+
+**Recovery.** Repeat `update` while its worker runs to follow the same request. If a separate `host update apply` is running, `update` reports a conflict with its request ID. Follow that operation with `host update status --progress`. Ctrl-C while watching leaves the worker alone. For an interrupted operation inspect `"$CLI" host update status --progress --expected-request UUID`. When it advises continuation, use `"$CLI" host update continue --expected-request UUID` with that same ID. Finish other pending work separately. Check the first successful jobs after restoration. A restored timer alone cannot prove a job ran.
+
+**Scripts.** `update --json` waits for the result and emits one object. An already current installation can return the following result.
+
+```json
+{"result_version":1,"intent":"software","outcome":"current","request_id":null,"revision":"0123456789abcdef0123456789abcdef01234567","next":null,"settings":"preserved","pending_files":1}
+```
+
+`pending_files` counts observed fleet and project declaration files with differences. Several edits can share one file. A null count means unknown. On success, `revision` identifies the installed source. The package's `--version` string retains its existing meaning. A completed change also reports session and schedule evidence. Exit 0 means updated or already current, 6 needs attention, 7 signals a conflicting request and 130 means interrupted. Syntax errors exit 2.
+
+When publication succeeds but restoration is incomplete, exit 6 can include `committed: true`, the installed `revision` and `outstanding` units. Keep the same request ID for recovery. An unknown worker outcome blocks a replacement, including a settings proposal. Check the original worker with `host update status --progress`. If the worker stopped after restoring every unit, the final result may be missing or the native service may report failure after the worker saved it. Follow the instruction to continue that exact request only when repeated observations agree. The updater verifies the installed revision, restoration and restart notice without restarting any service. It preserves the worker’s own result, including a missing result. A bot counts as deliberately stopped only when its recorded stop still matches and its service remains absent. A bot found down without that evidence counts as unverified.
+
+**Existing automation.** On versions with this command, a new `host update apply [FULL_COMMIT]` after the first team is published requires clean declarations. It takes the version with everything that version changes: its texts, its defaults, its jobs and its services. A named commit can still restart a clean installation. Use `config apply` for a settings review. First setup, adding a team, sealed conversion and previously held requests retain their own procedures. The following terminal and script behavior describes `host update apply` and `host update continue`.
 
 <a id="apply-stays-until-the-end"></a>**At a terminal, `apply` and `continue` stay until the update has ended.** While the update is being prepared, the command itself does the work and every bot still runs. Then it hands over to the updater's own job and says so: `The update to VERSION has been started, as a job of its own. Closing this terminal or Ctrl-C only ends the watching.` From there on, one line shows what the update does, such as `Waiting for acme/ada to finish its turn, 3 minutes so far.` or `Starting: 7 of 18 bots, 40 of 62 jobs and services.` At the end it says how the update went:
 
@@ -39,7 +52,7 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 - **After a bad end, `apply` can go on with the same update:** once bots were stopped, or when a finished update left something down. It then says `The update to VERSION goes on`, works with the files as they were when that update was prepared, and refuses another commit. A later edit goes in with one more `apply`, when that update is done.
 - **A script sees none of this.** When the output is no terminal, or with `--json`, the command prints the update's record as one line of JSON as soon as the job is started. To wait for the end, a script follows it with `status --watch --json`, [below](#follow-one-update).
 
-**Without a commit**, `host update apply` takes the newest version of Claudlobby that passed every test, Linux and macOS, and names it. It never takes one that only waits for its tests. When you already have that version or a newer one, or no newer one is known to have passed, it keeps your version, says why and still takes in edited settings. Running bots stop and start again, as with every update, unless [there is nothing to do](#when-there-is-nothing-to-do). The version must be one of the main-line commits of the ref the installation was prepared with. A full commit (`host update apply FULL_COMMIT`) is your own choice and is taken as it is. For a source other than `github.com/Claudfather/Claudlobby`, such as a fork or a local folder, there are no test results: it takes the newest version there and says that it was not checked. Where such an installation was prepared with a fixed tag or commit and runs a later one by now, name the commit that it runs, also when you only edited a setting. An address through an SSH alias of your own counts as another source. The name comes from the file `version` on the branch `tested` (see [release runs](test-suite.md)).
+**Without a commit**, `host update apply` takes the newest version of Claudlobby that passed every test, Linux and macOS, and names it. It never takes one that only waits for its tests. When you already have that version or a newer one, or no newer one is known to have passed, it keeps your version, says why and checks whether clean sessions need a restart. Running bots stop and start again, as with every update, unless [there is nothing to do](#when-there-is-nothing-to-do). The version must be one of the main-line commits of the ref the installation was prepared with. A full commit (`host update apply FULL_COMMIT`) is your own choice and is taken as it is. For a source other than `github.com/Claudfather/Claudlobby`, such as a fork or a local folder, there are no test results: it takes the newest version there and says that it was not checked. Where such an installation was prepared with a fixed tag or commit and runs a later one by now, name the commit that it runs, if you need to restart it. Use `config apply` for settings. An address through an SSH alias of your own counts as another source. The name comes from the file `version` on the branch `tested` (see [release runs](test-suite.md)).
 
 #### When there is nothing to do
 
@@ -49,9 +62,9 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 Nothing to do: every running bot already has this version and the newest settings and keys, so none was stopped. To restart them all anyway, for example for a new sign-in or plugin: claudlobby host update apply FULL_COMMIT
 ```
 
-It goes on with the update, and names the first reason it finds, when:
+With clean declarations, these are reasons for a restart:
 
-- **a file is different:** a team's files changed, or a generated file is no longer what the update would write;
+- **a file is different:** a generated file is no longer what the update would write;
 - **the job `update-restart-notice` was switched on or off** since the last update, whose end puts its unit in or takes it away, or that update could not do so;
 - **a running bot started before something changed that it reads only when it starts:** a `.env` file at any level, a file named under `secret_files:`, the token file of its Telegram channel, the key file of a GitHub App, a connector's own copy under `state/mcp`, its generated files, Claude Code's settings (the `settings.json` and the `CLAUDE.md` of its Claude account, a `.claude/settings.json` in its folder, and what an administrator sets for the whole computer), or Claude Code itself. The times of these files tell that. A change in the minute before the start counts too, except in the settings and the generated files. No key is compared or shown;
 - **anything can't be seen:** a bot's session, its last start, a file that can't be read, or the look itself, which may take up to five minutes. A start that seems later than now counts as well: the computer's clock was set back.
@@ -61,6 +74,8 @@ It can't see that one of these files was deleted, unless it is a generated one. 
 A script gets the same answer as JSON, with `"dispatch": "nothing_to_do"` and the sentence as `message`.
 
 An installation enrolled in [managed Git render review](git-render-review.md) holds a preflighted proposal for an explicit operator decision. Continuing rechecks that exact proposal. Changed inputs require a fresh render and approval.
+
+**If the restart notice is incomplete**, a request with a software or settings selection keeps the notice open under its own ID. An ordinary update that recorded a failed notice can also retry that notice under its own request ID. For such a request, check `host update status --progress`. The bots can be back up while the last job change is unfinished. Wait while the original worker is running. When status advises continuation, run `host update continue --expected-request UUID` with the original request ID. This verifies the committed settings and finishes only the outstanding notice, without restarting the bots again. If the updater cannot verify ownership, inspect the original installation.
 
 **Once, on a computer set up with a version from before #3699:** with the team running, run this right before the `host update apply` that brings #3699 in. INSTALLATION is `update.installation` in `host update status`.
 
@@ -189,10 +204,10 @@ CLAUDE.md grows for 2 of 8 bots:
 
 A part is what stands under a heading, down to `###`, and is named by the headings and not by its library file. A part's name is shown without hidden characters. If a heading stands more than once in a file, its parts are numbered (`Principles (2 of 2)`), or counted together where they cannot be told apart, and the line says so. If an installed file is gone or has changed since the render was made, the line for that bot says that its growth is not known, and why. For each bot, at most the five parts that grew most are named, and the rest is one sum. With `--json`, `claude_md` has one row for every bot, with all the parts that grew. This only shows: no size stops an update. An update that does not wait for an [approval](git-render-review.md) goes on without showing it; `bot show BOT` gives the size of a bot's CLAUDE.md by part at any time, from a fresh render.
 
-<a id="a-teams-timed-job-turned-off-or-on"></a>**A team's timed job, turned off or on.** The team's `fleet.yaml` decides which of its timed jobs run: a job under `defaults.jobs` by [`enroll`](fleet-yaml-schema.md#fleetdefaultsjobsnameenroll), the code audit sweep by [`fleet.sweep`](fleet-yaml-schema.md#fleetsweep), and a briefing by its slot in [`briefing`](fleet-yaml-schema.md#botsbotbriefing). An edit there takes effect at the next `host update apply`, also without a new version. Before anything stops, the update says which jobs it turns off or on. It stops a job that it turns off together with everything else, and does not start it again. It removes that job's units last, after it has tried to bring everything else back. `status` adds `jobs` for the latest update, whose `message` says which jobs it turned off or on, and which one it left off and why. A job that could not be turned off is named with what else failed, and `host update continue` tries it again.
+<a id="a-teams-timed-job-turned-off-or-on"></a>**A team's timed job, turned off or on.** The team's `fleet.yaml` decides which of its timed jobs run: a job under `defaults.jobs` by [`enroll`](fleet-yaml-schema.md#fleetdefaultsjobsnameenroll), the code audit sweep by [`fleet.sweep`](fleet-yaml-schema.md#fleetsweep), and a briefing by its slot in [`briefing`](fleet-yaml-schema.md#botsbotbriefing). An edit there takes effect with `config apply`, at the version that is installed. Before anything stops, the update says which jobs it turns off or on. It stops a job that it turns off together with everything else, and does not start it again. It removes that job's units last, after it has tried to bring everything else back. `status` adds `jobs` for the latest update, whose `message` says which jobs it turned off or on, and which one it left off and why. A job that could not be turned off is named with what else failed, and `host update continue` tries it again.
 
 - **Off goes by what the file says now.** A job that is off in the team's settings is turned off, also when somebody installed or paused it by hand.
-- **On goes by the change from off to on.** A job that is on in the file and that somebody removed by hand stays removed. To have it back, turn it off in the file, update, turn it on and update again.
+- **On goes by the change from off to on.** A job that is on in the file and that somebody removed by hand stays removed. To have it back, turn it off in the file, apply, turn it on and apply again.
 - **A job that this computer holds back stays off.** When the file turns on a job that is paused or switched off here, the update leaves it that way and says what to do.
 
 The first update from a version without this changes no job yet: it starts with the next one. If the file already turns off the sweep or a briefing by then, that first update is refused before it stops anything: put the setting back, run `host update continue`, then turn it off and update again.
@@ -994,7 +1009,7 @@ The timer never composes or enrolls native units. Changes to authored configurat
 
 Every step is announced in `state/reload-fleet.log` before it runs (`reload-fleet[<fleet>] pid N step: …`), and its output streams there as it runs. A run killed or aborted mid-step raises `reload_failed` naming the step: at once on SIGTERM, SIGINT or SIGHUP, from its EXIT trap, and at the next run for a SIGKILL, which runs no trap (each run keeps a record under `state/reload-fleet.inflight/` until it ends). `fleet-pulse` raises `reload_failed` for a run still at one step a day later.
 
-Activation is consolidated in `claudlobby/_runtime_scripts/keepalive.sh`: on its next idle-classification tick (each watchdog pass), if `data/.reload-pending` exists, keepalive sends `/reload-plugins` then `/reload-skills` and clears the marker. A bot mid-task is never interrupted by *this* path, and there's no separate broadcaster racing the idle check. Convergence lag is bounded by the keepalive tick interval (on the order of a minute), which is immaterial for a daily reload.
+Activation is consolidated in `claudlobby/_runtime_scripts/keepalive.sh`: on its next watchdog pass at a bare prompt, if `data/.reload-pending` exists, keepalive sends `/reload-plugins` then `/reload-skills` and clears the marker. While the box shows a suggestion, the reload waits. A bot mid-task is never interrupted by *this* path, and there's no separate broadcaster racing the idle check. Once the prompt is bare, convergence lag is bounded by the keepalive tick interval (on the order of a minute), which is immaterial for a daily reload.
 
 > **The idle gate does not cover composed skill symlinks or copies.** A Git configuration update that replaces a skill's copy makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those files.
 >
@@ -1073,7 +1088,8 @@ and its transcript stays on disk. The restart succeeds only once SessionStart
 has confirmed the new UUID. Every fresh UUID, this one included, first submits
 `SESSION_RESUME_COMMAND` when the handoff is under `RESUME_MAX_AGE_S` (86400 s)
 old, then the authored startup prompt. The handoff is the one the replaced
-session saved (the renewal records which session it replaced): its own
+session saved (the renewal records which session it replaced and passes over one
+that was given nothing): its own
 `R/sessions/<native session ID>/handoff.md` (R is the bot's `CLAUDNA_STATE_DIR`, `<bot dir>/data/claudna`) when it has one, else
 `.claude/session.md`. A self restart into a fresh
 session also requires a handoff under 300 s old, when it is requested and again
@@ -1090,8 +1106,20 @@ launchd job relaunching) is first stopped as `bot stop --now` stops it, without 
 record, so the command is `bot stop --now` then `bot start --fresh` in one; a unit left
 `failed` starts directly. A launchd job waiting to relaunch (`state = spawn
 scheduled`, no PID) reads `activating`, as systemd shows the same wait, and this
-update's parking recheck still refuses it outside a restore. Nothing starts a new
+update's parking recheck still refuses it outside a restore. Nothing replaces a
 conversation by itself; a person decides (#2713).
+
+A start can be cut off after Claude Code came up and before the start typed anything.
+That session holds no conversation: Claude Code writes the transcript with the first
+input. So the next start retains a new UUID as `--fresh` does and submits the resume
+command and the authored startup prompt, when three things hold: the file by which a
+start says that its input is not in yet is still there
+(`state/pane-send/<socket>--<session>.starting`), no input reached the bot since that
+start, and the receipt holds no checkpoint. Otherwise it refuses as above, also when
+that file did not reach the disk before a power cut. A session that was given anything
+is continued, and its startup prompt can be missing. A `CUT_OFF` line in `startup.log`
+names both cases. Two starts cut off in a row page once (`start_cut_off`), except while
+systemd retries them: `crash_loop` names that.
 
 Missing or invalid transcript/session evidence refuses before stopping a running
 bot. For a running pre-feature bot without a receipt, the same checkpoint owner
@@ -1127,7 +1155,7 @@ PR #399 added `claudlobby/_runtime_scripts/update-claude-code.sh` with a daily *
 | `claudlobby/_runtime_scripts/reload-fleet.sh` | Mechanism 1: selected plugin update + mark reload-pending |
 | `claudlobby/_runtime_scripts/update-claude-code.sh` | Daily binary download only (no restart) |
 | `claudlobby/_runtime_scripts/weekly-worker-restart.sh` | Mechanism 2: weekly worker-only lossless restart |
-| `claudlobby/_runtime_scripts/keepalive.sh` | Consumes `data/.reload-pending` at each idle tick; also the crash-restart entrypoint |
+| `claudlobby/_runtime_scripts/keepalive.sh` | Consumes `data/.reload-pending` at a bare prompt; also the crash-restart entrypoint |
 | `claudlobby/_runtime_scripts/start-bot.sh` | Starts an explicit native UUID or resumes its exact retained transcript with current composition; startup injection is fresh-session only |
 | `claudlobby/native_session.py` | Process-bound native metadata and bounded transcript proof shared by update and restart |
 | `claudlobby/_runtime_scripts/pre-stop-handoff.sh` | Optional explicit model handoff delivery; not used by routine continuation |

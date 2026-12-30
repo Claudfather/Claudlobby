@@ -71,7 +71,7 @@ including Google's Agent Development Kit, and about 210 MB of memory at start ag
    `svc@your-project.iam.gserviceaccount.com` with the **Viewer** role). This is a
    *GA4 property* grant, separate from GCP IAM.
 7. **Set the one `.env` var** (fleet `.env`, gitignored): `GA4_SA_KEY_PATH`.
-8. **Wire the MCP** — add `google-analytics` to a bot's `mcp:` list, then the operator's `host update apply` (see *Equipping a bot*). The first `uvx` run downloads the package into
+8. **Wire the MCP** — add `google-analytics` to a bot's `connectors:` list, then the operator's `claudlobby config apply` (see *Equipping a bot*). The first `uvx` run downloads the package into
    the uv cache — warm it once so first bot use isn't slow.
 
 ## Navigating the GCP Console (service-account setup)
@@ -204,12 +204,12 @@ task) → `get_custom_dimensions_and_metrics` if the report needs a custom field
 
 ## Equipping a bot
 
-In `fleet.yaml`, add the server to the bot's `mcp:` list:
+In `fleet.yaml`, add it to the bot's `connectors:` list:
 
 ```yaml
 bots:
   your-bot:
-    mcp: [github, shopify, google-analytics]
+    connectors: [github, shopify, google-analytics]
 ```
 
 Set the fleet `.env` var (gitignored — the real value lives only there):
@@ -218,7 +218,7 @@ Set the fleet `.env` var (gitignored — the real value lives only there):
 GA4_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply`
+Then the operator applies the reviewed change with `claudlobby config apply`
 from a shell outside any bot session. The 10 read-only tools compose in as auto-allowed
 `mcp__google-analytics__*` reads; the server's write tools do not exist without
 `--allow-write`, which the fragment never passes. `claudlobby host doctor` flags

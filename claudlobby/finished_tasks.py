@@ -12,6 +12,7 @@ Whether a task ended is the task reducer's word (``read_tasks``), never the raw 
 
 from __future__ import annotations
 
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
@@ -90,13 +91,20 @@ def _words(event) -> dict:
     return detail if isinstance(detail, dict) else {}
 
 
+def words_of(event) -> tuple[str | None, str]:
+    """The words an event was recorded with, and whether they are there: "captured", "withheld" or "missing"."""
+    detail = _words(event)
+    # A report gives a summary, or a reason when it failed or is blocked; taking work back gives a reason.
+    text = next((detail[key] for key in ("summary", "reason") if isinstance(detail.get(key), str)), None)
+    # The task commands never record these without words, so theirs were kept private. Anybody else's may have been
+    # kept private or never given: nothing says which.
+    return text, "captured" if text is not None else "withheld" if event.emitter == TASK_EMITTER else "missing"
+
+
 def _result(conn, event) -> dict:
     """The words and the links the task was ended with. None is "can't be shown", never "there were none"."""
     detail = _words(event)
-    # A report that ends work gives a summary, or a reason when it failed; taking work back gives a reason.
-    text = next((detail[key] for key in ("summary", "reason") if isinstance(detail.get(key), str)), None)
-    # The task commands never end work without words, so theirs were kept private. Anybody else's may have been
-    # kept private or never given: nothing says which.
+    text, state = words_of(event)
     owned = event.emitter == TASK_EMITTER
     links = {"pr_url": detail.get("pr_url"), "pr_role": detail.get("pr_role"), "artifacts": None, "issues": None}
     if owned and (event.source_ref or "").startswith("report:"):
@@ -105,18 +113,33 @@ def _result(conn, event) -> dict:
         report = decode_report_body(row[0], privacy=row[1], truncated=bool(row[2])).payload if row else None
         if report is not None:
             links.update(artifacts=list(report.artifacts), issues=list(report.issues))
-    return {"summary": shortened(text, SUMMARY),
-            "summary_state": "captured" if text is not None else "withheld" if owned else "missing", "links": links}
+    return {"summary": shortened(text, SUMMARY), "summary_state": state, "links": links}
 
 
-def _review(task, alias: str, reviewers: dict[str, str]) -> dict | None:
-    found = newest_review(task, reviewers[alias]) if alias in reviewers else None
-    return found and {"by_alias": alias, **found}
+def _checkers(conn, teams: set[str], known: Mapping[str, Collection[str]]) -> dict[str, dict[str, str]]:
+    """The uids of the bots that check each team's work, by id. Of a team that ``known`` doesn't have, only a bot
+    called ``reviewer`` is known to."""
+    wanted = {f"bot:{team}/{bot}": (team, bot) for team in teams for bot in known.get(team, ("reviewer",))}
+    uids: dict[str, dict[str, str]] = {team: {} for team in teams}
+    for alias, uid in conn.execute("SELECT alias, uid FROM identity_registry WHERE kind = 'actor'"
+                                   " AND alias IN (SELECT value FROM json_each(?))", (json.dumps(sorted(wanted)),)):
+        team, bot = wanted[alias]
+        uids[team][bot] = uid
+    return uids
+
+
+def _review(task, team: str, uids: dict[str, str]) -> dict | None:
+    found = newest_review(task, uids)
+    return found and {"by_alias": f"bot:{team}/{found.pop('by')}", **found}
 
 
 def list_finished(conn: sqlite3.Connection, *, fleets: dict[str, str], since: str | None, state: str = "completed",
-                  bot_uid: str | None = None, limit: int = PAGE, cursor: str | None = None) -> FinishedPage:
+                  bot_uid: str | None = None, limit: int = PAGE, cursor: str | None = None,
+                  checkers: Callable[[], Mapping[str, Collection[str]]] = dict) -> FinishedPage:
     """The tasks of ``fleets`` (uid to name) that ended in ``state`` at or after ``since``, newest first.
+
+    ``checkers`` gives the bots that check each team's work, by the team's name (``review_queries.checkers``). The
+    records don't hold that. It is asked only when there is something to tell. The default knows of no team.
 
     A team whose records can't be read is named in ``unread``, and the others still answer. The caller owns
     the read snapshot. A task ends once and for good, so no task comes twice; one that ends while somebody
@@ -168,16 +191,12 @@ def list_finished(conn: sqlite3.Connection, *, fleets: dict[str, str], since: st
     names = dict(conn.execute(
         "SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM json_each(?))",
         (json.dumps([task.terminal_event.actor_uid for *_, task in page]),)).fetchall())
-    # The team's bot ``reviewer``, as an approval card has it.
-    reviewers = dict(conn.execute(
-        "SELECT alias, uid FROM identity_registry WHERE kind = 'actor'"
-        " AND alias IN (SELECT 'bot:' || value || '/reviewer' FROM json_each(?))",
-        (json.dumps(sorted({fleets[task.fleet_uid] for *_, task in page})),)).fetchall())
+    check = _checkers(conn, {fleets[task.fleet_uid] for *_, task in page}, checkers()) if page else {}
     items = tuple({
         "task_id": task.task_id, "task_title": shortened(task.title, TITLE), "fleet": fleets[task.fleet_uid],
         "fleet_uid": task.fleet_uid, "project_key": task.project_key, "state": state,
         "finished_at": task.terminal_event.occurred_at, "finished_by_uid": task.terminal_event.actor_uid,
         "finished_by_alias": names.get(task.terminal_event.actor_uid), **_result(conn, task.terminal_event),
-        "review": _review(task, f"bot:{fleets[task.fleet_uid]}/reviewer", reviewers)} for *_, task in page)
+        "review": _review(task, fleets[task.fleet_uid], check[fleets[task.fleet_uid]])} for *_, task in page)
     token = _cursor(scope, (page[-1][1], page[-1][0])) if len(found) > limit else None
     return FinishedPage(items, token, tuple(sorted(fleets[uid] for uid in unread)))

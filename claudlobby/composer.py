@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +33,7 @@ import jinja2
 import yaml
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import connectors, defaults, dotenv, mcp_direct, tool_resolve
+from . import connectors, defaults, dotenv, github_login, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .bot_left import left_rules
@@ -47,10 +48,12 @@ from .config import (
     telegram_handle,
     DEFAULT_SESSION_RESUME_COMMAND,
     BotConfig,
+    ConnectorEntry,
     FleetConfig,
     declared_project_source,
     derived_project_sources,
     load_fleet,
+    composed_host_jobs,
     load_host_boot,
     load_host_jobs,
     load_host_unit_prefix,
@@ -244,10 +247,10 @@ def _build_jinja_env(paths: Paths) -> jinja2.Environment:
 # ----------------------------------------------------------------------
 
 
-def _mcp_identities_by_fragment(bot: BotConfig) -> dict[str, list[ExpandedMcp]]:
+def _mcp_identities_by_fragment(entries: list[ConnectorEntry]) -> dict[str, list[ExpandedMcp]]:
     """Keep empty declarations distinct from absent ones while grouping identities."""
-    identities: dict[str, list[ExpandedMcp]] = {entry.name: [] for entry in bot.mcp}
-    for identity in expand_mcp_entries(bot.mcp):
+    identities: dict[str, list[ExpandedMcp]] = {entry.name: [] for entry in entries}
+    for identity in expand_mcp_entries(entries):
         identities[identity.name].append(identity)
     return identities
 
@@ -258,8 +261,7 @@ def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
     compose_bot, the validator, and freshbox."""
     return {
         f"library/{'connectors' if server.shipped else 'mcp'}/{server.file}": server.document
-        for entry in bot.mcp
-        if (server := connectors.find_server(paths, entry.name)) is not None
+        for _entry, server in connectors.wired(paths, bot.connectors)
     }
 
 
@@ -280,11 +282,9 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
 
     launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
-    identities = _mcp_identities_by_fragment(bot)
-    for entry in bot.mcp:
-        server = connectors.find_server(paths, entry.name)
-        if server is None:
-            continue
+    wired = connectors.wired(paths, bot.connectors)
+    identities = _mcp_identities_by_fragment([entry for entry, _server in wired])
+    for entry, server in wired:
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
@@ -378,7 +378,7 @@ def _granting_server(paths: Paths, name: str) -> connectors.Server | None:
 def _resolve_mcp_permissions(bot: BotConfig, paths: Paths) -> list[str]:
     """Resolve MCP permission patterns from fragment _permissions_contract fields.
 
-    For each MCP entry the bot uses, reads the fragment contract and generates
+    For each server the bot has, reads the fragment contract and generates
     permission patterns per instance:
 
     - ``read_only_tools`` declared — one exact ``mcp__<server>__<tool>`` entry
@@ -389,9 +389,10 @@ def _resolve_mcp_permissions(bot: BotConfig, paths: Paths) -> list[str]:
       This keeps settings.local.json compact and prevents staleness when the
       server adds new tools.
     """
-    identities = _mcp_identities_by_fragment(bot)
+    entries = [entry for entry, _server in connectors.wired(paths, bot.connectors)]
+    identities = _mcp_identities_by_fragment(entries)
     patterns: list[str] = []
-    for entry in bot.mcp:
+    for entry in entries:
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
@@ -461,7 +462,7 @@ def _assert_no_write_autoallows(
     read set. Runs before fleet.yaml ``tool_permissions.allow`` is appended — that layer
     is the operator's deliberate, auditable escape hatch and stays exempt.
     """
-    for entry in bot.mcp:
+    for entry, _server in connectors.wired(paths, bot.connectors):
         granting = _granting_server(paths, entry.name)
         if granting is None or granting.read_only is None:
             continue
@@ -491,23 +492,22 @@ def _resolve_integration_grants(bot: BotConfig, paths: Paths) -> list[str]:
     Reads ``tool_grants`` frontmatter from each of the bot's effective
     integrations (see :func:`resolve_effective_integrations`) and expands it
     into settings.local.json allow entries. One rule produces three shapes,
-    keyed on whether a ``bot.mcp`` entry shares the integration's name (a
+    keyed on whether the bot's connector of that name has its server (a
     fragment-backed integration is named after its mcp server):
 
-    - **fragment-backed** with a matching ``bot.mcp`` entry — the
+    - **fragment-backed** with the server — the
       ``mcp__<name>__`` prefix is rewritten per instance (``default`` →
       ``mcp__<name>__``; named → ``mcp__<name>-<instance>__``), reproducing
       :func:`_resolve_mcp_permissions` output byte-for-byte;
-    - **fragment-backed equipped without a matching mcp entry** — the grant is
-      emitted literally (the default ``mcp__<name>__*``); the validator warns
-      that the paired server is not configured;
-    - **connector-backed** (no matching mcp entry, e.g. ``mcp__claude_ai_*``) —
+    - **fragment-backed without the server** (``server: false``) — the grant is
+      emitted literally (the default ``mcp__<name>__*``);
+    - **connector-backed** (no server, e.g. ``mcp__claude_ai_*``) —
       emitted literally;
     - **CLI-backed** (no ``tool_grants``) — nothing.
     """
     # Refuse ambiguous wiring before any grant is rewritten (#1808): _instance_rules
     # rewrites one entry at a time, so it cannot tell when two identities name one server.
-    expand_mcp_entries(bot.mcp)
+    expand_mcp_entries([entry for entry, _server in connectors.wired(paths, bot.connectors)])
     grants: list[str] = []
     # Folder-aware (dir/ expansion) so generate resolves the same grant set the
     # validator shape-checks — the reader is shared with validator.py.
@@ -522,11 +522,11 @@ def _resolve_integration_grants(bot: BotConfig, paths: Paths) -> list[str]:
 def _instance_rules(bot: BotConfig, name: str, rules: list[str]) -> list[str]:
     """``rules`` with each ``mcp__<name>__`` prefix rewritten per instance.
 
-    Applies when a ``bot.mcp`` entry shares the integration's name (``default`` ->
-    ``mcp__<name>__``; named -> ``mcp__<name>-<instance>__``); every other rule,
-    and every rule of an integration with no such entry, is kept as written.
+    ``default`` stays ``mcp__<name>__``, and a named one is ``mcp__<name>-<instance>__``.
+    Every other rule is kept as written, and so is each rule of a guide without a
+    server, which has no accounts.
     """
-    entry = next((e for e in bot.mcp if e.name == name), None)
+    entry = next((e for e in bot.connectors if e.name == name), None)
     if entry is None:
         return list(rules)
     prefix = f"mcp__{name}__"
@@ -634,6 +634,15 @@ def _channel_plugins(channels: list[str]) -> list[str]:
     return plugins
 
 
+def required_plugins(bot: BotConfig, fleet: FleetConfig) -> list[str]:
+    """Fleet declarations followed by this bot's additional channel plugins."""
+    required = list(fleet.plugins.required)
+    for ref in _channel_plugins(bot.channels):
+        if ref not in required:
+            required.append(ref)
+    return required
+
+
 def account_dir(bot: BotConfig, fleet: FleetConfig) -> str:
     """The Claude config dir *bot* runs with, as the manifest spells it (often
     ``~/.claude``): its account's dir, else the fleet's default account. One
@@ -691,7 +700,7 @@ GITHUB_SIGNATURE_FILENAME = tool_resolve.SIGNATURE_FILENAME
 # placeholder. Hardcoding a real login here would be both PII and wrong for any
 # other operator, and asking fleet.yaml for a username would be a field that can
 # only ever hold one value.
-_GIT_CRED_USERNAME = "x-access-token"
+_GIT_CRED_USERNAME = github_login.TOKEN_USER
 
 
 @functools.cache
@@ -742,19 +751,40 @@ def compose_bot_gitconfig_app_identity(bot: BotConfig) -> str | None:
     """The App ``[user]`` fragment for an ORG-SCOPED App identity, or None.
 
     Returned as its own file only when the bot's ``github_app`` declares BOTH
-    an identity (slug + bot_user_id) AND ``orgs`` — the per-org case, where
+    an identity (slug + bot_user_id) AND ``orgs``, or its ``github`` line has the
+    App for some ``owners`` alone — the per-org case, where
     ``compose_bot_gitconfig`` references it from a ``includeIf`` keyed on the
     repo remote. A host-generic App keeps its identity inline in the main
     gitconfig (no fragment), and a bot with no App identity has none.
     """
     app = bot.github_app
-    if not (app and app.composes_identity and app.orgs):
+    if not (app and app.composes_identity and (app.orgs or _app_owners(bot))):
         return None
     return (
         "# Generated by claudlobby — do not hand-edit. Pulled in by a per-org\n"
         "# includeIf from .gitconfig for repos whose remote is an App org.\n"
         + _gh_app_user_block(bot)
     )
+
+
+def _app_identity_includes(org: str, ways: tuple[str, ...] = github_login.GITHUB[:3]) -> str:
+    """The includes that give the App's identity to the repositories of ``org``, a name or a pattern of git's.
+
+    hasconfig matches the RAW remote.*.url, NOT the insteadOf-rewritten transport — so a checkout whose remote is still
+    ssh-form (git@github.com:org/… or ssh://…) pushes fine via the App helper but would otherwise author as the operator.
+    Match every spelling so identity follows the org regardless of how the remote was cloned.
+    """
+    return "".join(f"""
+# App commit identity, scoped to {org} repos by their remote URL.
+[includeIf "hasconfig:remote.*.url:{way}{org}/**"]
+\tpath = ./{GH_APP_IDENTITY_FILENAME}
+""" for way in ways)
+
+
+def _app_owners(bot: BotConfig) -> list[str]:
+    """The owners for whom alone the bot's ``github`` line names the App."""
+    line = github_login.named(bot)
+    return [owner for owner, login in line.apart.items() if login == github_login.APP] if line else []
 
 
 def _project_identity_block(bot: BotConfig, fleet_name: str | None) -> str:
@@ -792,6 +822,30 @@ def _compose_project_gitconfig(bot: BotConfig, fleet_name: str | None) -> str:
     return out + _project_identity_block(bot, fleet_name)
 
 
+def _compose_login_gitconfig(bot: BotConfig, paths: Paths, logins: github_login.Logins, fleet_name: str | None) -> str | None:
+    """The gitconfig of a bot whose ``github`` line names its login. With this computer's alone it is that of a bot that
+    names none. A commit has the App's identity where the App is the usual login, and else for the App's owners alone."""
+    if logins.plain:
+        return _compose_project_gitconfig(bot, fleet_name) if bot.projects else None
+    if fleet_name is None:
+        raise ValueError(f"bot '{bot.bot_id}': the GitHub logins of its `github` line need its fleet name")
+    out = f"""# Generated by claudlobby — do not hand-edit (the next host update replaces it).
+# The GitHub login that this bot's `github` line names: `claudlobby connector keys list` shows it.
+{github_login.git_addresses()}
+# The operator's own config — identity, aliases, everything else.
+[include]
+\tpath = {_operator_gitconfig()}
+""" + github_login.git_part(logins, fleet_name, gh=_resolve_gh_executable(),
+                            app_helper=str(paths.package.runtime_native / "git-credential-github-app"))
+    app = bot.github_app if bot.github_app and bot.github_app.composes_identity else None
+    if app and logins.usual == github_login.APP:
+        return out + "\n# App commit identity, AFTER the operator include, so these keys win.\n" + _gh_app_user_block(bot)
+    if bot.projects:
+        out += _project_identity_block(bot, fleet_name)
+    return out + "".join(_app_identity_includes(github_login.any_case(owner), github_login.GITHUB)
+                         for owner in (_app_owners(bot) if app else ()))
+
+
 def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None = None) -> str | None:
     """Render one bot's git credential routing, or None when it declares none.
 
@@ -800,6 +854,9 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     whose only git need is its projects gets just that identity
     (``_compose_project_gitconfig``). ``fleet_name`` names the identity's
     address; a bot without projects never reads it.
+
+    A bot whose ``github`` line names its login has a file of its own form
+    (``_compose_login_gitconfig``). All below is about the two older settings.
 
     Covers BOTH declaration surfaces: per-org PAT routing (``git_credentials``)
     and GitHub App routing (``github_app``, App-auth P3 #1273). The App block
@@ -866,6 +923,8 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     by freshbox (fail) and by the validator (warn) rather than left to surface as
     a confusing ``rc=128`` at the first commit.
     """
+    if (line := github_login.named(bot)) is not None:
+        return _compose_login_gitconfig(bot, paths, line, fleet_name)
     if not (bot.git_credentials or bot.github_app):
         return _compose_project_gitconfig(bot, fleet_name) if bot.projects else None
 
@@ -920,23 +979,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
                 # WITHOUT the App needing access to those other orgs. The
                 # identity lives in a sibling fragment file (compose_bot writes
                 # it); the include is relative so no absolute path is baked.
-                for org in sorted(app.orgs):
-                    # hasconfig matches the RAW remote.*.url, NOT the
-                    # insteadOf-rewritten transport — so a checkout whose remote
-                    # is still ssh-form (git@github.com:org/… or ssh://…) pushes
-                    # fine via the App helper but would otherwise author as the
-                    # operator. Match all three spellings so identity follows the
-                    # org regardless of how the remote was cloned.
-                    for url in (
-                        f"https://github.com/{org}/**",
-                        f"git@github.com:{org}/**",
-                        f"ssh://git@github.com/{org}/**",
-                    ):
-                        out += f"""
-# App commit identity, scoped to {org} repos by their remote URL.
-[includeIf "hasconfig:remote.*.url:{url}"]
-\tpath = ./{GH_APP_IDENTITY_FILENAME}
-"""
+                out += "".join(map(_app_identity_includes, sorted(app.orgs)))
             else:
                 # Host-generic App: the whole host is the App, so the identity
                 # is global (AFTER the operator include, so these keys win). The
@@ -1013,6 +1056,13 @@ def _bot_boot_policy(bot: BotConfig, fleet: FleetConfig) -> BootPolicy:
     )
 
 
+def effective_permission_mode(bot: BotConfig) -> str | None:
+    """None denotes the separate --dangerously-skip-permissions flag."""
+    if bot.permission_mode:
+        return bot.permission_mode
+    return None if bot.dangerously_skip_permissions else "acceptEdits"
+
+
 def _claude_flags(bot: BotConfig) -> list[str]:
     # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
     # CLAUDE_FLAGS verbatim and appends only --name <session>.
@@ -1021,18 +1071,8 @@ def _claude_flags(bot: BotConfig) -> list[str]:
         flags.append(f"--channels {ch}")
     if bot.remote_control:
         flags.append("--remote-control")
-    # Permission model, in precedence order:
-    #   1. explicit permission_mode always wins;
-    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
-    #   3. else the conservative default — acceptEdits auto-accepts edits while
-    #      still honoring the composed allow/deny lists (headless-safe, and unlike
-    #      dangerously-skip it does not bypass the cross-bot read isolation).
-    if bot.permission_mode:
-        flags.append(f"--permission-mode {bot.permission_mode}")
-    elif bot.dangerously_skip_permissions:
-        flags.append("--dangerously-skip-permissions")
-    else:
-        flags.append("--permission-mode acceptEdits")
+    mode = effective_permission_mode(bot)
+    flags.append(f"--permission-mode {mode}" if mode else "--dangerously-skip-permissions")
     if bot.model:
         flags.append(f"--model {bot.model}")
     if bot.effort:
@@ -1384,14 +1424,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # Plugin sync — restore third-party plugins on session start. Union the
     # plugins this bot's channels pin (see _channel_plugins) so a cold box
     # installs them alongside the fleet's declared plugins.
-    plugins_required = list(fleet.plugins.required)
+    plugins_required = required_plugins(bot, fleet)
     if fleet.plugins.startup_policy not in ("manage", "verify-existing"):
         raise ValueError("plugins.startup_policy must be manage or verify-existing")
     if fleet.plugins.startup_policy == "verify-existing":
         lines.append("export FLEET_PLUGIN_STARTUP_POLICY=verify-existing")
-    for _chan_plugin in _channel_plugins(bot.channels):
-        if _chan_plugin not in plugins_required:
-            plugins_required.append(_chan_plugin)
     if plugins_required:
         if fleet.plugins.startup_policy == "manage":
             lines.append('export CLAUDE_CODE_SYNC_PLUGIN_INSTALL="1"')
@@ -1408,6 +1445,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
             pairs.append(f"{name}={src_type}:{src_repo}")
         lines.append(f"export FLEET_PLUGINS_MARKETPLACES={_shq(' '.join(pairs))}")
 
+    # The issue intake counts what the team's App filed as the team's own, whatever this bot signs in with (#3403). The App
+    # has a setting of its own: a person's list can stand in an .env level, and a list written here would take its place.
+    if bot.github_app and bot.github_app.slug:
+        lines.append(f"export ISSUE_INTAKE_TEAM_APP={_shq(bot.github_app.slug + '[bot]')}")
+
     # A well-formed anchored path (${FLEET_ROOT}/x, $BOT_DIR/y — anchor head, then
     # only path-safe segments) emits DOUBLE-quoted so the shell expands the
     # composer anchor at source time — mirrors the secret_files precedent below.
@@ -1423,7 +1465,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
 
     for k, v in bot.env.items():
         if not _SHELL_IDENT_RE.match(k):
-            raise ValueError(f"bot.env key {shown_key(k)!r} is not a valid shell identifier")
+            raise ValueError(f"bot {bot.bot_id!r}: env key {shown_key(k)!r} is not a valid shell identifier")
         rhs = f'"{v}"' if is_safe_anchored_path(v) else _shq(v)
         lines.append(f"export {k}={rhs}")
 
@@ -1433,12 +1475,12 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # closes → reject it loudly rather than bake it in. The path is emitted
     # double-quoted, so a shell metacharacter in the subpath would execute when
     # bot.conf is sourced — is_safe_relative_subpath closes that too (#731).
-    from .path_audit import is_safe_relative_subpath, why_no_subpath
+    from .path_audit import is_safe_relative_subpath, why_no_path
 
     for var, subpath in bot.secret_files.items():
         if not _SHELL_IDENT_RE.match(var):
             raise ValueError(
-                f"bot.secret_files key {shown_key(var)!r} is not a valid shell identifier"
+                f"bot {bot.bot_id!r}: secret_files key {shown_key(var)!r} is not a valid shell identifier"
             )
         if (
             subpath.startswith(("/", "~"))
@@ -1446,8 +1488,8 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
             or not is_safe_relative_subpath(subpath)
         ):
             raise ValueError(
-                f"bot.secret_files[{shown_key(var)!r}] must be a fleet-relative path of plain "
-                f"path segments, but {why_no_subpath(subpath)} — no absolute/~ head, no '..', and "
+                f"bot {bot.bot_id!r}: secret_files[{shown_key(var)!r}] must be a fleet-relative path of plain "
+                f"path segments: {why_no_path(subpath)} — no absolute/~ head, no '..', and "
                 "no shell metacharacter (the composer anchors it on FLEET_ROOT and "
                 "emits it double-quoted; a $() or backtick would execute on source)"
             )
@@ -1466,7 +1508,13 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # when the bot declares credentials, so fleets that declare none compose
     # byte-identically to before. The composed file re-includes the operator's
     # ~/.gitconfig, so this extends global config rather than replacing it.
-    routed = bot.git_credentials or bot.github_app
+    line = github_login.named(bot)
+    routed = not github_login.of_git(bot).plain
+    if line is not None:
+        # git asks gh for this computer's sign-in, and gh would answer with one of these.
+        others = [name for name in github_login.GH_VARIABLES if name != line.usual.key]
+        lines += ["", "# GitHub — the bot's `github` line names its login, so another one that gh would take is taken away",
+                  f"unset {' '.join(others)}"]
     if routed or bot.projects:
         lines.append("")
         lines.append("# Git — per-org / GitHub App credential routing (composed .gitconfig)" if routed
@@ -1951,7 +1999,10 @@ def compose_tool_outputs(
     # rides the operator PAT otherwise (App-auth P3, #1283 R6). Composer-owned
     # content, like the gitconfig. A declared tool of either name gives way to it,
     # and `config validate` says so.
-    outputs["gh"] = _GH_FIND + (_GH_APP_MINT if bot.github_app else "") + _GH_RUN
+    if (line := github_login.named(bot)) is not None:
+        outputs["gh"] = _GH_FIND.replace(_GH_KEEPS, _GH_IS_GIVEN) + github_login.gh_part(line, fleet.name) + _GH_RUN
+    else:
+        outputs["gh"] = _GH_FIND + (_GH_APP_MINT if bot.github_app else "") + _GH_RUN
     outputs[GITHUB_SIGNATURE_FILENAME] = json.dumps({
         "bot": bot.bot_id,
         "fleet": fleet.name,
@@ -1967,6 +2018,9 @@ def _rendered_tools(outputs: dict[str, str]) -> dict[str, RenderedFile]:
     return {name: RenderedFile(content, 0o644 if name == GITHUB_SIGNATURE_FILENAME else 0o755)
             for name, content in outputs.items()}
 
+
+_GH_KEEPS = "# call keeps the login it would have without this file."
+_GH_IS_GIVEN = "# call has the login that the bot's settings name, and no other."
 
 # The composed tools/gh wrapper. Runtime-only logic (no Jinja): the native
 # scripts resolve through $CLAUDLOBBY_NATIVE_DIR (exported in bot.conf). It
@@ -2004,13 +2058,7 @@ fi
 _GH_APP_MINT = """# The App identity, mechanically (App-auth P3). Mints per call (F5): the
 # token dies in about an hour, so nothing is exported at boot.
 if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
-    if ! GH_TOKEN="$("$CLAUDLOBBY_NATIVE_DIR/mint-github-token.sh")"; then
-        printf 'gh (App wrapper): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
-        exit 1
-    fi
-    export GH_TOKEN
-fi
-"""
+""" + textwrap.indent(github_login.mint(), "    ") + "fi\n"
 
 # Straight to gh only what cannot carry text: a pr, issue or release verb that sends
 # text only through a flag, given none of them; gh api with GET (the last method
@@ -2122,7 +2170,8 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
 
 #: What stands above the names that a person typed.
 NAMES_SAID = ("- **What people call you all:** People see the names below. Use them when you write to a person, "
-              "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
+              "and yours when you tell one who you are or sign a message: letter for letter, with every mark, "
+              "also a dot at the end. The short ones stay for everything else: commands, files, "
               "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
 
 
@@ -2242,7 +2291,7 @@ def resolve_effective_protocols(
             if defaults.available(name, facts) and name not in protocol_names:
                 protocol_names.append(name)
     # An integration brings the protocols its ``requires.protocols`` names, so
-    # one ``integrations:`` line equips them and deleting the line removes
+    # one ``connectors:`` line equips them and deleting the line removes
     # them. They join before the exclusions, which apply to them as they do
     # to a declared protocol.
     for guide in connectors.guides(paths, resolve_effective_integrations(bot, paths)):
@@ -2253,32 +2302,8 @@ def resolve_effective_protocols(
 
 
 def resolve_effective_integrations(bot: BotConfig, paths: Paths) -> list[str]:
-    """Return the list of integration names to use for a bot.
-
-    Returns the UNION of explicit ``bot.integrations`` and the auto-paired
-    mcp names (any MCP entry whose name has a matching integrations/<name>.md
-    file in the overlay or base library), with explicit integrations first and
-    order preserved. When ``bot.integrations`` is unset this is exactly the
-    auto-paired set.
-
-    The union is load-bearing: returning ``bot.integrations`` verbatim would
-    strip the mcp-derived permission grants the moment a bot sets integrations:
-    explicitly, because grant resolution keys off the effective-integration set.
-    Explicit connector integrations must be *additive* to the mcp-paired set,
-    never a replacement.
-    """
-    auto_paired = [
-        e.name
-        for e in bot.mcp
-        if connectors.find_guide(paths, e.name) is not None
-    ]
-    if not bot.integrations:
-        return auto_paired
-    result = list(bot.integrations)
-    for name in auto_paired:
-        if name not in result:
-            result.append(name)
-    return result
+    """The entries of the bot's ``connectors`` that give it a guide, by name: ``name``, ``dir/name`` or ``dir/``."""
+    return [entry.name for entry in bot.connectors if connectors.guides(paths, [entry.name])]
 
 
 def resolve_effective_skills(
@@ -3215,6 +3240,7 @@ def compose_settings_local(
     fleet: FleetConfig,
     paths: Paths,
     mcp_server_names: list[str] | None = None,
+    *, published=None,
 ) -> dict:
     """Generate .claude/settings.local.json with memory dir, sibling isolation, tools, sandbox, and hooks.
 
@@ -3315,9 +3341,10 @@ def compose_settings_local(
     # confidentiality. Every note is a place the set falls short, said here
     # on every generate and by freshbox and validate.
     if bot.isolation.shared_config:
-        from .isolation import layer0b
+        from .isolation import host_roster, layer0b
 
-        result = layer0b(bot, fleet, paths)
+        roster = host_roster(fleet, paths, home=Path.home(), published=published)
+        result = layer0b(bot, fleet, paths, roster=roster)
         for note in result.notes:
             _log.warning("bot %s: Layer 0b: %s", bot.bot_id, note)
         _append_unique(deny_patterns, result.deny)
@@ -3363,8 +3390,8 @@ def compose_settings_local(
     # is removed, and no integration is meant to cover them, so the gate skips it.
     deprecated = tuple(
         f"mcp__{entry.output_name(instance)}__"
-        for entry in bot.mcp
-        if (server := connectors.find_server(paths, entry.name)) is not None and server.deprecated is not None
+        for entry, server in connectors.wired(paths, bot.connectors)
+        if server.deprecated is not None
         for instance in entry.instances
     )
     _assert_grant_superset(
@@ -3720,6 +3747,7 @@ def render_bot_files(
     *,
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
+    published=None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3730,6 +3758,7 @@ def render_bot_files(
     from .path_audit import (
         _wiring_files, _without_deny_rules, assert_bot_sources, improper_fleet_paths,
     )
+    from .shown_text import shown_path
 
     bot_dir = paths.assert_writable(paths.bot_runtime(bot.bot_id))
     for name in (".claude", ".claude/skills", ".cli", ".cli/bin", "memory", "projects",
@@ -3745,7 +3774,7 @@ def render_bot_files(
         ".mcp.json": RenderedFile(json.dumps(mcp, indent=2) + "\n"),
         "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
-            compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"])),
+            compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"]), published=published),
             indent=2,
         ) + "\n"),
         f"{fleet.service_prefix}.{bot.bot_id}.service": RenderedFile(
@@ -3776,7 +3805,7 @@ def render_bot_files(
         if name == ".claude/settings.local.json":
             text = _without_deny_rules(text)
         for path, reason in improper_fleet_paths(text, bot, paths):
-            findings.append(f"  {name}: {path}\n      {reason}")
+            findings.append(f"  {name}: {shown_path(path)}\n      {reason}")
     if findings:
         raise ValueError(
             f"bot {bot.bot_id!r}: improper absolute fleet path(s) in rendered wiring:\n"
@@ -3936,7 +3965,7 @@ def _attaching_bots(fleet: FleetConfig, equipment: str) -> frozenset[str]:
 
     The spec's line is "a bot-level MCP declaration puts its var stub in that
     bot's .env". Read literally that keys on the SPELLING, and the spelling is
-    not what it is trying to distinguish — most fleets list `mcp: [github]`
+    not what it is trying to distinguish — most fleets list `connectors: [github]`
     under every bot rather than in `fleet.defaults`, which has identical scope
     and identical meaning. Taken literally the rule moves one fleet-tier stub
     into N per-bot stubs, each landing at the MOST specific tier there is,
@@ -3971,13 +4000,10 @@ def collect_env_contracts(fleet: FleetConfig, paths: Paths) -> list[EnvVar]:
 
     seen_mcp: set[str] = set()
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
+        for entry, server in connectors.wired(paths, bot.connectors):
             if entry.name in seen_mcp:
                 continue
             seen_mcp.add(entry.name)
-            server = connectors.find_server(paths, entry.name)
-            if server is None:
-                continue
             # Operator-facing vars only: the shared kernel skips
             # provided_by:composer (a composer-emitted var like CLAUDRON_VAULT_PATH
             # would otherwise scaffold a misleading empty .env stub and false-alarm
@@ -4065,12 +4091,17 @@ def collect_env_contracts(fleet: FleetConfig, paths: Paths) -> list[EnvVar]:
                     source="git_credentials",
                 )
 
+        for owner, var_name in (line.keys if (line := github_login.named(bot)) else {}).items():
+            if var_name not in vars:
+                vars[var_name] = EnvVar(name=var_name, description=github_login.key_for(owner), default_tier="fleet",
+                                        source="github_login")
+
         # GitHub App routing (App-auth P3). Registered so an App-only bot —
         # one that declares github_app: without equipping the github-app MCP
         # fragment — still gets the .env stub, the doctor line, and freshbox
         # coverage for vars its composed git routing hard-requires. Deduped
         # by name against the fragment contract (`if var_name not in vars`).
-        if bot.github_app:
+        if github_login.uses_app(bot):
             for var_name, desc in GITHUB_APP_ENV_VARS.items():
                 if var_name not in vars:
                     vars[var_name] = EnvVar(
@@ -6081,7 +6112,7 @@ def _host_job_armed(name: str, cfg: dict) -> bool:
 
 
 def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
-                        cascade: dict | None = None) -> Path:
+                        cascade: dict | None = None, host_settings: tuple[dict, str] | None = None) -> Path:
     """Emit host-global singleton units from system.yaml ``host.jobs``.
 
     Host jobs are platform equipment with a default ``claudlobby-<name>``
@@ -6093,8 +6124,11 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
     root), only created when host jobs are declared. ``cascade`` is the host's
     resolved .env cascade, for a caller that already read it.
     """
-    host_jobs = load_host_jobs()
-    prefix = load_host_unit_prefix()
+    if host_settings is None:
+        host_jobs, prefix = load_host_jobs(), load_host_unit_prefix()
+    else:
+        jobs, prefix = host_settings
+        host_jobs = composed_host_jobs(jobs)
     host_override = (str(host_override_path().resolve())
                      if HOST_OVERRIDE_ENV in os.environ else None)
     base_dir = (
@@ -6348,7 +6382,8 @@ def _git_state(config_dir: Path, inputs: list[Path]) -> dict:
 
 
 def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
-                        declaration_digests: dict[str, str | None] | None = None) -> dict:
+                        declaration_digests: dict[str, str | None] | None = None,
+                        include_git: bool = True) -> dict:
     """Where this fleet's manifest came from, at the moment it was composed.
 
     Computed ONCE per generate (``compose_fleet`` threads nothing from it into
@@ -6357,8 +6392,8 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
     mid-run.
 
     Managed rendering supplies the captured fleet and projects digests.
-    A None digest means the declaration was absent at capture. Git state
-    still describes the checkout, independently of the staged declarations.
+    A None digest means the declaration was absent at capture. A render from
+    published declarations cannot attribute them to the current Git checkout.
 
     **BOUND — this is a compose-time SNAPSHOT, not an audit trail, and the
     difference decides what it can attribute.** The git half says what the
@@ -6400,7 +6435,7 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
         "composed_at": datetime.datetime.now(datetime.timezone.utc)
                                .replace(microsecond=0).isoformat(),
         "files": files,
-        "git": _git_state(config_dir, in_tree),
+        "git": _git_state(config_dir, in_tree) if include_git else None,
     }
 
 

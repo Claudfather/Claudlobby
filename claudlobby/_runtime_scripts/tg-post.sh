@@ -22,11 +22,9 @@ install_error_trap ""
 MSG="${1:?Usage: tg-post.sh <message>}"
 CHAT_ID="${TELEGRAM_GROUP_CHAT_ID:-}"
 STATE_DIR="${TELEGRAM_STATE_DIR:-$HOME/.claude/channels/telegram}"
-# An unprovisioned channel dir (no .env) must not silently mute the post: fall
-# back to the default channel's token. This applies to EVERY caller — the
-# message goes out under the default sender identity rather than not at all —
-# so leave a breadcrumb when it happens.
-if [ ! -f "$STATE_DIR/.env" ] && [ -f "$HOME/.claude/channels/telegram/.env" ]; then
+# A published sweep must keep its selected sender even on failure.
+# Other callers can still use the default channel when their own has no .env.
+if [ -z "${CLAUDLOBBY_SWEEP_GENERATION:-}" ] && [ ! -f "$STATE_DIR/.env" ] && [ -f "$HOME/.claude/channels/telegram/.env" ]; then
   echo "tg-post: no .env in $STATE_DIR — falling back to the default channel token" >&2
   STATE_DIR="$HOME/.claude/channels/telegram"
 fi
@@ -100,9 +98,10 @@ fi
 # Telegram stalls. The address holds the token, so curl reads it from a pipe: it
 # is on no command line and in no file.
 # Two marked lines follow the reply: the HTTP status, which curl writes, and
-# curl's exit. The mark holds a byte that no JSON text can. At most 64 KB are
-# read, more than Telegram answers with, so a reply without the exit was cut.
-MARK=$'\n\036'
+# curl's exit with a closing sign behind it. The mark holds a byte that no JSON
+# text can. At most 64 KB are read, more than Telegram answers with, so a reply
+# without the closing sign was cut.
+MARK=$'\n\036' END=$'\036'
 RESP="$(
   {
     rc=0
@@ -112,19 +111,23 @@ RESP="$(
       --data-urlencode "text=${MSG}" \
       -d "disable_web_page_preview=true" \
       -w "${MARK}%{http_code}" || rc=$?
-    printf '%s%s' "$MARK" "$rc" 2>/dev/null
+    printf '%s%s%s' "$MARK" "$rc" "$END" 2>/dev/null
   } | head -c 65536 || true)"
 CURL_RC="" HTTP=""
 case "$RESP" in
-  *"$MARK"[0-9] | *"$MARK"[0-9][0-9] | *"$MARK"[0-9][0-9][0-9]) CURL_RC=${RESP##*"$MARK"} RESP=${RESP%"$MARK"*} ;;
+  *"$MARK"[0-9]"$END" | *"$MARK"[0-9][0-9]"$END" | *"$MARK"[0-9][0-9][0-9]"$END")
+    RESP=${RESP%"$END"}
+    CURL_RC=${RESP##*"$MARK"} RESP=${RESP%"$MARK"*}
+    ;;
 esac
 case "$RESP" in *"$MARK"[0-9][0-9][0-9]) HTTP=${RESP##*"$MARK"} RESP=${RESP%"$MARK"*} ;; esac
 
 # One read of the reply gives four things: `ok`, the message's ID, why the send
 # was refused, and the JSON for the standard output. A reply that is no JSON
-# object is named by its size and status, and a description is shown as one line
-# of at most 200 characters, with [token] in place of the bot's token. jq reads
-# the token and then the reply from its standard input.
+# object, or has neither `ok` nor a description, is named by its size and
+# status, and a refusal without a description by its status. A description is
+# shown as one line of at most 200 characters, with [token] in place of the
+# bot's token. jq reads the token and then the reply from its standard input.
 # shellcheck disable=SC2016  # jq's variables, not the shell's
 SAID="$(printf '%s\n%s' "${TOKEN#*:}" "$RESP" | jq -Rrs --arg curl "$CURL_RC" --arg http "$HTTP" '
   split("\n")[0] as $token | .[($token | length) + 1:] as $text
@@ -136,13 +139,15 @@ SAID="$(printf '%s\n%s' "${TOKEN#*:}" "$RESP" | jq -Rrs --arg curl "$CURL_RC" --
       | if length > 200 then .[:199] + "…" else . end;
     ($reply.ok | if type == "boolean" then . else null end) as $ok
   | ([$reply | .result?.message_id? | numbers][0]) as $id
+  | ($reply.description | if type == "string" then told else "" end) as $words
+  | (if $http == "" then "" else ", HTTP \($http)" end) as $status
   | (if $curl == "" then "the answer was not Telegram\u0027s JSON, longer than 64 KB"
      elif $curl != "0" then "no answer, curl exit \($curl)"
-     elif $reply == null then "the answer was not Telegram\u0027s JSON, \($text | length) characters"
-       + (if $http == "" then "" else ", HTTP \($http)" end)
-     else $reply.description | if type == "string" then told else "" end end) as $why
+     elif $words != "" then $words
+     elif $ok == null then "the answer was not Telegram\u0027s JSON, \($text | length) characters" + $status
+     else "the answer gave no reason" + $status end) as $why
   | (if $ok == null then "" else $ok end), ($id // ""), $why,
-    (if $ok then {ok: $ok, msg_id: $id} else {ok: $ok, error: (if $why == "" then null else $why end)} end)
+    (if $ok then {ok: $ok, msg_id: $id} else {ok: $ok, error: $why} end)
 ' 2>/dev/null || true)"
 if [ -z "$SAID" ]; then
   ERR="the answer could not be read, jq did not run"
@@ -170,10 +175,10 @@ fi
 
 if [ "$PLANE_ARMED" = "1" ]; then
   jq -nc --arg fleet "$FLEET_NAME" --arg msg_id "$PLANE_MSG_ID" \
-     --arg dest "$CHAT_ID" --arg err "${ERR:-rejected}" \
+     --arg dest "$CHAT_ID" --arg err "$ERR" \
      '{events:[{event_type:"transmission",emitter:"tg-post",fleet:$fleet,payload:{msg_id:$msg_id,attempt_no:1,carrier:"telegram-tgpost",destination:$dest,state:"failed",error:$err}}]}' \
     | plane_emit_events tg-post || true
 fi
-echo "tg-post: send REJECTED — message NOT delivered (ok=${OK:-<none>}${ERR:+; error: $ERR})" >&2
+echo "tg-post: send REJECTED — message NOT delivered (ok=${OK:-<none>}; error: $ERR)" >&2
 printf '%s\n' "$SAID" || true
 exit 3

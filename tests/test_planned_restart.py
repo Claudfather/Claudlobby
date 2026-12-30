@@ -249,9 +249,9 @@ def test_the_sweeps_read_a_planned_restart_before_calling_a_bot_down():
     assert reconcile.index('bot_planned_restart "$bot_dir"; then restarting=') < reconcile.index('unsup_down="$unsup_down $b"')
     assert "restarting for an update; back on its own (nothing to start)" in reconcile
     pulse = (scripts / "fleet-pulse.sh").read_text()
-    loop = pulse.index('for bot_dir in "$BOTS_DIR"/*/; do')
+    loop = pulse.index('for bot_dir in "${sweep_dirs[@]}"; do')
     assert loop < pulse.index('if bot_planned_restart "$bot_dir"; then') < pulse.index("_resolve_manager_token", loop)
-    summary = pulse.index('for _s_bot_dir in "$BOTS_DIR"/*/; do')
+    summary = pulse.index('for _s_bot_dir in "${sweep_dirs[@]}"; do')
     assert summary < pulse.index('if bot_planned_restart "$_s_bot_dir"; then')
 
 

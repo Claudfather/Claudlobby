@@ -227,6 +227,7 @@ def test_a_restart_that_fails_is_said_and_tried_once_and_the_message_is_still_ow
         rig.tick()
     [alert] = rig.rows("signin_restart_failed")
     assert "b1" in json.dumps(alert) and rig.rows("script_error") == []
+    assert alert["data"]["bots"] == ["b1"]
     assert rig.log().count("failed (rc 7)") == 1 and not (rig.data / ".interrupted").exists()
     rig.restarted()  # the person followed the alert
     rig.tick()
@@ -320,6 +321,8 @@ ENDED = ".signed-out .turn-ended"
     (FRAME, ".turn-ended", "unready"),  # not refused: only a bare prompt is idle, as before
     (FRAME.replace(FOOTER, "bypass permissions on · 1 shell · ↓ to manage"), ENDED, "unready"),
     (FRAME.replace(FOOTER, "bypass permissions on · ctrl+t to hide 2 agents"), ENDED, "unready"),
+    (FRAME.replace(FOOTER, FOOTER + " · ← 1 agent"), ENDED, "idle"),  # other sessions of the login
+    (FRAME.replace(FOOTER, FOOTER + " · 1 shell · ← 1 agent"), ENDED, "unready"),
     (FRAME.replace(HINT, "half a message"), ENDED, "unready"),
     (FRAME.replace("∷ Please", "✻ Baking… (3s)\n\n∷ Please"), ENDED, "unready"),
     (FRAME.replace("❯\u00a0" + HINT, ""), ENDED, "unready"),

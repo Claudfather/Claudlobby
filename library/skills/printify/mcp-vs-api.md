@@ -3,11 +3,12 @@
 Use the Printify v1 REST API through this skill, `printify_api.sh`. It is the tool of the `printify` integration, and it covers the reads and the writes:
 
 ```yaml
-skills: [printify]          # this skill: reads + draft-first writes
-integrations: [printify]    # the guide, and the PRINTIFY_* env contract that doctor checks
+skills: [printify]              # this skill: reads + draft-first writes
+connectors:
+  - printify: {server: false}   # the guide, and the PRINTIFY_* env contract that doctor checks
 ```
 
-**The Printify MCP server is deprecated.** `server:` in `library/connectors/printify/connector.yaml` stays in the library so that a bot that still lists `mcp: [printify]` keeps composing and running. Its read tools are allowed by the fragment's own `server.tools`, its writes ask, and `config validate` warns `mcp-deprecated`, naming the bots that list it. The `printify` integration grants no `mcp__printify__` tool. List the skill and the integration instead, and nothing new should list the MCP.
+**The Printify MCP server is deprecated.** `server:` in `library/connectors/printify/connector.yaml` stays in the library so that a bot that lists `printify` without `server: false` keeps composing and running. Its read tools are allowed by the fragment's own `server.tools`, its writes ask, and `config validate` warns `mcp-deprecated`, naming the bots that list it. The `printify` integration grants no `mcp__printify__` tool. Write the lines above instead; nothing new should start the server.
 
 ## What the skill covers
 

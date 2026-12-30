@@ -1,11 +1,11 @@
 """Compositor-side defaults for every library entity type (#1168 Phase 1).
 
 A hand-rolled fleet should get a working baseline without going to find it. The
-merge pathway for that already exists and is universal — all 12 entity types
+merge pathway for that already exists and is universal — all 11 entity types
 merge fleet defaults in ``_coerce_bot``. This module is where each type's
 disposition gets decided.
 
-FOUR of the twelve are settled: ``guardrails`` (RESTRICT), and ``protocols``,
+FOUR of the eleven are settled: ``guardrails`` (RESTRICT), and ``protocols``,
 ``skills`` and ``resources`` (INSTRUCT). An entry that was ALREADY COMPOSING
 before it was registered, and changes no composed byte on the default path when
 it is, is the only shape of entry that may land without an A/B on real bots. See ``grandfathered`` on ``Disposition``: an entry that
@@ -412,9 +412,8 @@ REGISTRY: dict[str, Disposition] = {
         ),
     ),
     # --- WIRE ----------------------------------------------------------------
-    "mcp": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
+    "connectors": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
     "tools": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
-    "integrations": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
     "lessons": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
 }
 

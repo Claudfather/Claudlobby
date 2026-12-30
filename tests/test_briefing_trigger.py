@@ -43,15 +43,20 @@ check_tmux_session() { return "${STUB_SESSION_RC:-0}"; }
 # $BUSY_ONCE: busy at the first check, which deletes it, and idle after.
 bot_is_busy() { rm "${BUSY_ONCE:-}" 2>/dev/null && return 0; return "${STUB_BUSY_RC:-1}"; }
 # What the pane shows: $PANE_ONCE's text at the first look, which deletes it, and
-# $PANE after that. "held" and "menu" stand for the two states a send refuses.
-pane_capture() { cat "${PANE_ONCE:-}" 2>/dev/null && rm "$PANE_ONCE" || printf '%s' "${PANE:-}"; }
+# $PANE after that, or an empty input box. "held", "menu", "unreadable" (the look
+# fails) and "blank" (it reads nothing) stand for the states a slot waits for.
+pane_capture() {
+    local shown=${PANE:-'❯ '}
+    if [ -e "${PANE_ONCE:-}" ]; then shown=$(cat "$PANE_ONCE"); rm "$PANE_ONCE"; fi
+    case "$shown" in unreadable) return 1 ;; blank) ;; *) printf '%s' "$shown" ;; esac
+}
 pane_is_held() { [ "$1" = held ]; }
 pane_box_end_held() { return 1; }
 pane_is_menu() { [ "$1" = menu ]; }
 # $SLEEPS_CAPTURE: the retry loop's sleeps are written down instead of slept.
 if [ -n "${SLEEPS_CAPTURE:-}" ]; then sleep() { printf '%s\\n' "$1" >> "$SLEEPS_CAPTURE"; }; fi
 emit_fleet_event() { printf '%s\\n' "$1" >> "$EVENTS_CAPTURE"; }
-emit_fleet_notice() { printf '%s\\t%s\\t%s\\n' "$1" "$2" "$3" >> "$NOTICES_CAPTURE"; }
+emit_fleet_notice() { printf '%s\\t%s\\t%s\\t%s\\n' "$1" "$2" "$3" "${*:4}" >> "$NOTICES_CAPTURE"; }
 # chunk P fold: briefing-trigger.sh now sources these three from lib-common —
 # _read_wire_out (called unconditionally; the real one no-ops on an empty path),
 # and safe_mktemp / _wire_frag (reached only when PLANE_ARMED=1). Stubbed so the
@@ -124,7 +129,7 @@ def _events(tmp_path: Path) -> list[str]:
 
 
 def _notices(tmp_path: Path) -> list[list[str]]:
-    """Each emit_fleet_notice call as [bots_dir, event_type, message]."""
+    """Each emit_fleet_notice call as [bots_dir, event_type, message, bots]."""
     f = tmp_path / "notices_capture"
     return [ln.split("\t") for ln in f.read_text().splitlines()] if f.exists() else []
 
@@ -132,7 +137,7 @@ def _notices(tmp_path: Path) -> list[list[str]]:
 def _assert_one_missed_notice(tmp_path: Path, reason: str) -> None:
     # The fleet's bots dir is what routes the notice to the fleet's manager.
     assert _notices(tmp_path) == [
-        [str(tmp_path / "bots"), "briefing_missed", f"worker morning ({reason})"]
+        [str(tmp_path / "bots"), "briefing_missed", f"worker morning ({reason})", "worker"]
     ]
 
 
@@ -170,9 +175,10 @@ def test_a_deferred_slot_is_sent_at_the_bots_next_idle_check(tmp_path):
     assert _notices(tmp_path) == []
 
 
-@pytest.mark.parametrize("shown, reason", [("held", "input_held"), ("menu", "menu_open")])
-def test_a_slot_waits_for_a_held_box_or_a_menu_to_clear(tmp_path, shown, reason):
-    """#3606. The first look finds text, or a menu, in the box, and the next one finds it clear."""
+@pytest.mark.parametrize("shown, reason", [("held", "input_held"), ("menu", "menu_open"),
+                                           ("unreadable", "pane_unreadable"), ("blank", "pane_unreadable")])
+def test_a_slot_waits_until_the_pane_shows_a_clear_box(tmp_path, shown, reason):
+    """#3606. The first look finds text or a menu, or it cannot read the pane, and the next one finds a clear box."""
     once = tmp_path / "pane_once"
     once.write_text(shown)
     rc, _out, err = _run(
@@ -197,6 +203,8 @@ def test_a_slot_waits_for_a_held_box_or_a_menu_to_clear(tmp_path, shown, reason)
         ({"STUB_SESSION_RC": "1"}, "session_absent"),
         ({"PANE": "held"}, "input_held"),
         ({"PANE": "menu"}, "menu_open"),
+        ({"PANE": "unreadable"}, "pane_unreadable"),
+        ({"PANE": "blank"}, "pane_unreadable"),
     ],
 )
 def test_a_slot_deferred_through_the_whole_window_is_noticed_once(tmp_path, env, reason):
@@ -362,6 +370,7 @@ def test_briefing_reaches_the_worker_or_pages_the_manager_once(tmp_path, scratch
         expected.extend([("worker", "briefing_failed", reason), ("fleet", "briefing_missed", message)])
         assert submitted.read_text() == "" and "/briefing" not in pane
         assert notices.read_text().splitlines() == [f"[FLEET-NOTICE] briefing_missed: {message}"]
-    events = map(json.loads, read_fleet_events(tmp_path).splitlines())
+    events = [json.loads(line) for line in read_fleet_events(tmp_path).splitlines()]
+    assert all(e["data"].get("bots") == ["worker"] for e in events if e["type"] == "briefing_missed")
     assert [(e["bot"], e["type"], e["data"]["reason"])
             for e in events if e["type"].startswith("briefing_")] == expected

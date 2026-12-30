@@ -1,0 +1,3 @@
+### Changed — A refused command says what is wrong
+
+A command line that can't be read was answered with `invalid argument: command syntax`, whatever the mistake was. The answer now names it, for example `--limit lacks its value`, `TASK_ID is missing`, `--file and --text can't be used together` or `there is a word too many`. It names Claudlobby's own options, words and values only; a value or an unknown word that was typed is not repeated. Only a mistyped command is still shown, where nothing before it is wrong. The package's own private commands, which only its scripts call, keep Python's answer. Where the registered names can't tell the mistake, `command syntax` stays. The error code, exit status 2, the pointer to the help and the fields of `--json` are unchanged.

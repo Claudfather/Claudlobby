@@ -96,7 +96,7 @@ fleet:
       expertise: [orchestration]
       voice: voices/lead.md
       skills: [dispatch, fleet-status, lifecycle]
-      mcp: [github, notion]
+      connectors: [github, notion]
       telegram:
         handle: my_lead_bot
         token_env: TELEGRAM_TOKEN_LEAD
@@ -104,7 +104,7 @@ fleet:
 
     eng-1:
       expertise: [software-engineering]
-      mcp: [github]
+      connectors: [github]
       telegram:
         handle: my_eng_1_bot
         token_env: TELEGRAM_TOKEN_ENG1
@@ -162,7 +162,7 @@ runtime/bots/<name>/
 14. Workstreams                the fleet manager only
 15. Projects                   auto-generated for managers (from projects.yaml, else derived from the bots)
 16. Resources                  library/resources/<each>.md
-17. Integrations               library/connectors/<each>/guide.md (auto-paired with mcp)
+17. Integrations               library/connectors/<each>/guide.md, in the order of the names
 18. Principles                 library/principles/<each>.md
 19. Permissions                library/permissions/<each>.md
 20. Protocols                  library/protocols/<each>.md
@@ -184,15 +184,34 @@ Bots run as systemd user units on Linux or launchd LaunchAgents on macOS under t
 
 The managed updater publishes the unit definitions and enrolls approved consumers. Follow [Getting started](../getting-started.md) to prepare the first fleet, review the retained request and approve startup. Use the stable CLI and explicit data root for later updates and lifecycle operations. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
 
+## Templates and setup seeds
+
+| Authored file | Who uses it | Path under `claudlobby/_resources/` in a wheel |
+| --- | --- | --- |
+| [`templates/claude.md.j2`](../../templates/claude.md.j2) | The compositor uses this master template to arrange the sections of each bot’s `CLAUDE.md`. A fleet’s own `templates/claude.md.j2` takes precedence. | `templates/claude.md.j2` |
+| [`missions/fleet.md.seed`](../../missions/fleet.md.seed) | Operators copy this optional charter by hand. The compositor resolves `fleet.mission_file` relative to the fleet’s own `fleet.yaml`. | `seeds/missions/fleet.md.seed` |
+| [`examples/teams/<team>/fleet.yaml`](../../examples/teams/) | `fleet setup --template` reads a complete starting declaration. These files also serve as public examples. | `seeds/examples/teams/<team>/fleet.yaml` |
+
+The [team choices](../../claudlobby/commands/_setup_parsers.py) identify the seeds by name. The [workspace starter](../../claudlobby/plane/starter_team.py) uses
+`project-team`, the typed guide uses `local-project`, and the [`revenue-web-app` example](../../examples/teams/revenue-web-app/README.md)
+uses an explicit GitHub repository. The [team builder](../../claudlobby/team_from_choices.py) draws bots from
+`project-team`, `product-engineering`, `data-platform`, `platform-upkeep`, `online-store` and `chief-of-staff`.
+Each seed describes a whole fleet. Its reusable parts, such as expertise and guardrails, belong in `library/`.
+
+Managed Git installations read these files directly from the selected checkout. The [build](../../setup.py)
+records the source paths in the source distribution and copies the files into the wheel.
+Edit each file at its authored path. Keep private charters such as `missions/fleet.md` with the fleet.
+List only the exact shipped seed files in the build inventory.
+
 ## Updating authored configuration
 
 Change role instructions, skills and policy in the library or private fleet overlay. Capture durable lessons in Claudron when configured. If an installed file has drifted, use `config diff --bot` to identify the changed output without exposing its contents, then carry any intended change back into the authored source. The next approved publication replaces owned artifacts and preserves mutable bot-owned state.
 
-An ordinary `host update apply` prepares and dispatches an update of a reviewed source and configuration. Inspect the operation with `host update status` and continue the original request after an interruption. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
+An ordinary `host update apply` prepares and dispatches an update to a reviewed source. `config apply` does the same for edited settings, at the installed version. Inspect the operation with `host update status` and continue the original request after an interruption. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
 
 ## The observable plane
 
-The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. Claudlobby answers reads of those records and serves no page: every screen belongs to the website, and its actions need an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
+The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. Claudlobby answers reads of those records and serves no page but the window that takes a key: every other screen belongs to the website, and its actions need an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
 
 The canonical `claudlobby task admit` and `task assign` commands record work. `assignment deliver` sends the committed assignment, and `assignment progress|block|return|complete|fail` records a linked worker report. `message send` and `fleet reports submit` handle ordinary and unlinked communication.
 
@@ -204,7 +223,7 @@ The recorder, this computer's local reads and related sweeps are host jobs enrol
 
 - **Hard error** — bot references an `expertise` that doesn't exist (can't generate without a base)
 - **Hard error** — `fleet.yaml` is invalid YAML or missing required keys
-- **Warn** — bot references a skill / mcp / guardrail / protocol that doesn't exist (skipped)
+- **Warn** — bot references a skill / connector / guardrail / protocol that doesn't exist (skipped)
 - **Warn** — MCP fragment uses `${FOO}` but `FOO` is unset (bot boots; MCP server fails loudly at runtime)
 - **Warn** — `voice:` path doesn't exist (bot uses persona's default tone)
 - **Warn** — `telegram.token_env` env var is unset (bot won't connect to Telegram)

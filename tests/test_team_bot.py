@@ -30,6 +30,7 @@ from claudlobby.stdio_json import wire
 from claudlobby.team_add import TeamAddRefused
 from claudlobby.team_from_choices import one_more
 from tests.test_add_team_or_bot import _Killed, _native, _publication, _second
+from tests.test_projects_edit import from_git_checkouts
 from tests.test_team_answer import tmp_path  # noqa: F401
 from tests.test_team_projects import Channel
 from tests.test_team_run import Channel as StartChannel
@@ -180,6 +181,17 @@ def test_a_bot_joins_on_one_card(join):
     join.refuses("same_name", "sol")
     join.refuses("declined", "Max", cards=1, decline=True)
     assert {row["bot"] for row in join.channel.scopes[0]["bots"]} == {"dee", "rhea", "zoe", "sol"}
+
+
+def test_a_bot_joins_whatever_the_modes_of_the_two_checkouts(join, tmp_path, monkeypatch):  # noqa: F811
+    """The installed checkout is its owner's alone, and an update renders from one with its caller's umask. A new bot has no
+    published skills whose modes would stay, and what it gets is the same from both."""
+    case = join.computer.case
+    _, outcomes = from_git_checkouts(case, case.native.package, tmp_path / "checkouts", monkeypatch, bot_edit)
+    join()
+    assert join.work()["phase"] == "done" and outcomes and not any(outcomes)
+    skills = _kept(join)["sol", ".claude/skills"]["files"].values()
+    assert skills and {file["mode"] for file in skills} <= {0o644, 0o755}
 
 
 def test_a_bot_joins_while_another_team_starts_after_it(join):
@@ -341,7 +353,10 @@ def _told_more(monkeypatch, who):
 
 
 GIVES = {
-    "an inbox": lambda team: team["defaults"].update(integrations=["gmail"]), "a tool server": lambda team: team["defaults"].update(mcp=["github"]),
+    "an inbox": lambda team: team["defaults"].update(connectors=["gmail"]),
+    "a tool server": lambda team: team["defaults"].update(connectors=["github"]),
+    "an inbox, in the old list": lambda team: team["defaults"].update(integrations=["gmail"]),
+    "a tool server, in the old list": lambda team: team["defaults"].update(mcp=["github"]),
     "the account's connections": lambda team: team["defaults"].update(account_connectors=True),
     "the account's connections, unsaid": lambda team: team["defaults"].pop("account_connectors"),
     "a hook": lambda team: team["defaults"].update(hooks={"PreToolUse": [{"command": "true"}]}),
@@ -369,6 +384,30 @@ def test_a_bot_that_the_team_gives_more_than_the_card_says_does_not_join(join, m
     if what == "an inbox":
         monkeypatch.setattr(type(chosen), "gets_more", lambda *_args: True)
         join.refuses("permissions")
+
+
+def test_a_service_that_the_team_gives_every_bot_is_refused_in_any_spelling(join, monkeypatch):
+    """The one list and the two before it. An empty list gives nothing, and another bot's own list is no matter of the new one."""
+    splice, chosen = bot_edit.splice_bot, one_more(wanted(), join.computer.case.native.package)
+
+    def with_services(place, key, services):
+        def spliced(content, name, entry):
+            document = yaml.safe_load(splice(content, name, entry))
+            team = document["fleet"]
+            (team["defaults"] if place == "the team" else team["bots"]["zoe"])[key] = services
+            return yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode()
+        return spliced
+
+    for key, service in (("connectors", "gmail"), ("mcp", "github"), ("integrations", "gmail")):
+        for place, services, more in (("the team", [service], True), ("the team", [], False), ("Zoe", [service], False)):
+            file = with_services(place, key, services)(join.file.read_bytes(), "sol", chosen.entry("dee"))
+            assert chosen.gets_more(join.file, file, "sol") is more, (place, key, services)
+        with monkeypatch.context() as patch:
+            patch.setattr(bot_edit, "splice_bot", with_services("the team", key, [service]))
+            join.refuses("permissions")
+    with monkeypatch.context() as patch:  # the same way in, and nothing to refuse: the person is asked
+        patch.setattr(bot_edit, "splice_bot", with_services("the team", "mcp", []))
+        join.refuses("declined", cards=1, decline=True)
 
 
 def test_what_the_card_has_no_words_for_is_refused(join, monkeypatch):

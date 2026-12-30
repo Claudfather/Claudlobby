@@ -24,7 +24,7 @@
 # One knob arms it, in that host's own system.yaml:
 #     host: { jobs: { vault-sync: { enroll: true } } }
 # then have the operator apply it:
-#     claudlobby host update apply
+#     claudlobby config apply
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,7 +64,7 @@ discover_vaults() {
         for bot_dir in "$bots_dir"/*/; do
             conf="$bot_dir/bot.conf"
             [ -f "$conf" ] || continue
-            path="$( . "$conf" >/dev/null 2>&1; printf '%s' "${CLAUDRON_VAULT_PATH:-}" )" || continue
+            path="$(trap - ERR; . "$conf" >/dev/null 2>&1; printf '%s' "${CLAUDRON_VAULT_PATH:-}" )" || continue
             [ -n "$path" ] || continue
             [ -d "$path" ] || continue
             # realpath so two fleets pointing at one vault by different spellings
@@ -80,7 +80,7 @@ discover_vaults() {
 # The envelope is parsed as JSON, never grepped: #142 is about this door's text
 # being success-shaped, so reading the text would inherit the bug it reports.
 _envelope_field() {   # <json> <dotted-key> <default>
-    printf '%s' "$1" | python3 -S -E -c '
+    printf '%s' "$1" | python3 -I -S -c '
 import json,sys
 raw=sys.stdin.read()
 key=sys.argv[1]; default=sys.argv[2]
@@ -119,7 +119,7 @@ sync_one_vault() {
     #    error (the CLI contract), i.e. an engine that predates the flag --
     #    recorded as unknown and NOT treated as a failing vault.
     local chk_out chk_rc=0
-    chk_out="$(cd "$vault" && claudron sync --check --json --vault "$vault" 2>/dev/null)" || chk_rc=$?
+    chk_out="$(trap - ERR; cd "$vault" && claudron sync --check --json --vault "$vault" 2>/dev/null)" || chk_rc=$?
     if [ "$chk_rc" -eq 0 ] && [ -n "$chk_out" ]; then
         state="$(_envelope_field "$chk_out" "data.state" "$STATE_UNKNOWN")"
     elif [ "$chk_rc" -eq 2 ]; then
@@ -131,7 +131,7 @@ sync_one_vault() {
     # 2. The sync itself. Runs whatever --check said, including unknown: the
     #    verdict is a report, never a gate.
     local out rc=0
-    out="$(cd "$vault" && claudron sync --json --timeout "$SYNC_TIMEOUT_S" --vault "$vault" 2>/dev/null)" || rc=$?
+    out="$(trap - ERR; cd "$vault" && claudron sync --json --timeout "$SYNC_TIMEOUT_S" --vault "$vault" 2>/dev/null)" || rc=$?
     if [ -n "$out" ]; then
         detail="$(_envelope_field "$out" "data.detail" "")"
         [ -n "$detail" ] || detail="$(_envelope_field "$out" "error" "")"

@@ -22,74 +22,7 @@ _EXITS = {"internal_error": 1, "selection_defect": 1, "invalid_argument": 2, "no
           "total_failure": 3, "downgrade": 4, "migration_required": 7,
           "release_mismatch": 7, "timeout": 8,
           "receipt_unobservable": 9, "receipt_mismatch": 10, "recording_degraded": 11}
-_PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", "status"): "host.status",
-           ("host", "list"): "host.list", ("host", "spec"): "host.spec",
-           ("host", "add"): "host.add", ("host", "operator-stdio"): "host.operator-stdio",
-           ("library", "list"): "library.list", ("library", "create"): "library.create",
-           ("host", "env", "tiers"): "host.env.tiers", ("host", "cache", "warm"): "host.cache.warm",
-           ("host", "boots"): "host.boots",
-           ("host", "usage-reading", "record"): "host.usage-reading.record",
-           ("host", "usage-reading", "show"): "host.usage-reading.show",
-           ("host", "job", "list"): "host.job.list", ("host", "job", "show"): "host.job.show",
-           ("host", "job", "run"): "host.job.run", ("host", "job", "status"): "host.job.status",
-           ("host", "supervision", "reap-orphans"): "host.supervision.reap-orphans",
-           ("host", "supervision", "failed"): "host.supervision.failed",
-           ("host", "credentials", "reconcile"): "host.credentials.reconcile",
-           ("host", "credentials", "check"): "host.credentials.check",
-           ("host", "channels", "check"): "host.channels.check",
-           ("host", "channels", "approve"): "host.channels.approve",
-           ("host", "github-app", "setup"): "host.github-app.setup",
-           ("host", "github-app", "token"): "host.github-app.token",
-           ("host", "repos", "pull"): "host.repos.pull",
-           ("host", "update", "runtime"): "host.update.runtime",
-           ("host", "update", "siblings"): "host.update.siblings",
-           ("host", "update", "history"): "host.update.history",
-           ("host", "setup"): "host.setup", ("host", "doctor"): "host.doctor", ("fleet", "setup"): "fleet.setup", ("fleet", "add"): "fleet.add",
-           ("host", "activate"): "host.activate", ("host", "repair-start"): "host.repair-start",
-           ("host", "repair-after-reset"): "host.repair-after-reset",
-           ("host", "abort-adoption"): "host.abort-adoption",
-           ("config", "bots"): "config.bots",
-           ("config", "validate"): "config.validate",
-           ("config", "plan"): "config.plan", ("config", "explain"): "config.explain",
-           ("config", "diff"): "config.diff", ("migration", "plan"): "migration.plan",
-           ("migration", "status"): "migration.status",
-           **{("migration", name): f"migration.{name}" for name in
-              ("workstreams", "workstream-backfill")},
-           ("fleet", "reports", "submit"): "fleet.reports.submit",
-           ("fleet", "reports", "list"): "fleet.reports.list",
-           ("fleet", "reports", "ack"): "fleet.reports.ack",
-           ("checkin", "list"): "checkin.list", ("checkin", "show"): "checkin.show",
-           ("checkin", "record"): "checkin.record",
-           ("checkin", "selection", "verify"): "checkin.selection.verify",
-           ("checkin", "selection", "focus-refs"): "checkin.selection.focus-refs"}
-_PUBLIC.update({(domain, verb): f"{domain}.{verb}" for domain, verbs in (
-    ("canary", ("up", "down", "list", "servers", "crash", "clear", "tick")),
-    ("context", ("show",)), ("bot", ("list", "show", "capabilities", "status", "session", "logs", "usage", "start", "stop", "restart", "handoff", "interrupt", "compact", "leave-alone", "move", "add", "create", "remove")),
-    ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move", "pause", "resume")), ("project", ("list", "show", "merge", "look", "bring-back", "take-latest")),
-    ("task", ("list", "show", "reviews", "admit", "assign", "withdraw", "reassign", "escalate", "nudge", "move", "feedback")),
-    ("assignment", ("show", "deliver", "reschedule", "accept", "progress", "block", "return", "complete", "fail")),
-    ("message", ("show", "receipt", "wait", "send", "reply")),
-    ("request", ("show", "pending")),
-    ("workstream", ("list", "show", "open", "progress", "renew", "block", "unblock", "close", "prune")),
-    ("event", ("list", "show"))) for verb in verbs})
-_PUBLIC.update({("bot", "automation", action): f"bot.automation.{action}"
-                for action in ("status", "pause", "resume", "record")})
-_PUBLIC.update({("task", "permission", action): f"task.permission.{action}"
-                for action in ("request", "show", "check", "approve", "decline", "revoke")})
-_PUBLIC.update({("task", "question", action): f"task.question.{action}" for action in ("show", "answer", "withdraw")})
-_PUBLIC.update({("connector", "keys", action): f"connector.keys.{action}" for action in ("set", "remove", "list", "test")})
-_PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
-                for action in ("create", "inspect", "restore")})
-_PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
-                for action in ("status", "connect", "disconnect", "initialize", "confirm", "revoke", "serve", "bind-source",
-                               "allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                               "allow-feedback", "revoke-feedback", "allow-answers", "revoke-answers",
-                               "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
-_PUBLIC.update({("plane", action): f"plane.{action}" for action in
-                ("doctor", "emit", "emit-batch", "expire", "status", "spool", "prune", "registry")})
-_PUBLIC.update({("config", "mission", action): f"config.mission.{action}"
-                for action in ("read", "history", "preview", "recompose", "status")})
-_invocation = ContextVar("public_cli_invocation", default=(None, False))
+_invocation = ContextVar("public_cli_invocation", default=None)  # the `_Reading` of the line that is being read
 
 
 @dataclass(frozen=True)
@@ -233,43 +166,147 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
     return status
 
 
-def _command_from_argv(tokens: list[str]) -> str | None:
-    """Recognize only literal grammar, skipping values of existing root options."""
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if token in ("--root", "--fleet", "--host"):
-            index += 2
+def _named_by(parser: argparse.ArgumentParser, tokens: list[str]) -> tuple[list[str], str, bool, str | None]:
+    """The registered command that ``tokens`` begin with: its words, its name, whether it answers in JSON, and the
+    first option after its last word that does not belong there.
+
+    Read from the parsers themselves, and only once there is an error to word. No words: the line
+    names no command, or a private one."""
+    words, stray, ended, rest = [], None, False, iter(tokens)
+    for token in rest:
+        if token == "--":
+            ended = not words  # before the command, argparse takes what follows it for a word
             continue
-        if token.startswith(("--root=", "--fleet=", "--host=")) or token in (
-                "--seed", "-v", "--verbose", "--json"):
-            index += 1
+        if token.startswith("-"):
+            options = parser._option_string_actions
+            typed, given, _ = token.partition("=")
+            option = options.get(typed) or next(
+                (options[name] for name in options if typed.startswith("--") and name.startswith(typed)), None)
+            if option is None:
+                word = token == "-" or parser._negative_number_matcher.match(token)
+                stray = stray or (None if token == "-" else typed)
+                if word or " " in token and (token.startswith("--") or token[:2] not in options):
+                    break  # argparse takes it for a word
+            else:
+                stray = stray or (typed if ended else None)
+                if option.nargs != 0 and not given:
+                    next(rest, None)
             continue
-        if token in {part[0] for part in _PUBLIC}:
-            return _PUBLIC.get(tuple(tokens[index:index + 3]),
-                               _PUBLIC.get(tuple(tokens[index:index + 2]), token))
-        return None
-    return None
+        group = next((action for action in parser._actions if isinstance(action, argparse._SubParsersAction)), None)
+        if group is None or token not in group.choices or token.startswith("_"):
+            break
+        words.append(token)
+        parser, stray, ended = group.choices[token], None, False
+    return (words, parser.get_default("public_command") or ".".join(words),
+            "--json" in tokens or parser.get_default("json") is True, stray)
 
 
+_SYNTAX = "command syntax"  # the reason where the registered names can't tell one
 
-_PUBLIC.update({("host", "owner", action): "host.owner." + action
-                for action in ("allow-setup", "setup-status", "revoke-setup")})
+
+class _Reason(str):
+    """Why a line is refused. Only registered names stand in it: a value or an unknown word that was typed does not."""
+
+
+class _Reading:
+    """A line while it is being read, and what the parsers noted on the way."""
+
+    def __init__(self, parser: argparse.ArgumentParser, tokens: list[str]):
+        self.parser, self.tokens = parser, tokens
+        self.taken: dict[argparse.Action, bool] = {}  # each argument read so far, and whether the line gave it
+        self.last: argparse.Action | None = None
+        self.noted: tuple | None = None  # the parser, its argument and what is wrong if reading stops here
+        self.unclear: argparse.ArgumentParser | None = None  # it met a short form that fits several options
+        self.left: list[str] = []  # what no argument took
+        self.command = ""  # the first word, once argparse has read it as a registered command
+
+
+def missing(names: list[str]) -> str:
+    return f"{_listed(names, 'and')} {'is' if len(names) == 1 else 'are'} missing"
+
+
+def _listed(names: list[str], last: str) -> str:
+    return f"{', '.join(names[:-1])} {last} {names[-1]}" if len(names) > 1 else names[0]
+
+
+def _name(action: argparse.Action) -> str:
+    """An argument as its help page names it."""
+    if action.option_strings:
+        return next((name for name in action.option_strings if name.startswith("--")), action.option_strings[0])
+    return action.metavar if isinstance(action.metavar, str) else action.dest
+
+
+def _about(action: argparse.Action, said: str) -> _Reason:
+    """No reason names an argument that its help page leaves out."""
+    return _Reason(_SYNTAX if action.help == argparse.SUPPRESS else f"{_name(action)} {said}")
+
+
+def _words_of(action: argparse.Action) -> str:
+    """The words that can stand for ``action``, as its help page lists them."""
+    words = [str(word) for word in action.choices]
+    if isinstance(action, argparse._SubParsersAction) and action.metavar is not None:
+        words = [entry.dest for entry in action._choices_actions]  # a word without help is not on the page
+    return ", ".join(word for word in words if not word.startswith("_"))
+
+
+def _one_of(parser: argparse.ArgumentParser, action: argparse.Action, words: list[str]) -> _Reason:
+    """The words an option takes, or those that can come next."""
+    if action.option_strings:
+        return _about(action, f"takes one of: {_words_of(action)}")
+    placed = [each for each in parser._actions if not each.option_strings]
+    at = placed.index(action)
+    before = _name(placed[at - 1]) if at else f"`{' '.join(words)}`"
+    return _Reason(f"after {before} comes one of: {_words_of(action)}")
+
+
+def _left_over(reading: _Reading, words: list[str]) -> _Reason:
+    """Nothing took it: an option that stands in the wrong place, one that is not registered, or a word."""
+    options = [name for name in (token.partition("=")[0] for token in reading.left)
+               if name.startswith("-") and name != "-" and " " not in name
+               and not reading.parser._negative_number_matcher.match(name)]
+    return _misplaced(reading, words, options) if options else _Reason("there is a word too many")
+
+
+def _misplaced(reading: _Reading, words: list[str], options: list[str]) -> _Reason:
+    """Where the first registered one of ``options`` belongs, or that the command has none of them."""
+    if not words:
+        return _Reason("there is an option before the command that does not belong there")
+    parsers = [reading.parser]
+    for word in words:
+        group = next(action for action in parsers[-1]._actions if isinstance(action, argparse._SubParsersAction))
+        parsers.append(group.choices[word])
+    for name in options:
+        if "--" in reading.tokens and name in parsers[-1]._option_string_actions:
+            return _Reason(_SYNTAX)  # it can stand in its own place, behind a `--` that made a word of it
+        for depth, parser in enumerate(parsers):
+            if name in parser._option_string_actions:
+                place = f"before `{words[depth]}`" if depth < len(words) else f"after `{' '.join(words)}`"
+                return _about(parser._option_string_actions[name], f"belongs {place}")
+            if name.startswith("--") and any(known.startswith(name) for known in parser._option_string_actions):
+                return _Reason(_SYNTAX)  # a short form in the wrong place: its whole name would complete what was typed
+    return _Reason(f"there is an option that `{' '.join(words)}` does not have")
+
 
 class SingleSelector(argparse.Action):
     """An explicit destination must be unambiguous, even with equals syntax."""
 
     def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest, None) is not None or not values.strip():
-            parser.error("specify each destination selector once")
+        if not values.strip():
+            parser.error(_about(self, "lacks its value"))
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(_about(self, "is there more than once"))
         setattr(namespace, self.dest, values)
 
 
 class ResultArgumentParser(argparse.ArgumentParser):
-    """Structured syntax errors for migrated routes, argparse behavior elsewhere."""
+    """Structured syntax errors for migrated routes, argparse behavior elsewhere.
+
+    argparse's own sentence can repeat what was typed, and its words differ between Python versions, so it is never
+    read. Each step that can refuse a line notes beforehand what would be wrong, and `error` puts that into words."""
+
     def parse_args(self, args=None, namespace=None):
         tokens = list(sys.argv[1:] if args is None else args)
-        reset = _invocation.set((_command_from_argv(tokens), "--json" in tokens))
+        reset = _invocation.set(_Reading(self, tokens))
         try:
             return super().parse_args(tokens, namespace)
         finally:
@@ -280,16 +317,100 @@ class ResultArgumentParser(argparse.ArgumentParser):
         given, rest = super().parse_known_args(args, namespace)
         if rest and isinstance(getattr(given, "extra", None), list):
             given.extra, rest = [*given.extra, *rest], []
+        reading = _invocation.get()
+        if reading and reading.parser is self:
+            reading.left = rest
         return given, rest
 
+    def _get_option_tuples(self, option_string):
+        found = super()._get_option_tuples(option_string)
+        reading = _invocation.get()
+        if reading and len(found) > 1:
+            reading.unclear = self
+        return found
+
+    def _note(self, action=None, said=None):
+        reading = _invocation.get()
+        if reading:
+            reading.noted = action and (self, action, said)
+
+    def _match_argument(self, action, arg_strings_pattern):
+        self._note(action, "takes no value" if action.nargs == 0 else "lacks its value")
+        return super()._match_argument(action, arg_strings_pattern)
+
+    def _get_values(self, action, arg_strings):
+        self._note()
+        reading = _invocation.get()
+        if reading:
+            reading.last, reading.taken[action] = action, bool(arg_strings or action.option_strings)
+        return super()._get_values(action, arg_strings)
+
+    def _get_value(self, action, arg_string):
+        if action.type in (int, float):
+            self._note(action, "takes a whole number" if action.type is int else "takes a number")
+        value = super()._get_value(action, arg_string)
+        self._note()
+        return value
+
+    def _check_value(self, action, value):
+        self._note(action)
+        super()._check_value(action, value)
+        self._note()
+        reading = _invocation.get()
+        if reading and reading.parser is self and isinstance(action, argparse._SubParsersAction):
+            reading.command = value
+
+    def _reason(self, reading, words, stray):
+        if reading.left:
+            return _left_over(reading, words)
+        if reading.noted and reading.noted[0] is self:
+            _, action, said = reading.noted
+            if stray and isinstance(action, argparse._SubParsersAction):
+                return _misplaced(reading, words, [stray])
+            return _about(action, said) if said else _one_of(self, action, words)
+        if getattr(sys.exc_info()[1], "argument_name", None):  # about one argument, and its value was read
+            for group in self._mutually_exclusive_groups:
+                pair = [action for action in group._group_actions
+                        if action is reading.last or reading.taken.get(action)]
+                if reading.last in pair and len(pair) > 1 and argparse.SUPPRESS not in [action.help for action in pair]:
+                    pair.sort(key=list(reading.taken).index)
+                    return _Reason(f"{_name(pair[0])} and {_name(pair[-1])} can't be used together")
+            return _Reason(_SYNTAX)
+        if reading.unclear is self:
+            return _Reason("an option is shortened so that more than one fits")
+        if not reading.taken:
+            return _Reason(_SYNTAX)  # nothing is noted, not even the command: this argparse goes another way
+        absent = [action for action in self._actions if action.required and action not in reading.taken]
+        if len(absent) == 1 and absent[0].choices is not None and not absent[0].option_strings:
+            return _one_of(self, absent[0], words)
+        names = [_name(action) if action.option_strings or action.choices is None else f"one of {_words_of(action)}"
+                 for action in absent if action.help != argparse.SUPPRESS]
+        for group in self._mutually_exclusive_groups:
+            if group.required and not any(reading.taken.get(action) for action in group._group_actions):
+                names.append("one of " + _listed([_name(action) for action in group._group_actions
+                                                  if action.help != argparse.SUPPRESS], "or"))
+        return _Reason(missing(names) if names else _SYNTAX)
+
+    def _without_command(self, reading, stray, message):
+        """argparse's ``message`` stays for a private command, for a line without a command, and for a first word that
+        is none, with nothing wrong before it: the one word that it repeats."""
+        if reading.command or reading.left or self is not reading.parser:
+            return message if reading.command.startswith("_") else _SYNTAX
+        if (isinstance(reading.noted[1], argparse._SubParsersAction) and not stray if reading.noted else
+                not reading.unclear and not getattr(sys.exc_info()[1], "argument_name", None)):
+            return message
+        return self._reason(reading, [], stray)
+
     def error(self, message):
-        command, json_output = _invocation.get()
-        if command is None:
-            return super().error(message)
-        # argparse's message can quote arbitrary argument values. Fixed wording
-        # and an exact help route preserve the syntax contract without leaking.
+        reading = _invocation.get()
+        words, command, json_output, stray = (
+            _named_by(reading.parser, reading.tokens) if reading else ([], "", False, None))
+        if not words:  # no command to point at: argparse's form
+            own = reading is None or isinstance(message, _Reason)
+            return super().error(message if own else self._without_command(reading, stray, message))
+        reason = message if isinstance(message, _Reason) else self._reason(reading, words, stray)
         result = CommandResult(False, command, None, None, {}, CommandError(
-            "invalid_argument", "invalid argument: command syntax",
-            hint=f"inspect claudlobby {command.replace('.', ' ')} --help"))
+            "invalid_argument", f"invalid argument: {reason}",
+            hint=f"inspect claudlobby {' '.join(words)} --help"))
         emit(result, json_output=json_output)
         self.exit(2)

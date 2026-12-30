@@ -1,6 +1,6 @@
 """Behavioral tests for the Phase 7 value-completeness maintenance jobs:
 data-sweep (per-fleet weekly purge), disk-monitor + fleet-memory-check
-(daily host jobs alerting via the fleet signal path), and reload-fleet's
+(host jobs alerting via the fleet signal path), and reload-fleet's
 connector downloads.
 
 Real scripts run against throwaway CLAUDLOBBY_ROOTs; tg-post.sh is stubbed
@@ -108,10 +108,13 @@ UNREADABLE = pytest.param(0o000, id="unreadable", marks=NOT_ROOT)
 DELETE_FAILS = pytest.param(0o500, id="delete-fails", marks=NOT_ROOT)
 READABLE = pytest.param(0o700, id="readable")
 
+MARKER = ".plane-rc-relay-0a1b"         # plane-rc-relay-out.sh writes such names, directly in data/
+KEPT = "    kept {} *.bak files older than 30 days, {} together{}; nothing deletes them"
+
 
 @pytest.fixture
 def three_bots(tmp_path):
-    """Bots a, b and c; b's data/ also holds a `locked` folder."""
+    """Bots a, b and c, each with an expired marker and an old backup; b's data/ also holds a `locked` folder with both."""
     root = tmp_path / "root"
     bots = root / "local" / "f7" / "runtime" / "bots"
     locked = bots / "b" / "data" / "locked"
@@ -119,10 +122,20 @@ def three_bots(tmp_path):
     for data in (bots / "a" / "data", bots / "b" / "data", locked, bots / "c" / "data"):
         data.mkdir(parents=True)
         (data / "notes.md").write_text("current\n")
-        (data / "old.bak").write_text("stale\n")
-        os.utime(data / "old.bak", (stale_mtime, stale_mtime))
+        for name, text in ((MARKER, ""), ("old.bak", "stale\n")):
+            (data / name).write_text(text)
+            os.utime(data / name, (stale_mtime, stale_mtime))
     yield root, bots, locked
-    locked.chmod(0o700)          # or pytest cannot clean up
+    locked.parent.chmod(0o700)   # or pytest cannot clean up
+    locked.chmod(0o700)
+
+
+def _left(bots):
+    """The bots whose expired marker is still there. Nothing else in the three folders is the sweep's to delete."""
+    for name in ("old.bak", "notes.md"):
+        assert len(list(bots.rglob(name))) == 4, f"{name} was deleted"
+    assert (bots / "b" / "data" / "locked" / MARKER).exists(), "a marker below data/ was deleted"
+    return [bot for bot in "abc" if (bots / bot / "data" / MARKER).exists()]
 
 
 def _one_script_error(root, script, reason):
@@ -141,6 +154,8 @@ def _silent_du(tmp_path):
 
 
 GONE, DENIED = "No such file or directory", "Permission denied"
+# In a stand-in's `case`: the sweep's search for old markers, and the one for old backups.
+MARKERS, OLD_BACKUPS = "'-maxdepth 1 -type f -name .plane-rc-relay-'", "'-type f -name *.bak -mtime'"
 
 
 def _complains(tmp_path, tool, says, only_for="*"):
@@ -183,28 +198,34 @@ def _full_disk(tmp_path):
 
 
 class TestDataSweep:
-    # Purge is allowlist-scoped: only known-ephemeral classes may be removed.
+    # Purge is allowlist-scoped: only the framework's own markers may be
+    # removed, and only where the framework writes them, directly in data/.
     # Everything else under data/ is durable by default, however old —
     # including every .log name (a LevelDB-style 000003.log is live database
     # state, and a cron.log there is the bot's own file: no framework job
     # writes a log under data/).
-    EPHEMERAL = ["ledger.json.bak"]
+    EPHEMERAL = [MARKER]
     # An events file is no longer the sweep's (F18 closure R2b-2): nothing
     # writes `data/events/*.jsonl` and nothing reads it, so a leftover is the
     # operator's archive — durable to this sweep, however old.
-    DURABLE = ["scripts/audit-tracker.py", "ledger.json", "notes.md", "000003.log", "cron.log", "events/old.jsonl"]
+    # A backup is the bot's own, and it can be the only copy (#4148): it stays at
+    # any depth, whatever stands before the ending. So does a file with a marker's
+    # name in a folder where the framework writes none.
+    BACKUPS = ["ledger.json.bak", "archive/2026/only-copy.bak", f"{MARKER}.bak"]
+    DURABLE = ["scripts/audit-tracker.py", "ledger.json", "notes.md", "000003.log", "cron.log", "events/old.jsonl",
+               f"scripts/{MARKER}", *BACKUPS]
 
     def _fleet_data(self, root):
         data = root / "local" / "f7" / "runtime" / "bots" / "b1" / "data"
         (data / "events").mkdir(parents=True)
-        (data / "scripts").mkdir()
         stale_mtime = time.time() - 40 * 86400
         for rel in self.EPHEMERAL + self.DURABLE:
             f = data / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("stale\n")
             os.utime(f, (stale_mtime, stale_mtime))
-        fresh = data / "events" / "fresh.jsonl"
-        fresh.write_text("current\n")
+        for rel in ("events/fresh.jsonl", ".plane-rc-relay-fresh"):
+            (data / rel).write_text("current\n")
         return data
 
     def test_composed_invocation_purges_old_ephemeral_keeps_fresh(self, tmp_path, *, scratch_plane_env):
@@ -217,6 +238,7 @@ class TestDataSweep:
         for rel in self.EPHEMERAL:
             assert not (data / rel).exists(), f"{rel} should be purged"
         assert (data / "events" / "fresh.jsonl").exists()
+        assert (data / ".plane-rc-relay-fresh").exists()
 
     def test_durable_files_survive_purge(self, tmp_path, *, scratch_plane_env):
         # The recurring incident: operational scripts/ledgers under data/
@@ -245,6 +267,28 @@ class TestDataSweep:
         assert r.returncode == 0, r.stderr
         for rel in self.EPHEMERAL:
             assert (data / rel).exists()
+        assert ".bak" not in r.stdout           # the count of old backups has the same window
+
+    @pytest.mark.parametrize("args", [["--purge"], []], ids=["purge", "report-only"])
+    def test_old_backups_are_counted_and_stay(self, tmp_path, args, *, scratch_plane_env):
+        """One line for a bot that has some: how many, and their size together, without a name. It is no error."""
+        root = tmp_path / "root"
+        data = self._fleet_data(root)
+        big = data / "archive" / "two\nlines.bak"
+        big.write_bytes(b"x" * 1536)
+        os.utime(big, (0, 0))
+        other = data.parent.parent / "b2" / "data"
+        other.mkdir(parents=True)
+        for folder in (data, other):
+            (folder / "today.bak").write_text("current\n")
+        r = _run("data-sweep.sh", [*args, "f7"], root, tmp_path, scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert [line for line in r.stdout.splitlines() if "kept" in line or "bak" in line] == [
+            KEPT.format(len(self.BACKUPS) + 1, "1.5K", "")], r.stdout
+        assert (root / "state" / "logs" / "data-sweep.log").read_text() == r.stdout
+        for backup in (big, data / "today.bak", other / "today.bak", *(data / rel for rel in self.BACKUPS)):
+            assert backup.exists(), f"{backup.name} was deleted"
+        _one_script_error(root, "data-sweep.sh", None)
 
     def test_unknown_flag_still_rejected(self, tmp_path, *, scratch_plane_env):
         # Rejected at arg parse — no fixture needed.
@@ -254,42 +298,42 @@ class TestDataSweep:
     @pytest.mark.parametrize("mode", [UNREADABLE, DELETE_FAILS, READABLE])
     def test_a_folder_it_cannot_sweep_in_full_is_named_and_the_sweep_goes_on(
             self, tmp_path, three_bots, mode, *, scratch_plane_env):
-        """Bot c, after the bad one, is still swept; only then does the job fail."""
+        """Bot c, after the bad one, is still swept; only then does the job fail. The sweep deletes in data/ itself
+        only, so that is the folder where a delete can fail."""
         root, bots, locked = three_bots
-        locked.chmod(mode)
+        closed = locked.parent if mode == 0o500 else locked
+        closed.chmod(mode)
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
                  scratch_plane_env=scratch_plane_env, serve=True)
-        locked.chmod(0o700)
+        closed.chmod(0o700)
         assert r.returncode == (0 if mode == 0o700 else 1), r.stdout + r.stderr
 
-        def bot(name, files, purged, read="", undone=()):
-            return [rf"  {name}: {SIZE} \({files} files{read}\)", *undone,
-                    rf"    purged {purged} ephemeral files older than 30 days"]
+        def bot(name, files, backups, last="    purged 1 ephemeral files older than 30 days", more="", undone=()):
+            return [rf"  {name}: {SIZE} \({files} files{more}\)", *undone, re.escape(KEPT.format(*backups, more)), last]
 
         reason = {0o000: "could not read b/data/locked",
-                  0o500: "could not delete from b/data/locked", 0o700: None}[mode]
-        b = {0o000: bot("b", 2, 1, ", incomplete", [f"    {reason}"]),
-             0o500: bot("b", 4, 1, undone=[f"    {reason}"]),
-             0o700: bot("b", 4, 2)}[mode]
-        expected = bot("a", 2, 1) + b + bot("c", 2, 1)
+                  0o500: "could not delete from b/data", 0o700: None}[mode]
+        b = {0o000: bot("b", 3, (1, "6B"), more=", incomplete", undone=[f"    {reason}"]),
+             0o500: bot("b", 6, (2, "12B"), f"    {reason}"),
+             0o700: bot("b", 6, (2, "12B"))}[mode]
+        expected = bot("a", 3, (1, "6B")) + b + bot("c", 3, (1, "6B"))
         lines = r.stdout.splitlines()[1:]
         assert len(lines) == len(expected), r.stdout
         for pattern, line in zip(expected, lines):
             assert re.fullmatch(pattern, line), r.stdout
         assert (root / "state" / "logs" / "data-sweep.log").read_text() == r.stdout
-        for data in (bots / "a" / "data", bots / "b" / "data", bots / "c" / "data", locked):
-            assert (data / "notes.md").exists()
-            assert (data / "old.bak").exists() == (mode != 0o700 and data == locked)
+        assert _left(bots) == (["b"] if mode == 0o500 else [])
         _one_script_error(root, "data-sweep.sh", reason)
 
     def test_each_folder_is_named_once_and_every_reason_is_kept(
             self, tmp_path, three_bots, *, scratch_plane_env):
         if os.geteuid() == 0:
             pytest.skip("root ignores a folder's mode")
-        root, bots, locked = three_bots
-        (locked / "second.bak").write_text("stale\n")
-        os.utime(locked / "second.bak", (0, 0))
-        locked.chmod(0o500)
+        root, bots, _ = three_bots
+        data = bots / "b" / "data"
+        (data / ".plane-rc-relay-second").touch()
+        os.utime(data / ".plane-rc-relay-second", (0, 0))
+        data.chmod(0o500)
         closed = bots / "c"
         closed.chmod(0o000)
         try:
@@ -298,44 +342,46 @@ class TestDataSweep:
         finally:
             closed.chmod(0o700)
         assert r.returncode == 1, r.stdout + r.stderr
-        assert r.stdout.count("    could not delete from b/data/locked\n") == 1, r.stdout
+        assert r.stdout.count("    could not delete from b/data\n") == 1, r.stdout
         assert "  c: unknown\n    could not read c\n" in r.stdout
         _one_script_error(root, "data-sweep.sh",
-                          "could not delete from b/data/locked; could not read c")
+                          "could not delete from b/data; could not read c")
 
-    def test_a_purge_scan_that_fails_alone_still_fails_the_job(
-            self, tmp_path, three_bots, *, scratch_plane_env):
-        """The size scan reads everything; only the search for old files fails, on bot b."""
+    @pytest.mark.parametrize("search, left", [(MARKERS, ["b"]), (OLD_BACKUPS, [])], ids=["markers", "backups"])
+    def test_a_search_that_fails_alone_still_fails_the_job(
+            self, tmp_path, three_bots, search, left, *, scratch_plane_env):
+        """The size scan reads everything; only the search for old markers fails, or the one for old backups, on bot b."""
         root, bots, _ = three_bots
         bindir = tmp_path / "bin"
         bindir.mkdir()
-        _write_exec(bindir / "find", '#!/bin/bash\ncase "$1 $*" in */b/data*-mtime*) exit 1 ;; esac\n'
+        _write_exec(bindir / "find", f'#!/bin/bash\ncase "$1 $*" in */b/data*{search}*) exit 1 ;; esac\n'
                                      f'exec {shutil.which("find")} "$@"\n')
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
                  {"PATH": f"{bindir}:{os.environ['PATH']}"},
                  scratch_plane_env=scratch_plane_env, serve=True)
         assert r.returncode == 1, r.stdout + r.stderr
-        assert (bots / "b" / "data" / "old.bak").exists()
-        assert not (bots / "c" / "data" / "old.bak").exists()
+        assert _left(bots) == left
         _one_script_error(root, "data-sweep.sh", "could not read b/data")
 
     @pytest.mark.parametrize("end", ["exit 1", f'echo "find: x: {GONE}" >&2; kill -KILL $$'], ids=["fails", "killed"])
     def test_a_list_of_old_files_cut_short_never_deletes_a_file_to_keep(
             self, tmp_path, three_bots, end, *, scratch_plane_env):
-        """The list for bot b ends inside `notes.md.bak`, at `notes.md`: as on a full disk, or in a search
-        that is killed after it met a file that had just gone away."""
+        """The list for bot b ends inside one marker's name, where it is the name of another that still counts: as on
+        a full disk, or in a search that is killed after it met a file that had just gone away."""
         root, bots, _ = three_bots
+        fresh = bots / "b" / "data" / MARKER[:-1]
+        fresh.touch()
         bindir = tmp_path / "bin"
         bindir.mkdir()
-        _write_exec(bindir / "find", '#!/bin/bash\ncase "$1 $*" in */b/data*-mtime*)\n'
-                                     f'printf "%s\\0%s" "$1/old.bak" "$1/notes.md"; {end} ;; esac\n'
+        _write_exec(bindir / "find", f'#!/bin/bash\ncase "$1 $*" in */b/data*{MARKERS}*)\n'
+                                     f'printf "%s\\0%s" "$1/{MARKER}" "$1/{fresh.name}"; {end} ;; esac\n'
                                      f'exec {shutil.which("find")} "$@"\n')
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
                  {"PATH": f"{bindir}:{os.environ['PATH']}"},
                  scratch_plane_env=scratch_plane_env, serve=True)
         assert r.returncode == 1, r.stdout + r.stderr
-        assert (bots / "b" / "data" / "notes.md").exists()
-        assert not (bots / "b" / "data" / "old.bak").exists()
+        assert fresh.exists()
+        assert _left(bots) == []
         _one_script_error(root, "data-sweep.sh", "could not read b/data")
 
     def test_old_files_are_purged_when_a_list_of_them_does_not_fit_on_the_disk(
@@ -343,8 +389,8 @@ class TestDataSweep:
         """As on a full disk: `find` can write one block to a file. A pipe takes everything."""
         root, bots, _ = three_bots
         for n in range(40):
-            old = bots / "b" / "data" / f"{n:060}.bak"
-            old.write_text("stale\n")
+            old = bots / "b" / "data" / f".plane-rc-relay-{n:060}"
+            old.touch()
             os.utime(old, (0, 0))
         bindir = tmp_path / "bin"
         bindir.mkdir()
@@ -353,9 +399,9 @@ class TestDataSweep:
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
                  {"PATH": f"{bindir}:{os.environ['PATH']}"},
                  scratch_plane_env=scratch_plane_env, serve=True)
-        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
-        assert (bots / "b" / "data" / "notes.md").exists()
-        assert "    purged 42 ephemeral files older than 30 days\n" in r.stdout
+        assert not list((bots / "b" / "data").glob(".plane-rc-relay-*")), r.stdout + r.stderr
+        assert _left(bots) == []
+        assert "    purged 41 ephemeral files older than 30 days\n" in r.stdout
         assert r.returncode == 0, r.stdout + r.stderr
         _one_script_error(root, "data-sweep.sh", None)
 
@@ -367,7 +413,7 @@ class TestDataSweep:
         log.mkdir(parents=True)
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
                  scratch_plane_env=scratch_plane_env, serve=True)
-        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
+        assert _left(bots) == [], r.stdout + r.stderr
         assert r.returncode == 1, r.stdout + r.stderr
         _one_script_error(root, "data-sweep.sh", f"could not write {log}")
 
@@ -375,8 +421,7 @@ class TestDataSweep:
         root, bots, _ = three_bots
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path, _full_disk(tmp_path),
                  scratch_plane_env=scratch_plane_env)
-        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
-        assert len(list(bots.rglob("notes.md"))) == 4, r.stdout + r.stderr
+        assert _left(bots) == [], r.stdout + r.stderr
         assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
 
     def test_a_failed_delete_that_leaves_no_file_behind_still_fails_the_job(
@@ -421,8 +466,9 @@ class TestDataSweep:
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path, _complains(tmp_path, tool, says, only_for),
                  scratch_plane_env=scratch_plane_env, serve=True)
         assert r.returncode == (0 if says == GONE else 1), r.stdout + r.stderr
-        assert not list(bots.rglob("*.bak")) and len(list(bots.rglob("notes.md"))) == 4
-        assert ("incomplete" in r.stdout) == (says == DENIED and only_for == "*"), r.stdout
+        assert _left(bots) == []
+        assert ("files, incomplete)" in r.stdout) == (says == DENIED and only_for == "*"), r.stdout
+        assert ("together, incomplete;" in r.stdout) == (says == DENIED and tool == "find"), r.stdout
         _one_script_error(root, "data-sweep.sh", None if says == GONE else
                           "could not read a/data; could not read b/data; could not read c/data")
 
@@ -477,7 +523,8 @@ class TestDiskMonitor:
         assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
 
     def test_the_alert_is_sent_in_the_managers_pane_with_no_free_disk_space(self, tmp_path, *, scratch_plane_env):
-        """A real tmux pane: the alert's line is typed and sent, and the input box is empty afterwards.
+        """A real tmux pane: the alert's line is typed and sent, and the input box is empty afterwards. The pane is
+        enough, so the next look sends nothing.
 
         BASH_COMPAT=5.0: a here-string is a temporary file, as in the bash 3.2 that macOS ships.
         """
@@ -487,14 +534,15 @@ class TestDiskMonitor:
         with _private_recipient("-disk-") as (native, _, log, manager, _):
             with (root / "local/eng/runtime/bots/tbot/bot.conf").open("a") as conf:
                 conf.write(f'export MANAGER_TMUX="{manager.session}"\nexport MANAGER_TMUX_SOCKET="{manager.socket}"\n')
-            r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
-                     {"BASH_ENV": str(full), "BASH_COMPAT": "5.0", "TMUX_TMPDIR": str(manager.tmux_tmpdir)},
-                     scratch_plane_env=scratch_plane_env)
+            runs = [_run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
+                         {"BASH_ENV": str(full), "BASH_COMPAT": "5.0", "TMUX_TMPDIR": str(manager.tmux_tmpdir)},
+                         scratch_plane_env=scratch_plane_env) for _ in range(2)]
             box = native("capture-pane", "-t", manager.session, "-p").stdout
             sent = log.read_text() if log.exists() else ""
-        assert re.fullmatch(r"\[FLEET-ALERT\] disk_high: disk usage at \d+% on / .*\n", sent), r.stderr + box
+        assert re.fullmatch(r"\[FLEET-ALERT\] disk_high: disk usage at \d+% on / .*\n", sent), runs[0].stderr + box
         assert box.split()[-1] == ">", box          # nothing stands after the prompt sign
-        assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
+        assert ["ALERT-DELIVERY-FAILED disk_high" in r.stderr for r in runs] == [True, False]      # Telegram's part
+        assert [r.returncode for r in runs] == [1, 1], runs          # the log got no line
 
     def test_ok_usage_is_silent(self, tmp_path, *, scratch_plane_env):
         root = _signal_root(tmp_path)

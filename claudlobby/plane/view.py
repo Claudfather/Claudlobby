@@ -63,7 +63,8 @@ from ..task_queries import TaskQueryError, read_instructions, task_board_candida
 from ..task_questions import waiting_questions
 from .question_reads import answered_by, room_answers, task_questions, waiting_answer_fields
 from ..task_permissions import (
-    EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions)
+    EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions,
+    read_task_requests)
 from ..task_recheck import digest_message_id
 
 try:  # §14: the optional local reads degrade without disabling the core ledger
@@ -88,6 +89,7 @@ from ..source_state import (
 from .ids import ID_PATTERNS
 from .daemon import probe_daemon, socket_path
 from .emit_api import CaptureConfigError, capture_mode, load_capture_config
+from .goals_read import goal_of, open_goals
 from .identity import provisional_actors
 from .ingest import CONSTRUCT_TABLES
 from .owner_access import AccessUnavailable
@@ -95,7 +97,7 @@ from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import crews, fleet_of, qualified, qualified_labels
-from .mission_read import NOT_TOLD, missions
+from .mission_read import NOT_TOLD, missions, team_checkers
 from .inventory import short_alias as _short
 from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
@@ -485,7 +487,7 @@ def _channel_names(root: Path) -> dict:
     try:
         loaded = json.loads(p.read_text())
         names = loaded if isinstance(loaded, dict) else {"_malformed": True}
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # bytes that are no text, no JSON, or JSON nested past Python's limit
         names = {"_malformed": True}
     except OSError:
         return {}
@@ -905,12 +907,12 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         # SEMANTIC stamps from the one-definition constants (queries.py):
         # terminal = FIRST terminal event by ledger order (the monotone
         # reducer's rule — a late terminal never reopens/rewrites);
-        # delivered = any activation-class transmission on the thread.
+        # delivered = any activation-class transmission on the thread, or a message whose receipt says so.
         t["terminal"] = next(
             (e["event"] for e in t["task_events"]
              if e["event"] in _TERMINAL_SET), None)
         t["delivered"] = any(
-            x["activated"] for m in t["messages"] for x in m["tx"])
+            m["delivery"] == "delivered" or any(x["activated"] for x in m["tx"]) for m in t["messages"])
         # a thread with one cross-fleet message IS a cross-fleet thread —
         # the mark rides the thread, the names ride each message
         t["cross_fleet"] = any(m["cross_fleet"] for m in t["messages"])
@@ -1050,14 +1052,16 @@ def _detail_attention(conn, task, asked, waiting=frozenset()):
             "attention_act_reason": arm[lead + "_reason"] if lead and not escalation else None}
 
 
-def _permission_attention(conn, root, task):
+def _permission_attention(conn, root, task, requests=None):
     """Discovery only: decisions and authority remain in the permission owner. A request nobody can approve
-    any more waits for nobody. An ended task never opens again, so nothing on it can."""
+    any more waits for nobody. An ended task never opens again, so nothing on it can. ``requests`` is what
+    ``read_task_requests`` read for a page of tasks, by host and team."""
     if task.terminal_event is not None:
         return 0, False
     try:
         items, truncated = list_task_permissions(conn, task.task_id, root=root,
-            host_uid=task.host_uid, fleet_uid=task.fleet_uid)
+            host_uid=task.host_uid, fleet_uid=task.fleet_uid, task=task,
+            requests=(requests or {}).get((task.host_uid, task.fleet_uid)))
         pending = sum(item["state"] == "pending" and item["open"] for item in items)
         incomplete = truncated or any(item["state"] == "unavailable" for item in items)
     except (TaskQueryError, TaskStateError):
@@ -1065,8 +1069,8 @@ def _permission_attention(conn, root, task):
     return pending, incomplete
 
 
-def _add_permission_attention(conn, root, task, card):
-    pending, incomplete = _permission_attention(conn, root, task)
+def _add_permission_attention(conn, root, task, card, requests=None):
+    pending, incomplete = _permission_attention(conn, root, task, requests)
     card["permission_pending"] = pending
     card["permission_incomplete"] = incomplete
     if pending:
@@ -1139,6 +1143,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         aliases.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN ("
             + ",".join("?" * len(batch)) + ")", batch).fetchall())
     result = {key: getattr(task, key) for key in _DETAIL_TASK_FIELDS}
+    result["goal"] = goal_of(conn, task.fleet_uid, task.workstream_id)
     result.update(fleet=fleet, created_by_alias=aliases.get(task.created_by_uid),
         resolved=not task.blockers,
         current_assignment=_detail_assignment(task.current_assignment, aliases) if task.current_assignment else None,
@@ -1218,7 +1223,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 return {"attention_count": 0, "overdue_count": 0, "truncated": False}
             return {"tasks": [], "attention_count": 0, "issues": [],
                     "issue_count": 0, "issue_limit": 50, "issue_scope": "fleet",
-                    "limit": 200, "truncated": False}
+                    "limit": 200, "truncated": False,
+                    **({"goals": [], "more_goals": False} if cursor is None else {})}
         try:
             candidates, next_cursor = (_candidate_page if _candidate_page is not None
                                        else task_board_candidates(conn, fleet_uid=selected_uid, cursor=cursor))
@@ -1286,6 +1292,13 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "THEN json_extract(detail, '$.task_id') END IN ("
                 + ",".join("?" * len(selected)) + ")",
                 (PERMISSION_EMITTER, *permission_fleets, *selected))}
+        # One read of the records for each team on the page, not one for each task. An ended task needs none.
+        asking = {}
+        for task in tasks:
+            if task.terminal_event is None and (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
+                asking.setdefault((task.host_uid, task.fleet_uid), []).append(task.task_id)
+        requests = {(host, uid): read_task_requests(conn, ids_, host_uid=host, fleet_uid=uid)
+                    for (host, uid), ids_ in asking.items()}
         if summary_only:
             attention = overdue = 0
             for task_id, _uid in candidates:
@@ -1298,7 +1311,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 reasons = _task_attention_reasons(arm, escalations.get(task_id))
                 pending, incomplete = (0, False)
                 if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                    pending, incomplete = _permission_attention(conn, root, task)
+                    pending, incomplete = _permission_attention(conn, root, task, requests)
                 attention += bool(reasons) or bool(task.blockers) or bool(pending) or incomplete
                 overdue += "overdue" in reasons
             return {"attention_count": attention, "overdue_count": overdue,
@@ -1379,7 +1392,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "nudged_by": nudge["nudged_by"] if nudge else None,
             }
             if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                _add_permission_attention(conn, root, task, card)
+                _add_permission_attention(conn, root, task, card, requests)
             cards.append(card)
         rendered_issues = [(_task_issue(issue) if not isinstance(issue, dict) else issue)
                            for issue in issues]
@@ -1388,6 +1401,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "issue_limit": 50, "issues_truncated": len(rendered_issues) > 50,
                 "issue_scope": "displayed_tasks" if candidates else "fleet",
                 "limit": 200, "truncated": truncated,
+                **(open_goals(conn, selected_uid) if selected_uid and cursor is None else {}),
                 "task_page": {"version": 1, "cursor": cursor, "next_cursor": next_cursor}}
     finally:
         if own_snapshot:
@@ -1500,12 +1514,12 @@ def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: 
 
 
 def _fetch_finished(conn: sqlite3.Connection, since: str | None, state: str, fleet: str | None = None,
-                    cursor: str | None = None) -> dict:
+                    cursor: str | None = None, *, checkers=dict) -> dict:
     """What one team or all of them finished at or after ``since``, newest first (``finished_tasks``)."""
     fleet = _fleet_scope(conn, fleet)
     fleets = {uid: alias for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL) if fleet is None or alias == fleet}
     try:
-        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor)
+        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor, checkers=checkers)
     except TaskQueryError as exc:
         raise TaskDetailError("invalid", str(exc)) from exc
     return {"finished": list(page.items), "since": since, "state": state, "more": page.next_cursor is not None,
@@ -1692,7 +1706,7 @@ def _fetch_trust(conn: sqlite3.Connection, root: Path) -> dict:
             sidecar = f.with_name(f.name + ".reason")
             try:
                 # the door writes reason + newline — strip for display
-                reason = sidecar.read_text()[:300].strip()
+                reason = sidecar.read_text(encoding="utf-8", errors="replace")[:300].strip()
             except OSError:
                 reason = "(no reason recorded)"
             reasons.append({"event": f.name, "reason": reason})
@@ -1977,6 +1991,16 @@ def _spawn_epoch(bot_dir: Path) -> int | None:
         return None
 
 
+def _overdue_dispatches(conn, pr, doors, fleet: str, bot: str, uids: list, now: int) -> list[int]:
+    """When each of the bot's open dispatches was sent that can be an orphan: the watchdog's clock calls it
+    overdue (the deadline in force, the expiry cap, the progress grace) and it has a legacy task ID. A task
+    given with `task assign` has none: it is in the bot's brief after a restart."""
+    return [sent for sent, _due, _late, task_id, _asg, verdict in pr.past_due_rows(
+        conn, fleet, bot, now=now, max_age=doors._resolve_max_age(),
+        progress_grace=doors._resolve_progress_grace(), entry={"uids": uids})
+        if verdict == "overdue" and task_id]
+
+
 def _epoch(iso: str | None) -> float | None:
     d = _parse_iso(str(iso)) if iso else None   # presence's parser, not an eighth
     return d.timestamp() if d else None
@@ -2010,8 +2034,10 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       Overdue is tasks with the deadline arm; `attention_truncated` discloses
       the same task cap as the board, without building its presentation.
       None + `attention_reason` when this fleet's task records cannot be read.
-    * `orphaned` — the watchdog's split (#835): an id'd overdue dispatch
-      older than the bot's `.spawn` was lost to a restart. It needs the
+    * `orphaned` — the watchdog's split (#835): an id'd dispatch that is
+      overdue by its clock (so not past the expiry cap, nor within the
+      progress grace) and older than the bot's `.spawn` was lost to a
+      restart. It needs the
       bot's DIRECTORY, so a fleet with none under the view's root reports
       None + a reason (UNKNOWN is not zero — #1014's rule). So does one
       whose overdue dispatch went to a bot whose folder nobody can open.
@@ -2034,7 +2060,6 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     phase = diagnostic.run if diagnostic is not None else lambda _name, fn: fn()
     root = paths.root
     now_dt = datetime.now(timezone.utc)
-    now = now_dt.isoformat()
     day_ago = (now_dt - timedelta(hours=24)).isoformat()
     try:
         capture = phase("capture_config", lambda: load_capture_config(root))
@@ -2049,6 +2074,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     records = phase("bot_directories", lambda: _bot_records(root, live, bot_dirs))
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
+    doors = phase("reader_module", lambda: load_lib_module(paths.lib, "dispatch-overdue.py"))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
     crew = phase("fleets", lambda: crews(conn))
     mission_of = phase("missions", lambda: missions(root, paths.package.installation))
@@ -2083,38 +2109,39 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         overdue = task_summary["overdue_count"]
         orphaned: int | None = 0
         orphaned_reason = None
-        fleet_dirs = {b: d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
-        fleet_shut = {b for fl_, b in shut if fl_ == alias}
+        fleet_dirs = {b.lower(): d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
+        fleet_shut = {b.lower() for fl_, b in shut if fl_ == alias}
         if not fleet_dirs:
             orphaned, orphaned_reason = None, (
                 "none of this fleet's bot folders can be opened" if fleet_shut else
                 "no bot directories for this fleet under the view's root —"
                 " orphan-ness compares a dispatch against the bot's .spawn")
+        elif pr is None or doors is None:
+            orphaned, orphaned_reason = None, (
+                "the install's watchdog scripts are unreadable, so nobody can tell which dispatches are overdue")
         else:
-            for uid, occurred, ref, _asg, expected_by, _set in open_rows:
-                if not (expected_by and expected_by < now):
+            # the watchdog's bot is its lower-cased name, with every identity that has it
+            now = int(now_dt.timestamp())
+            uids_of: dict = {}
+            for uid in uids:
+                uids_of.setdefault((_short(alias_of[uid]) or "").lower(), []).append(uid)
+            for bot in sorted({(_short(alias_of[uid]) or "").lower()
+                               for uid, _at, ref, _asg, expected_by, _set in open_rows
+                               if (pr._epoch(expected_by) or now) < now and pr._task_id(ref)}):
+                sent = _overdue_dispatches(conn, pr, doors, alias, bot, uids_of[bot], now)
+                if not sent:
                     continue
-                # only an id'd dispatch can orphan (the matcher's rule: an
-                # id-less one closes on ANY later terminal report)
-                idd = bool(ref) and ref.startswith("dispatch-log:") \
-                    and not ref.startswith("dispatch-log:sha:")
-                bot = _short(alias_of.get(uid)) or ""
                 bot_dir = fleet_dirs.get(bot)
                 try:
                     spawn = _spawn_epoch(bot_dir) if bot_dir else None
                     unopened = bot_dir is None and bot in fleet_shut
                 except OSError:  # its data folder
                     spawn, unopened = None, True
-                if idd and unopened:
+                if unopened:
                     orphaned, orphaned_reason = None, (
                         f"{bot}'s folder can't be opened, so nobody can tell whether a restart lost its dispatches")
                     break
-                da = _epoch(occurred)
-                # whole seconds on both sides, the matcher's comparison: a
-                # restart in the dispatch's own second is not an orphan
-                if idd and spawn is not None and da is not None \
-                        and spawn > int(da):
-                    orphaned += 1
+                orphaned += sum(spawn is not None and spawn > at for at in sent)
         newest = phase("newest_report", lambda: conn.execute(
             _NEWEST_REPORT_SQL, (f["uid"], alias)).fetchone())
         reports_24h = phase("reports_since", lambda: conn.execute(
@@ -2483,7 +2510,8 @@ def create_app(
     def finished(since: str | None = None, state: str = "completed", fleet: str | None = None,
                  cursor: str | None = None):
         """What the teams finished since the moment the caller names, all of them or one."""
-        return JSONResponse(envelope(lambda c: _fetch_finished(c, since, state, fleet, cursor), snapshot=True))
+        return JSONResponse(envelope(lambda c: _fetch_finished(
+            c, since, state, fleet, cursor, checkers=lambda: team_checkers(root, paths.package.installation)), snapshot=True))
 
     @app.get("/api/keys")
     def keys(fleet: str | None = None):

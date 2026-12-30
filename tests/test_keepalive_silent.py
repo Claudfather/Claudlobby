@@ -300,6 +300,12 @@ class Fleet:
             return conn.execute("SELECT subject_alias FROM events WHERE event = ?",
                                 (event,)).fetchall()
 
+    def named(self) -> list:
+        """The bots that each recorded keepalive_silent keeps, oldest first."""
+        with ro(self.root) as conn:
+            return [json.loads(row[0])["data"].get("bots") for row in conn.execute(
+                "SELECT detail FROM events WHERE event = 'keepalive_silent' ORDER BY ingest_seq")]
+
     def close(self):
         for name in self.names:
             self.tmux_cmd("-L", f"t2862-{name}", "kill-server")
@@ -348,6 +354,7 @@ def test_a_silent_keepalive_pages_once_naming_its_bots_and_no_activity_stuck(
     w1, w2 = (_iso(_mtime(fleet.data(n, ".observed"))) for n in ("w1", "w2"))
     assert f"has not watched w1 (last watched {w1}); w2 (last watched {w2})" in pages[0], pages
     assert _await(fleet.root, "SELECT COUNT(*) FROM events WHERE event = 'keepalive_silent'", 1) == 1
+    assert fleet.named() == [["w1", "w2"]]
     fleet.sweep(scratch_plane_env)
     assert len(fleet.pages()) == 1, fleet.pages()
     assert fleet.rows("activity_stuck") == []
@@ -375,6 +382,8 @@ def test_any_unwatched_bot_is_named_and_one_that_joins_is_sent_at_once(
     fleet.sweep(scratch_plane_env)
     pages = fleet.pages()
     assert len(pages) == 2 and _named(pages[1]) == ["w1", "w2"], pages
+    assert _await(fleet.root, "SELECT COUNT(*) FROM events WHERE event = 'keepalive_silent'", 2) == 2
+    assert fleet.named() == [["w1"], ["w1", "w2"]]
     for name in ("w1", "w2"):
         for marker in (".observed", ".observed-since"):
             fleet.data(name, marker).touch()

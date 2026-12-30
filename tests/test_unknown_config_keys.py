@@ -154,12 +154,13 @@ def test_the_removed_bench_field_changes_nothing_validate_says(fleet_dir):
     assert said(doc) == before
 
 
+SERVICES = {"connectors", "mcp", "integrations"}  # _connectors_of reads them from a bot and from the defaults
 # Each key set, the parser that reads that mapping, and the name the mapping goes by there.
 TIES = [
     ("_FLEET_KEYS", "_fleet_document", "fleet", {"github"}),  # fleet.github: the composer
     ("_TEAM_KEYS", "_fleet_document", "team_def", set()),
-    ("_BOT_KEYS", "_coerce_bot _parse_auto_compact_window", "raw", set()),
-    ("_DEFAULTS_KEYS", "_coerce_bot _parse_auto_compact_window", "defaults", {"jobs"}),  # composer
+    ("_BOT_KEYS", "_coerce_bot _parse_auto_compact_window", "raw", SERVICES),
+    ("_DEFAULTS_KEYS", "_coerce_bot _parse_auto_compact_window", "defaults", {"jobs", *SERVICES}),  # jobs: composer
     ("_TELEGRAM_KEYS", "_coerce_bot", "tg_raw", set()),
     ("_PLUGINS_KEYS", "_coerce_plugins", "raw", set()),
     ("_MODEL_STRATEGY_KEYS", "_coerce_model_strategy", "raw", {"explore", "plan", "general"}),
@@ -232,9 +233,12 @@ NOT_CHECKED = {  # (parser, mapping): the words the guide's "Not checked" senten
 }
 REFUSED = {  # the parser refuses a key it does not know
     ("_coerce_bot_system_defaults", "raw"), ("_parse_isolation", "raw"), ("_parse_github_app", "raw"),
-    ("_merge_github_app", "merged"), ("_parse_projects", "entry"), ("_parse_projects", "origin"),
+    ("_merge_github_app", "merged"), ("_parse_projects", "entry"), ("_parse_projects", "origin"), ("_connectors_of", "more"),
+    ("_github_line", "more"), ("_github_login", "raw"),
 }
 ELSEWHERE = {
+    ("_connectors_of", "holder"),  # a bot or the defaults, which TIES has
+    ("overruled_connectors", "fleet"), ("overruled_connectors", "holder"),  # the same two, and the file's fleet
     ("_coerce_bot", "tg_bot"), ("_coerce_bot", "tg_defaults"),  # telegram, which TIES has as tg_raw
     ("_fleet_document", "raw_system"), ("_fleet_document", "system_section"),  # system.yaml
     ("_load_system_defaults", "_cache"),  # not a mapping of a file

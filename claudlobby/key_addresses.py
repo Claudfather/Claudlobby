@@ -12,7 +12,7 @@ import re
 from typing import Callable, NamedTuple
 
 from . import connectors
-from .config import McpEntry
+from .config import ConnectorEntry
 
 
 class Elsewhere(NamedTuple):
@@ -108,7 +108,7 @@ def _service(need) -> str:
 
 def _called(need, service: str, short: str) -> tuple[str, str]:
     """How a value of the service can be named: for this instance of it, or for all."""
-    return McpEntry(name=service).instance_prefix(need.instance or "default") + short, short
+    return ConnectorEntry(name=service).instance_prefix(need.instance or "default") + short, short
 
 
 def _value(values: dict, name: str) -> str:

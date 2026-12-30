@@ -35,7 +35,7 @@ _WATCHED_S = 600
 _LOOK_AGAIN_S = 5
 #: A copy with no record, or a file written halfway, may belong to a process that is still at it. After this it does not.
 _STILL_AT_IT_S = 60
-#: A sender whose session takes no notice, because its box holds text or it is down, is tried for this long.
+#: A sender whose session takes no notice (its box holds text, its screen cannot be read, it is down) is tried for this long.
 _TELL_S = 24 * 3600
 #: Something else goes first, or no turn can run: a usage limit, a prompt after a restart, the bot's own compaction.
 _FIRST = (".interrupted", ".compact-request", ".compact-sent")

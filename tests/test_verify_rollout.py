@@ -523,8 +523,10 @@ def test_a_gate_and_a_cue_run_the_one_checker():
     assert (cue["runs-on"], cue["timeout-minutes"]) == (gate["runs-on"], gate["timeout-minutes"])
     assert "strategy" not in gate and "strategy" not in cue
     assert gate["concurrency"]["group"] != cue["concurrency"]["group"], \
-        "a new event's run must replace a waiting gate, not the cue"
-    assert gate["concurrency"]["cancel-in-progress"] is True
+        "the cue must not wait for a gate that waits for an edit"
+    # A newer check waits for the one going; a cancelled one would leave a red mark.
+    for job in (gate, cue):
+        assert job["concurrency"]["queue"] == "max" and "cancel-in-progress" not in job["concurrency"]
     (step,) = gate["steps"]
     assert step["env"]["EVENT_ACTION"] == "${{ github.event.action }}"
 

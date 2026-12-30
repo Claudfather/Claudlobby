@@ -152,9 +152,8 @@ def test_a_sub_parsers_own_refusal_exits_2_when_stderr_cannot_be_written():
     subcommand's parser takes the same guard only because add_subparsers builds it from the
     CLI parser's own class, argparse's default, since no call passes parser_class. Here
     `_handoff-files watch` with no directory, which that subcommand's parser refuses for a
-    required argument. `_handoff-files` is a private door, not a migrated route: command_result
-    takes a command line for a migrated route only by the first word of a public operation
-    (`_command_from_argv`), and `_handoff-files` is none, so ResultArgumentParser.error leaves
+    required argument. `_handoff-files` is a private door: command_result names no command that
+    starts with an underscore (`_named_by`), so ResultArgumentParser.error leaves
     the refusal to argparse, which writes it through the guarded `_print_message`. With the
     sub-parsers built from a class without the guard (ResultArgumentParser itself), that write
     raised on such a stderr and the refusal exited 1."""

@@ -560,6 +560,27 @@ dedupe on `event_id` — a batch that mixes duplicates and new rows is REFUSED
 Exit 0 means committed or already present, while exit 6 means durably spooled
 and still pending. Conditional writes can use `--require-commit` to refuse
 spooling; an uncertain commit must be reconciled by event ID before retrying.
+
+An event whose ID is already stored is compared with the stored row, which stays
+as it is:
+
+- **It says the same:** `duplicate`, a success. The times may differ (when it
+  happened, was seen and was stored), and so may the schema version and the
+  import batch. A registry snapshot is compared by what it describes and the
+  state it holds, not by the scan it came from.
+- **It says something else:** a contract violation (exit 2) that names the
+  fields that differ, as the stored row calls them, and never what they hold. An entry that waited in the spool
+  or among the staged batches goes into quarantine with that reason.
+- **Something cannot be compared:** `duplicate`, and the outcome's `detail` says
+  what: a row that was pruned, a text the capture policy left out, or a detail
+  that a row from an older version does not have.
+
+The details of a `system` event are no conflict. Whoever reports one occurrence
+twice under one ID may have read something else the second time: the first
+report stays, and `detail` says so when what is stored of the two differs.
+Details longer than the record keeps are cut, and what lies behind the cut is
+not compared.
+
 The hot bash path uses `claudlobby/_runtime_scripts/plane-emit.sh` and its
 stdlib socket client. A daemon acknowledgement distinguishes committed or
 duplicate (exit 0) from spooled (exit 6). A socket miss, timeout, invalid
@@ -597,8 +618,8 @@ Daemon replay uses the normal `emit_batch()` owner, at most 200 batches or
 Each staged batch and each spool entry is named for the message its
 transmissions name (`plane/queue_names.py`, #2430). `<time_ns>-<lead event>.np.batch`
 holds no transmission, and `<time_ns>-<lead event>.m<hex>.batch` holds
-transmissions of `msg_<hex>` only; the spool's are `<lead event>.np.json` and
-`<lead event>.m<hex>.json`. A name with no tag says nothing: an older writer's,
+transmissions of `msg_<hex>` only; the spool's are `<lead event>.np.<said>.json` and
+`<lead event>.m<hex>.<said>.json`. A name with no tag says nothing: an older writer's,
 a batch whose transmissions name several messages, or one nested deeper than the
 name walk reaches (about 340 levels, where json reads about 990; #2446). Replay takes
 the batches whose names leave room for a transmission first, oldest first among them,
@@ -616,6 +637,15 @@ interval drain. (An interval drain within the 30 seconds tries the entry first, 
 retry then passes over it.) A receipt check does not read the quarantine, so a spooled
 proof's receipt reads absent after a fault of about 30 to 40 minutes, where it took 40
 to 50 (#2460). Other spooled work waits for the interval.
+
+`<said>` in a spool entry's name is a hash of what its events say, by the comparison
+that a stored ID gets (above): without the times, and without the details of a `system`
+event. The same event sent again therefore replaces the entry that waits. It keeps that
+entry's waiting time and its count of failed drains, so it still goes into quarantine at
+five. An event that says something else under the same ID waits beside the first. The
+drain stores the one that has waited longer, and then judges the other like any event
+whose ID is already stored. An entry that an older version wrote has no `<said>` in its
+name and is read as before.
 
 Invalid capture configuration or an existing identity-parent conflict leaves
 batches pending for later repair instead of quarantining them. An interrupted stage's
@@ -693,10 +723,10 @@ program keeps refusing.
 | `scan_registry` (`activation_identity.py`): at a first set-up for each team; for an added team, and for the team of an added bot; and at the end of any update, for the rows that no longer match what was published. A scan covers its team's own rows and those that other teams can have too (the computer, the shared library, a vault). So the team with the most rows behind is scanned first, and another one only while it still has a row that no finished scan has brought in. A team that did not change gets none | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | for a new team or bot, nothing: it needs its scan before it starts, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything. At the end of an update, either value in a team's `.env` tiers leaves its rows as they are; a scan that fails there stops nothing, and `host update status` says why |
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
-| `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
+| `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon with no task event in it — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
 | `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
-| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
+| `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. With more than eight they take turns: first those not asked about yet for their current assignment, then the one whose last ask is the longest ago. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
 
 Dormancy is a compose-time fact where the composer can make it one (an unarmed
 `unit: service` job composes NO units) and a self-gate where it cannot (host
@@ -719,8 +749,8 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   `degraded[]` envelope says which sections were LABELED or OMITTED and why
   (an unreachable source is never an empty answer — `source_state.py`).
   A manager's full brief also says how each bot of the team stands (BOTS,
-  `brief_bots.py`): the facts of `fleet status`, read after the brief has
-  closed its look at the plane.
+  `brief_bots.py`): the facts of `fleet status`, a note to leave a bot alone
+  among them, read after the brief has closed its look at the plane.
 - **`plane view`** (`view.py`, the `[plane-ui]` extra) — this computer's local
   reads, as JSON on localhost and with no page: read-only by construction
   (`mode=ro` + `query_only`, no non-GET route), the channel threaded by work item,
@@ -753,7 +783,7 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   authored fleet configuration with the recorded Plane projection. Incomplete
   authored enumeration or drift is a conflict, never a match; even a match
   does not prove that the reviewed configuration was applied or is running.
-  Apply authored changes with `claudlobby host update apply`.
+  Apply authored changes with `claudlobby config apply`.
 - **The stdlib readers** (`claudlobby/_runtime_scripts/plane-readers.py`, `claudlobby/_runtime_scripts/plane-lookup.py`) — the
   plane answered from bash doors without paying the package import: the open
   list and the overdue set (SQL pinned byte-identical to
@@ -827,11 +857,25 @@ bookkeeping surface to reconcile.
    `source_ref = task-recheck:<task_id>:<current_assignment_id|queued>:<request_id>`,
    so there is no timer state file to lose. Each named row has a committed
    communication fact, but only the primary digest has a physical transmission;
-   the other rows have no individual delivery proof. A known failed send is
-   eligible on the next tick. A submitted digest holds rows for the repeat
+   the other rows have no individual delivery proof. One message names at most
+   eight rows, and with more of them they take turns: first those not asked about
+   yet for their current assignment, then the one whose last ask is the longest
+   ago. A known failed send is eligible on the next tick, and counts as an ask
+   for its turn. A submitted digest holds rows for the repeat
    window; an uncertain attempt or missing readable receipt holds them for
    inspection rather than implying delivery. Replaying the same request UUID
-   never sends again.
+   never sends again. The same message ends with the reports to that manager
+   whose notice has no receipt (#2842): how many, the oldest five message IDs
+   and the command that lists them, never a report's words. Which reports count
+   is the check-in beat's own rule (`reports_without_receipt` in
+   `plane-readers.py`): not acknowledged, after the newest check-in, and only
+   where this manager has recorded a receipt before. A report counts from 15
+   minutes after it was recorded, since its receipt may still be on its way.
+   Such a report is a reason for a message also when no task is due. It is named,
+   or past the fifth only counted, until a message that did so has arrived, by
+   that message's own receipt; after that it is neither. After a refused message
+   it comes again in the next round, and after one that has no receipt once the
+   repeat window has passed, or in any message that goes out before.
 6. **The open work by hand.** `claudlobby brief --bot <manager>` lists under
    `WORK` the fleet's open tasks (`fleet intake`; the text shows the oldest 10,
    `--json` all of them), with each assignment's ID, due time and attention
@@ -874,8 +918,8 @@ to old metric samples and two types of old events (**Retention**, below).
 
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
-| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
-| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby host update apply |
+| `manager-checkin` | **off** — model spend — a manager turn for each /checkin sent — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby config apply |
+| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby config apply |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |
 | `plane-host-probe` | **on** | host job | system.yaml enroll | host.jobs.plane-host-probe.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |

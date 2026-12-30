@@ -149,7 +149,7 @@ def test_auto_turns_the_window_off_and_composes_no_top_level_key(fleet_dir: Path
     # "auto" is the value Claude Code reads as its own window, so each native-1M
     # model gets the window it uses with nothing set; no top-level key, which
     # would cap every model's window instead.
-    assert "claude-sonnet-5-5" in NATIVE_1M_MODELS
+    assert {"claude-sonnet-5-5", "claude-fable-5-2"} <= set(NATIVE_1M_MODELS)
     _write(fleet_dir, "defaults", "auto_compact_window: auto")
     assert _windows(fleet_dir) == {b: (AUTO, None) for b in BOTS}
     _write(fleet_dir, "worker-1", "auto_compact_window: 600000")

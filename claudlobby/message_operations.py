@@ -890,6 +890,8 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
 # rule for clog allow. The payload itself is never sent twice.
 
 _REPAIR_RECHECK_S = 12
+# The looks after which the message may be in, its receipt only late: a turn runs, or the box holds nothing to submit.
+_MAY_BE_IN = frozenset({"busy", "not-held"})
 
 
 @dataclass(frozen=True)
@@ -939,7 +941,11 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
     proof is still queued) does this look at the recipient's box. Each look presses
     ONE Enter, and only on held_delivery_match's text or chip verdict; a chip only
     when ``box_before`` (the owner's read_box just before its send) is ``empty``,
-    since a chip carries no message id. A second look
+    since a chip carries no message id. An owner that sent nothing itself, a
+    repeated request, passes None: it presses only on text that carries this
+    message's id. A chip, and a text taller than the window, stay in the box then,
+    and the caller reads ``chip-unproven`` or ``tail-unproven`` as the look's
+    verdict and that the delivery is not confirmed. A second look
     comes only after a further ``recheck_s`` receipt wait (``observe``) found no
     receipt, and presses only on the same match: a first Enter can only strip the CR
     a swallowed Enter left in the box (#1236), and the second then submits. Never a
@@ -947,6 +953,11 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
     ``delivery_enter_repaired`` with every look, so a held, then repaired delivery
     is visible and a misfire on someone else's paste can be found. It is recorded
     even when a receipt read after the press raises; the error then goes on up.
+
+    A look that presses nothing because a turn runs (``busy``) or because the box holds
+    nothing to submit (``not-held``) gives a late receipt one more ``recheck_s``, and no
+    look follows it. An open menu reads ``not-held`` too: there the wait finds nothing.
+    Any other look that presses nothing ends at once.
 
     Returns ``(None, first)`` when no look was due, else ``(repair, observation)``
     with the last receipt observation."""
@@ -965,11 +976,11 @@ def repair_held_delivery(route: MessageRoute, package: PackageResources, message
                             before=box_before)
             attempts.append(EnterRepairAttempt(at.isoformat(), outcome.verdict, outcome.pressed,
                                                outcome.match, outcome.reason))
-            if not outcome.pressed:
+            if not outcome.pressed and outcome.verdict not in _MAY_BE_IN:
                 break
             expect = outcome.match
             observed = observe(wait)
-            if getattr(observed, "receipt_observation", None) == "received":
+            if not outcome.pressed or getattr(observed, "receipt_observation", None) == "received":
                 break
     finally:
         # A press is recorded even when the receipt read after it raised.

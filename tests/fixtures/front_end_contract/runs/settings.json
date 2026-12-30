@@ -147,7 +147,7 @@
       }
     },
     "four-things-of-a-bot": {
-      "about": "Everything that can be set of one bot, on one card and with one yes. The lead restarts too, because its instructions name every bot's model; the reviewer keeps running. Null is what was not set before.",
+      "about": "Everything that can be set of one bot, on one card and with one yes. The whole team restarts, because every bot's instructions say what the others are called; the lead's name every bot's model too. Null is what was not set before.",
       "world": "settings",
       "request": {
         "settings": {
@@ -250,7 +250,7 @@
       }
     },
     "a-teams-name": {
-      "about": "The team had none. No bot reads it, so `bots` is empty and nobody restarts.",
+      "about": "The team had none. Every bot of the team restarts, because its instructions say what the team is called.",
       "world": "settings",
       "request": {
         "settings": {

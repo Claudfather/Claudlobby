@@ -45,7 +45,7 @@ tools is a path an isolation rule may deny (#1665).
 curl -s -X POST https://backboard.railway.com/graphql/v2 \
   -H "Authorization: Bearer $RAILWAY_PERSONAL_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"query": "{ me { workspaces { id name projects { edges { node { id name services { edges { node { id name } } } } } } } } }"}' | python3 -m json.tool
+  -d '{"query": "{ me { workspaces { id name projects { edges { node { id name services { edges { node { id name } } } } } } } } }"}' | python3 -I -B -m json.tool
 ```
 
 *(Populate the projects list below with your own Railway services once you've wired them up.)*

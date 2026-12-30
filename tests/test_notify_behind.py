@@ -12,10 +12,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from tests.conftest import TG_STUB, _scrubbed_env, _write_exec, read_fleet_events
+from claudlobby.plane.ids import ensure_host_uid
+from claudlobby.plane.owner_access import OwnerAccess, PrincipalRef
+from tests.conftest import TG_STUB, _scrubbed_env, _write_exec, constructed_env, read_fleet_events
 from tests.fixtures.current_runtime import current_runtime  # noqa: F401
 from tests.test_git_update import OTHER_SOURCES, OWN_SOURCES
 from tests.test_maintenance_jobs import _native_fixture
@@ -322,7 +326,7 @@ class TestASiblingCheckout:
     same org that Python lists as an editable install: the org match, the
     top-level resolution and the notice are the real code."""
 
-    def _sibling(self, h, tmp_path, monkeypatch, *, behind):
+    def _sibling(self, h, tmp_path, *, behind):
         """A checkout in `tmp_path` that is installed as editable, in the organization of the root."""
         forge = "https://github.com/testorg"
         # The org is read from each checkout's raw origin URL (repo_remote_org), so both
@@ -339,18 +343,27 @@ class TestASiblingCheckout:
         _git(sibling, "config", f"url.{origin}.insteadOf", f"{forge}/sibling.git")
         for i in range(behind):
             _commit(origin, f"sibling-ahead-{i}")
-        dist = tmp_path / "site" / "sibling-0.0.0.dist-info"
-        dist.mkdir(parents=True)
+        # Installed into the root's own Python, the first one that the script asks.
+        python = os.path.join(h.root, ".venv", "bin", "python")
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", os.path.join(h.root, ".venv")], check=True)
+        packages = subprocess.check_output(
+            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
+        dist = Path(packages) / "sibling-0.0.0.dist-info"
+        dist.mkdir()
         (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: sibling\nVersion: 0.0.0\n")
         (dist / "direct_url.json").write_text(
             json.dumps({"url": f"file://{sibling}", "dir_info": {"editable": True}}))
-        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
-            [str(tmp_path / "site"), *filter(None, [os.environ.get("PYTHONPATH")])]))
+        # The script's own search, before `_ONLY_INSIDE` drops what lies outside the test's folder:
+        # a sibling that it does not name would make both tests below say nothing.
+        listed = subprocess.run(
+            ["bash", "-c", f'. "{h.native}/lib-common.sh" && _every_editable_project_locations'],
+            env=constructed_env(CLAUDLOBBY_ROOT=h.root), check=True, capture_output=True, text=True)
+        assert str(sibling) in listed.stdout.splitlines(), listed.stdout + listed.stderr
         return sibling
 
-    def test_a_stale_sibling_is_told_to_pull_itself(self, tmp_path, monkeypatch, *, scratch_plane_env):
+    def test_a_stale_sibling_is_told_to_pull_itself(self, tmp_path, *, scratch_plane_env):
         h = Harness(tmp_path, behind=0, scratch_plane_env=scratch_plane_env)
-        sibling = self._sibling(h, tmp_path, monkeypatch, behind=2)
+        sibling = self._sibling(h, tmp_path, behind=2)
         r = h.run()
         assert r.returncode == 0, r.stderr
         (msg,) = h.messages()  # the root is in sync, so the one notice is the sibling's
@@ -359,11 +372,11 @@ class TestASiblingCheckout:
                 "pull --ff-only") in msg, msg
 
     def test_a_checkout_outside_the_tests_folder_is_never_looked_at(
-            self, tmp_path, tmp_path_factory, monkeypatch, *, scratch_plane_env):
+            self, tmp_path, tmp_path_factory, *, scratch_plane_env):
         """The guard on these tests themselves (`_ONLY_INSIDE`): the script would fetch in a real Claudlobby checkout
         and send a notice about it, as it did on GitHub's Macs (#3831)."""
         h = Harness(tmp_path, behind=0, scratch_plane_env=scratch_plane_env)
-        outside = self._sibling(h, tmp_path_factory.mktemp("outside"), monkeypatch, behind=2)
+        outside = self._sibling(h, tmp_path_factory.mktemp("outside"), behind=2)
         before = _git(outside, "rev-parse", "origin/main")
         r = h.run()
         assert r.returncode == 0, r.stderr
@@ -921,6 +934,149 @@ class TestCountsToTheNewestTestedVersion:
         assert known == OWN_SOURCES
 
 
+class TestAPlainDataFolder:
+    """#4144: a managed installation keeps its data in a plain folder. Its code is INSTALL/src, a checkout with no
+    `origin`, and preparation.json names the source it came from. The job skipped such a computer every day."""
+
+    def _host(self, tmp_path, scratch_plane_env, *, behind=2, ref="main", **record):
+        h = Harness(tmp_path, behind=behind, scratch_plane_env=scratch_plane_env)
+        self.code = h.installation / "src"
+        self.code.mkdir()
+        _git(self.code, "init", "--quiet", ".")
+        _git(self.code, "fetch", "--quiet", "--no-tags", h.root, "HEAD")
+        _git(self.code, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+        shutil.rmtree(os.path.join(h.root, ".git"))
+        (h.installation / "preparation.json").write_text(json.dumps({
+            "complete": True, "installation": str(h.installation), "data_root": h.root,
+            "remote": h.origin, "ref": ref, **record}))
+        env = h.env
+        h.env = lambda **kw: {**env(**kw), "CLAUDLOBBY_INSTALLATION": str(h.installation)}
+        return h
+
+    def _files(self):
+        return {str(p): p.stat().st_mtime_ns for p in self.code.rglob("*")}
+
+    @pytest.mark.parametrize("ref", ["main", "refs/heads/main", "a-commit", "refs/tags/v1", "release/1"])
+    def test_a_newer_version_is_named_and_the_installation_is_only_read(self, ref, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, ref="f" * 40 if ref == "a-commit" else ref)
+        _git(h.origin, "checkout", "--quiet", "-b", "release/1", "main~1")
+        _git(h.origin, "checkout", "--quiet", "main")
+        before = self._files()
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        count, branch = (1, ref) if ref == "release/1" else (2, "main")
+        (msg,) = h.messages()
+        assert "FLEET NOTICE [source_behind]:" in msg and "root on " in msg, msg
+        assert f"is {count} commit(s) behind origin/{branch}" in msg, msg
+        assert msg.endswith(f"claudlobby --root {os.path.realpath(h.root)} host update apply {h.origin_rev(branch)}, "
+                            "then host update status"), msg
+        assert self._files() == before, "the managed checkout was written to"
+        assert not os.path.exists(os.path.join(h.root, ".git"))
+
+    def test_the_newest_tested_version_counts_and_the_update_clears_it(self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, behind=3, remote=OWN_SOURCES[0])
+        config = tmp_path / "gitconfig"
+        _git(tmp_path, "config", "--file", str(config), f"url.{h.origin}.insteadOf", OWN_SOURCES[0])
+        env = h.env
+        h.env = lambda **kw: {**env(**kw), "GIT_CONFIG_GLOBAL": str(config)}
+        TestCountsToTheNewestTestedVersion.name(h, lambda h: h.origin_rev("main~1") + "\n")
+        assert h.run().returncode == 0
+        (msg,) = h.messages()
+        passed = h.origin_rev("main~1")
+        assert f"is 2 commit(s) behind {passed[:8]}, the newest version that passed every test" in msg, msg
+        _git(self.code, "fetch", "--quiet", h.origin, passed)
+        _git(self.code, "checkout", "--quiet", "--detach", passed)
+        h.runs(passed)
+        assert h.run().returncode == 0
+        assert len(h.messages()) == 1 and "NOTHING NEWER HAS PASSED EVERY TEST" in h.log(), h.log()
+
+    def test_a_current_version_is_quiet(self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, behind=0)
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        assert h.messages() == [] and "[root] IN SYNC with origin/main" in h.log(), h.log()
+        assert "script_error" not in h.events(), h.events()
+
+    @pytest.mark.parametrize("record", [{"complete": False}, {"data_root": "/elsewhere"}, {"remote": "--upload-pack=x"}])
+    def test_a_record_it_cannot_use_is_said(self, record, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, **record)
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        (msg,) = h.messages()
+        assert "FLEET NOTICE [source_unknown]:" in msg and "cannot be read" in msg and "behind" not in msg, msg
+
+    @staticmethod
+    def _sibling(h, tmp_path):
+        """One tool of the same organization beside it, one commit behind."""
+        lib = h.native / "lib-common.sh"
+        sibling_origin, sibling = tmp_path / "sibling-origin", tmp_path / "sibling"
+        sibling_origin.mkdir()
+        _git(sibling_origin, "init", "-b", "main")
+        _commit(sibling_origin, "seed")
+        subprocess.run(GIT + ["clone", str(sibling_origin), str(sibling)], check=True, capture_output=True)
+        _git(sibling, "config", "remote.origin.url", "https://github.invalid/testorg/sibling.git")
+        _git(sibling, "config", f"url.{sibling_origin}.insteadOf", "https://github.invalid/testorg/sibling.git")
+        _commit(sibling_origin, "ahead")
+        lib.write_text(lib.read_text() + f"\n_editable_project_locations() {{ printf '%s\\n' '{sibling}'; }}\n")
+
+    @staticmethod
+    def _link(h, how):
+        """The website's link as core keeps it."""
+        if how == "never":
+            return
+        ensure_host_uid(Path(h.root) / "state")
+        plane = Path(h.root) / "state" / "plane"
+        plane.mkdir(exist_ok=True)
+        plane.chmod(0o700)
+        store = OwnerAccess.initialize(Path(h.root))
+        if how in ("linked", "taken-away"):
+            person = PrincipalRef("test-verifier", "human-001")
+            grant = store.confirm_pairing(store.begin_pairing(person).token, expected_principal=person)
+            assert store.current_grant().active
+            if how == "taken-away":
+                store.revoke_owner(expected_revision=grant.revision)
+        elif how == "unreadable":
+            store.path.write_text("not a database")
+
+    @pytest.mark.parametrize("how, quiet", [
+        ("linked", True), ("unreadable", True), ("never", False), ("prepared-only", False), ("taken-away", False)])
+    @pytest.mark.parametrize("record", [{}, {"complete": False}], ids=["behind", "no-record"])
+    def test_a_computer_that_the_website_updates_gets_no_notice_about_claudlobby(
+            self, how, quiet, record, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, **record)
+        self._link(h, how)
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        assert ("the website offers this computer's updates" in h.log()) is quiet, h.log()
+        assert len(h.messages()) == (0 if quiet else 1), h.messages()
+
+    def test_a_linked_computer_still_hears_of_the_tools_beside_it(self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, remote="https://github.invalid/testorg/claudlobby.git")
+        self._sibling(h, tmp_path)
+        self._link(h, "linked")
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        (msg,) = h.messages()
+        assert "sibling on " in msg and "[root] FETCH FAILED" not in h.log(), h.log()
+
+    def test_a_linked_computer_whose_data_folder_is_a_checkout_is_told_as_before(self, tmp_path, *, scratch_plane_env):
+        h = Harness(tmp_path, behind=2, scratch_plane_env=scratch_plane_env)
+        self._link(h, "linked")
+        assert h.run().returncode == 0
+        (msg,) = h.messages()
+        assert "is 2 commit(s) behind origin/main" in msg, msg
+
+    def test_a_source_that_does_not_answer_is_evidenced_and_the_siblings_are_still_looked_at(
+            self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, remote="https://github.invalid/testorg/claudlobby.git")
+        self._sibling(h, tmp_path)
+        r = h.run(serve=True)
+        assert r.returncode == 0, r.stderr
+        assert "[root] FETCH FAILED" in h.log() and '"type":"script_error"' in h.events()
+        (msg,) = h.messages()
+        assert "sibling on " in msg and "is 1 commit(s) behind origin/main" in msg, msg
+
+
 class TestTheGitRuntimeRead:
     """The read end to end (#2886): the real CLI's `config diff` against a
     committed Git runtime (tests/fixtures/current_runtime.py), reached through
@@ -934,7 +1090,7 @@ class TestTheGitRuntimeRead:
     the revision it runs, and the root's files are left as the runtime wrote
     them."""
 
-    def _host(self, current_runtime, test_cli, tmp_path, *, behind):
+    def _host(self, current_runtime, test_cli, tmp_path, *, behind, plain=False):
         root, installation, _, _ = current_runtime
         revision = installation.preflight()
         branch = _git(installation.source, "symbolic-ref", "--short", "HEAD")
@@ -942,13 +1098,18 @@ class TestTheGitRuntimeRead:
         _git(tmp_path, "clone", "--quiet", str(installation.source), str(origin))
         for i in range(behind):
             _commit(str(origin), f"ahead-{i}")
-        _git(root, "init", "--quiet")
-        _git(root, "config", "maintenance.auto", "false")
-        _git(root, "remote", "add", "origin", str(origin))
-        _git(root, "fetch", "--quiet", "origin")
-        _git(root, "update-ref", f"refs/heads/{branch}", revision)
-        _git(root, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
-        _git(root, "remote", "set-head", "origin", branch)
+        if plain:
+            (installation.directory / "preparation.json").write_text(json.dumps({
+                "complete": True, "installation": str(installation.directory), "data_root": str(root),
+                "remote": str(origin), "ref": branch}))
+        else:
+            _git(root, "init", "--quiet")
+            _git(root, "config", "maintenance.auto", "false")
+            _git(root, "remote", "add", "origin", str(origin))
+            _git(root, "fetch", "--quiet", "origin")
+            _git(root, "update-ref", f"refs/heads/{branch}", revision)
+            _git(root, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+            _git(root, "remote", "set-head", "origin", branch)
         _write_exec(installation.cli, f'#!/bin/sh\nexec "{test_cli}" "$@"\n')
         assert not os.path.exists(installation.bin / "python"), "precondition: no interpreter beside it"
         native = _native_fixture(tmp_path, "notify-behind.sh")
@@ -970,10 +1131,11 @@ class TestTheGitRuntimeRead:
         log = (root / "state" / "notify-behind.log").read_text()
         return [line.split("|", 2)[2] for line in sent if line.strip()], log
 
+    @pytest.mark.parametrize("plain", [False, True], ids=["converted", "plain-data-folder"])
     def test_a_git_runtime_root_counts_the_commits_its_revision_lacks(
-            self, current_runtime, test_cli, tmp_path, *, scratch_plane_env):
+            self, plain, current_runtime, test_cli, tmp_path, *, scratch_plane_env):
         root, installation, revision, branch, origin, native = self._host(
-            current_runtime, test_cli, tmp_path, behind=3)
+            current_runtime, test_cli, tmp_path, behind=3, plain=plain)
         messages, log = self._run(root, installation, native, tmp_path, scratch_plane_env)
         assert f"RUNNING {revision}" in log, log
         (msg,) = messages

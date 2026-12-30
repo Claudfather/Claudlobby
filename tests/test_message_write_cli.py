@@ -1075,7 +1075,8 @@ def test_assignment_show_names_its_delivery_attempts_and_receipt(active, monkeyp
     assert delivery["attempts"] == 1 and delivery["receipt_observation"] == "not_recorded"
     assert main(["--root", str(root), "assignment", "show", assigned.assignment_id]) == 0
     plain = capsys.readouterr().out.splitlines()
-    assert plain[1].split("\t")[:2] == ["delivery", second["message_id"]]
+    assert [line.split("\t")[:2] for line in plain if line.startswith("delivery\t")] == [
+        ["delivery", second["message_id"]]]
     # By an ID prefix: the full ID's data and lines, and the prefix note last.
     prefix = assigned.assignment_id[:12]
     full = _show_call(capsys, root, assigned.assignment_id)

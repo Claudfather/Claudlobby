@@ -19,6 +19,7 @@ import json
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,11 +62,11 @@ def _stub(monkeypatch, *, open_prs=(), all_pr_branches=(), exact=None, refs=None
     is genuinely exercised; only `gh` is answered."""
     real = delivery._sh
 
-    def fake(argv, cwd=None, timeout=20.0):
+    def fake(argv, cwd=None, timeout=20.0, deadline=None):
         if calls is not None:
             calls.append(tuple(argv))
         if argv[0] != "gh":
-            return real(argv, cwd=cwd, timeout=timeout)
+            return real(argv, cwd=cwd, timeout=timeout, deadline=deadline)
         if "pr" in argv and "list" in argv and "open" in argv:
             return 0, json.dumps(list(open_prs))
         if "pr" in argv and "list" in argv:
@@ -83,7 +84,7 @@ def _stub(monkeypatch, *, open_prs=(), all_pr_branches=(), exact=None, refs=None
             if exact is None:
                 return 1, ""
             return 0, str(exact)
-        return real(argv, cwd=cwd, timeout=timeout)
+        return real(argv, cwd=cwd, timeout=timeout, deadline=deadline)
 
     monkeypatch.setattr(delivery, "_sh", fake)
 
@@ -199,13 +200,137 @@ class TestItIsCheapWhereItCanBe:
 def test_the_time_budget_fires_and_reports_UNCHECKED_not_clean(checkout, monkeypatch):
     """The budget exists so a large repo cannot make `doctor` slow enough to be
     skipped — which is the failure mode a costly health check actually has. It
-    must report UNCHECKED, the only direction this rung may fail in."""
+    must report what it left out, the only direction this rung may fail in."""
     _stub(monkeypatch, all_pr_branches=[], exact=0)
     f = delivery.check_repo("o/r", str(checkout), budget_s=0.0)
     assert f.no_pr == [], "a spent budget must not report a no-PR verdict"
-    assert f.unchecked, "the budget did not fire"
-    assert any("budget spent" in n for n in f.notes), f.notes
-    assert "UNCHECKED" in f.bound_line() and "not a clean answer" in f.bound_line()
+    assert not f.complete and not f.clean
+    assert "NOT CHECKED" in f.bound_line() and "time budget spent" in f.bound_line()
+
+
+class TestAnUnfinishedCheckIsNoCleanAnswer:
+    """#4144: each required check that did not finish is named, one at a time."""
+
+    PR = {"number": 42, "headRefName": "feat/stranded", "headRefOid": "a" * 40}
+
+    def _refuse(self, monkeypatch, *words, code=1):
+        """On top of `_stub`: the command holding all of *words* fails."""
+        under = delivery._sh
+        monkeypatch.setattr(delivery, "_sh", lambda argv, **kw: (
+            (code, "") if all(w in " ".join(argv) for w in words) else under(argv, **kw)))
+
+    def test_no_checkout(self, monkeypatch):
+        _stub(monkeypatch)
+        f = delivery.check_repo("o/r", "")
+        assert not f.clean and len(f.incomplete) == 1
+        assert "no local checkout" in f.bound_line()
+
+    def test_no_open_pr_list(self, checkout, monkeypatch):
+        _stub(monkeypatch, all_pr_branches=["feat/stranded"])
+        self._refuse(monkeypatch, "gh pr list", "open")
+        f = delivery.check_repo("o/r", str(checkout))
+        assert not f.clean and len(f.incomplete) == 1
+        assert "open PRs could not be listed" in f.bound_line()
+
+    def test_no_branch_refs_keeps_what_the_other_half_found(self, checkout, monkeypatch):
+        _stub(monkeypatch, open_prs=[self.PR], exact=0, refs=None)
+        f = delivery.check_repo("o/r", str(checkout))
+        assert f.no_pr == ["feat/stranded"] and not f.complete
+        assert "branches on GitHub could not be read" in f.bound_line()
+
+    def test_one_pr_without_a_branch_to_compare(self, checkout, monkeypatch):
+        _stub(monkeypatch, open_prs=[self.PR], all_pr_branches=["feat/stranded"],
+              refs={"other": "b" * 40})
+        f = delivery.check_repo("o/r", str(checkout))
+        assert not f.clean and "#42" in f.bound_line()
+
+    def test_a_pr_from_a_fork_is_counted_and_takes_nothing_away(self, checkout, monkeypatch):
+        """Its branch is not in this repository, also when one here has its name."""
+        _stub(monkeypatch, open_prs=[{**self.PR, "isCrossRepository": True}],
+              all_pr_branches=["feat/stranded"], refs={"feat/stranded": "b" * 40})
+        f = delivery.check_repo("o/r", str(checkout))
+        assert f.clean and "1 open PR(s) from forks not compared" in f.bound_line(), f
+
+    def test_more_open_prs_than_it_lists(self, checkout, monkeypatch):
+        monkeypatch.setattr(delivery, "OPEN_PR_CAP", 1)
+        _stub(monkeypatch, open_prs=[self.PR], all_pr_branches=["feat/stranded"],
+              refs={"feat/stranded": "a" * 40})
+        f = delivery.check_repo("o/r", str(checkout))
+        assert not f.clean and "only the newest 1 open PRs" in f.bound_line()
+
+    def test_a_default_branch_of_another_name_is_no_gap(self, checkout, monkeypatch):
+        _git(checkout.parent / "remote.git", "branch", "-m", "main", "trunk")
+        _git(checkout, "fetch", "-q", "--prune", "origin")
+        _git(checkout, "remote", "set-head", "origin", "trunk")
+        _stub(monkeypatch, exact=0)
+        f = delivery.check_repo("o/r", str(checkout))
+        assert f.complete and f.no_pr == ["feat/stranded"], f
+
+    def test_no_branch_list_keeps_a_stale_head(self, checkout, monkeypatch):
+        _stub(monkeypatch, open_prs=[self.PR], refs={"feat/stranded": "b" * 40})
+        self._refuse(monkeypatch, "for-each-ref")
+        f = delivery.check_repo("o/r", str(checkout))
+        assert f.stale_pr_head and not f.complete
+        assert "branches could not be listed" in f.bound_line()
+
+    def test_a_branch_that_cannot_be_compared_with_the_default_branch(self, checkout, monkeypatch):
+        _stub(monkeypatch)
+        f = delivery.check_repo("o/r", str(checkout), default_branch="absent")
+        assert "feat/stranded" in f.unchecked and not f.clean
+        assert "origin/absent" in f.bound_line()
+
+    def test_a_failed_bulk_list_that_exact_lookups_make_good_is_clean(self, checkout, monkeypatch):
+        _stub(monkeypatch, exact=1)
+        self._refuse(monkeypatch, "gh pr list", "all")
+        f = delivery.check_repo("o/r", str(checkout))
+        assert f.clean and f.confirmations == 1 and f.notes, f
+
+
+class TestEveryCommandGetsOnlyTheTimeThatIsLeft:
+    """#4144: one clock over all commands. Each fake command takes `cost`
+    seconds of a fake clock, or is cut off at its own limit."""
+
+    def _clock(self, monkeypatch, cost):
+        now, ran = [100.0], []
+
+        def run(argv, *, timeout, **kw):
+            line = " ".join(argv)
+            took = next((s for word, s in cost.items() if word in line), 0.1)
+            ran.append((line, timeout))
+            now[0] += min(took, timeout)
+            if took > timeout:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if argv[0] == "git":
+                out = (f"origin/feat/one {int(time.time())}\norigin/feat/two {int(time.time())}"
+                       if "for-each-ref" in argv else "1")
+            elif "matching-refs" in line:
+                out = "refs/heads/feat/one\t" + "b" * 40
+            elif "open" in argv:
+                out = json.dumps([{"number": 7, "headRefName": "feat/one", "headRefOid": "a" * 40}])
+            else:
+                out = "[]" if "list" in argv else "0"
+            return SimpleNamespace(returncode=0, stdout=out)
+
+        monkeypatch.setattr(delivery, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time))
+        monkeypatch.setattr(delivery, "subprocess", SimpleNamespace(
+            run=run, SubprocessError=subprocess.SubprocessError))
+        return now, ran
+
+    def test_spent_during_the_ref_lookup(self, monkeypatch):
+        now, ran = self._clock(monkeypatch, {"gh pr list": 4.0, "matching-refs": 60.0})
+        f = delivery.check_repo("o/r", "/checkout", deadline=105.0)
+        assert [limit for _, limit in ran] == [5.0, 1.0], ran
+        assert now[0] == 105.0, "nothing may run past the shared deadline"
+        assert f.checked and not f.complete and "time budget spent" in f.bound_line()
+        after = delivery.check_repo("o/next", "/checkout", deadline=105.0)
+        assert not after.checked and len(ran) == 2
+
+    def test_spent_during_the_branch_listing(self, monkeypatch):
+        now, ran = self._clock(monkeypatch, {"rev-list": 3.0})
+        f = delivery.check_repo("o/r", "/checkout", deadline=105.0)
+        assert now[0] == 105.0 and "rev-list" in ran[-1][0], ran
+        assert f.stale_pr_head, "what was found before the deadline must survive"
+        assert sorted(f.unchecked) == ["feat/one", "feat/two"] and f.no_pr == []
 
 
 class TestTheBudgetIsWholeRunNotPerRepo:
@@ -260,11 +385,11 @@ class TestTheBudgetIsWholeRunNotPerRepo:
     def test_omitting_the_deadline_keeps_the_standalone_clock(self, checkout,
                                                               monkeypatch):
         """The standalone path is unchanged: a caller that passes no deadline
-        gets its own budget, and a spent one still reports per-branch UNCHECKED
+        gets its own budget, and a spent one reports the checks it left out
         rather than the whole repo as not-reached."""
         _stub(monkeypatch, all_pr_branches=[], exact=0)
         f = delivery.check_repo("o/r", str(checkout), budget_s=0.0)
         assert f.checked is True, (
             "a degenerate standalone budget must not be reported as a repo the "
             "run never reached — that is a whole-run state")
-        assert f.unchecked, "the per-branch budget path stopped firing"
+        assert f.incomplete, "a spent standalone budget was not reported"

@@ -393,7 +393,9 @@ def _answering(case, monkeypatch, clock, leads, fleet="web-app", lead="lead"):
     case.busy, case.told, case.events, case.clock, case.leads = {ENGINEER}, [], [], clock, leads
     case.unreadable, case.gone = set(), set()
     answer, retained, went_down = case.native.call, updater._retained_job, operation.bots_that_went_down
-    seconds = count(int(time.time()))
+    # Planning an addition can take seconds. Read the wall clock at the check,
+    # alongside the predecessor's monotonic time, then separate consecutive events.
+    seconds = count()
 
     def call(function, *args, timeout=30):
         if function == "svc_bot_native_session":
@@ -422,7 +424,7 @@ def _answering(case, monkeypatch, clock, leads, fleet="web-app", lead="lead"):
     monkeypatch.setattr(operation, "bots_that_went_down", down)
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
         fleet: SimpleNamespace(fleet=SimpleNamespace(name=fleet, manager=lead))})
-    monkeypatch.setattr(updater, "_epoch", lambda: next(seconds))  # no two moments fall into the same second
+    monkeypatch.setattr(updater, "_epoch", lambda: int(time.time()) + next(seconds))
     monkeypatch.setattr(updater, "_send_notice", lambda _store, _door, text:
                         case.told.append(text) or ("carrier_accepted", "1"))
     monkeypatch.setattr(updater, "_record_event", lambda event, _store, _record, reason:
