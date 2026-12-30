@@ -414,13 +414,15 @@ def _require_published_inputs(store, record, rendered, package, was=None):
     library and templates need settings review even when its declarations are unchanged.
 
     ``was``: the teams with their two lists, which were found as published. The one list can bring a file that no bot had,
-    such as the team's own copy of a skill. That is no change of a file, so only what ``was`` read has to be the same."""
+    such as the team's own copy of a skill. That is no change of a file, so only what ``was`` read has to be the same, and
+    where each mount leads."""
     from .config_evidence import account_settings_digest
     from .config_plan import same_input
 
     if was is not None:
-        inputs = "same" if all(same_input(was.inputs[path], rendered.inputs[path])
-                               for path in was.inputs.keys() & rendered.inputs.keys()) else "changed"
+        inputs = "same" if was.effects.get("mount_sources") == rendered.effects.get("mount_sources") and all(
+            same_input(was.inputs[path], rendered.inputs[path])
+            for path in was.inputs.keys() & rendered.inputs.keys()) else "changed"
     else:
         inputs = _published_inputs(store, record, rendered)
     if inputs == "same":

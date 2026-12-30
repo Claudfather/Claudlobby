@@ -91,7 +91,7 @@ def _published(case, *others, **options):
 def test_every_file_of_every_bot_is_as_before_and_nobody_is_asked(case, monkeypatch, tmp_path):
     asked, path = _asks(monkeypatch, "no"), case.paths.fleet_yaml
     record, old = {"needs_yes": True, "lists_kept": {"x": "y"}}, path.read_bytes()  # Of a run of this update that was cut off.
-    saved = []  # In the saved record too: a later stage that refuses reads it there.
+    saved = []  # In the saved record too: what closes a refused update reads it there.
     store = SimpleNamespace(**{**vars(_store(case)), "save": lambda kept: saved.append(dict(kept))})
     files = conversion.rewritten_files(store, record, case.package, [case.paths])
     assert saved and not any("needs_yes" in kept for kept in saved)
@@ -811,14 +811,20 @@ def test_a_yes_that_brings_a_bot_the_teams_own_skill_is_enough(monkeypatch):
     def saves(*args, **options):
         git.write_text("[user]\n    name = Example\n")
         return real(*args, **options)
-    with monkeypatch.context() as patch:  # One that did change, after the yes, is one all the same.
-        patch.setattr(config_staging, "render_git_configuration", saves)
-        with pytest.raises(UpdateError, match="local files changed since publication"):
-            updater.apply_or_continue(case.installation, target=case.add_target(), from_prepared_remote=True)
-    git.unlink()
+
+    def leads_elsewhere(*args, **options):
+        rendered = real(*args, **options)
+        rendered.effects["mount_sources"] = {"/home/user/files": "/home/user/others"}
+        return rendered
+    for name, changes in (("File", saves), ("Mount", leads_elsewhere)):  # One that did change, after the yes, is one all the same.
+        with monkeypatch.context() as patch:
+            patch.setattr(config_staging, "render_git_configuration", changes)
+            with pytest.raises(UpdateError, match="local files changed since publication"):
+                updater.apply_or_continue(case.installation, target=case.add_target(name), from_prepared_remote=True)
+        git.unlink(missing_ok=True)
     skills = case.root / "local/web-app/runtime/bots"
     assert not list(skills.glob("*/.claude/skills/deploy")) and path.read_bytes() == before
-    assert _apply_to(case, case.add_target("Again"))["phase"] == "done" and asked.asked == 2
+    assert _apply_to(case, case.add_target("Again"))["phase"] == "done" and asked.asked == 3
     assert list(skills.glob("*/.claude/skills/deploy/SKILL.md")) and path.read_bytes() != before
 
 
