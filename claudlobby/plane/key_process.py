@@ -11,7 +11,9 @@ in the terminal then ends no save halfway.
     process.end()
 
 Each line of the pipe is JSON. Nothing else leaves the process: from before the first of them its output and its errors go
-nowhere, since either can hold a value, its arguments say only where it runs, and it leaves no memory dump.
+nowhere, since either can hold a value, its arguments say only where it runs, and it leaves no memory dump. One that ends
+by itself says so with its last line. One that ends without it, and that nobody told to end, is ``lost``: between two steps with
+the state ``before`` that, in the middle of a step with whether that one may have saved something.
 
 For the service it proves anew for each step that it belongs to it, as the app's own actions do, and keeps nothing of that until
 the next one: a proof holds up an update, and a window can stay open for hours. A command ``is_admitted`` once, before it
