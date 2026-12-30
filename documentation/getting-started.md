@@ -150,3 +150,5 @@ No task ends by itself, but a bot's assignment does: once its deadline is more t
 ```bash
 "$CLI" --root "$DATA" --fleet example assignment reschedule ASSIGNMENT_ID --expected-by 2027-01-20T09:00:00Z --reason "away" --request-id UUID
 ```
+
+For `UUID`, take a new one each time: `"$PYTHON" -I -c 'import uuid; print(uuid.uuid4())'` prints it.
