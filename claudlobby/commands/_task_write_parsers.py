@@ -75,6 +75,11 @@ def _id_and_words(args):
     return _dispatch(args)
 
 
+def _deliver(args):
+    """``assignment deliver``: only ``--show-notes``, which records and sends nothing, goes without a request ID."""
+    return _refuse(args, ["--request-id"]) if args.request_id is None and not args.show_notes else _dispatch(args)
+
+
 def _route(children, verb, command, help, description=None, func=_dispatch):
     parser = children.add_parser(verb, help=help, description=description)
     parser.add_argument("--json", action="store_true", help="One schema-1 result object")
@@ -235,11 +240,19 @@ def register_task_write_subparsers(task_children, assignment_children):
     accepting.add_argument("assignment_id", metavar="ASSIGNMENT_ID")
 
     delivering = _route(assignment_children, "deliver", "assignment.deliver",
-                        "Deliver a recorded assignment to its current worker")
+                        "Deliver a recorded assignment to its current worker", func=_deliver)
     delivering.add_argument("assignment_id", metavar="ASSIGNMENT_ID")
     content = delivering.add_mutually_exclusive_group(required=True)
     content.add_argument("--text", metavar="TEXT", help="Assignment instructions as one argument")
     content.add_argument("--file", metavar="FILE", help="Read assignment instructions from a UTF-8 file")
+    content.add_argument("--show-notes", action="store_true",
+                         help="Only show the lines that --notes would add: nothing is recorded or sent, and no request "
+                              "ID is needed")
+    delivering.add_argument(
+        "--notes", metavar="WORDS",
+        help="Search the vault set for your bot for these words (two to four), and put the title and date of at most "
+             "three notes under your instructions. No text of a note goes along. A search that finds nothing, fails or "
+             "takes more than ten seconds never stops the delivery, and the answer says which")
     delivering.add_argument("--retry-uncertain", action="store_true")
     from ..task_defaults import WHEN_IDLE_MINUTES, WHEN_IDLE_MOST_MINUTES
     delivering.add_argument(

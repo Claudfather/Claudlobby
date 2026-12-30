@@ -37,6 +37,7 @@ claudlobby/
   host_directory.py   — Offline per-account aliases, fleet label validation and the rows displayed by commands/host_list.py. Generated callers see only published references.
   host_backup.py      — Managed Git private database/configuration export and inactive replacement restore; reuses SQLite backup, preserves inert recovery evidence, and excludes credential/owner authority. Historical backups remain inspectable; restored data is not a runnable installation.
   application_result.py — Data/release outcome shared by application workflows; CLI text belongs to command facades.
+  delivery_notes.py — The titles and dates of vault notes that `assignment deliver --notes` puts under the lead's words: one `claudron lookup` of the lead's vault, at most three notes, never a note's text.
   handover_history.py — What a bot that takes over a task reads under its lead's words: the first request and the reports of earlier holders, within a fixed length; `assignment_delivery.py` puts it into the first delivery of the new assignment.
   checkout_age.py     — How many days nothing was fetched into a bot's checkouts of a repository, from small files of git, with no git run and no network; `assignment deliver` tells the manager after the delivery (#1571).
   application_messages.py — Admitted ordinary-message workflow and native delivery/error observation shared by CLI and owner adapters; durable request/transport owners remain unchanged.

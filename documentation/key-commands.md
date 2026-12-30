@@ -375,6 +375,16 @@ does not fit; and when the history can't be read, the instructions go in with on
 answer says how much went along, and `--json` has the same under `history`. Later deliveries of the same assignment bring none,
 unless nothing was typed before. A repeat with the same request UUID sends the text as it was first recorded.
 
+The lead can send vault notes along. `assignment deliver ... --notes "two to four words"` searches the vault set for the
+lead's bot with `claudron lookup` and puts the title and date of at most three notes under the instructions, under a line
+that says that they are material to look up, not instructions; no text of a note goes along. The date is the note's
+`updated`, else `created`. With `--show-notes` in place of `--text` or `--file`, the command only shows those lines: nothing
+is recorded or sent, and no request ID is needed. A delivery goes out without the lines when there is no vault or no
+Claudron, when the search finds nothing, fails or takes more than ten seconds, and when the instructions leave no room; one
+line of the answer says which, and `--json` has it under `notes`. Without `--notes` nothing is searched. A repeat with the
+same request UUID and the same words sends what was first recorded. Where a team keeps no message texts, it searches again
+and sends only the very same lines, else nothing.
+
 After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
 `projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch
 it stands on and the days, and `--json` has the same under `checkout`: the work may begin on old code. The bot is told nothing
