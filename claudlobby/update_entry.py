@@ -306,6 +306,9 @@ def _publication_facts(store, snapshot, adapter):
     if snapshot["fleets"]:
         # A declined proposal may have no candidate. The committed publication is authoritative.
         result["pending_files"] = _pending_files(snapshot)
+        from .update_notes import notes_it_ends
+        if (line := notes_it_ends(store.root)) is not None:
+            result["notes_it_ends"] = line
     if record and not record.get("config_committed") and record.get("publication_basis") and (
             record.get("declined_render") or settled_update(record)):
         from .update_job import observe_restart_notice
