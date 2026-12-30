@@ -683,6 +683,9 @@ A client that sends `"closed_version":1` with any of the three is told (never be
   - `request_id` and `target`: the update that was closed.
   - `kind`: `update`, or `addition` for an added team or bot.
   - `why`: `refused` while it was being prepared, or `timed_out` when its wait for the bots ran out.
+    Two refusals have their own word: `account_changed` when the settings of the bots' Claude account
+    are not as they were published, and `files_changed` when another local file isn't, such as
+    `~/.gitconfig` or a team's own library. When both changed, it is `account_changed`.
   - `at`: when it was closed, in epoch seconds.
 - `update` answers `closed` (exit 4) when an update to that commit closed itself during this call and
   no new one is on record. `update-status` then says which one it was.

@@ -333,6 +333,7 @@ def _published_resources(fleet_paths, resources):
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
                           published_review=None, update_intent=None):
     """Render the managed Git candidate using final runtime paths."""
+    from .config_evidence import account_after_start, compare_settings, settings_proof
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
     manifests = {paths.fleet_yaml.resolve() for paths in fleet_paths}
@@ -368,7 +369,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     contexts = []
     guard_manifests = []
     source_digests = {}
-    accounts = {}
+    accounts, accounts_after_start = {}, {}
     charters = {}
     copied_voices = set()
     restore_levels = set()
@@ -421,7 +422,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
             account = compose.account_settings_path(bot, context.fleet, paths)
-            builder.input(account)
+            held, _ = builder.input_snapshot(account, retain=False)
+            if after := account_after_start(builder.inputs[os.path.abspath(account)]["state"], held):
+                accounts_after_start[os.path.abspath(account)] = after
             if update_intent is not None:
                 directory = paths.bot_runtime(bot.bot_id)
                 check_launch_overrides(bot.env)
@@ -483,6 +486,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         # renders again for a change before its approval, and publishes what was approved after it.
         "switches": {"host": switches.pop(None), "fleets": switches},
     }
+    if accounts_after_start:
+        builder.effects["accounts_after_start"] = accounts_after_start
     if update_intent is not None:
         builder.effects.update(update_intent=update_intent, restore_accounts=accounts,
                                restore_charters=charters, restore_levels=sorted(restore_levels))
@@ -535,7 +540,6 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             result = render(paths, output_dir=host, manifests=guard_manifests)
             paths.assert_writable(root / "runtime/_host" / result.name)
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
-    from .config_evidence import compare_settings, settings_proof
     if update_intent == "settings":
         # Local voices can also live beside the declaration, outside the overlay directories.
         overlays = [d for c in contexts for d in

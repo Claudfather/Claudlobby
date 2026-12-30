@@ -1541,6 +1541,11 @@ def closed_notes(data):
     return notes
 
 
+# Files on the computer that an update doesn't take in unseen, by the sentence of update_entry.py that refuses it.
+CHANGED_FILES = {"account_changed": "The selected Claude account or its settings.json changed.",
+                 "files_changed": "local files changed since publication."}
+
+
 def closed_since(notes, update):
     # The updater's own rule: an update that closed itself after the one on record, which then
     # reads as done. None again as soon as another update is asked for.
@@ -1551,9 +1556,10 @@ def closed_since(notes, update):
                key=lambda note: note["at"], default=None)
     if last is None or last.get("by_itself") is not True:
         return None
+    changed = next((why for why, words in CHANGED_FILES.items() if words in str(last.get("reason"))), None)
     return {"request_id": last["request_id"], "target": last["target"], "at": last["at"],
             "kind": "addition" if last.get("addition") is True else "update",
-            "why": "refused" if last.get("refused") is True else "timed_out"}
+            "why": (changed or "refused") if last.get("refused") is True else "timed_out"}
 
 
 def launch(runner, env, python, found, *arguments, timeout=15):
