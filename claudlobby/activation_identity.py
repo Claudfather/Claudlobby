@@ -220,7 +220,8 @@ def read_registry_identity_bindings(plan: RenderedConfiguration, *, package: Pac
 def require_registered(plan: RenderedConfiguration, identities: dict | None, *, package: PackageResources,
                        added: dict | None = None) -> None:
     """The registry still names every committed team and bot as ``identities`` does. Reads only.
-    ``added`` is the bot an addition brings (``git_update.added_bot``), which it can't name yet.
+    ``added`` is the bot an addition brings (``git_update.added_bot``), which it can't name yet. Where that one runs its team
+    from then on, the registry still has the lead that ``was``.
 
     An addition reads this before anything stops, so a registry that lost a name refuses it there."""
     for name, committed in (identities or {"fleets": {}})["fleets"].items():
@@ -228,6 +229,7 @@ def require_registered(plan: RenderedConfiguration, identities: dict | None, *, 
         if added is not None and added["fleet"] == name:
             team = copy(context.fleet)
             team.bots = {bot: item for bot, item in team.bots.items() if bot != added["name"]}
+            team.manager = added.get("was", team.manager)
             context = replace(context, fleet=team)
         try:
             bindings = _registry_bindings(context)

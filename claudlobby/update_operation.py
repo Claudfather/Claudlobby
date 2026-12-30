@@ -230,15 +230,20 @@ def _prepare_initial_unit_directory(directory, manager, directories):
 
 def _added_fleets(record, rendered, current, package):
     """The teams whose names this record registers: an addition's new ones, exactly its approved files and
-    none that is committed, or the committed team that gains exactly the approved bot."""
+    none that is committed, or the committed team that gains exactly the approved bot. That one runs the team only where the
+    approved change names the bot that did, with its number."""
     bot = added_bot(record)
     if bot is not None:
         team = (context_from_plan(rendered, bot["fleet"], package=package).fleet
                 if bot["fleet"] in rendered.fleets else None)
-        before = (current["identities"] or {"fleets": {}})["fleets"].get(bot["fleet"], {"bots": {}})["bots"]
+        known = (current["identities"] or {"fleets": {}})["fleets"].get(bot["fleet"], {"bots": {}})
+        before = known["bots"]
         if (team is None or set(rendered.fleets) != set(current["fleets"]) or bot["name"] in before
                 or set(team.bots) != {*before, bot["name"]}):
             raise UpdateError("only the approved new bot may join its team")
+        led = (known.get("manager"), known.get("manager_uid"))
+        if (team.manager, *led) != ((bot["name"], bot["was"], bot["was_uid"]) if "was" in bot else (led[0], *led)):
+            raise UpdateError("the team's lead differs from the approved change")
         return [bot["fleet"]]
     manifests = record["addition_scope"]["manifests"]
     added = {name for name, path in rendered.effects["fleet_manifests"].items() if path in manifests}
@@ -908,9 +913,8 @@ def _resume_restarted(store, record, package):
             continue  # nothing of this team restarted, and nothing that it sent meanwhile was lost
         notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]), reason=restart_reason(record),
                              down=down, bots=bots, lead=context.fleet.manager)
-        edit = record.get("mission_edit") or {}
-        if (edit.get("kind"), edit.get("fleet")) == ("lead", fleet):
-            notice = f"{_new_lead(store, record, edit)} {notice}"
+        if (led := _led_from_now(record)) and led["fleet"] == fleet:
+            notice = f"{_new_lead(store, record, led)} {notice}"
         try:
             _notify_lead(context, package, notice, record["request_id"])
         except Exception as exc:
@@ -918,34 +922,46 @@ def _resume_restarted(store, record, package):
     _tell_the_one_that_led(store, record, package)
 
 
-def _new_lead(store, record, edit):
-    """What the bot that leads from now on reads first: that it does, and how much work is open. ``edit`` is the approved
-    change of the team's lead. Without the record of the work, only the first."""
+def _led_from_now(record):
+    """``{"fleet", "lead", "was", "joined"}`` of the team that this update gives another lead: one of its bots, or one that
+    ``joined`` with it. None for any other update."""
+    edit = record.get("mission_edit") or {}
+    joined = edit.get("kind") == "bot"
+    if not joined and edit.get("kind") != "lead" or "was" not in edit:
+        return None
+    return {"fleet": edit["fleet"], "lead": edit["name" if joined else "lead"], "was": edit["was"], "joined": joined}
+
+
+def _new_lead(store, record, led):
+    """What the bot that leads from now on reads first: that it does, and how much work is open. ``led`` is
+    ``_led_from_now``. Without the record of the work, only the first."""
     from .lead_edit import open_work
-    from .planned_restart import new_lead
+    from .planned_restart import first_lead, new_lead
+    says = first_lead if led["joined"] else new_lead
     try:
-        fleet_uid = record["candidate_config"]["identities"]["fleets"][edit["fleet"]]["fleet_uid"]
+        team = record["candidate_config"]["identities"]["fleets"][led["fleet"]]
         with closing(connect_ro(db_file(store.root))) as conn:
-            return new_lead(edit["was"], open_work(conn, fleet_uid, edit["lead_uid"], edit["was_uid"]))
+            return says(led["was"], open_work(conn, team["fleet_uid"], team["bots"][led["lead"]], team["bots"][led["was"]]))
     except Exception as exc:
         print(f"held-messages: the open work was not read ({type(exc).__name__})", file=sys.stderr, flush=True)
-        return new_lead(edit["was"], None)
+        return says(led["was"], None)
 
 
 def _tell_the_one_that_led(store, record, package):
     """One line to the bot that led a team until this update, if it restarted: its old conversation says that it leads."""
-    from .planned_restart import led_until_now
-    edit = record.get("mission_edit") or {}
-    if edit.get("kind") != "lead":
+    from .planned_restart import led_until_now, worked_alone
+    led = _led_from_now(record)
+    if led is None:
         return
     restarted = [record["consumers"][key]["intent"].get("declaration") or {} for key in _restarting_units(record)]
-    if (edit["fleet"], edit["was"]) not in {(row.get("fleet"), row.get("bot")) for row in restarted}:
+    if (led["fleet"], led["was"]) not in {(row.get("fleet"), row.get("bot")) for row in restarted}:
         return
     try:
-        context = _fleets(store.root, record, package)[edit["fleet"]]
+        context = _fleets(store.root, record, package)[led["fleet"]]
         team = copy(context.fleet)
-        team.manager = edit["was"]  # a line of this kind goes to the bot that the team's configuration names
-        _notify_lead(replace(context, fleet=team), package, led_until_now(edit["lead"]), record["request_id"])
+        team.manager = led["was"]  # a line of this kind goes to the bot that the team's configuration names
+        says = worked_alone if led["joined"] else led_until_now
+        _notify_lead(replace(context, fleet=team), package, says(led["lead"]), record["request_id"])
     except Exception as exc:
         print(f"held-messages: the notice to the earlier lead was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
 
@@ -1538,8 +1554,13 @@ def _initialize_identities(store, rendered, *, current=None):
         kept = {name: item for name, item in identities["fleets"].items() if name in current["fleets"]}
         if bot := added_bot(record):
             team = kept[bot["fleet"]]
-            kept[bot["fleet"]] = {**team, "bots": {name: uid for name, uid in team["bots"].items()
-                                                   if name != bot["name"]}}
+            before = {name: uid for name, uid in team["bots"].items() if name != bot["name"]}
+            if "was" in bot:
+                # The approved new lead stands in the registry now, where the bot that worked alone stood.
+                if (team["manager"], team["manager_uid"]) != (bot["name"], team["bots"][bot["name"]]):
+                    raise UpdateError("the registered lead differs from the approved change")
+                team = {**team, "manager": bot["was"], "manager_uid": before.get(bot["was"])}
+            kept[bot["fleet"]] = {**team, "bots": before}
         if {**identities, "fleets": kept} != current["identities"]:
             raise UpdateError("registering the new names changed identities this computer already had")
     candidate = snapshot_from_plan(rendered, store.installation, record["target"], identities=identities,

@@ -298,6 +298,25 @@ def led_until_now(lead: str) -> str:
             f"use it, {lead} has to ask for it anew.")
 
 
+def first_lead(was: str, work: dict | None) -> str:
+    """``new_lead`` for one that joined a bot which worked alone until now. That one keeps its tasks, and only the lead can
+    close them."""
+    text = f"You run this team now. Until now {was} worked alone."
+    if work is None:
+        return text
+    if not work["was"]:
+        return f"{text} Open tasks: {work['all']}."
+    return (f"{text} Open tasks: {work['all']}, of them {work['was']} with {was}, which goes on with "
+            f"{'it' if work['was'] == 1 else 'them'} and reports to you. You close them.")
+
+
+def worked_alone(lead: str) -> str:
+    """What the bot reads that worked alone until now."""
+    return (f"{lead} runs this team now and gives you your work. Go on with the tasks that you have, and report to {lead}, "
+            f"who closes them. If you were given an approval to put a change into the project, or for a task that isn't yours, "
+            f"and didn't use it, {lead} has to ask for it anew.")
+
+
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "", bots=None, lead: str = "") -> str:
     """The one plain line the lead reads after the restart. `down` names the team's bots that are not back, and `bots`
     those that restarted, when the others kept running: none for a team that only sent somebody a message meanwhile, and
