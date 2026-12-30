@@ -4,9 +4,8 @@ import json
 import re
 from datetime import datetime
 
-#: Control characters, line and paragraph separators, and the characters that turn a text's direction. And the halves of a
-#: character: a file's name that is no UTF-8 has them, and no terminal can be written one.
-ACTS_ON_SCREEN = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+#: Control characters, line and paragraph separators, and the characters that turn a text's direction.
+ACTS_ON_SCREEN = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 
 
 def visible(text: str | None) -> str:

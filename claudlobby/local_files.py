@@ -148,26 +148,31 @@ def _settings(was, now, ours):
     return sorted(rows, key=lambda row: [str(value) for value in row.values()])
 
 
+def _written(text):
+    """As it can be shown: a file's name that is no UTF-8 has halves of a character, and no terminal can be written one."""
+    return visible(text.encode("utf-8", "backslashreplace").decode())
+
+
 def account_line(row):
     """What changed in one account's file, for a person. No value is in it."""
     def says(setting):
         counts = " and ".join(f"{setting[key]} {word}" for key, word in (("came", "new"), ("went", "gone")) if setting.get(key))
         return f"{setting['setting']} ({counts or setting['state']})"
 
-    return visible(f"{row['file']}, used by {', '.join(row['bots'])}: {', '.join(map(says, row['settings']))}.")
+    return _written(f"{row['file']}, used by {', '.join(row['bots'])}: {', '.join(map(says, row['settings']))}.")
 
 
 def for_review(found: Changes):
     """What the review of a settings change says of these files, as lines for a person."""
     return {"accounts": [account_line(row) for row in found.accounts],
-            "files": [visible(path) for path in found.files[:_LISTED]], "more": len(found.files[_LISTED:])}
+            "files": [_written(path) for path in found.files[:_LISTED]], "more": len(found.files[_LISTED:])}
 
 
 def _some(names):
     """A few of ``names``, and of a very long one its end: what to do stands before them, and the updater keeps only so much
     of a reason."""
     more = len(names) - _NAMED
-    shown = [name if len(name) <= _LONG else f"…{name[-_LONG:]}" for name in map(visible, names[:_NAMED])]
+    shown = [name if len(name) <= _LONG else f"…{name[-_LONG:]}" for name in map(_written, names[:_NAMED])]
     return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
@@ -180,7 +185,7 @@ def as_they_are(now):
                       for key, value in found["settings"].items() if key not in _ANSWERED)
         where = path if found["leads"] == path else f"{path}, which leads to {found['leads']}"
         bots = ", ".join(sorted(bot for bot, own in now["bots"].items() if own == path))
-        lines.append(visible(f"{where}, used by {bots}: {', '.join(said) or 'no settings'}."))
+        lines.append(_written(f"{where}, used by {bots}: {', '.join(said) or 'no settings'}."))
     return lines
 
 

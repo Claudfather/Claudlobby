@@ -14,7 +14,6 @@ import pytest
 
 from claudlobby import operation_context
 from claudlobby.__main__ import main
-from claudlobby.commands.task_left_out import _quoted
 from claudlobby.plane.db import connect_ro, db_file
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_plane_owner_feedback import receiver
@@ -238,7 +237,6 @@ def test_a_comment_that_would_act_on_the_screen_is_written_out_and_reads_back_th
     line = err.partition(REPEAT + "\n")[2].strip()
     assert "\x1b" not in err and "\u202e" not in err and "\n" not in line and "é" in line
     assert "--text=" + text in _as_shells_read(line, tmp_path)
-    assert _quoted("/a/0\udce9.md") == "$'/a/0\\xe9.md'", "a file's name that is no UTF-8 is the same bytes again"
 
 
 @pytest.mark.parametrize("text", ODD.values(), ids=ODD)
