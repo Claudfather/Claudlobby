@@ -15,7 +15,7 @@ import sqlite3
 import time
 from typing import Callable
 
-from . import waiting_messages
+from . import handover_history, waiting_messages
 from .message_context import MessageRoute
 from .message_operations import (MessageConflict, RenderedNativeEnvelope, _idle_only, _may_be_in, _record,
                                  send_committed_native_attempt)
@@ -60,6 +60,7 @@ class AssignmentDeliveryResult:
     reason: str | None = None
     native_returncode: int | None = None  # the transport's, when it observed one
     replaces: str | None = None   # the message with the older instructions that still waited, and end now
+    history: dict | None = None   # what went along of the task's history (handover_history); None: nothing did
 
 
 def _scope(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
@@ -169,6 +170,28 @@ def _recorded_workstreams(conn, ctx: TaskOperationContext, task, previous):
             yield workstream_id
 
 
+def _texts(conn, ctx: TaskOperationContext, view, body: MessageBody, previous, still_wait):
+    """The text a delivery may carry, with what it answers about the task's history, in the order tried.
+
+    A first try puts the history under the lead's words when a bot held the task before. A repeat types what was first
+    recorded: the message on record, else the lead's words alone, else, with no text on record, the history from before
+    the assignment. The frozen fact decides, as for ``_recorded_workstreams``.
+    """
+    def told(found):
+        return (body, None) if found is None else (MessageBody(body.text + found.text), found.facts)
+
+    def composed(**options):
+        return told(handover_history.under(conn, view.task, view.assignment, words=body.text,
+                                           bots={name: actor.uid for name, actor in ctx.bots.items()}, **options))
+
+    if previous is None:
+        yield composed(still_wait=still_wait)
+        return
+    yield told(handover_history.on_record(conn, previous.intent.message_id, words=body.text))
+    yield body, None
+    yield composed()
+
+
 def _native_envelope(route: MessageRoute, body: MessageBody, task_id: str,
                      assignment_id: str, message_id: str) -> RenderedNativeEnvelope:
     text = (f"[Claudlobby assignment delivery]\nTask: {task_id}\n"
@@ -208,7 +231,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
         if waiting and (previous is None or previous.intent.route.manager_uid != ctx.caller.uid):
             raise TaskConflictError("waiting instructions come from the bot that led the team when it gave them")
         # The copies that wait, before anything is read from the record.
-        still_wait, replaces = waiting_messages.message_ids(ctx.root), None
+        still_wait, replaces, history = waiting_messages.message_ids(ctx.root), None, None
         waits = keep is not None if previous is None else not waiting and previous.intent.message_id in still_wait
         with _reader(ctx) as conn:
             first = show_assignment(conn, assignment_id, fleet_uid=ctx.fleet_uid)
@@ -219,7 +242,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
         def held(recording: str, persisted: bool) -> AssignmentDeliveryResult:
             return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id, recording, "held",
                                             "not_requested", persisted, bool(previous), None, waiting_messages.CODE,
-                                            replaces=replaces)
+                                            replaces=replaces, history=history)
 
         def submit() -> AssignmentDeliveryResult:
             """One native attempt at the delivery on record."""
@@ -228,14 +251,15 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
             except OSError:
                 return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
                                                 "committed", "not_requested", "unknown", False,
-                                                bool(previous), None, "request_history_unavailable", replaces=replaces)
+                                                bool(previous), None, "request_history_unavailable",
+                                                replaces=replaces, history=history)
             native_transport = transport
             if ended is not None:
                 def native_transport(*_args, **_options):
                     return TransportOutcome("failed", reason=ended)
             elif waiting:
                 native_transport = _idle_only(transport)
-            envelope = _native_envelope(route, body, task_id, assignment_id, message_id)
+            envelope = _native_envelope(route, text, task_id, assignment_id, message_id)
             try:
                 native = send_committed_native_attempt(route, package, store, receipt, envelope,
                                                        request_id=request_id,
@@ -244,7 +268,8 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
             except (OSError, sqlite3.Error, MessageConflict) as exc:
                 return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
                                                 "committed", "not_requested", "unknown", True,
-                                                bool(previous), None, type(exc).__name__, replaces=replaces)
+                                                bool(previous), None, type(exc).__name__,
+                                                replaces=replaces, history=history)
             return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
                                             "committed", native.delivery,
                                             native.transmission_recording, native.request_persisted,
@@ -252,7 +277,8 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                                             reason=(native.observation.reason
                                                     if native.observation else None),
                                             native_returncode=(native.observation.native_returncode
-                                                               if native.observation else None), replaces=replaces)
+                                                               if native.observation else None),
+                                            replaces=replaces, history=history)
 
         with _locked_task(store, task_id) as check:
             with _reader(ctx) as conn:
@@ -261,10 +287,12 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                 message_id = previous.intent.message_id if previous else mint_msg_id()
                 event_id = (previous.intent.stages[0].facts[0].event_id
                             if previous else mint_event_id())
-                # A retry tries each workstream its first record may name
-                # (``_recorded_workstreams``); every other field must match.
-                for workstream_id in _recorded_workstreams(conn, ctx, view.task, previous):
-                    raw = _communication(route, body, request_id, task_id, assignment_id,
+                # A retry tries each text and each workstream its first record may
+                # name (``_texts``, ``_recorded_workstreams``); every other field must match.
+                for (text, history), workstream_id in (
+                        (told, workstream_id) for told in _texts(conn, ctx, view, body, previous, still_wait)
+                        for workstream_id in _recorded_workstreams(conn, ctx, view.task, previous)):
+                    raw = _communication(route, text, request_id, task_id, assignment_id,
                                          message_id, event_id, at, workstream_id)
                     item, _ = validate_item(raw, modes)
                     fact = expected_fact(item, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid,
@@ -323,7 +351,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                         return AssignmentDeliveryResult(
                             request_id, task_id, assignment_id, message_id,
                             "committed", "not_requested", "unknown", False,
-                            bool(previous), None, "request_history_unavailable", replaces=replaces)
+                            bool(previous), None, "request_history_unavailable", replaces=replaces, history=history)
                 elif receipt.stages[0].status == "unknown":
                     receipt = store.outcome(0, "committed")
                 elif receipt.stages[0].status != "committed":

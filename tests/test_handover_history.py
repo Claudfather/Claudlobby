@@ -217,6 +217,14 @@ def test_long_words_of_the_lead_are_never_cut_for_it(team, left, state, ending):
         ", so one line names the command that shows it" if ending else "")
 
 
+def test_little_room_holds_the_request_and_says_that_the_report_is_missing(team):
+    words = "w" * (cap_for("communication", "body") - 500)
+    result = team.assign("caller").progress("x" * 400).hand_on("worker").deliver(words)
+    text = _history(team.typed[0], words)
+    assert "First asked: " in text and "Report 1" not in text and "\nLeft out: 1 older report. More: " in text
+    assert result.history["note"] == "the task's history went along: its request, without the earlier report"
+
+
 def test_a_history_that_cannot_be_read_never_stops_the_delivery(team, monkeypatch):
     def breaks(*_args):
         raise ValueError("unreadable")
