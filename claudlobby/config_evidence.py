@@ -271,12 +271,17 @@ def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
 _CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "connectors", "inputs", "outputs")
 
 
-#: The way on for a person when a software update stops because a setting would change with the version.
-TAKE_THE_VERSION = ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
-                    "go in before it, with claudlobby config apply.")
+def version_advice(revision):
+    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+
+    if revision == _FIRST_UPGRADE_PREDECESSOR:
+        return ("Keep the original publication and pending edits. Check host update status --full "
+                "and use only the reviewed first-upgrade installer.")
+    return ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
+            "go in before it, with claudlobby config apply.")
 
 
-def compare_settings(before, after, *, require_same=False):
+def compare_settings(before, after, *, require_same=False, revision=None):
     """Only complete proof in both revisions can establish equality.
 
     ``require_same`` lets the generated files differ: with every setting the same, only the later version's own texts
@@ -295,7 +300,8 @@ def compare_settings(before, after, *, require_same=False):
         differences = [f"{key} {state}" for key, state in result.items()
                        if state != "same" and (key, state) != ("outputs", "changed")]
         if differences:
-            raise ConfigInputChanged(f"cannot preserve published settings: {', '.join(differences)}. {TAKE_THE_VERSION}")
+            raise ConfigInputChanged(f"cannot preserve published settings: {', '.join(differences)}. "
+                                     + version_advice(revision))
     return result
 
 
@@ -458,7 +464,7 @@ def account_settings_digest(rendered, package):
     return _digest(_json(accounts))
 
 
-def _input_digest(builder, package, declarations):
+def _input_digest(builder, package, declarations, contexts=()):
     """What a render finds outside its own package, whose files change with every version. Where a mount leads
     belongs to the computer too."""
     root = Path(config.__file__).resolve().parents[1]
@@ -482,6 +488,21 @@ def _input_digest(builder, package, declarations):
                 return None
             continue
         external[path] = [observed["follow_links"], state]
+    # File modes and the rest of each overlay must still match. Keep the
+    # actual disk observations intact for check_inputs() before publication.
+    for context in contexts:
+        paths = context.paths
+        if paths.published_resources:
+            from copy import deepcopy
+            entry = external[str(paths.overlay_library)]
+            entry[1] = deepcopy(entry[1])
+            for path, content in paths.published_resources.items():
+                node = entry[1]["node"]
+                for part in path.relative_to(paths.overlay_library).parts:
+                    node = node["entries"][part]
+                if node["kind"] != "file":
+                    return None
+                node["sha256"] = _digest(content)
     return _digest(_json([external, builder.effects.get("mount_sources", {})]))
 
 
@@ -565,7 +586,7 @@ def settings_proof(builder, contexts, package, host_jobs, tier_order):
                for context in contexts for name, bot in context.fleet.bots.items()
                for entry, server in wired(context.paths, bot.connectors) if not server.shipped for instance in entry.instances}
         proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files, gaps, own=own)
-        proof["inputs"] = _input_digest(builder, package, declarations)
+        proof["inputs"] = _input_digest(builder, package, declarations, contexts)
         proof["outputs"] = _output_digest(builder, contexts, package, content)
     except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
         # An unsupported historical or authored configuration is never a basis

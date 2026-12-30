@@ -80,8 +80,8 @@ def _asks(monkeypatch, answer, meanwhile=lambda: None):
     return shown
 
 
-def _published(case, **options):
-    plan = render_git_configuration([case.paths], revision=case.package.source_revision, **options)
+def _published(case, *others, **options):
+    plan = render_git_configuration([case.paths, *others], revision=case.package.source_revision, **options)
     return plan, {path: value for path, value in conversion._made(SimpleNamespace(
         changes={change.target: change for change in plan.changes},
         contents={path.name: path.read_bytes() for path in (plan.directory / "files").iterdir()})).items()}
@@ -189,8 +189,13 @@ def test_all_teams_are_compared_at_once_and_asked_about_once(case, monkeypatch):
 
 def _put_in_use(case, *others):
     """The teams as they are now are what is published, and the record of a ``claudlobby update`` after it."""
-    installation = case.package.installation
-    plan = render_git_configuration([case.paths, *others], revision=case.package.source_revision)
+    installation, path = case.package.installation, case.paths.fleet_yaml
+    # A server whose copy isn't there can't be compared, and such a computer takes no ``claudlobby update``.
+    path.write_text(path.read_text().replace(TEAM, "").replace(", posthog", ""))
+    plan, made = _published(case, *others)
+    for path, (_, mode, content) in made.items():
+        if path.endswith("/access.json"):  # Who may write to a bot is taken from here.
+            _write(Path(path), content.decode()).chmod(mode)
     _write(case.root / "state/host-uid", "host_" + "1" * 32 + "\n").chmod(0o600)
     fleets = {name: {"fleet_uid": f"fleet_{number:032}", "manager": f"{name}-manager", "manager_uid": f"actor_{number:032}",
                      "bots": {f"{name}-manager": f"actor_{number:032}", f"{name}-worker": f"actor_{number + 5:032}"}}
@@ -199,8 +204,9 @@ def _put_in_use(case, *others):
         plan, installation, plan.revision, identities={"schema": 1, "host_uid": "host_" + "1" * 32, "fleets": fleets},
         supervision={"manager": "Linux", "domain": "", "directory": str(case.root.parent / "units")})
     publish_current_config(current, installation=installation, expected_previous=None)
-    return {"update_intent": "software",
-            "publication_basis": {"publication": current["fingerprint"], "revision": current["revision"]}}
+    return {"update_intent": "software", "publication_basis": {
+        "publication": current["fingerprint"], "revision": current["revision"], "settings": plan.effects["settings_proof"],
+        "restart_notice": plan.effects["restart_notice"]}}
 
 
 @pytest.mark.parametrize("would_change", ["what is published", "an edit that waits"])
@@ -248,6 +254,17 @@ def test_claudlobby_update_goes_on_where_a_compared_file_cannot_be_read_any_more
 
     monkeypatch.setattr(conversion, "_both", both)
     assert _files(case, record) == {} and not {"lists_kept", "needs_yes"} & record.keys()
+
+
+def test_claudlobby_update_names_a_changed_file_before_the_lists(case):
+    """One that would refuse the version anyway. The lists alone would need a yes here."""
+    path = case.paths.fleet_yaml
+    path.write_text(path.read_text().replace(BOT, "      integrations: style\n"))
+    record = _put_in_use(case)
+    (Path.home() / ".gitconfig").write_text("[user]\n    name = Example\n")
+    with pytest.raises(ConfigInputChanged, match="published settings: inputs changed"):
+        _files(case, record)
+    assert "needs_yes" not in record
 
 
 def test_teams_that_cannot_be_rendered_as_they_are_say_so_themselves(case):
@@ -757,6 +774,25 @@ def test_until_the_question_is_settled_no_command_takes_a_later_version(monkeypa
     _asks(monkeypatch, None)  # The yes is kept.
     assert _apply_to(case, case.later)["phase"] == "done" and path.read_bytes() == rewritten(before, lambda _name: True) != before
     assert "You said yes to what that changed." in updater._settings_files(read_update(case.installation))
+
+
+def test_a_changed_file_of_the_persons_own_is_refused_before_they_are_asked(monkeypatch):
+    """There is one way out of it, ``claudlobby config apply``. Then the question about the lists comes."""
+    case, path, before = _on_a_computer(monkeypatch, "integrations: linear")
+    stands, git = read_update(case.installation), Path.home() / ".gitconfig"
+    git.write_text("[user]\n    name = Example\n")
+    asked, case.later = _asks(monkeypatch, "yes"), case.add_target()
+    with pytest.raises(UpdateError, match="local files changed since publication.*claudlobby config apply"):
+        updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
+    _closed(case, stands)
+    assert asked.asked == 0 and path.read_bytes() == before
+    with monkeypatch.context() as patch:  # ``config apply`` puts it in use
+        patch.setattr(conversion, "rewritten_files", lambda *_args: {})
+        assert case.update(case.add_target("The Git file"))["phase"] == "done"
+    assert _apply_to(case, case.add_target("With both"))["phase"] == "done" and asked.asked == 1
+    # What the update rewrote is no changed file for the next one.
+    assert path.read_bytes() != before and _apply_to(case, case.add_target("The next one"))["phase"] == "done"
+    assert asked.asked == 1
 
 
 def test_a_changed_input_is_still_the_updates_own_affair(case, monkeypatch):

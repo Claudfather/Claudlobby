@@ -296,10 +296,41 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
         raise PlanError("published settings unknown: restart notice enrollment is unconfirmed")
     gaps = previous.effects.get("settings_gaps", {})
     settings = named_proof(previous.effects.get("settings_proof"), gaps)
-    compare_settings(settings, settings, require_same=True)
-    return {"publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
+    compare_settings(settings, settings, require_same=True, revision=previous.revision)
+    # A software-only render has no new authored Git revision. Keep its
+    # approved source references until a fresh configuration is published.
+    review = previous.effects.get("published_review", {})
+    inherited = {key: review[key] for key in ("resources", "host_defaults") if key in review}
+    return {**inherited, "publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
             "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
             "account_settings": account_settings_digest(previous, package), **({"gaps": gaps} if gaps else {})}
+
+
+def _published_resources(fleet_paths, resources):
+    """Recover only local Markdown resources with a verified published digest."""
+    import re
+    import subprocess
+    from .config_plan import _digest
+    from .git_projects import _env
+
+    selected = {paths.overlay_library / "resources": {} for paths in fleet_paths}
+    for name, source in resources.items():
+        path = Path(name)
+        owners = [root for root in selected if path.is_relative_to(root)]
+        if (len(owners) != 1 or path.suffix != ".md" or path.resolve() != path or not path.is_file()
+                or not isinstance(source, dict) or not re.fullmatch(r"[a-f0-9]{4,64}", source.get("commit", ""))
+                or not re.fullmatch(r"[a-f0-9]{64}", source.get("sha256", ""))):
+            raise ConfigInputChanged("cannot verify published resource source", name)
+        content = path.read_bytes()
+        if _digest(content) != source["sha256"]:
+            result = subprocess.run(
+                ["git", "--no-optional-locks", "cat-file", "blob", f"{source['commit']}:./{path.name}"],
+                cwd=path.parent, env=_env(), capture_output=True)
+            if result.returncode or _digest(result.stdout) != source["sha256"]:
+                raise ConfigInputChanged("cannot recover published resource from local Git history", name)
+            content = result.stdout
+        selected[owners[0]][path] = content
+    return [replace(paths, published_resources=selected[paths.overlay_library / "resources"]) for paths in fleet_paths]
 
 
 @env_tiers.places_kept()
@@ -307,7 +338,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                           published_review=None, update_intent=None, rewritten=None, as_it_was=False):
     """Render the managed Git candidate using final runtime paths. With ``as_it_was`` the teams are read from the
     ``rewritten`` files' bytes of now, and all else is as with the new ones: what differs then is what a bot gets.
-    With ``published_review`` too, both are only compared: a software update writes no such file."""
+    With ``published_review`` too, both are only compared: a software update writes no such file, and what would refuse the
+    version anyway does so as the files are."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
     manifests = {paths.fleet_yaml.resolve() for paths in fleet_paths}
@@ -334,8 +366,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         if (set(published) != manifests or len(published) != len(current["fleets"])
                 or any(paths.fleet_yaml not in published or not paths.fleet_yaml.is_file() for paths in fleet_paths)):
             raise PlanError("requested fleet paths differ from the selected publication")
+        if published_review.get("resources"):
+            fleet_paths = _published_resources(fleet_paths, published_review["resources"])
     policy = host_override_path()
-    host_jobs, prefix = host_jobs_snapshot(policy, builder.input_snapshot(policy, retain=False)[0])
+    host_jobs, prefix = host_jobs_snapshot(
+        policy, builder.input_snapshot(policy, retain=False)[0],
+        published_times=(published_review or {}).get("host_defaults"))
     builder.input(Path.home() / ".gitconfig")
     contexts = []
     guard_manifests = []
@@ -520,7 +556,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         builder.effects["settings_sources"] = sorted(authored | nested | copied_voices)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
-    if published is not None and not rewritten:
+    if published is not None and (as_it_was or not rewritten):
         if any(item["path"] in builder.changes for pair in builder.effects["fleet_sources"].values()
                for item in pair.values()):
             raise PlanError("software updates cannot write declarations")
@@ -533,6 +569,6 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             raise ConfigInputChanged("the selected publication or fleet scope changed during rendering")
         if published_review.get("restart_notice") is not builder.effects["restart_notice"]:
             raise ConfigInputChanged("published settings changed: restart notice")
-        compare_settings(published_review.get("settings"), proof, require_same=True)
+        compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"])
         builder.effects["published_review"] = published_review
     return builder
