@@ -356,6 +356,20 @@ When another bot leads the team by the time the wait is over, a message still go
 go in while their assignment is that bot's. The bot that led before can't give new ones, nor repeat the command of those that
 wait; `request show` tells how they stand.
 
+When a bot takes over a task that another assignment held before, the first `assignment deliver` of the new assignment brings
+it the task's history too. It stands under your words, under a heading that says that it comes from the record: the title,
+the first request, the reason of the hand-over when one is recorded, and what earlier holders reported, the newest first,
+each with its time, its bot, its kind and its links. It holds only what was on record before the new assignment, and only
+what `task show` and `fleet reports list` show. A quote sign inside a recorded text is written as '. It is at most 2,000
+characters long: a request over 700 characters and a report over 400 are cut, a web link is whole or left out, any other link
+is left out, and the oldest reports are left out first. Its last line counts the reports and links that are missing and names
+the command that shows the task.
+
+Your words are never cut for it. Where they leave no room, one line with that command goes along, or nothing when even that
+does not fit; and when the history can't be read, the instructions go in with one line that says so. One more line of the
+answer says how much went along, and `--json` has the same under `history`. Later deliveries of the same assignment bring none,
+unless nothing was typed before. A repeat with the same request UUID sends the text as it was first recorded.
+
 After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
 `projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch
 it stands on and the days, and `--json` has the same under `checkout`: the work may begin on old code. The bot is told nothing

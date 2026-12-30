@@ -83,7 +83,8 @@ def dispatch(args) -> CommandOutput:
         line = (f"{data['task_id']}\t{data['assignment_id']}\t{data['message_id']}\t"
                 f"recording={data['recording']}\tdelivery={'held' if held else 'received'}"
                 + (f"\treplaces={data['replaces']}" if "replaces" in data else ""))
-        notes = ([data["delivery_note"]] if held else []) + ([checkout["note"]] if checkout else [])
+        notes = (([data["delivery_note"]] if held else []) + ([data["history"]["note"]] if "history" in data else [])
+                 + ([checkout["note"]] if checkout else []))
         return CommandOutput(data, release_id=release_id, lines=(line, *(f"{note}." for note in notes)))
     except CommandFailure:
         raise
