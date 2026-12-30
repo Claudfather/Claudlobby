@@ -91,13 +91,17 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
                 store.save(record)
                 raise UpdateError(f"one list, `connectors:`, in {names} would change {_for_whom(store, teams, was, now)}. "
                                   "To see it and answer, run claudlobby host update apply in a terminal on this computer."
-                                  + (_EDITS_FIRST if _pending_files(current) != 0 else ""))
+                                  + (_EDITS_FIRST if _pending_files(current) != 0 else "")
+                                  + f" Until you say yes there, {_STAYS}.")
             # A file with an edit that waits can have other lists by now, and the update names it as waiting.
             kept.update((str(path), None) for path, (old, _new) in files.items() if _still(path, old))
             if kept:
                 record["lists_kept"] = kept
             return {}
-        if was == now or _agreed(store, record, files, names, was, now):
+        if was == now:
+            record.pop("settings_yes", None)  # What an earlier yes was for is gone by now.
+            return files
+        if _agreed(store, record, files, names, was, now):
             return files
 
 

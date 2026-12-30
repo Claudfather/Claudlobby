@@ -332,6 +332,8 @@ def _publish_rewritten(directory: Path, journal: dict, row: dict, workspace: Pat
     The file from before gets its second name before it loses its first, so it is that file itself, with its permissions,
     and one of the two is there whenever a run is cut off. No name that is taken is touched."""
     target, original, number = Path(row["target"]), row["work"]["original"], 1
+    if not at_desired and not os.path.lexists(row.get("kept") or ""):
+        row.pop("kept", None)  # A run was cut off in ``_leave``: the second name is gone, and nothing says so yet.
     try:
         while row.get("kept") is None and not at_desired:
             beside = target.with_name(target.name + _BESIDE + (f"-{number}" if number > 1 else ""))

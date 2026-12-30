@@ -221,7 +221,8 @@ def test_claudlobby_update_compares_what_is_published_and_writes_no_file(case, m
         assert str(caught.value) == (
             "one list, `connectors:`, in fleet.yaml and local/other/fleet.yaml would change CLAUDE.md for other/other-worker. "
             "To see it and answer, run claudlobby host update apply in a terminal on this computer. "
-            "Edits that are not published yet go in before it, with claudlobby config apply.")
+            "Edits that are not published yet go in before it, with claudlobby config apply. "
+            "Until you say yes there, this computer stays on its version and gets no later updates, security fixes included.")
         assert record["needs_yes"] is True
     else:
         assert _files(case, record, other) == {} and "needs_yes" not in record
@@ -293,7 +294,9 @@ def test_a_change_for_a_bot_is_shown_whole_and_asked_once(staging_case, monkeypa
     path.write_text(path.read_text().replace("      skills: [stage-skill]\n      integrations: style",
                                              "      skills: [stage-skill]\n      integrations: linear"))
     _files(case, record)
-    assert yes.asked == 2
+    assert yes.asked == 2 and record["settings_yes"]
+    path.write_text(path.read_text().replace("integrations: linear", "integrations: [linear]"))
+    assert _files(case, record) and yes.asked == 2 and "settings_yes" not in record  # Nothing changes any more.
 
 
 def test_what_changes_while_a_person_reads_is_shown_too(staging_case, monkeypatch):  # noqa: F811
@@ -583,6 +586,29 @@ def test_a_disk_that_refuses_holds_no_bot_back(writing, monkeypatch, name, why):
     assert _said({**record, "settings_yes": "x"}, root, {"ada": "is down"}) == agreed
 
 
+def test_a_refusal_and_a_cut_together_keep_the_old_file(writing, monkeypatch):
+    """The disk refused, the second name was taken away again, and the run was cut off before it could say so."""
+    replace, save = install._replace, install._save
+
+    def refuse(source, target):
+        if target == writing.settings:
+            raise OSError(28, "No space left on device")
+        replace(source, target)
+
+    def saving(directory, journal):
+        if any(row["status"] == "left" for row in journal["rows"]):
+            raise _Cut("left")
+        save(directory, journal)
+    with monkeypatch.context() as patch:
+        patch.setattr(install, "_replace", refuse)
+        patch.setattr(install, "_save", saving)
+        with pytest.raises(_Cut):
+            _apply(writing)
+    assert (writing.settings.read_bytes(), _beside(writing)) == (OLD, {})
+    assert _apply(writing)["status"] == "applied"
+    assert (writing.settings.read_bytes(), _beside(writing)) == (NEW, {"fleet.yaml.before-connectors": OLD})
+
+
 # A whole computer: the team runs, and an ordinary update goes through all its steps.
 
 def _converts(_folder, monkeypatch):
@@ -698,7 +724,9 @@ def test_until_the_question_is_settled_no_command_takes_a_later_version(monkeypa
         code, said = _update(case, monkeypatch, capsys)
         assert code == 6 and asked.asked == 0 and said.startswith(
             f"The update to {case.later} needs your yes: one list, `connectors:`, in local/web-app/fleet.yaml would change ")
-        assert "for web-app/" in said and "run claudlobby host update apply in a terminal on this computer. Nothing was" in said
+        assert "for web-app/" in said and (
+            "run claudlobby host update apply in a terminal on this computer. Until you say yes there, this computer stays on its "
+            "version and gets no later updates, security fixes included. Nothing was") in said
         _closed(case, stands)
         nothing_changed()
     code, said = _update(case, monkeypatch, capsys, "--json")
