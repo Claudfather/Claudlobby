@@ -51,6 +51,37 @@ def _who(access, package, fleet):
     return source_host_uid(access.root), bound["fleet_uid"], bound["bots"]
 
 
+def requests(conn, access, host_uid, fleet_uid, deadline):
+    """Each request for a permission on the team's open tasks, as ``(task, request)`` (``list_task_permissions``).
+    ``unreadable`` when they can't all be read before *deadline*."""
+    from ..task_permissions import EMITTER, list_task_permissions
+    from ..task_state import read_tasks
+    # One walk over the records tells which tasks have a request at all; each of those is then read by itself.
+    asks = {row[0] for row in conn.execute(
+        "SELECT DISTINCT CASE WHEN json_valid(detail) THEN json_extract(detail, '$.task_id') END FROM events "
+        "WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? AND event='permission_requested'",
+        (EMITTER, host_uid, fleet_uid))}
+    for task in read_tasks(conn, fleet_uid=fleet_uid).tasks:
+        if not task.open or task.task_id not in asks:
+            continue
+        _left(deadline)
+        asked, more = list_task_permissions(conn, task.task_id, root=access.root, host_uid=host_uid, fleet_uid=fleet_uid)
+        for item in asked:
+            yield task, item
+        if more:
+            raise AccessDenied("unreadable")
+
+
+def unused(conn, host_uid, fleet_uid, permission_id):
+    """Whether no change went into a project with this approval."""
+    from ..task_state import TASK_EMITTER
+    return conn.execute(
+        "SELECT 1 FROM events WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
+        "AND event='project_merged' AND detail_truncated=0 "
+        "AND json_extract(detail, '$.permission_id')=? LIMIT 1",
+        (TASK_EMITTER, host_uid, fleet_uid, permission_id)).fetchone() is None
+
+
 def _work(access, package, fleet, lead, was):
     """``(open, again, counts)``: how much work of the team is open (``lead_edit.open_work``), and two times
     ``{request: task title}`` of what the owner approved and nobody used: for the bot ``was``, good for nothing once it
@@ -58,8 +89,6 @@ def _work(access, package, fleet, lead, was):
     answer, ``unreadable`` when they can't all be read in time. ``lead`` is None for one that isn't on the team yet: it has
     no work and was given nothing."""
     from ..lead_edit import open_work
-    from ..task_permissions import EMITTER, list_task_permissions
-    from ..task_state import TASK_EMITTER, read_tasks
     from .team_answer import _snapshot
     deadline = time.monotonic() + READ_SECONDS
     try:
@@ -67,33 +96,17 @@ def _work(access, package, fleet, lead, was):
         mine = uids[lead] if lead is not None else None
         approved = {uids[was]: {}, mine: {}}
         with _snapshot(access.root, host_uid) as conn:
-            # One walk over the records tells which tasks have a request at all; each of those is then read by itself.
-            asks = {row[0] for row in conn.execute(
-                "SELECT DISTINCT CASE WHEN json_valid(detail) THEN json_extract(detail, '$.task_id') END FROM events "
-                "WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? AND event='permission_requested'",
-                (EMITTER, host_uid, fleet_uid))}
-            for task in read_tasks(conn, fleet_uid=fleet_uid).tasks:
-                if not task.open or task.task_id not in asks:
-                    continue
-                _left(deadline)
-                asked, more = list_task_permissions(conn, task.task_id, root=access.root, host_uid=host_uid, fleet_uid=fleet_uid)
+            for task, item in requests(conn, access, host_uid, fleet_uid, deadline):
                 has = task.current_assignment.assignee_uid if task.current_assignment else None
-                for item in asked:
-                    # A history that doesn't add up allows nothing, whoever leads. And what a bot asked about a task that it
-                    # has is good either way, but for a merge.
-                    if item["state"] == "unavailable" or not item["open"] or (by := item["requester"]["uid"]) not in approved or (
-                            has == by and item["scope"]["action"] != "merge"):
-                        continue
-                    if item["state"] == "pending" and by == uids[was]:
-                        raise RequestWaits(task.title)
-                    if item["state"] == "approved" and conn.execute(
-                            "SELECT 1 FROM events WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
-                            "AND event='project_merged' AND detail_truncated=0 "
-                            "AND json_extract(detail, '$.permission_id')=? LIMIT 1",
-                            (TASK_EMITTER, host_uid, fleet_uid, item["permission_id"])).fetchone() is None:
-                        approved[by][item["permission_id"]] = bounded_title(task.title)
-                if more:
-                    raise AccessDenied("unreadable")
+                # A history that doesn't add up allows nothing, whoever leads. And what a bot asked about a task that it
+                # has is good either way, but for a merge.
+                if item["state"] == "unavailable" or not item["open"] or (by := item["requester"]["uid"]) not in approved or (
+                        has == by and item["scope"]["action"] != "merge"):
+                    continue
+                if item["state"] == "pending" and by == uids[was]:
+                    raise RequestWaits(task.title)
+                if item["state"] == "approved" and unused(conn, host_uid, fleet_uid, item["permission_id"]):
+                    approved[by][item["permission_id"]] = bounded_title(task.title)
             return open_work(conn, fleet_uid, mine, uids[was]), approved[uids[was]], approved[mine]
     except AccessDenied:
         raise

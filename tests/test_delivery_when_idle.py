@@ -150,6 +150,14 @@ def test_the_wait_ends_with_its_assignment_and_the_manager_is_told_why(desk, how
     assert desk.minute() == [] == desk.typed == desk.files() and len(desk.notices) == 1
 
 
+def test_a_worker_that_was_taken_off_the_team_ends_the_wait(desk):
+    desk.turn(True)
+    desk.hand()
+    del desk.route.selected.fleet.bots["worker"]
+    assert len(desk.minute()) == 1 and desk.attempts() == [("failed", "worker isn't on the team any more")]
+    assert len(desk.notices) == 1 and desk.typed == desk.files() == []
+
+
 def test_a_stop_of_the_worker_ends_the_wait(desk):
     desk.turn(True)
     desk.hand()

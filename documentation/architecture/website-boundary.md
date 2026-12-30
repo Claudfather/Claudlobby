@@ -366,6 +366,17 @@ requests the new lead has to ask for again, and every bot that restarts. On its 
 this lead (`team_from_choices.led_by`). What every bot may do is worked out for the card and again before anything stops: a rule
 that no line of the card stands for ends it. The `overview` read tells whether another bot can run a team, and where such a change stands.
 
+### A bot leaves a team from the workspace
+
+The `take_off` intent takes one bot off a team whose bots are all stopped: the start carries `{"fleet", "bot"}`. It is refused as the
+`settings` intent is, then by `plan_off` in `plane/team_off.py`, which lists those refusals in order. Its one card, `take_off`, says what the
+team lacks without the bot, how much of its work is open, what stays on the computer, which unused approvals are taken back, and which
+bots of other teams restart. On its yes the computer dispatches one reviewed update (`off_edit.py`) and answers `bot_leaving` with its
+request ID. The team file comes out as if the team had been made without the bot (`team_from_choices.without`), its folder and its keys
+go to a place of their own (`bot_left.py`), and no bot of the team can be started until the change is through. What every bot may do is
+worked out for the card and again before anything stops: a rule that no line of the card stands for ends it. The `overview` read tells
+whether a bot can be taken off a team, and where such a change stands.
+
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).
 

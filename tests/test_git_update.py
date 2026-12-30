@@ -1027,7 +1027,7 @@ def test_application_preparation_finalizes_the_original_staged_target(update, mo
     monkeypatch.setattr(update_operation, "read_current_config", lambda *_a, **_k: current)
     monkeypatch.setattr(update_operation, "read_registry_identity_bindings", lambda *_a, **_k: {})
     monkeypatch.setattr(update_operation, "snapshot_from_plan", lambda *_a, **_k: current)
-    monkeypatch.setattr(update_operation, "validate_candidate_consumers", lambda *_, baseline: None if baseline is None else pytest.fail("unexpected conversion baseline"))
+    monkeypatch.setattr(update_operation, "validate_candidate_consumers", lambda *_, baseline, leaves: None if baseline is leaves is None else pytest.fail("unexpected conversion baseline"))
     monkeypatch.setattr(update_operation, "_schema", lambda *_: 14)
     monkeypatch.setattr(update_operation, "_catalog", lambda *_: (update_operation.platform.system(), "", [], set(), {}))
     monkeypatch.setattr(update_operation, "freeze_service_intent", lambda *_a, **_k: [])
