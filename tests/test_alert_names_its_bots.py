@@ -34,7 +34,8 @@ def raised(tmp_path, scratch_plane_env):
         with _serving(root, scratch_plane_env) as socket:
             env = constructed_env(
                 **scratch_plane_env(root, socket=socket), FLEET_NAME="tf", BOT_ID="worker", BOT_DIR=worker,
-                NATIVE=native, RECORD=record, TG_CAPTURE=tmp_path / "tg-capture", TMUX_TMPDIR=tmp_path / "tmux")
+                NATIVE=native, RECORD=record, TG_CAPTURE=tmp_path / "tg-capture", TMUX_TMPDIR=tmp_path / "tmux",
+                PLANE_SOCKET_DEADLINE_BACKGROUND_S=30)  # a machine that stands still for seconds isn't what this tests
             for (door, event), says, names in calls:
                 run = subprocess.run(
                     ["/bin/bash", "-c", PRELUDE + '"$1" "${BOT_DIR%/*}" "${@:2}"; echo "went on"', "_", door, event,

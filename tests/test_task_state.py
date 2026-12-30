@@ -395,3 +395,14 @@ def test_a_raise_on_a_task_that_is_not_on_record_blocks_only_until_that_task_has
 
     assert raised.issues and not raised.blockers
     assert set(raised.issues) == set(read_tasks(conn, fleet_uid="fleet_a").issues)
+
+
+@pytest.mark.parametrize("session", [None, "sess_" + "1" * 32])
+def test_task_history_preserves_the_executing_session(conn, session):
+    from dataclasses import asdict
+    _task(conn, "wi_session")
+    _assignment(conn, "asg_session", "wi_session")
+    _event(conn, "wi_session", "asg_session", "accepted", session_uid=session)
+    task = _read(conn, "wi_session")
+    assert task.history[-1].session_uid == session
+    assert asdict(task)["history"][-1]["session_uid"] == session

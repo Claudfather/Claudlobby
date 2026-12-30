@@ -311,6 +311,10 @@ def dispatch(args) -> CommandOutput:
             return _read(args, destination, selected, bindings)
         if args.workstream_action == "backfill":
             return _backfill(args, destination, origin, selected, bindings)
+        if args.workstream_action == "open" and args.plan is not None:
+            from .workstream_plan import open_plan
+
+            return open_plan(args, destination, origin, selected, bindings)
         return _write(args, destination, origin, selected, bindings)
     except CommandFailure:
         raise
