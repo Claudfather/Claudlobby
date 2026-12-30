@@ -355,7 +355,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "takes_bot": "yes", "takes_lead": "yes",
                 "takes_off": "yes",
                 "settings_change": None, "projects_change": None, "bot_change": None, "lead_change": None,
-                "off_change": None}})
+                "off_change": None, "checkers": ["reviewer"]}})
     claude.update(state="linked", can_replace=True)
     moment.ago(minutes=5)
     team.scan(library)

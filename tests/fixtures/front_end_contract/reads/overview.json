@@ -94,6 +94,9 @@
               "bot_change": null,
               "lead_change": null,
               "off_change": null,
+              "checkers": [
+                "reviewer"
+              ],
               "checked_merges": false,
               "crew": [
                 {
@@ -212,6 +215,9 @@
               "bot_change": null,
               "lead_change": null,
               "off_change": null,
+              "checkers": [
+                "reviewer"
+              ],
               "checked_merges": false,
               "crew": [
                 {
@@ -355,6 +361,9 @@
               "bot_change": null,
               "lead_change": null,
               "off_change": null,
+              "checkers": [
+                "reviewer"
+              ],
               "checked_merges": false,
               "crew": [
                 {

@@ -628,20 +628,21 @@ def checked_by(task: Task, uids: Mapping[str, str], commit: str, *, lead: str,
             found.append(_JUDGED.match(words) if isinstance(words, str) else None)
         return found
 
-    counted = {bot: uid for bot, uid in uids.items() if uid in given}
-    if not counted:
-        return (), "not_checked"
-    for uid in counted.values():
-        newest = (reports(uid, given[uid][-1:]) or [None])[-1]
-        if newest is None or newest.groups() != ("APPROVE", commit):
-            return (), "not_approved"
     against = set()
     for uid, assignments in given.items():
         verdicts = [verdict for verdict in reports(uid, assignments) if verdict is not None]
         if verdicts and verdicts[-1][1] == "CHANGES":
             against.add(uid)
+    left = bool(against) and against.isdisjoint(team)
+    counted = {bot: uid for bot, uid in uids.items() if uid in given}
+    if not counted:
+        return (), "checker_left" if left else "not_checked"
+    for uid in counted.values():
+        newest = (reports(uid, given[uid][-1:]) or [None])[-1]
+        if newest is None or newest.groups() != ("APPROVE", commit):
+            return (), "not_approved"
     if against:
-        return (), "checker_left" if against.isdisjoint(team) else "not_approved"
+        return (), "checker_left" if left else "not_approved"
     return tuple(sorted(counted)), None
 
 

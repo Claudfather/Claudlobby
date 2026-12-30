@@ -413,12 +413,22 @@ def test_a_bot_that_asked_for_changes_and_left_leaves_it_to_the_owner(team):
     team.judge(task, second)
     team.refuses("not_approved", task, second)
     team.leaves(SPARE)
-    assert "--request" in team.refuses("checker_left", task, second)
+    said = team.refuses("checker_left", task, second)
+    assert "--request" in said and "in the reason" in said
     # One that can still look again is asked first.
     team.role("worker", "reviewer")
     team.judge(task, second, "worker", "CHANGES")
     team.role("worker", "worker")
     team.refuses("not_approved", task, second)
+
+
+def test_the_only_bot_that_checked_asked_for_changes_and_left(team):
+    commit = team.commit()
+    task = team.task()
+    team.judge(task, commit, verdict="CHANGES")
+    team.leaves("other")
+    team.refuses("checker_left", task, commit)
+    team.refuses("checker_left", task, team.commit())
 
 
 def test_a_commit_by_a_bot_that_left_is_the_owners(team):
