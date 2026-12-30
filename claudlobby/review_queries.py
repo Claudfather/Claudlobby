@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import review_rules
+from .plain_words import visible
 from .plane.time import first_ledger_row
 from .report_payload import decode_report_body
 from .task_state import TASK_EMITTER, Task, TaskEvent
@@ -611,14 +612,22 @@ def _gh(args: list[str], *, timeout: float = 60, partial: bool = False) -> dict 
     return json.loads(proc.stdout)
 
 
-def task_report_pr_urls(conn: sqlite3.Connection, task_id: str, fleet_uid: str) -> list[str]:
-    """The task's explicit report links, including legacy report-back companions."""
+def task_report_links(conn: sqlite3.Connection, task_id: str, fleet_uid: str) -> tuple[list[str], int]:
+    """The pull request links of the task's reports, legacy report-back companions included, and how many of its
+    reports can't be read, so that a link may be missing."""
+    readable = "detail_truncated=0 AND json_valid(detail)"
     rows = conn.execute(
-        "SELECT json_extract(detail, '$.pr_url') FROM events INDEXED BY idx_events_item"
-        " WHERE kind='task' AND work_item_id=? AND fleet_uid=? AND detail_truncated=0"
+        f"SELECT CASE WHEN {readable} THEN json_extract(detail, '$.pr_url') END,"
+        f" detail IS NOT NULL AND NOT ({readable}) FROM events INDEXED BY idx_events_item"
+        " WHERE kind='task' AND work_item_id=? AND fleet_uid=?"
         " AND (source_ref LIKE 'report:%' OR source_ref LIKE 'report-back:%')"
-        " AND json_valid(detail) ORDER BY ingest_seq", (task_id, fleet_uid))
-    return [url for (url,) in rows if isinstance(url, str) and url]
+        " ORDER BY ingest_seq", (task_id, fleet_uid)).fetchall()
+    return [url for url, _ in rows if isinstance(url, str) and url], sum(damaged for _, damaged in rows)
+
+
+def task_report_pr_urls(conn: sqlite3.Connection, task_id: str, fleet_uid: str) -> list[str]:
+    """The task's explicit report links."""
+    return task_report_links(conn, task_id, fleet_uid)[0]
 
 
 # Accept the PR and its tabs. A path like pull/1/../2 names a different PR.
@@ -626,7 +635,7 @@ _PR_LINK = re.compile(
     r"(https://github\.com/[\w-]+/(?!\.{1,2}/)[\w.-]+/pull/[1-9][0-9]*)"
     r"(?:/(?:files|changes|commits|checks)(?:/[0-9a-f]{40})?)?/?(?:[?#].*)?",
     re.ASCII | re.IGNORECASE)
-_PR_OUTCOME_BUDGET_S = 10
+PR_OUTCOME_BUDGET_S = 10
 _PRS_A_QUESTION = 250
 
 
@@ -676,7 +685,7 @@ def fetch_pr_outcomes(urls: list[str]) -> list[dict]:
     There is a question for each owner, since a bot can have another login for each and its `gh` refuses a call
     that names several.
     """
-    deadline = time.monotonic() + _PR_OUTCOME_BUDGET_S
+    deadline = time.monotonic() + PR_OUTCOME_BUDGET_S
     outcomes, owners = {}, {}
     for url in urls:
         key = pr_key(url)
@@ -691,6 +700,22 @@ def fetch_pr_outcomes(urls: list[str]) -> list[dict]:
                 for key, state in zip(asked, _ask_about_prs(asked, remaining)):
                     outcomes[key]["state"] = state
     return list(outcomes.values())
+
+
+def pr_outcomes_by_task(links: list[list[str]]) -> list[list[dict]]:
+    """For the links of each task its pull requests and their states, every one once. GitHub is asked about them all
+    together."""
+    outcomes = {pr_key(pull["url"]): pull for pull in fetch_pr_outcomes([url for urls in links for url in urls])}
+    return [[outcomes[key] for key in dict.fromkeys(map(pr_key, urls))] for urls in links]
+
+
+def pr_state_words(pull: dict) -> str:
+    return "closed without merging" if pull["state"] == "closed_unmerged" else pull["state"]
+
+
+def pr_words(pulls: list[dict]) -> str:
+    """The pull requests of a task on one line, each address as it was recorded and with its state."""
+    return ", ".join(f"{visible(pull['url'])} {pr_state_words(pull)}" for pull in pulls)
 
 
 #: What is read of each pull request: what its verdicts need, and who opened it, when, and
