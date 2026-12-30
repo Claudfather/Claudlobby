@@ -1,0 +1,434 @@
+"""An update stops and restores a computer's timers, and the services that they start, in one go on Linux.
+
+The real supervisor.sh runs here, against a stand-in for systemd's user manager. It keeps what decides the outcome: a
+file in the units folder hides a runtime mask, a definition counts once the manager has loaded it, every mask and
+unmask loads all definitions again, a masked unit doesn't start, and a held timer's one elapse runs its service's loaded
+ExecCondition=. A joint call can be cut off or fail before it did anything, half way, or after all of it.
+"""
+import base64
+from copy import deepcopy
+from dataclasses import replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import update_services as services
+from claudlobby.git_update import UpdateError
+from claudlobby.supervision_inventory import Adapter
+from claudlobby.supervision_runtime import RuntimeEvidenceError
+from tests.package_fixtures import source_package
+
+NATIVE = Path(__file__).resolve().parents[1] / "claudlobby" / "_runtime_scripts"
+
+SYSTEMCTL = r"""#!{python} -IS
+import json, os, sys
+base, runtime = os.environ["MANAGER"], os.environ["XDG_RUNTIME_DIR"] + "/systemd/user"
+with open(base + "/state.json") as f:
+    state = json.load(f)
+words = sys.argv[2:]
+verb, names = words[0], [word for word in words[1:] if not word.startswith("-")]
+with open(base + "/calls", "a") as f:
+    f.write(json.dumps([verb, *names]) + "\n")
+loaded, active = state["loaded"], state["active"]
+
+
+def on_disk(name):
+    file, mask, folder = base + "/units/" + name, runtime + "/" + name, runtime + "/" + name + ".d"
+    if os.path.lexists(file):
+        load, fragment, enabled = "loaded", file, "enabled" if name.endswith(".timer") else "static"
+    elif os.path.lexists(mask):
+        load, fragment, enabled = "masked", mask, "masked-runtime"
+    else:
+        load, fragment, enabled = "not-found", "", ""
+    drop_ins = dict((folder + "/" + each, open(folder + "/" + each).read())
+                    for each in (sorted(os.listdir(folder)) if os.path.isdir(folder) else ()) if each.endswith(".conf"))
+    return dict(load=load, fragment=fragment, enabled=enabled, drop_ins=drop_ins)
+
+
+def reload():
+    for name in active:
+        loaded[name] = on_disk(name)
+
+
+def elapse(name):
+    service = name[:-len("timer")] + "service"
+    lines = [line for text in loaded[service]["drop_ins"].values() for line in text.splitlines()]
+    for line in lines:
+        if line.startswith("ExecCondition=/bin/sh -c "):
+            if os.waitstatus_to_exitcode(os.system(line.split("-c ", 1)[1].strip("'"))):
+                return
+    state["runs"].append(service)
+
+
+def one(name):
+    if verb == "mask":
+        os.makedirs(runtime, exist_ok=True)
+        if not os.path.lexists(runtime + "/" + name):
+            os.symlink("/dev/null", runtime + "/" + name)
+    elif verb == "unmask":
+        if os.path.lexists(runtime + "/" + name):
+            os.unlink(runtime + "/" + name)
+    elif verb == "stop":
+        if active[name] == "active":
+            active[name] = "failed" if name in state["fails_at_stop"] else "inactive"
+    elif verb == "reset-failed":
+        active[name] = "inactive"
+    elif verb == "start":
+        if loaded[name]["load"] != "loaded" or name in state["does_not_start"]:
+            return 1
+        was, active[name] = active[name], "active"
+        if was != "active" and name.endswith(".timer") and (
+                name in state["due"] or any("OnActiveSec=" in text for text in loaded[name]["drop_ins"].values())):
+            elapse(name)
+    return 0
+
+
+def value(name, key):
+    unit = loaded[name]
+    return dict(Id=name, LoadState=unit["load"], ActiveState=active[name], SubState="dead", FragmentPath=unit["fragment"],
+                UnitFileState=on_disk(name)["enabled"], ControlGroup="/user.slice/" + name if active[name] == "active" else "",
+                MainPID="0", ControlPID="0", DropInPaths=" ".join(unit["drop_ins"]),
+                NeedDaemonReload="no" if unit == on_disk(name) else "yes").get(key, "")
+
+
+code = 0
+if verb == "show":
+    if "--value" in words:
+        print(base + "/units " + runtime)
+    else:
+        keys = next(word for word in words if word.startswith("--property=")).split("=", 1)[1].split(",")
+        print("\n\n".join("\n".join(key + "=" + value(name, key) for key in keys
+                                    if name.endswith(".service") or key not in ("ControlGroup", "MainPID", "ControlPID"))
+                          for name in names))
+elif verb in ("list-unit-files", "list-units"):
+    print("\n".join(name for name in active if loaded[name]["load"] != "not-found"))
+else:
+    trouble = state["trouble"].get(verb) if len(names) > 1 else None
+    done = dict(before=0, half=1).get(trouble, len(names))
+    code = max([one(name) for name in names[:done]] + [1 if trouble else 0])
+    if verb in ("mask", "unmask", "daemon-reload"):
+        reload()
+    with open(base + "/state.json", "w") as f:
+        json.dump(state, f)
+sys.exit(code)
+"""
+
+#: Nothing here runs in one of the units, except in those that $MANAGER/hosts names.
+CALLER = """import os, sys
+hosts = open(os.environ["MANAGER"] + "/hosts").read().split()
+if sys.argv[1] == "each":
+    print("\\n".join("1" if name.rsplit("/", 1)[-1] in hosts else "0" for name in sys.argv[4::2]))
+    sys.exit(0)
+sys.exit(1 if sys.argv[3].rsplit("/", 1)[-1] in hosts else 0)
+"""
+
+TIMERS = ("a.timer", "b.timer")
+JOBS = ("a.service", "b.service")
+
+
+class CutOff(BaseException):
+    """The update's own process ends here."""
+
+
+class Native(Adapter):
+    """The real adapter, which notes its calls, and ends the update before or after one of them."""
+
+    def __init__(self, package):
+        super().__init__(package)
+        self.asked, self.cut = [], None
+
+    def call(self, function, *args, **options):
+        self.asked.append(function)
+        if self.cut == ("before", function):
+            raise CutOff
+        result = super().call(function, *args, **options)
+        if self.cut == ("after", function):
+            raise CutOff
+        return result
+
+
+class Computer:
+    def __init__(self, tmp_path, monkeypatch, *, due=()):
+        self.base, self.runtime = tmp_path / "manager", tmp_path / "run"
+        self.units, self.generated = self.base / "units", tmp_path / "generated"
+        for folder in (self.units, self.generated):
+            folder.mkdir(parents=True)
+        self.runtime.mkdir(mode=0o700)
+        native, tools = tmp_path / "native", tmp_path / "tools"
+        native.mkdir()
+        tools.mkdir()
+        for name in ("supervisor.sh", "bot-unit-owner.py"):
+            shutil.copy2(NATIVE / name, native / name)
+        (native / "supervisor-caller.py").write_text(CALLER)
+        for name, text in (("systemctl", SYSTEMCTL.replace("{python}", os.path.realpath(sys.executable))),
+                           ("uname", "#!/bin/sh\necho Linux\n")):
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+        monkeypatch.setenv("MANAGER", str(self.base))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(self.runtime))
+        (self.base / "hosts").write_text("")
+        for name in (*TIMERS, *JOBS):
+            text = "[Timer]\nOnCalendar=hourly\n" if name in TIMERS else "[Service]\nExecStart=/bin/true\n"
+            (self.units / name).write_text(text)
+            (self.generated / name).write_text(text + "# new\n")
+        # The second job is at work when the update begins.
+        self.state(loaded={}, runs=[], due=list(due), trouble={}, fails_at_stop=[], does_not_start=[],
+                   active={**dict.fromkeys(TIMERS, "active"), **dict.fromkeys(JOBS, "inactive"), "b.service": "active"})
+        self.adapter = Native(replace(source_package(), native=native))
+        subprocess.run([tools / "systemctl", "--user", "daemon-reload"], check=True)
+        monkeypatch.setattr(services, "current_git_declarations", lambda *_: [
+            SimpleNamespace(source=self.generated / name, working_directory=tmp_path) for name in (*TIMERS, *JOBS)])
+        rows = [self._row(name) for name in (*TIMERS, *JOBS)]
+        self.work = tmp_path / "work"
+        self.record = {"consumers": {row["target"]: {"intent": row} for row in rows},
+                       "scope": services.consumer_scope(rows), "quiet": {}}
+        self.calls()
+
+    def _row(self, name):
+        def snapshot(path):
+            content = path.read_bytes()
+            return {"path": str(path), "resolved": str(path), "mode": path.stat().st_mode & 0o777, "link": None,
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "content": {"base64": base64.b64encode(content).decode()}}
+        job = name.endswith(".service")
+        now = f"{'static' if job else 'enabled'} loaded {self.state()['active'][name]}"
+        return {"target": name, "manager": "Linux", "installed": [snapshot(self.units / name)],
+                "generated": snapshot(self.generated / name), "scheduled": job, "bot_binding": None,
+                "disposition": "resident", "saved_native": now,
+                "restore_native": " ".join([*now.split()[:2], "inactive"]) if job else now, "properties": [],
+                "declaration": {"source": str(self.generated / name), "working_directory": str(self.generated.parent),
+                                "scope": "host", "environment": [], "service": name.replace(".timer", ".service")}}
+
+    def state(self, **changes):
+        path = self.base / "state.json"
+        state = {**(json.loads(path.read_text()) if path.exists() else {}), **changes}
+        path.write_text(json.dumps(state))
+        return state
+
+    def calls(self, *verbs):
+        """What systemctl was asked for since the last look: the calls with one of these verbs."""
+        path = self.base / "calls"
+        lines = path.read_text().splitlines() if path.exists() else []
+        path.write_text("")
+        return [call for call in map(json.loads, lines) if call[0] in verbs]
+
+    # The store of the update's record.
+    def _assert_locked(self):
+        pass
+
+    def load(self):
+        return deepcopy(self.record)
+
+    def save(self, record):
+        self.record = deepcopy(record)
+
+    # As update_operation.py goes through the units.
+    def stop(self):
+        for turn in (TIMERS, JOBS):
+            for key in services.quiesce_together(self, list(turn), self.adapter):
+                services.quiesce_consumer(self, key, self.adapter)
+
+    def restore(self):
+        for turn in (JOBS, TIMERS):
+            services.restore_together(self, list(turn), self.adapter, {})
+            for key in turn:
+                if self.record["consumers"][key].get("restore") != "done":
+                    services.restore_consumer(self, key, self.adapter, {})
+
+    def cut_off(self, act):
+        with pytest.raises(CutOff):
+            act()
+        self.adapter.cut = None
+        self.state(trouble={})
+
+    # What has to be true.
+    def stands_still(self):
+        state = self.state()
+        assert set(state["active"].values()) == {"inactive"}
+        assert {unit["load"] for unit in state["loaded"].values()} == {"masked"}
+        assert not list(self.units.iterdir()), "each definition is parked"
+        assert {item["stop"] for item in self.record["consumers"].values()} == {"done"}
+        assert set(self.record["quiet"]) == {*TIMERS, *JOBS}
+        assert not any(services._TOGETHER in item for item in self.record["consumers"].values())
+
+    def is_back(self):
+        state = self.state()
+        assert state["active"] == {**dict.fromkeys(TIMERS, "active"), **dict.fromkeys(JOBS, "inactive")}
+        assert all(unit["load"] == "loaded" and not unit["drop_ins"] for unit in state["loaded"].values())
+        assert state["runs"] == [], "no job runs as catch-up"
+        assert not [path for path in self.runtime.rglob("*") if path.is_symlink() or path.is_file()], "no mask or hold"
+        assert all((self.units / name).read_bytes() == (self.generated / name).read_bytes() for name in (*TIMERS, *JOBS))
+        assert {item["restore"] for item in self.record["consumers"].values()} == {"done"}
+        assert not any(services._TOGETHER in item for item in self.record["consumers"].values())
+
+
+@pytest.fixture
+def computer(tmp_path, monkeypatch):
+    return Computer(tmp_path.resolve(), monkeypatch, due=["a.timer"])
+
+
+def test_many_units_go_down_and_come_back_with_one_call_for_all_of_them(computer):
+    computer.stop()
+    computer.stands_still()
+    assert computer.calls("mask", "stop", "daemon-reload") == [
+        ["mask", *TIMERS], ["stop", *TIMERS], ["mask", *JOBS], ["stop", *JOBS]]
+    computer.adapter.asked.clear()
+    computer.restore()
+    computer.is_back()
+    assert computer.calls("unmask", "start", "daemon-reload") == [
+        ["daemon-reload"], ["unmask", *JOBS],                             # the services run only when a timer starts them
+        ["daemon-reload"], ["unmask", *TIMERS], ["start", *TIMERS], ["daemon-reload"]]  # held, started, released
+    assert "svc_activation_resume" not in computer.adapter.asked, "no unit needed a turn of its own"
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["timers", "services"])
+@pytest.mark.parametrize("cut, trouble", [
+    (("before", "svc_activation_pause_each"), {}),
+    (("after", "svc_activation_pause_each"), {"mask": "half"}),
+    (("after", "svc_activation_pause_each"), {"stop": "before"}),
+    (("after", "svc_activation_pause_each"), {"stop": "half"}),
+    (("after", "svc_activation_pause_each"), {}),
+], ids=["before", "some-masked", "masked-only", "some-stopped", "after"])
+def test_a_stop_that_was_cut_off_is_made_once_more_for_each_unit(computer, which, cut, trouble):
+    if which:
+        for key in services.quiesce_together(computer, list(TIMERS), computer.adapter):
+            services.quiesce_consumer(computer, key, computer.adapter)
+    computer.state(trouble=trouble)
+    computer.adapter.cut = cut
+    computer.cut_off(computer.stop)
+    computer.calls()
+    computer.stop()
+    computer.stands_still()
+    assert [call for call in computer.calls("stop") if call[1] in (TIMERS, JOBS)[which]] == [
+        ["stop", key] for key in (TIMERS, JOBS)[which]]
+    computer.restore()
+    computer.is_back()
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["services", "timers"])
+@pytest.mark.parametrize("cut, trouble", [
+    (("before", "svc_activation_resume_each"), {}),
+    (("after", "svc_activation_resume_each"), {"unmask": "half"}),
+    (("after", "svc_activation_resume_each"), {"start": "before"}),
+    (("after", "svc_activation_resume_each"), {"start": "half"}),
+    (("after", "svc_activation_resume_each"), {}),
+], ids=["before", "some-unmasked", "unmasked-only", "some-started", "after"])
+def test_a_start_that_was_cut_off_is_made_once_more_for_each_unit(computer, which, cut, trouble):
+    computer.stop()
+    if which:
+        services.restore_together(computer, list(JOBS), computer.adapter, {})
+    computer.state(trouble=trouble)
+    computer.adapter.cut = cut
+    computer.cut_off(computer.restore)
+    computer.restore()
+    computer.is_back()
+
+
+@pytest.mark.parametrize("cut", ["before", "after"])
+def test_a_release_that_was_cut_off_leaves_no_hold(computer, cut):
+    computer.stop()
+    services.restore_together(computer, list(JOBS), computer.adapter, {})
+    call, reloads = computer.adapter.call, []
+
+    def second_reload(function, *args, **options):
+        reloads.extend([function] if function == "svc_activation_reload" else [])
+        computer.adapter.cut = (cut, function) if len(reloads) == 2 else None
+        return call(function, *args, **options)
+    computer.adapter.call = second_reload
+    computer.cut_off(computer.restore)
+    del computer.adapter.call
+    assert "active" in computer.state()["active"].values()
+    computer.restore()
+    computer.is_back()
+
+
+@pytest.mark.parametrize("trouble", [{"mask": "before"}, {"mask": "half"}, {"mask": "after"},
+                                     {"stop": "before"}, {"stop": "half"}, {"stop": "after"}], ids=str)
+def test_a_joint_stop_that_fails_leaves_each_unit_to_its_own_turn(computer, trouble):
+    computer.state(trouble=trouble)
+    computer.stop()
+    computer.stands_still()
+    computer.state(trouble={})
+    computer.restore()
+    computer.is_back()
+
+
+@pytest.mark.parametrize("trouble", [{"unmask": "before"}, {"unmask": "half"}, {"unmask": "after"},
+                                     {"start": "before"}, {"start": "half"}, {"start": "after"}], ids=str)
+def test_a_joint_start_that_fails_leaves_each_unit_to_its_own_turn(computer, trouble):
+    computer.stop()
+    computer.state(trouble=trouble)
+    computer.restore()
+    computer.is_back()
+
+
+def test_a_unit_that_fails_as_it_stops_is_cleared_by_its_own_turn(computer):
+    computer.state(fails_at_stop=["b.timer", "b.service"])
+    computer.stop()
+    computer.stands_still()
+    assert computer.calls("reset-failed") == [["reset-failed", "b.timer"], ["reset-failed", "b.service"]]
+    computer.restore()
+    computer.is_back()
+
+
+def test_a_unit_that_does_not_start_keeps_its_own_words_and_holds_back_no_other(computer):
+    computer.stop()
+    computer.state(does_not_start=["b.timer"])
+    with pytest.raises(RuntimeEvidenceError, match="svc_activation_resume b.timer: native refusal"):
+        computer.restore()
+    assert [computer.record["consumers"][key]["restore"] for key in TIMERS] == ["done", "pending"]
+    assert computer.state()["active"]["a.timer"] == "active"
+
+
+def test_nothing_stops_together_while_one_of_the_units_runs_this_update(computer):
+    services.quiesce_together(computer, list(TIMERS), computer.adapter)
+    (computer.base / "hosts").write_text("b.service")
+    computer.calls()
+    assert services.quiesce_together(computer, list(JOBS), computer.adapter) == list(JOBS)
+    assert not computer.calls("mask", "stop")
+    assert all((computer.units / name).exists() for name in JOBS)
+
+
+def test_a_unit_changed_since_the_update_was_prepared_is_named_as_before(computer):
+    computer.state(active={**computer.state()["active"], "b.timer": "activating"})
+    assert services.quiesce_together(computer, list(TIMERS), computer.adapter) == list(TIMERS)
+    assert not computer.calls("mask", "stop")
+    with pytest.raises(UpdateError, match='native state drifted before stop: b.timer was "enabled loaded active"'):
+        computer.stop()
+
+
+def test_a_definition_changed_since_the_update_was_prepared_stops_nothing(computer):
+    (computer.units / "b.timer").write_text("[Timer]\nOnCalendar=daily\n")
+    with pytest.raises(UpdateError, match="native definition changed"):
+        computer.stop()
+    assert not computer.calls("mask", "stop")
+
+
+def test_a_look_at_many_units_answers_as_the_look_at_each(computer):
+    asks = [(function, str(computer.units / name), name) for name in (*TIMERS, *JOBS)
+            for function in ("svc_inventory_state", "svc_activation_snapshot", "svc_activation_quiet")]
+    answer = computer.adapter.call("svc_activation_look_each", *(word for ask in asks for word in ask))
+    singly = [computer.adapter.call(*ask) for ask in asks]
+    assert answer.stdout.splitlines() == [f"{one.returncode}\t{one.stdout.strip()}" for one in singly]
+    assert {one.returncode for one in singly} == {0, 3}, "both a quiet unit and one at work were looked at"
+
+
+@pytest.mark.parametrize("words", [
+    ("svc_activation_look_each", "svc_activation_stop", "/units/a.timer", "a.timer"),
+    ("svc_activation_look_each", "svc_inventory_state", "/units/a.timer", "--all"),
+    ("svc_activation_pause_each", "1", "/units/a.timer", "b.timer"),
+    ("svc_activation_pause_each", "1", "/units/a.timer"),
+    ("svc_activation_resume_each", "/units/a.timer", "a.timer", "enabled loaded active"),  # not in its place
+], ids=["another-call", "an-option", "another-file", "half-a-pair", "no-file"])
+def test_a_joint_call_refuses_what_it_does_not_take_before_it_asks_systemd(computer, words):
+    result = computer.adapter.call(*words)
+    assert (result.returncode, result.stdout) == (3, "")
+    assert not (computer.base / "calls").read_text()
