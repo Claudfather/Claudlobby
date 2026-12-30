@@ -1620,8 +1620,7 @@ def test_software_update_binds_mount_destination(staging_case, retarget):
     if link.is_symlink():
         alias.unlink()
         alias.symlink_to(second if retarget == "before" else case.root)
-        reason = "inputs changed" if retarget == "before" else "outputs unknown"
-        with pytest.raises(ConfigInputChanged, match=reason):
+        with pytest.raises(ConfigInputChanged, match=f"local files changed.*{alias}"):
             _next_settings(case, current, record, previous)
         assert link.readlink() == alias
     else:
@@ -1674,9 +1673,9 @@ def test_software_update_after_mount_removal(staging_case, unexpected):
 
 
 @pytest.mark.parametrize("change, category", [
-    ("policy", "inputs changed"), ("mode", "inputs changed"),
+    ("policy", "local files changed.*stage-role.md"), ("mode", "local files changed.*stage-role.md"),
     ("switch", "switches changed"), ("withdrawn", "launch unknown"), ("notice", "restart notice"),
-    ("access", "inputs changed"), ("symlink", "declaration path"), ("new team", "omits local"),
+    ("access", "local files changed.*access.json"), ("symlink", "declaration path"), ("new team", "omits local"),
     ("sync", "input changed")])
 def test_software_update_requires_equal_settings(staging_case, monkeypatch, change, category):
     case = staging_case

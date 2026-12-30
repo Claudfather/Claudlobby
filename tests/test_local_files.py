@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import select
+import shutil
 import subprocess
 import sys
 import termios
@@ -77,6 +78,14 @@ def test_an_accounts_change_is_named_without_what_is_in_it(was, now, says):
         assert why.startswith(ACCOUNT_CHANGED) and "config apply in your own terminal" in why and why.endswith(f": {FILE}.")
 
 
+def test_what_a_start_of_either_version_writes_is_no_change():
+    """The installed one's first start comes after its publication, and the later one may declare other plugins."""
+    was = _kept(plugins=[CLAUDNA], marketplaces=MARKET)
+    wrote = {"enabledPlugins": {CLAUDNA: True}, "extraKnownMarketplaces": MARKET}
+    assert not local_files.changes(was, _kept(wrote))
+    assert local_files.changes(was, _kept({**wrote, "enabledPlugins": {CLAUDNA: True, "private@words": True}}))
+
+
 @pytest.mark.parametrize("now", [_kept(path="/home/user/other/settings.json"), _kept(leads="/home/user/elsewhere.json")])
 def test_another_account_is_not_taken(now):
     found = local_files.changes(_kept(), now)
@@ -101,6 +110,9 @@ def test_a_changed_file_is_named_and_one_that_only_one_version_reads_is_none():
     assert local_files.why_refused(found, root) == (
         f"{FILES_CHANGED} Use claudlobby config apply only to review changes you intend to publish. "
         f"Changed: {git}, local/shop/library/linked.md, local/shop/library/skills and 2 more.")
+    long = [f"/{n}/{'long-' * 200}{n}.md" for n in range(3)]
+    said = local_files.why_refused(local_files.changes(*(_kept(files={n: _file(text) for n in long}) for text in "ab")), root)
+    assert len(said) < 750 and said.startswith(FILES_CHANGED) and said.endswith("-long-2.md."), "what to do is never cut off"
     many = _kept(files={library: _folder(**{f"{n}.md": _file("a") for n in ["0\udce9", *range(10, 34)]})})
     review = local_files.for_review(local_files.changes(_kept(files={library: _folder()}), many))
     assert len(review["files"]) == 20 and review["more"] == 5
@@ -113,20 +125,28 @@ def test_a_changed_file_is_named_and_one_that_only_one_version_reads_is_none():
 
 
 def test_a_file_that_is_found_another_way_is_named(staging_case, monkeypatch):  # noqa: F811
-    """A voice is read only where it is there, and the host settings where the computer's own variable says."""
-    case, voice = staging_case, staging_case.root / "lena.md"
+    """A voice is read only where it is there, a mount only within the home folder, and the host settings where the
+    computer's own variables say."""
+    case, voice, work = staging_case, staging_case.root / "lena.md", Path.home() / "work"
     manifest, role = case.paths.fleet_yaml, "      expertise: [stage-role]\n"
-    manifest.write_text(manifest.read_text().replace(role, f"{role}      voice: lena.md\n", 1))
+    manifest.write_text(manifest.read_text().replace(
+        role, f"{role}      voice: lena.md\n      mounts:\n        work: {work}\n", 1))
+    work.mkdir()
 
     def kept():
         plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+        shutil.rmtree(plan.directory)
         return plan.effects["local_files"]
     without = kept()
     _write(voice, "# Lena\nSpeak calmly.\n")
     found = kept()
     assert local_files.changes(without, found).files == local_files.changes(found, without).files == [str(voice)]
+    work.rmdir()
+    work.symlink_to("/")
+    outside = kept()
+    assert local_files.changes(found, outside).files == [str(work)]
     monkeypatch.setenv(HOST_OVERRIDE_ENV, str(case.root / "other.yaml"))
-    assert local_files.changes(found, kept()).files == [f"the host settings that {HOST_OVERRIDE_ENV} names"]
+    assert local_files.changes(outside, kept()).files == ["the place of the host settings"]
 
 
 def test_the_record_is_made_the_same_way_as_long_as_its_number_stays():
@@ -153,7 +173,7 @@ def _asks(monkeypatch, *answers):
 
 def _refused(team, **options):
     with pytest.raises(UpdateError) as refused:
-        updater.apply_or_continue(team.case.installation, target=team.later, from_prepared_remote=True, **options)
+        updater.apply_or_continue(team.case.installation, target=team.later, **{"from_prepared_remote": True, **options})
     assert team.case.dispatches == team.runs and updater._head(team.case.installation) != team.later
     return str(refused.value)
 
@@ -169,6 +189,7 @@ def team(tmp_path, monkeypatch, capsys):
     team.case.later = team.later
     assert updater._fetch_prepared_target(team.case.installation, team.later) == team.later
     team.account = tmp_path / "home/account/settings.json"
+    team.uses = f"{team.account}, used by web-app/engineer, web-app/lead, web-app/reviewer"
     return team
 
 
@@ -193,7 +214,7 @@ def test_a_changed_account_takes_one_yes_that_only_a_person_can_give(team, monke
     code, review = team.apply()
     line, = review["local_files"]["accounts"]
     assert code == 6 and review["outcome"] == "review_needed" and "hold" not in review
-    assert line == f"{team.account}, used by web-app/engineer: model (new), permissions.allow (2 new)."
+    assert line == f"{team.uses}: model (new), permissions.allow (2 new)."
     code, no = team.answer(review, "--approve")
     assert code == 6 and "only you can say yes" in no["why"] and "settings_confirmation" not in team.record
     assert team.answer(review, "--decline")[1]["outcome"] == "declined" and team.case.dispatches == team.runs
@@ -250,25 +271,35 @@ def test_a_computer_without_the_record_has_one_way_on(team, monkeypatch, capsys,
     without = _refused(team)  # no terminal
     assert begins in without and way in without and "config apply" not in without and "Once that is put right" not in without
     team.account.write_text(json.dumps({"hooks": {"Stop": "private words"}, "permissions": {"deny": ["a", "b"]}}))
-    at = _asks(monkeypatch, "no", "yes")
+    at = _asks(monkeypatch, "no", "Yes", *["y"] * account)
     refused = _refused(team)
     assert "didn't say yes" in refused and "run claudlobby host update apply" in refused and "Nothing was stopped" in refused
-    assert f"{team.account}, used by web-app/engineer: hooks, permissions.deny (2 in it)." in at.said
+    assert f"{team.uses}: hooks, permissions.deny (2 in it)." in at.said
     assert "the accounts that your bots have used so far" in at.said and "private words" not in at.said
-    monkeypatch.setattr(updater, "_install_connectors", lambda *_args, **_options: True)  # so it is rendered twice
+
+    def downloads(*_args, **_options):
+        """So it is rendered twice. The same files need no second yes, and a file that changed meanwhile does."""
+        if account:
+            team.account.write_text(json.dumps({"model": "private words"}))
+        return True
+    monkeypatch.setattr(updater, "_install_connectors", downloads)
     _taken(team)
-    assert not at.answers
+    assert not at.answers and (f"{team.uses}: model." in at.said) is account
 
 
-@pytest.mark.parametrize("answer", [b"yes\n", b""])
-def test_the_question_reaches_the_persons_terminal_from_inside_the_stage(answer):
+@pytest.mark.parametrize("answer, code, ends", [
+    (b"yes\n", 0, "the updater read 0 True"), (b"", 0, "the updater read 0 False"),
+    (b"\x03", 130, "claudlobby update: interrupted. To see where it is: claudlobby host update status --progress")])
+def test_the_question_reaches_the_persons_terminal_from_inside_the_stage(answer, code, ends):
     """The updater reads what a stage writes, and stops it in the end. So the stage asks at the terminal itself, and a question
     that nobody answers ends before that."""
     stage = ("import json, sys, types; from claudlobby import update_entry; update_entry._STAGE_TIMEOUT = float(sys.argv[2]); "
              "print(update_entry._taken_as_they_are(types.SimpleNamespace(effects={'local_files': json.loads(sys.argv[1])})))")
-    run = ("import sys; from claudlobby import git_update; "
-           "ended = git_update._run_stage(None, 'render', [sys.executable, '-c', *sys.argv[1:]]); "
-           "print('the updater read', ended.returncode, ended.stdout, ended.stderr)")
+    run = ("import sys; from claudlobby import git_update\n"
+           "def main(argv):\n"
+           "    ended = git_update._run_stage(None, 'render', [sys.executable, '-c', *sys.argv[1:]])\n"
+           "    print('the updater read', ended.returncode, ended.stdout, ended.stderr)\n"
+           "git_update.main = main; sys.exit(git_update._entry())")
     mine, its = os.openpty()
     child = subprocess.Popen(
         [sys.executable, "-c", run, stage, json.dumps(_kept({"model": "opus"})), "120" if answer else "1"],
@@ -289,20 +320,20 @@ def test_the_question_reaches_the_persons_terminal_from_inside_the_stage(answer)
             if answer and b"go on: " in shown:
                 os.write(mine, answer)
                 answer = None
-        assert child.wait(timeout=60) == 0
+        assert child.wait(timeout=60) == code, shown
     finally:
         child.kill()
         child.wait()
         os.close(mine)
     assert f"{FILE}, used by {BOT}: model.".encode() in shown, shown
-    assert f"the updater read 0 {answer is None}".encode() in shown, shown
+    assert ends.encode() in shown and b"Traceback" not in shown, shown
 
 
 def test_a_version_that_needs_its_own_first_upgrade_keeps_its_own_words(team, monkeypatch):
     _Earlier(monkeypatch, account=True)
     monkeypatch.setattr(updater, "_FIRST_UPGRADE_PREDECESSOR", updater._head(team.case.installation))
     at = _asks(monkeypatch)
-    for options in ({"update_intent": "software"}, {}):
+    for options in ({"update_intent": "software", "from_prepared_remote": False}, {}):
         said = _refused(team, **options)
         assert ACCOUNT_CHANGED in said and "only the reviewed first-upgrade installer" in said
         assert "claudlobby host update apply" not in said and "config apply" not in said and not at.said

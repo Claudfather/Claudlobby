@@ -574,8 +574,12 @@ def own_files(builder, contexts, package, accounts):
     if not builder.effects["settings_proof"]["inputs"]:
         return None
     declarations = {item["path"] for pair in builder.effects["fleet_sources"].values() for item in pair.values()}
-    leads = {**builder.effects.get("mount_sources", {}),
-             f"the host settings that {config.HOST_OVERRIDE_ENV} names": os.environ.get(config.HOST_OVERRIDE_ENV, "")}
+    # A declared mount that this render leaves out leads nowhere. With another place of the host settings or another home
+    # folder, the files read there are other ones.
+    leads = {**{os.path.abspath(Path(target).expanduser()): None for context in contexts
+                for bot in context.fleet.bots.values() for target in bot.mounts.values()},
+             **builder.effects.get("mount_sources", {}),
+             "the place of the host settings": builder.effects["host_policy_path"], "the home folder": str(Path.home())}
     voices = {os.path.abspath(place) for context in contexts for bot in context.fleet.bots.values() if bot.voice
               for place in context.paths.voice_places(bot.voice) if not place.is_relative_to(package.library)}
     return local_files.kept(_outside(builder, package, declarations, contexts), leads, accounts, account_files(contexts),

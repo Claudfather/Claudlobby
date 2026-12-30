@@ -412,7 +412,7 @@ def _taken_as_they_are(rendered) -> bool | None:
                          "With yes, the update takes these files as they are, and from now on it keeps a list that names what "
                          "changes. Without it, nothing changes here.", "")
             # It ends by itself before the updater would stop this stage, and then says how to see it again.
-            return terminal.ask("Type yes to go on: ", within=_STAGE_TIMEOUT / 2) == "yes"
+            return terminal.ask("Type yes to go on: ", within=_STAGE_TIMEOUT / 2).lower() in ("y", "yes")
     except NoTerminal:
         return None
 

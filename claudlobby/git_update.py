@@ -8014,7 +8014,7 @@ def error_line(exc: BaseException) -> str:
 def _entry(argv=None) -> int:
     """The updater's entry: main, and a refusal printed as its first line: exit 7 when
     `continue --expected-request` finds nothing to continue, exit 10 when `apply` counted edits
-    that are not in use yet, exit 6 for any other (#2945)."""
+    that are not in use yet, exit 130 for Ctrl-C, exit 6 for any other (#2945)."""
     try:
         return main(argv)
     except NotContinuable as exc:
@@ -8026,6 +8026,9 @@ def _entry(argv=None) -> int:
     except (UpdateError, OSError, ValueError) as exc:
         print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
         return 6
+    except KeyboardInterrupt:
+        print("claudlobby update: interrupted. To see where it is: claudlobby host update status --progress", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

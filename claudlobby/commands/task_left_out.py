@@ -25,7 +25,7 @@ def _quoted(word):
     option, word = ("--text=", word[7:]) if word.startswith("--text=") else ("", word)
     if visible(word) != word:
         return option + "$'" + _WRITTEN_OUT.sub(
-            lambda found: "".join(f"\\x{byte:02x}" for byte in found[0].encode()), word) + "'"
+            lambda found: "".join(f"\\x{byte:02x}" for byte in found[0].encode(errors="surrogateescape")), word) + "'"
     quoted = shlex.quote(word)
     # zsh can take what stands behind a "=" in a bare word for the name of a program.
     return option + (f"'{word}'" if quoted == word and "=" in word else quoted)

@@ -7,8 +7,8 @@ fingerprint too. What they say is never kept, and nor is the mode of an account'
 shows.
 
 A file that only one of two versions reads is no change: a later version may read more than the one before it. So one that a
-render looks for and doesn't find belongs in the record too. What our own starts write counts as given, by what the later of
-the two versions knows of it. So the record says what is in the file.
+render looks for and doesn't find belongs in the record too. What our own starts write counts as given, by what either of the
+two versions declares: the installed one's first start comes after its publication. So the record says what is in the file.
 """
 
 import json
@@ -40,7 +40,7 @@ _NAMES = {_key("permissions", name): f"permissions.{name}" for name in (
     "enableAllProjectMcpServers", "enabledMcpjsonServers", "enabledPlugins", "env", "extraKnownMarketplaces",
     "forceLoginMethod", "forceLoginOrgUUID", "hooks", "includeCoAuthoredBy", "language", "model", "otelHeadersHelper",
     "outputStyle", "permissions", "sandbox", "statusLine", "theme")}
-_NAMED, _LISTED = 3, 20
+_NAMED, _LONG, _LISTED = 3, 160, 20
 #: Of the fingerprints and of what they are made from. With another number, two records can't be compared, and the person is
 #: asked once. With the same one, a changed way to make them would name files that nobody changed.
 _SCHEMA = 1
@@ -121,7 +121,8 @@ def changes(was, now) -> Changes | None:
         before = was["accounts"].get(path)
         if not before or before["leads"] != found["leads"]:
             continue
-        if rows := _settings(before["settings"], found["settings"], found["ours"]):
+        ours = {key: {*own, *before["ours"].get(key, ())} for key, own in found["ours"].items()}
+        if rows := _settings(before["settings"], found["settings"], ours):
             bots = sorted(bot for bot, own in now["bots"].items() if own == path)
             accounts.append({"file": path, "bots": bots, "settings": rows})
     return Changes(sorted(files), accounts, sorted(moved))
@@ -133,7 +134,7 @@ def _settings(was, now, ours):
         before, after = was.get(key), now.get(key)
         lists = all(isinstance(side, list | None) for side in (before, after))
         if lists:
-            came, went = set(after or ()) - set(before or ()) - set(ours.get(key, ())), set(before or ()) - set(after or ())
+            came, went = set(after or ()) - set(before or ()) - ours.get(key, set()), set(before or ()) - set(after or ())
         if before == after or lists and not came and not went:
             continue
         rows.append({"setting": _NAMES.get(key, "another setting"),
@@ -158,8 +159,11 @@ def for_review(found: Changes):
 
 
 def _some(names):
+    """A few of ``names``, and of a very long one its end: what to do stands before them, and the updater keeps only so much
+    of a reason."""
     more = len(names) - _NAMED
-    return visible(", ".join(names[:_NAMED]) + (f" and {more} more" if more > 0 else ""))
+    shown = [name if len(name) <= _LONG else f"…{name[-_LONG:]}" for name in map(visible, names[:_NAMED])]
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
 def as_they_are(now):
