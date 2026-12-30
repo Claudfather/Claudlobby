@@ -35,10 +35,11 @@ def test_format_list_orders_active_before_terminal_and_has_columns():
 
 def test_format_show_includes_key_fields():
     out = format_show(
-        _entry(task_ids=["t-1-abcd"], renewals=[{"ts": "x", "note": "waiting on review"}])
+        _entry(renewals=[{"ts": "x", "note": "waiting on review"}]),
+        {"tasks": [], "counts": {"tasks": 0}, "left_out": 0},
     )
     assert "ws-x — X" in out
     assert "owner:    alex" in out
-    assert "t-1-abcd" in out
+    assert "no tasks yet" in out
     assert "renewals: 1" in out
     assert "waiting on review" in out

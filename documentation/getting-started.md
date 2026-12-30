@@ -83,7 +83,7 @@ The terminal also lists what the check of the configuration warned about, with m
 
 Continue uses the original request. At a terminal it stays until the end and says how it went. Once it says that a job of its own does the work, Ctrl-C ends only the watching. It may enroll native services, initialize the fleet recorder, publish the committed configuration and start approved consumers. After a timeout or lost response, inspect status and continue that same operation; unknown effects are not permission to create another request or resend work.
 
-Check `host doctor`, `fleet status`, and meaningful bot/provider behavior separately. A committed configuration or successful dispatch does not prove startup health. Later changes to your settings or to the version of Claudlobby use `host update apply`, with a full commit after it when you choose the version yourself; preserve pending operations before requesting another target. Existing-host migration and browser first-team cold-start acceptance remain separate work, not outcomes established by this walkthrough.
+Check `host doctor`, `fleet status`, and meaningful bot/provider behavior separately. A committed configuration or successful dispatch does not prove startup health. Later changes to your settings use `config apply`. A later version of Claudlobby uses `host update apply`, with a full commit after it when you choose the version yourself; preserve pending operations before requesting another target. Existing-host migration and browser first-team cold-start acceptance remain separate work, not outcomes established by this walkthrough.
 
 ### Keys
 
@@ -140,3 +140,15 @@ A message is not a task. To see your team's open tasks:
 ```
 
 With none open, it prints `No open tasks in fleet example.` With `--state all`, the list has the finished tasks too.
+
+## Before you are away
+
+`"$CLI" --root "$DATA" --fleet example fleet stop` stops your team: each bot finishes its step, your lead last, and `fleet start` brings them back. The scheduled jobs go on running and can still send alerts.
+
+No task ends by itself, but a bot's assignment does: once its deadline is more than 7 days past and nothing was recorded on it in those 7 days. With the default deadline that is about 8 days after the task was given out, and the task then waits to be given out again. To keep one longer, move its deadline past your return (`task list --json` names each `current_assignment_id`):
+
+```bash
+"$CLI" --root "$DATA" --fleet example assignment reschedule ASSIGNMENT_ID --expected-by 2027-01-20T09:00:00Z --reason "away" --request-id UUID
+```
+
+For `UUID`, take a new one each time: `"$PYTHON" -I -c 'import uuid; print(uuid.uuid4())'` prints it.

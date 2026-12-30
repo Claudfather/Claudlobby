@@ -971,6 +971,25 @@ missing on a second page, without a team, and from an earlier version. `tasks/ID
 part of, with `id` and `title`: also once that goal is closed, and null for a task that is part of none. Only an
 earlier version leaves it out.
 
+No read here says how far one goal is. On the computer `claudlobby --json workstream show ID` does, with these fields
+beside `workstream`:
+
+- `tasks`: every task that has not ended and the 10 that ended last, or all of them with `--all`. Each has its
+  `task_id`, its `title` (100 characters), the `group` it is shown in (`waiting`, `in_work`, `queued`, `unresolved` or
+  `ended`), its `state`, `holder_alias`, `ended_at` and `ended_by_alias`.
+- `tasks[].waits_for_person`: what a person has to answer or allow. `kind` is `question`, with `question_id` and
+  `question`, which is null when its words are not on record, or what the yes is for (`merge`, `deploy`, `spend` or
+  `delete`), with `permission_id` and `target`. Both texts have 160 characters at most. `tasks[].requests_unread` is
+  true when a request may be missing because it can't be read.
+- `tasks[].pull_requests`: each `url` as it was recorded, and its `state`: `open`, `merged`, `closed_unmerged`, or
+  `unknown` when GitHub doesn't say within 10 seconds. `tasks[].reports_unread` counts the reports that can't be read,
+  so that a pull request may be missing. `tasks[].merges` has the `project`, `branch` and `commit` of each merge in a
+  project that is kept on this computer.
+- `counts`: how many `tasks` the goal has and how many are in each group. `left_out`: how many of the ended ones `tasks`
+  doesn't have.
+
+`refs` inside `workstream` stays empty: a link is recorded on a task's report, never on a goal.
+
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so read `goals`

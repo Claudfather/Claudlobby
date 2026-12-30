@@ -10,7 +10,7 @@ So any change to how a bot behaves at runtime is validated by an empirical loop,
 |------|-------------|
 | **Deliver** | Make the code/library change (a claudlobby/_runtime_scripts/ script, hook, protocol, guardrail, principle, or composer field). |
 | **Add config** | Set the relevant field(s) in `fleet.yaml` (e.g. `observability.activity_stuck_threshold: 60`). |
-| **Recompose** | Commit the reviewed source and apply it with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). `apply` is effectful, not a preview; inspect it with `host update status`. Confirm the change in the composed `bot.conf` / `.claude/settings.local.json` / `CLAUDE.md`. `config diff` reports drift of published output only; it does not preview edited authored source. |
+| **Recompose** | Commit the reviewed source and apply it with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). `apply` is effectful, not a preview; inspect it with `host update status`. `host update apply` refuses while a `fleet.yaml` edit waits, so the field from the step above goes in after it, with `config apply`. Confirm the change in the composed `bot.conf` / `.claude/settings.local.json` / `CLAUDE.md`. `config diff` reports drift of published output only; it does not preview edited authored source. |
 | **Observe** | Run it and watch the real behavior fire. |
 
 The first three are cheap and deterministic. The fourth is the one that matters and the one teams skip — so claudlobby ships a harness for it.

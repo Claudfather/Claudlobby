@@ -1,6 +1,6 @@
 # fleet.yaml — schema reference
 
-`fleet.yaml` is the recipe. It tells the compositor which bots to compose, which library pieces to assemble, and how to wire them up. One file at the repo root, hand-edited or, before the team first starts, authored with `claudlobby bot create`; `bot add` adds a bot to a running team. Source edits reach a host only through the managed Git update: apply them with `claudlobby host update apply`, inspect it with `host update status`, and continue an interrupted one with `host update continue` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). It also takes the newest tested version of Claudlobby, and every running bot stops and starts again. `host update apply` is effectful, not a preview, and `config diff` reports drift of published output only, never edited authored source. First-fleet preparation (`fleet setup --plan-only`, then the original operation continues) is in [Getting started](getting-started.md).
+`fleet.yaml` is the recipe. It tells the compositor which bots to compose, which library pieces to assemble, and how to wire them up. One file at the repo root, hand-edited or, before the team first starts, authored with `claudlobby bot create`; `bot add` adds a bot to a running team. Source edits reach a host only through the managed Git update: apply them with `claudlobby config apply`, which asks you before anything stops, inspect it with `host update status`, and continue an interrupted one with `host update continue` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). It stays on the installed version; `claudlobby host update apply` takes a new one, and every running bot stops and starts again. `config diff` reports drift of published output only, never edited authored source. First-fleet preparation (`fleet setup --plan-only`, then the original operation continues) is in [Getting started](getting-started.md).
 
 ## Top-level shape
 
@@ -934,7 +934,7 @@ The composed env vars, and what each does:
 | `FLEET_PULSE_ESCALATION_WINDOW` | `10` | Lookback window, in minutes, for counting affected bots. |
 | `FLEET_PULSE_RENOTIFY_AFTER_S` | `21600` (6h) | Age at which a debounce marker re-fires, so an unresolved episode is not announced once and then silent forever (#831). A notice that comes again says how often it came and how long the problem has lasted (#1089). The overdue page does not use it: each overdue assignment pages once, and `task recheck` re-asks about it once a day (#2457), so a fleet that sets `TASK_RECHECK_ENABLED=0` gets the one page and no reminder after it. `0` disables the re-fire. |
 | `FLEET_PULSE_REARM_WINDOW_S` | _(lib-common default)_ | Bounds debounce re-arming during a known crashloop. `0` disables the bound. |
-| `FLEET_PULSE_STOPPED_REMIND_DAYS` | `3` | From `stopped_remind_days`: a bot stopped through `bot stop` raises no alert, and its manager gets one reminder push once it has been stopped this many days, then one every as many days again (#2243). `0` turns the reminder off. |
+| `FLEET_PULSE_STOPPED_REMIND_DAYS` | `3` | From `stopped_remind_days`: a bot stopped through `bot stop` raises no alert, and its manager gets one reminder push once it has been stopped this many days, then one every as many days again (#2243). While the manager itself is stopped, one message for the whole team goes to the team's chat instead, on the same days, and no other bot's reminder is raised. `0` turns both off. |
 
 Without it the sender is the fleet manager whenever it can send to the chat, and a bot taken by name instead is logged with the reason (#3127). Set `FLEET_PULSE_ESCALATION_CHAT_ID` and its state dir to choose the chat and its sender yourself.
 
@@ -1162,12 +1162,14 @@ bot-level overrides.
   environment takes precedence over the setting. Claude Code drops a value outside the range
   without a word, so the parser refuses one.
 - **The default, `700000`,** is the window a bot's conversation compacts within when no key is
-  set. With nothing set, a model with a native 1M window compacts within its 1M window: at about
-  967,000 tokens, Claude Code's docs say. The bound is a number of tokens, so it means the same
-  on any host, which is why it is a package default rather than a number each host tunes.
-- **`auto`** turns that bound off. It composes `modelSettings`, naming each model Claude Code
-  gives a native 1M window `{"autoCompactWindow": "auto"}`: Claude Code's own window, the one it
-  uses with nothing set.
+  set. With nothing set, a current model with a native 1M window has a window of 400,000 tokens
+  and compacts at about 367,000, or later in some cases, Claude Code's docs say; before 2.1.334
+  that window was 1M. So the default is larger than Claude Code's own window on these models. The
+  bound is a number of tokens, so it means the same on any host, which is why it is a package
+  default rather than a number each host tunes.
+- **`auto`** leaves the window to Claude Code. It composes `modelSettings`, naming each model
+  Claude Code gives a native 1M window `{"autoCompactWindow": "auto"}`: Claude Code's own window,
+  the one it uses with nothing set.
 - **Either form stops an offer nobody answers** (#1388). On a model with a native 1M window,
   Claude Code can end a turn past 200,000 tokens on "We recommend compacting earlier … Want to
   autocompact at 400k tokens instead?". The answer is kept per account and model in the global
@@ -1177,7 +1179,7 @@ bot-level overrides.
 A window set in user settings (`~/.claude/settings.json`) no longer reaches the bot: with a
 number on any model, with `auto` on the models below. Set it here instead. The models are
 `NATIVE_1M_MODELS` in `claudlobby/known_values.py`, from Claude Code 2.1.316's model registry plus
-Opus 5.6, Sonnet 5.6 and Fable 5.2, from Anthropic's model pages;
+Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2, from Anthropic's model pages;
 under `auto`, a model Claude Code adds later can ask again until it is added there.
 
 ```yaml

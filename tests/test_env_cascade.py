@@ -19,14 +19,16 @@ Three things are gated here, and they are not the same thing:
 from __future__ import annotations
 
 import itertools
+import shutil
 import subprocess
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from claudlobby.env_tiers import EnvTier, ResolverUnavailable, cascade, read_tiers
+from claudlobby.env_tiers import EnvTier, ResolverUnavailable, cascade, places_kept, read_tiers
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
@@ -650,6 +652,81 @@ def test_env_resolved_reads_all_four_tiers(wired: Path) -> None:
         "C": ("fleet", "fleet"),
         "D": ("bot", "bot"),
     }
+
+
+def test_while_places_are_kept_only_the_places_are(wired: Path) -> None:
+    """A file that comes, goes or changes in the middle of a render is seen as it is then."""
+    paths, bot = _paths(wired), wired / "local/acme/runtime/bots/solo/.env"
+    with places_kept():
+        assert "D" not in paths.env_resolved("solo")
+        (wired / "lib/env-tiers.sh").write_text("exit 9\n")  # the runtime isn't asked again for the same bot
+        bot.write_text("export D=bot\n")
+        assert paths.env_resolved("solo")["D"].value == "bot"
+        bot.write_text("export D=other\n")
+        assert paths.env_resolved("solo")["D"].value == "other"
+        bot.unlink()
+        assert [tier.state for tier in read_tiers(paths, bot_name="solo")] == ["absent"] * 4
+        with pytest.raises(ResolverUnavailable):
+            read_tiers(paths)  # the team's own levels are another question
+    with pytest.raises(ResolverUnavailable):
+        read_tiers(paths, bot_name="solo")
+
+
+@pytest.mark.parametrize("other", ["bot", "team", "folder", "root", "home", "script"])
+def test_a_kept_place_answers_its_own_question_alone(wired: Path, monkeypatch, other) -> None:
+    paths = _paths(wired)
+    shutil.copytree(wired / "lib", wired / "lib2")
+    (wired / "lib2/env-tiers.sh").write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
+    then = {"folder": {"fleet_dir": wired / "local/second"}, "root": {"root": wired / "elsewhere"},
+            "script": {"package": replace(paths.package, native=wired / "lib2")}}.get(other, {})
+    with places_kept():
+        first = read_tiers(paths, "solo", "acme")
+        if other == "home":
+            monkeypatch.setenv("HOME", str(wired))
+        asks = (replace(paths, **then), "duo" if other == "bot" else "solo", "second" if other == "team" else "acme")
+        started, run = [], subprocess.run
+        monkeypatch.setattr(subprocess, "run", lambda *args, **how: started.append(1) or run(*args, **how))
+        second = read_tiers(*asks)
+        assert started == [1]
+        assert (second == first) == (other == "team")  # the folder says where a team's levels are, not its name
+        assert read_tiers(*asks) == second and started == [1]
+
+
+def test_an_answer_that_failed_is_asked_again(wired: Path) -> None:
+    script = wired / "lib/env-tiers.sh"
+    works = script.read_text()
+    with places_kept():
+        script.write_text("exit 9\n")
+        with pytest.raises(ResolverUnavailable):
+            read_tiers(_paths(wired))
+        script.write_text(works)
+        assert len(read_tiers(_paths(wired))) == 4
+
+
+def test_nothing_is_kept_after_an_end_by_an_error(wired: Path) -> None:
+    script = wired / "lib/env-tiers.sh"
+    with pytest.raises(RuntimeError), places_kept():
+        assert read_tiers(_paths(wired))[0].path == wired / "fakehome/.env"
+        raise RuntimeError
+    script.write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
+    assert read_tiers(_paths(wired))[0].path == Path("/made/up/.env")
+
+
+def test_two_that_keep_places_never_share_them(wired: Path) -> None:
+    """One inside the other, and one on another thread."""
+    paths, script = _paths(wired), wired / "lib/env-tiers.sh"
+
+    def elsewhere():
+        with places_kept():
+            return read_tiers(paths)[0].path
+    with places_kept():
+        first = read_tiers(paths)[0].path
+        script.write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
+        assert elsewhere() == Path("/made/up/.env")
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(elsewhere).result() == Path("/made/up/.env")
+            assert pool.submit(lambda: read_tiers(paths)[0].path).result() == Path("/made/up/.env")
+        assert read_tiers(paths)[0].path == first == wired / "fakehome/.env"
 
 
 def test_env_resolved_honours_most_specific_wins(wired: Path) -> None:

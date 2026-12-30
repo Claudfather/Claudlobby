@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import asdict
+from pathlib import Path
 import sqlite3
 import sys
 
@@ -20,7 +21,7 @@ _TOLD = {True: "Your answer is saved, and {bot} has it.",
          "access_removed": "Your answer is saved. It was not sent, because the permission it was given under was removed.",
          "task_ended": "Your answer is saved. The task has ended, so it is not sent to {bot}."}
 #: Nothing but this command can send the answer: the team's records keep no words, or no note could be written.
-_ONLY_HERE = "Your answer is saved, but {bot} did not get it. Start {bot}, then run the same command again."
+_ONLY_HERE = "Your answer is saved, but {bot} did not get it. Start {bot}, then run {again}"
 _LOGGED = {True: "received", False: "not sent, tried again", "held": "held for an update's restart",
            "unknown": "sent, not confirmed", "cannot_send": "can't be sent any more",
            "access_removed": "not sent, its permission was removed", "task_ended": "not sent, its task has ended", "unread": "not looked at now, tried again"}
@@ -104,9 +105,11 @@ def dispatch(args):
     from ..task_queries import TaskQueryError
     from ..task_questions import QuestionClosedError, keeps_words, read_question, withdraw_question
     from ..task_state import TaskStateError
+    from . import task_left_out as left_out
     from .host_owner import _approve, _terminal
 
     release_id, verb = None, args.question_action
+    again = None  # the whole command, where the person left the request ID out: only this line knows it
     try:
         if args.seed:
             raise CommandFailure("conflict", "seed configuration has no questions")
@@ -161,6 +164,10 @@ def dispatch(args):
                     _approve(terminal, "ANSWER")
                 except (CommandFailure, EOFError, KeyboardInterrupt) as exc:
                     raise CommandFailure("conflict", _NOT_CONFIRMED) from exc
+                if getattr(args, "left_out", False):
+                    words = (f"--text={text}",) if args.text is not None else ("--file", str(Path(args.file).expanduser().absolute()))
+                    again = left_out.command(args, selected.fleet.name, "task", "question", "answer", args.question_id, *words)
+                    terminal.write("\n" + left_out.recording("answer.", again) + "\n\n")
         with mutation_admission(root, identity=RuntimeIdentity.current(), expected_release=expected) as release:
             release_id = runtime_release_id(release)
             if stamp is not None:
@@ -176,7 +183,8 @@ def dispatch(args):
                                          f"an answer can't wait for {bot}. Nothing was recorded.")
                 result, bot, notified, later = answer_and_tell(ctx, package, args.request_id, question,
                                                                text=text, keep_words=keep)
-                line = (_ONLY_HERE if notified is False and not later else _TOLD[notified]).format(bot=bot)
+                line = (_ONLY_HERE if notified is False and not later else _TOLD[notified]).format(
+                    bot=bot, again="the same command again." if again is None else f"this:\n  {again}")
             return CommandOutput({**_data(result.question), "notified": notified,
                                   "request_id": args.request_id, "replayed": result.replayed,
                                   "recording": "committed", **runtime_provenance(release)},
@@ -184,7 +192,7 @@ def dispatch(args):
     except CommandFailure:
         raise
     except TaskRecordingError as exc:
-        raise CommandFailure("unavailable", str(exc), release_id=release_id,
+        raise CommandFailure("unavailable", str(exc), release_id=release_id, hint=again and left_out.once_more(again),
                              data={"recording": exc.recording, "request_id": exc.request_id}) from exc
     except QuestionClosedError as exc:
         raise CommandFailure("conflict", str(exc), release_id=release_id,
@@ -198,4 +206,4 @@ def dispatch(args):
         raise CommandFailure("conflict", str(exc), release_id=release_id) from exc
     except (OSError, sqlite3.Error, PendingMigrationError, DowngradeError) as exc:
         raise CommandFailure("unavailable", "question storage or active identity is unavailable",
-                             release_id=release_id) from exc
+                             hint=again and left_out.once_more(again), release_id=release_id) from exc

@@ -169,8 +169,16 @@ def test_a_bot_leaves_on_one_card(off):
     off.refuses("no_bot", "rhea")
 
 
+def _killed_outright(patch, case):
+    """Before anything is stopped or moved. The process is gone, so nothing of its end is on record, and going on goes on.
+    A run that an error ends writes that down, and closes the change (the test after this one)."""
+    for last in ("_record_outcome", "_notify_unfinished", "_record_stopped_run", "_close_waited_out"):
+        patch.setattr(git_update, last, lambda *_args, **_kwargs: None)
+    _after(patch, operation, "_wait_for_commands")
+
+
 KILLS = {
-    "asked for": lambda patch, case: _after(patch, operation, "_wait_for_commands"),
+    "asked for": _killed_outright,
     "the folder is made": lambda patch, case: _after(patch, bot_left, "_place"),
     "the folder is moved": lambda patch, case: _after(patch, bot_left, "_move", when=lambda source, place, name: name == "bot"),
     "the keys are moved": lambda patch, case: _after(patch, bot_left, "_move", when=lambda source, place, name: name == "keys"),
@@ -201,6 +209,22 @@ def test_a_job_cut_off_anywhere_ends_with_the_bot_off_the_team(off, monkeypatch,
     assert sorted(path.name for path in place.iterdir()) == ["bot", "keys", "left.json"]
     assert (place / "bot/CLAUDE.md").is_file() and (place / "keys/shop.json").read_text() == "{}" and not keys.exists()
     assert off.told()["off_change"]["folder"] is True
+
+
+def test_a_run_that_an_error_ends_before_it_touched_anything_closes_the_change(off, monkeypatch):
+    """The change doesn't wait for anybody then. It says that nothing was changed, the bot stays on the team, and it can be
+    asked for again."""
+    file, asked = off.file.read_bytes(), off()["request_id"]
+    with monkeypatch.context() as patch:
+        _after(patch, operation, "_wait_for_commands")
+        with pytest.raises(_Killed):
+            off.computer.case.run_job()
+    said = apply_or_continue(off.installation, expected_request_id=asked)
+    assert said["dispatch"] == "nothing_pending" and "Nothing was stopped or changed." in said["message"]
+    assert off.told()["off_change"] == {"request_id": asked, "bot": "rhea", "name": "Rhea", "folder": None, "state": "refused",
+                                        "busy": []}
+    assert off.file.read_bytes() == file and (off.folder / "rhea").is_dir() and not off.left.exists()
+    assert taking_off(off.computer.root, TEAM) is None and off()["request_id"] != asked
 
 
 def test_what_is_refused_before_any_card(off, monkeypatch):

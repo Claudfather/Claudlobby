@@ -15,7 +15,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Which Claude Code release does a bot's session run, and would a restart move it? | Claude Code's record of the running session, and the path of the program that a start takes | `claudlobby bot status <bot>` or `claudlobby --json fleet status`. `claudlobby fleet status` names under its table the bots that a restart would move to a newer release. It reads the name in that path and starts no `claude`; `claudlobby host doctor` asks the program. It waits at most ten seconds for what a start takes, for the whole team together. What cannot be told comes with its reason |
 | Which bot of the team needs a person? | BOTS in the manager's full brief: the facts of `fleet status`, a note to leave a bot alone among them, those that need a person first. The short brief (`brief: on_start`) names only the bots with such a note, and until when | `claudlobby brief --bot <manager>`. In `--json`, `bot` is the name of the bot the brief is for, and `bots` is the team's state |
 | What happened recently? | The plane (`state/plane/plane.db`) | `claudlobby event list --critical --limit 20` |
-| Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
+| Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, a menu that waits on a screen, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
 | What is recorded about a bot, under the fleet too? | The plane | `claudlobby event list --bot <bot> --since 24h` (a row marked `(names <bot>)` is recorded for the fleet or for another bot) |
 | Why did a bot restart? | Keepalive events + journal | `claudlobby event list --bot <bot> --type keepalive_restart` |
 | Who restarted a bot? | The restart's own row on the plane | `claudlobby event list --bot <bot> --type bot_restarted` |
@@ -26,7 +26,8 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Did the computer restart, and had an orderly shutdown begun before it? | The plane's record of each start | `claudlobby host boots` |
 | Did a timed job miss its planned run? | The service manager and the record of starts | `claudlobby host job status` |
 | How long has the fleet been up? | Uptime metrics | `claudlobby fleet uptime` |
-| What work completed? | The plane's fleet reports | `claudlobby --json fleet reports list --status completed --since "$CUTOFF"` (`CUTOFF` must be an offset-bearing RFC3339 instant derived for the intended window; follow `next_cursor`) |
+| What work completed? | The plane's fleet reports | `claudlobby --json fleet reports list --status completed --since "$CUTOFF"` (`CUTOFF` is an offset-bearing RFC3339 instant or a time back from now such as `24h`, chosen for the intended window; follow `next_cursor`) |
+| What did the team do this week? | The plane's tasks | `claudlobby fleet recap --since 7d`: the tasks that finished, failed or were withdrawn since then, and the blocked and open ones. Only work recorded as a task is here, and a pull request link is what a report named, not what GitHub has done with it since. |
 | What did a manager decide at its last check-in, and why? | The plane (the check-in's `checkin_decision` rows, joined through `checkin_dispatch` to the task's status) | `claudlobby --json --fleet <F> checkin list --bot <b> --last`; inspect `data.items[0]` |
 | How is a manager's check-in window distributed: actions, ask rate, what it could not read, dispatch outcomes — by project? | The plane (the decision rows, rolled up) | `claudlobby --json --fleet <F> checkin list --summary --since 14d` |
 | Recent fleet or bot logs | Bounded selected log files, with missing sources reported per bot | `claudlobby --fleet <name> fleet logs --lines 20` or `claudlobby --fleet <name> bot logs <bot> --lines 20` |
@@ -245,7 +246,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 
 1. `tmux -L "$(tmux_socket_for_bot <bot-dir>)" capture-pane -t <bot> -p | tail -20` — what's on screen?
 2. `claudlobby event list --bot <bot> --type activity_stuck` — has fleet-pulse flagged it?
-3. If at a permission prompt → the bot needs input
+3. If a menu or a question stands there → the bot waits for an answer: choose by the label, not by the position
 4. If spinner but no tool calls → restart: `systemctl --user restart <BOT_SERVICE>`
 
 **Multiple bots down simultaneously:**
@@ -271,6 +272,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `runtime/bots/<bot>/data/.start-cause` | Why the next start happens, and the boot ID it was written under — written by the supervisor verb just before its call that starts the bot's unit, and removed if that call fails; read and removed by start-bot.sh. | Until the next start |
 | `runtime/bots/<bot>/data/.idle` | Idle marker — touched by keepalive.sh on IDLE, cleared on BUSY. Fleet-pulse reads mtime. | Transient (current state only) |
 | `runtime/bots/<bot>/data/.unknown` | Unreadable-pane marker — keepalive.sh writes the epoch of the first UNKNOWN tick of a run and re-stamps it on each UNKNOWN tick; every other verdict removes it, and start-bot.sh removes it when a session starts. pane_unknown times the run from it. | Transient (current state only) |
+| `runtime/bots/<bot>/data/.menu` | When keepalive.sh last read the bot's screen, and since when its looks have seen a numbered menu or a question there (`-` for none), for `fleet status`, `bot status` and `brief`; start-bot.sh removes it when a session starts. | Transient (current state only) |
 | `runtime/bots/<bot>/data/.last-no-turn` | No-turn marker — touched by keepalive.sh on every tick that sees no turn running (IDLE, HELD or LIMIT, but not a HELD tick whose screen shows a running turn above the box) and never cleared, so once a turn begins it still says when keepalive last saw no turn running. activity_stuck times a stall from the latest of this, `.last-tool-call`, `.observed-since` and `.spawn`. | Transient (current state only) |
 | `runtime/bots/<bot>/data/.idle-cpu-look` | keepalive's last idle look at the bot's Claude process: how much processor time it has had. A tick that is not idle removes it. | Transient (current state only) |
 | `runtime/bots/<bot>/data/.idle-cpu` | The newest share of one core between two such looks, with its process and its time. The heartbeat carries it as `idle_cpu`. | Transient (current state only) |

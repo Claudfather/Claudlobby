@@ -9,8 +9,9 @@ host tier resolved correctly at boot and read as missing to every tool.
 
 A Python reimplementation of the order would have been cheaper and is exactly
 the failure this repo keeps having — a predicate fixed centrally while a
-consumer keeps its own copy (#892, #1143). The subprocess costs ~240ms once per
-generate. A silent disagreement about where a secret comes from costs more.
+consumer keeps its own copy (#892, #1143). The subprocess costs ~240ms, and a
+render starts it once per question (`places_kept`). A silent disagreement about
+where a secret comes from costs more.
 
 Precedence, which is shell assignment semantics and nothing cleverer:
 
@@ -30,6 +31,8 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -136,6 +139,25 @@ def resolver_path(paths: Paths) -> Path:
     return paths.lib / "env-tiers.sh"
 
 
+#: What the runtime answered to each question since `places_kept` began; None outside of it.
+_PLACES: ContextVar[dict | None] = ContextVar("env_tier_places", default=None)
+
+
+@contextmanager
+def places_kept():
+    """Start the runtime's script once for each question while one render runs, whose parts ask the same for every bot.
+
+    Kept is only where the levels are. Whether a file is there is asked of the file system each time, since a render can
+    write a bot's `.env` itself, and what is in it is read anew. The answers end with the ``with``: the next render, one
+    inside this one and one on another thread each ask for themselves.
+    """
+    before = _PLACES.set({})
+    try:
+        yield
+    finally:
+        _PLACES.reset(before)
+
+
 def read_tiers(
     paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
 ) -> list[EnvTier]:
@@ -179,6 +201,10 @@ def read_tiers(
         "FLEET_NAME": fleet,
         "BOT_DIR": bot_dir,
     }
+    places, question = _PLACES.get(), (str(script), *env.items())
+    if places is not None and question in places:
+        return [tier if tier.path is None else tier._replace(state="present" if os.path.isfile(tier.path) else "absent")
+                for tier in places[question]]
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
             ["bash", str(script), bot_dir, fleet],
@@ -208,6 +234,8 @@ def read_tiers(
         rows.append(EnvTier(tier, Path(raw_path) if raw_path else None, state))
     if not rows:
         raise ResolverUnavailable(f"{script} returned no tiers")
+    if places is not None:
+        places[question] = tuple(rows)
     return rows
 
 

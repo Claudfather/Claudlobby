@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
+from functools import partial
 import shlex
 import sqlite3
 
@@ -11,7 +13,7 @@ from ..command_result import CommandFailure, CommandOutput
 from ..plain_words import visible
 from ..reference_hints import note_prefix
 
-_PR_STATE_LABELS = {"closed_unmerged": "closed without merging"}
+MATCH_PAGE = 50  # the most tasks a `--match` page holds
 
 
 def _own_fields(record, *nested) -> dict:
@@ -119,6 +121,51 @@ def _deadline(held, clock, now: str) -> str:
     return clock(held.expected_by) + (" late" if key and key <= now else "")
 
 
+def _match_words(args) -> tuple[str, ...]:
+    """The words of `--match`, once what it can't be used with is refused. No refusal says what was typed."""
+    from .. import task_match
+
+    words = task_match.words_in(args.match)
+    if not words:
+        raise CommandFailure("invalid_argument", "--match needs at least one word")
+    for given, other in ((args.since is not None, "--since"), (args.merged, "--merged")):
+        if given:
+            raise CommandFailure("invalid_argument", f"--match and {other} can't be used together")
+    if args.limit is not None and not 1 <= args.limit <= MATCH_PAGE:
+        raise CommandFailure("invalid_argument", f"with --match, --limit is 1 to {MATCH_PAGE}")
+    return words
+
+
+def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What `--match` says: each task's line with where the words are, or that no task holds them; then what was
+    searched, whether this page covers only part of it, and that the list goes on."""
+    from .. import task_match
+
+    clock = _recorded_clock()
+    lines = tuple(f"{line}\t{task_match.told(page.found[task.task_id], lambda at: clock(at)[:10])}"
+                  for line, task in zip(lines, page.items))
+    if not lines:
+        further = "" if args.cursor is None else "further "
+        lines = (f"No {further}task holds all the words of --match.",)
+    if page.unkept:
+        lines += (("1 task that this page searched has a text" if page.unkept == 1 else
+                   f"{page.unkept} tasks that this page searched have texts")
+                  + " that the record does not keep, which can't be searched.",)
+    given = " ".join(f"{flag} {visible(value)}" for flag, value in (
+        ("--state", None if args.state == "all" else args.state), ("--bot", args.bot), ("--as-of", args.as_of))
+        if value is not None)
+    tasks = f"{page.searched} task{'' if page.searched == 1 else 's'}"
+    scope = (f"{tasks} that match{'es' if page.searched == 1 else ''} {given}" if given
+             else f"{tasks} in every state")
+    # A later page, or one with more behind it, covers only part of these tasks.
+    partly = args.cursor is not None or page.next_cursor is not None
+    end = (("This page covers part of the " if partly else "Searched ")
+           + f"{scope}: titles, requests, reports, questions and reasons. Answers to questions, comments, "
+           "delivered instructions, and the reasons of a move or a permission, are not searched."
+           + (" The list goes on." if page.next_cursor else ""))
+    return lines, (end,)
+
+
 def _none_listed(args, fleet: str) -> str:
     """That `task list` has no task to show, naming the filters that were given. The default list is of open tasks."""
     what = "open task" if args.state == "open" else "task"
@@ -129,6 +176,19 @@ def _none_listed(args, fleet: str) -> str:
         return f"No open tasks in fleet {fleet}."
     further = "" if args.cursor is None else "further "
     return f"No {further}{what} in fleet {fleet}" + (f" matches {given}." if given else ".")
+
+
+def _since_window(typed: str, cursor: str | None) -> tuple[str, str | None]:
+    """The moment a `--since` list begins at and, when *typed* is a time back from now, *typed* as its window. A later
+    page takes the moment from its cursor: counting back again would move the window between the pages."""
+    from ..plane.time import SINCE_FORMS, instant_key, moment_back
+    back = moment_back(typed)
+    if back is not None:
+        from ..task_queries import cursor_since
+        return cursor_since(cursor) or instant_key(back.isoformat()), typed
+    if instant_key(typed) is None:
+        raise CommandFailure("invalid_argument", SINCE_FORMS)
+    return typed, None
 
 
 def _command(root, fleet: str, *words: str) -> str:
@@ -312,17 +372,12 @@ def _keep_merged(data: dict, tasks, lines: tuple[str, ...], pr_urls: dict[str, l
     A merged task's line is the one of *lines* and its pull requests. One that isn't known begins with "not known"
     instead of its ID, so that no reader of the IDs takes it for a merged one.
     """
-    from ..review_queries import fetch_pr_outcomes, pr_key
+    from ..review_queries import pr_outcomes_by_task, pr_words
 
-    asked = fetch_pr_outcomes([url for urls in pr_urls.values() for url in urls])
-    outcomes = {pr_key(pull["url"]): pull for pull in asked}
     found = {"merged": [], "not_merged": [], "not_known": []}
-    for task, line in zip(tasks, lines):
-        pulls = [outcomes[key] for key in dict.fromkeys(map(pr_key, pr_urls[task.task_id]))]
+    for task, line, pulls in zip(tasks, lines, pr_outcomes_by_task([pr_urls[task.task_id] for task in tasks])):
         if pulls:
-            states = ", ".join(f"{visible(pull['url'])} {_PR_STATE_LABELS.get(pull['state'], pull['state'])}"
-                               for pull in pulls)
-            found[_landed(pulls)].append((task, pulls, f"{line}\t{states}"))
+            found[_landed(pulls)].append((task, pulls, f"{line}\t{pr_words(pulls)}"))
 
     data.update(_task_page([task for task, _, _ in found["merged"]]))
     for item, (_, pulls, _) in zip(data["items"], found["merged"]):
@@ -388,6 +443,12 @@ def _read(args) -> CommandOutput:
         with closing(connect_ro(db_file(destination.paths.root))) as conn:
             conn.execute("BEGIN")
             require_current_schema(conn)
+            words = None
+            if args.public_command == "task.list":
+                if args.match is not None:
+                    words = _match_words(args)
+                if args.state is None:
+                    args.state = "open" if words is None else "all"
             if args.public_command == "task.list" and args.since is not None and args.as_of is not None:
                 raise CommandFailure("invalid_argument", "--as-of and --since can't be used together")
             if args.public_command == "task.list" and args.merged:
@@ -396,16 +457,33 @@ def _read(args) -> CommandOutput:
                                       f"--state {args.state}")):
                     if given:
                         raise CommandFailure("invalid_argument", f"--merged and {other} can't be used together")
-            if args.public_command == "task.list" and args.since is not None:
+            if args.public_command == "fleet.recap":
+                from ..plane.time import instant_key
+                from .. import recap
+                since, _window = _since_window(args.since, None)
+                since = instant_key(since)
+                first = conn.execute("SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1").fetchone()
+                found, said, issues = recap.recap(conn, fleet_uid=bindings["fleet_uid"], since=since,
+                                          names_of=lambda uids: _names(conn, uids, bindings["bots"]))
+                data = {"fleet": destination.fleet.name, "since": since,
+                        "until": instant_key(datetime.now(timezone.utc).isoformat()),
+                        "record_starts": instant_key(first[0]) if first else None, **found,
+                        "issues": [asdict(issue) for issue in issues]}
+                about = partial(_command, None if args.root is None else destination.paths.root,
+                                destination.fleet.name)
+                lines = () if args.json else (*recap.lines(data, said, one_line=_one_line, command=about),
+                                              *_issue_lines(destination, issues, None))
+            elif args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
                 from ..review_queries import checkers
+                since, window = _since_window(args.since, args.cursor)
                 roles = {bot: config.role for bot, config in destination.fleet.bots.items()}
-                page = list_finished(conn, fleets={bindings["fleet_uid"]: destination.fleet.name}, since=args.since,
-                                     state=args.state, bot_uid=bot_uid,
+                page = list_finished(conn, fleets={bindings["fleet_uid"]: destination.fleet.name}, since=since,
+                                     window=window, state=args.state, bot_uid=bot_uid,
                                      checkers=lambda: {destination.fleet.name: checkers(roles)},
                                      limit=PAGE if args.limit is None else args.limit, cursor=args.cursor)
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"], "bot": args.bot,
-                        "since": args.since, "items": list(page.items), "next_cursor": page.next_cursor,
+                        "since": since, "items": list(page.items), "next_cursor": page.next_cursor,
                         "unread": list(page.unread)}
                 lines = tuple("\t".join((item["finished_at"], item["task_id"], visible(item["task_title"]),
                                          visible(" ".join((item["summary"] or f"(result {item['summary_state']})").split()))))
@@ -420,8 +498,9 @@ def _read(args) -> CommandOutput:
                 moment = record_starts = None
                 if args.as_of is not None:
                     moment, record_starts = past_moment(conn, args.as_of)
+                limit = args.limit if args.limit is not None else 100 if words is None else MATCH_PAGE
                 page = list_tasks(conn, fleet_uid=bindings["fleet_uid"], state=args.state, bot_uid=bot_uid,
-                                  limit=100 if args.limit is None else args.limit, cursor=args.cursor, as_of=moment)
+                                  limit=limit, cursor=args.cursor, as_of=moment, match=words)
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "bot": args.bot, **_task_page(page.items),
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}
@@ -429,6 +508,12 @@ def _read(args) -> CommandOutput:
                     data.update(as_of=moment, record_starts=record_starts)
                 lines = _list_lines(conn, page.items, bindings["bots"], moment)
                 also = _issue_lines(destination, page.issues, moment)
+                if words is not None:
+                    for item in data["items"]:
+                        item["matched_in"] = page.found[item["task_id"]]
+                    data.update(searched_tasks=page.searched, unkept_tasks=page.unkept)
+                    lines, end = _match_lines(args, page, lines)
+                    also += end
                 if args.merged:
                     from ..review_queries import task_report_pr_urls
                     pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
@@ -438,7 +523,7 @@ def _read(args) -> CommandOutput:
                     if page.next_cursor:
                         lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
-                from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
+                from ..review_queries import fetch_pr_outcomes, pr_state_words, task_report_pr_urls
                 task = show_task(conn, args.task_id, fleet_uid=bindings["fleet_uid"], prefix=True)
                 pr_urls = task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
@@ -474,8 +559,7 @@ def _read(args) -> CommandOutput:
             # Release the local read snapshot before waiting for remote PRs.
             outcomes = fetch_pr_outcomes(pr_urls)
             data["pull_requests"] = outcomes
-            lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
-                           for pr in outcomes)
+            lines += tuple(f"{visible(pr['url'])}\t{pr_state_words(pr)}" for pr in outcomes)
         elif args.public_command == "task.list" and args.merged:
             lines = _keep_merged(data, page.items, lines, pr_urls) + also
             if page.next_cursor:

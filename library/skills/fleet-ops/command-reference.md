@@ -19,11 +19,15 @@ expertise and other composition components.
 claudlobby --json brief
 claudlobby --json fleet inbox
 claudlobby --json task list
+claudlobby --json task list --match "WORDS"
 claudlobby --json task show TASK_ID
 claudlobby --json task reviews OWNER/REPO --pr N
 claudlobby --json assignment show ASSIGNMENT_ID
 claudlobby --json workstream list
 ```
+
+On `task list --match`: the tasks, in every state, that hold each of the words in their title,
+request, reports, questions or reasons. `matched_in` says where; `task show` holds the texts.
 
 On `task reviews`: `data.prs[].opened_by` is the bot (`bot:FLEET/NAME`) whose recorded
 `gh pr create` opened the PR, and null when no record of this computer names one: a person,
@@ -332,6 +336,13 @@ delivery to another bot. If review requests changes, reassign the still-open
 task to the engineer instead of admitting a duplicate. A completed task cannot
 be reassigned; when all tasks in a workstream have ended, it refuses new tasks
 joining it.
+
+When the task had an earlier assignment, the first delivery of the new one also
+carries the task's history, under your words and under a heading of its own: the
+title, the first request, the reason of the handoff, and the earlier reports with
+their links, the newest first. It is at most 2,000 characters long, and its last
+line counts what was left out and names the command that shows the task.
+`data.history` says how much went along; without it, none did.
 
 ## Delivering a review
 

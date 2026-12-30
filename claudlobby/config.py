@@ -944,7 +944,8 @@ class ClaudnaConfig:
 
 # The autocompact window a bot composes when neither its entry nor the fleet's
 # defaults set one, in tokens: a bound on how far one conversation grows before
-# Claude Code compacts it, the same on any host (#1053). "auto" turns it off.
+# Claude Code compacts it, the same on any host (#1053). "auto" leaves the
+# window to Claude Code.
 DEFAULT_AUTO_COMPACT_WINDOW = 700_000
 
 
