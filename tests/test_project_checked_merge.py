@@ -411,7 +411,8 @@ def test_the_repositorys_own_names_for_people_change_nothing(team):
 @pytest.mark.parametrize("path", [
     "CLAUDE.md", "shop/deep/agents.MD", ".Claude/settings.json", "shop/.claude/skills/x.md", ".github/workflows/x.yml",
     ".husky/pre-commit", ".githooks/pre-push", ".mcp.json", "CLAUDE.local.md", "vercel.json", "app/Dockerfile", "Procfile",
-    "docker-compose.yml", "docker-compose.yaml", "compose.yml", "wrangler.toml", "wrangler.jsonc", "lefthook.yaml"])
+    "docker-compose.yml", "docker-compose.yaml", "compose.yml", "wrangler.toml", "wrangler.jsonc", "lefthook.yaml",
+    ".lefthook.yml", ".lefthook.yaml", ".circleci/config.yml", "Jenkinsfile", "app/Dockerfile.prod"])
 def test_what_steers_the_bots_or_puts_a_project_online_is_the_owners(team, path):
     commit = team.commit(files={path: "text"})
     assert "--request" in team.refuses("steering_files", team.checked(commit)[0], commit)
@@ -427,6 +428,7 @@ def test_taking_such_a_file_away_is_the_owners_too(team, how):
 
 def test_ordinary_files_with_similar_names_merge(team):
     commit = team.commit(files={"src/hooks/use-cart.js": "x", "docs/claude.md.txt": "x", "github/readme.md": "x",
+                                "docs/dockerfile-notes.md": "x",
                                 "caf\u00e9 menu.txt": "x"})
     team.merge(team.checked(commit)[0], commit)
 

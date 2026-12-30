@@ -756,11 +756,12 @@ def merge_project(ctx, request_id: str, project, *, branch: str, commit: str, pe
 
 #: What a team never merges without the owner, wherever it is in the project and however it is written: what its bots
 #: are told or run by, and the usual files for checking a project or putting it online.
-_STEERING_FOLDERS = frozenset((".claude", ".github", ".husky", ".githooks"))
+_STEERING_FOLDERS = frozenset((".claude", ".github", ".circleci", ".husky", ".githooks"))
 _STEERING_FILES = frozenset((
     "claude.md", "claude.local.md", "agents.md", ".mcp.json", ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml",
-    ".gitlab-ci.yml", "vercel.json", "netlify.toml", "fly.toml", "railway.json", "railway.toml", "render.yaml",
-    "wrangler.toml", "wrangler.json", "wrangler.jsonc", "procfile", "dockerfile", "docker-compose.yml",
+    ".lefthook.yml", ".lefthook.yaml", ".gitlab-ci.yml", "jenkinsfile", "vercel.json", "netlify.toml", "fly.toml",
+    "railway.json", "railway.toml", "render.yaml", "wrangler.toml", "wrangler.json", "wrangler.jsonc", "procfile",
+    "dockerfile", "docker-compose.yml",
     "docker-compose.yaml", "docker-compose.override.yml", "docker-compose.override.yaml", "compose.yml", "compose.yaml",
     "compose.override.yml", "compose.override.yaml"))
 
@@ -787,7 +788,8 @@ def _ask_owner(reason: str, why: str) -> ProjectGitError:
 
 def _steers(path: str) -> bool:
     parts = path.casefold().split("/")
-    return parts[-1] in _STEERING_FILES or not _STEERING_FOLDERS.isdisjoint(parts)
+    return (parts[-1] in _STEERING_FILES or parts[-1].startswith("dockerfile.")
+            or not _STEERING_FOLDERS.isdisjoint(parts))
 
 
 def _agreed(ctx, conn, git_dir: Path, project, task, branch: str, commit: str, main: str) -> tuple[str, ...]:
