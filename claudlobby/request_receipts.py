@@ -323,6 +323,13 @@ def opening_request_id(fleet_uid: str) -> str:
     return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
 
 
+def reply_request_id(parent_message_id: str, authored_sha256: str) -> str:
+    """The request id of a ``message reply`` whose caller named none: the same words to the same message are the same
+    answer, so running the command again finds its request and never sends twice."""
+    from uuid import NAMESPACE_URL, uuid5
+    return str(uuid5(NAMESPACE_URL, f"claudlobby:reply:{parent_message_id}:{authored_sha256}"))
+
+
 #: One ``message send`` to several bots: a record of its own, beside an ordinary ``message.send`` for each of them.
 SEVERAL = "message.send.several"
 SEVERAL_MOST = 10

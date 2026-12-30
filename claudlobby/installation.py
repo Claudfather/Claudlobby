@@ -2163,6 +2163,8 @@ def _run_cli(installation, arguments, environment, runtime, fd):
     package = source / "claudlobby/__init__.py"
     if not package.is_file() or package.resolve() != package:
         raise InstallationError("recorded source package is unavailable or redirected")
+    # Every command would compile this package again. Its bytecode is kept beside the checkout, never in it.
+    sys.pycache_prefix, sys.dont_write_bytecode = str(installation.directory / "pycache"), False
     sys.path.insert(0, str(source))
     import claudlobby
     if Path(claudlobby.__file__).resolve() != source / "claudlobby/__init__.py":

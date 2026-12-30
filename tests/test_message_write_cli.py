@@ -728,6 +728,39 @@ def test_reply_requires_recorded_recipient_and_replays_to_parent_sender(active, 
     assert row == ("answer", parent)
 
 
+def test_a_reply_without_a_request_id_makes_its_own_and_a_repeat_sends_nothing(active, monkeypatch, capsys):  # noqa: F811
+    root, host = active
+    calls = []
+    _native(monkeypatch, calls)
+    _human(monkeypatch, host.installation)
+    asked = _call(capsys, root, "--to", "worker", "--text", "What can you do?",
+                  "--request-id", str(uuid4()), expected=5)["data"]["message_id"]
+    _generated(monkeypatch, root, host.installation)
+    from_bot = _call(capsys, root, "--to", "worker", "--text", "Are you free?",
+                     "--request-id", str(uuid4()), expected=5)["data"]["message_id"]
+    _generated(monkeypatch, root, host.installation, bot="worker")
+    before = _facts(root)[0]
+
+    first = _reply_call(capsys, root, asked, "--text", "Shops and pages.", expected=0)
+    again = _reply_call(capsys, root, asked, "--text", "Shops and pages.", expected=0)
+    assert first["data"]["destination"]["alias"] == "human:operator"  # who wrote the message, from the records
+    assert again["data"]["replayed"] and not first["data"]["replayed"]
+    assert again["data"]["message_id"] == first["data"]["message_id"] and _facts(root)[0] == before + 1
+    assert first["request_id"] == again["request_id"]
+    assert main(["--root", str(root), "--json", "request", "show", first["request_id"]]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["request"]["message_id"] == first["data"]["message_id"]
+
+    # Other words are another answer, and so are the same words under an ID of the caller's own.
+    for more in (("--text", "Games too."), ("--text", "Shops and pages.", "--request-id", str(uuid4()))):
+        assert not _reply_call(capsys, root, asked, *more, expected=0)["data"]["replayed"]
+    assert _facts(root)[0] == before + 3 and len(calls) == 2, "a person has no pane"
+
+    # A reply to a bot is typed once, however often the command runs.
+    typed = [_reply_call(capsys, root, from_bot, "--text", "Yes.", expected=5) for _ in range(2)]
+    assert typed[1]["data"]["replayed"] and len(calls) == 3
+    assert typed[0]["request_id"] == typed[1]["request_id"] != first["request_id"]
+
+
 def test_bad_context_release_and_file_refuse_before_native(active, monkeypatch, capsys, tmp_path):  # noqa: F811
     root, host = active
     calls = []

@@ -9,7 +9,7 @@ The [website boundary](website-boundary.md) says what the website owns (every sc
 
 ```
 claudlobby/
-  installation.py    — Explicit Git installation/data-root binding and stable stdlib launcher outside src/env; current native/CLI admission observes maintenance before importing application code.
+  installation.py    — Explicit Git installation/data-root binding and stable stdlib launcher outside src/env; current native/CLI admission observes maintenance before importing application code. A command keeps Python's bytecode in `pycache/` beside them, never in the checkout; it can be deleted at any time.
   darwin_runtime.py — Pure-stdlib managed Apple Silicon macOS 15+ runtime for the fixed Python/Git/tmux/jq tool profile; account-derived paths, exact-artifact readmission, sealed components and original-request staging/discard, reused through exact embeds. No provider, service or fleet authority.
   git_update.py      — One locked current-update record, frozen Git/dependency preparation, supervised dispatch and resumable fast-forward/environment cutover; installed status inspection survives unavailable application code.
   update_history.py   — `host update history` (#2811, words in commands/host_update_history.py): which version was on this computer when, from Git's log of the installation, the updater's record, the times it keeps of earlier updates and the closed updates. It writes nothing and needs no Plane.

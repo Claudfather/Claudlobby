@@ -224,6 +224,20 @@ def _launch(installation, *args, **env):
                           env=constructed_env(**env), capture_output=True, text=True, timeout=30)
 
 
+def test_a_command_keeps_its_bytecode_outside_the_checkout_and_follows_a_changed_source(tmp_path):
+    installation = _stable_launcher(tmp_path)
+    _run([sys.executable, "-m", "venv", "--without-pip", installation.environment], tmp_path)
+    main = installation.source / "claudlobby/__main__.py"
+    for words in ("before", "after the update"):
+        main.write_text(f"def main(argv):\n    print({words!r})\n    return 0\n")
+        for _ in range(2):
+            ran = _launch(installation, "words")
+            assert (ran.returncode, ran.stdout) == (0, words + "\n"), ran.stderr
+    kept = {path.name.split(".")[0] for path in (installation.directory / "pycache").rglob("*.pyc")}
+    assert "__main__" in kept
+    assert not list(installation.source.rglob("__pycache__"))
+
+
 def test_source_update_requires_the_installed_launcher(capsys):
     from claudlobby.__main__ import main
 

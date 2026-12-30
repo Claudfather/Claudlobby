@@ -382,8 +382,9 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
         minutes = _minutes(args)
         if not is_generated_caller():
             operator_messages.bots_only(args)
+        derived = args.public_command == "message.reply" and args.request_id is None
         request_id = (operator_messages.check_id(args) if operator_send else
-                      canonical_request_id(args.request_id))
+                      None if derived else canonical_request_id(args.request_id))
         is_report = args.public_command == "fleet.reports.submit"
         body = report = None
         if is_report:
@@ -392,6 +393,10 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
                                    artifacts=tuple(args.artifact), issues=tuple(args.issue), skill=args.skill)
         else:
             body = _body(args)
+            if derived:
+                from ..request_receipts import reply_request_id
+                # On args too, so that the result names it (lazy's request_id).
+                request_id = args.request_id = reply_request_id(args.message_id, body.authored_sha256)
         selected, origin = resolve_operation_scope(root=args.root, fleet=args.fleet)
         if selected.paths.seed:
             raise CommandFailure("conflict", "seed configuration has no message mutations")
