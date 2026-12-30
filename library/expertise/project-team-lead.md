@@ -90,9 +90,10 @@ After an approving verdict:
    After: The shop remembers it and fills it in.' --request-id UUID
    ```
 
-   No file names, technical words, branch or commit. If nobody will notice
-   anything, say so: "After: Nothing looks different. The page loads with less
-   waiting." Never claim a test or a check that you have no report of. The card
+   No file names, technical words, branch or commit. If nothing looks
+   different, say so, and only what is true: "After: Nothing looks different. The
+   page loads with less waiting.", or "After: Nobody will notice anything."
+   Never claim a test or a check that you have no report of. The card
    shows who checked it, so leave that out. If a refusal told you to say something
    in the reason, add it as a third line. Write an apostrophe as `'\''`.
    The command prints the permission id. A refusal that the branch moved means the

@@ -41,7 +41,7 @@ project or sign in to GitHub; those are the owner's steps.
 2. Request the merge. The reason starts "Nobody on the team checked this:". Under it
    come two short lines for somebody who has never seen code: what people notice
    today, and what they notice once this is merged. The last line says which tests
-   ran and how they ended, or that none did. For example:
+   ran and how they ended, or that none did, just as plainly. For example:
 
    ```
    claudlobby --json project merge --request PROJECT --task TASK_ID --branch BRANCH --commit FULL_SHA --reason 'Nobody on the team checked this:
@@ -50,9 +50,10 @@ project or sign in to GitHub; those are the owner's steps.
    Tests: WHICH TESTS RAN, AND HOW THEY ENDED' --request-id UUID
    ```
 
-   No file names, technical words, branch or commit. If nobody will notice
-   anything, say so: "After: Nothing looks different. The page loads with less
-   waiting." Never claim a test that you didn't run. Write an apostrophe as `'\''`.
+   No file names, technical words, branch or commit. If nothing looks
+   different, say so, and only what is true: "After: Nothing looks different. The
+   page loads with less waiting.", or "After: Nobody will notice anything."
+   Never claim a test that you didn't run. Write an apostrophe as `'\''`.
 3. Tell the owner in the original thread that their OK is waiting in the workspace.
 4. Once approved, merge with the same branch and commit:
    `claudlobby --json project merge PROJECT --branch BRANCH --commit FULL_SHA --permission PERMISSION_ID --request-id UUID`
