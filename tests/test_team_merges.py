@@ -116,6 +116,14 @@ def test_what_changed_while_the_card_was_open(merges):
     assert merges.on() == []
 
 
+def test_another_workspace_lapses_the_card(merges, monkeypatch):
+    def moved():
+        monkeypatch.setattr(team_answer, "_owner", lambda access: "another workspace")
+    with pytest.raises(StdioRefused, match="preview_lapsed"):
+        merges(during=moved)
+    assert merges.on() == []
+
+
 def test_a_team_file_that_changed_lapses_the_card(merges, monkeypatch):
     def stale():
         from claudlobby.command_result import CommandFailure

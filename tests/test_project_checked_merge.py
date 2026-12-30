@@ -353,9 +353,12 @@ def test_every_checker_that_was_given_it_agrees(team):
     team.give(task, "manager")
     team.refuses("not_approved", task, second)  # given again, and it hasn't answered
     team.judge(task, second, SPARE)
-    team.give(task, "other")
-    team.give(task, "manager")
-    team.refuses("not_approved", task, second)  # and the same for the first one
+    for again in (SPARE, "other"):  # each on its own, though both once found this commit good
+        team.give(task, again)
+        team.give(task, "manager")
+        team.refuses("not_approved", task, second)
+        if again == SPARE:
+            team.judge(task, second, SPARE)
     team.judge(task, second)
     assert team.merge(task, second).checked_by == ("other", SPARE)
 
