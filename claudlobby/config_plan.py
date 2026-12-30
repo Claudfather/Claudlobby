@@ -270,7 +270,9 @@ class _FrozenConfiguration:
                 raise ConfigInputChanged("cannot verify launch overrides in an environment file", level) from exc
         for source, destination in self.effects.get("mount_sources", {}).items():
             if destination is None and self.effects.get("update_intent"):
-                raise ConfigInputChanged("cannot verify mount destination before updating", source)
+                raise ConfigInputChanged(
+                    f"cannot verify mount destination before updating: {source}. Put it right, or take the mount out of the "
+                    "team's file. Then run claudlobby config apply", source)
             if mount_destination(Path(source)) != destination:
                 raise ConfigInputChanged("mount destination changed", source)
         for change in self.changes:

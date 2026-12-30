@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from claudlobby import config_staging, git_update as updater, local_files
+from claudlobby import config_evidence, config_staging, git_update as updater, local_files
 from claudlobby.commands import connector_keys
 from claudlobby.config import DEFAULT_MARKETPLACES, HOST_OVERRIDE_ENV
 from claudlobby.config_evidence import refused_inputs
@@ -257,6 +257,31 @@ def test_a_mount_that_is_left_out_has_a_way_on_of_its_own(tmp_path, monkeypatch,
     assert "Left out: local/web-app/runtime/bots/engineer/mounts/disk -> /." in team.apply()[1]["why"], "a new one too"
     team.edit(mounts={})
     _taken(team)
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_team_that_started_with_a_left_out_mount_goes_on(tmp_path, monkeypatch, capsys, earlier):
+    """``earlier``: the version it started with kept nothing of such a publication, and only `host update apply` can go on."""
+    with monkeypatch.context() as patch:
+        if earlier:
+            patch.setattr(config_evidence, "_output_digest", lambda *_: None)
+        team = _Team(tmp_path, monkeypatch, capsys, mounts={"disk": "/"})
+    updater._fetch_prepared_target(team.case.installation, team.later)
+    if earlier:
+        without = _refused(team)  # no terminal
+        assert "run claudlobby host update apply in your own terminal" in without
+        assert "Left out: local/web-app/runtime/bots/engineer/mounts/disk -> /." in without
+        at = _asks(monkeypatch, "yes")
+        _taken(team)
+        assert not at.answers
+    else:
+        updater.apply_or_continue(team.case.installation, target=team.later, update_intent="software", from_prepared_remote=False)
+        assert updater.healthy_done(team.case.run_job()) and updater._head(team.case.installation) == team.later
+    said, = [row for row in team.record["render_warnings"] if row["category"] == "mount-left-out"]
+    assert said["bots"] == ["engineer"]
+    team.runs = list(team.case.dispatches)
+    team.edit(mounts={})
+    team.approved(team.apply()[1])
 
 
 class _Earlier:

@@ -1903,8 +1903,9 @@ def resolve_mount_sources(bot: BotConfig, bot_dir: Path, log) -> dict[str, Path]
     """Return allowed mount targets without changing links or creating directories."""
     sources: dict[str, Path] = {}
     for name, target in bot.mounts.items():
-        target_path = Path(target).expanduser()
+        target_path = Path(target)
         try:
+            target_path = target_path.expanduser()
             resolved = target_path.resolve()
             if not resolved.is_relative_to(Path.home()) and not resolved.is_relative_to(
                 bot_dir
@@ -1913,7 +1914,7 @@ def resolve_mount_sources(bot: BotConfig, bot_dir: Path, log) -> dict[str, Path]
                     f"  mount '{name}': target {target_path} escapes home and bot dir — skipping"
                 )
                 continue
-        except (ValueError, OSError):
+        except (ValueError, OSError, RuntimeError):  # RuntimeError: links in a circle, or no such account behind a ~
             log(f"  mount '{name}': could not resolve target {target_path} — skipping")
             continue
         link = bot_dir / "mounts" / name
