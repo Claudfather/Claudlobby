@@ -934,7 +934,7 @@ The composed env vars, and what each does:
 | `FLEET_PULSE_ESCALATION_WINDOW` | `10` | Lookback window, in minutes, for counting affected bots. |
 | `FLEET_PULSE_RENOTIFY_AFTER_S` | `21600` (6h) | Age at which a debounce marker re-fires, so an unresolved episode is not announced once and then silent forever (#831). A notice that comes again says how often it came and how long the problem has lasted (#1089). The overdue page does not use it: each overdue assignment pages once, and `task recheck` re-asks about it once a day (#2457), so a fleet that sets `TASK_RECHECK_ENABLED=0` gets the one page and no reminder after it. `0` disables the re-fire. |
 | `FLEET_PULSE_REARM_WINDOW_S` | _(lib-common default)_ | Bounds debounce re-arming during a known crashloop. `0` disables the bound. |
-| `FLEET_PULSE_STOPPED_REMIND_DAYS` | `3` | From `stopped_remind_days`: a bot stopped through `bot stop` raises no alert, and its manager gets one reminder push once it has been stopped this many days, then one every as many days again (#2243). `0` turns the reminder off. |
+| `FLEET_PULSE_STOPPED_REMIND_DAYS` | `3` | From `stopped_remind_days`: a bot stopped through `bot stop` raises no alert, and its manager gets one reminder push once it has been stopped this many days, then one every as many days again (#2243). While the manager itself is stopped, one message for the whole team goes to the team's chat instead, on the same days, and no other bot's reminder is raised. `0` turns both off. |
 
 Without it the sender is the fleet manager whenever it can send to the chat, and a bot taken by name instead is logged with the reason (#3127). Set `FLEET_PULSE_ESCALATION_CHAT_ID` and its state dir to choose the chat and its sender yourself.
 
