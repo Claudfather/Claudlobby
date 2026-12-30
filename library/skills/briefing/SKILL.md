@@ -51,18 +51,20 @@ Section vocabulary — what each renders (drawing from whichever equipped source
 
 ## Data sources
 
-Pull **only** the sources named in `BRIEFING_SOURCES`, and **only** those whose integration is actually equipped on this bot. Each source is an equipped integration / MCP server — e.g. `github`, `gmail`, `google-calendar`, `notion`, `slack` — named as it appears in the bot's `connectors:` list. What each provides is self-evident from its name; the section vocabulary above defines how that data is grouped for display.
+Read **only** sources listed in `BRIEFING_SOURCES` and equipped on this bot. Follow each integration's guide and use only authorized read operations.
 
-**Skip-if-absent.** If a listed source's integration isn't reachable on this bot (its MCP server isn't equipped), skip it silently in the body and name it in **one footer line**: `(skipped: <sources> — not equipped)`. Never fabricate a section for a source you couldn't reach.
+For example, read Printify orders with the Printify skill when its guide and skill are present, even without an MCP server. Use the `orders` summary and omit customer details. If `jq` is missing, report Printify as unavailable because the helper would return raw orders.
+
+If the bot has no authorized way to read a listed source, label it `not equipped` in the footer. If an equipped read fails, label it `unavailable`. Keep results from the other sources. Never invent a result.
 
 ## Mobile format
 
 Delivered to a phone via Telegram — optimize for a glance:
 
-- **Lead with what needs attention.** The first line is the single most important thing (an overdue item, a failing check, a calendar conflict). If nothing needs attention, say so in one line.
+- **Lead with what needs attention.** The first line is the single most important thing (an overdue item, a failing check, a calendar conflict). Say nothing needs attention only when all listed sources were checked.
 - **Tight sections.** One short header per section, 1–5 bullets, no paragraph over ~40 words. Drop an empty section entirely rather than printing "nothing."
 - **Plain text.** Do **not** pass `format` — send plain per the `telegram-formatting` protocol.
-- **Scannable order:** attention-needing first, then time-bound (calendar), then FYI. End with the skip footer if any source was absent.
+- **Scannable order:** attention-needing first, then time-bound (calendar), then FYI.
 
 Deliver through the bot's normal Telegram reply path.
 
@@ -72,6 +74,6 @@ Deliver through the bot's normal Telegram reply path.
 2. Read `BRIEFING_SOURCES` and the slot's `BRIEFING_SECTIONS_<SLOT>` (upper-cased slot) from the environment — the slot's canonical defaults apply when the section variable is unset (see Configuration).
 3. For each configured section, pull from the mapped source — skipping any source not equipped on this bot.
 4. Assemble in mobile format: lead with what needs attention, tight sections, plain text.
-5. Deliver to Telegram, appending the skip footer if any listed source was absent.
+5. Deliver to Telegram, listing any skipped or unavailable sources in one footer line.
 
 $ARGUMENTS
