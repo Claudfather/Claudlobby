@@ -7,10 +7,12 @@ import pytest
 
 from claudlobby import git_update as updater
 from claudlobby.standalone.installation import Installation
+from tests import test_update_later_version
 from tests.test_host_install import (NOW, REQUEST_ID, ROOT, STATUS_KEYS, SUMMARY_BASE, _commit, _installation,
                                      _launched, _prepared, _record, invoke_update, local_install_source,  # noqa: F401
                                      payload, update_frame)
 
+case = test_update_later_version.case
 CLOSED = "00000000-0000-4000-8000-0000000000c1"
 OTHER = "00000000-0000-4000-8000-0000000000c2"
 DONE = {**SUMMARY_BASE, "phase": "done", "health_errors": {}}
@@ -63,6 +65,21 @@ def test_an_update_that_closed_itself_is_told_as_long_as_the_updater_tells_it(st
                                 "at": at})
     # The updater's own words come and go with it.
     assert (updater._closed_since(store, standing) is not None) == (answer is not None)
+
+
+@pytest.mark.parametrize("name,text,why", [
+    ("account/settings.json", '{"permissions": {"allow": ["Bash(ls)"]}}', "account_changed"),
+    (".gitconfig", "[user]\n\tname = A person\n", "files_changed")])
+def test_a_file_that_changed_since_it_was_published_has_its_own_word(case, tmp_path, name, text, why):  # noqa: F811
+    """From the updater's own refusal: the script knows it by the sentence, and both come with the same version."""
+    path = tmp_path / "home" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    with pytest.raises(updater.UpdateError):
+        test_update_later_version._apply(case, target=case.later)
+    module, root = payload(), case.installation.data_root
+    told = module.closed_since(module.closed_notes(root), module.summary(updater.read_update(case.installation)))
+    assert (told["target"], told["kind"], told["why"]) == (case.later, "update", why)
 
 
 def _link(path):
@@ -216,5 +233,5 @@ def test_the_carrier_document_names_what_a_client_can_be_told():
     text = (ROOT / "documentation/architecture/owner-ssh-carrier.md").read_text()
     section = text.split("### Asking about an update that closed itself\n", 1)[1].split("\n#", 1)[0]
     words = {"closed_version", "closed", "request_id", "target", "kind", "update", "addition", "why", "refused",
-             "timed_out", "at"}
+             "timed_out", "account_changed", "files_changed", "at"}
     assert {word for word in words if f"`{word}`" not in section} == set()

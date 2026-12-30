@@ -1111,6 +1111,34 @@ def test_config_apply_holds_unreviewable_account_changes(tmp_path, monkeypatch, 
     assert case.dispatches == runs and "private-data" in policy.read_text()
 
 
+def test_config_apply_can_be_reviewed_after_the_first_start_of_a_bot(tmp_path, monkeypatch, capsys):
+    """The start's own answers in the account aren't a change of the account, so the edits aren't held for one."""
+    import yaml
+    from claudlobby.active_config import read_current_config
+    from tests.test_update_addition import _boots_again, _computer
+    from tests.test_update_later_version import _a_bot_starts
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    _a_bot_starts(tmp_path / "home/account")
+    manifest = case.root / "local/web-app/fleet.yaml"
+    proposal = yaml.safe_load(manifest.read_bytes())
+    proposal["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    manifest.write_text(yaml.safe_dump(proposal))
+    code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 6 and answer["outcome"] == "review_needed"
+    assert "inputs" not in answer["categories"]
+    runs = list(case.dispatches)
+    # The update's job runs only below, so the command itself has no end to report yet.
+    _settings_command(case, monkeypatch, capsys, "host", "update", "continue", "--expected-request",
+                      answer["request_id"], "--approve", answer["review"])
+    assert case.dispatches == runs + [answer["request_id"]]
+    assert git_update.healthy_done(case.run_job())
+    assert read_current_config(case.root, installation=case.installation)["fleets"]["web-app"]["fleet"] == manifest.read_text()
+
+
 def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, monkeypatch, capsys):
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     _recorded_source(case, tmp_path)

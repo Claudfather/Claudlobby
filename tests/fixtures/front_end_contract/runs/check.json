@@ -149,7 +149,7 @@
       }
     },
     "an-update-closed-itself": {
-      "about": "Asked with `closed_version`: the update to the website's version was refused while it was being prepared, and closed itself. Nothing was stopped, so `update` is the one before it, finished. `why` is `refused`, or `timed_out` when its wait for the bots ran out. `closed` is there until another update is asked for; without the key the answer has no `closed`.",
+      "about": "Asked with `closed_version`: the update to the website's version was refused while it was being prepared, and closed itself. Nothing was stopped, so `update` is the one before it, finished. `why` is `refused`, or `timed_out` when its wait for the bots ran out. Two refusals have their own word: `account_changed` when the settings of the bots' Claude account changed since they were published, and `files_changed` for another local file. `closed` is there until another update is asked for; without the key the answer has no `closed`.",
       "world": "updates",
       "request": {
         "action": "update-status",

@@ -328,8 +328,8 @@ def _one_paragraph(goal):
         0x80 <= ord(char) <= 0x9F or char != "\u200d" and unicodedata.category(char) in _UNCARRIED for char in goal)
 
 
-def plan_team(access, goal=None):
-    """The plan for ``goal``, or for a team with no goal (None): the operator gate, then clearing,
+def plan_team(access, goal=None, *, checked=None):
+    """The plan for ``goal``, or for a team with no goal (None): the operator gate (``operator_checked``), then clearing,
     then the refusals, then the plan row and the card. The team is ``first_team_source()``'s, over a
     new git project the plan names: the first free of ``first-project``, ``first-project-2`` and so on
     (``project_exists`` when none is). After ``_admitted``'s refusals, a goal the team file cannot
@@ -341,11 +341,11 @@ def plan_team(access, goal=None):
     team file, which the person had changed, was kept: where it is now. Writes only the plan row. The
     answer carries the project's name too, which the start is given back.
     """
-    from ..commands import operator_context
+    from ..commands.operator_check import operator_checked
     from .owner_setup import PLAN_SECONDS, managed_setup
     from .starter_team import composed_team, first_team_source, written_goal
     root = access.root
-    operator_context.require_operator_context(root)
+    operator_checked(root, checked)
     source = first_team_source()
     package = managed_setup(root)
     with _planning(root):
@@ -379,14 +379,14 @@ def _keep_plan(access, content, inputs, card, owner_revision, binding, seconds):
     return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + seconds, "card": card}
 
 
-def plan_choices(access, asked):
+def plan_choices(access, asked, *, checked=None):
     """``plan_team`` for a team a person put together (``asked``: ``{"choices", "team_id"}``): the same gate, clearing
     and refusals, then ``ChoicesRefused`` for what the computer can't take. The card is ``make``'s, and the plan
     is kept as long as a run may last: such a card takes a while to read."""
-    from ..commands import operator_context
+    from ..commands.operator_check import operator_checked
     from ..commands.owner_stdio import ADMISSION_SECONDS
     from .owner_setup import managed_setup
-    operator_context.require_operator_context(access.root)
+    operator_checked(access.root, checked)
     package = managed_setup(access.root)
     with _planning(access.root):
         under = _admitted(access, package, _clear(access, package.installation))
