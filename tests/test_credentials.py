@@ -665,6 +665,27 @@ def test_public_credential_check_says_when_fleet_yaml_changed_since_activation(
         assert ("activated roster" in line) is changed, line
 
 
+def test_public_credential_check_names_config_apply_for_an_edit_of_a_published_fleet(
+        estate, monkeypatch, capsys):
+    """On a Git installation an edit of fleet.yaml goes in with `config apply`, which takes no bot or
+    team added or removed by hand, so the line says both."""
+    from dataclasses import replace
+    from claudlobby import context
+    from claudlobby.__main__ import main
+    from claudlobby import credential_check
+
+    root, _fleet_dir, _fleet, paths = estate
+    monkeypatch.setattr(context, "get_resources", lambda: paths.package)
+    monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs: replace(
+        _checked(failing=False, changed=True), source_revision="a" * 40, config_fingerprint="b" * 64))
+    assert main(["--root", str(root), "--fleet", "t", "host", "credentials", "check"]) == 0
+    line = capsys.readouterr().out
+    assert "fleet.yaml differs from current configuration; this run checked the committed roster." in line, line
+    assert ("Apply the edit with `claudlobby config apply`. A bot or a team added or removed by hand "
+            "is not applied that way.") in line, line
+    assert "host update" not in line, line
+
+
 def test_public_credential_check_names_why_it_stopped_before_probing(estate, monkeypatch, capsys):
     """#2515: a run that stops before probing fails its unit, whose failure alert points
     at the unit's journal. What the CLI writes there names the cause beside the refusal,
