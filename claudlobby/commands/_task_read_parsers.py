@@ -45,9 +45,10 @@ def register_task_read_subparsers(sub, task_children):
                               "questions or reasons, newest task first. The words may stand in any order and in "
                               "different texts, large and small letters count the same, a word is found inside a "
                               "longer one too, and no character stands for another one. Each task says where the "
-                              "words are; task show ID --json holds the texts. Answers to questions are not "
-                              "searched, and a text that the record does not keep can't be found. Works with --state, "
-                              "--bot, --as-of and --cursor, not with --since or --merged")
+                              "words are; task show ID --json holds the texts. Answers to questions, and the reasons "
+                              "of a move or a permission, are not searched, and a text that the record does not "
+                              "keep can't be found. Works with --state, --bot, --as-of and --cursor, not with "
+                              "--since or --merged")
     listing.add_argument("--bot", metavar="BOT", help="Only assignments for this active bot")
     since_value(listing)
     listing.add_argument("--since", metavar="TIME",

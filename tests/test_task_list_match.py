@@ -50,6 +50,9 @@ class Record:
                           (f"{day}T12:00:00+00:00", f"{day}T12:00:01+00:00", event_id))
 
 
+NOT_SEARCHED = "Answers to questions, and the reasons of a move or a permission, are not searched."
+
+
 def _found(capsys, root, *words):
     data = _call(capsys, root, "task", "list", *words)["data"]
     return {item["task_id"][3:]: [place["in"] for place in item["matched_in"]] for item in data["items"]}
@@ -83,8 +86,8 @@ def test_each_searched_text_is_found_newest_task_first_and_its_place_is_named(te
     assert [line.split("\t")[-1] for line in lines[:5]] == [
         "in a reason, 2026-09-07", "in a question, 2026-09-06", "in a report, 2026-09-05", "in the request",
         "in the title"]
-    assert lines[5:] == ["Searched 6 tasks in every state: titles, requests, reports, questions and reasons. "
-                         "Answers to questions are not searched."]
+    assert lines[5:] == [
+        f"Searched 6 tasks in every state: titles, requests, reports, questions and reasons. {NOT_SEARCHED}"]
     assert "zebra" not in "\n".join(line for line in lines if "in the title" not in line)
 
 
@@ -115,8 +118,7 @@ def test_nothing_found_says_what_was_searched_and_never_repeats_the_words(team, 
         record.task("one")
     assert _plain(capsys, root, "--match", "xylophone") == [
         "No task holds all the words of --match.",
-        "Searched 1 task in every state: titles, requests, reports, questions and reasons. "
-        "Answers to questions are not searched."]
+        f"Searched 1 task in every state: titles, requests, reports, questions and reasons. {NOT_SEARCHED}"]
     data = _call(capsys, root, "task", "list", "--match", "xylophone")["data"]
     assert (data["items"], data["searched_tasks"], data["next_cursor"]) == ([], 1, None)
     assert "xylophone" not in json.dumps(data)
@@ -137,8 +139,14 @@ def test_state_bot_limit_and_cursor_work_and_a_cursor_belongs_to_its_words(team,
     assert "zebra" not in base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode()
     assert list(_found(capsys, root, "--match", "zebra", "--limit", "2", "--cursor", token)) == ["a"]
     said = _plain(capsys, root, "--match", "zebra", "--limit", "2")
-    assert said[-2].endswith("Answers to questions are not searched. The list goes on.")
+    assert said[-2] == ("This page searched part of the 3 tasks in every state: titles, requests, reports, "
+                        f"questions and reasons. {NOT_SEARCHED} The list goes on.")
     assert said[-1] == f"next_cursor: {token}"
+    last = _plain(capsys, root, "--match", "zebra", "--limit", "2", "--cursor", token)[-1]
+    assert last.startswith("This page searched part of the 3 tasks in every state: ") and "goes on" not in last
+    narrowed = _plain(capsys, root, "--match", "zebra", "--bot", "worker", "--limit", "2")
+    assert narrowed[-2].startswith("This page searched part of the 3 tasks that match --bot worker: ")
+    assert _plain(capsys, root, "--match", "zebra", "--limit", "3")[-1].startswith("Searched 3 tasks in every state: ")
     for words in (("--match", "zebra a"), ()):
         error = _call(capsys, root, "task", "list", *words, "--limit", "2", "--cursor", token, expected=2)["error"]
         assert "cursor" in error["message"]
@@ -174,9 +182,27 @@ def test_a_text_the_record_does_not_keep_is_said(team, capsys):
         record.task("unkept", title="zebra")
         _event(record.conn, "wi_unkept", "asg_unkept", "completed", fleet_uid=record.fleet, source_ref="report:x",
                detail=json.dumps({}))
-    for words, tasks in (("zebra", "1 task here has"), ("xylophone", "1 task searched has")):
-        assert f"{tasks} a text that the record does not keep, which can't be searched." in _plain(
-            capsys, root, "--match", words)
+    said = "1 task that this page searched has a text that the record does not keep, which can't be searched."
+    for words in ("zebra", "xylophone"):
+        assert said in _plain(capsys, root, "--match", words)
+
+
+def test_texts_not_kept_are_counted_over_what_the_page_searched_listed_or_not(team, capsys):
+    root = team[0]
+    with Record(team) as record:
+        for name in ("a", "b"):
+            record.task(name, title=f"zebra {name}")
+        record.task("unkept")  # the newest task, without the word
+        _event(record.conn, "wi_unkept", "asg_unkept", "completed", fleet_uid=record.fleet, source_ref="report:x",
+               detail=json.dumps({}))
+    said = "1 task that this page searched has a text that the record does not keep, which can't be searched."
+    assert said in _plain(capsys, root, "--match", "zebra")
+    first = _call(capsys, root, "task", "list", "--match", "zebra", "--limit", "1")["data"]
+    assert (first["unkept_tasks"], first["searched_tasks"]) == (1, 3)
+    later = ("--match", "zebra", "--limit", "1", "--cursor", first["next_cursor"])
+    data = _call(capsys, root, "task", "list", *later)["data"]
+    assert (data["unkept_tasks"], data["searched_tasks"]) == (0, 3)
+    assert said not in _plain(capsys, root, *later)
 
 
 def test_without_match_the_list_is_as_before(team, capsys):
@@ -195,4 +221,4 @@ def test_the_help_says_what_is_searched(capsys):
     with pytest.raises(SystemExit):
         main(["task", "list", "--help"])
     words = " ".join(capsys.readouterr().out.split())
-    assert "Answers to questions are not searched" in words and "newest task first" in words
+    assert NOT_SEARCHED[:-1] in words and "newest task first" in words

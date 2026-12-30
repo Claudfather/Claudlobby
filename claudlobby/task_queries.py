@@ -82,8 +82,8 @@ class TaskPage:
     # Includes unresolved/orphan history even when it cannot match a state
     # filter. A default-open result must not silently certify a healthy fleet.
     issues: tuple[TaskIssue, ...]
-    # With ``match``: where each item holds the words (by task ID), how many tasks were searched, and how many of
-    # the page's tasks, or of the searched ones when the page is empty, have a text that the record does not keep.
+    # With ``match``: where each item holds the words (by task ID); how many tasks the filters leave, over all pages;
+    # and how many of the tasks that this page searched, listed or not, have a text that the record does not keep.
     found: dict = field(default_factory=dict)
     searched: int | None = None
     unkept: int = 0
@@ -269,13 +269,16 @@ def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "
     eligible = [task for task in snapshot.tasks
                 if (state == "all" or (task.open if state == "open" else task.state == state))
                 and (bot_uid is None or _matches_bot(task, bot_uid))]
-    found = {}
+    found, unkept = {}, 0
     if match is None:
         matches = sorted((task for task in eligible if after is None or _key(task) > after), key=_key)
     else:
         matches = []
         for task in sorted(eligible, key=_key, reverse=True):
-            if (after is None or _key(task) < after) and (places := task_match.places(task, match)):
+            if after is not None and _key(task) >= after:  # an earlier page searched it
+                continue
+            unkept += task_match.has_unkept(task)
+            if places := task_match.places(task, match):
                 matches.append(task)
                 found[task.task_id] = places
                 if len(matches) > limit:  # one more than the page says that the list goes on
@@ -285,8 +288,7 @@ def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "
     if match is None:
         return TaskPage(snapshot.schema_version, fleet_uid, items, token, snapshot.issues)
     return TaskPage(snapshot.schema_version, fleet_uid, items, token, snapshot.issues,
-                    {task.task_id: found[task.task_id] for task in items}, len(eligible),
-                    sum(map(task_match.has_unkept, items or eligible)))
+                    {task.task_id: found[task.task_id] for task in items}, len(eligible), unkept)
 
 
 def task_board_candidates(conn: sqlite3.Connection, *, fleet_uid: str | None,

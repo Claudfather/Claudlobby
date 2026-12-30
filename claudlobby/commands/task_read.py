@@ -139,7 +139,7 @@ def _match_words(args) -> tuple[str, ...]:
 
 def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What `--match` says: each task's line with where the words are, or that no task holds them; then what was
-    searched, and that the list goes on."""
+    searched, whether this page searched only part of it, and that the list goes on."""
     from .. import task_match
 
     clock = _recorded_clock()
@@ -149,8 +149,8 @@ def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], t
         further = "" if args.cursor is None else "further "
         lines = (f"No {further}task holds all the words of --match.",)
     if page.unkept:
-        whose = "here" if page.items else "searched"
-        lines += ((f"1 task {whose} has a text" if page.unkept == 1 else f"{page.unkept} tasks {whose} have texts")
+        lines += (("1 task that this page searched has a text" if page.unkept == 1 else
+                   f"{page.unkept} tasks that this page searched have texts")
                   + " that the record does not keep, which can't be searched.",)
     given = " ".join(f"{flag} {visible(value)}" for flag, value in (
         ("--state", None if args.state == "all" else args.state), ("--bot", args.bot), ("--as-of", args.as_of))
@@ -158,8 +158,11 @@ def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], t
     tasks = f"{page.searched} task{'' if page.searched == 1 else 's'}"
     scope = (f"{tasks} that match{'es' if page.searched == 1 else ''} {given}" if given
              else f"{tasks} in every state")
-    end = (f"Searched {scope}: titles, requests, reports, questions and reasons. Answers to questions are not "
-           "searched." + (" The list goes on." if page.next_cursor else ""))
+    # A later page, or one with more behind it, has not looked at every one of these tasks.
+    partly = args.cursor is not None or page.next_cursor is not None
+    end = (("This page searched part of the " if partly else "Searched ")
+           + f"{scope}: titles, requests, reports, questions and reasons. Answers to questions, and the reasons of a "
+           "move or a permission, are not searched." + (" The list goes on." if page.next_cursor else ""))
     return lines, (end,)
 
 
