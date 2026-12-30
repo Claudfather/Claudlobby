@@ -26,6 +26,18 @@ def _handed_on(task) -> str | None:
     return max(moved, key=instant_key, default=None)
 
 
+def _blocks_since_it_went_on(task) -> list:
+    """The blocks of a blocked task since it last went on, in the order of the record. It goes on when its holder
+    accepts it, reports progress or resumes it; a new holder's events are a list of their own."""
+    blocks: list = []
+    for event in task.current_assignment.history if task.current_assignment else ():
+        if event.event == "blocked_waiting":
+            blocks.append(event)
+        elif event.event in ("accepted", "progress", "resumed"):
+            blocks = []
+    return blocks
+
+
 def _row(task, names: dict, said: dict) -> dict:
     """One task's facts, with None for what does not apply to it. *said* gets the event whose words a line shows."""
     held, end = task.current_assignment, task.terminal_event
@@ -47,11 +59,11 @@ def _row(task, names: dict, said: dict) -> dict:
         if last is not None and last.event == "expired":
             row["expired_at"] = last.occurred_at
     if task.state == "blocked":
-        waits = [event for event in task.history if event.event == "blocked_waiting"]
-        if waits:
-            said[task.task_id] = waits[-1]
-            row["blocked_since"] = waits[-1].occurred_at
-            row["blocked_reason"] = shortened(words_of(waits[-1])[0], SUMMARY)
+        blocks = _blocks_since_it_went_on(task)
+        if blocks:
+            said[task.task_id] = blocks[-1]  # the newest says why, the first since when
+            row["blocked_since"] = blocks[0].occurred_at
+            row["blocked_reason"] = shortened(words_of(blocks[-1])[0], SUMMARY)
     return row
 
 
@@ -117,8 +129,9 @@ def _columns(rows: list) -> list[str]:
             for row in rows]
 
 
-def lines(data: dict, said: dict, *, one_line) -> tuple[str, ...]:
-    """What a person reads: every recorded text on one line, with its control characters written out."""
+def lines(data: dict, said: dict, *, one_line, command) -> tuple[str, ...]:
+    """What a person reads: every recorded text on one line, with its control characters written out. ``command``
+    writes a command about this team from its words, whole, for a heading to name."""
     totals, at = data["totals"], _times()
 
     def day(recorded: str) -> str:
@@ -142,8 +155,9 @@ def lines(data: dict, said: dict, *, one_line) -> tuple[str, ...]:
             return f"nobody (its assignment expired {day(row['expired_at'])})"
         return "nobody"
 
-    def heading(name: str, total: int, shown: int, which: str, command: str) -> str:
-        return f"{name} ({total})" if total <= shown else f"{name} ({total}, {which} {shown}; all: {command})"
+    def heading(name: str, total: int, shown: int, which: str, lists: str, *words: str) -> str:
+        more = "" if total <= shown else f", {which} {shown}; {lists}: {command('task', 'list', *words)}"
+        return f"{name} ({total}{more})"
 
     finished = [(at(row["ended_at"]), _flat(row["title"]),
                  " ".join(map(_flat, row["pr_urls"])) or "no pull request on record") for row in data["finished"]]
@@ -153,8 +167,8 @@ def lines(data: dict, said: dict, *, one_line) -> tuple[str, ...]:
                 for name in ("failed", "withdrawn") for row in data[name]]
     opened = [(f"since {day(row['admitted_at'])}", _flat(row["title"]), who(row)) for row in data["open"]]
     return (head, *begins,
-            heading("finished", totals["finished"], len(finished), "newest",
-                    f"task list --state completed --since {data['since']}"), *_columns(finished),
+            heading("finished", totals["finished"], len(finished), "newest", "all",
+                    "--state", "completed", "--since", data["since"]), *_columns(finished),
             heading("blocked, failed or withdrawn", sum(totals[n] for n in ("blocked", "failed", "withdrawn")),
-                    len(stopped), "showing", "task list --state all"), *_columns(stopped),
-            heading("open", totals["open"], len(opened), "oldest", "task list"), *_columns(opened))
+                    len(stopped), "showing", "every task", "--state", "all"), *_columns(stopped),
+            heading("open", totals["open"], len(opened), "oldest", "with the blocked ones"), *_columns(opened))

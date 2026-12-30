@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from functools import partial
 import shlex
 import sqlite3
 
@@ -422,7 +423,9 @@ def _read(args) -> CommandOutput:
                         "until": instant_key(datetime.now(timezone.utc).isoformat()),
                         "record_starts": instant_key(first[0]) if first else None, **found,
                         "issues": [asdict(issue) for issue in issues]}
-                lines = () if args.json else (*recap.lines(data, said, one_line=_one_line),
+                about = partial(_command, None if args.root is None else destination.paths.root,
+                                destination.fleet.name)
+                lines = () if args.json else (*recap.lines(data, said, one_line=_one_line, command=about),
                                               *_issue_lines(destination, issues, None))
             elif args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished

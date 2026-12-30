@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import shlex
 import sqlite3
 
 import pytest
@@ -77,7 +78,8 @@ class Record:
                 _event(conn, tid, None if word == "cancelled" else aid, word, fleet_uid=fleet_uid,
                        actor_uid=self.worker, **row,
                        **({} if detail is None else {"detail": json.dumps(detail)}))
-                conn.execute("UPDATE events SET occurred_at=? WHERE work_item_id=? AND event=?", (at, tid, word))
+                conn.execute("UPDATE events SET occurred_at=? WHERE ingest_seq=(SELECT MAX(ingest_seq) FROM events)",
+                             (at,))
             conn.execute("UPDATE ingest_ledger SET ingested_at=? WHERE ingested_at='t'", (_ago(days=10),))
 
 
@@ -110,7 +112,8 @@ def test_recap_has_each_section_and_only_what_ended_in_the_window(active, capsys
     assert data["finished"][0]["pr_urls"] == [] and data["blocked"][0]["blocked_reason"] == "waits for a test account"
     since, until = (datetime.fromisoformat(data[key].replace("Z", "+00:00")) for key in ("since", "until"))
     assert timedelta(days=7) <= until - since < timedelta(days=7, minutes=5) and data["record_starts"]
-    assert _text(capsys, root) == [
+    # A fixed moment: the default is counted from when the command starts, which may be a minute after NOW.
+    assert _text(capsys, root, "--since", _ago(days=7)) == [
         f"recap of example since {_stamp(days=7)}",
         "finished (1)",
         f"  {_stamp(days=2)}  Task done  no pull request on record",
@@ -169,13 +172,46 @@ def test_recap_shows_twenty_a_section_and_says_how_many_there_are(active, capsys
     record = Record(root, host)
     for n in range(23):
         record.task(f"e{n:02}", ("completed", _ago(minutes=100 - n), {"summary": "Done."}))
+    for n in range(21):  # a section shows 20, so one of this heading's three must have more
+        record.task(f"f{n:02}", ("failed", _ago(days=1), {"reason": "No."}))
+    for n in range(2):
+        record.task(f"b{n:02}", ("blocked_waiting", _ago(days=1), {"reason": "Waits."}))
+    for n in range(21):
+        record.task(f"o{n:02}")
     data = _recap(capsys, root)
     assert data["totals"]["finished"] == 23 and len(data["finished"]) == 20
     assert _named(data["finished"])[:2] == ["e22", "e21"]  # the newest ends first
-    heading = next(line for line in _text(capsys, root) if line.startswith("finished ("))
-    assert heading.startswith("finished (23, newest 20; all: task list --state completed --since ")
-    command = heading.split("all: ")[1].rstrip(")").split()
-    assert len(_call(capsys, root, *command)["data"]["items"]) == 23  # the command the line names runs
+    said = _text(capsys, root)
+    # Each heading names a whole command, and what it says of the command is true: run each as it is printed.
+    for start, words, listed in (
+            ("finished (23, newest 20; all: ", ["--state", "completed", "--since"], 23),
+            ("blocked, failed or withdrawn (23, showing 22; every task: ", ["--state", "all"], 67),
+            ("open (21, oldest 20; with the blocked ones: ", [], 23)):
+        command = shlex.split(next(line for line in said if line.startswith(start))[len(start):-1])
+        assert command[:7] == ["claudlobby", "--root", str(root), "--fleet", "example", "task", "list"]
+        assert command[7:7 + len(words)] == words
+        assert main(command[1:]) == 0
+        assert capsys.readouterr().out.count("Task ") == listed, start
+
+
+def test_recap_says_blocked_since_the_first_block_after_the_task_last_went_on(active, capsys):
+    root, host = active
+    record = Record(root, host)
+    record.task("stuck", ("blocked_waiting", _ago(days=3), {"reason": "waits for a test account"}),
+                ("blocked_waiting", _ago(days=1), {"reason": "waits for a new key"}))
+    row = _recap(capsys, root)["blocked"][0]
+    assert (datetime.fromisoformat(row["blocked_since"].replace("Z", "+00:00")), row["blocked_reason"]) == (
+        NOW - timedelta(days=3), "waits for a new key")
+    assert f"  blocked since {_day(days=3)}  Task stuck  worker: waits for a new key" in _text(capsys, root)
+    with record.conn as conn:
+        for word, hours, reason in (("progress", 5, None), ("blocked_waiting", 2, "waits for a review")):
+            _event(conn, _wid("stuck"), _wid("stuck", "asg"), word, fleet_uid=record.fleet_uid,
+                   actor_uid=record.worker, **({} if reason is None else {"detail": json.dumps({"reason": reason})}))
+            conn.execute("UPDATE events SET occurred_at=? WHERE ingest_seq=(SELECT MAX(ingest_seq) FROM events)",
+                         (_ago(hours=hours),))
+    row = _recap(capsys, root)["blocked"][0]
+    assert (datetime.fromisoformat(row["blocked_since"].replace("Z", "+00:00")), row["blocked_reason"]) == (
+        NOW - timedelta(hours=2), "waits for a review")
 
 
 def test_recap_of_a_task_handed_on_and_of_an_expired_assignment(active, capsys):
