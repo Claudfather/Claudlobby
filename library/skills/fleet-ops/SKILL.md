@@ -124,9 +124,9 @@ tool_grants:
 
 A fresh session (a new bot, or `bot restart BOT --fresh`) first receives the configured resume command as its own submission, when the bot's handoff is under a day old, then its authored startup prompt as another; a restart that continues the session receives neither. If the resume Skill is unavailable, requests permission, is refused, or fails to establish restored context, stop and report before following the startup prompt; do not reproduce the Skill another way. Preserve nonfatal repository-scan caveats. A submission is not proof that either step completed.
 
-`message reply` needs no request UUID. Before any other new mutation, run this granted standalone command once to mint its
-request UUID. `uuidgen` is not granted: a stock
-Debian host does not have it.
+`message reply` needs no request UUID. Before any other new mutation, run this
+granted standalone command once to mint its request UUID. `uuidgen` is not
+granted: a stock Debian host does not have it.
 
 ```bash
 python3 -I -c 'import uuid; print(uuid.uuid4())'
