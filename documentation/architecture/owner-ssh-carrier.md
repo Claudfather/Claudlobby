@@ -480,7 +480,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 
 | Field | Values | Read from the record |
 |---|---|---|
-| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `check-inputs`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
+| `stage` | an updater stage (`authorize`, `observe-notice`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `check-inputs`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
 | `units` | `{"done": n, "total": n}` or `null` | `consumers`: during `quiesce` the units whose `stop` is done, during `restore` those whose `restore` is done; a unit with a `restore_error` is not done. `null` in any other phase or with no units |
 | `runner` | `none`, `pending`, `entered` or `finished` | `job_dispatch.state` |
 | `pending_seconds`, `entered_seconds` | whole seconds, or `null` | the computer's clock less `job_clock.pending_at` / `job_clock.entered_at` |
@@ -683,6 +683,9 @@ A client that sends `"closed_version":1` with any of the three is told (never be
   - `request_id` and `target`: the update that was closed.
   - `kind`: `update`, or `addition` for an added team or bot.
   - `why`: `refused` while it was being prepared, or `timed_out` when its wait for the bots ran out.
+    Two refusals have their own word: `account_changed` when the settings of the bots' Claude account
+    are not as they were published, and `files_changed` when another local file isn't, such as
+    `~/.gitconfig` or a team's own library. When both changed, it is `account_changed`.
   - `at`: when it was closed, in epoch seconds.
 - `update` answers `closed` (exit 4) when an update to that commit closed itself during this call and
   no new one is on record. `update-status` then says which one it was.

@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby.config_evidence import account_after_start
+from claudlobby.config_plan import path_state
 from tests.conftest import _write_exec, constructed_env
 
 LIB = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts"
@@ -82,6 +84,36 @@ def test_a_start_waits_for_claudes_lock_and_keeps_what_claude_saved_under_it(tmp
     assert json.loads(path.read_text()) == {"theme": "light", "numStartups": 3, **ENTERED[seed]}
     assert f"entered in {path}" in result.stderr
     assert _only(path)
+
+
+@pytest.mark.parametrize("text,mode", [
+    (None, None), ("", 0o644), ("{}", 0o640), ('{"theme":"dark","permissions":{"allow":["Bash(ls)"]}}\n', 0o600),
+    ('{"note": "\u00fc \U0001f642", "skipAutoPermissionPrompt": false}', 0o644),
+    ('{"skipDangerousModePermissionPrompt": true, "n": 1.50}', 0o644),
+    (json.dumps(ENTERED[CONSENT]), 0o644), ('{"a": 1, "skipDangerousModePermissionPrompt":true, "skipAutoPermissionPrompt":true}', 0o600),
+])
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_publication_foresees_what_a_start_enters_in_the_account(tmp_path, text, mode, linked):
+    """Byte for byte: a computer is published before its first bot starts, and compared with this ever after."""
+    path = _file(tmp_path, CONSENT)
+    if linked:
+        path.symlink_to(tmp_path / "kept.json")
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+        path.chmod(mode)
+    before = path_state(path, source=True)
+    foreseen = account_after_start(before, path.read_bytes() if text is not None else None)
+    assert _bash(tmp_path, CONSENT).returncode == 0
+    after = path_state(path, source=True)
+    assert (foreseen or before) == after
+    assert (foreseen is None) == (before == after)
+    assert account_after_start(after, path.read_bytes()) is None, "and the next start changes nothing"
+
+
+@pytest.mark.parametrize("text", ['["a list"]', "not json", '{"n": NaN}'])
+def test_a_publication_foresees_nothing_for_settings_that_it_cannot_read(tmp_path, text):
+    path = _file(tmp_path, CONSENT, text)
+    assert account_after_start(path_state(path, source=True), path.read_bytes()) is None
 
 
 @both
