@@ -139,7 +139,7 @@ def _match_words(args) -> tuple[str, ...]:
 
 def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What `--match` says: each task's line with where the words are, or that no task holds them; then what was
-    searched, whether this page searched only part of it, and that the list goes on."""
+    searched, whether this page covers only part of it, and that the list goes on."""
     from .. import task_match
 
     clock = _recorded_clock()
@@ -158,11 +158,12 @@ def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], t
     tasks = f"{page.searched} task{'' if page.searched == 1 else 's'}"
     scope = (f"{tasks} that match{'es' if page.searched == 1 else ''} {given}" if given
              else f"{tasks} in every state")
-    # A later page, or one with more behind it, has not looked at every one of these tasks.
+    # A later page, or one with more behind it, covers only part of these tasks.
     partly = args.cursor is not None or page.next_cursor is not None
-    end = (("This page searched part of the " if partly else "Searched ")
-           + f"{scope}: titles, requests, reports, questions and reasons. Answers to questions, comments, and the "
-           "reasons of a move or a permission, are not searched." + (" The list goes on." if page.next_cursor else ""))
+    end = (("This page covers part of the " if partly else "Searched ")
+           + f"{scope}: titles, requests, reports, questions and reasons. Answers to questions, comments, "
+           "delivered instructions, and the reasons of a move or a permission, are not searched."
+           + (" The list goes on." if page.next_cursor else ""))
     return lines, (end,)
 
 

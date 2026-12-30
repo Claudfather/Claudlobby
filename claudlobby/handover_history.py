@@ -129,7 +129,7 @@ def _compose(conn, task, assignment, bots, more, room) -> History | None:
     # A task's row does not say whether its text was kept private or never given: the oldest words beside it tell.
     private = not asked and bool(spoken) and words_of(min(spoken, key=lambda event: event.ingest_seq))[1] == "withheld"
     if asked or private:
-        lines.append(f"First asked: {quoted(task.body, ASKED) if asked else '(withheld)'}")
+        lines.append(f"First asked: {quoted(task.body, ASKED) if asked else 'not on record'}")
     if moved is not None:
         lines.append(f"Handed over {clock(moved.occurred_at)} by {who(moved.actor_uid)}: {said(moved, REASON)}")
 

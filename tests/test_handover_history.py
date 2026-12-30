@@ -20,7 +20,8 @@ from claudlobby.message_payload import MessageBody
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.registries import cap_for
 from claudlobby.report_payload import ReportPayload
-from claudlobby.task_queries import show_assignment
+from claudlobby.task_match import words_in
+from claudlobby.task_queries import list_tasks, show_assignment
 from tests.test_delivery_when_idle import Handover
 from tests.test_message_operations import _manager_delivery, estate  # noqa: F401 (the cheap estate of three bots)
 
@@ -321,14 +322,31 @@ def test_a_task_admitted_without_a_text_brings_its_title_and_the_answer_says_so(
     assert result.history["note"] == "the task's history went along: its title, without the earlier report"
 
 
-def test_a_request_the_record_does_not_keep_is_named_as_withheld_and_so_the_answer_says(team):
+def test_a_request_the_record_does_not_keep_is_named_as_not_on_record(team):
     (team.ctx.root / "state/plane/capture.json").write_text('{"*": "metadata"}')
     request_id = str(uuid4())
     result = team.admit().assign("caller").hand_on("worker").deliver(request_id=request_id)
     assert _undated(_history(team.typed[0])).split("\n")[1:-1] == [
-        'Task: "Repair the export"', "First asked: (withheld)", "Handed over WHEN by manager: (withheld)"]
+        'Task: "Repair the export"', "First asked: not on record", "Handed over WHEN by manager: (withheld)"]
     assert result.history["note"] == "the task's history went along: its title (the request is withheld), no reports"
     assert team.deliver(request_id=request_id).history == result.history
+
+
+def test_a_task_without_a_request_whose_first_words_are_withheld_reads_the_same(team):
+    (team.ctx.root / "state/plane/capture.json").write_text('{"*": "metadata"}')
+    team.admit(body=None).assign("caller").hand_on("worker").deliver()
+    assert "\nFirst asked: not on record\nHanded over " in team.typed[0]
+
+
+def test_task_list_match_does_not_search_what_a_delivery_handed_over(team):
+    result = team.assign("worker").deliver("Look for the zebra first.")
+    assert team.recorded(result.message_id) == "Look for the zebra first."
+    [fleet] = team.conn.execute("SELECT fleet_uid FROM work_items WHERE work_item_id = ?", (team.task_id,)).fetchone()
+
+    def found(words):
+        return [task.task_id for task in list_tasks(team.conn, fleet_uid=fleet, state="all", match=words_in(words)).items]
+
+    assert found("zebra") == [] and found("export missing") == [team.task_id]
 
 
 def test_a_history_that_cannot_be_read_never_stops_the_delivery(team, monkeypatch):
