@@ -45,6 +45,45 @@ class PlacedLoader(yaml.SafeLoader):
             raise yaml.constructor.ConstructorError(None, None, said, node.start_mark) from exc
 
 
+@dataclass(frozen=True)
+class DoubledKey:
+    """A key that stands more than once in one table, with the keys above that table."""
+
+    above: tuple[str, ...]
+    key: str
+    merges: bool  # it is `<<`, which takes in the keys of other tables
+    lines: tuple[int, ...]
+
+
+def doubled_keys(table: yaml.MappingNode) -> list[tuple[yaml.ScalarNode, list[int]]]:
+    """Each key that stands more than once in ``table`` itself, and its lines. YAML itself says nothing of it."""
+    stands: dict[tuple[str, str], tuple[yaml.ScalarNode, list[int]]] = {}
+    for key, _ in table.value:
+        if isinstance(key, yaml.ScalarNode):
+            stands.setdefault((key.tag, key.value), (key, []))[1].append(key.start_mark.line + 1)
+    return [(key, lines) for key, lines in stands.values() if len(lines) > 1]
+
+
+def doubled_below(top: yaml.Node) -> list[DoubledKey]:
+    """The doubled keys of every table of a text, which is to be composed and not yet constructed: that takes the
+    second one away. A table that an anchor lends to others is looked at once, where it is written."""
+    found, seen, todo = [], set(), [((), top)]
+    while todo:
+        above, node = todo.pop()
+        if id(node) in seen or isinstance(node, yaml.ScalarNode):
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            found += [DoubledKey(above, key.value, key.tag == "tag:yaml.org,2002:merge", tuple(lines))
+                      for key, lines in doubled_keys(node)]
+            inside = [((*above, key.value if isinstance(key, yaml.ScalarNode) else ""), value)
+                      for key, value in node.value]
+        else:
+            inside = [(above, value) for value in node.value]
+        todo += reversed(inside)
+    return found
+
+
 @dataclass
 class LibraryItem:
     title: str
