@@ -429,6 +429,11 @@ def dispatch(args) -> CommandOutput:
             lines.append(f"Fleet {fleet.name} has no project.")
         lines.extend(map(_project_line, shown))
         if command == "project.show":
+            from ..project_work import project_lines
+            from .workstream import project_work
+
             lines.extend(_project_details(shown[0]))
+            data["work"] = project_work(args, fleet.name, args.project_id)
+            lines.extend(project_lines(data["work"], fleet.name))
     lines.extend(_changed_line(data["context"]["composition"], fleet))
     return CommandOutput(data, data["context"]["release"]["executing_release_id"], tuple(lines))

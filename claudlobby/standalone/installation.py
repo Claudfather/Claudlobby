@@ -873,6 +873,7 @@ def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _in
 
     if profile is not None:
         env = _managed_environment(profile)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
 
     def git(*args):
         try:
