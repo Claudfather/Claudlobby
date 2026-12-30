@@ -1556,10 +1556,10 @@ def closed_since(notes, update):
                key=lambda note: note["at"], default=None)
     if last is None or last.get("by_itself") is not True:
         return None
-    refused = next((why for why, words in CHANGED_FILES.items() if words in str(last.get("reason"))), "refused")
+    changed = next((why for why, words in CHANGED_FILES.items() if words in str(last.get("reason"))), None)
     return {"request_id": last["request_id"], "target": last["target"], "at": last["at"],
             "kind": "addition" if last.get("addition") is True else "update",
-            "why": refused if last.get("refused") is True else "timed_out"}
+            "why": (changed or "refused") if last.get("refused") is True else "timed_out"}
 
 
 def launch(runner, env, python, found, *arguments, timeout=15):
