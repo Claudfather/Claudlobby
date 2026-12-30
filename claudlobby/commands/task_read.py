@@ -14,6 +14,7 @@ from ..plain_words import visible
 from ..reference_hints import note_prefix
 
 _PR_STATE_LABELS = {"closed_unmerged": "closed without merging"}
+MATCH_PAGE = 50  # the most tasks a `--match` page holds
 
 
 def _own_fields(record, *nested) -> dict:
@@ -119,6 +120,47 @@ def _deadline(held, clock, now: str) -> str:
         return "—"
     key = instant_key(held.expected_by)
     return clock(held.expected_by) + (" late" if key and key <= now else "")
+
+
+def _match_words(args) -> tuple[str, ...]:
+    """The words of `--match`, once what it can't be used with is refused. No refusal says what was typed."""
+    from .. import task_match
+
+    words = task_match.words_in(args.match)
+    if not words:
+        raise CommandFailure("invalid_argument", "--match needs at least one word")
+    for given, other in ((args.since is not None, "--since"), (args.merged, "--merged")):
+        if given:
+            raise CommandFailure("invalid_argument", f"--match and {other} can't be used together")
+    if args.limit is not None and not 1 <= args.limit <= MATCH_PAGE:
+        raise CommandFailure("invalid_argument", f"with --match, --limit is 1 to {MATCH_PAGE}")
+    return words
+
+
+def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What `--match` says: each task's line with where the words are, or that no task holds them; then what was
+    searched, and that the list goes on."""
+    from .. import task_match
+
+    clock = _recorded_clock()
+    lines = tuple(f"{line}\t{task_match.told(page.found[task.task_id], lambda at: clock(at)[:10])}"
+                  for line, task in zip(lines, page.items))
+    if not lines:
+        further = "" if args.cursor is None else "further "
+        lines = (f"No {further}task holds all the words of --match.",)
+    if page.unkept:
+        whose = "here" if page.items else "searched"
+        lines += ((f"1 task {whose} has a text" if page.unkept == 1 else f"{page.unkept} tasks {whose} have texts")
+                  + " that the record does not keep, which can't be searched.",)
+    given = " ".join(f"{flag} {visible(value)}" for flag, value in (
+        ("--state", None if args.state == "all" else args.state), ("--bot", args.bot), ("--as-of", args.as_of))
+        if value is not None)
+    tasks = f"{page.searched} task{'' if page.searched == 1 else 's'}"
+    scope = (f"{tasks} that match{'es' if page.searched == 1 else ''} {given}" if given
+             else f"{tasks} in every state")
+    end = (f"Searched {scope}: titles, requests, reports, questions and reasons. Answers to questions are not "
+           "searched." + (" The list goes on." if page.next_cursor else ""))
+    return lines, (end,)
 
 
 def _none_listed(args, fleet: str) -> str:
@@ -403,6 +445,12 @@ def _read(args) -> CommandOutput:
         with closing(connect_ro(db_file(destination.paths.root))) as conn:
             conn.execute("BEGIN")
             require_current_schema(conn)
+            words = None
+            if args.public_command == "task.list":
+                if args.match is not None:
+                    words = _match_words(args)
+                if args.state is None:
+                    args.state = "open" if words is None else "all"
             if args.public_command == "task.list" and args.since is not None and args.as_of is not None:
                 raise CommandFailure("invalid_argument", "--as-of and --since can't be used together")
             if args.public_command == "task.list" and args.merged:
@@ -452,8 +500,9 @@ def _read(args) -> CommandOutput:
                 moment = record_starts = None
                 if args.as_of is not None:
                     moment, record_starts = past_moment(conn, args.as_of)
+                limit = args.limit if args.limit is not None else 100 if words is None else MATCH_PAGE
                 page = list_tasks(conn, fleet_uid=bindings["fleet_uid"], state=args.state, bot_uid=bot_uid,
-                                  limit=100 if args.limit is None else args.limit, cursor=args.cursor, as_of=moment)
+                                  limit=limit, cursor=args.cursor, as_of=moment, match=words)
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "bot": args.bot, **_task_page(page.items),
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}
@@ -461,6 +510,12 @@ def _read(args) -> CommandOutput:
                     data.update(as_of=moment, record_starts=record_starts)
                 lines = _list_lines(conn, page.items, bindings["bots"], moment)
                 also = _issue_lines(destination, page.issues, moment)
+                if words is not None:
+                    for item in data["items"]:
+                        item["matched_in"] = page.found[item["task_id"]]
+                    data.update(searched_tasks=page.searched, unkept_tasks=page.unkept)
+                    lines, end = _match_lines(args, page, lines)
+                    also += end
                 if args.merged:
                     from ..review_queries import task_report_pr_urls
                     pr_urls = {task.task_id: task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
