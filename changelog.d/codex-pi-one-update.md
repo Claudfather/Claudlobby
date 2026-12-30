@@ -1,1 +1,3 @@
-Protect unpublished team files during a version change, including local templates and skills when team declarations are unchanged. Verify restart notice enrollment after an older worker finishes without replaying its update. Preserve inherited job times and verified local resource text across software updates after a one-time upgrade. An official installation already past its fixed bootstrap can follow tested main without rewriting its original receipt.
+### Fixed — Keep pending settings out of software updates (#3448)
+
+Software updates can retain inherited job times and recover verified local resource text after a one-time upgrade. An official installation that already advanced past its original fixed commit can follow tested releases without replacing its preparation record. Updates stop when they cannot verify local files or connector selection.
