@@ -225,6 +225,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "retired-key": "a fleet.yaml key nothing reads any more",
     "dead-flag": "a .env flag no shipped door reads",
     "unknown-key": "a key the schema does not define",
+    "doubled-key": "a key stands more than once in one table of a team's file, and only the last one counts",
     "obs-range": "an observability value outside its accepted range",
     "model-unknown": "a model name outside the known set (passed through as-is)",
     "hook-unknown": "a hook event Claude Code does not recognise",
@@ -1880,6 +1881,9 @@ def _validate_workstreams(fleet: FleetConfig, report: ValidationReport) -> None:
 
 def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
     """Fleet-level dependency checks."""
+    report.errors.extend(fleet.doubled_merges)
+    for line in fleet.doubled_keys:
+        report.warn("doubled-key", line)
     for line in fleet.unknown_keys:
         report.warn("unknown-key", line)
     for line in fleet.overruled_connectors:

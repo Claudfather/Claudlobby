@@ -26,7 +26,15 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import yaml
 
-from .loader import LibraryItem, PlacedLoader, _read_tool_grants, library_item, parse_frontmatter, requires_in
+from .loader import (
+    LibraryItem,
+    PlacedLoader,
+    _read_tool_grants,
+    doubled_keys,
+    library_item,
+    parse_frontmatter,
+    requires_in,
+)
 from .shown_text import shown_error, shown_path, shown_shape
 
 if TYPE_CHECKING:
@@ -142,13 +150,9 @@ class _PackLoader(PlacedLoader):
     """Refuses a key written twice in one table. Yaml takes the last one and says nothing."""
 
     def compose_mapping_node(self, anchor):
-        table, seen = super().compose_mapping_node(anchor), set()
-        for key, _ in table.value:
-            if isinstance(key, yaml.ScalarNode):
-                if key.value in seen:
-                    raise ValueError(f"`{shown_path(key.value)}` is written a second time in line "
-                                     f"{key.start_mark.line + 1}")
-                seen.add(key.value)
+        table = super().compose_mapping_node(anchor)
+        for key, lines in doubled_keys(table):
+            raise ValueError(f"`{shown_path(key.value)}` is written a second time in line {lines[1]}")
         return table
 
 
