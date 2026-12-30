@@ -4760,6 +4760,36 @@ _pane_region_is_menu() {
         END { exit !found }'
 }
 
+# pane_menu_waits <pane_text>
+# Returns 0 when a menu or a question with numbered options waits on the screen. pane_is_menu leans to "menu",
+# so that nothing is typed. This one is there to tell a person, so it asks more: pane_is_menu, and in the whole
+# text the last option under the pointer has its neighbour, the next number below it or the one before above it,
+# and no input box closes (a run of U+2500) below the last option. A rule between two options is the menu's own.
+# So text typed into the box that begins like an option is none, a typed list neither. A list that was sent, on a
+# screen that draws no box, still looks like one: a caller waits for a second look. A menu without numbers is not
+# seen. Byte-safe: the locale changes nothing.
+pane_menu_waits() {
+    pane_is_menu "$1" || return 1
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        function num(s) {
+            sub(/^[ \t]*(\342\235\257)?[ \t]*/, "", s)
+            return s ~ /^[0-9][0-9]?\. / ? s + 0 : 0
+        }
+        { gsub("\302\240", " "); line[NR] = $0; if ($0 ~ /^[ \t]*\342\235\257 +[0-9][0-9]?\. /) at = NR }
+        END {
+            if (!at) exit 1
+            n = num(line[at]); last = at; k = 0
+            for (i = at - 1; i > 0 && !k; i--) k = num(line[i])
+            near = n > 1 && k == n - 1
+            for (i = at + 1; i <= NR; i++) if (k = num(line[i])) {
+                if (k != n + 1) break
+                near = 1; n = k; last = i
+            }
+            for (i = last + 1; i <= NR; i++) if (line[i] ~ /\342\224\200\342\224\200\342\224\200/) exit 1
+            exit !near
+        }'
+}
+
 # pane_first_use <pane_text>
 # Prints text-style, security-notes, trust-folder or outside-files, and returns 0, when
 # the window shows one of the screens that Claude Code can open with, waiting for a key

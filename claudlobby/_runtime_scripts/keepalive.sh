@@ -1027,6 +1027,35 @@ _held_press_locked() {
         || { printf 'veto send_failed'; return 5; }
 }
 
+# A menu or a question on the screen (#1598), for `fleet status` and the brief, which look at no screen themselves.
+# data/.menu holds one line: when this look was, and since when the looks have seen one, or "-" when this one did not.
+# A look goes on from the last one while that is at most _HELD_FRESH_S old. Nothing else of the screen is kept. The
+# file is written whole or not at all and read only where it is a plain file, and no failure here changes the tick.
+# A capture that failed writes nothing, so the file ages.
+menu_look() {
+    (
+        trap - ERR
+        LC_ALL=C
+        file="$BOT_DIR/data/.menu" now=$(date +%s) since=- line=""
+        if pane_menu_waits "$1"; then
+            since=$now
+            if [ -f "$file" ] && [ ! -L "$file" ]; then
+                read -r -n 64 line <"$file" || true
+                if [[ $line =~ ^([0-9]{1,12})\ ([0-9]{1,12})$ ]] && [ "${BASH_REMATCH[2]}" -le "${BASH_REMATCH[1]}" ] \
+                    && [ "${BASH_REMATCH[1]}" -le "$now" ] && [ $((now - 10#${BASH_REMATCH[1]})) -le "$_HELD_FRESH_S" ]; then
+                    since=${BASH_REMATCH[2]}
+                fi
+            fi
+        fi
+        [ ! -d "$file" ] || exit 0   # a rename would put the file into it
+        rm -f "$file.new"
+        set -C                       # so the write follows no link
+        if ! { printf '%s %s\n' "$now" "$since" >"$file.new" && mv -f "$file.new" "$file"; }; then
+            rm -f "$file.new"
+        fi
+    ) 2>/dev/null || true
+}
+
 # held_press_tick: the later press, once per tick with a readable capture. Reads
 # the tick's own verdict ($state) and capture ($pane_content).
 held_press_tick() {
@@ -1617,6 +1646,7 @@ esac
 if [ "$_pane_read" = 1 ]; then
     # An unreadable pane can still emit UNKNOWN, but cannot verify the sweep.
     job_observation "${BOT_DIR##*/}"
+    menu_look "$pane_content"
     if pane_is_held "$pane_content" || pane_box_end_held "$pane_content"; then
         if pane_is_busy "$pane_content"; then
             touch "$BOT_DIR/data/.held-turn"

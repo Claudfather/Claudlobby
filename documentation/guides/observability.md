@@ -15,7 +15,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Which Claude Code release does a bot's session run, and would a restart move it? | Claude Code's record of the running session, and the path of the program that a start takes | `claudlobby bot status <bot>` or `claudlobby --json fleet status`. `claudlobby fleet status` names under its table the bots that a restart would move to a newer release. It reads the name in that path and starts no `claude`; `claudlobby host doctor` asks the program. It waits at most ten seconds for what a start takes, for the whole team together. What cannot be told comes with its reason |
 | Which bot of the team needs a person? | BOTS in the manager's full brief: the facts of `fleet status`, a note to leave a bot alone among them, those that need a person first. The short brief (`brief: on_start`) names only the bots with such a note, and until when | `claudlobby brief --bot <manager>`. In `--json`, `bot` is the name of the bot the brief is for, and `bots` is the team's state |
 | What happened recently? | The plane (`state/plane/plane.db`) | `claudlobby event list --critical --limit 20` |
-| Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
+| Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, a menu that waits on a screen, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
 | What is recorded about a bot, under the fleet too? | The plane | `claudlobby event list --bot <bot> --since 24h` (a row marked `(names <bot>)` is recorded for the fleet or for another bot) |
 | Why did a bot restart? | Keepalive events + journal | `claudlobby event list --bot <bot> --type keepalive_restart` |
 | Who restarted a bot? | The restart's own row on the plane | `claudlobby event list --bot <bot> --type bot_restarted` |
@@ -245,7 +245,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 
 1. `tmux -L "$(tmux_socket_for_bot <bot-dir>)" capture-pane -t <bot> -p | tail -20` — what's on screen?
 2. `claudlobby event list --bot <bot> --type activity_stuck` — has fleet-pulse flagged it?
-3. If at a permission prompt → the bot needs input
+3. If a menu or a question stands there → the bot waits for an answer: choose by the label, not by the position
 4. If spinner but no tool calls → restart: `systemctl --user restart <BOT_SERVICE>`
 
 **Multiple bots down simultaneously:**

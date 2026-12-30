@@ -84,6 +84,7 @@ Bots (from claudlobby fleet status):
   <bot-f>: stopped on purpose since <time> by <who>
   <bot-g>: restarting for an update since <time>, back on its own
   <bot-h>: running (its turn needs a look: no tool call for <duration>)
+  <bot-i>: running (a menu or a question on its screen waits for an answer, seen for <duration>)
   <bot-d>: unknown (which source could not answer)
 ```
 
