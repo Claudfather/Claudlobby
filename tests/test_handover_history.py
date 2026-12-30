@@ -14,6 +14,7 @@ from claudlobby.message_payload import MessageBody
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.registries import cap_for
 from claudlobby.report_payload import ReportPayload
+from claudlobby.task_queries import show_assignment
 from tests.test_delivery_when_idle import Handover
 from tests.test_message_operations import _manager_delivery, estate  # noqa: F401 (the cheap estate of three bots)
 
@@ -195,6 +196,22 @@ def test_links_stay_whole_and_those_that_do_not_fit_are_counted(team):
     shown = [word for word in text.split() if word.startswith("https://")]
     assert 0 < len(shown) < 6 and tuple(shown) == links[:len(shown)] and len(text) <= 2_000
     assert f"Left out: {6 - len(shown)} links. More: " in text and result.history["links_left_out"] == 6 - len(shown)
+
+
+def test_the_text_never_passes_its_limit(team, monkeypatch):
+    team.assign("caller")
+    for number in range(8):
+        team.progress(f"Older {number}.")
+    team.progress("Six pages.", artifacts=tuple(f"https://example.com/{number}/" + "y" * 120 for number in range(6)))
+    view = show_assignment(team.conn, team.hand_on("worker").assignment_id, fleet_uid=team.ctx.fleet_uid)
+    tight = 0
+    for limit in range(600, 2_000, 5):
+        monkeypatch.setattr(deliveries.handover_history, "LIMIT", limit)
+        text, facts = deliveries.handover_history.under(team.conn, view.task, view.assignment, bots={}, words="Go on.")
+        assert len(text) <= limit + len("\n\n"), limit
+        tight += facts["links_left_out"] > 0 and facts["reports"] > 1
+    assert tight, "an older report stands under a newest one that lost a link"
+    assert (facts["reports"], facts["links_left_out"]) == (9, 0)
 
 
 def test_a_recorded_text_stays_on_its_own_line_with_nothing_that_acts_on_a_screen(team):
