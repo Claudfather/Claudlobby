@@ -8,6 +8,7 @@ delivery.
 
 from __future__ import annotations
 
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -139,8 +140,8 @@ def _dated(vault: Path, path: str) -> str:
             with note.open(encoding="utf-8") as handle:
                 frontmatter, _body = parse_frontmatter(handle.read(65_536))
             for key in ("updated", "created"):
-                day = re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(frontmatter.get(key)))
-                if day:
+                value = frontmatter.get(key)
+                if isinstance(value, (str, date)) and (day := re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(value))):
                     return day[0]
     except Exception:  # a date is never worth a lost search
         pass

@@ -4,7 +4,7 @@
 """
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -172,6 +172,26 @@ def test_a_note_keeps_its_date_where_the_setting_names_a_folder_inside_the_vault
     (vault.root / "team" / "fleet.yaml").touch()
     vault.wired(str(vault.root / folder))
     assert team.assign("worker").deliver(notes="export").notes["lines"] == LINES
+
+
+def test_a_note_whose_headers_values_repeat_has_no_date(team, vault):  # noqa: F811
+    repeats = "\n".join(["v0: &v0 [x, x, x, x]",
+                         *(f"v{n}: &v{n} [{', '.join([f'*v{n - 1}'] * 4)}]" for n in range(1, 5))])
+    (vault.root / "patterns/where.md").write_text(f"---\n{repeats}\nupdated: *v4\ncreated: *v4\n---\n")
+    vault.finds(("Where exports are written", "patterns/where.md"))
+    assert team.assign("worker").deliver(notes="export").notes["lines"] == ['- "Where exports are written" (no date)']
+
+
+def test_a_date_is_taken_only_from_text_or_a_date(tmp_path, monkeypatch):  # noqa: F811
+    class Several(list):
+        def __str__(self):
+            return "2026-05-01"
+
+    (tmp_path / "x.md").touch()
+    for created in ("2026-04-02", date(2026, 4, 2), datetime(2026, 4, 2, 9, 30)):
+        header = {"updated": Several(), "created": created}
+        monkeypatch.setattr(delivery_notes, "parse_frontmatter", lambda _text, header=header: (header, ""))
+        assert delivery_notes._dated(tmp_path, "x.md") == "2026-04-02"
 
 
 @pytest.mark.parametrize("left, lines", [(250, LINES), (60, [])])
