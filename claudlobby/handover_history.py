@@ -52,9 +52,11 @@ def _may_have_been_typed(conn: sqlite3.Connection, assignment, still_wait) -> bo
                for message_id, events in tries.items())
 
 
-def under(conn: sqlite3.Connection, task, assignment, *, bots: dict, words: str, still_wait=None) -> History | None:
+def under(conn: sqlite3.Connection, task, assignment, *, bots: dict, words: str, still_wait=None,
+          noted: bool = False) -> History | None:
     """The history that goes under ``words``, or None for a task's first assignment. With ``still_wait``, the messages
-    that still wait, also None when an earlier delivery of the assignment may have been typed.
+    that still wait, also None when an earlier delivery of the assignment may have been typed. ``noted``: ``words`` end
+    with vault notes (delivery_notes).
 
     It never raises and never makes the message too long: without room, or when the record can't be read, one line names
     the command that shows it. Only what was on record before the assignment counts, so it stays the same."""
@@ -74,7 +76,8 @@ def under(conn: sqlite3.Connection, task, assignment, *, bots: dict, words: str,
         if composed is not None:
             return composed
         line = f"## An earlier bot held this task; its history has no room here. {more}"
-        facts, why = {"state": "no_room"}, "your words leave no room for the task's history"
+        facts = {"state": "no_room"}
+        why = f"your words{' and the notes' if noted else ''} leave no room for the task's history"
     fits = len(line.encode("utf-8")) <= room
     facts["note"] = why + (", so one line names the command that shows it" if fits else "")
     return History(f"\n\n{line}" if fits else "", facts)

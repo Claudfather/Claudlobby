@@ -188,6 +188,7 @@ def _texts(conn, ctx: TaskOperationContext, view, body: MessageBody, previous, s
 
     def composed(words, **options):
         return told(words, handover_history.under(conn, view.task, view.assignment, words=words.text,
+                                                  noted=words is not body,
                                                   bots={name: actor.uid for name, actor in ctx.bots.items()},
                                                   **options))
 
@@ -251,12 +252,14 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                 raise ReceiptConflict("request UUID already has different assignment delivery semantics")
         if waiting and (previous is None or previous.intent.route.manager_uid != ctx.caller.uid):
             raise TaskConflictError("waiting instructions come from the bot that led the team when it gave them")
-        # The copies that wait, before anything is read from the record.
-        still_wait, replaces, history = waiting_messages.message_ids(ctx.root), None, None
-        # Before the task is locked: a search may take as long as delivery_notes.SECONDS.
+        # Before the task is locked: a search may take as long as delivery_notes.SECONDS. So the message's time is that
+        # after it, and the copies that wait are read after it.
         found, noted = None, None
         if notes is not None and (previous is None or not _words_on_record(ctx, previous.intent.message_id)):
             found = delivery_notes.search(ctx, notes, under=body.text)
+            at = datetime.now(timezone.utc).isoformat()
+        # The copies that wait, before the assignment is read from the record.
+        still_wait, replaces, history = waiting_messages.message_ids(ctx.root), None, None
         waits = keep is not None if previous is None else not waiting and previous.intent.message_id in still_wait
         with _reader(ctx) as conn:
             first = show_assignment(conn, assignment_id, fleet_uid=ctx.fleet_uid)

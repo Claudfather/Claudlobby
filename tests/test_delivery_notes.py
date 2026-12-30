@@ -4,6 +4,7 @@
 """
 
 from dataclasses import replace
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -18,6 +19,7 @@ from claudlobby import application_waiting, message_operations
 from claudlobby import assignment_delivery as deliveries
 from claudlobby import delivery_notes
 from claudlobby.__main__ import main
+from claudlobby.command_result import CommandFailure
 from claudlobby.message_payload import MessageBody
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
@@ -156,6 +158,70 @@ def test_a_search_that_gives_nothing_never_stops_the_delivery(team, vault, tmp_p
     assert result.notes == {"lines": [], "note": note}
 
 
+def test_a_damaged_title_never_stops_the_delivery(team, vault):  # noqa: F811
+    vault.finds((f"{chr(0xD800)} half a character", "x.md"))
+    result = team.assign("worker").deliver(notes="export")
+    assert result.delivery == "submitted" and team.typed == [WORDS]
+    assert result.notes == {"lines": [], "note": "the vault search failed (UnicodeEncodeError), so no note went along"}
+
+
+@pytest.mark.parametrize("folder", ["patterns", "team"])
+def test_a_note_keeps_its_date_where_the_setting_names_a_folder_inside_the_vault(team, vault, folder):  # noqa: F811
+    (vault.root / ".claudron-vault").touch()
+    (vault.root / "team" / "shared").mkdir(parents=True)
+    (vault.root / "team" / "fleet.yaml").touch()
+    vault.wired(str(vault.root / folder))
+    assert team.assign("worker").deliver(notes="export").notes["lines"] == LINES
+
+
+@pytest.mark.parametrize("left, lines", [(250, LINES), (60, [])])
+def test_the_notes_leave_room_for_the_line_that_names_the_historys_command(team, vault, left, lines):  # noqa: F811
+    words = "w" * (cap_for("communication", "body") - len(f"\n\n{BLOCK}") - left)
+    result = team.assign("caller").progress("Half is done.").hand_on("worker").deliver(words, notes="export")
+    assert result.notes["lines"] == lines and f"claudlobby --json task show {team.task_id}" in team.typed[0]
+    if lines:
+        assert result.history["note"] == ("your words and the notes leave no room for the task's history, "
+                                          "so one line names the command that shows it")
+    else:
+        assert "the notes" not in result.history["note"]
+
+
+def _while_searching(monkeypatch, happens):
+    def search(*_args, **_options):
+        happens()
+        return delivery_notes.Found(tuple(LINES))
+
+    monkeypatch.setattr(delivery_notes, "search", search)
+
+
+def test_the_message_has_a_time_from_after_the_search(team, monkeypatch):  # noqa: F811
+    over = []
+
+    def takes_its_time():
+        time.sleep(0.05)
+        over.append(datetime.now(timezone.utc))
+
+    _while_searching(monkeypatch, takes_its_time)
+    result = team.assign("worker").deliver(notes="export")
+    recorded, = team.conn.execute("SELECT occurred_at FROM communications WHERE msg_id = ?",
+                                  (result.message_id,)).fetchone()
+    assert datetime.fromisoformat(recorded.replace("Z", "+00:00")) >= over[0]
+
+
+def test_older_instructions_that_go_in_during_the_search_are_not_named_as_replaced(estate, monkeypatch):  # noqa: F811
+    desk = Handover(estate, monkeypatch)
+    desk.turn(True)
+    desk.hand("the first")
+
+    def they_go_in():
+        desk.turn(False)
+        assert len(desk.minute()) == 1 and desk.typed == ["the first"]
+
+    _while_searching(monkeypatch, they_go_in)
+    answer = desk.hand_now("the second", notes="export")
+    assert desk.typed == ["the first", f"the second\n\n{BLOCK}"] and "replaces" not in answer
+
+
 def test_a_repeat_sends_the_same_words_also_when_the_vault_has_changed(team, vault):  # noqa: F811
     team.assign("caller").progress("Half is done.").hand_on("worker")
     request_id = str(uuid4())
@@ -218,6 +284,42 @@ def test_instructions_that_wait_carry_the_lines_found_when_the_lead_gave_them(es
     desk.turn(False)
     desk.minute()
     assert desk.typed == [f"the brief\n\n{BLOCK}"] and len(vault.calls()) == 1
+
+
+@pytest.mark.parametrize("found, note", [(True, "3 notes went along"),
+                                         (False, "the vault search found nothing, so no note went along")])
+@pytest.mark.parametrize("arrives", [True, False])
+def test_a_free_worker_gets_them_at_once_and_the_answer_is_that_of_the_search(
+        estate, tmp_path, monkeypatch, arrives, found, note):  # noqa: F811
+    desk = Handover(estate, monkeypatch)
+    vault, desk.arrives = Vault(desk.ctx, tmp_path, monkeypatch), arrives
+    if not found:
+        vault.finds()
+
+    def hand():
+        return application_waiting.send_when_free(
+            desk.route, body=MessageBody("the brief"), request_id=str(uuid4()), assignment=desk.assignment(),
+            minutes=120, notes="export", now=lambda: desk.time, sleep=desk.sleep).data
+
+    if arrives:
+        answer = hand()
+    else:
+        with pytest.raises(CommandFailure) as unsure:
+            hand()
+        answer = unsure.value.data
+    assert answer["notes"] == {"lines": LINES if found else [], "note": note}
+    assert desk.typed == [f"the brief\n\n{BLOCK}" if found else "the brief"] and len(vault.calls()) == 1
+
+
+def test_show_notes_answers_for_a_damaged_title_too(active, monkeypatch, capsys):  # noqa: F811
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    _ctx, _task, assigned = _assigned(root)
+    monkeypatch.setattr(delivery_notes, "_search", lambda *_: delivery_notes.Found((f'- "{chr(0xD800)}" (no date)',)))
+    show = (assigned.assignment_id, "--notes", "export", "--show-notes")
+    assert _delivery_call(capsys, root, *show, expected=0)["data"]["notes"] == {
+        "lines": [],
+        "note": "the vault search failed (UnicodeEncodeError), so no note would go along; nothing was sent"}
 
 
 def test_the_command_only_shows_the_lines_or_sends_them_and_names_them(active, monkeypatch, capsys):  # noqa: F811

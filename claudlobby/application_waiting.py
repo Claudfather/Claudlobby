@@ -210,22 +210,23 @@ def send_when_free(route, *, body, request_id: str, minutes: int, kind: str = "c
     with _alone(path.parent / ".try") as mine:
         if mine and path.exists() and _free_twice(root, package, route.peer_context.paths.bot_runtime(bot),
                                                   route.peer_destination, now, sleep):
-            item, first = waiting_messages.read(path), answer.data
+            item = waiting_messages.read(path)
+            # The try is the request's second pass, and only the first one counted the history and searched for notes.
+            told = {key: answer.data[key] for key in ("history", "notes") if key in answer.data}
             try:
                 answer = _deliver(route, item)
             except Exception as exc:
                 if _may_be_in(root, item):
                     path.unlink(missing_ok=True)
-                    if isinstance(exc, CommandFailure) and "history" in first:
-                        exc.data["history"] = first["history"]
+                    if isinstance(exc, CommandFailure):
+                        exc.data.update(told)
                     raise  # this answer tells the sender
                 known = exc.data if isinstance(exc, CommandFailure) else {}
                 why = known.get("transport_reason") or known.get("reason") or f"{type(exc).__name__}: {exc}"
                 _log(f"{item['message_id']}: the command's own try typed nothing: {why}")
             else:
                 path.unlink(missing_ok=True)
-                if "history" in first:  # the try is the request's second pass, and only the first one counted it
-                    answer.data["history"] = first["history"]
+                answer.data.update(told)
                 return answer
     return waits_answer(route, answer.data)
 
