@@ -1,4 +1,5 @@
-"""`claudlobby project merge`: ask the owner to approve one commit, then merge exactly that commit."""
+"""`claudlobby project merge`: ask the owner to approve one commit, then merge exactly that commit. Or merge one that
+another bot has checked, where the owner lets the team do that without asking."""
 
 import sqlite3
 
@@ -10,7 +11,11 @@ _CODES = {"unavailable": "unavailable", "invalid_branch": "invalid_argument", "i
 
 
 def _arguments(args):
-    if args.request:
+    if args.checked:
+        if args.request or args.task_id is None or args.reason is not None or args.permission_id is not None:
+            raise CommandFailure("invalid_argument",
+                                 "project merge --checked takes --task, not --request, --reason or --permission")
+    elif args.request:
         if args.task_id is None or args.reason is None or args.permission_id is not None:
             raise CommandFailure("invalid_argument", "project merge --request takes --task and --reason, not --permission")
     elif args.permission_id is None or args.task_id is not None or args.reason is not None:
@@ -18,9 +23,16 @@ def _arguments(args):
                              "project merge takes --permission from the approved request, not --task or --reason")
 
 
+def _project(fleet, bot_id, name):
+    project = next((entry for entry in fleet.bots[bot_id].projects if entry.name == name), None)
+    if project is None:
+        raise CommandFailure("not_found", f"{name} is not one of this bot's projects")
+    return project
+
+
 def dispatch(args):
     from ..config_plan import PlanError
-    from ..git_projects import ProjectGitError, commit_identity, merge_project, request_merge
+    from ..git_projects import ProjectGitError, commit_identity, merge_checked, merge_project, request_merge
     from ..operation_context import OperationContextError, resolve_operation_scope, resolve_task_mutation_context
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError
@@ -42,9 +54,7 @@ def dispatch(args):
         if origin is None or origin.bot_id is None:
             raise CommandFailure("conflict", "project merge requires a generated bot caller")
         bot = selected.fleet.bots[origin.bot_id]
-        project = next((entry for entry in bot.projects if entry.name == args.project), None)
-        if project is None:
-            raise CommandFailure("not_found", f"{args.project} is not one of this bot's projects")
+        project = _project(selected.fleet, bot.bot_id, args.project)
         root = selected.paths.root
         expected = _bound_release(selected.paths.package, generated=True)
         with mutation_admission(root, identity=RuntimeIdentity.current(), expected_release=expected) as release:
@@ -60,6 +70,12 @@ def dispatch(args):
                         "recording": result.recording, "replayed": result.replayed,
                         "execution": "not_requested", "saved": str(saved)}
                 line = f"{result.permission.permission_id}\t{result.permission.state}; merge once approved"
+            elif args.checked:
+                # The project as the configuration that these checks go by has it.
+                merged = merge_checked(ctx, args.request_id, _project(ctx.context.fleet, bot.bot_id, args.project),
+                                       task_id=args.task_id, branch=args.branch, commit=args.commit)
+                data = {**merged.as_dict(), "recording": "committed"}
+                line = f"{project.name}\tmain at {merged.after}"
             else:
                 merged = merge_project(ctx, args.request_id, project, branch=args.branch, commit=args.commit,
                                        permission_id=args.permission_id,

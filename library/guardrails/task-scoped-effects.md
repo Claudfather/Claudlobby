@@ -18,6 +18,10 @@ spending beyond agreed provider usage or destructively changing data, obtain an
 explicit permission through the canonical task owner. Review approval, a message,
 an answer to a question, a notification or a tool allowance is not that permission.
 When an answer says to go ahead with one of these, request the permission.
+The one exception is `claudlobby project merge --checked`, for a team's own project
+on this computer: it makes a merge only where the owner has let the team do so after
+another bot's check, and looks at all of that itself. It covers no deploying,
+spending or deleting.
 
 Keep the action's task open and its assignment unchanged until the proposed
 effect has a confirmed outcome. A PR ready for review is a progress report on

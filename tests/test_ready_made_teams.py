@@ -223,6 +223,7 @@ SETTLED = {
     "two reviewers both approve": [
         ("lead", "the merge needs `APPROVE` from every one of them, on the same full commit"),
         ("lead", "If any of them says `CHANGES`, don't request the merge, whatever the others said."),
+        ("lead", "Don't try `--checked` then either."),
         ("lead", "an approval of an earlier commit doesn't count"),
         ("lead", "Never leave a reviewer out to get past its `CHANGES`."),
     ],

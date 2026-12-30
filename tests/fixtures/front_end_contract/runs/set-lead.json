@@ -45,7 +45,7 @@
                 "bot": "zoe",
                 "can": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them."
@@ -59,7 +59,7 @@
                 "can": [],
                 "no_longer": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them.",
@@ -165,7 +165,7 @@
                 "bot": "zoe",
                 "can": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them.",
@@ -180,7 +180,7 @@
                 "can": [],
                 "no_longer": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them.",
@@ -271,7 +271,7 @@
                 "bot": "zoe",
                 "can": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them."
@@ -285,7 +285,7 @@
                 "can": [],
                 "no_longer": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them.",
@@ -405,7 +405,7 @@
                 "bot": "rhea",
                 "can": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them.",
@@ -420,7 +420,7 @@
                 ],
                 "no_longer": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Start, stop and look after the others.",
                   "Write to you on Telegram, once you connect it.",
                   "Use administrator rights, where this account has them."
@@ -479,6 +479,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
@@ -497,6 +500,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
@@ -515,6 +521,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,

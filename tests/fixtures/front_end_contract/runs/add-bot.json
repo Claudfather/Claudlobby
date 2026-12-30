@@ -363,6 +363,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -382,6 +385,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -401,6 +407,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -483,7 +492,7 @@
                 "bot": "max",
                 "can": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Read the files in its own copy of the project.",
                   "Write to you on Telegram, once you connect it.",
                   "Start, stop and look after the new bot.",
@@ -631,7 +640,7 @@
                 "bot": "max",
                 "can": [
                   "Give the others their work, and follow how it goes.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Read the files in its own copy of the project.",
                   "Write to you on Telegram, once you connect it.",
                   "Start, stop and look after the new bot.",
@@ -675,6 +684,7 @@
         "takes_bot": "yes",
         "takes_lead": "one_bot",
         "takes_off": "one_bot",
+        "checkers": [],
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -853,7 +863,7 @@
                 ],
                 "no_longer": [
                   "Give itself work, and say when it's done.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Write to you on Telegram, once you connect it."
                 ]
               }
@@ -988,7 +998,7 @@
                 ],
                 "no_longer": [
                   "Give itself work, and say when it's done.",
-                  "Put a change into the project, after your OK for each one.",
+                  "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
                   "Write to you on Telegram, once you connect it.",
                   "Use the yes that you gave it for “Add the shop page”."
                 ]
@@ -1027,6 +1037,7 @@
         "takes_bot": "needs_lead",
         "takes_lead": "one_bot",
         "takes_off": "one_bot",
+        "checkers": [],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
@@ -1039,6 +1050,7 @@
         "takes_bot": "needs_lead",
         "takes_lead": "one_bot",
         "takes_off": "one_bot",
+        "checkers": [],
         "settings_change": null,
         "projects_change": null,
         "bot_change": {
@@ -1058,6 +1070,7 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "two_bots",
+        "checkers": [],
         "settings_change": null,
         "projects_change": null,
         "bot_change": {

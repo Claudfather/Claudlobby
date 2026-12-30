@@ -67,7 +67,7 @@ def test_a_chief_of_staff_gets_its_first_other_bot_and_a_project(chief):
     assert _about(card) == {
         "lead": "max", "leads": SHARES, "project": {"name": "my-day", "origin": {"local": "~/claudfather-projects/my-day.git"}},
         "others": [{"bot": "max", "no_longer": [], "can": [
-            "Give the others their work, and follow how it goes.", "Put a change into the project, after your OK for each one.",
+            "Give the others their work, and follow how it goes.", "Put a change into the project, after your OK for each one, unless you let the team merge after a check.",
             "Read the files in its own copy of the project.", "Write to you on Telegram, once you connect it.", *STEP,
             "Write to other bots, also those of other teams.", "Write files outside projects.", "Plan when it wakes up."]}],
         "can": ["Run commands on this computer under your account.", "Look things up on the web.",
@@ -196,7 +196,7 @@ SKILL, MERGE, FILES = "Skill(dispatch)", "Bash(claudlobby --json project merge *
 @pytest.mark.parametrize("lead,what,said", [
     (True, {}, ([], [])),
     (True, {"allow": [SKILL, MERGE]}, (["Give the others their work, and follow how it goes.",
-                                        "Put a change into the project, after your OK for each one."], [])),
+                                        "Put a change into the project, after your OK for each one, unless you let the team merge after a check."], [])),
     (True, {"open": ["CronCreate"]}, (["Plan when it wakes up."], [])), (True, {"shut": [FILES]}, ([], ["Change files in the project."])),
     (True, {"deny": [FILES]}, ([], ["Change files in the project."])), (True, {"deny": ["Bash(git *hooksPath*)"]}, ([], [])),
     (True, {"deny": ["Bash(claudlobby * task assign *)"]}, None), (True, {"bot.conf": b"STARTUP_PROMPT='Hello.'\n"}, ([], [])),

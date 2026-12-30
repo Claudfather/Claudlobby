@@ -56,6 +56,12 @@
             "limit": 50,
             "truncated": false,
             "unread": false
+          },
+          "merges": [],
+          "merges_window": {
+            "limit": 20,
+            "truncated": false,
+            "unread": false
           }
         }
       }
@@ -70,7 +76,7 @@
         "provenance": {
           "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
-          "last_ingest_seq": 123,
+          "last_ingest_seq": 124,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
         },
         "data": {
@@ -80,7 +86,7 @@
               "work_item_id": null,
               "messages": [
                 {
-                  "ingest_seq": 65,
+                  "ingest_seq": 66,
                   "msg_id": "msg_00000000000000000000000000000010",
                   "occurred_at": "2027-01-15T07:58:00+00:00",
                   "sender_alias": "human:sam",
@@ -108,7 +114,7 @@
                       "carrier": "tmux",
                       "attempt_no": 1,
                       "occurred_at": "2027-01-15T07:58:00+00:00",
-                      "ingest_seq": 66,
+                      "ingest_seq": 67,
                       "activated": true
                     }
                   ],
@@ -124,14 +130,14 @@
               "terminal": null,
               "delivered": true,
               "cross_fleet": false,
-              "latest_seq": 65
+              "latest_seq": 66
             },
             {
               "key": "chain:msg_00000000000000000000000000000011",
               "work_item_id": null,
               "messages": [
                 {
-                  "ingest_seq": 62,
+                  "ingest_seq": 63,
                   "msg_id": "msg_00000000000000000000000000000011",
                   "occurred_at": "2027-01-15T07:52:00+00:00",
                   "sender_alias": "human:sam",
@@ -159,7 +165,7 @@
                       "carrier": "tmux",
                       "attempt_no": 1,
                       "occurred_at": "2027-01-15T07:52:00+00:00",
-                      "ingest_seq": 63,
+                      "ingest_seq": 64,
                       "activated": true
                     }
                   ],
@@ -175,14 +181,14 @@
               "terminal": null,
               "delivered": true,
               "cross_fleet": false,
-              "latest_seq": 62
+              "latest_seq": 63
             },
             {
               "key": "chain:msg_00000000000000000000000000000012",
               "work_item_id": null,
               "messages": [
                 {
-                  "ingest_seq": 59,
+                  "ingest_seq": 60,
                   "msg_id": "msg_00000000000000000000000000000012",
                   "occurred_at": "2027-01-15T07:50:00+00:00",
                   "sender_alias": "human:sam",
@@ -210,7 +216,7 @@
                       "carrier": "tmux",
                       "attempt_no": 1,
                       "occurred_at": "2027-01-15T07:50:00+00:00",
-                      "ingest_seq": 60,
+                      "ingest_seq": 61,
                       "activated": true
                     }
                   ],
@@ -226,14 +232,14 @@
               "terminal": null,
               "delivered": true,
               "cross_fleet": false,
-              "latest_seq": 59
+              "latest_seq": 60
             },
             {
               "key": "wi_00000000000000000000000000000013",
               "work_item_id": "wi_00000000000000000000000000000013",
               "messages": [
                 {
-                  "ingest_seq": 54,
+                  "ingest_seq": 55,
                   "msg_id": "msg_00000000000000000000000000000015",
                   "occurred_at": "2027-01-15T07:00:00.123456+00:00",
                   "sender_alias": "bot:web-app/engineer",
@@ -284,7 +290,7 @@
                   "assignment_id": "asg_00000000000000000000000000000014",
                   "event": "accepted",
                   "occurred_at": "2027-01-15T03:01:00.123456+00:00",
-                  "ingest_seq": 45,
+                  "ingest_seq": 46,
                   "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000013\"}"
                 },
                 {
@@ -292,21 +298,21 @@
                   "assignment_id": "asg_00000000000000000000000000000014",
                   "event": "progress",
                   "occurred_at": "2027-01-15T07:00:00.123456+00:00",
-                  "ingest_seq": 55,
+                  "ingest_seq": 56,
                   "detail": "{\"progress\": 40, \"summary\": \"The form sends; checking the address is next.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000013\"}"
                 }
               ],
               "terminal": null,
               "delivered": false,
               "cross_fleet": false,
-              "latest_seq": 55
+              "latest_seq": 56
             },
             {
               "key": "wi_00000000000000000000000000000017",
               "work_item_id": "wi_00000000000000000000000000000017",
               "messages": [
                 {
-                  "ingest_seq": 39,
+                  "ingest_seq": 40,
                   "msg_id": "msg_00000000000000000000000000000019",
                   "occurred_at": "2027-01-15T02:30:00.123456+00:00",
                   "sender_alias": "bot:web-app/engineer",
@@ -357,7 +363,7 @@
                   "assignment_id": "asg_00000000000000000000000000000018",
                   "event": "accepted",
                   "occurred_at": "2027-01-15T02:01:00.123456+00:00",
-                  "ingest_seq": 38,
+                  "ingest_seq": 39,
                   "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000017\"}"
                 },
                 {
@@ -365,21 +371,21 @@
                   "assignment_id": "asg_00000000000000000000000000000018",
                   "event": "blocked_waiting",
                   "occurred_at": "2027-01-15T02:30:00.123456+00:00",
-                  "ingest_seq": 40,
+                  "ingest_seq": 41,
                   "detail": "{\"link_source\": \"named\", \"reason\": \"The card reader's test account is closed.\", \"workstream_id\": \"ws_00000000000000000000000000000017\"}"
                 }
               ],
               "terminal": null,
               "delivered": false,
               "cross_fleet": false,
-              "latest_seq": 40
+              "latest_seq": 41
             },
             {
               "key": "wi_00000000000000000000000000000020",
               "work_item_id": "wi_00000000000000000000000000000020",
               "messages": [
                 {
-                  "ingest_seq": 30,
+                  "ingest_seq": 31,
                   "msg_id": "msg_00000000000000000000000000000022",
                   "occurred_at": "2027-01-14T13:00:00.123456+00:00",
                   "sender_alias": "bot:web-app/engineer",
@@ -430,14 +436,14 @@
                   "assignment_id": "asg_00000000000000000000000000000021",
                   "event": "failed",
                   "occurred_at": "2027-01-14T13:00:00.123456+00:00",
-                  "ingest_seq": 31,
+                  "ingest_seq": 32,
                   "detail": "{\"link_source\": \"named\", \"reason\": \"The test address refused the upload: no permission.\", \"workstream_id\": \"ws_00000000000000000000000000000020\"}"
                 }
               ],
               "terminal": "failed",
               "delivered": false,
               "cross_fleet": false,
-              "latest_seq": 31
+              "latest_seq": 32
             },
             {
               "key": "chain:msg_00000000000000000000000000000023",
@@ -481,7 +487,7 @@
                   "answers_question": null
                 },
                 {
-                  "ingest_seq": 22,
+                  "ingest_seq": 23,
                   "msg_id": "msg_00000000000000000000000000000024",
                   "occurred_at": "2027-01-14T05:00:00+00:00",
                   "sender_alias": "bot:web-app/lead",
@@ -515,7 +521,7 @@
               "terminal": null,
               "delivered": true,
               "cross_fleet": false,
-              "latest_seq": 22
+              "latest_seq": 23
             },
             {
               "key": "wi_00000000000000000000000000000025",
@@ -643,7 +649,7 @@
               "actor_short": "lead",
               "fleet": "web-app",
               "occurred_at": "2027-01-15T07:30:00+00:00",
-              "ingest_seq": 56,
+              "ingest_seq": 57,
               "action": "ask",
               "reason": "Only you know the shop's hours.",
               "rationale": "The opening hours page cannot be finished without an answer.",
@@ -656,7 +662,7 @@
               "actor_short": "lead",
               "fleet": "web-app",
               "occurred_at": "2027-01-15T03:00:00+00:00",
-              "ingest_seq": 41,
+              "ingest_seq": 42,
               "action": "nothing",
               "reason": "Nothing needs you yet.",
               "rationale": "Everything open has somebody on it.",
@@ -669,6 +675,12 @@
           "answers": [],
           "answers_window": {
             "limit": 50,
+            "truncated": false,
+            "unread": false
+          },
+          "merges": [],
+          "merges_window": {
+            "limit": 20,
             "truncated": false,
             "unread": false
           }
@@ -685,7 +697,7 @@
         "provenance": {
           "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
-          "last_ingest_seq": 123,
+          "last_ingest_seq": 124,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
         },
         "data": {
@@ -695,7 +707,7 @@
               "work_item_id": null,
               "messages": [
                 {
-                  "ingest_seq": 65,
+                  "ingest_seq": 66,
                   "msg_id": "msg_00000000000000000000000000000010",
                   "occurred_at": "2027-01-15T07:58:00+00:00",
                   "sender_alias": "human:sam",
@@ -723,7 +735,7 @@
                       "carrier": "tmux",
                       "attempt_no": 1,
                       "occurred_at": "2027-01-15T07:58:00+00:00",
-                      "ingest_seq": 66,
+                      "ingest_seq": 67,
                       "activated": true
                     }
                   ],
@@ -739,7 +751,7 @@
               "terminal": null,
               "delivered": true,
               "cross_fleet": false,
-              "latest_seq": 65
+              "latest_seq": 66
             }
           ],
           "lineage": {
@@ -757,7 +769,7 @@
               "actor_short": "lead",
               "fleet": "web-app",
               "occurred_at": "2027-01-15T07:30:00+00:00",
-              "ingest_seq": 56,
+              "ingest_seq": 57,
               "action": "ask",
               "reason": "Only you know the shop's hours.",
               "rationale": "The opening hours page cannot be finished without an answer.",
@@ -770,7 +782,7 @@
               "actor_short": "lead",
               "fleet": "web-app",
               "occurred_at": "2027-01-15T03:00:00+00:00",
-              "ingest_seq": 41,
+              "ingest_seq": 42,
               "action": "nothing",
               "reason": "Nothing needs you yet.",
               "rationale": "Everything open has somebody on it.",
@@ -783,6 +795,12 @@
           "answers": [],
           "answers_window": {
             "limit": 50,
+            "truncated": false,
+            "unread": false
+          },
+          "merges": [],
+          "merges_window": {
+            "limit": 20,
             "truncated": false,
             "unread": false
           }
@@ -954,6 +972,12 @@
           ],
           "answers_window": {
             "limit": 50,
+            "truncated": false,
+            "unread": false
+          },
+          "merges": [],
+          "merges_window": {
+            "limit": 20,
             "truncated": false,
             "unread": false
           }

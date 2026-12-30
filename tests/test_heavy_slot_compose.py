@@ -129,7 +129,8 @@ class TestTheRewriteHidesNoDeny:
                 if not rewritten(front + job)] == []
         hidden = []
         for rule in deny:
-            head = rule[len("Bash("):-1].split("*", 1)[0].rstrip(": ")
+            # What the rule names, with a word in place of each `*` that isn't its end.
+            head = rule[len("Bash("):-1].removesuffix("*").rstrip(": ").replace("*", "x")
             hidden += [f"{front}{head} {job}" for front in self.FRONTS for job in self.JOBS
                        if rewritten(f"{front}{head} {job}")]
         assert hidden == []

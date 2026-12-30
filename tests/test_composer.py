@@ -777,6 +777,25 @@ class TestComposeSettingsLocal:
                             "claudlobby --json --fleet f task question answer q --text Yes"):
                 assert any(_bash_grant_matches(rule, command) for rule in deny), (bot.bot_id, command)
 
+    def test_no_bot_writes_a_record_by_hand_or_under_another_name(self, tmp_path):
+        from tests.test_checkin_library import _bash_grant_matches
+        paths = self._make_paths_with_runtime(tmp_path)
+        fleet = self._make_fleet_with_bots("lead", "worker", manager="lead")
+        settings = compose_settings_local(fleet.bots["lead"], fleet, paths)
+        rules = [rule for rule in settings["permissions"]["deny"] if rule.startswith("Bash(")]
+
+        def denied(command):
+            return any(_bash_grant_matches(rule, command) for rule in rules)
+        for command in ("claudlobby plane emit system --event x", "claudlobby --json plane emit system",
+                        "/opt/claudlobby/lib/plane-emit.sh system", "bash /opt/claudlobby/lib/plane-emit.sh task",
+                        "BOT_ID=other claudlobby --json project merge shop --checked", "env BOT_ID=other claudlobby --json task list",
+                        "claudlobby host owner allow-checked-merges --target-fleet example",
+                        "claudlobby --root /home/example host owner allow-checked-merges"):
+            assert denied(command), command
+        for command in ("grep -rn BOT_ID src", "rg 'BOT_ID=' lib/claudlobby.py", "claudlobby plane status --json",
+                        "claudlobby --json project merge shop --checked --task t", "env | grep BOT_ID"):
+            assert not denied(command), command
+
     def test_a_worker_denies_the_sudo_family_and_its_manager_does_not(self, tmp_path):
         """Every worker's settings deny each sudo-family command, bare and by
         absolute path; the fleet manager's deny none, so root goes through it."""

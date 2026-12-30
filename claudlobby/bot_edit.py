@@ -59,7 +59,7 @@ LED_FILES = (*GROWN_FILES, "tools")
 GROWN_JOBS = ("manager-checkin", "task-recheck")
 #: What the card says of a bot that may do more once the new one is there (``_looks_after``).
 LOOKS_AFTER = "Start, stop and look after the new bot."
-MERGES = "Put a change into the project, after your OK for each one."
+MERGES = "Put a change into the project, after your OK for each one, unless you let the team merge after a check."
 READS_PROJECT = "Read the files in its own copy of the project."
 TELEGRAM = "Write to you on Telegram, once you connect it."
 #: What it says of each other rule that lets a bot do more, in the card's order.

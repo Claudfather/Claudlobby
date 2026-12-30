@@ -377,6 +377,15 @@ go to a place of their own (`bot_left.py`), and no bot of the team can be starte
 worked out for the card and again before anything stops: a rule that no line of the card stands for ends it. The `overview` read tells
 whether a bot can be taken off a team, and where such a change stands.
 
+### Merges without asking, from the workspace
+
+The `checked_merges` intent lets one team merge into its own local projects after another bot's check, or has it ask before each
+merge again: the start carries `{"fleet", "do"}`. It is refused as the `settings` intent is, then by `plan_merges` in
+`plane/team_merges.py`, which lists those refusals in order. Its card names the lead, the bots that check and the projects it
+reaches now. On its yes the computer writes or ends the same grant as `host owner allow-checked-merges`, and answers
+`merges_allowed` or `merges_ask`. Nothing restarts: `git_projects.merge_checked` reads the grant at each merge. The `overview` read
+tells whether it is on, and a team's `channel` read what was merged.
+
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).
 

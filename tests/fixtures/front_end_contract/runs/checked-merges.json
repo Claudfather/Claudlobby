@@ -1,0 +1,160 @@
+{
+  "door": "The computer guide with `checked_merges`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. Nothing restarts. Whether it is on is `checked_merges` in reads/overview, and what was merged is `merges` in reads/channel.",
+  "command_line": "`claudlobby host owner allow-checked-merges --target-fleet TEAM --actor human:NAME` and `claudlobby host owner revoke-checked-merges --fleet-uid FLEET_UID`.",
+  "guesses": {},
+  "cases": {
+    "said-no": {
+      "about": "The card: who leads and who checks now, and the projects it reaches now. Show what the yes covers and what it doesn't: the words are in documentation/architecture/front-end-contract.md, Merging without asking.",
+      "world": "merging",
+      "request": {
+        "checked_merges": {
+          "fleet": "online-store",
+          "do": "allow"
+        }
+      },
+      "cards": [
+        {
+          "action": "allow_checked_merges",
+          "scope": {
+            "fleet": "online-store",
+            "expires_at": 1800000600.0,
+            "lead": "dee",
+            "checkers": [
+              "rhea"
+            ],
+            "projects": [
+              "online-store"
+            ],
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "nobody-checks": {
+      "about": "No bot beside the lead checks the team's work, so there is nothing to allow.",
+      "world": "merging",
+      "request": {
+        "checked_merges": {
+          "fleet": "online-store",
+          "do": "allow"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "no_checker",
+        "data": {}
+      }
+    },
+    "it-asks-already": {
+      "about": "It was never on. Refused with no card.",
+      "world": "merging",
+      "request": {
+        "checked_merges": {
+          "fleet": "online-store",
+          "do": "ask"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_set",
+        "data": {}
+      }
+    },
+    "let-them-merge": {
+      "about": "It counts for the team's next merge.",
+      "world": "merging",
+      "request": {
+        "checked_merges": {
+          "fleet": "online-store",
+          "do": "allow"
+        }
+      },
+      "cards": [
+        {
+          "action": "allow_checked_merges",
+          "scope": {
+            "fleet": "online-store",
+            "expires_at": 1800000600.0,
+            "lead": "dee",
+            "checkers": [
+              "rhea"
+            ],
+            "projects": [
+              "online-store"
+            ],
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "merges_allowed",
+        "fleet": "online-store"
+      }
+    },
+    "it-merges-already": {
+      "about": "It is on. Refused with no card.",
+      "world": "merging",
+      "request": {
+        "checked_merges": {
+          "fleet": "online-store",
+          "do": "allow"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_set",
+        "data": {}
+      }
+    },
+    "ask-again": {
+      "about": "The card needs only the team: merges already made stay.",
+      "world": "merging",
+      "request": {
+        "checked_merges": {
+          "fleet": "online-store",
+          "do": "ask"
+        }
+      },
+      "cards": [
+        {
+          "action": "ask_before_merges",
+          "scope": {
+            "fleet": "online-store",
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {}
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "merges_ask",
+        "fleet": "online-store"
+      }
+    }
+  }
+}

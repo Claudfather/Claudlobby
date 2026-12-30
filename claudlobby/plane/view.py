@@ -62,6 +62,7 @@ from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, read_instructions, task_board_candidates, task_board_candidate_pages
 from ..task_questions import waiting_questions
 from .question_reads import answered_by, room_answers, task_questions, waiting_answer_fields
+from .team_merges import merging, room_merges
 from ..task_permissions import (
     EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions,
     read_task_requests)
@@ -713,8 +714,8 @@ def _with_answered_questions(conn, channel: dict, root) -> dict:
     return channel
 
 
-def _with_answers(conn, channel: dict, fleet, root) -> dict:
-    """One team's room also has what persons answered there: an answer is a record of its own, not only a message."""
+def _with_records(conn, channel: dict, fleet, root) -> dict:
+    """One team's room also has what persons answered there and what was merged: those are records, not only messages."""
     fleet = _fleet_scope(conn, fleet)
     if fleet is None:
         return channel
@@ -724,8 +725,10 @@ def _with_answers(conn, channel: dict, fleet, root) -> dict:
     except SourceUnavailable:  # without this computer's own id nothing can be proven
         uid = None
     if uid is None:
-        return {**channel, "answers": [], "answers_window": {"limit": 0, "truncated": False, "unread": True}}
-    return {**channel, **room_answers(conn, root=root, host_uid=host_uid, fleet=fleet, fleet_uid=uid[0])}
+        nothing = {"limit": 0, "truncated": False, "unread": True}
+        return {**channel, "answers": [], "answers_window": nothing, "merges": [], "merges_window": nothing}
+    return {**channel, **room_answers(conn, root=root, host_uid=host_uid, fleet=fleet, fleet_uid=uid[0]),
+            **room_merges(conn, root=root, host_uid=host_uid, fleet_uid=uid[0])}
 
 
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
@@ -2078,6 +2081,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
     crew = phase("fleets", lambda: crews(conn))
     mission_of = phase("missions", lambda: missions(root, paths.package.installation))
+    lets_merge = phase("missions", lambda: merging(root))
     # Same admitted snapshot and canonical first pages; no cross-request cache.
     task_pages = phase("task_summary", lambda: task_board_candidate_pages(
         conn, fleet_uids=(f["uid"] for f in fl["fleets"])))
@@ -2172,6 +2176,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         rows.append({
             "alias": alias, "uid": f["uid"], "display_name": f["display_name"],
             **mission_of.get(alias, NOT_TOLD),
+            "checked_merges": None if lets_merge is None else f["uid"] in lets_merge,
             "crew": crew.get(alias, []), "bots": f["bots"], "provisional": f["provisional"],
             "presence": {"counts": presence_counts(verdicts),
                          "live_poll": live_poll},
@@ -2486,7 +2491,7 @@ def create_app(
         names = _channel_names(root)
         held, waits = frozenset(held_message_ids(root)), waiting_message_ids(root)
         return JSONResponse(
-            envelope(lambda c: _with_answers(c, _with_answered_questions(
+            envelope(lambda c: _with_records(c, _with_answered_questions(
                 c, _mark_held(_mark_held(_fetch_channel(c, names, limit, fleet), held), waits, WAITS_PHRASE), root),
                 fleet, root), snapshot=True))
 

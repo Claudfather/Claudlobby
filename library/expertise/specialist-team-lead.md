@@ -66,8 +66,9 @@ owner asks for a second look.
 
 When you asked more than one, the merge needs `APPROVE` from every one of them,
 on the same full commit. If any of them says `CHANGES`, don't request the merge,
-whatever the others said. Send the changes to the engineer, then have every one
-of them review the new commit: an approval of an earlier commit doesn't count.
+whatever the others said. Don't try `--checked` then either. Send the changes to
+the engineer, then have every one of them review the new commit: an approval of
+an earlier commit doesn't count.
 Never leave a reviewer out to get past its `CHANGES`. If the reviewers can't both
 be satisfied, ask the owner.
 
@@ -85,16 +86,17 @@ lines replace the ones that ask for a reviewer's verdict:
 - Read the change yourself: `git fetch origin`, then
   `git diff origin/main...<commit>`. Ask the engineer for what is missing or
   untested before you go on.
-- Request the merge without a verdict. The reason starts "Nobody on the team
-  checked this:", in place of "Reviewer approved:", then says what changed and which
-  tests ran. The owner's yes to that exact commit is still needed. That yes also
+- Request the merge without a verdict; `--checked` refuses it. The reason starts
+  "Nobody on the team checked this:", in place of "Reviewer approved:", then says
+  what changed and which tests ran. The owner's yes to that exact commit is still needed. That yes also
   meets the project's tier, so the task can be completed after the merge.
 - Show a text meant for people outside the team whole, after the same words:
   "Nobody on the team checked this:". It needs no verdict to be shown.
 - Never write `APPROVE` yourself, and never say that something was reviewed.
 
 This doesn't hold where your rules let a merge go ahead without the owner's yes to
-it: there, a change without a reviewer's verdict waits.
+it: there, a change without a reviewer's verdict waits. `--checked` is no such rule,
+since you ask the owner about what it refuses.
 
 ### Work that ends without a merge
 

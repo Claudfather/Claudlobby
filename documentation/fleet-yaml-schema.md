@@ -984,7 +984,7 @@ defaults:
     - name: first-project                # [a-z][a-z0-9-]{0,39}; the copy's folder and the project key
       origin:
         local: /home/you/claudfather-projects/first-project.git   # a shared bare repository
-      merge: ask                         # the only setting: the owner approves each merge
+      merge: ask                         # the only setting: the owner approves each merge, or lets the team
 ```
 
 `origin` is exactly one of `local:` (the absolute path of a bare repository on
@@ -1005,7 +1005,8 @@ A bot with projects also gets a composed `.gitconfig`: the operator's own
 `<bot>@<fleet>.invalid` (a GitHub App identity, where one is composed, wins).
 Work reaches a local project's `main` only through `claudlobby project merge`,
 which only the fleet's manager (the lead) runs, after the owner approves that
-exact commit; the shared repository refuses every push to `main`, and each
+exact commit, or, where the owner has let the team, after another bot found it good
+([merging after a check](architecture/task-permissions.md#merging-after-another-bots-check)); the shared repository refuses every push to `main`, and each
 bot's settings deny changing the shared repository by hand. These are guards
 against mistakes, not a wall between bots: every bot runs as the same account
 ([task permissions](architecture/task-permissions.md#merging-into-a-local-git-project)).

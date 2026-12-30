@@ -220,6 +220,7 @@ RUNS = {
     "add a bot": ({"add_bot": {"fleet": "example", "bot": {}}}, _change("team_bot", "plan_bot")),
     "lead": ({"set_lead": {"fleet": "example", "lead": "b"}}, _change("team_lead", "plan_lead")),
     "take off": ({"take_off": {"fleet": "example", "bot": "b"}}, _change("team_off", "plan_off")),
+    "checked merges": ({"checked_merges": {"fleet": "example", "do": "allow"}}, _change("team_merges", "plan_merges")),
 }
 
 

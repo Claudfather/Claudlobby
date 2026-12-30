@@ -3286,6 +3286,9 @@ def compose_settings_local(
         "Bash(claudlobby task permission decline*)", "Bash(claudlobby * task permission decline*)",
         "Bash(claudlobby task permission revoke*)", "Bash(claudlobby * task permission revoke*)",
         "Bash(claudlobby task question answer*)", "Bash(claudlobby * task question answer*)",
+        # Its records are written by the commands that do the thing, and under a bot's own name.
+        "Bash(claudlobby plane emit*)", "Bash(claudlobby * plane emit*)", "Bash(*/plane-emit.sh*)",
+        "Bash(BOT_ID=* claudlobby *)", "Bash(env * claudlobby *)",
     ))
 
     # Workers may not raise their own privileges; the fleet manager may.

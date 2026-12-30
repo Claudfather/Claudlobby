@@ -87,11 +87,22 @@ def last_recorded(root: Path) -> int:
         raise git_projects.ProjectGitError("unavailable", "Claudlobby's record of merges can't be read") from None
 
 
+def merge_proven(conn, root: Path, row, data: dict) -> bool | None:
+    """Whether `claudlobby project merge` wrote this `project_merged` row, whose detail is ``data``: only one with its own
+    receipt counts. None when that can't be told."""
+    from .task_permissions import proven_intent
+    from .task_queries import TaskQueryError
+
+    try:
+        proof = proven_intent(root, conn, row, data["operation_request_id"], "project.merge", caller_uid=row["subject_uid"])
+    except TaskQueryError:
+        return None
+    return None if proof is None else bool(proof)
+
+
 def recorded_merges(conn, root: Path, *, after: int, wanted) -> list[dict]:
     """What `claudlobby project merge` put on record of each merge into the `main` of a project that is kept here:
     those that were recorded later than *after* and are ``wanted``, oldest first."""
-    from .request_facts import reconcile_facts
-    from .request_queries import RequestQueryError, _read_receipt
     from .task_state import TASK_EMITTER
 
     merges = []
@@ -100,22 +111,15 @@ def recorded_merges(conn, root: Path, *, after: int, wanted) -> list[dict]:
     for row in rows:
         try:
             data = json.loads(row["detail"])
-            if not wanted(data):
-                continue
-            # Only a merge with its own receipt counts.
-            receipt = _read_receipt(root, row["fleet_uid"], data["operation_request_id"])
-            facts = receipt.intent.stages[0].facts
-            if (receipt.intent.operation == "project.merge" and receipt.intent.host_uid == row["host_uid"]
-                    and [fact.event_id for fact in facts] == [row["event_id"]]
-                    and reconcile_facts(conn, facts).status == "committed"):
+            if wanted(data) and merge_proven(conn, root, row, data):
                 merges.append(data)
-        except (KeyError, TypeError, ValueError, IndexError, RequestQueryError):
+        except (KeyError, TypeError, ValueError):
             continue
     return merges
 
 
 def _merges(root: Path, name: str, after: int) -> list[tuple[str, str]]:
-    """Every (before, after) of the project's `main` that was merged after a yes, and recorded later than *after*."""
+    """Every (before, after) of the project's `main` that `claudlobby project merge` made, and recorded later than *after*."""
     from .plane.db import connect_ro, db_file
 
     try:
@@ -130,7 +134,7 @@ def _merges(root: Path, name: str, after: int) -> list[tuple[str, str]]:
 
 
 def approved(root: Path, name: str, facts: dict) -> list[str]:
-    """Where the team's `main` may be: where we left it, and every approved merge since."""
+    """Where the team's `main` may be: where we left it, and every merge by `claudlobby project merge` since."""
     then: dict[str, set[str]] = {}
     for before, after in _merges(root, name, facts["merges_after"]):
         then.setdefault(before, set()).add(after)

@@ -317,6 +317,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
@@ -329,6 +332,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
@@ -350,6 +356,9 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "yes",
+        "checkers": [
+          "rhea"
+        ],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
@@ -369,6 +378,7 @@
         "takes_bot": "yes",
         "takes_lead": "yes",
         "takes_off": "two_bots",
+        "checkers": [],
         "settings_change": null,
         "projects_change": null,
         "bot_change": null,
