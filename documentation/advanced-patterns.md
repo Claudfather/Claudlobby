@@ -217,8 +217,9 @@ only whether a receipt is on record. No filter goes by verdict or by queued
 proof: this read looks at those for the returned page only.
 
 Read reports with `claudlobby --json fleet reports list`, optionally filtering
-with `--bot`, `--status`, or `--since RFC3339_CUTOFF`. The cutoff must be a
-real RFC3339 instant with an offset, derived for the intended window. Inspect
+with `--bot`, `--status`, or `--since CUTOFF`. The cutoff is a real RFC3339
+instant with an offset, derived for the intended window, or a number of minutes,
+hours or days back from now, such as `24h`. Inspect
 `ok` and follow `data.next_cursor` with `--cursor` until null. An error or
 unreadable page is unknown, not zero reports. The manager can use `fleet inbox`
 for a concise view; an unfiltered `--unacknowledged` report page supplies a

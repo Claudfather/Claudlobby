@@ -1,8 +1,9 @@
 """Public canonical reads from a selected private activation and real SQLite."""
 
+import base64
 import builtins
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ import pytest
 from claudlobby import context
 from claudlobby.__main__ import main
 from claudlobby.plane.db import db_file
+from claudlobby.plane.time import SINCE_FORMS
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
 from tests.plane_fixtures import with_messages
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
@@ -71,6 +73,56 @@ def test_finished_since_a_moment_lists_the_newest_end_first_with_its_words(activ
                     ("--state", "completed", "--since", "2026-09-11T00:00:00Z", "--limit", "51")):
         error = _call(capsys, root, "task", "list", *refused, expected=2)["error"]
         assert error["code"] == "invalid_argument" and any(word in error["message"] for word in ("zone", "states", "50"))
+
+
+def test_a_since_counted_back_from_now_lists_what_ended_in_it_and_its_pages_keep_the_moment(active, capsys):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    now = datetime.now(timezone.utc)
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, hours in (("hours", 2), ("days", 72), ("older", 240)):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            _event(conn, f"wi_{name}", f"asg_{name}", "completed", fleet_uid=fleet_uid, actor_uid=worker)
+            conn.execute("UPDATE events SET occurred_at=? WHERE work_item_id=?",
+                         ((now - timedelta(hours=hours)).isoformat(), f"wi_{name}"))
+    listing = ("task", "list", "--state", "completed", "--since")
+
+    def listed(since, *more):
+        data = _call(capsys, root, *listing, since, *more)["data"]
+        return [row["task_id"] for row in data["items"]], data
+
+    assert [listed(back)[0] for back in ("90m", "3h", "7d", "30d")] == [
+        [], ["wi_hours"], ["wi_hours", "wi_days"], ["wi_hours", "wi_days", "wi_older"]]
+    first_ids, first = listed("7d", "--limit", "1")
+    rest_ids, rest = listed("7d", "--limit", "1", "--cursor", first["next_cursor"])
+    assert (first_ids, rest_ids, rest["next_cursor"]) == (["wi_hours"], ["wi_days"], None)
+    assert rest["since"] == first["since"]  # read back from the cursor, not counted again
+    moment = datetime.fromisoformat(first["since"].replace("Z", "+00:00"))
+    assert now - timedelta(days=7) <= moment <= now - timedelta(days=7) + timedelta(minutes=5)
+    for other in ("8d", first["since"]):
+        error = _call(capsys, root, *listing, other, "--limit", "1", "--cursor", first["next_cursor"],
+                      expected=2)["error"]
+        assert error["code"] == "invalid_argument", other
+    # A time with its zone makes the cursor it made before, so one made before goes on working.
+    cursor = listed("2026-01-01T00:00:00Z", "--limit", "1")[1]["next_cursor"]
+    assert set(json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))) == {
+        "v", "query", "fleet_uid", "state", "since", "bot_uid", "limit", "after"}
+
+
+def test_a_since_that_names_no_time_is_refused_without_saying_it_back(active, capsys):
+    root, _ = active
+    for typed in (("--since", "0d"), ("--since", "-1d"), ("--since=-1d",), ("--since", "1w"),
+                  ("--since", "yesterday"), ("--since", "2026-09-11")):
+        for state in ((), ("--state", "completed")):
+            error = _call(capsys, root, "task", "list", *state, *typed, expected=2)["error"]
+            assert (error["code"], error["message"]) == ("invalid_argument", SINCE_FORMS), (state, typed)
+    # A time back from now takes a state that ends, as a time does.
+    assert "states" in _call(capsys, root, "task", "list", "--since", "7d", expected=2)["error"]["message"]
+    assert main(["--root", str(root), "task", "list", "--state", "completed", "--since", "30m"]) == 0
+    assert capsys.readouterr().out == "No task in fleet example matches --state completed --since 30m.\n"
 
 
 @pytest.mark.parametrize("command, also, recorded", [

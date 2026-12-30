@@ -131,6 +131,19 @@ def _none_listed(args, fleet: str) -> str:
     return f"No {further}{what} in fleet {fleet}" + (f" matches {given}." if given else ".")
 
 
+def _since_window(typed: str, cursor: str | None) -> tuple[str, str | None]:
+    """The moment a `--since` list begins at and, when *typed* is a time back from now, *typed* as its window. A later
+    page takes the moment from its cursor: counting back again would move the window between the pages."""
+    from ..plane.time import SINCE_FORMS, instant_key, moment_back
+    back = moment_back(typed)
+    if back is not None:
+        from ..task_queries import cursor_since
+        return cursor_since(cursor) or instant_key(back.isoformat()), typed
+    if instant_key(typed) is None:
+        raise CommandFailure("invalid_argument", SINCE_FORMS)
+    return typed, None
+
+
 def _command(root, fleet: str, *words: str) -> str:
     """A command about *fleet*, written for a shell; without a *root*, it finds the one of the place it is run in."""
     return shlex.join(["claudlobby", *(() if root is None else ("--root", str(root))), "--fleet", fleet, *words])
@@ -399,13 +412,14 @@ def _read(args) -> CommandOutput:
             if args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
                 from ..review_queries import checkers
+                since, window = _since_window(args.since, args.cursor)
                 roles = {bot: config.role for bot, config in destination.fleet.bots.items()}
-                page = list_finished(conn, fleets={bindings["fleet_uid"]: destination.fleet.name}, since=args.since,
-                                     state=args.state, bot_uid=bot_uid,
+                page = list_finished(conn, fleets={bindings["fleet_uid"]: destination.fleet.name}, since=since,
+                                     window=window, state=args.state, bot_uid=bot_uid,
                                      checkers=lambda: {destination.fleet.name: checkers(roles)},
                                      limit=PAGE if args.limit is None else args.limit, cursor=args.cursor)
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"], "bot": args.bot,
-                        "since": args.since, "items": list(page.items), "next_cursor": page.next_cursor,
+                        "since": since, "items": list(page.items), "next_cursor": page.next_cursor,
                         "unread": list(page.unread)}
                 lines = tuple("\t".join((item["finished_at"], item["task_id"], visible(item["task_title"]),
                                          visible(" ".join((item["summary"] or f"(result {item['summary_state']})").split()))))
