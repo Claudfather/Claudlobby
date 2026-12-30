@@ -355,6 +355,16 @@ that bot (`bot_add.splice_bot`). A chief of staff that worked alone and the webs
 their file comes out as if the bot had been there from the start (`OneMore.grown`). What every bot may do is worked out for the card and again before anything stops: a difference that
 the card had no words for ends it. The `overview` read tells whether a team takes a bot, and where one that joins stands.
 
+### Another lead from the workspace
+
+The `set_lead` intent lets another bot of a team that runs already lead it: the start carries `{"fleet", "lead"}`. It is refused as
+the `settings` intent is, then by `plan_lead` in `plane/team_lead.py`, which lists those refusals in order. Its one card, `set_lead`,
+says what the lead does from then on, what each of the two bots may do more or no longer, how much work is open, which approved
+requests the new lead has to ask for again, and every bot that restarts. On its yes the computer dispatches one reviewed update
+(`lead_edit.py`) and answers `lead_changing` with its request ID. The team file comes out as if the team had been made with
+this lead (`team_from_choices.led_by`). What every bot may do is worked out for the card and again before anything stops: a rule
+that no line of the card stands for ends it. The `overview` read tells whether another bot can run a team, and where such a change stands.
+
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).
 

@@ -256,6 +256,19 @@ def takes_bot(team: Mapping) -> str:
     return "full" if len(bots) >= BOTS_MAX else "yes"
 
 
+def takes_lead(team: Mapping) -> str:
+    """Whether another bot of this team can run it, as its file declares it: ``yes``, or why not in one fixed word.
+
+    ``one_bot``: it works alone. ``made_another_way``: not every bot of it was chosen in the workspace, or its bots work
+    together in a way that no team from there does. ``telegram``: the bot that runs it is connected to a chat."""
+    if len(team["bots"]) == 1:
+        return "one_bot"
+    if takes_bot(team) in {"made_another_way", "one_job"}:
+        return "made_another_way"
+    lead = {**team["defaults"], **(team["bots"][team["manager"]] or {})}
+    return "telegram" if lead.get("telegram") or lead.get("channels") else "yes"
+
+
 def read(value, places: Mapping[str, Place]) -> Choices:
     """The choices, every field checked. ``value`` is what the JSON held."""
     if type(value) is not dict or type(value.get("form")) is not int:
