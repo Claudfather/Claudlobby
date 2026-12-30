@@ -258,6 +258,7 @@ unit environments, and a disabled job says so loudly.
 |----------|--------|-------------|
 | `GIT_CONFIG_GLOBAL` | The login of a `github` line, `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares one of them, other than this computer's sign-in alone, or has `projects`. The composed file `include`s the operator's `~/.gitconfig` before its own logins; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
 | `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app`, a `github` line with the login `app`, or `connectors: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; `claudlobby --fleet TEAM connector link github --existing` saves them, and `claudlobby host github-app setup` prints them). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
+| `ISSUE_INTAKE_TEAM_APP` | composed when the bot's `github_app` has a `slug` | The team's App as `<slug>[bot]`. The issue intake counts its issues as the team's own, beside the accounts that a person lists in `ISSUE_INTAKE_TRUSTED_AUTHORS`. A key can't have this name |
 
 Two operational notes:
 

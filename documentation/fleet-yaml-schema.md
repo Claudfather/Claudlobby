@@ -579,7 +579,7 @@ contract in [`environment-variables.md`](environment-variables.md).
 
 ### `fleet.defaults.github_app` / `bots.<name>.github_app`
 
-A bot whose `github` line names its login ([The GitHub login of a bot](#the-github-login-of-a-bot)) reads only `slug` and `bot_user_id` here, for its commits as the App. `orgs:` can't stand beside such a line. What follows is about a bot without one.
+A bot whose `github` line names its login ([The GitHub login of a bot](#the-github-login-of-a-bot)) reads only `slug` and `bot_user_id` here, for its commits as the App and for the issues that the App filed. `orgs:` can't stand beside such a line. What follows is about a bot without one, except **Issues that the App filed**, which is about both.
 
 GitHub App git-auth routing (App-auth P3, epic #1270 — dormant by default; declaring nothing
 composes nothing, byte-identical to before the feature existed). Declarable fleet-wide and
@@ -590,7 +590,7 @@ overridable per bot; the merge is per-field, and a bot may opt out of a fleet de
 fleet:
   defaults:
     github_app:
-      slug: my-fleet-app          # App URL slug — with bot_user_id, commits carry the App's email
+      slug: my-fleet-app          # App URL slug — its issues count as the team's; with bot_user_id, commits carry the App's email
       bot_user_id: 1234567        # the App BOT USER id (not the App id); connector link github --existing says it
       # orgs: [MyOrg]             # optional: route only these orgs via the App
 ```
@@ -604,6 +604,11 @@ ahead of system `gh`), so a `gh` call uses the App without anyone remembering to
 **The App commit identity** is the bot's name with the App's noreply email
 (`<bot_user_id>+<slug>[bot]@users.noreply.github.com`). GitHub attributes the commit to the App
 by its email, and `git log` says which bot made it.
+
+**Issues that the App filed** count as the team's own work, so one bot can file an issue that another
+takes. With `slug` set, the composer writes `ISSUE_INTAKE_TEAM_APP` for the bot, whatever the bot
+signs in with, and the issue intake trusts that App beside the accounts in
+`ISSUE_INTAKE_TRUSTED_AUTHORS`. Any other App's issues count only when a person lists it there.
 
 **Commit identity is PER-ORG when `orgs:` is scoped** (#1300). With `orgs:` declared, the
 App identity applies only in repos whose **remote** is one of those orgs (via a
