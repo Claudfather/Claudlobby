@@ -213,10 +213,13 @@ def test_only_verified_resource_bytes_replace_pending_text_in_the_render(tmp_pat
     from claudlobby.config_staging import _published_resources
     from claudlobby.loader import load_library_items_overlay
     from claudlobby.paths import Paths
+    from claudlobby.validator import ValidationReport, _validate_library_frontmatter
 
     paths = Paths(tmp_path, package=source_package())
     resource = paths.overlay_library / "resources/team/guide.md"
     resource.parent.mkdir(parents=True)
+    direct = paths.overlay_library / "resources/brief.md"
+    direct.write_text("Published.\n")
     resource.write_text("Published.\n")
     no_team_start._run(["git", "init", "-q"], paths.root)
     no_team_start._run(["git", "add", "."], paths.root)
@@ -232,8 +235,16 @@ def test_only_verified_resource_bytes_replace_pending_text_in_the_render(tmp_pat
 
     before = _input_digest(observed(), paths.package, set())
     resource.write_text("Unpublished.\n")
+    draft = b"---\ntitle: Unfinished\n"
+    direct.write_bytes(draft)
     pending = observed()
-    selected, = _published_resources([paths], {str(resource): row})
+    selected, = _published_resources([paths], {str(resource): row, str(direct): row})
+    authored, published = ValidationReport(), ValidationReport()
+    _validate_library_frontmatter(paths, authored)
+    _validate_library_frontmatter(selected, published)
+    assert any("brief.md" in error for error in authored.errors)
+    assert not published.errors and direct.read_bytes() == draft
+    assert load_library_items_overlay(["brief"], selected, "resources")[0].body == "Published."
     assert load_library_items_overlay(["team/"], selected, "resources")[0].body == "Published."
     assert load_library_items_overlay(["team/guide"], paths, "resources")[0].body == "Unpublished."
     assert before and _input_digest(pending, paths.package, set(), [SimpleNamespace(paths=selected)]) == before
