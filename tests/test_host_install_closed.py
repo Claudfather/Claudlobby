@@ -6,11 +6,14 @@ import os
 import pytest
 
 from claudlobby import git_update as updater
+from claudlobby import local_files
 from claudlobby.installation import Installation
+from tests import test_update_later_version
 from tests.test_host_install import (NOW, REQUEST_ID, ROOT, STATUS_KEYS, SUMMARY_BASE, _commit, _installation,
                                      _launched, _prepared, _record, invoke_update, local_install_source,  # noqa: F401
                                      payload, update_frame)
 
+case = test_update_later_version.case
 CLOSED = "00000000-0000-4000-8000-0000000000c1"
 OTHER = "00000000-0000-4000-8000-0000000000c2"
 DONE = {**SUMMARY_BASE, "phase": "done", "health_errors": {}}
@@ -69,14 +72,36 @@ def test_an_update_that_closed_itself_is_told_as_long_as_the_updater_tells_it(st
 
 @pytest.mark.parametrize("how, more, why", [
     (REFUSED, {"needs_yes": True}, "needs_yes"), (REFUSED, {"needs_yes": False}, "refused"),
-    (REFUSED, {"needs_yes": "yes"}, "refused"), (REFUSED, {"needs_yes": 1}, "refused"), (TIMED_OUT, {"needs_yes": True}, "timed_out"),
-    (REFUSED, {"refused": "yes", "needs_yes": True}, "timed_out")])
+    (REFUSED, {"needs_yes": True, "reason": updater.FILES_CHANGED}, "needs_yes"),
+    # An older updater's note: the refusal comes from the new version, and the word for it is not in the note.
+    (REFUSED, {"reason": local_files.untold(account=False)}, "needs_yes"),
+    (REFUSED, {"reason": local_files.untold(account=True)}, "needs_yes"),
+    (REFUSED, {"reason": local_files.NOT_TAKEN}, "needs_yes"),
+    (REFUSED, {"reason": local_files.why_unproven({"leads": {"mounts/disk -> /": None}}, "/data")}, "needs_yes"),
+    (REFUSED, {"needs_yes": "yes"}, "refused"), (REFUSED, {"needs_yes": 1}, "refused"),
+    (TIMED_OUT, {"needs_yes": True}, "timed_out"), (REFUSED, {"refused": "yes", "needs_yes": True}, "timed_out")])
 def test_only_a_refusal_that_needs_a_yes_says_so(store, how, more, why):
     """Whatever else a note holds, the answer has its five fields, and every other note is told as before."""
     _change(**more)(_note(store, GONE, stands=DONE, **how))
     module = payload()
     answer = module.closed_since(module.closed_notes(store.root), module.summary(DONE))
     assert answer["why"] == why and set(answer) == {"request_id", "target", "kind", "why", "at"}
+
+
+@pytest.mark.parametrize("name,text,why", [
+    ("account/settings.json", '{"permissions": {"allow": ["Bash(ls)"]}}', "account_changed"),
+    (".gitconfig", "[user]\n\tname = A person\n", "files_changed")])
+def test_a_file_that_changed_since_it_was_published_has_its_own_word(case, tmp_path, name, text, why):  # noqa: F811
+    """From the updater's own refusal: the script knows it by the sentence, and both come with the same version."""
+    path = tmp_path / "home" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    with pytest.raises(updater.UpdateError):
+        test_update_later_version._apply(case, target=case.later)
+    module, root = payload(), case.installation.data_root
+    told = module.closed_since(module.closed_notes(root), module.summary(updater.read_update(case.installation)))
+    assert (told["target"], told["kind"], told["why"]) == (case.later, "update", why)
+    assert module.CHANGED_FILES == {"account_changed": updater.ACCOUNT_CHANGED, "files_changed": updater.FILES_CHANGED}
 
 
 def _link(path):
@@ -230,5 +255,5 @@ def test_the_carrier_document_names_what_a_client_can_be_told():
     text = (ROOT / "documentation/architecture/owner-ssh-carrier.md").read_text()
     section = text.split("### Asking about an update that closed itself\n", 1)[1].split("\n#", 1)[0]
     words = {"closed_version", "closed", "request_id", "target", "kind", "update", "addition", "why", "refused",
-             "needs_yes", "timed_out", "at"}
+             "needs_yes", "timed_out", "account_changed", "files_changed", "at"}
     assert {word for word in words if f"`{word}`" not in section} == set()

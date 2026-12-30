@@ -1065,24 +1065,32 @@ def test_config_apply_holds_swapped_native_accounts(tmp_path, monkeypatch, capsy
     assert not read_update(case.installation)["maintenance"]
 
 
-def test_config_apply_holds_unreviewable_account_changes(tmp_path, monkeypatch, capsys):
+def test_config_apply_can_be_reviewed_after_the_first_start_of_a_bot(tmp_path, monkeypatch, capsys):
+    """The start's own answers in the account aren't a change of the account, so the edits aren't held for one."""
+    import yaml
+    from claudlobby.active_config import read_current_config
     from tests.test_update_addition import _boots_again, _computer
+    from tests.test_update_later_version import _a_bot_starts
 
     case = _computer(tmp_path, monkeypatch, owner="on")
     _reads_the_levels(monkeypatch)
     _boots_again(case)
     _recorded_source(case, tmp_path)
-    runs = list(case.dispatches)
-    policy = tmp_path / "home/account/settings.json"
-    policy.write_text('{"permissions":{"deny":["Read(./private-data/**)"]}}')
+    _a_bot_starts(tmp_path / "home/account")
+    manifest = case.root / "local/web-app/fleet.yaml"
+    proposal = yaml.safe_load(manifest.read_bytes())
+    proposal["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    manifest.write_text(yaml.safe_dump(proposal))
     code, answer = _settings_command(case, monkeypatch, capsys, "config", "apply")
-    assert code == 6 and answer["outcome"] == "account_review_required"
-    assert answer["next"] == "decline" and "private-data" not in json.dumps(answer)
-    cmd = ("host", "update", "continue", "--expected-request", answer["request_id"])
-    assert _settings_command(case, monkeypatch, capsys, *cmd, "--approve", answer["review"])[0] == 6
-    assert "settings_confirmation" not in read_update(case.installation)
-    assert _settings_command(case, monkeypatch, capsys, *cmd, "--decline", answer["review"])[1]["outcome"] == "declined"
-    assert case.dispatches == runs and "private-data" in policy.read_text()
+    assert code == 6 and answer["outcome"] == "review_needed"
+    assert "inputs" not in answer["categories"]
+    runs = list(case.dispatches)
+    # The update's job runs only below, so the command itself has no end to report yet.
+    _settings_command(case, monkeypatch, capsys, "host", "update", "continue", "--expected-request",
+                      answer["request_id"], "--approve", answer["review"])
+    assert case.dispatches == runs + [answer["request_id"]]
+    assert git_update.healthy_done(case.run_job())
+    assert read_current_config(case.root, installation=case.installation)["fleets"]["web-app"]["fleet"] == manifest.read_text()
 
 
 def test_config_apply_requires_local_review_and_keeps_eof_undecided(tmp_path, monkeypatch, capsys):

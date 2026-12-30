@@ -286,6 +286,7 @@ def _left_running(rows, edit, rendered, root, *, approved):
 def _check_selection(record, rendered, current, candidate):
     """An approval covers one purpose and one published generation."""
     from .config_evidence import compare_settings, version_advice
+    from .local_files import changes
 
     intent, basis = record["update_intent"], record.get("publication_basis")
     if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
@@ -301,7 +302,8 @@ def _check_selection(record, rendered, current, candidate):
             raise UpdateError("a software update must keep the published settings and native enrollment. "
                               + version_advice(record["before"]))
         compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True,
-                         revision=record["before"])
+                         revision=record["before"],
+                         files=changes(basis.get("local_files"), rendered.effects.get("local_files")))
     elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
         raise UpdateError("a settings update must use this revision and the reviewed settings")
     check_publication_targets(rendered, current)
@@ -337,18 +339,25 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
     from .config_install import change_effect, outputs_put_right
     from .known_values import KNOWN_EFFORTS, is_known_model
+    from .local_files import changes as changed_files, for_review, why_left_out
 
     basis = record["publication_basis"]
+    files = basis.get("local_files"), rendered.effects.get("local_files")
+    if left_out := why_left_out(*files, rendered.data_root):
+        raise UpdateError(left_out)
+    found = changed_files(*files)
     comparison = compare_settings(basis["settings"], named_proof(rendered.effects["settings_proof"],
-                                                                 rendered.effects.get("settings_gaps", {})))
+                                                                 rendered.effects.get("settings_gaps", {})), files=found)
     if unknown := [key for key, value in comparison.items() if value == "unknown"]:
         raise UpdateError("cannot verify all settings for review: " + ", ".join(unknown))
     categories = [k for k, value in comparison.items() if value == "changed"]
     gaps = open_settings(rendered, basis)
     review = {"gaps": gaps} if gaps else {}
-    if basis.get("account_settings") != account_settings_digest(rendered, package):
+    if found.moved if found is not None else basis.get("account_settings") != account_settings_digest(rendered, package):
         review["hold"] = "account_review_required"
         categories.append(review["hold"])
+    elif found:
+        review["local_files"] = for_review(found)
     if outputs := outputs_put_right(rendered, current):
         review["outputs"] = outputs
     if rendered.effects["restart_notice"] != basis["restart_notice"]:

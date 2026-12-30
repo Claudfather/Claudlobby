@@ -1595,7 +1595,7 @@ def test_settings_refuse_an_unverifiable_mount_before_publication(staging_case):
     source.write_text(source.read_text().replace(
         "  manager:", "  plugins: {include_defaults: false}\n  manager:").replace(
         "primary-worker:\n", f"primary-worker:\n      mounts: {{files: '{parent}/reports'}}\n"))
-    with pytest.raises(ConfigInputChanged, match="mount destination"):
+    with pytest.raises(ConfigInputChanged, match="mount destination.*take the mount out.*config apply"):
         config_staging.render_git_configuration([paths], revision=staging_case.package.source_revision,
                                                 update_intent="settings")
     assert not (paths.bot_runtime("primary-worker") / "mounts/files").is_symlink()
@@ -1620,8 +1620,8 @@ def test_software_update_binds_mount_destination(staging_case, retarget):
     if link.is_symlink():
         alias.unlink()
         alias.symlink_to(second if retarget == "before" else case.root)
-        reason = "inputs changed" if retarget == "before" else "outputs unknown"
-        with pytest.raises(ConfigInputChanged, match=reason):
+        said = "Changed" if retarget == "before" else "take the mount out .*config apply. Left out"
+        with pytest.raises(ConfigInputChanged, match=f"local files changed.*{said}: .*/mounts/files -> {alias}"):
             _next_settings(case, current, record, previous)
         assert link.readlink() == alias
     else:
@@ -1674,10 +1674,10 @@ def test_software_update_after_mount_removal(staging_case, unexpected):
 
 
 @pytest.mark.parametrize("change, category", [
-    ("policy", "inputs changed"), ("mode", "inputs changed"),
+    ("policy", "local files changed.*stage-role.md"), ("mode", "local files changed.*stage-role.md"),
     ("switch", "switches changed"), ("withdrawn", "launch unknown"), ("notice", "restart notice"),
-    ("access", "inputs changed"), ("symlink", "declaration path"), ("new team", "omits local"),
-    ("sync", "input changed")])
+    ("access", "local files changed.*access.json"), ("access policy", "local files changed.*access.json"),
+    ("symlink", "declaration path"), ("new team", "omits local"), ("sync", "input changed")])
 def test_software_update_requires_equal_settings(staging_case, monkeypatch, change, category):
     case = staging_case
     previous, current, record = _published_settings(case)
@@ -1697,9 +1697,11 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
             flag.replace("acceptEdits", "plan") for flag in original(bot)])
     elif change == "notice":
         config.host_override_path().write_text("host:\n  jobs:\n    update-restart-notice: {enroll: false}\n")
-    elif change == "access":
+    elif change.startswith("access"):
         access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
-        access.write_text(json.dumps({**json.loads(access.read_bytes()), "pending": {"new": {}}}))
+        # What the team's file sets there goes back with every render.
+        ours = {"dmPolicy": "pairing"} if change == "access policy" else {"pending": {"new": {}}}
+        access.write_text(json.dumps({**json.loads(access.read_bytes()), **ours}))
     elif change == "symlink":
         paths.projects_yaml.symlink_to(_write(paths.root / "another", "projects: {}\n"))
     elif change == "new team":
@@ -1718,6 +1720,23 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
         _next_settings(case, current, record, previous)
     assert not previous.directory.exists()
     assert source.read_bytes() == pending + (b"# saved during render\n" if change == "sync" else b"")
+
+
+def test_a_changed_access_file_of_a_channel_can_be_approved(staging_case):
+    """The review doesn't also name it among the generated files that a yes puts right."""
+    from claudlobby.config_install import outputs_put_right
+
+    case, source = staging_case, staging_case.paths.fleet_yaml
+    source.write_text(source.read_text().replace("  manager:", "  plugins: {include_defaults: false}\n  manager:"))
+    previous, current, _record = _published_settings(case)
+    shutil.rmtree(previous.directory)
+    access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
+    access.write_text(json.dumps({**json.loads(access.read_bytes()), "pending": {"new": {}}}))
+    source.write_text(source.read_text().replace("primary-worker:\n", "primary-worker:\n      model: haiku\n"))
+    plan = config_staging.render_git_configuration([case.paths], revision=previous.revision, update_intent="settings")
+    changed = [_changes(plan)[path] for path in (access, case.paths.bot_runtime("primary-worker") / "bot.conf")]
+    assert all(change.after != _changes(previous)[Path(change.target)].after for change in changed)
+    assert [len(outputs_put_right(SimpleNamespace(changes=[change]), current)) for change in changed] == [0, 1]
 
 
 def test_software_update_takes_what_only_the_version_changes_in_the_generated_files(staging_case, monkeypatch):

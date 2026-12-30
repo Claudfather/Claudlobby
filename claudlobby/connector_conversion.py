@@ -31,22 +31,21 @@ from .active_config import read_current_config
 from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError
 from .config_staging import _render_configuration
 from .connector_lists import CannotRewrite, rewritten
-from .git_update import UpdateError, _named, _pending_files
+from .git_update import _STAGE_TIMEOUT, LISTS_UNTOLD, UpdateError, _named, _pending_files
 from .plain_words import visible
 
-#: How the reason begins when the comparison can't be made. ``claudlobby update`` tells its closing from others by it.
-UNTOLD = "nobody can tell whether one list, `connectors:`"
 _STAYS = "this computer stays on its version and gets no later updates, security fixes included"
 
 #: That command refuses while edits wait, and would send whoever has some back to ``claudlobby update``.
 _EDITS_FIRST = " Edits that are not published yet go in before it, with claudlobby config apply."
 
 
-def rewritten_files(store, record, package, fleet_paths, refused=lambda _was: False) -> dict:
+def rewritten_files(store, record, package, fleet_paths, as_it_was=lambda _was: None) -> dict:
     """Each settings file that this update rewrites, with its bytes now and then. ``record`` keeps why another one stays.
-    ``refused``: whether the update refuses the teams as they are anyway. Then nobody is asked anything first."""
+    ``as_it_was`` gets the teams as they are, and raises where the update refuses them anyway, before anybody is asked here."""
     record.pop("lists_kept", None)
-    record.pop("needs_yes", None)
+    if record.pop("needs_yes", None):  # of a run that was cut off; what refuses this one can be something else
+        store.save(record)
     if (any(record.get(own) for own in ("mission_edit", "addition_scope", "initialization_scope", "conversion_scope"))
             or record.get("update_intent") == "settings"
             or not (store.installation.source / "claudlobby/connector_conversion.py").is_file()):
@@ -78,13 +77,13 @@ def rewritten_files(store, record, package, fleet_paths, refused=lambda _was: Fa
     names = _named([os.path.relpath(path, store.root) for path in files])
     while True:
         try:
-            was, now = _both(fleet_paths, files, store.root, package, basis, refused)
+            was, now = _both(fleet_paths, files, store.root, package, basis, as_it_was)
         except _Before:
             return {}  # The update's own render refuses the teams as they are, and says why.
         except (ConfigInputChanged, LevelUnopened):
             raise
         except PlanError as exc:
-            raise UpdateError(f"{UNTOLD}, in {names} changes something for a bot. "
+            raise UpdateError(f"{LISTS_UNTOLD}, in {names} changes something for a bot. "
                               f"Until that can be told, {_STAYS}. The reason: " + " ".join(str(exc).split())) from None
         if basis:
             if was != now:
@@ -131,7 +130,7 @@ class _Before(PlanError):
     """The teams can't be rendered as they are."""
 
 
-def _both(fleet_paths, files, root, package, basis=None, refused=lambda _was: False) -> tuple[dict, dict]:
+def _both(fleet_paths, files, root, package, basis=None, check=lambda _was: None) -> tuple[dict, dict]:
     """What an update would write with the ``files`` as they are, and with them rewritten, out of the same other files.
     ``basis``: of a software update, which reads what is published."""
     def render(as_it_was):
@@ -146,8 +145,7 @@ def _both(fleet_paths, files, root, package, basis=None, refused=lambda _was: Fa
             raise
         except PlanError as exc:
             raise _Before(str(exc)) from exc
-        if refused(was):
-            raise _Before("the computer's own files changed")
+        check(was)
         now = render(False)
         if (all(was.inputs[path] == now.inputs[path] for path in was.inputs.keys() & now.inputs.keys())
                 and was.effects["switches"] == now.effects["switches"]):
@@ -207,7 +205,8 @@ def _agreed(store, record, files, names, was, now) -> bool:
                          "changes something for a bot. - is as it is now, + as it would be:", *map(visible, shown), "",
                          "With yes, the update writes this, keeps the old settings file beside the new one, and goes on.",
                          f"Without it, {_STAYS}, until you say yes.", "")
-            yes = terminal.ask("Type yes to go on: ") == "yes"
+            # It ends by itself before the updater would stop this stage, also when it is the second question there.
+            yes = terminal.ask("Type yes to go on: ", within=_STAGE_TIMEOUT / 3).lower() in ("y", "yes")
     except NoTerminal:
         why = (f"it puts one list, `connectors:`, into {names}, and that changes something for a bot. "
                "To see every change and answer, run claudlobby host update apply in a terminal on this computer. "
