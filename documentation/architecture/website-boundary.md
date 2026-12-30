@@ -351,8 +351,9 @@ new team, and `project` where the person names the team's first one. It is refus
 order. Its one card, `add_bot`, says who the bot is, what it may do and asks first, what another bot may do because of
 it, the first project if the team gets one, and every bot that restarts. On its yes the computer makes that project, dispatches
 one reviewed update (`bot_edit.py`) and answers `bot_joining` with its request ID. The team file gains what `bot add` writes for
-that bot (`bot_add.splice_bot`). A chief of staff that worked alone and the website team also get the rules for sharing the work:
-their file comes out as if the bot had been there from the start (`OneMore.grown`). What every bot may do is worked out for the card and again before anything stops: a difference that
+that bot (`bot_add.splice_bot`). A chief of staff or another bot that is made to lead, when it worked alone, and the website team
+also get the rules for sharing the work: their file comes out as if the bot had been there from the start (`OneMore.grown`). So
+does that of any other bot that worked alone, and there the new bot leads: only one that is made to lead can join it. What every bot may do is worked out for the card and again before anything stops: a difference that
 the card had no words for ends it. The `overview` read tells whether a team takes a bot, and where one that joins stands.
 
 ### Another lead from the workspace

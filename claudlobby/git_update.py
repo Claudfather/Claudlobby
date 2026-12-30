@@ -74,14 +74,16 @@ class MissionConflict(UpdateError):
 # bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`, and in
 # `restarts` the bots that its approval named; a record without them restarts every bot),
 # one more bot (`kind: bot`: its `name`, and in `shown` the one that people see; the team's whole `file` with it;
-# whether the team `grows` into one that shares the work, and the first `project` it gets with that, or none; and in
-# `rights` the digest of what everybody may do and is told), or another lead (`kind: lead`: the bot that leads from then
+# whether the team `grows` into one that shares the work, and the first `project` it gets with that, or none; in
+# `rights` the digest of what everybody may do and is told; and only where the new bot runs the team from then on, the one
+# that `was` alone until then, with its registered number), or another lead (`kind: lead`: the bot that leads from then
 # on and the one that `was` it, each with its registered number; the team's whole `file` with that; and `rights`).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
 _SETTINGS_EDIT = {"kind", "target", "fleet", "snapshot", "source", "proposed", "set", "authority", "review"}
 _BOT_EDIT = {"kind", "fleet", "name", "shown", "file", "grows", "project", "rights", "snapshot", "source", "proposed",
              "authority", "review"}
+_LED_EDIT = _BOT_EDIT | {"was", "was_uid"}
 _LEAD_EDIT = {"kind", "fleet", "lead", "lead_uid", "was", "was_uid", "file", "rights", "snapshot", "source", "proposed",
               "authority", "review"}
 # config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
@@ -121,9 +123,12 @@ def _valid_edit(edit):
     if type(edit) is not dict:
         return False
     if edit.get("kind") == "bot":
-        shape = set(edit) == _BOT_EDIT and type(edit["grows"]) is bool and (
-            edit["project"] is None or isinstance(edit["project"], str) and _PROJECT_NAME.fullmatch(edit["project"]) is not None)
+        led = "was" in edit
+        shape = set(edit) == (_LED_EDIT if led else _BOT_EDIT) and type(edit["grows"]) is bool and (
+            edit["project"] is None or isinstance(edit["project"], str) and _PROJECT_NAME.fullmatch(edit["project"]) is not None
+        ) and (not led or edit["grows"] and edit["was"] != edit["name"])
         digests, texts = ("source", "proposed", "rights", "snapshot", "review"), ("fleet", "name", "shown", "file", "authority")
+        texts += ("was", "was_uid") if led else ()
     elif edit.get("kind") == "lead":
         shape = set(edit) == _LEAD_EDIT and edit["lead"] != edit["was"]
         digests = ("source", "proposed", "rights", "snapshot", "review")

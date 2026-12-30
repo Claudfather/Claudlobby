@@ -331,7 +331,7 @@ svc_bot_first_use() (
 # put aside: a manager's session carries its own.
 svc_bot_fresh_handoff() (
     case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
-    unset RESUME_MAX_AGE_S SESSION_RESUME_COMMAND CLAUDE_CONFIG_DIR
+    unset RESUME_MAX_AGE_S SESSION_RESUME_COMMAND CLAUDE_CONFIG_DIR CLAUDE_CODE_PLUGIN_DIRS
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
     BOT_DIR="$1"
     load_bot_conf "$1" >/dev/null || return 3

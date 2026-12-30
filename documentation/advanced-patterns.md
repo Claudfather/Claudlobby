@@ -126,7 +126,7 @@ the same request, never by sending a replacement.
 
 ### Resume on a fresh start
 
-Resume needs no separate wiring in the common case. When a session starts fresh, `claudlobby/_runtime_scripts/start-bot.sh` submits the configured session-resume command as its own submission, ahead of the authored startup prompt, behind two gates: the handoff must be fresh (~24h, else clean-start) **and** the command must actually resolve. The command is configuration — `SESSION_RESUME_COMMAND`, set empty to disable — so a fleet running without a session plugin is not fed an unresolvable keystroke on every fresh start. When either gate closes, `start-bot.sh` logs `RESUME SKIP` with the reason and records the event `resume_skipped`, which `claudlobby event list` shows: `reason` is `too_old`, with the handoff's age and the limit in seconds (`age_s`, `limit_s`), or says why the command does not resolve. A bot without a saved handoff records nothing. The handoff is the one that the session before saved. A start that cannot find out within 30 seconds which file that is judges `.claude/session.md`, and `startup.log` says so. This does not depend on the bot's `STARTUP_PROMPT` carrying a resume instruction.
+Resume needs no separate wiring in the common case. When a session starts fresh, `claudlobby/_runtime_scripts/start-bot.sh` submits the configured session-resume command as its own submission, ahead of the authored startup prompt, behind two gates: the handoff must be fresh (~24h, else clean-start) **and** the command must actually resolve. The command is configuration — `SESSION_RESUME_COMMAND`, set empty to disable — so a fleet running without a session plugin is not fed an unresolvable keystroke on every fresh start. When either gate closes, `start-bot.sh` logs `RESUME SKIP` with the reason and records the event `resume_skipped`, which `claudlobby event list` shows: `reason` is `too_old`, with the handoff's age and the limit in seconds (`age_s`, `limit_s`), or says why the command does not resolve: `provider-absent:claudna` when that plugin is not installed, `plugin-off:claudna` when the bot's own settings turn it off. A bot without a saved handoff records nothing. The handoff is the one that the session before saved. A start that cannot find out within 30 seconds which file that is judges `.claude/session.md`, and `startup.log` says so. This does not depend on the bot's `STARTUP_PROMPT` carrying a resume instruction.
 
 `bot restart BOT --fresh` asks the same two gates while the old session still runs, and says what the new one will find: that it will be told to read the saved handoff and how old that is, or that it starts with nothing, and why. The line comes on stderr before the stop and again in the answer, where programs read it as `saved_handoff` (`read`, `too_old`, `no_command`, `none`, or `unknown` when it could not be checked) and `saved_handoff_age_s`. A bot that restarts itself gets it in the answer to its request.
 
@@ -217,8 +217,9 @@ only whether a receipt is on record. No filter goes by verdict or by queued
 proof: this read looks at those for the returned page only.
 
 Read reports with `claudlobby --json fleet reports list`, optionally filtering
-with `--bot`, `--status`, or `--since RFC3339_CUTOFF`. The cutoff must be a
-real RFC3339 instant with an offset, derived for the intended window. Inspect
+with `--bot`, `--status`, or `--since CUTOFF`. The cutoff is a real RFC3339
+instant with an offset, derived for the intended window, or a number of minutes,
+hours or days back from now, such as `24h`. Inspect
 `ok` and follow `data.next_cursor` with `--cursor` until null. An error or
 unreadable page is unknown, not zero reports. The manager can use `fleet inbox`
 for a concise view; an unfiltered `--unacknowledged` report page supplies a

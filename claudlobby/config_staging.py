@@ -298,6 +298,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
             "account_settings": account_settings_digest(previous, package), **({"gaps": gaps} if gaps else {})}
 
 
+@env_tiers.places_kept()
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
                           published_review=None, update_intent=None):
     """Render the managed Git candidate using final runtime paths."""

@@ -288,7 +288,7 @@ def notify_recording_degraded(
     return _send_channels(context, package, manager, message=message,
                           trusted_tiers=trusted_tiers, episode="recording_degraded",
                           at=at, component=component, request_id=request_id,
-                          timeout_per_channel=timeout_per_channel, runner=runner,
+                          pane_s=timeout_per_channel, chat_s=timeout_per_channel, runner=runner,
                           label="recording-alert")
 
 
@@ -296,7 +296,7 @@ def _send_channels(context: Context, package: PackageResources,
                    manager: TransportDestination, *, message: str,
                    trusted_tiers: Mapping[str, str], episode: str,
                    at: datetime, component: str, request_id: str,
-                   timeout_per_channel: float, runner=None,
+                   pane_s: float, chat_s: float, runner=None,
                    label: str = "fleet-notify",
                    channels: tuple[str, ...] = ("manager", "telegram")) -> RecordingAlertOutcome:
     """One exact, independent manager/Telegram carrier path for fleet alerts."""
@@ -332,7 +332,7 @@ def _send_channels(context: Context, package: PackageResources,
         if channel not in channels:
             outcomes.append(ChannelOutcome("unconfigured", None, "not_requested"))
             continue
-        deadline = time.monotonic() + timeout_per_channel
+        deadline = time.monotonic() + (pane_s if channel == "manager" else chat_s)
         fd, lock_state = _acquire_episode_lock(state, context.fleet.name, channel, deadline,
                                                 episode)
         if lock_state == "contended":
@@ -362,6 +362,12 @@ def _send_channels(context: Context, package: PackageResources,
     return RecordingAlertOutcome(*outcomes)
 
 
+# The manager's pane gets the time that an ordinary message gets there (message_transport.send): its text may have to
+# wait until another sender is done, and then goes in piece by piece. The chat is one request.
+_PANE_S = 30
+_CHAT_S = 8
+
+
 def send_fleet_notification(context: Context, package: PackageResources,
                             manager: TransportDestination, *, message: str,
                             event: str, request_id: str, at: datetime,
@@ -383,7 +389,7 @@ def send_fleet_notification(context: Context, package: PackageResources,
     return _send_channels(context, package, manager, message=message,
                           trusted_tiers=trusted_tiers, episode=episode, at=at,
                           component=event, request_id=request_id,
-                          timeout_per_channel=8, runner=runner, channels=channels)
+                          pane_s=_PANE_S, chat_s=_CHAT_S, runner=runner, channels=channels)
 
 
 def clear_recording_degraded(context: Context, package: PackageResources,

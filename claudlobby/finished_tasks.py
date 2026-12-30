@@ -135,8 +135,11 @@ def _review(task, team: str, uids: dict[str, str]) -> dict | None:
 
 def list_finished(conn: sqlite3.Connection, *, fleets: dict[str, str], since: str | None, state: str = "completed",
                   bot_uid: str | None = None, limit: int = PAGE, cursor: str | None = None,
-                  checkers: Callable[[], Mapping[str, Collection[str]]] = dict) -> FinishedPage:
+                  checkers: Callable[[], Mapping[str, Collection[str]]] = dict, window: str | None = None) -> FinishedPage:
     """The tasks of ``fleets`` (uid to name) that ended in ``state`` at or after ``since``, newest first.
+
+    ``window`` is how ``since`` was asked for when it was a time back from now, such as ``7d``. A cursor then holds it
+    too, so a page asked for with another window is refused.
 
     ``checkers`` gives the bots that check each team's work, by the team's name (``review_queries.checkers``). The
     records don't hold that. It is asked only when there is something to tell. The default knows of no team.
@@ -154,6 +157,8 @@ def list_finished(conn: sqlite3.Connection, *, fleets: dict[str, str], since: st
     # One team by its id, never all of them: a computer can have more than a cursor can hold.
     scope = {"query": "finished-v1", "fleet_uid": next(iter(fleets)) if len(fleets) == 1 else None,
              "state": state, "since": moment, "bot_uid": bot_uid, "limit": limit}
+    if window is not None:  # only then: a cursor made for a time with its zone stays as it was
+        scope["window"] = window
     after = _after(cursor, scope)
     ended = []
     for seq, event_id, at, task_id, fleet_uid in conn.execute(

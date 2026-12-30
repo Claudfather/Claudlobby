@@ -74,6 +74,8 @@ claudlobby canary down <ID>  # only the ID printed by up or list; up prints this
 claudlobby bot start <bot>  # start a declared bot through the lifecycle owner; one that waits at Claude's first-use screens is started again
 claudlobby bot start <bot> --adopt  # checkpoint and resume a ready orphan under supervision
 claudlobby fleet start  # enroll and start the selected fleet's bots; on Linux they come up together, also when this command is ended before they are up
+claudlobby fleet stop  # each bot finishes its step and stops, the lead last; fleet start brings them back; scheduled jobs go on
+claudlobby --json assignment reschedule ASSIGNMENT_ID --expected-by RFC3339|none --reason "…" --request-id UUID  # 7 quiet days past its deadline end an assignment (the task stays open); this moves it
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
 claudlobby --fleet F fleet pause --reason "…"  # hold the check-in beat until resume (a person or the fleet's manager); no bot is stopped, and other timers keep running (the health check, scheduled briefings, the audit sweep)
@@ -104,7 +106,7 @@ claudlobby --fleet F connector link github  # give the team a GitHub App of its 
 claudlobby --fleet F connector link github --existing  # give the team a GitHub App that exists: asks for its ID and key file, shows what GitHub says of it, saves on your yes and says the lines for fleet.yaml
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
-claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
+claudlobby fleet reports list [--since <RFC3339|30m|24h|7d>]  # the fleet's reports, from the plane
 claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # explicit report acknowledgement
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing

@@ -81,6 +81,10 @@ _GIVES = ("connectors", "account_connectors", "git_credentials", "github_app", "
           "dangerously_skip_permissions", "extra_flags", "agent_cli", "remote_control")
 
 
+#: What a card says of a bot that isn't kept from them, which only one that leads is not.
+MAY_RAISE = "Use administrator rights, where this account has them."
+
+
 #: How the first prompt of a bot that leads, or that is alone, began, whatever it and its team were called on the day it was
 #: made: with the names in it, and without. What follows ``_GOES_ON`` tells the one from the other.
 _BEGAN = re.compile(
@@ -118,13 +122,15 @@ class OneMore:
         """Its block of the team file: the one that it has in a team with several jobs from the start."""
         return _member(self.shipped, self.bot, self.seat, lead)
 
-    def grown(self, content: bytes, name: str, project: str | None, package, projects_directory: Path) -> bytes:
+    def grown(self, content: bytes, name: str, project: str | None, package, projects_directory: Path,
+              leads: bool = False) -> bytes:
         """The file of a team that has to be told how to share the work before this bot, called ``name``, can join it: the
-        website team as it is shipped, or a bot by itself. ``project`` is the name of its first one, or None.
+        website team as it is shipped, or a bot by itself. ``project`` is the name of its first one, or None. ``leads``: this
+        bot runs the team from then on.
 
         ``_remade`` says what stays."""
         def joined(choices, named):
-            return (replace(choices, bots=(*choices.bots, replace(self.bot, mark=name))),
+            return (replace(choices, bots=(*choices.bots, replace(self.bot, mark=name)), lead=name if leads else choices.lead),
                     Names(named.team, {**named.bots, name: name}, named.project or project))
         return _remade(content, self.shipped, package, projects_directory, joined)
 
@@ -146,19 +152,21 @@ class OneMore:
     def card(self, team, name: str, paths) -> dict:
         """What the card says about it, from the finished team: each line as on the card of a new team, and only while
         this bot's own settings hold it. That nothing is connected holds for a bot that gets nothing ``more``
-        (``gets_more``). ``nobody_checks`` and ``nobody_changes`` are about the whole team."""
-        bot, alone = team.bots[name], copy(team)
+        (``gets_more``). ``nobody_checks`` and ``nobody_changes`` are about the whole team. One that runs the team asks
+        first what the work of the others needs too, and may use administrator rights, which every other bot may not."""
+        bot, alone, leads = team.bots[name], copy(team), team.manager == name
         alone.bots = {name: bot}
         allow = {member: starter_team._rules(one, paths) for member, one in team.bots.items()}
 
         def check(rule):
             return starter_team.holds(rule, alone, paths, [allow[name]])
 
-        row = _row(bot, self.seat, allow[name][0], False, check)
+        row = _row(bot, self.seat, allow[name][0], leads, check)
         changes = row["does"] in _CHANGES
         members = {_does(one, allow[member][0]) for member, one in team.bots.items() if member != team.manager}
-        return {"bot": row, "can": _can(check, changes, True, "Write to the others and hand work on."),
-                "asks_first": _asks_first(check, changes),
+        raises = [MAY_RAISE] if leads and not set(WORKER_SUDO_DENY) & set(allow[name][1]) else []
+        return {"bot": row, "can": [*_can(check, changes, True, "Write to the others and hand work on."), *raises],
+                "asks_first": _asks_first(check, changes or leads and bool(members & _CHANGES)),
                 "connected": "No inbox, calendar, shop or account is connected for it.",
                 "nobody_checks": "checks" not in members, "nobody_changes": not members & _CHANGES}
 

@@ -34,6 +34,11 @@ def _run(snippet: str, *args: str) -> tuple[str, int]:
     return proc.stdout.strip(), proc.returncode
 
 
+def _enabled(plugin: str = "someplugin", **marketplaces) -> str:
+    """A bot's own settings, as the composer writes them: each plugin by its name and its marketplace."""
+    return json.dumps({"enabledPlugins": {f"{plugin}@{name}": on for name, on in marketplaces.items()}})
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -168,6 +173,22 @@ emit_fleet_event() { :; }
         assert (line in text) if line else "RESUME" not in text
         assert [(kind, fields["reason"], fields["handoff"]) for kind, fields in events] == (
             [("resume_skipped", reason, str(checkpoint))] if reason else [])
+
+    @pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+    def test_a_fresh_start_types_no_command_of_a_plugin_that_the_bot_has_off(self, tmp_path, on):
+        """The authored startup still goes in, and the record says why the handoff was not read."""
+        bot, account = tmp_path / "bot", tmp_path / "account"
+        (bot / ".claude").mkdir(parents=True)
+        (account / "plugins/cache/Claudfather/claudna").mkdir(parents=True)
+        (bot / ".claude/settings.local.json").write_text(_enabled("claudna", Claudfather=on))
+        checkpoint = bot / ".claude/session.md"
+        checkpoint.write_text(f"---\nlast_updated: {_iso(datetime.now(timezone.utc))}\n---\ncontext\n")
+        command = "/claudna:session resume --auto"
+        payloads, text, events = _startup_block(tmp_path, bot, account, mode="fresh", command=command)
+        assert payloads == ([command] if on else []) + ["set +H; Authored startup."]
+        assert ("[available; fresh session]" if on else "no resume command [plugin-off:claudna]") in text
+        assert events == ([] if on else [
+            ("resume_skipped", {"reason": "plugin-off:claudna", "handoff": str(checkpoint)})])
 
     @pytest.mark.parametrize("own, legacy, named, sent, line", [
         pytest.param("recent", "stale", True, True, "RESUME — injecting resume command [available; fresh session]",
@@ -332,6 +353,8 @@ class TestSessionResumeCapability:
     session its context silently, which is the failure this closes.
     """
 
+    _COMMAND = "/someplugin:session resume --auto"
+
     def _status(self, cmd: str, bot_dir: str = "", config_dir: str | None = None):
         pre = f'export CLAUDE_CONFIG_DIR="{config_dir}"; ' if config_dir else ""
         return _run(f'{pre}session_command_status "$2" "$3"', cmd, bot_dir)
@@ -373,6 +396,78 @@ class TestSessionResumeCapability:
         (bot / ".claude" / "skills" / "mysession").mkdir(parents=True)
         out, rc = self._status("/mysession", str(bot), config_dir=cfg)
         assert (out, rc) == ("available", 0)
+
+    @pytest.mark.parametrize("command, held, settings, answer", [
+        pytest.param(_COMMAND, "One", _enabled(One=False), ("plugin-off:someplugin", 1), id="off"),
+        pytest.param(_COMMAND, "One", _enabled(One=True), ("available", 0), id="on"),
+        pytest.param(_COMMAND, "", _enabled(One=False), ("provider-absent:someplugin", 1), id="no-folder"),
+        pytest.param(_COMMAND, "One", None, ("available", 0), id="no-settings-file"),
+        pytest.param(_COMMAND, "One", _enabled(One=False) + " {", ("available", 0), id="broken-settings-file"),
+        pytest.param(_COMMAND, "One", "{}", ("available", 0), id="no-plugin-named"),
+        pytest.param(_COMMAND, "One", _enabled(One=False).replace("some", "awesome"), ("available", 0),
+                     id="another-plugin-off"),
+        pytest.param(_COMMAND, "One", _enabled(One="false"), ("available", 0), id="no-clear-off"),
+        pytest.param(_COMMAND, "One Two", _enabled(One=False, Two=True), ("available", 0), id="one-of-two-on"),
+        pytest.param(_COMMAND, "One Two", _enabled(One=False, Two=False), ("plugin-off:someplugin", 1),
+                     id="two-off"),
+        pytest.param(_COMMAND, "One Two", _enabled(One=False), ("available", 0), id="one-of-two-not-named"),
+        pytest.param("/somebareskill --auto", "One", _enabled(One=False), ("unverifiable", 0), id="no-plugin"),
+    ])
+    def test_a_plugin_that_the_bots_own_settings_turn_off_is_not_there(
+            self, tmp_path, command, held, settings, answer):
+        """Its folder is in the profile, but this bot's session doesn't load it. The command names the plugin
+        alone, the settings its marketplace too: one that is on, or that they don't name, is enough."""
+        cfg = self._plugin_home(tmp_path, None)
+        for marketplace in held.split():
+            (Path(cfg) / "plugins/cache" / marketplace / "someplugin").mkdir(parents=True)
+        bot = tmp_path / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        if settings is not None:
+            (bot / ".claude/settings.local.json").write_text(settings)
+        assert self._status(command, str(bot), config_dir=cfg) == answer
+
+    @pytest.mark.parametrize("launch", [
+        "CLAUDE_FLAGS='--model made-up --plugin-dir /made/up/someplugin'",
+        "CLAUDE_FLAGS=--plugin-url=https://example.com/someplugin.zip",
+        "CLAUDE_FLAGS='--settings /made/up.json'",
+        "CLAUDE_CODE_PLUGIN_DIRS=/made/up/someplugin",
+    ], ids=["plugin-dir", "plugin-url", "settings", "plugin-dirs-variable"])
+    def test_a_launch_with_plugins_or_settings_of_its_own_is_not_judged_by_the_file(self, tmp_path, launch):
+        cfg = self._plugin_home(tmp_path, "someplugin")
+        bot = tmp_path / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        (bot / ".claude/settings.local.json").write_text(_enabled(SomeMarketplace=False))
+        out = _run(f'export CLAUDE_CONFIG_DIR="{cfg}"; {launch}; session_command_status "$2" "$3"',
+                   self._COMMAND, str(bot))
+        assert out == ("available", 0)
+
+    @pytest.mark.parametrize("where, text, answer", [
+        pytest.param("cfg/skills/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="skills-of-the-profile"),
+        pytest.param("bot/.claude/skills/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="skills-of-the-bot"),
+        pytest.param("cfg/plugins/synced/made-up/another/.claude-plugin/plugin.json", "{}", ("available", 0),
+                     id="synced"),
+        pytest.param("cfg/settings.json", '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "/made/up/another"}}',
+                     ("available", 0), id="settings-of-the-profile"),
+        pytest.param("cfg/settings.json", "{", ("available", 0), id="broken-settings-of-the-profile"),
+        pytest.param("bot/.claude/settings.json", '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "/made/up/another"}}',
+                     ("plugin-off:someplugin", 1), id="settings-of-the-bot"),
+        pytest.param("bot/.claude/skills/another/SKILL.md", "", ("plugin-off:someplugin", 1), id="a-plain-skill"),
+        pytest.param("cfg/settings.json", _enabled(SomeMarketplace=True), ("plugin-off:someplugin", 1),
+                     id="on-in-the-profile"),
+    ])
+    def test_a_plugin_that_can_come_from_another_place_is_not_judged_by_the_marketplaces_copy(
+            self, tmp_path, where, text, answer):
+        """While that copy is off, Claude Code loads one of the same name from there. Any plugin there is enough,
+        whatever its name. A folder that the bot's own settings name is none: Claude Code doesn't take it from them."""
+        cfg = self._plugin_home(tmp_path, "someplugin")
+        bot = tmp_path / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        (bot / ".claude/settings.local.json").write_text(_enabled(SomeMarketplace=False))
+        (tmp_path / where).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / where).write_text(text)
+        assert self._status(self._COMMAND, str(bot), config_dir=cfg) == answer
 
     def test_a_colon_in_a_later_argument_is_not_read_as_a_plugin(self, tmp_path):
         # Only the FIRST token can carry a plugin qualifier. Scanning the whole

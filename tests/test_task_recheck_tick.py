@@ -109,6 +109,7 @@ def timer(active, monkeypatch, capsys):  # noqa: F811
     root, _release = active
     monkeypatch.setattr(operation_context, "_local_operator_alias", lambda: "human:operator")
     monkeypatch.setattr(application_tasks, "_RECEIPT_WAIT_S", 0)
+    monkeypatch.setattr(message_operations, "_REPAIR_RECHECK_S", 0)
     recheck, strict = task_recheck.recheck, message_operations.send_committed_native_attempt
     monkeypatch.setattr(task_recheck, "recheck", lambda *a, **k: recheck(*a, **{**k, "max_age_h": 0}))
     run = SimpleNamespace(root=root, sent=[], looks=[])
