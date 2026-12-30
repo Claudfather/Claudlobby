@@ -761,6 +761,30 @@ def test_a_reply_without_a_request_id_makes_its_own_and_a_repeat_sends_nothing(a
     assert typed[0]["request_id"] == typed[1]["request_id"] != first["request_id"]
 
 
+@pytest.mark.parametrize("first, second", ((("--when-idle",), ()), ((), ("--when-idle",))), ids=("waits-first", "typed-first"))
+def test_the_same_reply_with_and_without_when_idle_is_one_message(active, monkeypatch, capsys, first, second):  # noqa: F811
+    root, host = active
+    calls = []
+    _native(monkeypatch, calls)
+    _generated(monkeypatch, root, host.installation)
+    asked = _call(capsys, root, "--to", "worker", "--text", "Are you free?",
+                  "--request-id", str(uuid4()), expected=5)["data"]["message_id"]
+    data = root / "runtime/bots/manager/data"
+    data.mkdir(parents=True, exist_ok=True)
+    for mark in (".observed", ".turn-open"):  # the recipient is at work
+        (data / mark).touch()
+    _generated(monkeypatch, root, host.installation, bot="worker")
+    before, typed = _facts(root)[0], len(calls)
+
+    code = 0 if first else 5  # waiting is an answer; a typed one has no receipt here, as no bot runs
+    one = _reply_call(capsys, root, asked, "--text", "Yes.", *first, expected=code)
+    two = _reply_call(capsys, root, asked, "--text", "Yes.", *second, expected=code)
+    assert one["request_id"] == two["request_id"] and one["data"]["message_id"] == two["data"]["message_id"]
+    assert one["data"]["delivery"] == two["data"]["delivery"] and (two["data"]["delivery"] == "held") is bool(first)
+    assert two["data"]["replayed"]
+    assert _facts(root)[0] == before + 1 and len(calls) == typed + (0 if first else 1), "one record, typed at most once"
+
+
 def test_bad_context_release_and_file_refuse_before_native(active, monkeypatch, capsys, tmp_path):  # noqa: F811
     root, host = active
     calls = []
