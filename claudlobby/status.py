@@ -30,7 +30,7 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
-from . import first_use, leave_alone, planned_restart, session_process, session_release, stop_request
+from . import first_use, leave_alone, planned_restart, screen_menu, session_process, session_release, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_queries import read_instructions
 from .task_state import TaskSnapshot
@@ -152,6 +152,8 @@ class BotStatus:
     restarting_since: str | None = None
     # a turn that needs a look (#2206), None for every other: {"state", "since", "error"} (_turn)
     turn: dict | None = None
+    # keepalive's last look at the screen of a bot whose session is up (screen_menu.py), None for every other
+    screen: screen_menu.Look | None = None
     # state "signed_out": when Claude first refused this bot's sign-in
     signed_out_since: str | None = None
     # state "first_use": the screen of Claude's that its window waits at (first_use.py)
@@ -171,6 +173,20 @@ class BotStatus:
     def service_undetermined(self) -> bool:
         """True when nothing ever answered, so up-or-down is not known."""
         return self.service_sub == _SVC_UNDETERMINED
+
+    @property
+    def at_a_menu(self) -> bool:
+        """A menu or a question waits on its screen, and no other line says so already."""
+        return self._screen_counts and self.screen.menu_since is not None
+
+    @property
+    def screen_unread(self) -> bool:
+        """Nobody read its screen lately, so whether a menu waits there is not known."""
+        return self._screen_counts and not self.screen.recent
+
+    @property
+    def _screen_counts(self) -> bool:
+        return self.screen is not None and self.state not in {"signed_out", "first_use"}
 
 
 def _current_service_observations(fleet, paths, bots):
@@ -733,6 +749,8 @@ def collect_fleet_status(
                 bs.state, bs.restarting_since = "restarting", update.get("started_at")
         if not bs.session_undetermined:  # a look that failed says nothing about the turn
             bs.turn = _turn(bs, bot_dir, verdicts.get(bot_id.lower(), {}), now)
+        if bs.tmux_alive:
+            bs.screen = screen_menu.last_look(bot_dir)
 
         if bs.state != "stopped":
             bs.stopping = stop_request.on_record(paths.root, bot_dir)
@@ -749,8 +767,8 @@ def collect_fleet_status(
 
 
 def _health_indicator(bs: BotStatus) -> str:
-    """Single-char health: o healthy, ~ stale, ! blocked, signed out of Claude or at its first-use screens, x down,
-    ? not known, - down on purpose: stopped (#2243), or restarting for an update."""
+    """Single-char health: o healthy, ~ stale, ! blocked, signed out of Claude, at its first-use screens or at a menu,
+    x down, ? not known, - down on purpose: stopped (#2243), or restarting for an update."""
     if bs.state in {"stopped", "restarting"}:
         return _dim("-")
     if bs.session_undetermined:
@@ -775,7 +793,7 @@ def _health_indicator(bs: BotStatus) -> str:
         ).total_seconds()
         if age > _HEARTBEAT_WARN_SECS:
             return _yellow("~")
-    if bs.state == "blocked" or bs.turn:
+    if bs.state == "blocked" or bs.turn or bs.at_a_menu:
         return _yellow("!")
     return _green("o")
 
@@ -1126,7 +1144,9 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
     turns = [bs for bs in statuses if bs.turn]
     unseen = [bs for bs in statuses if bs.session_undetermined]
     alone = [bs for bs in statuses if bs.left_alone]
-    if waiting or alone or turns or unseen:
+    menus = [bs for bs in statuses if bs.at_a_menu]
+    unread = [bs.name for bs in statuses if bs.screen_unread]
+    if waiting or alone or turns or unseen or menus or unread:
         lines.append("")
     for bs in waiting:
         lines.append(f"  {bs.name}: {_stopping_note(bs)}"
@@ -1135,6 +1155,11 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         bs.name, gone=not bs.tmux_alive and not bs.session_undetermined) for bs in alone]
     lines += [f"  {bs.name}: {_turn_note(bs.turn, now)}" for bs in turns]
     lines += [f"  {bs.name}: {_SILENT_NOTE}" for bs in unseen]
+    lines += [f"  {bs.name}: {_menu_note(bs, now, ' on its screen')}. Look at its screen and choose by the label, "
+              "not by the position; no message reaches it until then." for bs in menus]
+    if unread:
+        lines.append(f"  Screen not read in the last 5 minutes: {', '.join(unread)}. "
+                     "Whether a menu waits there is unknown.")
     if behind := [bs.name for bs in statuses if bs.release and bs.release.change == "newer"]:
         lines += ["", f"  A restart would move to a newer Claude Code: {', '.join(behind)}"]
 
@@ -1169,6 +1194,8 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         summary_parts.append(_yellow(f"{quiet} quiet in the middle of a turn"))
     if blocked:
         summary_parts.append(_yellow(f"{blocked} blocked"))
+    if menus:
+        summary_parts.append(_yellow(f"{len(menus)} waiting at a menu or a question"))
     if updating := sum(1 for bs in statuses if bs.state == "restarting"):
         summary_parts.append(f"{updating} restarting for an update")
     refused = sum(1 for bs in statuses if bs.state == "signed_out")
@@ -1196,6 +1223,12 @@ def _turn_note(turn: dict, now: datetime) -> str:
     if turn["state"] == "quiet":
         return f"in the middle of a turn, with no tool call for {ago}"
     return f"its last turn ended on an error ({turn['error']}) {ago} ago, and nothing has come after it"
+
+
+def _menu_note(bs: BotStatus, now: datetime, where: str = "") -> str:
+    """What waits on its screen, in words. Which menu or question it is, no record says."""
+    seen = int((now - datetime.fromisoformat(bs.screen.menu_since.replace("Z", "+00:00"))).total_seconds())
+    return f"a menu or a question{where} waits for an answer (seen for {_fmt_duration(max(0, seen))})"
 
 
 def _stopping_note(bs: BotStatus) -> str:
@@ -1243,6 +1276,10 @@ def format_bot_detail(bs: BotStatus) -> str:
                  f"({'its launcher has ended, the session goes on' if ended else bs.service_sub})")
     lines.append(f"  Tmux:       {_tmux_display(bs)}"
                  + (f" ({_SILENT_NOTE})" if bs.session_undetermined else ""))
+    if bs.at_a_menu:
+        lines.append(f"  Screen:     {_menu_note(bs, datetime.now(timezone.utc))}")
+    elif bs.screen_unread:
+        lines.append("  Screen:     not read in the last 5 minutes, so whether a menu waits there is unknown")
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
                  + (f" (plane unreachable: {bs.plane_unreachable})" if bs.plane_unreachable else ""))
 
@@ -1303,6 +1340,13 @@ def left_alone_facts(bs: BotStatus) -> dict:
                                     "set_at": note.since}}
 
 
+def screen_facts(bs: BotStatus) -> dict:
+    """What keepalive's looks at its screen say, for the same two. A null ``menu`` means that none was seen on two looks
+    in a row up to ``screen_read_at``, and nothing at all where that is null or over 5 minutes old."""
+    look = bs.screen or screen_menu.Look()
+    return {"menu": look.menu_since and {"since": look.menu_since}, "screen_read_at": look.read_at}
+
+
 def format_json(statuses: list[BotStatus], fleet_name: str,
                 switch_states: list | None = None) -> str:
     """JSON output for scripting."""
@@ -1360,6 +1404,7 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "restarting_since": bs.restarting_since,
                 # null unless the turn needs a look: `state` is "quiet", "failed" or "cut_off"
                 "turn": bs.turn,
+                **screen_facts(bs),
                 **stopping_facts(bs),
                 **left_alone_facts(bs),
                 # null unless state is "signed_out"

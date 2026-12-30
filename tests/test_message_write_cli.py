@@ -10,13 +10,13 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import (application_messages, application_tasks, assignment_delivery, context, message_operations,
-                        message_transport, operation_context, task_operations)
+from claudlobby import (application_messages, application_tasks, assignment_delivery, context, handover_history,
+                        message_operations, message_transport, operation_context, task_operations)
 from claudlobby.__main__ import main
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
-from claudlobby.plane.ids import mint_msg_id
+from claudlobby.plane.ids import derive_session_uid, mint_msg_id
 from claudlobby.plane.registries import cap_for
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — short private committed runtime root
@@ -651,7 +651,12 @@ def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(acti
     receipt = root / "state/requests" / ids["fleet_uid"] / f"{request_receipts.opening_request_id(ids['fleet_uid'])}.json"
     receipt.unlink()
     before = _facts(root)
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
     opened = _open_call(capsys, root, "--text", text, expected=0)["data"]
+    with sqlite3.connect(db_file(root)) as conn:
+        assert conn.execute("SELECT sender_session_uid FROM communications WHERE msg_id=?",
+                            (opened["message_id"],)).fetchone() == (derive_session_uid(session),)
     assert opened["destination"] == {"uid": person["uid"], "alias": person["alias"]}
     assert opened["sender"]["alias"] == "bot:example/manager" and opened["recording"] == "committed"
     assert (opened["transport"], opened["delivery"]) == ("not_requested", "not_requested")
@@ -984,17 +989,26 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
     _generated(monkeypatch, root, host.installation)
     second = _delivery_call(capsys, root, *review_request, expected=5)["data"]
     assert second["destination"]["uid"] == ctx.bots["reviewer"].uid
+    assert "history" not in first["data"]
+    assert second["history"]["note"] == "the task's history went along: 1 earlier report"
     confirm("reviewer")
-    assert _delivery_call(capsys, root, *review_request, expected=0)["data"]["delivery"] == "received"
+    received = _delivery_call(capsys, root, *review_request, expected=0)["data"]
+    assert received["delivery"] == "received" and received["history"]["state"] == "as_first_recorded"
+    assert main(["--root", str(root), "assignment", "deliver", *review_request]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "the message is the one first recorded, with the task's history."]
 
+    review_as_typed = submitted[1][2].split("\n\n", 1)[1]
+    assert review_as_typed.startswith(f"{review}\n\n{handover_history.HEADING}\n")
+    assert 'worker, progress: "Implementation ready for review"\nMore: ' in review_as_typed
     assert [(msg_id, envelope.split("\n\n", 1)[1]) for _, msg_id, envelope, _, _ in submitted] == [
-        (first["data"]["message_id"], implement), (second["message_id"], review),
+        (first["data"]["message_id"], implement), (second["message_id"], review_as_typed),
     ]
     with sqlite3.connect(db_file(root)) as conn:
         assert conn.execute("SELECT work_item_id, assignment_id, sender_uid, recipient_uid, body "
                             "FROM communications WHERE message_class='task_request' ORDER BY ingest_seq").fetchall() == [
             (task.task_id, implementation.assignment_id, ctx.caller.uid, ctx.bots["worker"].uid, implement),
-            (task.task_id, review_id, ctx.caller.uid, ctx.bots["reviewer"].uid, review),
+            (task.task_id, review_id, ctx.caller.uid, ctx.bots["reviewer"].uid, review_as_typed),
         ]
 
 
@@ -1200,10 +1214,35 @@ def test_git_assignment_delivery_preserves_unknown_without_resend(active, monkey
         return real(*args, transport=transport, **kwargs)
     monkeypatch.setattr(assignment_delivery, "deliver", injected)
     argv = (assigned.assignment_id, "--file", str(body), "--request-id", str(uuid4()))
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
     first = _delivery_call(capsys, root, *argv, expected=5)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
     replay = _delivery_call(capsys, root, *argv, expected=5)
+    with sqlite3.connect(db_file(root)) as conn:
+        assert conn.execute("SELECT sender_session_uid FROM communications WHERE assignment_id=?",
+                            (assigned.assignment_id,)).fetchall() == [(derive_session_uid(session),)]
     assert first["release_id"] is None
     assert first["data"]["source_revision"] == package.source_revision
     assert first["data"]["config_fingerprint"] == snapshot["fingerprint"]
     assert replay["data"]["message_id"] == first["data"]["message_id"]
     assert replay["data"]["replayed"] and len(calls) == 1
+
+
+def test_reports_submit_cli_records_session_and_replays_after_clear(active, monkeypatch, capsys):
+    root, host = active
+    _generated(monkeypatch, root, host.installation, bot="worker")
+    calls = []
+    _native(monkeypatch, calls, operation="send_unlinked_report")
+    args = ["--root", str(root), "--json", "fleet", "reports", "submit", "--status", "progress",
+            "--summary", "Session CLI canary", "--request-id", str(uuid4())]
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    assert main(args) == 5
+    assert not json.loads(capsys.readouterr().out)["data"]["replayed"]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
+    assert main(args) == 5
+    assert json.loads(capsys.readouterr().out)["data"]["replayed"]
+    assert len(calls) == 1
+    with sqlite3.connect(db_file(root)) as conn:
+        assert conn.execute("SELECT sender_session_uid FROM communications").fetchone()[0] == derive_session_uid(session)

@@ -217,7 +217,8 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
         sibling = rendered_runtime / ("manager" if bot == "worker" else "worker")
         for disposition in DISPOSITIONS:
             rules = unique_strings(oracle[disposition], "expected permissions." + disposition)
-            wanted = {rule.replace("{sibling_dir}", str(sibling)) for rule in rules}
+            wanted = {rule.replace("{sibling_dir}", str(sibling)).replace("{data_root}", host_paths["data_root"])
+                      for rule in rules}
             if disposition == "ask" and not wanted and disposition not in permissions:
                 actual = set()
             else:

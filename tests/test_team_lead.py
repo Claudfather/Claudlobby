@@ -17,13 +17,14 @@ import yaml
 from claudlobby import application_messages, composer, context, git_update, lead_edit, message_operations
 from claudlobby import git_projects as gp
 from claudlobby import update_operation as operation
+from claudlobby.bot_left import left_rules
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import MissionConflict, apply_or_continue, read_update
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
-from claudlobby.planned_restart import new_lead
+from claudlobby.planned_restart import called, led_until_now, new_lead, worked_alone
 from claudlobby.plane import sampler, team_answer, team_lead, team_projects, team_running
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.runtime_admission import RuntimeIdentity
@@ -310,13 +311,15 @@ def test_another_bot_leads_on_one_card(leads):
         "CLAUDE.md", "bot.conf"}
     after = {name: _rules(leads, name) for name in before}
     assert after["rhea"] == before["rhea"]
+    assert all(set(left_rules(leads.computer.root)) <= set(rules[name][1]) for rules in (before, after) for name in rules)
     assert {MERGE_RULE in after[name][0]: name for name in ("dee", "zoe")} == {False: "dee", True: "zoe"}
     # What each of the two reads first; the other lines come from the restart as for every change.
     assert leads.lines == [
         ("zoe", "You run this team now. Before that it was dee. Open tasks: 0. Your team restarted for a change of who runs a team "
                 "and is back. Carry on with your work."),
-        ("dee", "zoe runs this team now. Hand it what you can't finish. If you asked for an approval as the lead and didn't use it, "
-                "zoe has to ask for it anew.")]
+        ("dee", "From now on Zo\u00eb (zoe) runs this team. Hand it what you can't finish. If you asked for an approval as the lead and didn't use it, "
+                "zoe has to ask for it anew. If your person asks you for new work, a review or an approval, tell them at once that zoe "
+                "runs the team now and is the one to ask. Don't pass the request on: zoe can't take it from you.")]
 
     # And back: the same file and the same rules as before.
     leads.refuses("already_set", "zoe")
@@ -802,9 +805,24 @@ def test_open_work_that_cannot_be_read_refuses(team, monkeypatch):
     ({"all": 0, "lead": 0, "was": 0}, "You run this team now. Before that it was kay. Open tasks: 0."),
     ({"all": 2, "lead": 0, "was": 0}, "You run this team now. Before that it was kay. Open tasks: 2."),
     ({"all": 3, "lead": 1, "was": 1}, "You run this team now. Before that it was kay. Open tasks: 3, of them 1 with kay and 1 with "
-                                      "you. Hand on what you can't finish.")])
+                                      "you. Hand on what you can't finish. Before you ask your person about a task that kay has, "
+                                      "read what kay reports or ask kay: the record can be older than the work."),
+    ({"all": 3, "lead": 2, "was": 0}, "You run this team now. Before that it was kay. Open tasks: 3, of them 2 with you. Hand on what "
+                                      "you can't finish.")])
 def test_what_the_new_lead_reads_first(work, words):
     assert new_lead("kay", work) == words
+    assert new_lead("kay", work, "Kay-O (kay)") == words.replace("it was kay.", "it was Kay-O (kay).")
+
+
+@pytest.mark.parametrize("typed,said", [
+    (None, "zoe"), ("Zoe", "zoe"), ("Zoë", "Zoë (zoe)"), ("Zoe O'Hara Jr.", "Zoe O'Hara Jr. (zoe)"), ("`Zoe`\n*now*", "Zoe now (zoe)"), ("/clear", "/clear (zoe)")])
+def test_a_bot_is_called_as_people_call_it_with_its_short_name(typed, said):
+    team = SimpleNamespace(bots={"zoe": SimpleNamespace(display_name=typed)})
+    assert called(team, "zoe") == said
+    for says in (led_until_now, worked_alone):
+        # The line is typed into the bot's window: a name at its start could be a command there.
+        assert says("zoe", said) == says("zoe").replace("From now on zoe runs", f"From now on {said} runs")
+        assert says("zoe", said).startswith(f"From now on {said} runs this team")
 
 
 # --- the start frame --------------------------------------------------------------------------------
@@ -830,4 +848,4 @@ def test_the_longest_card_fits_one_line():
     ({"fleet": "../shop", "lead": "zoe"}, False), ({"fleet": TEAM, "lead": "../zoe"}, False), ({"fleet": TEAM, "lead": ""}, False),
     ({"fleet": TEAM, "lead": None}, False), ({"fleet": TEAM, "lead": ["zoe"]}, False), ({"fleet": TEAM, "lead": "x" * 65}, False), (True, False)])
 def test_the_start_names_one_team_and_one_bot(value, right):
-    assert owner_stdio._lead_intent(value) is right
+    assert owner_stdio._names(value, "lead") is right

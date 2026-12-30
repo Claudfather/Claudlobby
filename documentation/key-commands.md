@@ -107,6 +107,8 @@ claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
 claudlobby fleet reports list [--since <RFC3339|30m|24h|7d>]  # the fleet's reports, from the plane
 claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # explicit report acknowledgement
+claudlobby fleet recap [--since <RFC3339|30m|24h|7d>]  # what the team finished, what is blocked and what is open; 7d without --since
+claudlobby task list --match "WORDS"  # where did we decide that: the tasks that hold every word in their title, request, reports, questions or reasons, newest task first; answers to questions, comments, delivered instructions, and the reasons of a move or a permission, are not searched
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
@@ -117,8 +119,11 @@ claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a 
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
 claudlobby message send --to BOT --to BOT --text TEXT --request-id UUID  # bots only: the same text to up to 10 bots of one team, a message of its own for each
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
-claudlobby workstream list  # the fleet's workstream registry
-claudlobby workstream show ID  # one workstream
+claudlobby workstream list  # the fleet's workstream registry, with titles
+claudlobby workstream show ID  # how far a goal is: what waits for a person, then each task with who has it and its pull requests; GitHub is asked whether those are merged, for 10 seconds at most
+claudlobby workstream show ID --all  # every ended task too, not only the newest 10
+claudlobby workstream open --plan DIR  # a plan's folder, as /claudna:forge writes it, becomes a goal with one task for each slice; the goal and its slices are shown first, and a yes at the terminal records them
+claudlobby --json workstream open --plan DIR --as-shown CODE --request-id UUID  # without a terminal: records what the call without --as-shown and --request-id showed
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
@@ -127,8 +132,9 @@ claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are n
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal
 claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human; it waits until answered, taken back or the task ends (at most 10 on a task)
-claudlobby --fleet F task question answer QUESTION_ID --text "…" --request-id UUID  # a person's answer, at this computer's terminal; the bot that asked is told
+claudlobby --fleet F task question answer QUESTION_ID --text "…"  # a person's answer, at this computer's terminal; the bot that asked is told
 claudlobby --fleet F task question show QUESTION_ID  # the question and its answer; `fleet inbox` lists the IDs
+claudlobby --fleet F task feedback TASK_ID --text "…"  # a person's comment on a task, also one that has ended; the team's lead is told and decides what comes next
 claudlobby --json task question withdraw QUESTION_ID --request-id UUID  # the bot that asked, or the lead, takes it back
 claudlobby --json task nudge TASK_ID --reason TEXT --request-id UUID  # record a nudge and notify the fleet manager
 claudlobby --json task move TASK_ID --workstream ID --reason TEXT --request-id UUID  # move open work into another open workstream
@@ -151,7 +157,7 @@ The note is for one session. It is over at its end, when somebody takes it away 
 
 It does not hold everything back:
 
-- **A host update restarts the bot**, as every other one, and the note is over then.
+- **A host update restarts the bot** if it runs, as every other one, and the note is over then. `update` and `host update apply` [name each such note](fleet-update-lifecycle.md#notes-an-update-ends) before any bot is stopped.
 - **A stop of the whole team on the website stops it too,** and takes the note away.
 - **Alerts go on.** When its session is gone or its service is down, the alert says that the bot is left alone and until when.
 - **Messages still reach the bot,** and Claude Code still compacts a full conversation by itself.
@@ -353,6 +359,30 @@ already, the option is refused.
 When another bot leads the team by the time the wait is over, a message still goes to the bot it names, and instructions still
 go in while their assignment is that bot's. The bot that led before can't give new ones, nor repeat the command of those that
 wait; `request show` tells how they stand.
+
+When a bot takes over a task that another assignment held before, the first `assignment deliver` of the new assignment brings
+it the task's history too. It stands under your words, under a heading that says that it comes from the record: the title,
+the first request, the reason of the hand-over when one is recorded, and what earlier holders reported, the newest first,
+each with its time, its bot, its kind and its links. It holds only what was on record before the new assignment, and only
+what `task show` and `fleet reports list` show. A quote sign inside a recorded text is written as '. It is at most 2,000
+characters long: a request over 700 characters and a report over 400 are cut, a web link is whole or left out, any other link
+is left out, and the oldest reports are left out first. Its last line counts the reports and links that are missing and names
+the command that shows the task.
+
+Your words are never cut for it. Where they leave no room, one line with that command goes along, or nothing when even that
+does not fit; and when the history can't be read, the instructions go in with one line that says so. One more line of the
+answer says how much went along, and `--json` has the same under `history`. Later deliveries of the same assignment bring none,
+unless nothing was typed before. A repeat with the same request UUID sends the text as it was first recorded.
+
+The lead can send vault notes along. `assignment deliver ... --notes "two to four words"` searches the vault set for the
+lead's bot with `claudron lookup` and puts the title and date of at most three notes under the instructions, under a line
+that says that they are material to look up, not instructions; no text of a note goes along. The date is the note's
+`updated`, else `created`. With `--show-notes` in place of `--text` or `--file`, the command only shows those lines: nothing
+is recorded or sent, and no request ID is needed. A delivery goes out without the lines when there is no vault or no
+Claudron, when the search finds nothing, fails or takes more than ten seconds, and when the instructions leave no room; one
+line of the answer says which, and `--json` has it under `notes`. Without `--notes` nothing is searched. A repeat with the
+same request UUID and the same words sends what was first recorded. Where a team keeps no message texts, it searches again
+and sends only the very same lines, else nothing.
 
 After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
 `projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch

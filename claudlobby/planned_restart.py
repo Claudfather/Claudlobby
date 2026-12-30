@@ -97,6 +97,17 @@ def held_by_update(bot_dir: Path, root: Path) -> bool:
     return active(bot_dir, root) is not None or holding(bot_dir, root)
 
 
+def taking_off(root: Path, fleet: str) -> str | None:
+    """The bot that a change which isn't through yet takes off this team, else None. Until then the team stays down: a bot
+    that started now could still have the files or the rules of before. None too where the record can't be read, and once the
+    change gave up before its first stop (``waited_out``): nothing was changed, whether or not the record is closed yet."""
+    record = _running_update(root)
+    edit, over = record.get("mission_edit"), record.get("mission_refused") or record.get("waited_out")
+    if not isinstance(edit, dict) or over or (edit.get("kind"), edit.get("fleet")) != ("off", fleet):
+        return None
+    return str(edit.get("bot"))
+
+
 def describe(bot: str) -> str:
     return f"{bot} is restarting for an update and will be back on its own"
 
@@ -169,17 +180,19 @@ def held_message_ids(root: Path) -> set[str]:
 
 
 def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_message_id: str | None, body: str,
-                 assignment_id: str | None = None) -> dict:
+                 assignment_id: str | None = None, notes: str | None = None) -> dict:
     """What redelivery needs. The frozen parties come back from the request itself; the
     text is kept only where the fleet keeps message bodies (the caller checks).
-    ``assignment_id`` names the assignment whose instructions these are."""
+    ``assignment_id`` names the assignment whose instructions these are, ``notes`` the words that were searched for
+    vault notes to go with them."""
     return {"request_id": request_id, "message_id": message_id, "kind": kind, "parent_message_id": parent_message_id, "body": body,
             "fleet_uid": route.selected_fleet_uid, "selected_fleet": route.selected.fleet.name,
             "sender_fleet": route.origin.fleet.name if route.origin is not None else None,
             "sender_bot": route.origin.bot_id if route.origin is not None else None,
             "human_alias": route.caller.alias if route.origin is None else None,
             "recipient": route.peer.alias, "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            **({} if assignment_id is None else {"assignment_id": assignment_id})}
+            **({} if assignment_id is None else {"assignment_id": assignment_id}),
+            **({} if notes is None else {"notes": notes})}
 
 
 def held_record(route, *, marker: dict, **message) -> dict:
@@ -245,6 +258,7 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
 #: the computer reads it too.
 _CHANGES = {"projects": ("projects change", "A projects change", "the projects change"),
             "settings": ("team change", "A change of a team", "a change of a team"),
+            "off": ("bot change", "A change of a team's bots", "a change of a team's bots"),
             "lead": ("lead change", "A change of who runs a team", "a change of who runs a team")}
 _SAID = {reason: words for reason, *words in _CHANGES.values()}
 
@@ -281,40 +295,63 @@ def lead_warning(*, reason: str, off: bool = False, bots=None, lead: str = "") -
     return text
 
 
-def new_lead(was: str, work: dict | None) -> str:
+def called(team, bot: str) -> str:
+    """A bot of ``team`` as another one reads it: by the name that people typed, with the short one that commands take, or by
+    the short one alone where that says the same."""
+    from .composer import _plain_name
+    shown = _plain_name(team.bots[bot].display_name)
+    return f"{shown} ({bot})" if shown and shown.casefold() != bot.casefold() else bot
+
+
+def _ask_it_first(was: str) -> str:
+    """The record of a task has what was last reported, and the person may have answered since."""
+    return (f" Before you ask your person about a task that {was} has, read what {was} reports or ask {was}: the record can be "
+            "older than the work.")
+
+
+def new_lead(was: str, work: dict | None, shown: str | None = None) -> str:
     """What the bot reads that runs its team from now on, before the line about the restart. ``work`` is how much is open
-    (``lead_edit.open_work``), None when that can't be told."""
-    text = f"You run this team now. Before that it was {was}."
+    (``lead_edit.open_work``), None when that can't be told. ``shown`` is ``was`` as ``called`` has it."""
+    text = f"You run this team now. Before that it was {shown or was}."
     if work is None:
         return text
     with_whom = [f"{work[key]} with {name}" for key, name in (("was", was), ("lead", "you")) if work[key]]
     text += f" Open tasks: {work['all']}" + (f", of them {' and '.join(with_whom)}." if with_whom else ".")
-    return text + (" Hand on what you can't finish." if with_whom else "")
+    if with_whom:
+        text += " Hand on what you can't finish."
+    return text + (_ask_it_first(was) if work["was"] else "")
 
 
-def led_until_now(lead: str) -> str:
-    """What the bot reads that ran the team until now. A request of its own that is open now can't be used any more."""
-    return (f"{lead} runs this team now. Hand it what you can't finish. If you asked for an approval as the lead and didn't "
-            f"use it, {lead} has to ask for it anew.")
+def _send_to(lead: str) -> str:
+    """A lead takes work from the person alone, so a request that another bot passes on to it would lie there."""
+    return (f" If your person asks you for new work, a review or an approval, tell them at once that {lead} runs the team now "
+            f"and is the one to ask. Don't pass the request on: {lead} can't take it from you.")
 
 
-def first_lead(was: str, work: dict | None) -> str:
+def led_until_now(lead: str, shown: str | None = None) -> str:
+    """What the bot reads that ran the team until now. A request of its own that is open now can't be used any more.
+    ``shown`` is ``lead`` as ``called`` has it. It never begins the line: typed into a window, a name could be a command."""
+    return (f"From now on {shown or lead} runs this team. Hand it what you can't finish. If you asked for an approval as the "
+            f"lead and didn't use it, {lead} has to ask for it anew.{_send_to(lead)}")
+
+
+def first_lead(was: str, work: dict | None, shown: str | None = None) -> str:
     """``new_lead`` for one that joined a bot which worked alone until now. That one keeps its tasks, and only the lead can
     close them."""
-    text = f"You run this team now. Until now {was} worked alone."
+    text = f"You run this team now. Until now {shown or was} worked alone."
     if work is None:
         return text
     if not work["was"]:
         return f"{text} Open tasks: {work['all']}."
     return (f"{text} Open tasks: {work['all']}, of them {work['was']} with {was}, which goes on with "
-            f"{'it' if work['was'] == 1 else 'them'} and reports to you. You close them.")
+            f"{'it' if work['was'] == 1 else 'them'} and reports to you. You close them.{_ask_it_first(was)}")
 
 
-def worked_alone(lead: str) -> str:
-    """What the bot reads that worked alone until now."""
-    return (f"{lead} runs this team now and gives you your work. Go on with the tasks that you have, and report to {lead}, "
-            f"who closes them. If you were given an approval to put a change into the project, or for a task that isn't yours, "
-            f"and didn't use it, {lead} has to ask for it anew.")
+def worked_alone(lead: str, shown: str | None = None) -> str:
+    """What the bot reads that worked alone until now. No name begins the line, as in ``led_until_now``."""
+    return (f"From now on {shown or lead} runs this team and gives you your work. Go on with the tasks that you have, and report "
+            f"to {lead}, who closes them. If you were given an approval to put a change into the project, or for a task that isn't yours, "
+            f"and didn't use it, {lead} has to ask for it anew.{_send_to(lead)}")
 
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "", bots=None, lead: str = "") -> str:

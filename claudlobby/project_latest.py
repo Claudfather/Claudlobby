@@ -87,38 +87,46 @@ def last_recorded(root: Path) -> int:
         raise git_projects.ProjectGitError("unavailable", "Claudlobby's record of merges can't be read") from None
 
 
-def _merges(root: Path, name: str, after: int) -> list[tuple[str, str]]:
-    """Every (before, after) of the project's `main` that was merged after a yes, and recorded later than *after*."""
-    from .plane.db import connect_ro, db_file
+def recorded_merges(conn, root: Path, *, after: int, wanted) -> list[dict]:
+    """What `claudlobby project merge` put on record of each merge into the `main` of a project that is kept here:
+    those that were recorded later than *after* and are ``wanted``, oldest first."""
     from .request_facts import reconcile_facts
     from .request_queries import RequestQueryError, _read_receipt
     from .task_state import TASK_EMITTER
 
     merges = []
+    rows = conn.execute("SELECT * FROM events WHERE kind='system' AND emitter=? AND event='project_merged' "
+                        "AND detail_truncated=0 AND ingest_seq>? ORDER BY ingest_seq", (TASK_EMITTER, after)).fetchall()
+    for row in rows:
+        try:
+            data = json.loads(row["detail"])
+            if not wanted(data):
+                continue
+            # Only a merge with its own receipt counts.
+            receipt = _read_receipt(root, row["fleet_uid"], data["operation_request_id"])
+            facts = receipt.intent.stages[0].facts
+            if (receipt.intent.operation == "project.merge" and receipt.intent.host_uid == row["host_uid"]
+                    and [fact.event_id for fact in facts] == [row["event_id"]]
+                    and reconcile_facts(conn, facts).status == "committed"):
+                merges.append(data)
+        except (KeyError, TypeError, ValueError, IndexError, RequestQueryError):
+            continue
+    return merges
+
+
+def _merges(root: Path, name: str, after: int) -> list[tuple[str, str]]:
+    """Every (before, after) of the project's `main` that was merged after a yes, and recorded later than *after*."""
+    from .plane.db import connect_ro, db_file
+
     try:
         with closing(connect_ro(db_file(root))) as conn:
-            rows = conn.execute("SELECT * FROM events WHERE kind='system' AND emitter=? AND event='project_merged' "
-                                "AND detail_truncated=0 AND ingest_seq>? ORDER BY ingest_seq",
-                                (TASK_EMITTER, after)).fetchall()
-            for row in rows:
-                try:
-                    data = json.loads(row["detail"])
-                    if data["project"] != name:
-                        continue
-                    # Only a merge with its own receipt counts.
-                    receipt = _read_receipt(root, row["fleet_uid"], data["operation_request_id"])
-                    facts = receipt.intent.stages[0].facts
-                    if (receipt.intent.operation == "project.merge" and receipt.intent.host_uid == row["host_uid"]
-                            and [fact.event_id for fact in facts] == [row["event_id"]]
-                            and reconcile_facts(conn, facts).status == "committed"):
-                        merges.append((data["before"], data["after"]))
-                except (KeyError, TypeError, ValueError, IndexError, RequestQueryError):
-                    continue
+            return [(merge["before"], merge["after"])
+                    for merge in recorded_merges(conn, root, after=after, wanted=lambda merge: (
+                        merge["project"] == name and {"before", "after"} <= merge.keys()))]
     except FileNotFoundError:
-        pass  # no team has ever merged anything here
+        return []  # no team has ever merged anything here
     except (OSError, sqlite3.Error):
         raise git_projects.ProjectGitError("unavailable", "Claudlobby's record of merges can't be read") from None
-    return merges
 
 
 def approved(root: Path, name: str, facts: dict) -> list[str]:

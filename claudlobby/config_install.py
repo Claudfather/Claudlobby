@@ -250,7 +250,7 @@ def _prepare_rows(plan, changes):
     shared = _shared_outputs(plan)
     staged = {path.name for path in (plan.directory / "files").iterdir()}
     reserved = [plan.data_root / "state" / name
-                for name in ("activations", "config-plans", "releases", "plane", "owner", "update-work")
+                for name in ("activations", "config-plans", "releases", "plane", "owner", "update-work", "left")
                 ] + [plan.data_root / "state/update.json", plan.data_root / "state/config.json"]
     for change in changes:
         target = Path(change.target)
@@ -632,6 +632,20 @@ def prepare_publication(plan: RenderedConfiguration, store) -> str:
     return journal["status"]
 
 
+def _inputs_stand(plan, operation, journal):
+    """Local edits after quiescence must also refuse before publication. Beside bots that run on it's the team's file and
+    everything that is written anew (`_check_rows`): such a bot may write what a render reads of it."""
+    if journal["status"] == "prepared" and plan.effects.get("authored_edit") and not left_running(operation):
+        plan.check_inputs()
+
+
+def look_before_publication(plan: RenderedConfiguration, store) -> None:
+    """The looks with which ``apply_publication`` begins, for a change that does something right before it. Writes nothing."""
+    _, journal, _ = _publication(plan, store, required=True)
+    _inputs_stand(plan, store.load(), journal)
+    _check_rows(journal)
+
+
 def apply_publication(plan: RenderedConfiguration, store) -> str:
     """Publish/resume after quiet/code/dependency steps under the current fence."""
     operation = store.load()
@@ -640,10 +654,7 @@ def apply_publication(plan: RenderedConfiguration, store) -> str:
     directory, journal, _ = _publication(plan, store, required=True)
     if journal["status"] not in {"prepared", "applying", "applied"}:
         raise ConfigInstallError("configuration publication cannot resume from this state")
-    # Local edits after quiescence must also refuse before publication. Beside bots that run on it's the team's file and
-    # everything that is written anew (`_check_rows`): such a bot may write what a render reads of it.
-    if journal["status"] == "prepared" and plan.effects.get("authored_edit") and not left_running(operation):
-        plan.check_inputs()
+    _inputs_stand(plan, operation, journal)
     _apply(directory, journal)
     return journal["status"]
 

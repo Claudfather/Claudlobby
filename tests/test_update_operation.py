@@ -911,13 +911,13 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
         assert render is rendered and identities is None
         return {"fingerprint": "initial", "identities": None, "units": [], "supervision": supervision}
     monkeypatch.setattr(operation, "snapshot_from_plan", snapshot)
-    def validate(previous, *_, baseline):
-        assert baseline is None
+    def validate(previous, *_, baseline, leaves):
+        assert baseline is None and leaves is None
         events.append(("candidate", previous))
     monkeypatch.setattr(operation, "validate_candidate_consumers", validate)
     observed_placement = []
-    def freeze(previous, _adapter, directory, *, candidate_snapshot, rendered, baseline):
-        assert baseline is None
+    def freeze(previous, _adapter, directory, *, candidate_snapshot, rendered, baseline, leaves):
+        assert baseline is None and leaves is None
         assert previous is None and rendered.fingerprint == "render"
         assert candidate_snapshot["identities"] is None
         assert directory == units and directory.is_dir()
@@ -1139,7 +1139,7 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: previous)
     monkeypatch.setattr(operation, "read_registry_identity_bindings", lambda *_a, **_k: {})
     monkeypatch.setattr(operation, "snapshot_from_plan", lambda *_a, **_k: candidate)
-    monkeypatch.setattr(operation, "validate_candidate_consumers", lambda *_, baseline: None if baseline is None else pytest.fail("unexpected conversion baseline"))
+    monkeypatch.setattr(operation, "validate_candidate_consumers", lambda *_, baseline, leaves: None if baseline is leaves is None else pytest.fail("unexpected conversion baseline"))
     monkeypatch.setattr(operation, "_schema", lambda *_: operation.SQL_SCHEMA_VERSION)
     # Unavailable stop evidence cannot block preparation or exempt a bot.
     bot = store.root / "worker"
@@ -1151,8 +1151,8 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     if completed_legacy:
         store.record = {"phase": "done", "request_id": "previous-request",
                         "scope": operation.consumer_scope([resident, added])}
-    def freeze(current, native, directory, *, candidate_snapshot, rendered, baseline):
-        assert baseline is None
+    def freeze(current, native, directory, *, candidate_snapshot, rendered, baseline, leaves):
+        assert baseline is None and leaves is None
         assert current == previous and candidate_snapshot == candidate
         assert rendered.fingerprint == "render"
         return [resident, added]

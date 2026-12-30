@@ -25,6 +25,12 @@ _REVIEW_HELP = ("Posts your review as a signed comment on the pull request, file
                 "the reviewed bot included: only a person's own approval on GitHub is independent. Run again, it finds what "
                 "is already done and does only the rest.")
 
+_FEEDBACK_HELP = ("Comment on a task, also one that has ended, as a person at this computer; the team's lead is told. It "
+                  "reopens nothing: the lead decides what comes next. At a terminal the ID and --text are enough: "
+                  "the command makes the request ID, takes the task's assignment as it stands and the one person on "
+                  "record here, and says all three. With more people on record it names them and stops. Anywhere else, "
+                  "and with --json, every option is needed.")
+
 
 def _dispatch(args):
     module = (".task_permissions" if args.public_command.startswith("task.permission.") else
@@ -43,20 +49,43 @@ def _decide(args):
     a terminal again; here it comes first, so that the answer is the usage error it always was."""
     absent = [name for name, value in (("permission_id", args.permission_id), ("--request-id", args.request_id),
                                        ("--reason", args.reason), ("--scope-sha256", args.scope_sha256)) if value is None]
-    if absent and (args.json or not sys.stdin.isatty()):
-        def refuse():
-            raise CommandFailure("invalid_argument", f"invalid argument: {missing(absent)}",
-                                 hint=f"inspect claudlobby {args.public_command.replace('.', ' ')} --help")
-        return execute(args.public_command, refuse, json_output=args.json)
+    if absent and (args.json or sys.stdin is None or not sys.stdin.isatty()):
+        return _refuse(args, absent)
     return _dispatch(args)
 
 
-def _route(children, verb, command, help, description=None):
+def _refuse(args, absent):
+    def refuse():
+        raise CommandFailure("invalid_argument", f"invalid argument: {missing(absent)}",
+                             hint=f"inspect claudlobby {args.public_command.replace('.', ' ')} --help")
+    return execute(args.public_command, refuse, json_output=args.json)
+
+
+def _id_and_words(args):
+    """``task question answer`` and ``task feedback``: at a terminal the ID and the words are enough, and
+    ``task_left_out`` finds the rest. Anywhere else, and with ``--json``, every value is needed, as for any other command."""
+    absent = [name for name in ("--request-id", "--actor", "--expected-assignment")
+              if getattr(args, name[2:].replace("-", "_"), "") is None]
+    if absent and (args.json or sys.stdin is None or not sys.stdin.isatty()):
+        return _refuse(args, absent)
+    args.left_out = bool(absent)
+    if args.request_id is None:
+        from uuid import uuid4
+        args.request_id = str(uuid4())
+    return _dispatch(args)
+
+
+def _deliver(args):
+    """``assignment deliver``: only ``--show-notes``, which records and sends nothing, goes without a request ID."""
+    return _refuse(args, ["--request-id"]) if args.request_id is None and not args.show_notes else _dispatch(args)
+
+
+def _route(children, verb, command, help, description=None, func=_dispatch):
     parser = children.add_parser(verb, help=help, description=description)
     parser.add_argument("--json", action="store_true", help="One schema-1 result object")
-    parser.add_argument("--request-id", required=True, metavar="UUID",
+    parser.add_argument("--request-id", required=func is _dispatch, metavar="UUID",
                         help="Caller-retained canonical UUID for this operation")
-    parser.set_defaults(func=_dispatch, public_command=command)
+    parser.set_defaults(func=func, public_command=command)
     return parser
 
 
@@ -102,17 +131,19 @@ def _register_questions(task_children):
     for verb, help in (("show", "Show a question, and its answer if it has one"),
                        ("answer", "Answer it, as a person at this computer; the bot that asked is told"),
                        ("withdraw", "Take it back: for the bot that asked, or its team's lead")):
-        child = children.add_parser(verb, help=help)
+        child = children.add_parser(verb, help=help, description=help + ". At a terminal the ID and the words are "
+                                    "enough: the command makes the request ID and prints it. Anywhere else, and with "
+                                    "--json, --request-id is needed." if verb == "answer" else None)
         child.add_argument("--json", action="store_true", help="One schema-1 result object")
         child.add_argument("question_id", metavar="QUESTION_ID", help="The event ID of the question, from fleet inbox")
         if verb != "show":
-            child.add_argument("--request-id", required=True, metavar="UUID",
+            child.add_argument("--request-id", required=verb != "answer", metavar="UUID",
                                help="Caller-retained canonical UUID for this operation")
         if verb == "answer":
             words = child.add_mutually_exclusive_group(required=True)
             words.add_argument("--text", metavar="TEXT", help="The answer, up to 4,000 bytes")
             words.add_argument("--file", metavar="FILE", help="Read the answer from a UTF-8 file")
-        child.set_defaults(func=_dispatch, public_command="task.question." + verb)
+        child.set_defaults(func=_id_and_words if verb == "answer" else _dispatch, public_command="task.question." + verb)
 
 
 def register_task_write_subparsers(task_children, assignment_children):
@@ -160,12 +191,14 @@ def register_task_write_subparsers(task_children, assignment_children):
     nudging.add_argument("--by", metavar="ACTOR", help="Provenance, never caller authority")
 
     feedback = _route(task_children, "feedback", "task.feedback",
-                      "Comment on resolved task work and notify its configured lead")
+                      "Comment on a task, also one that has ended, as a person at this computer; the team's lead is told",
+                      description=_FEEDBACK_HELP, func=_id_and_words)
     feedback.add_argument("task_id", metavar="TASK_ID")
-    feedback.add_argument("--actor", required=True, metavar="human:ACTOR",
-                          help="Explicit existing local human actor")
-    feedback.add_argument("--expected-assignment", required=True, metavar="ASG_ID|none",
-                          help="Selected current assignment, or explicit none for unassigned/terminal work")
+    feedback.add_argument("--actor", metavar="human:ACTOR",
+                          help="Who writes: a person who is on record here")
+    feedback.add_argument("--expected-assignment", metavar="ASG_ID|none",
+                          help="The task's assignment as you saw it, or none while no bot has the task or once it has "
+                               "ended. The comment is refused when that has changed")
     feedback.add_argument("--text", required=True, metavar="TEXT")
 
     rechecking = _route(task_children, "recheck", "task.recheck",
@@ -207,11 +240,19 @@ def register_task_write_subparsers(task_children, assignment_children):
     accepting.add_argument("assignment_id", metavar="ASSIGNMENT_ID")
 
     delivering = _route(assignment_children, "deliver", "assignment.deliver",
-                        "Deliver a recorded assignment to its current worker")
+                        "Deliver a recorded assignment to its current worker", func=_deliver)
     delivering.add_argument("assignment_id", metavar="ASSIGNMENT_ID")
     content = delivering.add_mutually_exclusive_group(required=True)
     content.add_argument("--text", metavar="TEXT", help="Assignment instructions as one argument")
     content.add_argument("--file", metavar="FILE", help="Read assignment instructions from a UTF-8 file")
+    content.add_argument("--show-notes", action="store_true",
+                         help="Only show the lines that --notes would add: nothing is recorded or sent, and no request "
+                              "ID is needed")
+    delivering.add_argument(
+        "--notes", metavar="WORDS",
+        help="Search the vault set for your bot for these words (two to four), and put the title and date of at most "
+             "three notes under your instructions. No text of a note goes along. A search that finds nothing, fails or "
+             "takes more than ten seconds never stops the delivery, and the answer says which")
     delivering.add_argument("--retry-uncertain", action="store_true")
     from ..task_defaults import WHEN_IDLE_MINUTES, WHEN_IDLE_MOST_MINUTES
     delivering.add_argument(
