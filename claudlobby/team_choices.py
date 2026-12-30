@@ -6,9 +6,10 @@ brings the bots a team can be made of (``Place``) and the names that are taken.
 ``read_bot`` takes one bot of that form, for a team that runs already.
 
 ``read`` takes form 1: ``{form, from, name, mission, lead, bots, projects}``, each bot
-``{id, from, name, voice, model, job}``, no other fields. It gives the choices or raises ``ChoicesRefused``,
-whose ``code`` is one fixed word. A message may hold a bot's or a project's name, so a log takes ``code``, ``field``
-and ``bot``, never the message. A text that is hidden, too long or unknown is in none of them.
+``{id, from, name, voice, model, job}``, no other fields. Form 2 has one field more, ``answers``, always ``true``: the
+page asks that the yes to this team's card also lets the person answer its bots' questions. ``read`` gives the choices or
+raises ``ChoicesRefused``, whose ``code`` is one fixed word. A message may hold a bot's or a project's name, so a log
+takes ``code``, ``field`` and ``bot``, never the message. A text that is hidden, too long or unknown is in none of them.
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ from .config import BOT_SHOWN_MAX, PROJECT_NAME_RE, TEAM_SHOWN_MAX
 from .operation_context import RESERVED_SENDER_NAMES
 from .shown_text import has_hidden, something_to_see
 
-FORM = 1
+#: The highest form this computer takes; it takes each one before it too.
+FORM = 2
 MISSION_MAX, JOB_MAX, BOTS_MAX = 500, 300, 16
 #: The most that the form holds. A new team starts with one at most.
 PROJECTS_MAX = 8
@@ -99,6 +101,8 @@ class Choices:
     project: str | None
     #: False for a bot that works alone and changes no files.
     needs_project: bool
+    #: Whether the page asked for answers to the bots' questions with the start. No part of the team's file.
+    answers: bool = False
 
 
 @dataclass(frozen=True)
@@ -298,10 +302,13 @@ def read(value, places: Mapping[str, Place]) -> Choices:
     """The choices, every field checked. ``value`` is what the JSON held."""
     if type(value) is not dict or type(value.get("form")) is not int:
         raise _broken()
-    if value["form"] != FORM:  # before the fields: another form may have others
+    if not 1 <= value["form"] <= FORM:  # before the fields: another form may have others
         raise ChoicesRefused("choices_form", "This computer can't read this team. Update the computer, then try again.",
                              field="form")
-    raw = _object(value, _TEAM_FIELDS)
+    answers = value["form"] > 1
+    raw = _object(value, _TEAM_FIELDS | ({"answers"} if answers else set()))
+    if answers and raw["answers"] is not True:
+        raise _broken()
     made_from = None if raw["from"] is None else _mark(raw["from"])
     lead = None if raw["lead"] is None else _mark(raw["lead"], _BOT_MARK)
     if type(raw["bots"]) is not list or not raw["bots"] or type(raw["projects"]) is not list:
@@ -336,7 +343,7 @@ def read(value, places: Mapping[str, Place]) -> Choices:
     if len(projects) > 1:
         raise ChoicesRefused("too_many_projects", "A new team starts with one project. "
                              "You can add the others once it runs.", field="projects")
-    return Choices(made_from, name, mission, lead, bots, projects[0] if projects else None, needs_project)
+    return Choices(made_from, name, mission, lead, bots, projects[0] if projects else None, needs_project, answers)
 
 
 def _id(typed: str, usual: str) -> str:

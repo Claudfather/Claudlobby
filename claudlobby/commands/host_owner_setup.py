@@ -518,7 +518,8 @@ def interrupted():
 # The setup finish for a team card approved with the messages mark: a Launch's (``grant.messages``,
 # through ``_SetupCard``) or a team start's (``plane/team_start.py``'s ``StartCard``, whose card always
 # carries it). Its effect is fixed by the stored card, whoever starts it: messages on for that one team
-# under the card's name (numbered if taken), and the card's goal sent to that team's lead once.
+# under the card's name (numbered if taken), with answers to its bots' questions when a team start's own
+# card said so, and the card's goal sent to that team's lead once.
 # Fixed: the goal's request id is derived from the update's, so a second finish finds the first send.
 # A team start with no goal (its card's goal is null) sends nothing: its goal reads ``none`` throughout,
 # and its lead greets the person itself once they can message each other (setup.py ``TEAM_KICKOFF``).
@@ -660,6 +661,9 @@ class _SetupCard:
     finish keeps its record (``messages``) and who finishes (``finish``) beside the launched ``goal``.
     ``plane/team_start.py``'s ``StartCard`` answers the same for a team start."""
 
+    #: This card never says that the person may answer the bots' questions.
+    answers = False
+
     def __init__(self, store, grant):
         self.store, self.grant, self.fleet = store, grant, grant.fleet
 
@@ -743,19 +747,25 @@ def _stands(store, conn, card, value):
 
 def _grant_holds(store, conn, value):
     """The message grant the finish wrote still exists, for the current owner, with its actor and name."""
-    from ..plane.owner_access import OwnerAccess
     owner = store._grant(conn)
     if owner is None or not owner.active or owner.revision != value["owner_revision"]:
         return False
-    held = (conn.execute("SELECT actor_uid, actor_alias FROM message_grants WHERE owner_revision=? AND fleet_uid=?",
-                         (owner.revision, value["fleet_uid"])).fetchone()
-            if OwnerAccess._has_grants(conn, "message") else None)
-    return held is not None and (held["actor_uid"], held["actor_alias"]) == (value["actor_uid"], value["alias"])
+    return _theirs(conn, "message_grants", value) is True
+
+
+def _theirs(conn, table, value):
+    """Whether the team's permission in ``table`` stands under the record's actor and name; None when none stands."""
+    from ..plane.provider_signin import _names
+    held = (conn.execute(f"SELECT actor_uid, actor_alias FROM {table} WHERE owner_revision=? AND fleet_uid=?",
+                         (value["owner_revision"], value["fleet_uid"])).fetchone() if table in _names(conn) else None)
+    return None if held is None else (held["actor_uid"], held["actor_alias"]) == (value["actor_uid"], value["alias"])
 
 
 def _admit(store, card, ids, value):
-    """Re-check and write in one immediate transaction: the grant and the record, or neither."""
-    from ..plane.owner_access import OwnerAccess
+    """Re-check and write in one immediate transaction: the grants and the record, or none of them.
+
+    Messages, and with them answers to the bots' questions when this start's own card said so (``card.answers``):
+    both or neither. One that stands under another name stays as it is, and the other isn't given beside it."""
     value = {**value, "fleet_uid": ids["fleet_uid"], "actor_uid": ids["actor_uid"],
              "lead_uid": ids["lead_uid"], "owner_revision": ids["owner"].revision}
     with store._connection(write=True) as conn:
@@ -763,16 +773,16 @@ def _admit(store, card, ids, value):
         reason = _stands(store, conn, card, value)
         if reason is None and store._grant(conn) != ids["owner"]:
             reason = "stale"
-        held = (conn.execute("SELECT actor_uid, actor_alias FROM message_grants WHERE owner_revision=? AND fleet_uid=?",
-                             (value["owner_revision"], value["fleet_uid"])).fetchone()
-                if reason is None and OwnerAccess._has_grants(conn, "message") else None)
+        messages = _theirs(conn, "message_grants", value)
+        answers = _theirs(conn, "answer_grants", value) if card.answers else None
         if reason is not None:
             value.update(state=reason, reason=_REASONS[reason], goal=_unsent(value, reason))
-        elif held is not None and (held["actor_uid"], held["actor_alias"]) != (value["actor_uid"], value["alias"]):
+        elif messages is False or messages is None and answers is False:
             # Approved at the terminal under another name: left as it is.
             value.update(state="kept", goal=_unsent(value, "other_grant"))
         else:
-            store._allow_action_in(conn, "message", ids["owner"], value["fleet_uid"], value["actor_uid"], value["alias"])
+            for action in ("message", *(["answer"] if card.answers and answers is not False else [])):
+                store._allow_action_in(conn, action, ids["owner"], value["fleet_uid"], value["actor_uid"], value["alias"])
             value.update(state="allowed", goal=dict(NO_GOAL) if value["goal"] == NO_GOAL
                          else {"request_id": value["goal"]["request_id"], "state": "pending"}
                          if value["lead_uid"] is not None else {"state": "not_sent", "reason": "no_lead"})
@@ -1855,8 +1865,8 @@ def _finish_team(paths, store, package, current, *, consent):
     when the computer's update changed while the card was open, or when the goal could not go and still
     waits: the same run may work later. A later update is no reason by itself, and
     never sends anything without this card's yes. The ``finish_team`` card shows the
-    start's request id, team, goal (null for none) and name, as its row recorded them; the answer must carry that same
-    name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
+    start's request id, team, goal (null for none) and name, as its row recorded them, and ``answers`` when
+    the start's own card had it; the answer must carry that same name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
     ``_start_finished`` under a later update, ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
     when another finish holds the start's lock."""
     from .operator_context import require_operator_context
@@ -1873,7 +1883,8 @@ def _finish_team(paths, store, package, current, *, consent):
         raise StdioRefused("goal_unsendable")
     require_operator_context(paths.root)
     alias = consent.approve("finish_team", {"request_id": request_id, "fleet": card.fleet,
-                                            "goal": card.start["goal"], "alias": card.alias})
+                                            "goal": card.start["goal"], "alias": card.alias,
+                                            **({"answers": True} if card.answers else {})})
     if alias != card.alias:
         raise StdioRefused("invalid_request")
     consent.check_cancel()
