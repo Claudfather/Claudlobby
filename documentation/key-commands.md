@@ -103,7 +103,7 @@ claudlobby --fleet F connector link github  # give the team a GitHub App of its 
 claudlobby --fleet F connector link github --existing  # give the team a GitHub App that exists: asks for its ID and key file, shows what GitHub says of it, saves on your yes and says the lines for fleet.yaml
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
-claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
+claudlobby fleet reports list [--since <RFC3339|30m|24h|7d>]  # the fleet's reports, from the plane
 claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # explicit report acknowledgement
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
