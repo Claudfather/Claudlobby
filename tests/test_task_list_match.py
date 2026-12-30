@@ -3,9 +3,11 @@
 import base64
 import json
 import sqlite3
+from uuid import uuid4
 
 import pytest
 
+from claudlobby import operation_context
 from claudlobby.__main__ import main
 from claudlobby.activation_identity import read_current_identity_bindings
 from claudlobby.plane.db import db_file
@@ -50,7 +52,7 @@ class Record:
                           (f"{day}T12:00:00+00:00", f"{day}T12:00:01+00:00", event_id))
 
 
-NOT_SEARCHED = "Answers to questions, and the reasons of a move or a permission, are not searched."
+NOT_SEARCHED = "Answers to questions, comments, and the reasons of a move or a permission, are not searched."
 
 
 def _found(capsys, root, *words):
@@ -203,6 +205,25 @@ def test_texts_not_kept_are_counted_over_what_the_page_searched_listed_or_not(te
     data = _call(capsys, root, "task", "list", *later)["data"]
     assert (data["unkept_tasks"], data["searched_tasks"]) == (0, 3)
     assert said not in _plain(capsys, root, *later)
+
+
+def test_a_persons_comment_on_a_task_is_not_searched(team, monkeypatch, capsys):
+    from tests.test_plane_owner_feedback import receiver
+
+    root = team[0]
+    monkeypatch.setattr(operation_context, "_local_operator_alias", lambda: "human:reviewer")
+    receiver(monkeypatch)
+
+    def write(*words):
+        assert main(["--root", str(root), "--json", "task", *words, "--request-id", str(uuid4())]) == 0
+        return json.loads(capsys.readouterr().out)["data"]
+
+    task_id = write("admit", "--title", "Plain title")["task_id"]
+    said = write("feedback", task_id, "--actor", "human:reviewer", "--expected-assignment", "none", "--text",
+                 "Keep the zebra.")
+    assert said["recording"] == "committed"
+    assert _found(capsys, root, "--match", "zebra") == {}
+    assert list(_found(capsys, root, "--match", "plain")) == [task_id[3:]]
 
 
 def test_without_match_the_list_is_as_before(team, capsys):

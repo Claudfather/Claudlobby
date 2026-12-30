@@ -1,7 +1,7 @@
 """Which of a task's recorded texts hold the words of `task list --match`.
 
 The texts are the title, the request, and what the task's own events say: reports, questions and reasons. A person's
-answer to a question, and the reasons of a move or a permission, are not among those events, so they are not
+answer to a question, a comment, and the reasons of a move or a permission are not among those events, so they are not
 searched."""
 
 from __future__ import annotations

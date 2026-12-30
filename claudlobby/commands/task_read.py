@@ -161,8 +161,8 @@ def _match_lines(args, page, lines: tuple[str, ...]) -> tuple[tuple[str, ...], t
     # A later page, or one with more behind it, has not looked at every one of these tasks.
     partly = args.cursor is not None or page.next_cursor is not None
     end = (("This page searched part of the " if partly else "Searched ")
-           + f"{scope}: titles, requests, reports, questions and reasons. Answers to questions, and the reasons of a "
-           "move or a permission, are not searched." + (" The list goes on." if page.next_cursor else ""))
+           + f"{scope}: titles, requests, reports, questions and reasons. Answers to questions, comments, and the "
+           "reasons of a move or a permission, are not searched." + (" The list goes on." if page.next_cursor else ""))
     return lines, (end,)
 
 
