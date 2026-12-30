@@ -342,7 +342,7 @@ def test_a_version_request_without_a_clean_marker_cannot_publish_edits(case, dec
 
 
 @pytest.mark.parametrize("file,content,reason", [
-    (".gitconfig", "[user]\n    name = Example\n", r"\.gitconfig.*config apply"),
+    (".gitconfig", "[user]\n    name = Example\n", r"config apply.*\.gitconfig"),
     ("account/settings.json", '{"theme":"dark"}', r"selected Claude account.*settings\.json"),
     (".claude/settings.json", '{"theme":"dark"}', None),
 ])
