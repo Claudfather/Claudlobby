@@ -552,6 +552,27 @@ def test_software_refuses_bot_account_override_before_dispatch(tmp_path, monkeyp
     assert not read_update(case.installation)["maintenance"]
 
 
+def _timer_during_review(monkeypatch):
+    # The same timer can finish a run while a person reads the preview.
+    from claudlobby import update_operation
+    inventory = update_operation.freeze_service_intent
+    pid = [21]
+
+    def after_tick(*args, **kwargs):
+        rows = inventory(*args, **kwargs)
+        job = next(r for r in rows if r["scheduled"] and r["manager"] == "Linux")
+        command = "{ path=/bin/job ; argv[]=/bin/job pulse ; ignore_errors=no"
+        command += f" ; start_time=[09:00] ; stop_time=[09:01] ; pid={pid[0]} ; code=exited ; status=0 }}"
+        activity = "activating" if pid[0] == 21 else "inactive"
+        job["saved_native"] = job["saved_native"].rsplit(" ", 1)[0] + " " + activity
+        job["properties"] = [p for p in job["properties"] if p[0] not in ("ExecStart", "ActiveState")]
+        job["properties"].extend([("ExecStart", command), ("ActiveState", activity)])
+        return rows
+
+    monkeypatch.setattr(update_operation, "freeze_service_intent", after_tick)
+    return pid
+
+
 def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatch, capsys):
     from claudlobby.active_config import read_current_config
 
@@ -568,10 +589,12 @@ def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatc
     pending = yaml.safe_dump(authored).encode()
     manifest.write_bytes(pending)
     runs = list(case.dispatches)
+    pid = _timer_during_review(monkeypatch)
     case.trace.clear()
     with pytest.raises(UpdateError, match="canary approval"):
         git_update.apply_or_continue(case.installation, target=target, update_intent="software")
     held = read_update(case.installation)
+    pid[0] = 22
     assert held["publication_basis"]["publication"] == old["fingerprint"]
     assert held["update_intent"] == "software" and "connectors" not in case.trace
     code, result = _settings_command(case, monkeypatch, capsys, "update")
@@ -619,6 +642,7 @@ def test_first_upgrade_decline_can_finish_closing_after_checkout_removal(tmp_pat
         monkeypatch.setattr(git_update, "_application_stage", lambda *a: pytest.fail("retiring twice"))
         restored = git_update.close_untouched_update(store)
     assert restored["request_id"] == previous["request_id"] and restored["candidate_config"] == previous["candidate_config"]
+    assert not git_update._stage_owns(restored, "prepare")
     assert case.dispatches == runs
 
 
@@ -790,23 +814,8 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     runs = list(case.dispatches)
     case.trace.clear()
     monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *_: pytest.fail("settings fetched software"))
-    # The same timer can finish a run while a person reads the preview.
-    from claudlobby import update_operation
-    inventory = update_operation.freeze_service_intent
-    pid = 21
+    pid = _timer_during_review(monkeypatch)
 
-    def after_tick(*args, **kwargs):
-        rows = inventory(*args, **kwargs)
-        job = next(r for r in rows if r["scheduled"] and r["manager"] == "Linux")
-        command = "{ path=/bin/job ; argv[]=/bin/job pulse ; ignore_errors=no"
-        command += f" ; start_time=[09:00] ; stop_time=[09:01] ; pid={pid} ; code=exited ; status=0 }}"
-        activity = "activating" if pid == 21 else "inactive"
-        job["saved_native"] = job["saved_native"].rsplit(" ", 1)[0] + " " + activity
-        job["properties"] = [p for p in job["properties"] if p[0] not in ("ExecStart", "ActiveState")]
-        job["properties"].extend([("ExecStart", command), ("ActiveState", activity)])
-        return rows
-
-    monkeypatch.setattr(update_operation, "freeze_service_intent", after_tick)
     def run(*args):
         return _settings_command(case, monkeypatch, capsys, *args)
 
@@ -814,7 +823,7 @@ def test_config_apply_only_dispatches_the_reviewed_render(tmp_path, monkeypatch,
     assert code == 6 and review["outcome"] == "review_needed"
     request = review["request_id"]
     assert case.dispatches == runs
-    pid = 22
+    pid[0] = 22
     # Lose the terminal after dispatch. Observe the same request through its real publication.
     def disconnect(_installation, args, **kwargs):
         assert args.expected_request == request

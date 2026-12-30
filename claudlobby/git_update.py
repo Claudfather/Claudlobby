@@ -1481,6 +1481,7 @@ class UpdateStore:
             record["service_order"] = list(scope)
             if intent == "settings" and settings_review is not None:
                 record["settings_review"] = settings_review
+            if review_activity is not None:
                 record["review_activity"] = review_activity
             effects = _review_effects(record, config_fingerprint, scope)
             if record.get("awaiting_review") and record.get("review_effects") != effects:
@@ -2350,7 +2351,8 @@ def _stage_owns(record, stage):
     A proposed change retires a finished worker's render before it owns a request.
     Keep the retirement intent for retry without changing that worker's outcome.
     """
-    if stage == "retire-render" and healthy_done(record) and record.get("job_dispatch"):
+    # An invalidated review can restore its predecessor before prepare reports the refusal.
+    if stage in {"prepare", "retire-render"} and healthy_done(record) and record.get("job_dispatch"):
         return False
     return record is not None and stage != "connectors" and (stage != "authorize" or _pending(record))
 

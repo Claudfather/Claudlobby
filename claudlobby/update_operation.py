@@ -566,7 +566,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         review = {}
-        if typed and existing["update_intent"] == "settings":
+        if typed and (existing["update_intent"] == "settings" or "promotion" in existing):
             review["review_activity"] = _review_schedules(existing, rows)
         rows, stays = _left_running(rows, existing.get("mission_edit") if existing else None, rendered, store.root,
                                     approved=approved)
