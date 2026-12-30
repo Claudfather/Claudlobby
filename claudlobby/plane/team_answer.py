@@ -337,17 +337,17 @@ class AnswerCard:
             raise AccessDenied("preview_lapsed") from None
 
 
-def plan_answer(access, package, permission_id, decision):
-    """The answer's plan: the operator gate, then the refusals, then the card of a yes (``card`` is None
-    for a "Not yet"). Reads only; nothing is written."""
-    from ..commands import operator_context
+def plan_answer(access, package, permission_id, decision, *, checked=None):
+    """The answer's plan: the operator gate (unless ``checked`` is this run's own ``OperatorCheck``), then the
+    refusals, then the card of a yes (``card`` is None for a "Not yet"). Reads only; nothing is written."""
+    from ..commands.operator_check import operator_checked
     from ..active_config import runtime_read_stamp
     from .owner_setup import PLAN_SECONDS
     if (not isinstance(permission_id, str) or _PERMISSION_ID.fullmatch(permission_id) is None
             or decision not in ("approve", "decline")):
         raise AccessDenied("request_unreadable")
     root = access.root
-    operator_context.require_operator_context(root)
+    operator_checked(root, checked)
     revision, snapshot = _owner(access)
     situation = _situation(access, package, permission_id, decision)
     expires_at = access._now() + PLAN_SECONDS

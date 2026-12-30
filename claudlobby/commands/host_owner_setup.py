@@ -1904,7 +1904,7 @@ def _finish_team(paths, store, package, current, *, consent):
     return CommandOutput({"state": "team_running", "request_id": request_id})
 
 
-def _answer_run(paths, store, package, state, answer, *, consent, ssh):
+def _answer_run(paths, store, package, state, answer, *, consent, ssh, checked=None):
     """The computer run with the answer intent (``answer``: ``{"permission_id", "decision"}``): one team
     request, answered from the workspace on one confirmation.
 
@@ -1914,8 +1914,8 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
     asked a yes) and ``busy``. A yes shows one card, built only from this computer's records
     (``plane/team_answer.py``); on its yes the answer is recorded under the team's name and the lead is
     told. A "Not yet" shows no card and records a decline. The run never does the approved work, and
-    reads or writes no standing grant."""
-    from .operator_context import require_operator_context
+    reads or writes no standing grant. ``checked`` is the admission's operator check, if it made one."""
+    from .operator_check import operator_checked
     from .owner_stdio import StdioRefused
     from ..plane import team_answer
     from ..plane.owner_setup import _linux
@@ -1924,10 +1924,10 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
-    require_operator_context(paths.root)
+    checked = operator_checked(paths.root, checked)
     permission_id, decision = answer["permission_id"], answer["decision"]
     try:
-        plan = team_answer.plan_answer(store, package, permission_id, decision)
+        plan = team_answer.plan_answer(store, package, permission_id, decision, checked=checked)
         if plan.card is not None:
             alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at)
             if alias != plan.alias:
@@ -2189,7 +2189,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     if team is not None:
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
     if answer is not None:
-        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
+        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh,
+                           checked=getattr(args, "operator_check", None))
     if project is not None:
         return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
     if running is not None:
