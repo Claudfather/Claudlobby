@@ -277,6 +277,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     from .config_evidence import account_settings_digest, compare_settings, named_proof
     from .config_plan import read_rendered
     from .git_update import _canonical_request_id, healthy_done
+    from .local_files import unasked
 
     if (not healthy_done(record) or record.get("finalized") is not True
             or not _canonical_request_id(record.get("request_id"))
@@ -301,9 +302,13 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     # approved source references until a fresh configuration is published.
     review = previous.effects.get("published_review", {})
     inherited = {key: review[key] for key in ("resources", "host_defaults") if key in review}
+    files = previous.effects.get("local_files")
+    if files and not (record.get("require_clean") or record.get("update_intent")):  # those refuse such a change, or ask
+        files = unasked((record.get("publication_basis") or {}).get("local_files"), files)
     return {**inherited, "publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
             "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
-            "account_settings": account_settings_digest(previous, package), **({"gaps": gaps} if gaps else {})}
+            "account_settings": account_settings_digest(previous, package), **({"gaps": gaps} if gaps else {}),
+            **({"local_files": files} if files else {})}
 
 
 def _published_resources(fleet_paths, resources):
@@ -340,6 +345,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     ``rewritten`` files' bytes of now, and all else is as with the new ones: what differs then is what a bot gets.
     With ``published_review`` too, both are only compared: a software update writes no such file, and what would refuse the
     version anyway does so as the files are."""
+    from . import local_files
+    from .config_evidence import account_after_start, account_digest, compare_settings, own_files, refused_inputs, settings_proof
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
     manifests = {paths.fleet_yaml.resolve() for paths in fleet_paths}
@@ -376,7 +383,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     contexts = []
     guard_manifests = []
     source_digests = {}
-    accounts = {}
+    accounts, accounts_after_start, account_plugins = {}, {}, {}
     charters = {}
     copied_voices = set()
     restore_levels = set()
@@ -430,7 +437,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
             account = compose.account_settings_path(bot, context.fleet, paths)
-            builder.input(account)
+            held, _ = builder.input_snapshot(account, retain=False)
+            if after := account_after_start(builder.inputs[os.path.abspath(account)]["state"], held):
+                accounts_after_start[os.path.abspath(account)] = after
+            _, plugins, marketplaces = account_plugins.setdefault(os.path.abspath(account), (held, set(), {}))
+            plugins.update(compose.required_plugins(bot, context.fleet))
+            marketplaces.update(context.fleet.plugins.marketplaces)
             if update_intent is not None:
                 directory = paths.bot_runtime(bot.bot_id)
                 check_launch_overrides(bot.env)
@@ -494,6 +506,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     }
     if rewritten:
         builder.effects["rewritten"] = sorted(map(str, rewritten))
+    if accounts_after_start:
+        builder.effects["accounts_after_start"] = accounts_after_start
     if update_intent is not None:
         builder.effects.update(update_intent=update_intent, restore_accounts=accounts,
                                restore_charters=charters, restore_levels=sorted(restore_levels))
@@ -546,7 +560,6 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             result = render(paths, output_dir=host, manifests=guard_manifests)
             paths.assert_writable(root / "runtime/_host" / result.name)
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
-    from .config_evidence import compare_settings, settings_proof
     if update_intent == "settings":
         # Local voices can also live beside the declaration, outside the overlay directories.
         overlays = [d for c in contexts for d in
@@ -554,21 +567,31 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         authored = {path for path in builder.inputs if any(Path(path).is_relative_to(d) for d in overlays)}
         nested = {link for root in authored for link in builder.asset_links.get(root, ())}
         builder.effects["settings_sources"] = sorted(authored | nested | copied_voices)
+    builder.account_settings = account_digest(builder, contexts)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
+    if found := own_files(builder, contexts, package,
+                          {path: local_files.account(*held) for path, held in account_plugins.items()}):
+        builder.effects["local_files"] = found
     if published is not None and (as_it_was or not rewritten):
         if any(item["path"] in builder.changes for pair in builder.effects["fleet_sources"].values()
                for item in pair.values()):
             raise PlanError("software updates cannot write declarations")
-        for targets in builder.effects["bot_paths"].values():
-            for access in targets[1:]:
-                if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
-                    raise ConfigInputChanged("channel access inputs changed")
         if (read_current_config(root, installation=package.installation) != current
                 or unnamed_team_files(root, manifests)):
             raise ConfigInputChanged("the selected publication or fleet scope changed during rendering")
         if published_review.get("restart_notice") is not builder.effects["restart_notice"]:
             raise ConfigInputChanged("published settings changed: restart notice")
-        compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"])
+        why, untold = refused_inputs(published_review, builder.effects, root, builder.account_settings)
+        if why:
+            raise ConfigInputChanged(f"cannot preserve published settings: {why}", needs_yes=untold)
+        for targets in builder.effects["bot_paths"].values():
+            for access in targets[1:]:
+                if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
+                    # Only what every render puts back: a rule that the team's file sets, or how the file is written.
+                    raise ConfigInputChanged("cannot preserve published settings: " + local_files.why_refused(
+                        local_files.Changes([access], [], []), root))
+        compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"],
+                         files=local_files.changes(published_review.get("local_files"), builder.effects.get("local_files")))
         builder.effects["published_review"] = published_review
     return builder

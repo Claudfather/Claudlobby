@@ -16,7 +16,7 @@ import re
 import shlex
 from typing import Literal
 
-from . import config
+from . import config, local_files
 from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
 from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json, authored
@@ -281,11 +281,12 @@ def version_advice(revision):
             "go in before it, with claudlobby config apply.")
 
 
-def compare_settings(before, after, *, require_same=False, revision=None):
+def compare_settings(before, after, *, require_same=False, revision=None, files=None):
     """Only complete proof in both revisions can establish equality.
 
     ``require_same`` lets the generated files differ: with every setting the same, only the later version's own texts
-    can have changed them.
+    can have changed them. ``files``: what changed of the computer's own files (`local_files.changes`), where both kept a
+    fingerprint for each. It then stands for the one of them all, which a file that only one of them reads changes too.
     """
     def valid(proof):
         return isinstance(proof, dict) and set(proof) == set(_CATEGORIES)
@@ -296,6 +297,8 @@ def compare_settings(before, after, *, require_same=False, revision=None):
             result[key] = "unknown"
         else:
             result[key] = "same" if before[key] == after[key] else "changed"
+    if files is not None and result["inputs"] != "unknown":
+        result["inputs"] = "changed" if files else "same"
     if require_same:
         differences = [f"{key} {state}" for key, state in result.items()
                        if state != "same" and (key, state) != ("outputs", "changed")]
@@ -303,6 +306,29 @@ def compare_settings(before, after, *, require_same=False, revision=None):
             raise ConfigInputChanged(f"cannot preserve published settings: {', '.join(differences)}. "
                                      + version_advice(revision))
     return result
+
+
+def refused_inputs(basis, effects, root, account):
+    """Why no version is taken because of the computer's own files, with the one way on, or None when they are as published.
+
+    The second answer: whether nobody can say what changed. An earlier version kept one fingerprint for all these files.
+    A file that only this version reads changes it too, and `config apply` there finds nothing to review, or can only
+    decline. So this version asks about them itself, except on the way from a version that needs its own first upgrade.
+    ``account`` is the `account_settings_digest` of this render."""
+    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+
+    files = basis.get("local_files"), effects.get("local_files")
+    if left_out := local_files.why_left_out(*files, root):
+        return left_out, False
+    found = local_files.changes(*files)
+    if found is not None:
+        return local_files.why_refused(found, root) if found else None, False
+    if compare_settings(basis.get("settings"), effects.get("settings_proof"))["inputs"] != "changed":
+        return None, False
+    account_too, first = basis.get("account_settings") not in (None, account), basis.get("revision")
+    if first == _FIRST_UPGRADE_PREDECESSOR:
+        return f"{local_files.begins(account=account_too)} {version_advice(first)}", False
+    return local_files.untold(account=account_too), True
 
 
 def _proven(group, choices, rows, gaps):
@@ -448,25 +474,58 @@ def _launch_digest(contexts, content, gaps):
     return _proven("launch", launches, rows, gaps)
 
 
+def account_after_start(state, content):
+    """An account's settings as the next start of a bot leaves them, or None to compare them as they are.
+
+    A new computer is published before its first bot starts, and that start would then count as somebody's edit. So a
+    publication records the settings with our own answers in place, byte for byte. Anything else written there is a change.
+    """
+    try:
+        held = json.loads(content) if content else {}
+        after = {**held, **local_files.ANSWERS}
+        if after == held:
+            return None
+        text = (json.dumps(after, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    except (ValueError, TypeError, RecursionError):
+        return None  # no plain JSON object: a start mostly replaces such a file, and that is a change
+    node = state["node"]
+    linked = node["kind"] == "symlink"
+    file = {"kind": "file", "mode": (node["content"] if linked else node).get("mode", 0o600), "sha256": _digest(text)}
+    return {**state, "node": {**node, "content": file} if linked else file}
+
+
+def _compared_state(rendered, path):
+    """The state of one input that settings are compared by. Renders from before accounts_after_start hold none."""
+    return rendered.effects.get("accounts_after_start", {}).get(path, rendered.inputs[path]["state"])
+
+
 def account_settings_digest(rendered, package):
     """Bind each bot to its selected account and frozen policy, including older renders."""
     from .active_config import context_from_plan
+
+    return account_digest(rendered, [context_from_plan(rendered, fleet, package=package) for fleet in rendered.fleets])
+
+
+def account_files(contexts):
+    """The settings of the Claude account that each bot starts with."""
     from .composer import account_settings_path
 
+    return {f"{context.fleet.name}/{name}": os.path.abspath(account_settings_path(bot, context.fleet, context.paths))
+            for context in contexts for name, bot in context.fleet.bots.items()}
+
+
+def account_digest(rendered, contexts):
     accounts = {}
-    for fleet in rendered.fleets:
-        context = context_from_plan(rendered, fleet, package=package)
-        for name, bot in context.fleet.bots.items():
-            path = os.path.abspath(account_settings_path(bot, context.fleet, context.paths))
-            if path not in rendered.inputs:
-                raise PlanError("the selected account policy is not in the render")
-            accounts[f"{fleet}/{name}"] = [path, rendered.inputs[path]]
+    for bot, path in account_files(contexts).items():
+        if path not in rendered.inputs:
+            raise PlanError("the selected account policy is not in the render")
+        accounts[bot] = [path, {**rendered.inputs[path], "state": _compared_state(rendered, path)}]
     return _digest(_json(accounts))
 
 
-def _input_digest(builder, package, declarations, contexts=()):
-    """What a render finds outside its own package, whose files change with every version. Where a mount leads
-    belongs to the computer too."""
+def _outside(builder, package, declarations, contexts=()):
+    """What a render finds outside its own package, whose files change with every version, or None when that can't be
+    told."""
     root = Path(config.__file__).resolve().parents[1]
     if (package.system_yaml != root / "claudlobby/system.yaml" or package.library != root / "library"
             or package.templates != root / "templates" or package.native != root / "claudlobby/_runtime_scripts"):
@@ -476,7 +535,7 @@ def _input_digest(builder, package, declarations, contexts=()):
     for path, observed in builder.inputs.items():
         if path in declarations:
             continue
-        state = observed["state"]
+        state = _compared_state(builder, path)
         if path in access:
             # access.json is both source and destination. Compare its actual preimage
             # separately, then retain the postimage for the next generation.
@@ -503,7 +562,41 @@ def _input_digest(builder, package, declarations, contexts=()):
                 if node["kind"] != "file":
                     return None
                 node["sha256"] = _digest(content)
-    return _digest(_json([external, builder.effects.get("mount_sources", {})]))
+    return external
+
+
+def _input_digest(builder, package, declarations, contexts=()):
+    """One digest of all that. Where a mount leads belongs to the computer too."""
+    outside = _outside(builder, package, declarations, contexts)
+    return None if outside is None else _digest(_json([outside, builder.effects.get("mount_sources", {})]))
+
+
+def _mounts(builder, contexts):
+    """Where each mount of a bot leads, by its link and the folder that the team's file names. None: this render leaves it
+    out, or nobody can follow it."""
+    placed = builder.effects.get("mount_sources", {})
+    for context in contexts:
+        for name, bot in context.fleet.bots.items():
+            for mount, target in bot.mounts.items():
+                link = str(context.paths.bot_runtime(name) / "mounts" / mount)
+                staged = builder.changes[link].after if link in builder.changes else {}
+                yield f"{link} -> {target}", placed.get(staged.get("target"))
+
+
+def own_files(builder, contexts, package, accounts):
+    """The same with a fingerprint for each file (`local_files`), or None without that digest. ``accounts``: what the settings
+    file of each Claude account holds (`local_files.account`)."""
+    if not builder.effects["settings_proof"]["inputs"]:
+        return None
+    declarations = {item["path"] for pair in builder.effects["fleet_sources"].values() for item in pair.values()}
+    # With another place of the host settings or another home folder, the files read there are other ones.
+    leads = {**dict(_mounts(builder, contexts)), "the home folder": str(Path.home()),
+             f"the place of the host settings ({config.HOST_OVERRIDE_ENV})":
+             os.path.realpath(builder.effects["host_policy_path"])}
+    voices = {os.path.abspath(place) for context in contexts for bot in context.fleet.bots.values() if bot.voice
+              for place in context.paths.voice_places(bot.voice) if not place.is_relative_to(package.library)}
+    return local_files.kept(_outside(builder, package, declarations, contexts), leads, accounts, account_files(contexts),
+                            voices)
 
 
 def _output_digest(builder, contexts, package, content):
@@ -524,11 +617,10 @@ def _output_digest(builder, contexts, package, content):
             directory = paths.bot_runtime(bot)
             for name in spec.mounts:
                 link = str(directory / "mounts" / name)
-                state = outputs[link]
-                destination = effects["mount_sources"][state["target"]]
-                if destination is None:
-                    return None
-                outputs[link] = dict(state, destination=destination)
+                # One that is left out has no link, which can be compared as well: the publication has to say so.
+                state = outputs.get(link)
+                outputs[link] = dict(state, destination=effects["mount_sources"][state["target"]]) if state else {
+                    "kind": "left out"}
             for name in ("CLAUDE.md", ".claude/settings.local.json", "bot.conf", ".mcp.json", "tools", ".claude/skills"):
                 required[directory / name] = "tree" if name in ("tools", ".claude/skills") else "file"
         path = paths.runtime / "composed.json"

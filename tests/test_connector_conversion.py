@@ -24,8 +24,9 @@ from tests.test_add_team_or_bot import _config, _in_use
 from tests.test_config_install import _file, _publication_store
 from tests.test_config_staging import _write, staging_case  # noqa: F401 — a computer whose teams render for real
 from tests.test_git_update import update  # noqa: F401 — real managed checkout and dependency lock
+from tests.test_local_files import _Earlier
 from tests.test_update_changed_file import _Cut, _closed, _running, _view
-from tests.test_update_later_version import _update
+from tests.test_update_later_version import _stages_end_as_processes, _update
 from tests.test_update_operation import _reads_the_levels, _recorded_source
 
 TEAM = "    # What the whole team works with\n    mcp:\n      - posthog  # numbers\n      - gws: {instances: [work, home]}\n"
@@ -64,7 +65,8 @@ def _said(record, root, errors=None):
 
 
 def _asks(monkeypatch, answer, meanwhile=lambda: None):
-    """The person's terminal, or none for an ``answer`` of None. Returns what was shown and how often it asked."""
+    """The person's terminal, or none for an ``answer`` of None. Several answers come one a question. Returns what was shown
+    and how often it asked. Every question has to end by itself, and two of them fit into one stage."""
     shown = SimpleNamespace(lines=[], asked=0)
 
     @contextmanager
@@ -72,10 +74,11 @@ def _asks(monkeypatch, answer, meanwhile=lambda: None):
         if answer is None:
             raise connector_keys.NoTerminal("invalid_argument", "no terminal")
 
-        def ask(_prompt):
+        def ask(_prompt, within):
+            assert 2 * within < updater._STAGE_TIMEOUT
             shown.asked += 1
             meanwhile()
-            return answer
+            return answer if isinstance(answer, str) else answer[shown.asked - 1]
         yield SimpleNamespace(say=lambda *lines: shown.lines.extend(lines), ask=ask)
     monkeypatch.setattr(connector_keys, "open_terminal", terminal)
     return shown
@@ -210,7 +213,7 @@ def _put_in_use(case, *others):
     publish_current_config(current, installation=installation, expected_previous=None)
     return {"update_intent": "software", "publication_basis": {
         "publication": current["fingerprint"], "revision": current["revision"], "settings": plan.effects["settings_proof"],
-        "restart_notice": plan.effects["restart_notice"]}}
+        "restart_notice": plan.effects["restart_notice"], "local_files": plan.effects["local_files"]}}
 
 
 @pytest.mark.parametrize("would_change", ["what is published", "an edit that waits"])
@@ -260,15 +263,20 @@ def test_claudlobby_update_goes_on_where_a_compared_file_cannot_be_read_any_more
     assert _files(case, record) == {} and not {"lists_kept", "needs_yes"} & record.keys()
 
 
-def test_claudlobby_update_names_a_changed_file_before_the_lists(case):
-    """One that would refuse the version anyway. The lists alone would need a yes here."""
+@pytest.mark.parametrize("named", [True, False])
+def test_claudlobby_update_speaks_of_a_changed_file_before_the_lists(case, named):
+    """One that would refuse the version anyway. The lists alone would need a yes here. Where the last update kept no list
+    of these files, nobody can say which one changed, and only a person can go on."""
     path = case.paths.fleet_yaml
     path.write_text(path.read_text().replace(BOT, "      integrations: style\n"))
     record = _put_in_use(case)
     (Path.home() / ".gitconfig").write_text("[user]\n    name = Example\n")
-    with pytest.raises(ConfigInputChanged, match="published settings: inputs changed"):
+    if not named:
+        del record["publication_basis"]["local_files"]
+    way = r"config apply.*\.gitconfig" if named else "run claudlobby host update apply"
+    with pytest.raises(ConfigInputChanged, match=way) as caught:
         _files(case, record)
-    assert "needs_yes" not in record
+    assert caught.value.needs_yes is not named and "one list" not in str(caught.value)
 
 
 def test_teams_that_cannot_be_rendered_as_they_are_say_so_themselves(case):
@@ -788,7 +796,7 @@ def test_a_changed_file_of_the_persons_own_is_refused_before_they_are_asked(monk
     stands, git = read_update(case.installation), Path.home() / ".gitconfig"
     git.write_text("[user]\n    name = Example\n")
     asked, case.later = _asks(monkeypatch, "yes"), case.add_target()
-    with pytest.raises(UpdateError, match="local files changed since publication.*claudlobby config apply"):
+    with pytest.raises(UpdateError, match=r"local files changed since publication.*claudlobby config apply.*\.gitconfig"):
         updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
     _closed(case, stands)
     assert asked.asked == 0 and path.read_bytes() == before
@@ -799,6 +807,41 @@ def test_a_changed_file_of_the_persons_own_is_refused_before_they_are_asked(monk
     # What the update rewrote is no changed file for the next one.
     assert path.read_bytes() != before and _apply_to(case, case.add_target("The next one"))["phase"] == "done"
     assert asked.asked == 1
+
+
+@pytest.mark.parametrize("line", ["integrations: linear", None])
+def test_where_nobody_can_say_which_file_changed_that_comes_first(monkeypatch, capsys, line):
+    """The last update came from an earlier version, which kept one fingerprint for all of them. Its yes takes the files as
+    they are, and what the one list changes for a bot is asked after it."""
+    case, path, before = _on_a_computer(monkeypatch, line)
+    if not line:
+        _reads_the_levels(monkeypatch)
+        _recorded_source(case, case.root.parent)
+    _Earlier(monkeypatch, account=True)
+    _stages_end_as_processes(monkeypatch)
+    stands, case.later = read_update(case.installation), case.add_target()
+    code, said = _update(case, monkeypatch, capsys, "--json")
+    assert (code, json.loads(said)["reason"]) == (6, "needs_yes")
+    said = [_view(case)["closed"]["message"]]
+    for answer in (None, "no"):
+        asked = _asks(monkeypatch, answer)
+        with pytest.raises(UpdateError) as caught:
+            updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
+        assert asked.asked == (answer is not None) and "one list" not in "".join(asked.lines)
+        said.append(str(caught.value))
+    for text in said:
+        assert "needs your yes" in text and "run claudlobby host update apply" in text and "config apply" not in text
+    if line:  # A yes to the files alone changes nothing either. It is kept by the time of the second question.
+        kept = []
+        _asks(monkeypatch, ("yes", "no"), lambda: kept.append("files_taken" in read_update(case.installation)))
+        with pytest.raises(UpdateError, match="needs your yes.*didn't say yes to what it changes in local"):
+            updater.apply_or_continue(case.installation, target=case.later, from_prepared_remote=True)
+        assert kept == [False, True]
+    _closed(case, stands)
+    assert path.read_bytes() == before
+    asked = _asks(monkeypatch, "Y")
+    assert _apply_to(case, case.later)["phase"] == "done" and asked.asked == 1 + bool(line)
+    assert path.read_bytes() == rewritten(before, lambda _name: True) != before
 
 
 def test_a_yes_that_brings_a_bot_the_teams_own_skill_is_enough(monkeypatch):
@@ -814,12 +857,12 @@ def test_a_yes_that_brings_a_bot_the_teams_own_skill_is_enough(monkeypatch):
 
     def leads_elsewhere(*args, **options):
         rendered = real(*args, **options)
-        rendered.effects["mount_sources"] = {"/home/user/files": "/home/user/others"}
+        rendered.effects["local_files"]["leads"]["the home folder"] = "/home/user"
         return rendered
     for name, changes in (("File", saves), ("Mount", leads_elsewhere)):  # One that did change, after the yes, is one all the same.
         with monkeypatch.context() as patch:
             patch.setattr(config_staging, "render_git_configuration", changes)
-            with pytest.raises(UpdateError, match="local files changed since publication"):
+            with pytest.raises(UpdateError, match="local files changed since publication.*run claudlobby host update apply again"):
                 updater.apply_or_continue(case.installation, target=case.add_target(name), from_prepared_remote=True)
         git.unlink(missing_ok=True)
     skills = case.root / "local/web-app/runtime/bots"

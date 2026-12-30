@@ -222,8 +222,10 @@ def _shared_outputs(plan):
 def missing_review_output(plan, current):
     """A changed output needs its verified old copy for comparison. An exact repair does not."""
     published = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    # A channel's access file is an input too: its running bot writes it, and the review names it as one.
+    shared = {path for paths in plan.effects["bot_paths"].values() for path in paths[1:]}
     for change in plan.changes:
-        old = published.get(change.target)
+        old = published.get(change.target) if change.target not in shared else None
         if old and old["kind"] not in ("directory", "absent") and old != change.after:
             if change.before["node"] != _desired(old):
                 return True

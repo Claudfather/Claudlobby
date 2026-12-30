@@ -1035,6 +1035,8 @@ mounts:
   ha-config: /path/to/homeassistant/config
 ```
 
+The folder has to be inside your home folder or the bot's own, also where a link leads. Any other mount is left out: the bot gets no link for it, the rest of the team works as before, and `claudlobby config validate` names it (`mount-left-out`). It also names a mount inside your home folder that can't be followed, such as one below a folder that you can't open; that one holds back `claudlobby update` and `claudlobby config apply` until you put it right or take it out.
+
 Edits write to the real location via the symlink. Stale symlinks (removed from config) are cleaned up on re-generate.
 
 A mount named `project` is also the bot's local project. When the fleet has no `projects.yaml`, each distinct `project` folder becomes a derived project named after the folder ([projects-yaml-schema.md](projects-yaml-schema.md#it-is-the-override-not-the-prerequisite)).
@@ -1393,6 +1395,7 @@ rung reports the state of a checkout claudlobby does not own.
 
 - **Hard fail** — bot's `expertise:` list is empty or references missing files
 - **Hard fail** — `fleet.yaml` itself is invalid YAML or missing required keys
+- **Hard fail** — `<<` stands more than once in one table of `fleet.yaml` or `projects.yaml`. A table may have it once: put the shared blocks into one list, from the last `<<` to the first, as in `<<: [*second, *first]`
 - **Hard fail** — a bot's `agent_cli:` is not `claude` (`execution adapter not shipped`, until #2149)
 - **Hard fail** — a bot lists a connector that needs its Claude account's connections, such as `gmail`, while its `account_connectors` is `false`
 - **Hard fail** — a leftover `runtime:` key (bot or `defaults:`) whose value is not the bot's `agent_cli` (warn, `retired-key`, when it matches)
@@ -1402,11 +1405,13 @@ rung reports the state of a checkout claudlobby does not own.
 - **Warn** — the GitHub login of a `github` line lacks its key or one of the App's three values, its commits would have no name and email, or a rule in this computer's git settings sends GitHub addresses to SSH, where no key or App can sign in
 - **Warn** — MCP fragment references an env var (`${FOO}`) that's not set in the current environment
 - **Warn** — `voice:` path doesn't resolve
+- **Warn** — a bot has no folder at a mount (`mount-left-out`): it leads out of the home folder or can't be followed, or something else stands at the link's place
 - **Warn** — `telegram.token_env` env var not set
 - **Warn** — `teams.<X>.workers` references a bot not defined in `bots:`
 - **Warn** — `claudron_vault_path` is set but the `claudron` CLI is not on PATH, the path is not a full one, or it does not resolve to a vault
 - **Warn** — `fleet.sweep.audit_types` names a type the `code-audit-sweep` skill does not run (`audit-type`): the line names the type that replaced a renamed name, or else the closest type when one is close, and no type when neither applies; `data-model` and its old name `data-model-audit` are named as a lens that runs only by hand
 - **Warn** — a key that nothing reads, such as a misspelled one (`unknown-key`). The line names the place, the key and a close name when there is one, never the value; a key that is no plain name is shown cut. It also names a key that only a bot reads when it stands under `defaults:`, and a fleet key written outside `fleet:`. The removed field `bench` is left alone. Not checked: the names in maps such as `env` and `mounts`, what is inside one entry of the older `mcp` list, of `tools`, `external_paths`, `hooks` or `plugins.marketplaces`, the other keys of `scope`, the entries of `defaults.jobs`, and other top-level keys, which may hold a YAML anchor. A block kept only for its anchor belongs above `fleet:`, since under `fleet:` it is named
+- **Warn** — any other key that stands more than once in one table of `fleet.yaml` or `projects.yaml` (`doubled-key`): only the last one counts. The line names the file, the lines, the place and the key, never the value; a key that is no plain name is shown cut
 
 Generate proceeds through warnings. Pass `--strict` to make warnings errors (CI use).
 

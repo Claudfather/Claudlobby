@@ -34,6 +34,7 @@ from .known_values import (
     closest_match,
 )
 from .host_directory import validate_host_label
+from .loader import DoubledKey, doubled_below
 from .path_audit import ExternalDecl, parse_external_decls
 from .shown_text import NOT_A_NAME, has_hidden, plain_start, shown_error, shown_key, shown_shape, something_to_see
 
@@ -756,12 +757,40 @@ def declared_project_source(projects: dict[str, ProjectConfig]) -> str:
     return "projects.yaml and the team's projects list" if kept else "projects.yaml"
 
 
-def load_projects(projects_yaml: Path) -> dict[str, ProjectConfig]:
-    """Parse projects.yaml (sits beside fleet.yaml). Absent file => {}."""
+def _doubled_line(doubled: DoubledKey, file: str) -> str:
+    """The sentence for a key that stands more than once in one table of ``file``. Never a value."""
+    where = ".".join(map(shown_key, doubled.above))
+    key = "<<" if doubled.merges else shown_key(doubled.key)
+    lines = [str(line) for line in dict.fromkeys(doubled.lines)]
+    said = (f"{where}: " if where else "") + (key if key == NOT_A_NAME else f"'{key}'")
+    said += " stands " + ("twice" if len(doubled.lines) == 2 else f"{len(doubled.lines)} times")
+    said += f", in line{'s' if lines[1:] else ''} " + " and ".join(filter(None, (", ".join(lines[:-1]), lines[-1])))
+    if doubled.merges:
+        return (f"{said} of {file}, but a table may have it once. Put the shared blocks into one list, from the last "
+                "'<<' to the first: '<<: [*second, *first]'")
+    return f"{said} of {file}: only the last one counts"
+
+
+def _read_document(source: Any, file: str, doubled: list[tuple[bool, str]]) -> Any:
+    """What ``yaml.safe_load`` gives for ``source``. For each key that stands more than once in one table it puts
+    into ``doubled`` whether that is `<<`, and the sentence: once the document is built, the first one is gone."""
+    loader = yaml.SafeLoader(source)
+    try:
+        top = loader.get_single_node()
+        if top is None:
+            return None
+        doubled += [(found.merges, _doubled_line(found, file)) for found in doubled_below(top)]
+        return loader.construct_document(top)
+    finally:
+        loader.dispose()
+
+
+def load_projects(projects_yaml: Path, doubled: list[tuple[bool, str]] | None = None) -> dict[str, ProjectConfig]:
+    """Parse projects.yaml (sits beside fleet.yaml). Absent file => {}. ``doubled`` as in ``_read_document``."""
     if not projects_yaml.is_file():
         return {}
     with projects_yaml.open() as f:
-        doc = yaml.safe_load(f)
+        doc = _read_document(f, projects_yaml.name, [] if doubled is None else doubled)
     return _project_document(projects_yaml, doc)
 
 
@@ -1223,6 +1252,10 @@ class FleetConfig:
     external_hosts: list[str] = field(default_factory=list)
     #: One line for each key of the file that nothing reads; ``config validate`` warns each.
     unknown_keys: tuple[str, ...] = ()
+    #: One line for each key that stands more than once in one table of the team's files; ``config validate``
+    #: warns each. A second ``<<`` in a table is an error there.
+    doubled_keys: tuple[str, ...] = ()
+    doubled_merges: tuple[str, ...] = ()
     #: One line for each entry of a connector that another entry overrules; ``config validate`` warns each.
     overruled_connectors: tuple[str, ...] = ()
 
@@ -2774,7 +2807,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             _coerce_observability(defaults.get("observability")),
             _coerce_observability(raw.get("observability")),
         ),
-        mounts={**(defaults.get("mounts") or {}), **(raw.get("mounts") or {})},
+        mounts={str(mount): target for given in (defaults, raw) for mount, target in (given.get("mounts") or {}).items()},
         # A bot's own list replaces the fleet's, as `channels` does.
         projects=(_parse_projects(raw["projects"], f"bot '{name}'") if "projects" in raw
                   else _parse_projects(defaults.get("projects"), "fleet defaults")),
@@ -3216,11 +3249,12 @@ def load_fleet(fleet_yaml: Path, *, projects_yaml: Path | None = None) -> tuple[
         raise EmptyFleetConfigError(fleet_yaml, len(content))
     # Decode as open() did, so a bad encoding stays a UnicodeDecodeError (a ValueError).
     text = content.decode(locale.getpreferredencoding(False))
-    doc = yaml.safe_load(text)
+    doubled: list[tuple[bool, str]] = []
+    doc = _read_document(text, fleet_yaml.name, doubled)
     if doc is None and yaml.compose(text) is None:  # comments only; `---` or `null` is a document
         raise EmptyFleetConfigError(fleet_yaml, len(content))
     return _fleet_document(fleet_yaml, doc, lambda: load_projects(
-        projects_yaml if projects_yaml is not None else fleet_yaml.parent / "projects.yaml"))
+        projects_yaml if projects_yaml is not None else fleet_yaml.parent / "projects.yaml", doubled), doubled)
 
 
 _EXPLAIN_FLEET_SCALARS = frozenset({
@@ -3302,10 +3336,12 @@ def decode_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes, projects_conte
     Host guards need declaration fields such as github.mention_allowlist that
     are intentionally absent from FleetConfig.
     """
-    document = yaml.safe_load(fleet_content)
+    doubled: list[tuple[bool, str]] = []
+    document = _read_document(fleet_content, fleet_yaml.name, doubled)
+    projects = fleet_yaml.parent / "projects.yaml"
     model = _fleet_document(fleet_yaml, document, lambda: _project_document(
-        fleet_yaml.parent / "projects.yaml",
-        yaml.safe_load(projects_content) if projects_content is not None else None))
+        projects, _read_document(projects_content, projects.name, doubled) if projects_content is not None else None),
+        doubled)
     return model, document
 
 
@@ -3389,8 +3425,8 @@ def unknown_fleet_keys(doc: Any) -> list[str]:
     return lines
 
 
-def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig, dict]:
-
+def _fleet_document(fleet_yaml: Path, doc, projects_reader, doubled=()) -> tuple[FleetConfig, dict]:
+    """``projects_reader`` adds the doubled keys of projects.yaml to ``doubled``, so they are taken after it."""
     if not isinstance(doc, dict) or "fleet" not in doc:
         raise ValueError(f"{fleet_yaml}: top-level key 'fleet' missing")
 
@@ -3502,6 +3538,8 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         external_hosts=fleet.get("external_hosts", []),
         display_name=_display_name("fleet", fleet.get("display_name"), TEAM_SHOWN_MAX),
         unknown_keys=tuple(unknown_fleet_keys(doc)),
+        doubled_keys=tuple(line for merges, line in doubled if not merges),
+        doubled_merges=tuple(line for merges, line in doubled if merges),
         overruled_connectors=tuple(overruled_connectors(fleet)),
     )
     return fleet_cfg, merged_defaults

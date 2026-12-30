@@ -682,10 +682,14 @@ A client that sends `"closed_version":1` with any of the three is told (never be
 - `update-status` gains `closed`: null, or an object with these fields.
   - `request_id` and `target`: the update that was closed.
   - `kind`: `update`, or `addition` for an added team or bot.
-  - `why`: `refused` while it was being prepared, `needs_yes` when it was refused because it would
-    change something for a bot and nobody has said yes to that, or `timed_out` when its wait for the
-    bots ran out. The person is shown the changes, and asked, by `claudlobby host update apply` at a
-    terminal of the computer.
+  - `why`: `refused` while it was being prepared, or `timed_out` when its wait for the bots ran out.
+    Three refusals have their own word:
+    - `needs_yes`: only a person at a terminal of the computer can say yes to it, and nobody has. It
+      would change something for a bot, or the last update there kept no list of the computer's own
+      files, so nobody can say whether one changed. `claudlobby host update apply` shows it and asks.
+    - `account_changed`: the settings of the bots' Claude account are not as they were published.
+    - `files_changed`: another local file isn't, such as `~/.gitconfig` or a team's own library.
+      When both changed, it is `account_changed`.
   - `at`: when it was closed, in epoch seconds.
 - `update` answers `closed` (exit 4) when an update to that commit closed itself during this call and
   no new one is on record. `update-status` then says which one it was.
