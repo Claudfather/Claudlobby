@@ -1094,12 +1094,14 @@ def _pause_together(store, keys, adapter):
                for key, _, row in units):
         return
     for _, progress, _ in units:
-        progress["park"] = "pending"
+        # The stop has begun (``stops_begun``) before the first file moves. A run after a cut-off would otherwise compare
+        # what is installed with what was reviewed, and refuse for the files that this one moved.
+        progress.update({"park": "pending", "stop": "pending", _ASKED_TOGETHER: True})
     store.save(record)
     for (_, _, row), parked in zip(units, places):
         _move_to_parking(row, parked)
     for key, progress, _ in units:
-        progress.update({"park": "done", "stop": "pending", _ASKED_TOGETHER: True})
+        progress["park"] = "done"
         record_coverage(record, "pausing", key)
     store.save(record)
     paused = _each(adapter, "svc_activation_pause_each", len(units), caller, *pairs, timeout=120)
@@ -1411,7 +1413,7 @@ def _units_back(store, record, chosen, adapter, declarations):
         except (OSError, ValueError, RuntimeError):
             continue
         if unit.held:
-            if unit.held["service"] in services:
+            if unit.held["service"] in services or unit.held["service_hold"].exists():
                 continue  # two holds in one place
             services.add(unit.held["service"])
         units.append(unit)
@@ -1436,6 +1438,7 @@ def _restore_together(store, record, chosen, adapter, snapshot):
     store.save(record)
     for unit in units:
         if unit.new:
+            _forget_last_run(unit.row)
             _publish_added(unit.progress, unit.row, unit.content)
             continue
         _publish(unit.row, unit.declaration, unit.content, _park_path(store, unit.row))
@@ -1458,8 +1461,6 @@ def _restore_together(store, record, chosen, adapter, snapshot):
     for unit in units:
         if unit.new:
             unit.desired = " ".join([*unit.desired.split()[:2], "active"])
-            if unit.row.get("switch") == "on":
-                _forget_last_run(unit.key)
         if unit.held:
             record_coverage(record, "hold_loaded", unit.key)
         record_coverage(record, "resuming", unit.key)
@@ -1929,11 +1930,13 @@ def _freeze_added(snapshot, adapter, directory, declaration, item, content, pair
     return row
 
 
-def _forget_last_run(timer):
-    """Drop what systemd keeps of a persistent timer's last run. Without it, a timer turned on starts counting now;
-    with it, a time that passed while the job was off would run at once."""
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    (data / "systemd/timers" / f"stamp-{timer}").unlink(missing_ok=True)
+def _forget_last_run(row):
+    """Drop what systemd keeps of a persistent timer's last run when this new unit is a timer that is turned on. Without
+    it the timer starts counting now; with it, a time that passed while the job was off would run at once. Before its
+    file is there: a computer that restarts from then on starts the timer itself."""
+    if row.get("switch") == "on" and row["target"].endswith(".timer"):
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        (data / "systemd/timers" / f"stamp-{row['target']}").unlink(missing_ok=True)
 
 
 def _added(row, declarations):
@@ -1997,6 +2000,8 @@ def _restore_added(store, record, progress, row, adapter, snapshot, ask=False):
         observe_added_absence(row, adapter)
         progress["restore"] = "files"
         store.save(record)
+    if progress["restore"] == "files" and row["manager"] == "Linux":
+        _forget_last_run(row)
     _publish_added(progress, row, content)
     if row["manager"] == "Linux":
         _native(adapter, row, "svc_activation_reload")
@@ -2014,13 +2019,14 @@ def _restore_added(store, record, progress, row, adapter, snapshot, ask=False):
     should_start = row["enabled"] and not (row["manager"] == "Linux" and row["scheduled"] and source.suffix != ".timer")
     if progress["restore"] == "pending" and progress.pop(_ASKED_TOGETHER, None) and not observed.endswith(" active"):
         progress["restore"] = "files"
+    if (progress["restore"] == "files" and row["manager"] == "Linux" and source.suffix == ".timer"
+            and observed.endswith(" active")):
+        _start_pending(store, record, progress)  # its file was there when the computer restarted, which started it
     if progress["restore"] == "files":
         if row["bot_binding"] and should_start:
             if _started_since(store, record, progress, row, adapter, installed, observed):
                 return progress
             _prepare_bot_readiness(store, record, progress, row, adapter, snapshot["data_root"])
-        if row.get("switch") == "on" and source.suffix == ".timer":
-            _forget_last_run(source.name)
         _start_pending(store, record, progress)
         if row["manager"] == "Darwin" and row["enabled"]:
             _native(adapter, row, "svc_activation_resume", installed, row["target"], "unchanged loaded inactive",

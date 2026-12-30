@@ -1660,11 +1660,11 @@ _svc_activation_quiet_look() { _svc_activation_quiet_once "$1" "$2" "" "$3"; }
 # svc_activation_pause_each <caller> <file> <target> [<file> <target>]...
 # svc_activation_pause for timers, or for the services that they start: once
 # none of them is seen to host CALLER, one mask takes them all, and once every
-# mask is seen to hold, one stop names them all. A failure that is left behind
-# is not cleared here.
+# mask is seen to hold, one stop names them all. The failure that the mask itself
+# leaves on a waiting timer is cleared; a service that failed keeps its own turn.
 svc_activation_pause_each() {
     local caller="${1:-}" i=0 answer
-    local -a pairs=() files=() targets=()
+    local -a pairs=() files=() targets=() failed=()
     [ "$_OS" = Linux ] && [ "$#" -ge 3 ] && [ $(($# % 2)) -eq 1 ] || return 3
     shift
     pairs=("$@")
@@ -1687,6 +1687,21 @@ svc_activation_pause_each() {
     # Its status is about all of them together. Each unit's own state decides.
     systemctl --user stop "${targets[@]}" >&2 || true
     _svc_activation_show_each "${targets[@]}"
+    # A masked timer has no unit to trigger, and systemd marks one that waited
+    # as failed. As in svc_activation_pause, stop does not clear that.
+    i=0
+    while [ "$i" -lt "${#SVC_ACT_BLOCKS[@]}" ]; do
+        if [ "${targets[$i]##*.}" = timer ] \
+                && _svc_activation_read "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" \
+                && [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'masked failed' ]; then
+            failed[${#failed[@]}]="${targets[$i]}"
+        fi
+        i=$((i + 1))
+    done
+    if [ "${#failed[@]}" -gt 0 ]; then
+        systemctl --user reset-failed "${failed[@]}" >&2 || true
+        _svc_activation_show_each "${targets[@]}"
+    fi
     i=0
     while [ "$i" -lt "${#SVC_ACT_BLOCKS[@]}" ]; do
         if _svc_activation_read "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" \

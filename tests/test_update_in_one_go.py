@@ -2,8 +2,8 @@
 
 The real supervisor.sh runs here, against a stand-in for systemd's user manager. It keeps what decides the outcome: a
 file in the units folder hides a runtime mask, a definition counts once the manager has loaded it, every mask and
-unmask loads all definitions again, a masked unit doesn't start, and a held timer's one elapse runs its service's loaded
-ExecCondition=. A joint call can be cut off or fail before it did anything, half way, or after all of it.
+unmask loads all definitions again, a waiting timer that is masked by then has failed, a masked unit doesn't start, and
+a held timer's one elapse runs its service's loaded ExecCondition=. A joint call can be cut off or fail before it did anything, half way, or after all of it.
 """
 import base64
 from copy import deepcopy
@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import update_services as services
-from claudlobby.git_update import UpdateError
+from claudlobby.git_update import UpdateError, stops_begun
 from claudlobby.supervision_inventory import Adapter
 from claudlobby.supervision_runtime import RuntimeEvidenceError
 from tests.package_fixtures import source_package
@@ -56,6 +56,8 @@ def on_disk(name):
 def reload():
     for name in {*active, *(name for name in os.listdir(base + "/units") if not name.endswith(".wants"))}:
         loaded[name] = on_disk(name)
+        if name.endswith(".timer") and active.get(name) == "active" and loaded[name]["load"] != "loaded":
+            active[name] = "failed"  # "Unit to trigger vanished"
 
 
 def elapse(name):
@@ -301,8 +303,8 @@ def computer(tmp_path, monkeypatch):
 def test_many_units_go_down_and_come_back_with_one_call_for_all_of_them(computer):
     computer.stop()
     computer.stands_still()
-    assert computer.calls("mask", "stop", "daemon-reload") == [
-        ["mask", *TIMERS], ["stop", *TIMERS], ["mask", *JOBS], ["stop", *JOBS]]
+    assert computer.calls("mask", "stop", "reset-failed", "daemon-reload") == [
+        ["mask", *TIMERS], ["stop", *TIMERS], ["reset-failed", *TIMERS], ["mask", *JOBS], ["stop", *JOBS]]
     computer.adapter.asked.clear()
     computer.restore()
     computer.is_back()
@@ -332,6 +334,24 @@ def test_a_stop_that_was_cut_off_is_made_once_more_for_each_unit(computer, which
     computer.stands_still()
     assert [call for call in computer.calls("stop") if call[1] in (TIMERS, JOBS)[which]] == [
         ["stop", key] for key in (TIMERS, JOBS)[which]]
+    computer.restore()
+    computer.is_back()
+
+
+def test_a_stop_counts_as_begun_before_the_first_file_moves(computer, monkeypatch):
+    """A run after a cut-off compares the inventory with the reviewed one as long as no stop has begun."""
+    move = services._move_to_parking
+
+    def cut_at_the_second(row, parked):
+        if row["target"] == TIMERS[1]:
+            raise CutOff
+        move(row, parked)
+    with monkeypatch.context() as patch:
+        patch.setattr(services, "_move_to_parking", cut_at_the_second)
+        computer.cut_off(computer.stop)
+    assert sorted(path.name for path in computer.units.iterdir()) == sorted([TIMERS[1], *JOBS]) and stops_begun(computer.record)
+    computer.stop()
+    computer.stands_still()
     computer.restore()
     computer.is_back()
 
@@ -402,8 +422,52 @@ def test_new_timers_and_their_services_go_up_together(computer, monkeypatch, cut
         assert len(proved) == 2 and computer.calls("start") == [["start", *NEW_TIMERS]]
 
 
+@pytest.fixture
+def new_units(computer, monkeypatch):
+    monkeypatch.setattr(services, "collect_enrollment",
+                        lambda *_args, **_options: SimpleNamespace(require_complete=lambda: None))
+    computer.has([{**computer.new_row(name), "switch": "on"} for name in (*NEW_TIMERS, *NEW_JOBS)], NEW_TIMERS, NEW_JOBS)
+    computer.stop()
+    return computer
+
+
+def test_new_timers_that_a_restart_of_the_computer_started_are_taken_as_they_run(new_units):
+    services.restore_together(new_units, list(NEW_JOBS), new_units.adapter, SNAPSHOT)
+    new_units.adapter.cut = ("before", "svc_activation_reload")
+    new_units.cut_off(new_units.restore)
+    assert {new_units.record["consumers"][key]["restore"] for key in NEW_TIMERS} == {"files"}
+    new_units.state(active=dict.fromkeys(NEW_TIMERS, "active"))
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    new_units.calls()
+    new_units.restore()
+    assert {item["restore"] for item in new_units.record["consumers"].values()} == {"done"}
+    assert not new_units.calls("start")
+
+
+@pytest.mark.parametrize("many", [True, False], ids=["together", "one"])
+def test_a_job_that_is_turned_on_forgets_its_last_run_before_its_file_is_there(new_units, tmp_path, monkeypatch, many):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    stamps, publish = tmp_path / "share/systemd/timers", services._publish_added
+    stamps.mkdir(parents=True)
+    for name in NEW_TIMERS:
+        (stamps / f"stamp-{name}").touch()
+    left = []
+
+    def published(progress, row, content):
+        left.append((stamps / f"stamp-{row['target']}").exists())
+        return publish(progress, row, content)
+    monkeypatch.setattr(services, "_publish_added", published)
+    if many:
+        new_units.restore()
+    else:
+        for key in (*NEW_JOBS, *NEW_TIMERS):
+            services.restore_consumer(new_units, key, new_units.adapter, SNAPSHOT)
+    assert left and not any(left)
+
+
 @pytest.mark.parametrize("trouble", [{"mask": "before"}, {"mask": "half"}, {"mask": "after"},
-                                     {"stop": "before"}, {"stop": "half"}, {"stop": "after"}], ids=str)
+                                     {"stop": "before"}, {"stop": "half"}, {"stop": "after"},
+                                     {"reset-failed": "before"}, {"reset-failed": "half"}], ids=str)
 def test_a_joint_stop_that_fails_leaves_each_unit_to_its_own_turn(computer, trouble):
     computer.state(trouble=trouble)
     computer.stop()
@@ -453,10 +517,10 @@ def test_a_timer_whose_held_start_comes_late_stays_held_until_then(computer, mon
 
 
 def test_a_unit_that_fails_as_it_stops_is_cleared_by_its_own_turn(computer):
-    computer.state(fails_at_stop=["b.timer", "b.service"])
+    computer.state(fails_at_stop=["b.service"])
     computer.stop()
     computer.stands_still()
-    assert computer.calls("reset-failed") == [["reset-failed", "b.timer"], ["reset-failed", "b.service"]]
+    assert computer.calls("reset-failed") == [["reset-failed", *TIMERS], ["reset-failed", "b.service"]]
     computer.restore()
     computer.is_back()
 
