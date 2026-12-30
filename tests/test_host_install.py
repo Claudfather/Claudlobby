@@ -376,6 +376,10 @@ class LocalRunner(original):
   assert env==m.fixed_environment(home), env
   if crash=="probe" and "venv" in args and args[-1].endswith("/probe"): die()
   if crash=="fetch" and "fetch" in args: die()
+  if crash=="line" and "fetch" in args and args[args.index("-C")+1].endswith("/install/src"):
+   part=Path(args[args.index("-C")+1])/".git/objects/pack/tmp_pack_x9Zq0a"
+   part.parent.mkdir(exist_ok=True); part.write_bytes(b"PACK")
+   return m.subprocess.CompletedProcess(args,128,b"",b"fatal: early EOF")
   if crash=="download" and "download" in args: die()
   if crash=="pip" and "venv" in args and args[-1].endswith("/env"):
    made=super().__call__([*args[:-1],"--without-pip",args[-1]],env=env,timeout=timeout)
@@ -461,12 +465,15 @@ def test_actual_interrupted_dependency_preparation_retains_receipt_and_explicit_
     assert resumed.returncode == 0 and json.loads(resumed.stdout)["state"] == "prepared"
 
 
-def test_an_environment_whose_pip_could_not_be_unpacked_is_finished_by_the_next_prepare(tmp_path, local_install_source):
+@pytest.mark.parametrize("crash, code, left", [
+    ("line", "inspection_unavailable", "src/.git"), ("pip", "prerequisite_unusable", "env/pyvenv.cfg")])
+def test_what_only_the_copy_that_stays_can_find_is_named_and_finished_by_the_next_prepare(
+        tmp_path, local_install_source, crash, code, left):
     home = tmp_path / "account"; home.mkdir(mode=0o700)
-    failed = invoke_fixture(tmp_path, home, local_install_source, "prepare", crash="pip")
-    assert failed.returncode == 4 and json.loads(failed.stdout)["next"] == "inspect"
+    failed = invoke_fixture(tmp_path, home, local_install_source, "prepare", crash=crash)
+    assert (failed.returncode, json.loads(failed.stdout)["code"]) == (6, code), failed.stdout
     family = home / ".local/share/claudlobby-browser"
-    assert (family / "install/env/pyvenv.cfg").exists() and not list((family / "staging").iterdir())
+    assert (family / "install" / left).exists() and not list((family / "staging").iterdir())
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
     assert status.returncode == 0 and json.loads(status.stdout)["next"] == "resume_same", status.stdout
     resumed = invoke_fixture(tmp_path, home, local_install_source, "prepare")

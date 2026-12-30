@@ -729,10 +729,7 @@ class Runner:
                 if not selector.get_map():
                     # Its output is over, so only its end is left. With nothing to
                     # read, select would sleep its whole time over that end.
-                    try:
-                        process.wait(timeout=min(left, 0.2))
-                    except subprocess.TimeoutExpired:
-                        pass
+                    time.sleep(0.01)
                     continue
                 for key, _events in selector.select(min(left, 0.2)):
                     block = os.read(key.fileobj.fileno(), 65536)
@@ -1200,6 +1197,20 @@ def inspect(install, data, expected, python, runner, env, in_use=False):
     return state
 
 
+def left_unfinished(install):
+    # Only the copy that stays downloads the history and unpacks pip, so only
+    # there can these two fail. What a cut-off download leaves is of no use to
+    # git, and git() above would take it for a Git still at work, for good.
+    for part in (install / "src/.git/objects/pack").glob("tmp_*"):
+        part.unlink()
+    receipt = install / "preparation.json"
+    if receipt.exists() and read_json(receipt).get("revision") is None:
+        return unavailable()
+    if (install / "env/pyvenv.cfg").exists() and not (install / "env/bin/pip").exists():
+        return Refusal("prerequisite_unusable", "unavailable", exit_code=6)
+    return None
+
+
 def stage_and_prepare(install, data, staging, expected, python, runner, env, lock):
     temporary = Path(tempfile.mkdtemp(prefix="prepare-", dir=staging))
     identity = temporary.stat()
@@ -1221,7 +1232,7 @@ def stage_and_prepare(install, data, staging, expected, python, runner, env, loc
         if value.returncode:
             raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
         value = runner([str(probe / "bin/python"), "-I", "-B", "-c",
-            "import ssl,encodings,plistlib,ensurepip,sys; assert sys.prefix != sys.base_prefix"], env=env)
+            "import ssl,encodings,plistlib,sys; assert sys.prefix != sys.base_prefix"], env=env)
         if value.returncode:
             raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
         source = temporary / "source"
@@ -1244,6 +1255,12 @@ def stage_and_prepare(install, data, staging, expected, python, runner, env, loc
             from claudlobby.bootstrap import prepare_git_installation
             prepare_git_installation(install, data, remote=REMOTE, ref=expected["ref"],
                 interpreter=python, _preparation_lock_fd=lock, _browser_runner=runner)
+        except BaseException as error:
+            refusal = left_unfinished(install) if runner.drained else None
+            # bootstrap's own refusal is a ValueError. A time limit keeps its answer.
+            if refusal is not None and isinstance(error, ValueError):
+                raise refusal from None
+            raise
         finally:
             sys.path.pop(0)
     finally:
