@@ -99,7 +99,8 @@ A step that fails is **recorded, never guessed around**: add its name to
    `utilization` entry is **not an input** of this skill; ignore it.
 1b. **The roster, and who is idle** — `claudlobby --fleet "$FLEET_NAME" fleet status
    --json`: `data.bots[]`, each with `name` (the id the ACT line takes as `<worker>`),
-   `state`, `pane_state` (`BUSY` / `IDLE`), `tmux_alive`, `current_task`,
+   `state`, `pane_state` (`BUSY` / `IDLE`), `menu` (non-null: a menu or a question on its
+   screen waits for an answer, and no message reaches it until then), `tmux_alive`, `current_task`,
    `open_assignments`, and `plane_unreachable` (non-null when the plane could not be
    read for that bot). With more than one open assignment, `current_task` is the
    first of them (active, then blocked, then assigned, latest transition first), and
