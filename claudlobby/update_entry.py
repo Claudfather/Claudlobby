@@ -16,9 +16,11 @@ import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _legacy_notice_failed, _notice_incomplete, _pending_files, healthy_done, settled_update,
-                         _initialization_scope, _check_initialization_intent, _pending, _plain,
+                         _first_upgrade_candidate_stage, _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .installation import read_installation
+
+_WEBSITE_PREDECESSOR = "2502c6a6aef47bd8d83ff297c7b0065f3024f33f"
 
 
 def _retire_completed_render(store, adapter=None, *, require_basis=None):
@@ -317,6 +319,23 @@ def _publication_facts(store, snapshot, adapter):
     return result
 
 
+def _observe_notice(store, record, adapter):
+    """Read the notice at the exact published placement for an older retained worker."""
+    from .active_config import read_current_config
+    from .supervision_inventory import _catalog
+    from .update_job import observe_restart_notice
+
+    current = read_current_config(store.root, installation=store.installation, revision=record["target"])
+    placement = current.get("supervision")
+    if (not (healthy_done(record) or _notice_incomplete(record)) or record.get("candidate_config") != current
+            or not placement or record["native_install_directory"] != placement["directory"]):
+        raise UpdateError("restart notice differs from the committed generation")
+    manager, domain, *_ = _catalog(adapter.read("svc_inventory_catalog"))
+    if (manager, domain) != (placement["manager"], placement["domain"]):
+        raise UpdateError("restart notice manager differs from the committed placement")
+    return observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
+
+
 def _authorize(store, installation, package, record, proposed, args):
     """The authorization this request needs. The updater shows one line of a refusal, cut to a length,
     so what to do next comes first in it and the reason after."""
@@ -362,6 +381,58 @@ def _render_paths(store, record, package):
     return paths
 
 
+def _untyped_upgrade(store, record):
+    """This coordinator marks every public version selection. An older one may
+    omit the marker. Only identical coordinator code establishes the same
+    private operation contract for an unmarked request."""
+    from .git_update import _git
+
+    if record.get("update_intent") or record.get("mission_edit") or not unfinalized_update(record):
+        return False
+    before, target = record["before"], record["target"]
+    return before != target and _git(
+        store.installation, "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+        before, target, "--", "claudlobby/git_update.py", check=False).returncode != 0
+
+
+def _published_inputs(store, record, rendered) -> str:
+    """Whether the computer's own files are as published: `same`, `changed` or `unknown`."""
+    from .active_config import read_current_config
+    from .config_evidence import compare_settings
+    from .update_operation import _require_published_declarations
+
+    current = read_current_config(store.root, installation=store.installation, revision=record["before"])
+    # Older coordinators never set require_clean or check declarations at prepare.
+    if not record.get("require_clean"):
+        _require_published_declarations(rendered, current)
+    basis = record.get("publication_basis")
+    if (isinstance(basis, dict) and basis.get("publication") == current["fingerprint"]
+            and basis.get("revision") == current["revision"]):
+        return compare_settings(basis.get("settings"), rendered.effects.get("settings_proof"))["inputs"]
+    return "unknown"
+
+
+def _require_published_inputs(store, record, rendered, package):
+    """An explicit apply accepts the version's own changes. Local inputs such as a team's
+    library and templates need settings review even when its declarations are unchanged."""
+    from .config_evidence import account_settings_digest
+
+    inputs = _published_inputs(store, record, rendered)
+    if inputs == "same":
+        return
+    if inputs == "changed" and record.get("require_clean"):
+        basis = record["publication_basis"]
+        if (basis.get("account_settings")
+                and basis["account_settings"] != account_settings_digest(rendered, package)):
+            raise UpdateError("The selected Claude account or its settings.json changed. "
+                              "Verify the original account and policy before retrying.")
+        # The older publication has a single digest for all remaining local inputs.
+        raise UpdateError("local files changed since publication. Check team files, host settings and ~/.gitconfig. "
+                          "Use claudlobby config apply only to review changes you intend to publish.")
+    raise UpdateError("cannot verify local inputs for the current publication. "
+                      "Check claudlobby host update status --full")
+
+
 def _render_candidate(store, record, package):
     """Render the candidate for this record with the computer's own root and package.
 
@@ -371,6 +442,17 @@ def _render_candidate(store, record, package):
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
     from .connector_conversion import rewritten_files
+    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+
+    # Both old coordinators retire the published render before this stage gets control.
+    if record.get("before") == _WEBSITE_PREDECESSOR and _untyped_upgrade(store, record):
+        raise UpdateError("2502c6a6 needs a reviewed first upgrade from the original publication. "
+                          "Ignore any retry advice below. Keep pending edits and recover the complete pre-update "
+                          "snapshot. Going through 08be6e86 can publish pending edits.")
+    if record.get("before") == _FIRST_UPGRADE_PREDECESSOR and _untyped_upgrade(store, record):
+        raise UpdateError("The old updater retired the published settings evidence. Do not run host update continue "
+                          "or apply. Keep pending edits and recover the complete pre-update snapshot before using "
+                          "the first-upgrade installer. Ignore any retry advice below.")
     options, warnings = {}, []
     if intent := record.get("update_intent"):
         options["update_intent"] = intent
@@ -395,7 +477,9 @@ def _render_candidate(store, record, package):
         from .bot_add import approved_declaration
         options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
-    if files := rewritten_files(store, record, package, paths):
+    as_published = bool(record.get("require_clean") or _untyped_upgrade(store, record))
+    if files := rewritten_files(store, record, package, paths,
+                                lambda was: as_published and _published_inputs(store, record, was) != "same"):
         options["rewritten"] = files
     try:
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
@@ -404,6 +488,8 @@ def _render_candidate(store, record, package):
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
+    if as_published:
+        _require_published_inputs(store, record, rendered, package)
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
@@ -485,7 +571,7 @@ def main(argv=None):
         return _switches(argv)
     parser = argparse.ArgumentParser(description="Private updater application stage")
     parser.add_argument("installation")
-    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])
+    parser.add_argument("stage", choices=["authorize", "observe-notice", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])
     parser.add_argument("lock_fd", type=int)
     parser.add_argument("parent_pid", type=int)
     parser.add_argument("request_id")
@@ -526,6 +612,13 @@ def main(argv=None):
                 raise UpdateError("candidate rendering differs from prepared source")
             _candidate_revision(store, source)
             expected_python = Path(record["candidate_python"])
+        elif _first_upgrade_candidate_stage(record, args.stage):
+            if (source != store.work / ("candidate-" + record["request_id"])
+                    or record.get("candidate_source") != str(source)
+                    or _head(installation) != record["before"]):
+                raise UpdateError("upgrade differs from its bound predecessor")
+            _candidate_revision(store, source)
+            expected_python = Path(record["candidate_python"])
         else:
             # A candidate's retirement runs before its cutover, at `before`.
             before = (args.stage in {"prepare", "conversion-check", "check-inputs", "quiesce", "quiet"}
@@ -553,6 +646,9 @@ def main(argv=None):
             _retire_closed_update(store)
             return 0
         from .supervision_inventory import Adapter
+        if args.stage == "observe-notice":
+            print(json.dumps(_observe_notice(store, record, Adapter(get_resources(limit=None, installation=installation)))))
+            return 0
         if args.stage == "retire-render":
             from .update_services import retire_native_parking
             _retire_completed_render(store, Adapter(get_resources(limit=None, installation=installation)),

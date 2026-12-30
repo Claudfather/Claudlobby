@@ -42,8 +42,9 @@ _STAYS = "this computer stays on its version and gets no later updates, security
 _EDITS_FIRST = " Edits that are not published yet go in before it, with claudlobby config apply."
 
 
-def rewritten_files(store, record, package, fleet_paths) -> dict:
-    """Each settings file that this update rewrites, with its bytes now and then. ``record`` keeps why another one stays."""
+def rewritten_files(store, record, package, fleet_paths, refused=lambda _was: False) -> dict:
+    """Each settings file that this update rewrites, with its bytes now and then. ``record`` keeps why another one stays.
+    ``refused``: whether the update refuses the teams as they are anyway. Then nobody is asked anything first."""
     record.pop("lists_kept", None)
     record.pop("needs_yes", None)
     if (any(record.get(own) for own in ("mission_edit", "addition_scope", "initialization_scope", "conversion_scope"))
@@ -77,7 +78,7 @@ def rewritten_files(store, record, package, fleet_paths) -> dict:
     names = _named([os.path.relpath(path, store.root) for path in files])
     while True:
         try:
-            was, now = _both(fleet_paths, files, store.root, package, basis)
+            was, now = _both(fleet_paths, files, store.root, package, basis, refused)
         except _Before:
             return {}  # The update's own render refuses the teams as they are, and says why.
         except (ConfigInputChanged, LevelUnopened):
@@ -130,7 +131,7 @@ class _Before(PlanError):
     """The teams can't be rendered as they are."""
 
 
-def _both(fleet_paths, files, root, package, basis=None) -> tuple[dict, dict]:
+def _both(fleet_paths, files, root, package, basis=None, refused=lambda _was: False) -> tuple[dict, dict]:
     """What an update would write with the ``files`` as they are, and with them rewritten, out of the same other files.
     ``basis``: of a software update, which reads what is published."""
     def render(as_it_was):
@@ -145,6 +146,8 @@ def _both(fleet_paths, files, root, package, basis=None) -> tuple[dict, dict]:
             raise
         except PlanError as exc:
             raise _Before(str(exc)) from exc
+        if refused(was):
+            raise _Before("the computer's own files changed")
         now = render(False)
         if (all(was.inputs[path] == now.inputs[path] for path in was.inputs.keys() & now.inputs.keys())
                 and was.effects["switches"] == now.effects["switches"]):

@@ -3467,6 +3467,7 @@ def test_page_finish_turns_messages_on_and_sends_the_goal_once(setup_authority, 
     access = setup_authority[1]
     card = FakeCard(access, taken={"lead", "engineer"})
     first = finish(setup_authority, request, card, monkeypatch)
+    assert setup_authority[1].local_action_status().answer_grants == (), "its card said nothing of answers"
     expected = {"state": "allowed", "by": "page", "alias": ALIAS, "renamed": False, "goal": {"state": "sent"}}
     assert first == {"state": "setup_complete", "request_id": record["request_id"], "messages": expected}
     goal_id = goal_request_id(record["request_id"])

@@ -726,6 +726,11 @@ class Runner:
                 left = min(end - time.monotonic(), self.remaining())
                 if left <= 0:
                     raise unavailable()
+                if not selector.get_map():
+                    # Its output is over, so only its end is left. With nothing to
+                    # read, select would sleep its whole time over that end.
+                    time.sleep(0.01)
+                    continue
                 for key, _events in selector.select(min(left, 0.2)):
                     block = os.read(key.fileobj.fileno(), 65536)
                     if not block:
@@ -1192,6 +1197,24 @@ def inspect(install, data, expected, python, runner, env, in_use=False):
     return state
 
 
+def left_unfinished(install):
+    # Only the copy that stays downloads the history and unpacks pip, so only
+    # there can these two fail. What a cut-off download leaves is of no use to
+    # git, and git() above would take it for a Git still at work, for good. Git
+    # fills FETCH_HEAD once a download is whole, and then something else is wrong.
+    receipt = install / "preparation.json"
+    if receipt.exists() and read_json(receipt).get("revision") is None:
+        pack, fetched = install / "src/.git/objects/pack", install / "src/.git/FETCH_HEAD"
+        if pack.resolve() != pack or fetched.exists() and fetched.stat().st_size:
+            return None
+        for part in pack.glob("tmp_*"):
+            part.unlink()
+        return unavailable()
+    if (install / "env/pyvenv.cfg").exists() and not (install / "env/bin/pip").exists():
+        return Refusal("prerequisite_unusable", "unavailable", exit_code=6)
+    return None
+
+
 def stage_and_prepare(install, data, staging, expected, python, runner, env, lock):
     temporary = Path(tempfile.mkdtemp(prefix="prepare-", dir=staging))
     identity = temporary.stat()
@@ -1206,18 +1229,23 @@ def stage_and_prepare(install, data, staging, expected, python, runner, env, loc
             os.close(record)
         (temporary / "tmp").mkdir(mode=0o700)
         runner.tmpdir = str(temporary / "tmp")
+        # Does this Python make an environment that works? Without pip: unpacking
+        # that is nearly all of the time, and the environment that stays does it.
         probe = temporary / "probe"
-        value = runner([str(python), "-I", "-m", "venv", str(probe)], env=env)
+        value = runner([str(python), "-I", "-m", "venv", "--without-pip", str(probe)], env=env)
         if value.returncode:
             raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
         value = runner([str(probe / "bin/python"), "-I", "-B", "-c",
-            "import ssl,encodings,plistlib,pip,sys; assert sys.prefix != sys.base_prefix"], env=env)
+            "import ssl,encodings,plistlib,sys; assert sys.prefix != sys.base_prefix"], env=env)
         if value.returncode:
             raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
         source = temporary / "source"
         source.mkdir(mode=0o700)
         git(runner, env, source, "init", "--quiet", ".")
-        git(runner, env, source, "fetch", "--no-tags", "--no-recurse-submodules", "--", REMOTE, expected["ref"])
+        # This copy is only checked, imported and removed. The one that stays
+        # fetches the history, which updates need.
+        git(runner, env, source, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", REMOTE,
+            expected["ref"])
         fetched = git(runner, env, source, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
         if fetched != expected["ref"]:
             raise Refusal("source_mismatch", next_step="inspect")
@@ -1231,6 +1259,12 @@ def stage_and_prepare(install, data, staging, expected, python, runner, env, loc
             from claudlobby.bootstrap import prepare_git_installation
             prepare_git_installation(install, data, remote=REMOTE, ref=expected["ref"],
                 interpreter=python, _preparation_lock_fd=lock, _browser_runner=runner)
+        except BaseException as error:
+            refusal = left_unfinished(install) if runner.drained else None
+            # bootstrap's own refusal is a ValueError. A time limit keeps its answer.
+            if refusal is not None and isinstance(error, ValueError):
+                raise refusal from None
+            raise
         finally:
             sys.path.pop(0)
     finally:
@@ -1328,7 +1362,7 @@ BINDING_KEYS = ("schema", "purpose", "installation", "data_root", "remote", "ref
 PHASES = {"prepare", "quiesce", "git", "environment", "publish", "migrate", "commit", "restore", "done"}
 # The updater's own stages, a stage error names one of them; the stages that work
 # through units and the field a finished unit sets; how a job run ended.
-STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs",
+STAGES = {"authorize", "observe-notice", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs",
           "quiesce", "quiet", "publish", "restore"}
 UNIT_FIELDS = {"quiesce": "stop", "restore": "restore"}
 RUNNERS = {"pending", "entered", "finished"}
