@@ -257,6 +257,16 @@ def test_a_title_is_cut_before_its_control_characters_are_written_out(readers, p
     assert seen.out.splitlines()[2] == (
         f"{rows[1][0]} Slice 2 of 3, after 1: " + "S" * before_the_cut + r"\u001b…")
     assert rows[1][1] == "Slice 2 of 3, after 1: " + "S" * before_the_cut + r"\u001b" + "s" * 20
+    with sqlite3.connect(db_file(root)) as conn:
+        goal, = conn.execute("SELECT title FROM workstreams WHERE workstream_id = 'ws-one'").fetchone()
+    assert goal == "G" * 98 + r"\u001b" + "g" * 20
+
+
+def test_the_json_answer_writes_the_control_characters_of_a_title_out_too(readers, plan, capsys):  # noqa: F811
+    (plan / "00_OVERVIEW.md").write_text(document(r"The\egoal"))
+    (plan / "01_read.md").write_text(document(r"The\eslice"))
+    data = _shown(capsys, readers[0], plan)
+    assert (data["goal"], data["tasks"][0]["title"]) == (r"The\u001bgoal", r"The\u001bslice")
 
 
 def test_what_the_call_gives_beside_the_plan_is_shown_too(readers, plan, capsys, monkeypatch):  # noqa: F811

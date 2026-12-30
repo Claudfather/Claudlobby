@@ -78,6 +78,13 @@ def test_the_request_holds_the_whole_slice_below_its_plan_its_number_and_what_it
     ("01_read - 03_guide.md", (1, 2, 3), False),
     ("Slices 1 - 3", (1, 2, 3), False),
     ("P1 — 3 new tables.", (1,), True),
+    ("P1 – 2 and P3", (1, 2, 3), False),
+    ("01_read-03_guide", (1, 2, 3), False),
+    ("01_read-03", (1,), True),
+    ("01_read-03.md", (1,), False),
+    ("[P1][1]", (1,), True),
+    ("P1[1]", (1,), True),
+    ("Phases **1**–**3**", (1, 2, 3), False),
     ("P1 … P3", (1, 3), True),
     ("P1 → P3", (1, 3), True),
     ("- P1\n- `P3`", (1, 3), False),
@@ -159,6 +166,29 @@ NO_HEADER = "02_show.md: it does not begin with a header between two lines of --
 ])
 def test_a_folder_in_another_form_is_refused_with_its_file(tmp_path, changed, fault):
     assert faults(folder(tmp_path, **changed)) == [fault]
+
+
+REPEATS = "\n".join(["v0: &v0 [x, x, x, x]", *(f"v{n}: &v{n} [*v{n - 1}, *v{n - 1}, *v{n - 1}, *v{n - 1}]"
+                                                 for n in range(1, 5))])
+
+
+@pytest.mark.parametrize("other", [
+    pytest.param(REPEATS, id="a header whose values repeat"),
+    pytest.param('note: "\\ud800"', id="half a character in another value"),
+    pytest.param("note: [one, {two: 3}]", id="a value of several parts"),
+])
+def test_only_the_title_and_the_type_of_a_header_are_looked_at(tmp_path, other):
+    path = folder(tmp_path, **{"02_show": document("Show", "P1").replace("status: draft", other)})
+    assert read_plan(path).slices[1].title == "Show"
+
+
+@pytest.mark.parametrize("line, value, fault", [
+    ('title: "Show"', "title: *v4", "02_show.md: its header has no title"),
+    ("type: plan", "type: *v4", "02_show.md: its header says no type, and a slice has type plan"),
+])
+def test_a_title_and_a_type_are_text(tmp_path, line, value, fault):
+    text = document("Show", "P1").replace("---\n", f"---\n{REPEATS}\n", 1).replace(line, value)
+    assert faults(folder(tmp_path, **{"02_show": text})) == [fault]
 
 
 def test_every_fault_is_named_at_once(tmp_path):

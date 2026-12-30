@@ -10,7 +10,6 @@ document's name ends in ``.md``; other files are not looked at.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 from pathlib import Path
 import re
 
@@ -38,8 +37,11 @@ _LIST = r"(?:\s*[,&]\s*(?:and\s+)?|\s+(?:and|to|through)\s+)"
 _NAMED = re.compile(rf"(?<![\w#./-]){_NAME}(?:(?:{_DASH}|{_LIST}){_NAME}|(?:[–—-]|{_LIST}){_NUMBER}"
                     rf"|{_DASH}{_NUMBER}(?![ \t]+(?!and\b)\w))*")
 _EACH = re.compile(rf"{_BY_FILE}|\d+")
+#: "01_read-03" can be one file's name, or two slices.
+_EITHER = re.compile(r"(?<![\w#./-])\d\d_[\w-]*-\d{1,2}(?![\w-]|\.md)")
 _UP_TO = re.compile(r"[–—-]|\bto\b|\bthrough\b")
 #: What dresses a name and says nothing: a list's bullet, a link, code marks and emphasis.
+#: A blank takes the place of the marks, so that the digits beside them stay apart.
 _BULLET = re.compile(r"^[ \t]*[-*+][ \t]+", re.MULTILINE)
 _LINK = re.compile(r"\[([^][\n]*)\]\(([^()\n]*)\)")
 _MARKS = re.compile(r"[`*[\]]+")
@@ -113,7 +115,8 @@ def _text(path: Path) -> str:
     return text
 
 
-def _header(lines) -> dict:
+def _header(lines) -> dict[str, str]:
+    """The header's title and type, where they are text. Nothing else in it is looked at."""
     import yaml
 
     end = next((at for at, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
@@ -122,17 +125,17 @@ def _header(lines) -> dict:
     try:
         # Every value stays the text that stands there.
         header = yaml.load("\n".join(lines[1:end]), Loader=yaml.BaseLoader)
-        json.dumps(header, ensure_ascii=False).encode()
+        if isinstance(header, dict):
+            found = {key: header[key] for key in ("title", "type") if isinstance(header.get(key), str)}
+            "".join(found.values()).encode()
+            return found
     except (yaml.YAMLError, RecursionError, ArithmeticError, ValueError):  # Too deep, or a character that isn't one.
-        header = None
-    if not isinstance(header, dict):
-        raise ValueError("its header can't be read as YAML")
-    return header
+        pass
+    raise ValueError("its header can't be read as YAML")
 
 
 def _title(header) -> str:
-    title = header.get("title")
-    title = " ".join(title.split()) if isinstance(title, str) else ""
+    title = " ".join(header.get("title", "").split())
     title = re.sub(r"^\[plan\]\s*", "", title, flags=re.IGNORECASE)
     if not title:
         raise ValueError("its header has no title")
@@ -166,14 +169,14 @@ def _sections(lines) -> dict[str, str]:
 
 def _waits(text) -> tuple[tuple[int, ...], str | None]:
     """The slices that the text names, and the text itself where it says more than their names, or may."""
-    after, plain = set(), _MARKS.sub("", _LINK.sub(r"\1 \2", _BULLET.sub("", text)))
+    after, plain = set(), _MARKS.sub(" ", _LINK.sub(r"\1 \2", _BULLET.sub("", text)))
     for named in _NAMED.findall(plain):
         names = list(_EACH.finditer(named))
         for one, following in zip(names, names[1:] + [None]):
             up_to = following and _UP_TO.search(named[one.end():following.start()])
             ends = sorted(int(name[0][:2]) for name in (one, following if up_to else one))
             after.update(range(ends[0], ends[1] + 1))
-    more = _NO_MORE.sub("", _NAMED.sub("", plain))
+    more = _NO_MORE.sub("", _NAMED.sub("", plain)) or _EITHER.search(plain)
     return tuple(sorted(after)), " ".join(text.split()) if more else None
 
 
@@ -191,7 +194,7 @@ def _slice(number, name, text, faults) -> Slice:
         faults.append(str(exc))
     kind = header.get("type")
     if kind != "plan":
-        says = f"type {visible(kind)}" if kind and isinstance(kind, str) else "no type"
+        says = f"type {visible(kind)}" if kind else "no type"
         faults.append(f"its header says {says}, and a slice has type plan")
     sections = _sections(lines)
     faults += [f'it has no "### {wanted}" under "## Implementation Plan"'
