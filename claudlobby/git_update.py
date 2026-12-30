@@ -4025,9 +4025,10 @@ def close_untouched_update(store):
     # after removal, only a provably empty retirement can finish without it.
     retired = False
     if _first_upgrade_candidate_stage(record, "retire-render") and not os.path.lexists(store.work / "render"):
-        if record["phase"] == "prepare":
+        if record["phase"] == "prepare" and not record.get("promotion"):
             retired = not record.get("candidate_render") and not record.get("render_retirement")
         else:
+            # Approval keeps the frozen fingerprint and retirement intent even in prepare.
             retired = (record.get("render_retirement") or {}).get("fingerprint") == record["config_fingerprint"]
     if not retired:
         _application_stage(store, "retire-render")  # the marks on the bots, then the render
@@ -5869,6 +5870,7 @@ def _run_native_update(installation):
     """
     with UpdateStore(installation, wait=True) as store, _ending_with_a_reason() as hold:
         failure, speaks, entered = None, True, False
+        first_refusal = False
         # Only a process that has shown it is the job writes an outcome for the
         # job's dispatch; one refused before that may be a hand-run `_run`.
         proven, returned = False, False
@@ -5907,8 +5909,11 @@ def _run_native_update(installation):
             return result
         except BaseException as exc:  # whatever stops a run, its record says what
             failure = exc
-            if not (entered and isinstance(exc, UpdateError)
-                    and _first_upgrade_candidate_stage(record, "retire-render") and _ran_out(store.load())):
+            if not (entered and isinstance(exc, UpdateError) and _first_upgrade_candidate_stage(record, "retire-render")):
+                raise
+            current = store.load()
+            first_refusal = untouched_update(current) and (closing_update(store, current) or {}).get("refused")
+            if not first_refusal and not _ran_out(current):
                 raise
         finally:
             hold()
@@ -5924,7 +5929,8 @@ def _run_native_update(installation):
                 if speaks:  # the notice first: the computer may be shutting down
                     _notify_unfinished(store, failure)
                     _record_stopped_run(store, failure)
-                    restored = _close_waited_out(store)  # last: the record of the update before it stands again
+                    # Restore the previous record last, after recording the refusal against this request.
+                    restored = close_untouched_update(store) if first_refusal else _close_waited_out(store)
         # The request remains refused. A completed no-effect close must leave
         # the shared native unit idle for the verified predecessor's next try.
         if not restored or not healthy_done(restored) or restored["target"] != record["before"]:

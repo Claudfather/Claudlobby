@@ -617,7 +617,10 @@ def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatc
     assert manifest.read_bytes() == pending
 
 
-def test_first_upgrade_decline_can_finish_closing_after_checkout_removal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("approved", [False, True])
+def test_first_upgrade_can_finish_closing_after_checkout_removal(tmp_path, monkeypatch, approved):
+    from claudlobby import update_operation
+
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     _recorded_source(case, tmp_path)
     previous, runs = read_update(case.installation), list(case.dispatches)
@@ -626,10 +629,17 @@ def test_first_upgrade_decline_can_finish_closing_after_checkout_removal(tmp_pat
         git_update.apply_or_continue(case.installation, target=target, update_intent="software")
     held = read_update(case.installation)
     monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", held["before"])
-    _decline(directory, held)
-
     source = Path(held["candidate_source"])
     with monkeypatch.context() as patch:
+        if approved:
+            def refuse(rendered, store):
+                assert store.load()["promotion"] == approval
+                raise UpdateError("publication changed after approval")
+            approval = _review(directory, held, effects=held["review_effects"])
+            patch.setattr(update_operation, "prepare_publication", refuse)
+        else:
+            _decline(directory, held)
+
         def before_removal(store, record):
             assert source.exists() and not (store.work / "render").exists()
             raise KeyboardInterrupt
@@ -660,6 +670,35 @@ def test_first_upgrade_decline_can_finish_closing_after_checkout_removal(tmp_pat
     assert restored["request_id"] == previous["request_id"] and restored["candidate_config"] == previous["candidate_config"]
     assert not git_update._stage_owns(restored, "prepare")
     assert case.dispatches == runs
+
+
+def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch):
+    from claudlobby import update_operation
+
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    _recorded_source(case, tmp_path)
+    previous = read_update(case.installation)
+    target = case.add_target()
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    held = read_update(case.installation)
+    _review(directory, held, effects=held["review_effects"])
+    git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])
+    monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", held["before"])
+
+    def withdraw(*args):
+        _decline(directory, held)
+        return []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_operation, "_at_work", withdraw)
+        restored = git_update._run_native_update(case.installation)
+    assert restored["request_id"] == previous["request_id"] and git_update.healthy_done(restored)
+    refused = git_update._read_closed(case.root / "state", held["request_id"])
+    assert refused["refused"] and "declined" in refused["reason"]
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+    assert read_update(case.installation)["request_id"] != held["request_id"]
 
 
 def test_software_preparation_refusal_then_notice_only_recovery(tmp_path, monkeypatch):
