@@ -392,8 +392,10 @@ def resolve_owner_opening_route(*, root: Path | None = None, fleet: str | None =
         raise MessageContextError(f"active identity bindings differ from frozen fleet {selected.fleet.name}")
     opening = team_opening(selected.paths.root, selected.fleet.name)
     caller = TaskActor(ids["bots"][origin.bot_id], f"bot:{origin.fleet.name}/{origin.bot_id}")
-    if opening.fleet_uid != ids["fleet_uid"] or opening.lead_uid != caller.uid:
-        raise MessageContextError("the team's start names another team or lead")
+    if opening.fleet_uid != ids["fleet_uid"]:
+        raise MessageContextError("the team's start names another team")
+    if opening.lead_uid != caller.uid:  # one that leads since then: its first prompt knows this answer
+        raise NotGoallessStart("only the bot that led the team at its start opens with its person")
     if _current_selection(selected.paths) != selection:
         raise MessageContextError("active host selection changed during message resolution")
     route = HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],

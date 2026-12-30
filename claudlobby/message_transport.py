@@ -600,7 +600,7 @@ _BOX_STATES = frozenset({"empty", "held", "unknown"})
 # One look for a sender that tries again by itself (application_questions.py), so that it types and records nothing
 # while the screen is no place for a message. Stricter than _BOX_SCRIPT: "empty" needs Claude Code's own box on the
 # screen, a prompt line with the box's rule right under it.
-_PLACE_SCRIPT = r'''
+_PLACE_LOOK = r'''
 set -uo pipefail
 . "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
 pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
@@ -614,7 +614,34 @@ else
         *) if [[ "$region" == *$'\n'──* ]]; then place=held; else place=none; fi ;;
     esac
 fi
+'''
+
+_PLACE_SCRIPT = _PLACE_LOOK + r'''
 printf 'box-v1\t%s\n' "$place"
+_lc_cleanup >/dev/null 2>&1
+exit 0
+'''
+
+# One look after a send, for a sender whose receipt is not there yet (commands/task_recheck.py). "Empty" is
+# _PLACE_LOOK's. "Held" is keepalive's own test for data/.held, from which fleet-pulse pages input_held, and
+# "unpaged" the same box where that page is off.
+_AFTER_SCRIPT = _PLACE_LOOK + r'''
+box=unknown
+case "$place" in
+    empty) box=empty ;;
+    menu) ;;
+    *)
+        if pane_is_held "$pane" || pane_box_end_held "$pane"; then
+            box=held
+            threshold=$(bot_conf_get "$4" OBSERVABILITY_INPUT_HELD_THRESHOLD 300)
+            case "$threshold" in
+                *[!0-9]*) ;;
+                *) [ "$threshold" -ne 0 ] || box=unpaged ;;
+            esac
+        fi ;;
+esac
+case "$box" in empty|held) ! pane_is_busy "$pane" || box=${box}busy ;; esac
+printf 'box-v1\t%s\n' "$box"
 _lc_cleanup >/dev/null 2>&1
 exit 0
 '''
@@ -644,6 +671,16 @@ def place_for_a_message(package: PackageResources, destination: TransportDestina
     when it could not be read. Reads only."""
     answer = _look(package, destination, _PLACE_SCRIPT, timeout=timeout, runner=runner)
     return answer if answer in ("empty", "held", "menu", "none") else "unknown"
+
+
+def box_after_a_send(package: PackageResources, destination: TransportDestination, bot_dir: Path, *,
+                     timeout: float = 5, runner=None) -> str:
+    """What the recipient's input box shows after a send: ``empty`` or ``held``, or ``emptybusy`` or
+    ``heldbusy`` while a turn runs. ``unpaged`` is a held box of a bot whose input_held page is off
+    (``bot_dir``'s bot.conf). ``unknown`` is everything else: a menu, no box, a box that cannot be told
+    from other text, a screen that could not be read. Reads only."""
+    answer = _look(package, destination, _AFTER_SCRIPT, str(bot_dir), timeout=timeout, runner=runner)
+    return answer if answer in ("empty", "emptybusy", "held", "heldbusy", "unpaged") else "unknown"
 
 
 _REST_SCRIPT = r'''

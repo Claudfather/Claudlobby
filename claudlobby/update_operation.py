@@ -21,7 +21,9 @@ import threading
 import time
 import platform
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from copy import copy
+from dataclasses import replace
 from itertools import groupby
 from pathlib import Path
 
@@ -34,9 +36,9 @@ from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
-                         record_coverage, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
-                         waited_words)
-from .standalone.installation import install_launcher, install_updater
+                         left_running, record_coverage, stops_begun, this_run, unconsented_candidate, undivided,
+                         untouched_update, waited_words)
+from .standalone.installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import InventoryError, _catalog
@@ -244,6 +246,25 @@ def _added_fleets(record, rendered, current, package):
             set(rendered.fleets) != added | set(current["fleets"])):
         raise UpdateError("an addition brings only its own new teams beside the committed ones")
     return sorted(added)
+
+
+def _left_running(rows, edit, rendered, root, *, approved):
+    """``(rows, stays)``: what this update stops, and the running bots that it leaves alone, as the record keeps them.
+
+    The approval of a change of a team's settings named every bot that restarts for it. Here it is asked once more, before
+    anything stops: a change that needs another one to restart is refused, for nobody was told of that. ``approved``: it
+    was asked by an earlier run of this same update."""
+    named = (edit or {}).get("restarts")
+    if named is None:
+        return rows, {}
+    stays = {row["target"]: {"intent": row} for row in rows
+             if row["bot_binding"] and row["disposition"] == "running" and row.get("kind") != "added"
+             and _name(row) not in named}
+    if stays and not approved:
+        from .stays_up import that_restart
+        if more := that_restart(rendered, root).intersection(_name(item["intent"]) for item in stays.values()):
+            raise MissionConflict(f"the change needs {', '.join(sorted(more))} to restart too, which its approval doesn't say")
+    return [row for row in rows if row["target"] not in stays], stays
 
 
 def _check_selection(record, rendered, current, candidate):
@@ -493,11 +514,13 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         _check_selection(existing, rendered, current, candidate)
     # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
     edit = existing.get("mission_edit") if existing and not approved else None
-    if edit and edit.get("kind") in {"projects", "settings", "bot"}:
+    if edit and edit.get("kind") in {"projects", "settings", "bot", "lead"}:
         if edit["kind"] == "projects":
             from .projects_edit import check_candidate
         elif edit["kind"] == "bot":
             from .bot_edit import check_candidate
+        elif edit["kind"] == "lead":
+            from .lead_edit import check_candidate
         else:
             from .settings_edit import check_candidate
         try:
@@ -513,8 +536,11 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, edit)
     validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
-    if not addition and current is not None and current["identities"] != candidate["identities"]:
-        raise UpdateError("identity changes require an explicit configuration scope")
+    if not addition and current is not None:
+        from .lead_edit import identities_with
+        # The approved change of a team's lead is in the record also once its candidate was checked.
+        if identities_with(current["identities"], (existing or {}).get("mission_edit")) != candidate["identities"]:
+            raise UpdateError("identity changes require an explicit configuration scope")
     schema = _schema(store, rendered.revision, initialize=True) if initialize else _schema(store, rendered.revision)
     previous = current["fingerprint"] if current is not None else None
     if existing is not None and existing["phase"] == "prepare" and "consumers" in existing:
@@ -537,6 +563,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         review = {}
         if typed and existing["update_intent"] == "settings":
             review["review_activity"] = _review_schedules(existing, rows)
+        rows, stays = _left_running(rows, existing.get("mission_edit") if existing else None, rendered, store.root,
+                                    approved=approved)
         scope = consumer_scope(rows)
         if typed and existing["update_intent"] == "software" and any(
                 row.get("kind") == "added" or row.get("switch") for row in rows):
@@ -552,7 +580,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                                    scope=scope, request_id=request_id)
         record.pop("review_activity", None)  # The verified observations now live in consumers.
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
-                      sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows})
+                      sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows},
+                      **({"stays": stays} if stays else {}))
         store.save(record)
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
@@ -809,10 +838,10 @@ def _verify_prepared_update(store, adapter):
 
 
 def _fleets(root, record, package):
-    """Each fleet with a bot in this update, as the active configuration reads it."""
+    """Each fleet with a bot in this update, one that it leaves running among them, as the active configuration reads it."""
     from .active_config import resolve_active_context
-    fleets = {(item["intent"].get("declaration") or {}).get("fleet") for item in record["consumers"].values()
-              if item["intent"]["bot_binding"]}
+    fleets = {(item["intent"].get("declaration") or {}).get("fleet")
+              for item in [*record["consumers"].values(), *record.get("stays", {}).values()] if item["intent"]["bot_binding"]}
     managers = {}
     for fleet in fleets - {None}:
         try:
@@ -831,6 +860,16 @@ def _restarting_units(record):
 
 def _restarting(record):
     return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
+
+
+def _restarts_of(record, fleet):
+    """The bots of this team that restart, by name, when an update leaves some of the computer's bots running; None for
+    the whole team."""
+    if not record.get("stays"):
+        return None
+    rows = [record["consumers"][key]["intent"]["declaration"] for key in _restarting_units(record)]
+    bots = [row["bot"] for row in rows if row["fleet"] == fleet]
+    return bots if not bots or any(name.startswith(fleet + "/") for name in left_running(record)) else None
 
 
 def _mark_restarting(record):
@@ -864,12 +903,51 @@ def _resume_restarted(store, record, package):
         report = {}
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
         outcome = report.get(fleet, {"delivered": [], "undelivered": []})
-        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
-                             reason=restart_reason(record), down=" ".join(failed_words(record, team=fleet)))
+        bots, down = _restarts_of(record, fleet), " ".join(failed_words(record, team=fleet))
+        if bots == [] and not down and not outcome["undelivered"]:
+            continue  # nothing of this team restarted, and nothing that it sent meanwhile was lost
+        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]), reason=restart_reason(record),
+                             down=down, bots=bots, lead=context.fleet.manager)
+        edit = record.get("mission_edit") or {}
+        if (edit.get("kind"), edit.get("fleet")) == ("lead", fleet):
+            notice = f"{_new_lead(store, record, edit)} {notice}"
         try:
             _notify_lead(context, package, notice, record["request_id"])
         except Exception as exc:
             print(f"held-messages: the lead notice was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
+    _tell_the_one_that_led(store, record, package)
+
+
+def _new_lead(store, record, edit):
+    """What the bot that leads from now on reads first: that it does, and how much work is open. ``edit`` is the approved
+    change of the team's lead. Without the record of the work, only the first."""
+    from .lead_edit import open_work
+    from .planned_restart import new_lead
+    try:
+        fleet_uid = record["candidate_config"]["identities"]["fleets"][edit["fleet"]]["fleet_uid"]
+        with closing(connect_ro(db_file(store.root))) as conn:
+            return new_lead(edit["was"], open_work(conn, fleet_uid, edit["lead_uid"], edit["was_uid"]))
+    except Exception as exc:
+        print(f"held-messages: the open work was not read ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return new_lead(edit["was"], None)
+
+
+def _tell_the_one_that_led(store, record, package):
+    """One line to the bot that led a team until this update, if it restarted: its old conversation says that it leads."""
+    from .planned_restart import led_until_now
+    edit = record.get("mission_edit") or {}
+    if edit.get("kind") != "lead":
+        return
+    restarted = [record["consumers"][key]["intent"].get("declaration") or {} for key in _restarting_units(record)]
+    if (edit["fleet"], edit["was"]) not in {(row.get("fleet"), row.get("bot")) for row in restarted}:
+        return
+    try:
+        context = _fleets(store.root, record, package)[edit["fleet"]]
+        team = copy(context.fleet)
+        team.manager = edit["was"]  # a line of this kind goes to the bot that the team's configuration names
+        _notify_lead(replace(context, fleet=team), package, led_until_now(edit["lead"]), record["request_id"])
+    except Exception as exc:
+        print(f"held-messages: the notice to the earlier lead was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
 
 
 def _notify_lead(context, package, notice, request_id, event="team_restarted"):
@@ -939,6 +1017,30 @@ def _settle(store, adapter):
     _refuse_a_change(store, adapter)
     if _wait_for_all(store, adapter):
         _refuse_a_change(store, adapter)
+    if left_running(store.load()) and _wait_for_commands(store, adapter):
+        _refuse_a_change(store, adapter)
+
+
+#: Seconds that an update which leaves bots running looks for a moment without any claudlobby command. Most commands end
+#: in an instant, but a bot also waits with one for an answer, up to a minute at a time.
+_COMMANDS_S = 180
+
+
+def _wait_for_commands(store, adapter):
+    """To put its files in place, an update needs a moment in which no claudlobby command runs. Once every bot is down that
+    comes by itself. A bot that keeps running can hold it back with a long command, and the others stay down meanwhile. So
+    the moment is looked for once now, while nobody is down. For a command that begins later the update waits. True when
+    there was one to wait for."""
+    until, waited = time.monotonic() + _COMMANDS_S, False
+    while True:
+        try:
+            os.close(_runtime_lock(store.installation, exclusive=True))
+            return waited
+        except RuntimeInUse:
+            waited = True
+            if time.monotonic() >= until:
+                _give_up(store, adapter, command=True, limit_s=_COMMANDS_S)
+            time.sleep(0.05)
 
 
 #: Seconds an update waits for one look that finds every bot idle. All of them together take longer to end their turns
@@ -1063,8 +1165,12 @@ def _tell_leads(store, adapter, *, off=False):
     event = "_".join(("restart", "off" if off else "near", record["request_id"].replace("-", "_"),
                       str(record["job_dispatch"]["attempt"])))
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
+        bots = _restarts_of(record, fleet)
+        if bots == []:
+            continue  # nothing of this team restarts
         try:
-            _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off),
+            _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off, bots=bots,
+                                                        lead=context.fleet.manager),
                          record["request_id"], event)
         except Exception as exc:
             _say(f"claudlobby update: the lead of {fleet} was not told: {type(exc).__name__}")

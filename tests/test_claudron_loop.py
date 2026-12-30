@@ -486,7 +486,7 @@ class TestVaultMigrationWarnings:
         ({"vault_format": 4, "engine_format": 3, "pending": []}, ()),
         ({"vault_format": 3, "engine_format": 3, "pending": []}, ("D001",)),
     ])
-    def test_pending_or_unequal_format_warns_with_explicit_human_command(
+    def test_pending_or_unequal_format_warns_and_only_pending_names_a_repair(
         self, tmp_path, monkeypatch, data, findings
     ):
         vault, calls, fleet, paths = self._setup(tmp_path, monkeypatch, data=data,
@@ -495,8 +495,12 @@ class TestVaultMigrationWarnings:
         rows = self._migration_rows(report)
         assert len(rows) == 1 and rows[0][0] == "claudron-migration"
         assert str(vault) in rows[0][1]
-        assert f"claudron doctor --fix --json --vault {vault}" in rows[0][1]
-        assert "one clone" in rows[0][1] and "pull" in rows[0][1] and "plans again" in rows[0][1]
+        if data["pending"] or findings:
+            assert f"claudron doctor --fix --json --vault {vault}" in rows[0][1]
+            assert "one clone" in rows[0][1] and "pull" in rows[0][1] and "plans again" in rows[0][1]
+        else:  # unequal formats alone: nothing to repair
+            assert f"vault format {data['vault_format']} but the engine is at {data['engine_format']}" in rows[0][1]
+            assert "--fix" not in rows[0][1] and f"claudron doctor --vault {vault}" in rows[0][1]
         assert not any("migration" in error for error in report.errors)
         assert "--fix" not in calls.read_text()
 

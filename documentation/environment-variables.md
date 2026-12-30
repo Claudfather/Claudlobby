@@ -42,7 +42,6 @@ one fleet sets it — it is the interface. Reasoning from "anything credential-a
 | `CLAUDLOBBY_AGENT_CLI` | `bots.<name>.agent_cli` | The bot's agent CLI (`claude` or `codex`; `codex` is refused by the validator until #2149). Names the rule the plane's session uid is derived with (`derive_session_uid(id, agent_cli)`, #2145 F2), for the task, report and message doors that record the caller's session (#2145 P1, Half B); absent means `claude` |
 | `CLAUDLOBBY_ROOT` | Detected | Absolute path to the claudlobby data root |
 | `FLEET_ROOT` | Derived | The fleet's overlay folder, the one holding `fleet.yaml` |
-| `FLEET_MANIFEST_SHA256` | Derived | SHA-256 of the `fleet.yaml` the bot was composed from |
 | `CLAUDLOBBY_NATIVE_DIR`, `CLAUDLOBBY_LIBRARY_DIR`, `CLAUDLOBBY_CLI` | Derived | Where the packaged scripts, the packaged library and the CLI are |
 
 ## Fleet Context
@@ -219,7 +218,7 @@ Emitted into **every** bot's `bot.conf` from `projects.yaml` — one pair per pr
 |----------|--------|-------------|
 | `CLAUDNA_STATE_DIR` | composed, always `$BOT_DIR/data/claudna` (reserved: not settable in `env:`/`secret_files:`) | The bot's own clauDNA root — session store, harvest status, ops log, hook logs (#2145 F14); overrides any `.env` tier |
 | `CLAUDNA_SESSION_SUMMARY` | composed, always: `0` unless `bots.<name>.claudna.session_summary` / `harvest` or `defaults.claudna.*` arms it | One summary per sealed segment; unarmed bots export `skipped: disabled` |
-| `CLAUDNA_HARVEST` | `bots.<name>.claudna.harvest` / `defaults.claudna.harvest` | Summaries plus draft vault capture; needs Claudron >= 0.8.0 on the host first (PR 6a) |
+| `CLAUDNA_HARVEST` | `bots.<name>.claudna.harvest` / `defaults.claudna.harvest` | Summaries plus draft vault capture; needs Claudron >= 0.8.0 on the host first (PR 6a). Composed only when set; otherwise an `.env` value reaches the bot |
 | `CLAUDNA_PRECOMPACT_REFLECT` | composed, always: `0` unless `bots.<name>.claudna.precompact_reflect` / `defaults.claudna.precompact_reflect` arms it | clauDNA's PreCompact capture prompt, which refuses every other compaction until `/claudna:capture` runs (#941) |
 | `CLAUDRON_SESSION_LOOP` | composed, always | `1` when the bot's settings include Claudron's session-loop hooks, else `0` |
 | `CLAUDLOBBY_PROJECTS` | `bots.<name>.projects` | Space-separated `name=clone-URL` pairs; `start-bot.sh` clones each missing copy |
@@ -259,6 +258,7 @@ unit environments, and a disabled job says so loudly.
 |----------|--------|-------------|
 | `GIT_CONFIG_GLOBAL` | The login of a `github` line, `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares one of them, other than this computer's sign-in alone, or has `projects`. The composed file `include`s the operator's `~/.gitconfig` before its own logins; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
 | `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app`, a `github` line with the login `app`, or `connectors: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; `claudlobby --fleet TEAM connector link github --existing` saves them, and `claudlobby host github-app setup` prints them). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
+| `ISSUE_INTAKE_TEAM_APP` | composed when the bot's `github_app` has a `slug` | The team's App as `<slug>[bot]`. The issue intake counts its issues as the team's own, beside the accounts that a person lists in `ISSUE_INTAKE_TRUSTED_AUTHORS`. A key can't have this name |
 
 Two operational notes:
 

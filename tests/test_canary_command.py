@@ -440,7 +440,9 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
                 if unit["bot"] == "worker":
                     assert "export CANARY_RECORD_TIERS=0" in config_lines
                 settings = json.loads((cwd / ".claude/settings.local.json").read_text())
-                env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"])
+                # A hook's record gets one second, and a miss holds back the next bots' records too. A busy
+                # computer can take longer, and this is about where a record goes.
+                env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"], PLANE_SOCKET_DEADLINE_HOOK_S="10")
                 payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",
                                           cwd=str(cwd), prompt=_arrival("fixture input", msgid)))
                 for group in settings["hooks"]["UserPromptSubmit"]:

@@ -150,15 +150,14 @@ def _access(builder, bot, fleet) -> Path | None:
     return target
 
 
-def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committed_trees, published) -> None:
+def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, published) -> None:
     paths, fleet = context.paths, context.fleet
     directory = paths.bot_runtime(bot.bot_id)
     paths.assert_writable(directory)
     for relative in ("", ".claude", ".cli", ".cli/bin", "memory", "projects",
                      "data", "data/events", "logs", "mounts"):
         builder.directory(directory / relative)
-    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade,
-                                        manifest_sha256=manifest_sha256, published=published)
+    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade, published=published)
     unit_name = f"{fleet.service_prefix}.{bot.bot_id}"
     family = {name: (rendered[name].content.encode(), rendered[name].mode)
               for name in (unit_name + ".service", unit_name + ".plist")}
@@ -187,13 +186,15 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
     previous_skills = committed_trees.get(str(skill_tree), {})
 
     library = paths.package.library
-    package_root = library.resolve() if previous_skills else None
+    package_root = library.resolve() if committed_trees else None
 
     def stage_skill(name, source, asset):
         item = (asset.content, asset.mode)
         if (package_root is not None and source.is_relative_to(library)
                 and asset.resolved.is_relative_to(package_root)):
-            item = _with_committed_mode(name, item, previous_skills)
+            # A file that isn't published yet, such as each of a new bot, has the mode that Git keeps. Another checkout
+            # of the same version has other permissions, but the same executable bit.
+            item = _with_committed_mode(name, (asset.content, 0o755 if asset.mode & 0o100 else 0o644), previous_skills)
         frozen[name] = item
 
     for leaf, source in sources.items():
@@ -435,6 +436,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         "restart_bots": [f"{c.fleet.name}/{bot}" for c in contexts for bot in c.fleet.bots],
         # No update reads restart_bots: one that applies something restarts every
         # running bot, whatever changed, so the list is every declared bot (#2449).
+        # Only a reviewed change of a team's settings leaves some of them running (`stays_up`).
         "restart_reason": "an update that has something to apply stops every running bot and "
                           "starts it again; a stopped bot stays stopped",
         "bot_paths": {},
@@ -461,12 +463,11 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         scratch = Path(temporary)
         for index, context in enumerate(contexts):
             fleet, paths = context.fleet, context.paths
-            manifest_sha256 = source_digests[fleet.name]["fleet.yaml"]
             bases = (managers_before, managers_total + workers_before)
             for bot in fleet.bots.values():
                 delay = compose.bot_boot_delay_s(bot, fleet, paths, bases=bases)
-                _bot(builder, context, bot, delay, levels[fleet.name], log,
-                     manifest_sha256=manifest_sha256, committed_trees=committed_trees, published=published)
+                _bot(builder, context, bot, delay, levels[fleet.name], log, committed_trees=committed_trees,
+                     published=published)
             managers_before += len(fleet.manager_bots())
             workers_before += len(fleet.bots) - len(fleet.manager_bots())
             try:

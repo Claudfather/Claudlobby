@@ -1947,36 +1947,9 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     ``ready_``: the project is ready, but the team's projects did not change. No grant is read or
     written: the card's yes is the only authority.
     """
-    from .operator_context import require_operator_context
-    from .owner_stdio import StdioRefused
     from ..plane import team_projects
-    from ..plane.owner_setup import _linux
-    from ..plane.owner_source import STARTED
-    if ssh is not None or not _linux():
-        raise StdioRefused("not_here")
-    if state not in STARTED:
-        raise StdioRefused("not_started")
-    require_operator_context(paths.root)
-    ready = False
-    try:
-        change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
-        consent.approve(project["intent"], change.card, expires_at=change.expires_at, long=True)
-        approved = getattr(consent, "approved_proposal", None)
-        change.approved(*(approved() if callable(approved) else (None, None)))
-        consent.check_cancel()
-        change.stands()
-        ready = change.prepare()
-        return CommandOutput(change.apply())
-    except team_projects.ProjectInUse as exc:
-        raise StdioRefused(exc.code, data={"task_title": exc.title}) from None
-    except BaseException as exc:
-        if isinstance(exc, AccessDenied):
-            if not ready or exc.code == "change_unconfirmed":
-                raise StdioRefused(exc.code) from None
-            exc = StdioRefused(exc.code)
-        if not ready:
-            raise
-        raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
+    return _change_run(paths, state, lambda: team_projects.plan_change(
+        store, package, project["intent"], project["fleet"], project["name"]), consent=consent, ssh=ssh)
 
 
 def _settings_run(paths, store, package, state, asked, *, consent, ssh):
@@ -1996,18 +1969,35 @@ def _settings_run(paths, store, package, state, asked, *, consent, ssh):
 
 def _bot_run(paths, store, package, state, asked, *, consent, ssh):
     """The computer run with the new-bot intent (``add_bot``: ``{"fleet", "bot"}``, the bot as ``{"from", "name", "voice",
-    "model", "job"}``): one more bot for one team, on one ``add_bot`` card, through ``plane/team_bot.py``.
+    "model", "job"}``, and ``project`` where the person named the team's first one): one more bot for one team, on one
+    ``add_bot`` card, through ``plane/team_bot.py``.
 
-    Refused, asked, bound and dispatched as the settings intent is, with ``plan_bot``'s refusals in its order. The card
-    says who the bot is, what it may do and asks first, what another bot may do because of it, and which bots restart
-    with what each is at. The answer is ``bot_joining`` with the change's request id."""
+    Refused, asked, bound and dispatched as the settings intent is, with ``plan_bot``'s refusals in its order;
+    ``team_file_differs`` carries the bot and the place. The card
+    says who the bot is, what it may do and asks first, what another bot may do because of it, which project the team gets
+    with it, and which bots restart with what each is at. That project is made as a New's is, and ``ready_`` stands before
+    a later ending in the same way. The answer is ``bot_joining`` with the change's request id."""
     from ..plane import team_bot
-    return _change_run(paths, state, lambda: team_bot.plan_bot(store, package, asked["fleet"], asked["bot"]),
+    return _change_run(paths, state, lambda: team_bot.plan_bot(
+        store, package, asked["fleet"], asked["bot"], asked.get("project")), consent=consent, ssh=ssh)
+
+
+def _lead_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the lead intent (``set_lead``: ``{"fleet", "lead"}``): another bot of one team runs it from now
+    on, on one ``set_lead`` card, through ``plane/team_lead.py``.
+
+    Refused, asked, bound and dispatched as the settings intent is, with ``plan_lead``'s refusals in its order;
+    ``team_file_differs`` carries the bot and the place, ``request_waits`` the task's title. The card says what each of the
+    two may do more or no longer, how much work is open, which requests have to be asked again, and which bots restart with
+    what each is at. The answer is ``lead_changing`` with the change's request id."""
+    from ..plane import team_lead
+    return _change_run(paths, state, lambda: team_lead.plan_lead(store, package, asked["fleet"], asked["lead"]),
                        consent=consent, ssh=ssh)
 
 
 def _change_run(paths, state, plan, *, consent, ssh):
-    """One change of a team on one card of its own: the ``team_projects.CardChange`` that ``plan()`` works out."""
+    """One change of a team on one card of its own: the ``team_projects.CardChange`` that ``plan()`` works out. A refusal
+    says more in its ``data`` where it has some."""
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
     from ..plane.owner_setup import _linux
@@ -2017,6 +2007,7 @@ def _change_run(paths, state, plan, *, consent, ssh):
     if state not in STARTED:
         raise StdioRefused("not_started")
     require_operator_context(paths.root)
+    ready = False
     try:
         change = plan()
         consent.approve(change.action, change.card, expires_at=change.expires_at, long=True)
@@ -2024,9 +2015,17 @@ def _change_run(paths, state, plan, *, consent, ssh):
         change.approved(*(approved() if callable(approved) else (None, None)))
         consent.check_cancel()
         change.stands()
+        ready = change.prepare()
         return CommandOutput(change.apply())
-    except AccessDenied as exc:
-        raise StdioRefused(exc.code) from None
+    except BaseException as exc:
+        if isinstance(exc, AccessDenied):
+            data = getattr(exc, "data", None)
+            if not ready or data or exc.code == "change_unconfirmed":
+                raise StdioRefused(exc.code, data=data) from None
+            exc = StdioRefused(exc.code)
+        if not ready:
+            raise
+        raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
 
 
 def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
@@ -2107,8 +2106,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
     without the project intent (``args.project``, a dict), which goes to ``_project_run``. The
     running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``, the settings intent
-    (``args.settings``, a dict) to ``_settings_run`` and the new-bot intent (``args.add_bot``, a dict) to ``_bot_run``. A start
-    carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
+    (``args.settings``, a dict) to ``_settings_run``, the new-bot intent (``args.add_bot``, a dict) to ``_bot_run`` and the
+    lead intent (``args.set_lead``, a dict) to ``_lead_run``. A start carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
     start with no binding: only with one of these intents but the link's, after ``_intent_first``'s
     checks.
     """
@@ -2149,7 +2148,9 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     settings = settings if type(settings) is dict else None
     more = getattr(args, "add_bot", None)
     more = more if type(more) is dict else None
-    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more))
+    leads = getattr(args, "set_lead", None)
+    leads = leads if type(leads) is dict else None
+    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more, leads))
     if intents + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
@@ -2172,6 +2173,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh)
     if more is not None:
         return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh)
+    if leads is not None:
+        return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

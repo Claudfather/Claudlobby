@@ -2426,6 +2426,20 @@ class TestTheDeliveryCoverageLine:
         assert c.status == "warn", (
             f"a partially checked run was reported as a PASS: {c}")
 
+    def test_a_real_run_names_both_checks_it_could_not_make(self, doctor_fleet, monkeypatch):
+        """#4144: the real per-repo check under the real aggregation, with only
+        the outside command stubbed: no checkout, and no answer from GitHub."""
+        from claudlobby import delivery, doctor as doc
+        _, fleet, paths = doctor_fleet
+        self._scoped(fleet, ["acme/a"])
+        monkeypatch.setattr(delivery, "_sh", lambda *a, **kw: (1, ""))
+        report = DoctorReport()
+        doc.check_delivery(fleet, paths, report)
+        c = report.checks[0]
+        assert c.status == "warn" and "0/1 repo(s) fully checked, 1 partially" in c.detail, c
+        assert "NOT REACHED" not in c.detail
+        assert "open PRs could not be listed" in c.detail and "no local checkout" in c.detail
+
     def test_the_rung_ACTUALLY_CONSULTS_clean(self, doctor_fleet, monkeypatch):
         """The POSITIVE half of a pair, and it is only half -- stated plainly
         because the first version of this docstring overclaimed.

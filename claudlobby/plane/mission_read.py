@@ -1,6 +1,6 @@
-"""What the overview read tells of each team's mission, whether it takes one more bot, and where a change of the team
-stands: of what it or a bot of it is called, is there for, or how a bot talks and thinks, of its projects, or of its
-bots. Also the names that a card shows.
+"""What the overview read tells of each team's mission, whether it takes one more bot or another lead, and where a change
+of the team stands: of what it or a bot of it is called, is there for, or how a bot talks and thinks, of its projects, of
+its bots, or of who runs it. Also the names that a card shows.
 
 Reads only the published configuration, the computer's update record and what is kept of a refused one.
 """
@@ -10,22 +10,25 @@ from functools import lru_cache
 #: file can be longer.
 SHOWN = 2000
 #: What the overview read says of a team whose configuration can't be read.
-NOT_TOLD = {"mission": None, "mission_more": False, "takes_bot": None, "settings_change": None, "projects_change": None,
-            "bot_change": None}
+NOT_TOLD = {"mission": None, "mission_more": False, "takes_bot": None, "takes_lead": None, "settings_change": None,
+            "projects_change": None, "bot_change": None, "lead_change": None}
 
 
 def _takes(team):
-    """``team_choices.takes_bot``, or None for a file that is written in another way."""
-    from ..team_choices import takes_bot
-    try:
-        return takes_bot(team)
-    except (KeyError, TypeError, AttributeError):
-        return None
+    """``{"takes_bot", "takes_lead"}`` as ``team_choices`` has them, each None for a file that is written in another way."""
+    from .. import team_choices
+    took = {}
+    for key in ("takes_bot", "takes_lead"):
+        try:
+            took[key] = getattr(team_choices, key)(team)
+        except (KeyError, TypeError, AttributeError):
+            took[key] = None
+    return took
 
 
 @lru_cache(maxsize=64)
 def _written(content):
-    """``(mission, [short name, given name], {bot: [short names, given name]}, whether it takes a bot)`` in a team's
+    """``(mission, [short name, given name], {bot: [short names, given name]}, what it takes)`` in a team's
     committed file: "" for no mission and for no given name. A given name comes without the spaces at its ends, as
     everything else reads it."""
     import yaml
@@ -91,14 +94,14 @@ def team_checkers(root, installation):
 
 
 def missions(root, installation):
-    """``{team: {"mission", "mission_more", "takes_bot", "settings_change", "projects_change", "bot_change"}}`` for the
-    overview read. Reads only.
+    """``{team: ...}`` with the keys of ``NOT_TOLD``, for the overview read. Reads only.
 
     ``mission`` is the committed one, ``""`` for none, cut to ``SHOWN`` (``mission_more``: there is more of it).
-    ``takes_bot`` is ``yes`` when one more bot can join from the workspace, or why not (``team_choices.takes_bot``).
+    ``takes_bot`` is ``yes`` when one more bot can join from the workspace, and ``takes_lead`` when another of its bots can
+    run it, or why not (``team_choices``).
     ``settings_change`` is the change of the team, or of one of its bots, that the computer's update record
-    holds, ``projects_change`` the one of the team's projects and ``bot_change`` the bot that joins it, each None without
-    one (``_change``). When the
+    holds, ``projects_change`` the one of the team's projects, ``bot_change`` the bot that joins it and ``lead_change`` the
+    one that runs it from then on, each None without one (``_change``). When the
     configuration or that record can't be read, no team is told of: a page then says that it can't tell."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
@@ -116,9 +119,9 @@ def missions(root, installation):
         change = _change(installation, record)
     except (PlanError, UpdateError, YAMLError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
-    return {name: {"mission": text[:SHOWN], "mission_more": len(text) > SHOWN, "takes_bot": takes,
+    return {name: {"mission": text[:SHOWN], "mission_more": len(text) > SHOWN, **takes,
                    **{key: change[2] if change and change[:2] == (name, key) else None
-                      for key in ("settings_change", "projects_change", "bot_change")}}
+                      for key in ("settings_change", "projects_change", "bot_change", "lead_change")}}
             for name, (text, _, _, takes) in told.items()}
 
 
@@ -148,20 +151,23 @@ def standing(installation, record):
 
 def _change(installation, record):
     """``(team, "settings_change", {"request_id", "target", "set", "state", "busy"})``, ``(team, "projects_change",
-    {"request_id", "does", "name", "state", "busy"})`` or ``(team, "bot_change", {"request_id", "bot", "name", "state",
-    "busy"})`` for the record of such a change, else None. ``set`` has the new value of each field that changes, as it
+    {"request_id", "does", "name", "state", "busy"})``, ``(team, "bot_change", {"request_id", "bot", "name", "project",
+    "state", "busy"})`` or ``(team, "lead_change", {"request_id", "lead", "was", "state", "busy"})`` for the record of such a
+    change, else None. ``set`` has the new value of each field that changes, as it
     was asked for; a mission changed by a command is there too. ``does`` is ``add`` (a new project too) or ``remove``.
-    ``bot`` is what the computer calls the new bot, and ``name`` what the person does."""
-    import yaml
+    ``bot`` is what the computer calls the new bot, ``name`` what the person does, and ``project`` the team's first one if it
+    comes with the bot. ``lead`` is the bot that runs the team once the change is through, and ``was`` the one before it."""
     from ..git_update import mission_target
     edit = (record or {}).get("mission_edit")
-    if not isinstance(edit, dict) or edit.get("kind") not in (None, "settings", "projects", "bot"):
+    if not isinstance(edit, dict) or edit.get("kind") not in (None, "settings", "projects", "bot", "lead"):
         return None
     state, busy = standing(installation, record)
     if edit.get("kind") == "projects":
         key, what = "projects_change", {"does": edit["change"]["op"], "name": edit["change"]["name"]}
     elif edit.get("kind") == "bot":
-        key, what = "bot_change", {"bot": edit["name"], "name": yaml.safe_load(edit["entry"])["display_name"]}
+        key, what = "bot_change", {"bot": edit["name"], "name": edit["shown"], "project": edit["project"]}
+    elif edit.get("kind") == "lead":
+        key, what = "lead_change", {"lead": edit["lead"], "was": edit["was"]}
     else:
         wanted = edit["set"] if edit.get("kind") == "settings" else {"mission": edit["mission"]}
         key, what = "settings_change", {"target": mission_target(edit), "set": {

@@ -1786,7 +1786,7 @@ def check_delivery(
             not_clean.append(repo)
         if not f.checked:
             unreached += 1
-        elif f.unchecked:
+        elif not f.complete:
             partial += 1
         else:
             full += 1

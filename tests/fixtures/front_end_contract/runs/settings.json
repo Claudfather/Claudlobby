@@ -1,13 +1,13 @@
 {
   "door": "The computer guide with `settings`; no page of the website sends it yet",
-  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. It changes what one team, or one of its bots, is called, its mission, and how a bot talks and thinks. Every bot on the computer restarts.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. It changes what one team, or one of its bots, is called, its mission, and how a bot talks and thinks. Only the bots in `bots` restart.",
   "command_line": "For a mission `claudlobby config mission preview`, with `--team` or `--bot NAME` and with `--mission TEXT`, then `config mission recompose`. None for the others.",
   "guesses": {
     "cards[].scope.bots[].step": "Read from the bot's own marks and one look at its screen when the card is made, so it can be over a moment later. `cant_tell` isn't `none`."
   },
   "cases": {
     "said-no": {
-      "about": "The card: what is set before and after, and every bot that would restart. Nothing changed.",
+      "about": "The card: what is set before and after, and every bot that would restart, which is all of them for a team's mission. Nothing changed.",
       "world": "settings",
       "request": {
         "settings": {
@@ -147,7 +147,7 @@
       }
     },
     "four-things-of-a-bot": {
-      "about": "Everything that can be set of one bot, on one card and with one yes. The same bots restart. Null is what was not set before.",
+      "about": "Everything that can be set of one bot, on one card and with one yes. The whole team restarts, because every bot's instructions say what the others are called; the lead's name every bot's model too. Null is what was not set before.",
       "world": "settings",
       "request": {
         "settings": {
@@ -250,7 +250,7 @@
       }
     },
     "a-teams-name": {
-      "about": "The team had none. `names` on the card has what a person called the bot before.",
+      "about": "The team had none. Every bot of the team restarts, because its instructions say what the team is called.",
       "world": "settings",
       "request": {
         "settings": {
@@ -345,16 +345,6 @@
                 "bot": "engineer",
                 "fleet": "web-app",
                 "step": "running"
-              },
-              {
-                "bot": "reviewer",
-                "fleet": "web-app",
-                "step": "none"
-              },
-              {
-                "bot": "lead",
-                "fleet": "web-app",
-                "step": "none"
               }
             ],
             "changes": {
@@ -390,6 +380,7 @@
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
         "mission_more": false,
         "takes_bot": "made_another_way",
+        "takes_lead": "made_another_way",
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
           "target": "team",
@@ -400,12 +391,14 @@
           "busy": []
         },
         "projects_change": null,
-        "bot_change": null
+        "bot_change": null,
+        "lead_change": null
       },
       "done": {
         "mission": "Sell tea to people who like it.",
         "mission_more": false,
         "takes_bot": "made_another_way",
+        "takes_lead": "made_another_way",
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
           "target": "team",
@@ -416,12 +409,14 @@
           "busy": []
         },
         "projects_change": null,
-        "bot_change": null
+        "bot_change": null,
+        "lead_change": null
       },
       "refused": {
         "mission": "Sell tea to people who like it.",
         "mission_more": false,
         "takes_bot": "made_another_way",
+        "takes_lead": "made_another_way",
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000005",
           "target": "bot:engineer",
@@ -434,7 +429,8 @@
           ]
         },
         "projects_change": null,
-        "bot_change": null
+        "bot_change": null,
+        "lead_change": null
       }
     }
   }

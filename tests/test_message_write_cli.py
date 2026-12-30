@@ -597,7 +597,7 @@ def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(acti
             raise state["refusal"]
         if state["opening"] is not None:
             raise message_context.AlreadyOpened("opened")
-        return message_context.TeamOpening(start_id, ids["fleet_uid"], ids["bots"]["manager"],
+        return message_context.TeamOpening(start_id, ids["fleet_uid"], state.get("led", ids["bots"]["manager"]),
                                            TaskActor(person["uid"], person["alias"]))
 
     def record(_access, request_id, value):
@@ -635,6 +635,11 @@ def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(acti
     state["refusal"] = message_context.NotGoallessStart("goal")
     refused = _open_call(capsys, root, "--text", text, expected=4)
     assert refused["error"]["code"] == "conflict" and refused["data"] == {"reason": "not_a_goalless_start"}
+    # Another bot led at the start, and nobody greeted: the one that leads now is told what its first prompt says to skip.
+    state["refusal"], state["led"] = None, ids["bots"]["worker"]
+    refused = _open_call(capsys, root, "--text", text, "--wait", "540", expected=4)
+    assert refused["data"] == {"reason": "not_a_goalless_start"} and "led the team at its start" in refused["error"]["message"]
+    del state["led"]
     # Before anyone may message the team: it waits up to --wait, then says why.
     state["refusal"] = message_context.OwnerNotReady("not yet")
     waiting = _open_call(capsys, root, "--text", text, "--wait", "0", expected=6)
@@ -1070,7 +1075,8 @@ def test_assignment_show_names_its_delivery_attempts_and_receipt(active, monkeyp
     assert delivery["attempts"] == 1 and delivery["receipt_observation"] == "not_recorded"
     assert main(["--root", str(root), "assignment", "show", assigned.assignment_id]) == 0
     plain = capsys.readouterr().out.splitlines()
-    assert plain[1].split("\t")[:2] == ["delivery", second["message_id"]]
+    assert [line.split("\t")[:2] for line in plain if line.startswith("delivery\t")] == [
+        ["delivery", second["message_id"]]]
     # By an ID prefix: the full ID's data and lines, and the prefix note last.
     prefix = assigned.assignment_id[:12]
     full = _show_call(capsys, root, assigned.assignment_id)

@@ -277,7 +277,7 @@ def register_subparsers(sub, argv=()) -> None:
     pex = psub.add_parser(
         "expire",
         help="Attention expiry sweep: emit `expired` for assignments overdue"
-        " past the horizon (7d; a Lane-B fact through ingest, idempotent)")
+        " past the horizon (7d) with no task event in it (a Lane-B fact through ingest, idempotent)")
     pex.add_argument("--after-days", type=int, default=None,
                      help="Days an overdue assignment must be QUIET (no task"
                      " event) before it expires (default 7; 0 = anything overdue"

@@ -697,7 +697,7 @@ _FIELD_POSTURES: dict[str, Posture] = {
     # exempt — prose bodies, declared-by-construction paths, and grant strings
     # (the last classified at the settings.local.json choke, not by this walk):
     "startup_prompt": Posture.EXEMPT,  # prose (F7)
-    "display_name": Posture.EXEMPT,  # a person's words, only shown
+    "display_name": Posture.EXEMPT,  # a person's words, shown and told, never a path
     "mission": Posture.EXEMPT,  # prose, a person's own words for a helper's job
     "mounts": Posture.EXEMPT,  # host mount targets — resolve+escape-gated elsewhere
     "projects": Posture.EXEMPT,  # git origins, gated at parse (config._local_origin); git clones them

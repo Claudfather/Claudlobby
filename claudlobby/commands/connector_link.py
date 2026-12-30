@@ -1,4 +1,5 @@
-"""`connector link github --existing`: give a team the GitHub App that somebody made for it (#3403).
+"""`connector link github --existing`: give a team the GitHub App that somebody made for it (#3403). Without ``--existing`` a
+window makes one (``connector_link_window``).
 
 It asks for the App's number and its key file. GitHub says the rest (``github_app``), one yes saves it (``github_link``), and
 the terminal, the save and the restarts are those of `connector keys set`. Enter keeps what is saved already, so the same
@@ -27,8 +28,9 @@ def link(args) -> CommandOutput:
     from ..github_link import begin_link
 
     if not args.existing:
-        raise CommandFailure("invalid_argument", "this command can't make an App at GitHub yet; nothing was changed", hint=(
-            "make one by documentation/runbooks/github-app-setup.md, then run it again with --existing"))
+        from .connector_link_window import link_in_a_window
+
+        return link_in_a_window(args)
     return at_a_terminal(args, begin_link, _link, again="run the command again to see how the App stands")
 
 
@@ -72,7 +74,7 @@ def _link(terminal, changes) -> CommandOutput:
     if not (changes.is_done or changes.kept):
         return done
     left = () if file is None else ("The file that you gave still has the key in it.",)
-    return replace(done, lines=(*done.lines, *left, "", *_next(changes, app, reached, users(changes))))
+    return replace(done, lines=(*done.lines, *left, "", *next_steps(changes, app, reached, users(changes))))
 
 
 def _number(terminal, saved: str | None) -> str | None:
@@ -185,7 +187,7 @@ def _saves(changes, app) -> list[str]:
     return [*lines, ""]
 
 
-def _next(changes, app, reached, used: dict) -> list[str]:
+def next_steps(changes, app, reached, used: dict) -> list[str]:
     """What a person does next, after everything here is saved."""
     from ..reference_hints import APPLY_SETTINGS
 

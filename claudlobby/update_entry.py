@@ -377,6 +377,8 @@ def _render_candidate(store, record, package):
             from .settings_edit import reviewed_declaration
         elif kind == "bot":
             from .bot_edit import reviewed_declaration
+        elif kind == "lead":
+            from .lead_edit import reviewed_declaration
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)

@@ -214,7 +214,7 @@ def test_actual_owned_child_timeout_drains_and_keeps_canonical_lock_until_exit(t
     module = payload(); lockpath = tmp_path / "preparation.lock"
     lock = module.lock_open(lockpath, True, True)
     ready = tmp_path / "ready"
-    runner = module.Runner(time.monotonic() + 4.4, (lock,))
+    runner = module.Runner(time.monotonic() + 64, (lock,))
     outcomes = []
     def work():
         try:
@@ -222,12 +222,13 @@ def test_actual_owned_child_timeout_drains_and_keeps_canonical_lock_until_exit(t
         except module.Refusal:
             outcomes.append("timed-out")
     thread = threading.Thread(target=work); thread.start()
-    until = time.monotonic() + 2
-    while not ready.exists() and time.monotonic() < until: time.sleep(0.01)
+    while not ready.exists() and thread.is_alive(): time.sleep(0.01)
     assert ready.exists()
     os.close(lock)
     with pytest.raises(module.Refusal) as error: module.lock_open(lockpath, False, True)
     assert error.value.state == "busy"
+    # The time runs out only now: counted from the start, a slow computer spent it before the child was ready.
+    runner.deadline = time.monotonic() + 4  # the runner keeps these four seconds for its own clean-up
     thread.join(5)
     assert not thread.is_alive() and outcomes == ["timed-out"] and runner.drained and not runner.active
     descriptor = module.lock_open(lockpath, False, True); os.close(descriptor)

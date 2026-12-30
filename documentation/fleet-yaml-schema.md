@@ -151,9 +151,11 @@ The fleet chat is also where fleet timers' alerts go. It is stamped into their u
 
 The name a person gave the team or the bot, such as `display_name: Zoë`: one line in any script, at most 60
 characters for a team and 40 for a bot. A hidden character is refused, but for the joiners that emoji and some
-scripts need. It is only shown: by `fleet show` and `bot show`, in the `--json` answers of `fleet list` and
+scripts need. It is shown by `fleet show` and `bot show`, in the `--json` answers of `fleet list` and
 `bot list`, and in the [screens' reads](architecture/front-end-contract.md). Commands and folders keep using
-the team's `name` and the bot's key under `bots`; the bot signs, and is told who it is, by its own `name`.
+the team's `name` and the bot's key under `bots`, and a bot signs its commits by its own `name`. The team's
+bots are told the shown names, to use them when they write to a person; there each sign of markup in a name is
+a space.
 Without a shown name, `fleet list`, `fleet show` and `bot show` give null, and `bot list` gives the bot's
 `name`.
 
@@ -221,7 +223,7 @@ plugins:
 
 **`include_defaults`** — Boolean (default `true`). Set to `false` to disable the built-in default plugins and marketplaces. It leaves out both default plugins; to keep one, list it under `additional` and its marketplace under `marketplaces`. Unusual — the validator warns when this is set.
 
-**`startup_policy`** — `manage` (default) keeps normal startup marketplace registration and plugin installation/update. `verify-existing` retains selected plugin enablement but refuses startup unless the selected account already has readable installed artifacts for every required plugin. It performs no startup marketplace/plugin maintenance, disables automatic plugin sync and omits marketplace provisioning from bot settings. To prevent scheduled refresh as well, set `defaults.jobs.reload-fleet.enroll: false`; this policy does not change other account or Claude Code behavior. The first-team template uses both settings and requires its plugins to be installed beforehand.
+**`startup_policy`** — `manage` (default) keeps normal startup marketplace registration and plugin installation/update. `verify-existing` retains selected plugin enablement but refuses startup unless the selected account already has readable installed artifacts for every required plugin. It performs no startup marketplace/plugin maintenance, disables automatic plugin sync and omits marketplace provisioning from bot settings. To prevent scheduled refresh as well, set `defaults.jobs.reload-fleet.enroll: false`; this policy does not change other account or Claude Code behavior. The first-team template uses both settings and leaves the default plugins off.
 
 Each bot's generated `settings.local.json` explicitly enables its selected fleet plugins and channel plugins. Plugin keys already present in that bot's selected account `settings.json` are set to `false` when the bot did not select them, so a channel-less bot does not inherit a host-enabled Telegram plugin. `channels: []` still removes the channel flag; `isolation.shared_config` controls tool access rather than Claude's plugin settings.
 
@@ -302,7 +304,7 @@ Either edit takes effect with `claudlobby config apply`, which asks you before a
 | `code-audit-sweep` | **off** — model spend + outbound GitHub issues | fleet job | fleet.yaml | sweep.enabled: true in fleet.yaml (plus owner_bot and repos), then claudlobby config apply |
 | `heavy-slot` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one rewrites the bot's heavy commands, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.heavy_slot: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA config apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.heavy_slot once it has run clean |
 | `keepalive-limit-resume` | **off** — no deployment gate: claudlobby/_runtime_scripts/ is in force on every bot at publication, and this door types into a bot's pane, so one armed bot is the only canary | door | fleet.yaml env: → bot.conf | KEEPALIVE_LIMIT_RESUME_ENABLED=1 in fleet.yaml bots.NAME.env: (then claudlobby config apply; the bot reads it at its next start) |
-| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby config apply |
+| `manager-checkin` | **off** — model spend — a manager turn for each /checkin sent — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby config apply |
 | `mcp-package-probe` | **off** — reaches the NETWORK on a compose. Planning must stay offline and fast by default, and a registry outage must never be the reason a fleet cannot compose. The offline half of the check (is the package pinned?) is unconditional and needs no flag | composition | fleet .env | CLAUDLOBBY_MCP_PROBE_ENABLED=1 in the fleet-tier .env |
 | `public-write-guard` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one refuses GitHub writes, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.public_write_guard: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA config apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.public_write_guard once it has run clean |
 | `shared-config-isolation` | **off** — restricts access to shared host resources used by running bots; enable for one canary bot before widening the manifest default through Git update | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.isolation.shared_config: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA config apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.isolation.shared_config once it has run clean |
@@ -577,7 +579,7 @@ contract in [`environment-variables.md`](environment-variables.md).
 
 ### `fleet.defaults.github_app` / `bots.<name>.github_app`
 
-A bot whose `github` line names its login ([The GitHub login of a bot](#the-github-login-of-a-bot)) reads only `slug` and `bot_user_id` here, for its commits as the App. `orgs:` can't stand beside such a line. What follows is about a bot without one.
+A bot whose `github` line names its login ([The GitHub login of a bot](#the-github-login-of-a-bot)) reads only `slug` and `bot_user_id` here, for its commits as the App and for the issues that the App filed. `orgs:` can't stand beside such a line. What follows is about a bot without one, except **Issues that the App filed**, which is about both.
 
 GitHub App git-auth routing (App-auth P3, epic #1270 — dormant by default; declaring nothing
 composes nothing, byte-identical to before the feature existed). Declarable fleet-wide and
@@ -588,7 +590,7 @@ overridable per bot; the merge is per-field, and a bot may opt out of a fleet de
 fleet:
   defaults:
     github_app:
-      slug: my-fleet-app          # App URL slug — with bot_user_id, commits carry the App's email
+      slug: my-fleet-app          # App URL slug — its issues count as the team's; with bot_user_id, commits carry the App's email
       bot_user_id: 1234567        # the App BOT USER id (not the App id); connector link github --existing says it
       # orgs: [MyOrg]             # optional: route only these orgs via the App
 ```
@@ -602,6 +604,11 @@ ahead of system `gh`), so a `gh` call uses the App without anyone remembering to
 **The App commit identity** is the bot's name with the App's noreply email
 (`<bot_user_id>+<slug>[bot]@users.noreply.github.com`). GitHub attributes the commit to the App
 by its email, and `git log` says which bot made it.
+
+**Issues that the App filed** count as the team's own work, so one bot can file an issue that another
+takes. With `slug` set, the composer writes `ISSUE_INTAKE_TEAM_APP` for the bot, whatever the bot
+signs in with, and the issue intake trusts that App beside the accounts in
+`ISSUE_INTAKE_TRUSTED_AUTHORS`. Any other App's issues count only when a person lists it there.
 
 **Commit identity is PER-ORG when `orgs:` is scoped** (#1300). With `orgs:` declared, the
 App identity applies only in repos whose **remote** is one of those orgs (via a
@@ -1169,7 +1176,8 @@ bot-level overrides.
 
 A window set in user settings (`~/.claude/settings.json`) no longer reaches the bot: with a
 number on any model, with `auto` on the models below. Set it here instead. The models are
-`NATIVE_1M_MODELS` in `claudlobby/known_values.py`, from Claude Code 2.1.316's model registry;
+`NATIVE_1M_MODELS` in `claudlobby/known_values.py`, from Claude Code 2.1.316's model registry plus
+Opus 5.6, Sonnet 5.6 and Fable 5.2, from Anthropic's model pages;
 under `auto`, a model Claude Code adds later can ask again until it is added there.
 
 ```yaml
@@ -1335,7 +1343,7 @@ The generator assembles `runtime/bots/<name>/CLAUDE.md` in this exact order:
 5. **Scope** — `## Scope` section if `scope:` is set.
 6. **Shared Documentation** — `## Shared Documentation` section when the fleet has a shared docs directory configured.
 7. **Model strategy** — `## Model Strategy` section if `model_strategy:` is set.
-8. **Org Structure** — the declared fleet manager, plus optional organizational reporting metadata.
+8. **Org Structure** — the declared fleet manager, plus optional organizational reporting metadata, then the names that people gave the bots and the team (`display_name`), if any.
 9. **System orientation** — `## System orientation`, the same short text on every bot: what the plane is, the doors a bot reads and writes through (only doors every role is granted), and `bot show` for what it has at hand (#2331). Fixed in `templates/claude.md.j2`; its size and its grants are pinned by `tests/test_system_orientation.py`.
 10. **Dispatches framed as pasted text** — `## Dispatches framed as pasted text`, the verify-then-trust check for a framed dispatch, on every bot. Fixed in the template.
 11. **Commands that need root** — `## Commands that need root`, on a worker only (a bot its fleet does not name as manager): the commands its settings deny and what to do when the deny refuses one (#2464). Fixed in the template; its size, its remedy's commands and its reach are pinned by `tests/test_worker_root_steps.py`.
@@ -1371,11 +1379,8 @@ reader can tell whether the inputs moved under a running fleet.
   `projects.yaml`, the `mission_file` when configured, the package
   `system.yaml`), the compose instant, and the fleet directory's git state
   (branch, commit, dirty, and whether a rebase or merge is in progress).
-- `bot.conf` carries **one** new export, `FLEET_MANIFEST_SHA256` — the hash of
-  `fleet.yaml`. It is content-derived, so it changes exactly when the manifest
-  changes, which is exactly when `generate` would rewrite `bot.conf` anyway.
-  Nothing volatile is written there: `diff` compares `bot.conf` as exact text,
-  so a timestamp or commit id would read as permanent drift on every bot.
+- `bot.conf` carries no provenance: `diff` compares it as exact text, and a hash
+  of the whole manifest there would change every bot's file with any edit.
 
 `doctor`'s `manifest-provenance` rung reads that record. It is **warn**-level: the
 rung reports the state of a checkout claudlobby does not own.

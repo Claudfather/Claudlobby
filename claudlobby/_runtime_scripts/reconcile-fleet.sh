@@ -239,3 +239,15 @@ if [ -x "$LIB_DIR/check-npx-cache.sh" ]; then
     echo
     "$LIB_DIR/check-npx-cache.sh" --fleet "$FLEET" || true
 fi
+
+# Even --enroll only reports orphans. A missing folder needs separate recovery.
+if [ "$ENROLL" = "--enroll" ]; then
+    for b in $orphan; do
+        bot_dir="$RUNTIME_DIR/$b"
+        if [ ! -d "$bot_dir" ]; then
+            echo "→ $b SKIPPED (no runtime dir at $bot_dir)"
+            echo "  only written into fleet.yaml so far: claudlobby --fleet $FLEET host doctor names the steps that add it"
+            echo "  ran here before: no update puts its folder back, restore it from a backup"
+        fi
+    done
+fi

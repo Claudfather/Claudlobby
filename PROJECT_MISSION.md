@@ -21,7 +21,7 @@ The owner approved planning for workspace-first setup on 2026-11-21. [First-team
 ## Guiding principles
 
 - **Keep authority and records on the host.** Use the operator's approved scope and grants. Preserve the original record through interruptions, including outcomes with an uncertain receipt.
-- **Give each bot a distinct identity.** Keep its role and state identifiable. Configure scoped credentials and separate service identities where the integration supports them.
+- **Give each bot a distinct identity.** Keep its role and state identifiable. Configure scoped credentials and separate service identities where the integration supports them. GitHub is the exception until #1606 separates bots: a fleet may share one App, so its bots share the same GitHub access, and each post carries its bot's name and role.
 - **Use the manager-worker pattern by default.** Managers coordinate assignments and review. Workers carry out their assigned work. Use the operational record to distinguish dispatch, delivery, completion and review.
 - **Make setup and recovery first-class operations.** Give the operator a review step before first publication and preserve in-flight work through managed changes and restarts.
 - **Keep operating costs practical.** Treat RAM, CPU and the operator's time as constraints.

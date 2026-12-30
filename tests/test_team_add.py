@@ -66,6 +66,7 @@ def test_the_command_says_that_every_running_bot_restarts_then_starts_that_plan(
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
 
 
+@pytest.mark.every_push(reason="it guards who may start a team")
 @pytest.mark.parametrize("step", ["plan", "start"])
 def test_a_bot_can_neither_plan_nor_start_a_team(tmp_path, monkeypatch, step):
     case = _in_use(tmp_path, monkeypatch)

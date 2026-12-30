@@ -4,6 +4,7 @@ No browser opens. A program in place of ``open`` keeps the address that it was g
 page would ask, over the real address and with the code from the terminal. The command and its server are the real ones. So is the
 program that has the typed keys, on the test team of ``key_crew`` with its fake provider, wherever a test looks at a file, at a
 save that is under way or at a program that cannot begin. Elsewhere a ``StandIn`` says what it would. Every key is made up.
+``test_connector_link_window.py`` has the same for `connector link github`.
 """
 
 from __future__ import annotations
@@ -52,6 +53,10 @@ def _saved(name: str, **more) -> dict:
         _standing(bot, has) for bot, has in more.pop("run", {}).items()], **more}
 
 
+#: The states that a step goes through, and those with which the program ends by itself.
+UNDER_WAY, LAST = ("checking", "fetching", "saving", "restarting"), ("saved", "linked", "forgotten")
+
+
 class StandIn:
     """In place of the program that ``KeyProcess`` starts, and that has the typed keys: it takes the same lines, and answers a
     step with the states that ``answers`` has for it. ``test_key_process`` and ``test_key_window`` have what the real one does."""
@@ -80,9 +85,10 @@ class StandIn:
 
     def says(self, state: dict) -> None:
         self._saves = state["state"] == "restarting"
-        self._said.write(json.dumps({"state": state, "is_done": state["state"] not in ("checking", "restarting")}).encode() + b"\n")
+        is_done, is_last = state["state"] not in UNDER_WAY, state["state"] in LAST
+        self._said.write(json.dumps({"state": state, "is_done": is_done, "is_last": is_last}).encode() + b"\n")
         self._said.flush()
-        if state["state"] in ("saved", "forgotten"):
+        if is_last:
             self.dies()
 
     def dies(self) -> None:
@@ -152,7 +158,7 @@ class Page:
     def go(self, step: str, *, to: str = "", **given) -> dict:
         """The state once it is settled, or at ``to``."""
         state = self.step(step, **given)
-        while state["state"] in ("started", "checking", "saving", "restarting") and state["state"] != to:
+        while state["state"] in ("started", *UNDER_WAY) and state["state"] != to:
             state = self.step("state", seen=self.at)
         return state
 
@@ -187,7 +193,7 @@ def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
     monkeypatch.setenv("DISPLAY", ":0")  # which Linux asks for
     monkeypatch.setattr(connector_keys_window, "_LAST_LOOK_S", 0.2)
 
-    def run(does=lambda _page: None, *words, as_json: bool = False, **given):
+    def run(does=lambda _page: None, *words, as_json: bool = False, link: bool = False, **given):
         monkeypatch.setattr(key_process, "_ENTRY", ENTRY.replace("{given!r}", repr(
             {"folder": str(tmp_path), "base": fake.base, **given})))
         shown, over, went_wrong = [], threading.Event(), []
@@ -206,9 +212,9 @@ def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
 
         thread = threading.Thread(target=person)
         thread.start()
+        command = ["link", "github", *words] if link else ["keys", "set", *(words or [KEY]), "--window"]
         try:
-            status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "set", *(words or [KEY]), "--window",
-                           *(["--json"] if as_json else [])])
+            status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", *command, *(["--json"] if as_json else [])])
         finally:
             over.set()
             thread.join()
@@ -277,7 +283,7 @@ def test_a_list_for_one_bot_with_json(crew, window, stand_in):  # noqa: F811
         page.go("save", number=1)
 
     status, out, _shown, _page = window(person, "--bot", "writer", as_json=True)
-    assert stand_in.began == {"is_admitted": True, "row": {"fleet": FLEET, "bot": "writer", "key": None}}
+    assert stand_in.began == {"is_admitted": True, "link": None, "row": {"fleet": FLEET, "bot": "writer", "key": None}}
     assert status == 0 and json.loads(out)["data"] == {
         "fleet": FLEET, "level": "bot", "bot": "writer", "file": str(crew.paths.bot_runtime("writer") / ".env"),
         "left_out": ["ANOTHER"], "keys": [
@@ -551,6 +557,51 @@ def test_where_all_was_there_already_nothing_is_said_to_be_saved():
         _saved(KEY, saved_already=True)))
     assert connector_keys_window._end(ended).lines == (
         f"{KEY} was there already, in /made-up/.env.", f"How the bots stand: {LIST}")
+
+
+class _Runs:
+    """A process as `_wait` has it. ``left`` is how often it says that it runs, before it ends by itself."""
+
+    def __init__(self, left: int, *, stop=lambda: None):
+        self.left, self.stop, self.was_ended = left, stop, False
+
+    @property
+    def is_running(self) -> bool:
+        self.left -= 1
+        return self.left >= 0
+
+    def end(self) -> None:
+        self.left, self.was_ended = 0, True
+
+
+def test_a_page_that_comes_back_while_it_is_asked_for_is_waited_for():
+    """Its process is another one than the one that was asked first, and by then it is not away any more."""
+    second = _Runs(3)
+    window = SimpleNamespace(process=_Runs(0), is_done=False, state={})
+
+    class Door:
+        @property
+        def is_away(self) -> bool:
+            window.process = second
+            return False
+
+    connector_keys_window._wait(None, window, Door())
+    assert second.left < 0 and not second.was_ended
+
+
+def test_ctrl_c_also_ends_what_a_page_begins_at_that_moment():
+    second = _Runs(5)
+
+    class Asked(_Runs):
+        @property
+        def is_running(self) -> bool:
+            raise KeyboardInterrupt
+
+    window = SimpleNamespace(is_done=False, state={})
+    window.process = Asked(1, stop=lambda: setattr(window, "process", second))
+    with pytest.raises(KeyboardInterrupt):  # since nothing was saved
+        connector_keys_window._wait(None, window, SimpleNamespace(is_away=False, give_up=lambda: None))
+    assert window.process is second and second.was_ended
 
 
 def test_what_goes_wrong_after_the_save_does_not_unsay_it():
