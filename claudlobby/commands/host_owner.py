@@ -71,8 +71,9 @@ def _card_finish_ready():
 # The rule (owner-approved wording, D14a): Owner changes require an interactive operator terminal, or
 # the setup guide with its page's approvals. One exception: the finish of a Launch or a team start whose
 # team card was approved with the messages mark may run without a terminal. It applies only what that
-# card approved (messages on for that team under the card's name, and the card's goal sent once to the
-# lead), exactly once, and asks for nothing else.
+# card approved (messages on for that team under the card's name, with answers to its bots' questions
+# when a team start's own card said so, and the card's goal sent once to the lead),
+# exactly once, and asks for nothing else.
 #
 # The threat model above stands: an operator terminal is a usability/accident boundary, not same-UID
 # isolation, and processes with the operator's privileges can edit the same authority files. So any

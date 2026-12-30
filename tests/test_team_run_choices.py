@@ -33,7 +33,7 @@ from claudlobby.plane.owner_source import source_host_uid
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable
 from tests.connected_session import CHANGES, change_connection
 from tests.test_plane_owner_setup import ACTOR_UID, ALIAS, FLEET_UID
-from tests.test_team_run import Channel, _goal_unsent, _linux, _plans, _run
+from tests.test_team_run import Channel, _goal_unsent, _linux, _plans, _replace_record, _run
 from tests.test_team_start import GOAL, Started, _stopped
 
 ID, OTHER = "00000000-0000-4000-8000-00000000000a", "11111111-2222-4333-8444-555555555555"
@@ -170,7 +170,7 @@ def test_the_yes_to_a_card_without_answers_starts_no_team_with_them(computer):
 
 
 @pytest.mark.parametrize("asked", [True, False], ids=["its card said so", "an older start"])
-@pytest.mark.parametrize("cut", ["before the finish", "in the finish"])
+@pytest.mark.parametrize("cut", ["before the finish", "in the finish", "a later update"])
 def test_a_start_that_was_interrupted_gives_what_its_own_card_said(computer, monkeypatch, asked, cut):
     """The page's `{}` finishes it. An older start's row is one that a version before this one wrote."""
     _, ids = _started(computer, **(ANSWERS if asked else {}))
@@ -180,8 +180,22 @@ def test_a_start_that_was_interrupted_gives_what_its_own_card_said(computer, mon
             with pytest.raises(KeyboardInterrupt):
                 computer.finish(ids, unattended=True)
         assert _row(computer)["messages"]["state"] == "in_progress" and _may(computer) == ([], [])
-    _run(computer, {})
+    if cut == "a later update":
+        _replace_record(computer)
+    channel = Channel()
+    _run(computer, {}, channel)
+    assert channel.cards == ["finish_team"] and channel.scopes[0].get("answers") is (True if asked else None)
     assert _may(computer) == (THEIRS, THEIRS if asked else [])
+
+
+def test_a_no_to_the_finish_gives_back_nothing_that_was_taken_back(computer):
+    _started(computer, **ANSWERS)
+    _allow(computer, "messages")
+    _allow(computer, "answers")
+    computer.access.revoke_answers(expected_owner=computer.access.current_grant(), fleet_uid=FLEET_UID)
+    channel = Channel(decline=True)
+    assert _refusal(computer, {}, channel)[0] == "declined"
+    assert channel.scopes[0]["answers"] is True and _may(computer) == (THEIRS, [])
 
 
 def test_both_are_written_or_neither(computer, monkeypatch):

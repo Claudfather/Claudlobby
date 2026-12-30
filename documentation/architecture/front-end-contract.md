@@ -848,13 +848,14 @@ and every code the choices can be refused with.
 - **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
   out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
   that one, and a later form needs no new key.
-- **Form 2 asks for answers too.** It is form 1 with `"answers": true`, and no other value. The card then has `answers: true`:
-  say before the yes that the person can write to the team's bots and answer their questions from here. The one yes allows both
-  under the card's name, or neither. It approves nothing: a merge or another request keeps its own card. Form 1, a goal and
-  `{}` never ask for it, their cards don't have the field, and the start allows messages alone. A start that is finished
-  later, by `{}` or another version too, allows only what its own card said. When messages are allowed under another name
-  already, or only answers are, the start allows neither and leaves that permission as it is. When messages are allowed
-  under the card's name and answers under another, both stay as they are.
+- **Form 2 asks for answers too.** It is form 1 with `"answers": true`, and no other value. The card then has `answers:
+  true`: say before the yes that the person can write to the team's bots and answer their questions from here. The one yes
+  allows both under the card's name, or neither. It approves nothing: a merge or another request keeps its own card. Form
+  1, a goal and `{}` never ask for it: a start of theirs has no such field on its card and allows messages alone. A start
+  that is finished later, by `{}` or another version too, allows only what its own card said, and the `finish_team` card
+  has `answers` as that one did. When messages are allowed under another name already, or only answers are, the start
+  allows neither and leaves that permission as it is. When messages are allowed under the card's name and answers under
+  another, both stay as they are.
 - **The computer checks everything again** and never puts something else in place. A refusal has `code` and, where it can
   name them, `field`, `bot` (the mark from the choices) and `team`. It never repeats what the person typed.
 - **The card is the finished team,** made from its file. Show all of it. `name` is what the computer calls something, `shown`

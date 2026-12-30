@@ -79,7 +79,7 @@ REFUSED = [
     *(("choices_form", "form", None, {"form": form, "folder": "x"}) for form in (3, 0, -1)),
     *(("choices_broken", None, None, raw) for raw in (
         choices(answers=True), choices(form=2), *(choices(form=2, answers=no) for no in (False, None, 1, "true", {})),
-        choices(form=2, answers=True, extra=1), 
+        choices(form=2, answers=True, extra=1),
         None, [], {}, choices(form=True), choices(form="1"), choices(extra=1), {**choices(), "bots": []},
         {key: value for key, value in choices().items() if key != "lead"}, choices(name=7), choices(name="  "),
         choices(mission=None), choices(lead="b9"), choices(lead="Ada"), choices(bots={}), choices(projects="shop"),

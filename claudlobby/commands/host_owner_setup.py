@@ -518,7 +518,8 @@ def interrupted():
 # The setup finish for a team card approved with the messages mark: a Launch's (``grant.messages``,
 # through ``_SetupCard``) or a team start's (``plane/team_start.py``'s ``StartCard``, whose card always
 # carries it). Its effect is fixed by the stored card, whoever starts it: messages on for that one team
-# under the card's name (numbered if taken), and the card's goal sent to that team's lead once.
+# under the card's name (numbered if taken), with answers to its bots' questions when a team start's own
+# card said so, and the card's goal sent to that team's lead once.
 # Fixed: the goal's request id is derived from the update's, so a second finish finds the first send.
 # A team start with no goal (its card's goal is null) sends nothing: its goal reads ``none`` throughout,
 # and its lead greets the person itself once they can message each other (setup.py ``TEAM_KICKOFF``).
@@ -1864,8 +1865,8 @@ def _finish_team(paths, store, package, current, *, consent):
     when the computer's update changed while the card was open, or when the goal could not go and still
     waits: the same run may work later. A later update is no reason by itself, and
     never sends anything without this card's yes. The ``finish_team`` card shows the
-    start's request id, team, goal (null for none) and name, as its row recorded them; the answer must carry that same
-    name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
+    start's request id, team, goal (null for none) and name, as its row recorded them, and ``answers`` when
+    the start's own card had it; the answer must carry that same name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
     ``_start_finished`` under a later update, ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
     when another finish holds the start's lock."""
     from .operator_context import require_operator_context
@@ -1882,7 +1883,8 @@ def _finish_team(paths, store, package, current, *, consent):
         raise StdioRefused("goal_unsendable")
     require_operator_context(paths.root)
     alias = consent.approve("finish_team", {"request_id": request_id, "fleet": card.fleet,
-                                            "goal": card.start["goal"], "alias": card.alias})
+                                            "goal": card.start["goal"], "alias": card.alias,
+                                            **({"answers": True} if card.answers else {})})
     if alias != card.alias:
         raise StdioRefused("invalid_request")
     consent.check_cancel()
