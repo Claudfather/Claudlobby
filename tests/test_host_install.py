@@ -380,6 +380,12 @@ class LocalRunner(original):
    part=Path(args[args.index("-C")+1])/".git/objects/pack/tmp_pack_x9Zq0a"
    part.parent.mkdir(exist_ok=True); part.write_bytes(b"PACK")
    return m.subprocess.CompletedProcess(args,128,b"",b"fatal: early EOF")
+  if crash=="other" and "fetch" in args and args[args.index("-C")+1].endswith("/install/src"):
+   args[args.index(m.REMOTE)]=remote
+   made=super().__call__(args,env=env,timeout=timeout)
+   parent=m.subprocess.run([*args[:args.index("fetch")],"rev-parse","FETCH_HEAD^"],capture_output=True,check=True).stdout
+   (Path(args[args.index("-C")+1])/".git/FETCH_HEAD").write_bytes(parent)
+   return made
   if crash=="download" and "download" in args: die()
   if crash=="pip" and "venv" in args and args[-1].endswith("/env"):
    made=super().__call__([*args[:-1],"--without-pip",args[-1]],env=env,timeout=timeout)
@@ -478,6 +484,12 @@ def test_what_only_the_copy_that_stays_can_find_is_named_and_finished_by_the_nex
     assert status.returncode == 0 and json.loads(status.stdout)["next"] == "resume_same", status.stdout
     resumed = invoke_fixture(tmp_path, home, local_install_source, "prepare")
     assert resumed.returncode == 0 and json.loads(resumed.stdout)["state"] == "prepared", resumed.stdout
+
+
+def test_a_download_of_another_commit_is_no_broken_download(tmp_path, local_install_source):
+    home = tmp_path / "account"; home.mkdir(mode=0o700)
+    failed = invoke_fixture(tmp_path, home, local_install_source, "prepare", crash="other")
+    assert (failed.returncode, json.loads(failed.stdout)["code"]) == (4, "preparation_refused"), failed.stdout
 
 
 @pytest.mark.parametrize("startup", ["sitecustomize.py", "foreign.pth"])

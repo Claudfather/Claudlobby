@@ -1200,11 +1200,15 @@ def inspect(install, data, expected, python, runner, env, in_use=False):
 def left_unfinished(install):
     # Only the copy that stays downloads the history and unpacks pip, so only
     # there can these two fail. What a cut-off download leaves is of no use to
-    # git, and git() above would take it for a Git still at work, for good.
-    for part in (install / "src/.git/objects/pack").glob("tmp_*"):
-        part.unlink()
+    # git, and git() above would take it for a Git still at work, for good. Git
+    # fills FETCH_HEAD once a download is whole, and then something else is wrong.
     receipt = install / "preparation.json"
     if receipt.exists() and read_json(receipt).get("revision") is None:
+        pack, fetched = install / "src/.git/objects/pack", install / "src/.git/FETCH_HEAD"
+        if pack.resolve() != pack or fetched.exists() and fetched.stat().st_size:
+            return None
+        for part in pack.glob("tmp_*"):
+            part.unlink()
         return unavailable()
     if (install / "env/pyvenv.cfg").exists() and not (install / "env/bin/pip").exists():
         return Refusal("prerequisite_unusable", "unavailable", exit_code=6)
