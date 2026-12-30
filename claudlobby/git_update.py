@@ -1789,13 +1789,21 @@ def _interruption(exc, stage):
     return output[-(2000 - len(cause) - 1):] + "\n" + cause if output else cause
 
 
+def _needs_package_reader(record):
+    """The request's frozen support determines which updater can resume it."""
+    quiet = record.get("quiet_support") or {}
+    return "__init__.py" in (record.get("job_support") or quiet.get("standalone", {}))
+
+
 # A stage's refusal prints its first line only, cut to 1,000 characters, and
 # exits 6 (#2945). An inventory refusal can end with a native tool's whole
 # stderr; printed whole, as a traceback, its last line is what the record's
 # reader and the job's notice took for the cause. Any other exception keeps its
 # traceback. The cut is written out here, not imported, because the stage may
 # run a source of another version.
-_STAGE_IMPORT = """import pathlib,sys
+def _stage_import(stage=None, record=None):
+    retain = stage == "publish" and _needs_package_reader(record)
+    return f"""import pathlib,sys
 source=pathlib.Path(sys.argv[1]); sys.path.insert(0,str(source))
 import claudlobby
 if pathlib.Path(claudlobby.__file__).resolve()!=source/'claudlobby/__init__.py':
@@ -1804,9 +1812,9 @@ from claudlobby import update_entry
 if pathlib.Path(update_entry.__file__).resolve()!=source/'claudlobby/update_entry.py':
     raise SystemExit('application stage entry differs from explicit source')
 try:
-    # Pre-move publishers install an updater that cannot read this request's
-    # retained package. Only defer that write, in this one stage process.
-    if len(sys.argv)>3 and sys.argv[3]=='publish' and (source/'claudlobby/installation.py').is_file():
+    # Only a rollback with package support needs the existing updater.
+    # A later flat request installs its own reader before recording completion.
+    if {retain} and (source/'claudlobby/installation.py').is_file():
         from claudlobby import update_operation
         update_operation.install_updater=lambda installation, *, interpreter: None
     code=update_entry.main(sys.argv[2:])
@@ -1817,6 +1825,9 @@ except (OSError,ValueError,RuntimeError) as exc:
     code=9 if isinstance(exc,getattr(sys.modules.get('claudlobby.config_plan'),'LevelUnopened',())) else code
 raise SystemExit(code)
 """
+
+
+_STAGE_IMPORT = _stage_import()
 
 
 def _finished_units(store, stage):
@@ -2453,8 +2464,8 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             raise UpdateError('sealed conversion is accepted only at local authorization')
         args.append('--convert-sealed')
     try:
-        result = _run_stage(store, stage, [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(source), *args],
-                            cwd=store.root, env=clean, pass_fds=tuple(inherited))
+        command = [str(python), "-I", "-B", "-c", _stage_import(stage, record), str(source), *args]
+        result = _run_stage(store, stage, command, cwd=store.root, env=clean, pass_fds=tuple(inherited))
     except (OSError, subprocess.SubprocessError) as exc:
         record = store.load()
         # A failed proof belongs to the proposed request, not its healthy predecessor.
@@ -3292,17 +3303,6 @@ def _finish(store):
     """The clean-up at the end of a run. A temporary checkout that stays never makes a finished update unfinished:
     status says that it is still there, why, and what removes it (#3529)."""
     record = store.load()
-    installation = store.installation
-    # Even a completed request needs its own observer for status --progress.
-    # Hand back to a flat updater only when it can read the current snapshot.
-    if (healthy_done(record) and "supervision_runtime.py" in record.get("quiet_support", {})
-            and (installation.source / "claudlobby/installation.py").is_file()):
-        if _head(installation) != record["target"]:
-            raise UpdateError("updater handoff requires the exact restored checkout")
-        policy = _installation_policy()
-        bound = policy.Installation(installation.directory, installation.data_root)
-        updater = _plain(installation.source / "claudlobby/git_update.py")
-        policy._install_entry(bound, Path(record["host_interpreter"]), updater, installation.bin / "claudlobby-update")
     if left := unhealthy_words(record):
         _say(f"claudlobby update: {left}")
     for words in (_not_recorded, _restart_notice_failed):
@@ -4483,10 +4483,8 @@ def _installed_software(store, record, authorized):
     # A rollback to the flat layout keeps the original coordinator for this
     # request's package snapshot, including status and completion verification.
     # Only its exact Git bytes are valid, even after an interrupted restore.
-    quiet = record.get("quiet_support", {})
     retained = (tracked[0] == "claudlobby/installation.py" and healthy_done(record)
-                and record["target"] == revision
-                and "__init__.py" in (record.get("job_support") or quiet.get("standalone", {})))
+                and record["target"] == revision and _needs_package_reader(record))
     updater = "claudlobby/git_update.py"
     for target, name in ((installation.cli, tracked[0]), (installation.bin / "claudlobby-update", updater)):
         if name == updater and retained:

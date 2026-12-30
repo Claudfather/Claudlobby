@@ -1259,7 +1259,7 @@ def observe_update_job(*args, native_target):
             verify(store, record, authorized)
         updater.write_bytes(original)
 
-    # Stop at the first native call of the next request, on the flat revision.
+    # The next request starts on the flat revision, using the retained coordinator.
     (installation.source / "templates/candidate.txt").write_text("next version\n")
     forward = commit("Apply the next revision")
     _run(["git", "-C", installation.source, "checkout", "--quiet", target], installation.data_root)
@@ -1273,6 +1273,24 @@ def observe_update_job(*args, native_target):
     saved = read_update(installation)
     assert saved["request_id"] == next_record["request_id"] != record["request_id"]
     assert "supervision_runtime.py" in saved["quiet_support"] and "update_job.py" in saved["job_support"]
+
+    # Finish the second publication but lose the runner before cleanup. A flat
+    # updater can read this request and must already match the installed source.
+    with resumed["UpdateStore"](installation) as store:
+        saved.update(host_interpreter=str(interpreter), consumers={})
+        store.save(saved)
+        quiet(store)
+        store.cutover_git()
+        request = store.load()
+        request["phase"] = "publish"
+        store.save(request)
+        with resumed["_exclusive_runtime"](store, "cutover") as fd:
+            resumed["_application_stage"](store, "publish", runtime_fd=fd)
+        resumed["_application_stage"](store, "restore")
+        done = store.load()
+        assert resumed["healthy_done"](done)
+        done["candidate_config"] = {"revision": forward, "fingerprint": SHA}
+        assert verify(store, done, dict(authorized, revision=forward)) == forward
 
 
 def test_a_library_file_that_moves_is_there_whenever_a_bot_that_names_it_runs(update):

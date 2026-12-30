@@ -1627,7 +1627,8 @@ def test_live_restart_refuses_unconfirmed_native_identity(cold, monkeypatch, cap
     assert "svc_activation_handoff" not in worker.native.calls
 
 
-def test_only_adopt_checkpoints_the_exact_orphan_and_resumes_it(cold, monkeypatch, capsys):
+@pytest.mark.parametrize("removing", [False, True])
+def test_only_adopt_checkpoints_the_exact_orphan_and_resumes_it(cold, monkeypatch, capsys, removing):
     from claudlobby.standalone.supervision_inventory import Adapter
 
     worker = _worker_cli(cold, monkeypatch, capsys)
@@ -1672,6 +1673,14 @@ def test_only_adopt_checkpoints_the_exact_orphan_and_resumes_it(cold, monkeypatc
     refused = call("bot", "start", "worker", "--adopt", expected=6)
     assert refused["data"]["native_outcome"] == "unattempted" and native.actions == []
     listed = "worker\n"
+    if removing:
+        # A team removal wins the last check, after the orphan has already been stopped.
+        monkeypatch.setattr(bot_operations.planned_restart, "taking_off",
+                            lambda *_: "worker-b" if native.actions else None)
+        refused = call("bot", "start", "worker", "--adopt", expected=6)
+        assert native.actions == ["stop-private"] and "being taken off" in refused["error"]["message"]
+        assert refused["data"]["native_outcome"] == "unknown" and not refused["error"]["retryable"]
+        return
     result = call("bot", "start", "worker", "--adopt")["data"]
     assert result["handoff"] == "native_session" and result["state"] == "running"
     assert native.actions == ["stop-private", "start"]

@@ -313,7 +313,7 @@ def _dispatch(args) -> CommandOutput:
                     else keep_hint(args.bot_id, begun=exc.begun))
             raise CommandFailure("conflict", str(exc), data=data, retryable=not exc.held,
                                  hint=f"{todo}; {keep}") from exc
-        if exc.busy:
+        if exc.busy and not exc.effect_attempted:
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
         if isinstance(exc, SessionStillExiting):
@@ -375,7 +375,7 @@ def _dispatch(args) -> CommandOutput:
                         f"run bot stop {args.bot_id} --now again{then}, or keepalive starts the bot again; "
                         "if the stop refuses again, inspect what is left")
             else:
-                message = "bot lifecycle effect is unverified; inspect native state"
+                message = str(exc) if exc.busy else "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"
             raise CommandFailure("unavailable", message, data=data, release_id=exc.release_id,
                                  hint=hint) from exc
