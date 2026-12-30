@@ -17,6 +17,24 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def changed_resources(directory, entries, git):
+    """Walk the original resource inventory, never the draft tree."""
+    from claudlobby.config_plan import _digest
+
+    for name, node in entries.items():
+        file = directory / name
+        if node["kind"] == "directory":
+            yield from changed_resources(file, node["entries"], git)
+        elif (
+            node["kind"] == "file"
+            and file.suffix == ".md"
+            and file.resolve() == file
+            and file.is_file()
+            and _digest(file.read_bytes()) != node["sha256"]
+        ):
+            yield str(file), {"sha256": node["sha256"], "commit": git["commit"]}
+
+
 def original(store, rec, current, package):
     from claudlobby import config, config_evidence as evidence, config_staging as staging
     from claudlobby.active_config import context_from_plan, snapshot_from_plan
@@ -85,15 +103,7 @@ def original(store, rec, current, package):
             prior.inputs[str(library)]["state"]["node"].get("entries", {}).get("resources", {}).get("entries", {})
         )
         git = json.loads(prior.content(changes[str(paths.runtime / "composed.json")]))["git"]
-        for name, node in entries.items():
-            file = library / "resources" / name
-            if (
-                node["kind"] == "file"
-                and file.suffix == ".md"
-                and file.is_file()
-                and _digest(file.read_bytes()) != node["sha256"]
-            ):
-                resources[str(file)] = {"sha256": node["sha256"], "commit": git["commit"]}
+        resources.update(changed_resources(library / "resources", entries, git))
     tiers[""] = [(t.tier, str(t.path)) for t in staging._tiers(contexts[0].paths)]
 
     # The old proof is calculated from the old render, including its actual emitted
@@ -127,7 +137,7 @@ def original(store, rec, current, package):
     data.inputs = {p: v for p, v in prior.inputs.items() if not Path(p).is_relative_to(prior_root)}
     declarations = {d["path"] for pair in prior.effects["fleet_sources"].values() for d in pair.values()}
     proof["inputs"] = evidence._input_digest(data, package, declarations)
-    evidence.compare_settings(proof, proof, require_same=True)
+    evidence.compare_settings(proof, proof, require_same=True, revision=prior.revision)
     return dict(
         revision=prior.revision,
         publication=current["fingerprint"],

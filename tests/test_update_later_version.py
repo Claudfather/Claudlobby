@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import runpy
 import shutil
 import subprocess
 from contextlib import nullcontext
@@ -194,6 +195,17 @@ def test_apply_after_a_changed_default_leaves_local_edits_for_review(case, monke
     assert local.read_bytes() == edit and all(path.read_bytes() == content for path, content in files.items())
 
 
+def test_first_upgrade_refusal_does_not_recommend_the_old_apply(case, monkeypatch):
+    previous, runs = read_update(case.installation), list(case.dispatches)
+    monkeypatch.setattr(updater, "_FIRST_UPGRADE_PREDECESSOR", previous["target"])
+    _later(case, monkeypatch, "time")
+    with pytest.raises(updater.UpdateError, match="schedules changed") as refused:
+        updater.apply_or_continue(case.installation, target=case.later, update_intent="software")
+    assert "host update apply" not in str(refused.value)
+    assert "pending edits" in str(refused.value)
+    assert case.dispatches == runs and read_update(case.installation)["request_id"] == previous["request_id"]
+
+
 def test_preserved_schedule_keeps_an_explicit_override_and_does_not_enable_a_new_job(tmp_path, monkeypatch):
     path = tmp_path / "system.yaml"
     jobs = {"report": {"script": "report", "schedule": "hourly"}, "update-restart-notice": {}}
@@ -233,12 +245,18 @@ def test_only_verified_resource_bytes_replace_pending_text_in_the_render(tmp_pat
         builder.input(paths.overlay_library)
         return builder
 
-    before = _input_digest(observed(), paths.package, set())
+    original = observed()
+    before = _input_digest(original, paths.package, set())
     resource.write_text("Unpublished.\n")
     draft = b"---\ntitle: Unfinished\n"
     direct.write_bytes(draft)
     pending = observed()
-    selected, = _published_resources([paths], {str(resource): row, str(direct): row})
+    discover = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))["changed_resources"]
+    library = original.inputs[str(paths.overlay_library)]["state"]["node"]
+    resources = dict(discover(paths.overlay_library / "resources", library["entries"]["resources"]["entries"],
+                              {"commit": commit}))
+    assert resources == {str(resource): row, str(direct): row}
+    selected, = _published_resources([paths], resources)
     authored, published = ValidationReport(), ValidationReport()
     _validate_library_frontmatter(paths, authored)
     _validate_library_frontmatter(selected, published)

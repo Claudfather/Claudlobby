@@ -271,12 +271,17 @@ def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
 _CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "connectors", "inputs", "outputs")
 
 
-#: The way on for a person when a software update stops because a setting would change with the version.
-TAKE_THE_VERSION = ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
-                    "go in before it, with claudlobby config apply.")
+def version_advice(revision):
+    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+
+    if revision == _FIRST_UPGRADE_PREDECESSOR:
+        return ("Keep the original publication and pending edits. Check host update status --full "
+                "and use only the reviewed first-upgrade installer.")
+    return ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
+            "go in before it, with claudlobby config apply.")
 
 
-def compare_settings(before, after, *, require_same=False):
+def compare_settings(before, after, *, require_same=False, revision=None):
     """Only complete proof in both revisions can establish equality.
 
     ``require_same`` lets the generated files differ: with every setting the same, only the later version's own texts
@@ -295,7 +300,8 @@ def compare_settings(before, after, *, require_same=False):
         differences = [f"{key} {state}" for key, state in result.items()
                        if state != "same" and (key, state) != ("outputs", "changed")]
         if differences:
-            raise ConfigInputChanged(f"cannot preserve published settings: {', '.join(differences)}. {TAKE_THE_VERSION}")
+            raise ConfigInputChanged(f"cannot preserve published settings: {', '.join(differences)}. "
+                                     + version_advice(revision))
     return result
 
 

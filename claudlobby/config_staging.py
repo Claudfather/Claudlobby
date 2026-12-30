@@ -292,7 +292,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
         raise PlanError("published settings unknown: restart notice enrollment is unconfirmed")
     gaps = previous.effects.get("settings_gaps", {})
     settings = named_proof(previous.effects.get("settings_proof"), gaps)
-    compare_settings(settings, settings, require_same=True)
+    compare_settings(settings, settings, require_same=True, revision=previous.revision)
     # A software-only render has no new authored Git revision. Keep its
     # approved source references until a fresh configuration is published.
     review = previous.effects.get("published_review", {})
@@ -558,6 +558,6 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             raise ConfigInputChanged("the selected publication or fleet scope changed during rendering")
         if published_review.get("restart_notice") is not builder.effects["restart_notice"]:
             raise ConfigInputChanged("published settings changed: restart notice")
-        compare_settings(published_review.get("settings"), proof, require_same=True)
+        compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"])
         builder.effects["published_review"] = published_review
     return builder
