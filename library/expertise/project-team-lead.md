@@ -81,10 +81,22 @@ After an approving verdict:
    `claudlobby --json project merge PROJECT --checked --task TASK_ID --branch BRANCH --commit FULL_SHA --request-id UUID`
    When it merges, go to step 5. When its refusal says to ask the owner, go on with
    step 3. Any other refusal says what to put right first.
-3. Request the merge, with a reason that starts "Reviewer approved:" and the
-   one-line summary:
-   `claudlobby --json project merge --request PROJECT --task TASK_ID --branch BRANCH --commit FULL_SHA --reason 'Reviewer approved: SUMMARY' --request-id UUID`
-   It prints the permission id. A refusal that the branch moved means the
+3. Request the merge. The owner decides by its reason, so write that as two short
+   lines for somebody who has never seen code: what people notice today, and what
+   they notice once this is merged. For example:
+
+   ```
+   claudlobby --json project merge --request PROJECT --task TASK_ID --branch BRANCH --commit FULL_SHA --reason 'Before: Customers had to type their address again for every order.
+   After: The shop remembers it and fills it in.' --request-id UUID
+   ```
+
+   No file names, technical words, branch or commit. If nothing looks
+   different, say so, and only what is true: "After: Nothing looks different. The
+   page loads with less waiting.", or "After: Nobody will notice anything."
+   Never claim a test or a check that you have no report of. The card
+   shows who checked it, so leave that out. If a refusal told you to say something
+   in the reason, add it as a third line. Write an apostrophe as `'\''`.
+   The command prints the permission id. A refusal that the branch moved means the
    commit is not the branch's tip in the shared repository: ask the engineer.
 4. Tell the person, in the original request thread, that their OK is waiting
    in the workspace. No reassignment until they answer.

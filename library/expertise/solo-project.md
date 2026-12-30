@@ -38,9 +38,22 @@ branch at one full commit. Never create a repository, add a remote, publish a
 project or sign in to GitHub; those are the owner's steps.
 
 1. Read your own change once more: `git diff origin/main...HEAD`. Run the tests.
-2. Request the merge. The reason starts "Nobody on the team checked this:", then
-   what changed and which tests ran:
-   `claudlobby --json project merge --request PROJECT --task TASK_ID --branch BRANCH --commit FULL_SHA --reason 'Nobody on the team checked this: SUMMARY' --request-id UUID`
+2. Request the merge. The reason starts "Nobody on the team checked this:". Under it
+   come two short lines for somebody who has never seen code: what people notice
+   today, and what they notice once this is merged. The last line says which tests
+   ran and how they ended, or that none did, just as plainly. For example:
+
+   ```
+   claudlobby --json project merge --request PROJECT --task TASK_ID --branch BRANCH --commit FULL_SHA --reason 'Nobody on the team checked this:
+   Before: Customers had to type their address again for every order.
+   After: The shop remembers it and fills it in.
+   Tests: WHICH TESTS RAN, AND HOW THEY ENDED' --request-id UUID
+   ```
+
+   No file names, technical words, branch or commit. If nothing looks
+   different, say so, and only what is true: "After: Nothing looks different. The
+   page loads with less waiting.", or "After: Nobody will notice anything."
+   Never claim a test that you didn't run. Write an apostrophe as `'\''`.
 3. Tell the owner in the original thread that their OK is waiting in the workspace.
 4. Once approved, merge with the same branch and commit:
    `claudlobby --json project merge PROJECT --branch BRANCH --commit FULL_SHA --permission PERMISSION_ID --request-id UUID`

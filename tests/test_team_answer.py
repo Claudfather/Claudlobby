@@ -7,18 +7,22 @@ configuration and the runtime admission are stand-ins, since nothing here is abo
 
 from __future__ import annotations
 
+import argparse
 from contextlib import contextmanager
 from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import textwrap
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from claudlobby import git_projects as gp, task_operations as tasks, task_permissions as permissions
+from claudlobby.commands._project_parsers import register_project_merge
 from claudlobby.config import BotConfig, FleetConfig, GitProject, ProjectConfig
 from claudlobby.plane import team_answer as answer_module
 from claudlobby.plane.db import db_file
@@ -195,6 +199,29 @@ def test_a_merge_card_carries_exactly_the_records_keys_and_the_reviewers_own_rep
     assert card["review"]["state"] == "found" and card["review"]["by"] == "reviewer"
     assert card["review"]["verdict"] == "approve" and card["review"]["text"] == f"APPROVE {commit} adds the shop page"
     assert card["expires_at"] == plan.expires_at == 1000.0 + 600
+
+
+@pytest.mark.parametrize("rules", ["project-team-lead", "solo-project"])
+def test_the_lines_before_and_after_reach_the_card_as_the_rules_have_a_bot_type_them(team, rules):
+    """The command of the rules through a real shell, the command line and the records."""
+    text = (Path(__file__).resolve().parents[1] / f"library/expertise/{rules}.md").read_text()
+    (command,) = [part for part in text.split("   ```\n") if "project merge --request" in part]
+    lines = textwrap.dedent(command).replace("The shop remembers it", "The shop doesn'\\''t ask again")
+    task, commit = team.task(), team.commit("task/shop-page")
+    for name, value in {"PROJECT": "shop", "TASK_ID": task.task_id, "BRANCH": "task/shop-page", "FULL_SHA": commit,
+                        "UUID": str(uuid4())}.items():
+        lines = lines.replace(f" {name}", f" {value}")
+    typed = subprocess.run(["bash", "-c", 'claudlobby() { printf "%s\\0" "$@"; }\n' + lines], capture_output=True,
+                           text=True, check=True).stdout.split("\0")[:-1]
+    parser = argparse.ArgumentParser()
+    register_project_merge(parser.add_subparsers())
+    args = parser.parse_args(typed[typed.index("merge"):])
+    said = team.plan(team.ask_merge(task, args.branch, args.commit, args.reason)).card["lead_words"].split("\n")
+    alone = rules == "solo-project"
+    assert said[:alone] == ["Nobody on the team checked this:"][:alone]
+    assert said[alone:alone + 2] == ["Before: Customers had to type their address again for every order.",
+                                     "After: The shop doesn't ask again and fills it in."]
+    assert len(said) == 2 + 2 * alone
 
 
 def test_the_card_has_no_review_when_the_reviewer_wrote_about_another_commit(team):

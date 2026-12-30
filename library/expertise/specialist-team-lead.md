@@ -87,8 +87,9 @@ lines replace the ones that ask for a reviewer's verdict:
   `git diff origin/main...<commit>`. Ask the engineer for what is missing or
   untested before you go on.
 - Request the merge without a verdict; `--checked` refuses it. The reason starts
-  "Nobody on the team checked this:", in place of "Reviewer approved:", then says
-  what changed and which tests ran. The owner's yes to that exact commit is still needed. That yes also
+  "Nobody on the team checked this:", on a line above "Before:" and "After:". Its
+  last line says which tests ran and how they ended, or that none did, just as
+  plainly. The owner's yes to that exact commit is still needed. That yes also
   meets the project's tier, so the task can be completed after the merge.
 - Show a text meant for people outside the team whole, after the same words:
   "Nobody on the team checked this:". It needs no verdict to be shown.
