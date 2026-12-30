@@ -328,7 +328,7 @@ def test_a_request_the_record_does_not_keep_is_named_as_withheld_and_so_the_answ
     assert _undated(_history(team.typed[0])).split("\n")[1:-1] == [
         'Task: "Repair the export"', "First asked: (withheld)", "Handed over WHEN by manager: (withheld)"]
     assert result.history["note"] == "the task's history went along: its title (the request is withheld), no reports"
-    assert team.deliver(request_id=request_id, retry_uncertain=True).history == result.history
+    assert team.deliver(request_id=request_id).history == result.history
 
 
 def test_a_history_that_cannot_be_read_never_stops_the_delivery(team, monkeypatch):
