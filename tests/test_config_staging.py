@@ -1724,7 +1724,8 @@ def test_a_changed_access_file_of_a_channel_can_be_approved(staging_case):
     """The review names it as a file of the person's own. Another generated file without its published copy is still held."""
     from claudlobby.config_install import missing_review_output
 
-    case = staging_case
+    case, source = staging_case, staging_case.paths.fleet_yaml
+    source.write_text(source.read_text().replace("  manager:", "  plugins: {include_defaults: false}\n  manager:"))
     previous, current, _record = _published_settings(case)
     access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
     access.write_text(json.dumps({**json.loads(access.read_bytes()), "pending": {"new": {}}}))
@@ -1735,7 +1736,6 @@ def test_a_changed_access_file_of_a_channel_can_be_approved(staging_case):
         return plan, missing_review_output(plan, current)
     plan, is_held = held(previous)
     assert _changes(plan)[access].after != _changes(previous)[access].after and not is_held
-    source = case.paths.fleet_yaml
     source.write_text(source.read_text().replace("primary-worker:\n", "primary-worker:\n      model: haiku\n"))
     assert held(plan)[1]
 
