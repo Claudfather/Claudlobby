@@ -20,6 +20,8 @@ from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _veri
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .installation import read_installation
 
+_WEBSITE_PREDECESSOR = "2502c6a6aef47bd8d83ff297c7b0065f3024f33f"
+
 
 def _retire_completed_render(store, adapter=None, *, require_basis=None):
     """Persist exact cleanup intent before removing completed owned render files. ``require_basis`` is the kind of
@@ -391,11 +393,11 @@ def _untyped_upgrade(store, record):
         before, target, "--", "claudlobby/git_update.py", check=False).returncode != 0
 
 
-def _require_published_inputs(store, record, rendered):
+def _require_published_inputs(store, record, rendered, package):
     """An explicit apply accepts the version's own changes. Local inputs such as a team's
     library and templates need settings review even when its declarations are unchanged."""
     from .active_config import read_current_config
-    from .config_evidence import compare_settings
+    from .config_evidence import account_settings_digest, compare_settings
     from .update_operation import _require_published_declarations
 
     current = read_current_config(store.root, installation=store.installation, revision=record["before"])
@@ -409,7 +411,13 @@ def _require_published_inputs(store, record, rendered):
         if inputs == "same":
             return
         if inputs == "changed" and record.get("require_clean"):
-            raise UpdateError("local files changed since publication. Review them with claudlobby config apply")
+            if (basis.get("account_settings")
+                    and basis["account_settings"] != account_settings_digest(rendered, package)):
+                raise UpdateError("The selected Claude account or its settings.json changed. "
+                                  "Verify the original account and policy before retrying.")
+            # The older publication has a single digest for all remaining local inputs.
+            raise UpdateError("local files changed since publication. Check team files, host settings and ~/.gitconfig. "
+                              "Use claudlobby config apply only to review changes you intend to publish.")
     raise UpdateError("cannot verify local inputs for the current publication. "
                       "Check claudlobby host update status --full")
 
@@ -424,11 +432,15 @@ def _render_candidate(store, record, package):
     from .config_staging import render_git_configuration
     from .git_update import _FIRST_UPGRADE_PREDECESSOR
 
-    # The old coordinator retires the published render before this stage gets control.
+    # Both old coordinators retire the published render before this stage gets control.
+    if record.get("before") == _WEBSITE_PREDECESSOR and _untyped_upgrade(store, record):
+        raise UpdateError("2502c6a6 needs a reviewed first upgrade from the original publication. "
+                          "Ignore any retry advice below. Keep pending edits and recover the complete pre-update "
+                          "snapshot. Going through 08be6e86 can publish pending edits.")
     if record.get("before") == _FIRST_UPGRADE_PREDECESSOR and _untyped_upgrade(store, record):
         raise UpdateError("The old updater retired the published settings evidence. Do not run host update continue "
                           "or apply. Keep pending edits and recover the complete pre-update snapshot before using "
-                          "the first-upgrade installer.")
+                          "the first-upgrade installer. Ignore any retry advice below.")
     options, warnings = {}, []
     if intent := record.get("update_intent"):
         options["update_intent"] = intent
@@ -461,7 +473,7 @@ def _render_candidate(store, record, package):
             raise
         raise MissionConflict(str(exc)) from exc
     if record.get("require_clean") or _untyped_upgrade(store, record):
-        _require_published_inputs(store, record, rendered)
+        _require_published_inputs(store, record, rendered, package)
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them

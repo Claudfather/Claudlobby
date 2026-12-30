@@ -242,8 +242,7 @@ def test_only_verified_resource_bytes_replace_pending_text_in_the_render(tmp_pat
         _published_resources([paths], {str(resource): dict(row, sha256="0" * 64)})
 
 
-@pytest.mark.parametrize("declaration", [True, False])
-def test_a_version_request_without_a_clean_marker_cannot_publish_edits(case, declaration):
+def _different_coordinator(case):
     # Two real Git revisions with different coordinators. A change only to
     # package text would keep the current private operation contract.
     installed = updater._head(case.installation)
@@ -251,6 +250,26 @@ def test_a_version_request_without_a_clean_marker_cannot_publish_edits(case, dec
         source.write("\n# Later coordinator\n")
     later = no_team_start._commit(case.installation, "Change the coordinator")
     no_team_start._run(["git", "-C", case.installation.source, "checkout", "--quiet", installed], case.root)
+    return later
+
+
+def test_old_website_apply_needs_the_original_render_even_on_a_clean_team(case, monkeypatch):
+    from claudlobby import update_entry
+
+    later = _different_coordinator(case)
+    previous, runs = read_update(case.installation), list(case.dispatches)
+    current = read_current_config(case.root, installation=case.installation)
+    assert updater._pending_files(current) == 0
+    monkeypatch.setattr(update_entry, "_WEBSITE_PREDECESSOR", current["revision"], raising=False)
+    with pytest.raises(updater.UpdateError, match="2502c6a6.*first upgrade.*Ignore.*retry.*snapshot"):
+        updater.apply_or_continue(case.installation, target=later)
+    assert case.dispatches == runs and read_update(case.installation)["request_id"] == previous["request_id"]
+    assert read_current_config(case.root, installation=case.installation) == current
+
+
+@pytest.mark.parametrize("declaration", [True, False])
+def test_a_version_request_without_a_clean_marker_cannot_publish_edits(case, declaration):
+    later = _different_coordinator(case)
     before, runs = read_update(case.installation), list(case.dispatches)
     current = read_current_config(case.root, installation=case.installation)
     manifest = Path(current["fleets"]["web-app"]["manifest"])
@@ -266,6 +285,32 @@ def test_a_version_request_without_a_clean_marker_cannot_publish_edits(case, dec
     assert case.dispatches == runs and read_update(case.installation)["request_id"] == before["request_id"]
     assert read_current_config(case.root, installation=case.installation) == current
     assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("file,content,reason", [
+    (".gitconfig", "[user]\n    name = Example\n", r"\.gitconfig.*config apply"),
+    ("account/settings.json", '{"theme":"dark"}', r"selected Claude account.*settings\.json"),
+    (".claude/settings.json", '{"theme":"dark"}', None),
+])
+def test_named_apply_distinguishes_the_selected_account_from_an_unrelated_one(case, tmp_path, file, content, reason):
+    # This team selects ~/account, not ~/.claude.
+    path = tmp_path / "home" / file
+    path.parent.mkdir(exist_ok=True)
+    assert not path.exists()
+    path.write_text(content)
+    previous, runs = read_update(case.installation), list(case.dispatches)
+    current = read_current_config(case.root, installation=case.installation)
+    assert updater._pending_files(current) == 0
+    if reason:
+        with pytest.raises(updater.UpdateError, match=reason) as refused:
+            _apply(case, target=case.later)
+        assert content.strip() not in str(refused.value)
+        assert case.dispatches == runs and read_update(case.installation)["request_id"] == previous["request_id"]
+        assert read_current_config(case.root, installation=case.installation) == current
+    else:
+        _apply(case, target=case.later)
+        assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == case.later
+    assert path.read_text() == content
 
 
 @pytest.mark.parametrize("lost", ["basis", "publication", "revision", "inputs"])
