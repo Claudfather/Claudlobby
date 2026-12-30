@@ -11,19 +11,27 @@ by accident, and are no lock, because every bot runs under the same account.
 ``refuse_unmovable`` looks before anything of the change is done, and refuses. ``set_aside`` runs once every bot that restarts for
 it is down: from there on the change has to come to an end, so it takes what it finds, and a second call goes on from wherever the
 first one was cut off.
+
+The bot's open tasks stay with it until somebody else gets them. A lead that begins a new conversation reads so in its brief, but
+most starts go on with the one before. So ``note_lead`` leaves a note, and the every-minute job tells the lead (``tell_lead``).
 """
 from __future__ import annotations
 
+from contextlib import closing
+import json
 import os
 from pathlib import Path
 import stat
+import sys
 
+from . import answers_to_send
 from .dotenv import KEY_FILES
 from .installation import _sync_directory
 from .stop_record import replace_json
 
 FOLDER = "state/left"
 NOTE = "left.json"
+_TELL = "left_"  #: before the number of a change, the name of the note that its lead is still to be told
 
 
 class Unmovable(ValueError):
@@ -124,3 +132,66 @@ def set_aside(root, request_id, home, keys, note) -> bool:
     _move(home, place, "bot")
     _move(keys, place, "keys")
     return os.path.lexists(place / "bot")
+
+
+def note_lead(root, fleet, request_id, lead) -> None:
+    """Leave the note that ``lead`` is still to be told of the change ``request_id``. It is read once a bot of the team runs
+    again, so not before the change is through."""
+    if lead:
+        answers_to_send.note(root, fleet, _TELL + request_id, lead)
+
+
+def _began_anew(conn, lead_uid, since) -> bool:
+    """Whether the lead began a new conversation since then. That one's brief lists the tasks."""
+    return conn.execute(
+        "SELECT 1 FROM events WHERE kind='system' AND subject_uid=? AND event='bot_session_started' "
+        "AND json_extract(detail, '$.data.conversation')='fresh' AND julianday(occurred_at)>=julianday(?, 'unixepoch') LIMIT 1",
+        (lead_uid, since)).fetchone() is not None
+
+
+def _open_tasks(root, bindings, request_id):
+    """``(bot, count)`` where the lead is to be told of this change, else None: the bot is back, nothing of it is open any
+    more, or the lead's brief said it. Counted now, from the records."""
+    from .lead_edit import open_work
+    from .plane.db import connect_ro, db_file
+    from .plane.schema_state import require_current_schema
+
+    paths = sorted((Path(root) / FOLDER).glob(f"{request_id}*/{NOTE}"))
+    left = json.loads(paths[0].read_text(encoding="utf-8")) if paths else None
+    if left is None or left["bot_uid"] in bindings["bots"].values():
+        return None
+    with closing(connect_ro(db_file(root))) as conn:
+        conn.execute("BEGIN")
+        require_current_schema(conn)
+        count = open_work(conn, bindings["fleet_uid"], bindings["manager_uid"], left["bot_uid"])["was"]
+        return (left["bot"], count) if count and not _began_anew(conn, bindings["manager_uid"], left["at"]) else None
+
+
+def tell_lead(selected, bindings) -> list[str]:
+    """The every-minute job's step: tell the lead once how many open tasks each bot had that left its team, as soon as its
+    input box is empty. Returns a line for the log for each one told. The caller holds runtime admission.
+
+    The note goes before the message is typed, and comes back when nothing was typed. So neither a run that is cut off in
+    between nor two at once say it twice."""
+    from .application_questions import _waits_for
+    from .brief import HAND_ON
+    from .system_notice import attempt
+
+    root, fleet, lead, said = selected.paths.root, selected.fleet.name, bindings["manager"], []
+    for name, _noted in answers_to_send.waiting(root, fleet, rf"{_TELL}[0-9a-f-]{{36}}"):
+        try:
+            if lead and _waits_for(selected, lead) is not None:
+                break
+            told = _open_tasks(root, bindings, name.removeprefix(_TELL)) if lead else None
+            if not answers_to_send.forget(root, fleet, name) or told is None:
+                continue
+            bot, count = told
+            tasks = "1 open task" if count == 1 else f"{count} open tasks"
+            tried = attempt(selected, lead, f"{bot} left the team and still has {tasks}: {HAND_ON}. claudlobby brief lists them.",
+                            source="bot-left", repeatable=True)
+            if tried.status == "failed":
+                answers_to_send.note(root, fleet, name, lead)
+            said.append(f"left: {bot} with {tasks}: {tried.said}")
+        except Exception as exc:  # one never stops the others, and this one is tried again
+            print(f"left: {name}: not told ({type(exc).__name__})", file=sys.stderr)
+    return said

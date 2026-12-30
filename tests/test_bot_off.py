@@ -103,6 +103,9 @@ def _finished(off, name, asked, *, others=("dee", "zoe")):
     assert all(stop_record.read_stop(off.folder / bot)["request_id"] == "stopped" for bot in others)
     change = off.told()["off_change"]
     assert (change["request_id"], change["bot"], change["state"], change["busy"]) == (asked, name, "done", [])
+    # And the lead is still to be told, once.
+    assert {path.name: path.read_text() for path in (off.computer.root / "state/answers-to-send" / off.team).iterdir()} == {
+        f"left_{asked}": "dee\n"}
 
 
 def test_a_bot_leaves_on_one_card(off):

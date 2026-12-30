@@ -1100,13 +1100,14 @@ def _set_aside(store, record):
     """Move what the bot leaves to its place, before any file of the team is written anew: until then the others have the
     rules about its folder, and those about the place they all have. Every bot that restarts is down."""
     import yaml
-    from .bot_left import set_aside
+    from .bot_left import note_lead, set_aside
     edit = record["mission_edit"]
     home, keys = _what_it_leaves(record)
     before = yaml.safe_load(read_current_config(store.root, installation=store.installation)["fleets"][edit["fleet"]]["fleet"])
     record["leaves"]["folder"] = set_aside(store.root, record["request_id"], home, keys, {
         **{key: edit[key] for key in ("fleet", "bot", "bot_uid", "shown")}, "folder": str(home), "keys": str(keys),
         "at": _epoch(), "declared": before["fleet"]["bots"].get(edit["bot"])})
+    note_lead(store.root, edit["fleet"], record["request_id"], before["fleet"].get("manager"))
     store.save(record)
 
 
