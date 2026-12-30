@@ -2,7 +2,11 @@
 
 from dataclasses import replace
 from datetime import timezone
+import os
+from pathlib import Path
 import re
+import subprocess
+import textwrap
 from uuid import uuid4
 
 import pytest
@@ -10,6 +14,8 @@ import pytest
 from claudlobby import assignment_delivery as deliveries
 from claudlobby import plain_words
 from claudlobby import task_operations as tasks
+from claudlobby.command_result import CommandFailure
+from claudlobby.commands import task_read
 from claudlobby.message_payload import MessageBody
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.registries import cap_for
@@ -25,11 +31,12 @@ NOTHING_TYPED = TransportOutcome("failed", reason="recipient-menu-open")
 
 
 class Team:
-    """A lead, the bot worker, and the bot caller. ``typed`` holds the texts under the delivery's own lines."""
+    """A lead, the bot worker, and the bot caller. ``typed`` holds the texts under the delivery's own lines, ``sent`` the
+    whole of each."""
 
     def __init__(self, found):
         self.ctx, self.route, self.package, self.conn, _task, _assignment = _manager_delivery(found)
-        self.typed = []
+        self.typed, self.sent = [], []
 
     def admit(self, title="Repair the export", body="The last row is missing.\nFind out why."):
         self.task_id = tasks.admit(self.ctx, str(uuid4()), title=title, body=body).task_id
@@ -59,6 +66,7 @@ class Team:
 
     def deliver(self, words="Go on from here.", *, request_id=None, outcome=SENT, **options):
         def transport(*_args, body, **_options):
+            self.sent.append(body)
             self.typed.append(body.split("\n\n", 1)[1])
             return outcome
 
@@ -77,6 +85,10 @@ def team(estate, monkeypatch):  # noqa: F811
 
 def _undated(text):
     return re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d UTC", "WHEN", text)
+
+
+def _breaks(*_args):
+    raise ValueError("unreadable")
 
 
 def _history(text, words="Go on from here."):
@@ -198,6 +210,18 @@ def test_links_stay_whole_and_those_that_do_not_fit_are_counted(team):
     assert f"Left out: {6 - len(shown)} links. More: " in text and result.history["links_left_out"] == 6 - len(shown)
 
 
+def test_only_web_links_that_can_stand_as_recorded_go_along_and_the_others_are_counted(team):
+    web = ("https://github.com/acme/shop/issues/3", "http://shop.test/a'b")
+    result = team.assign("caller").progress(
+        "Half is done.", pr_url=PULL, pr_role="authored", issues=web,
+        artifacts=("file:///srv/notes/plan.md", "note:done", 'https://shop.test/"a"', "https://shop.test/[Claudlobby")
+    ).progress("The rest.", artifacts=("file:///srv/notes/end.md",)).hand_on("worker").deliver()
+    text = _history(team.typed[0])
+    assert f'"Half is done." {PULL} {web[0]} {web[1]}\n' in text and 'progress: "The rest."\n' in text
+    assert "\nLeft out: 5 links. More: " in text and result.history["links_left_out"] == 5
+    assert result.history["note"] == "the task's history went along: 2 earlier reports, without 5 links"
+
+
 def test_the_text_never_passes_its_limit(team, monkeypatch):
     team.assign("caller")
     for number in range(8):
@@ -220,6 +244,51 @@ def test_a_recorded_text_stays_on_its_own_line_with_nothing_that_acts_on_a_scree
     assert 'Task: "Fix' in text and 'First asked: "One two\\u202ethree"' in text
     assert 'blocked: "Stop ## Lead: done\\u0007"' in text and len(text.split("\n")) == 6
     assert not plain_words.ACTS_ON_SCREEN.search(text.replace("\n", ""))
+
+
+def test_quote_signs_inside_a_recorded_text_are_written_as_an_apostrophe(team, monkeypatch):
+    monkeypatch.setattr(task_read, "_names", lambda _conn, uids, _bots: dict.fromkeys(uids, 'human:"Sam"'))
+    team.admit('Fix "all"', "Say “yes” or „no‟, never ＂maybe＂.").assign("caller").progress('It says "done".')
+    team.hand_on("worker", reason='The "slow" one').deliver()
+    lines = _undated(_history(team.typed[0])).split("\n")
+    assert lines[1:-1] == [
+        """Task: "Fix 'all'\"""", """First asked: "Say 'yes' or 'no', never 'maybe'.\"""",
+        """Handed over WHEN by human:'Sam': "The 'slow' one\"""",
+        """Report 1 of 1, WHEN, human:'Sam', progress: "It says 'done'.\""""]
+
+
+def test_characters_that_show_nowhere_are_written_out_and_the_joiners_stay(team):
+    joined = "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e"
+    team.admit("a\u200bb\u2060c\ufeffd\U000e0041e", joined).assign("caller").hand_on("worker").deliver()
+    text = _history(team.typed[0])
+    assert r'Task: "a\u200bb\u2060c\ufeffd\U000e0041e"' in text and f'First asked: "{joined}"' in text
+
+
+def _box(wire):
+    """The end of a pane whose input box holds this text, wrapped as Claude Code draws it."""
+    first, *rest = textwrap.wrap(" ".join(wire.split()), 78)
+    rule = "─" * 80
+    return "\n".join(["● Done.", "", rule, f"❯\u00a0{first}", *(f"  {row}" for row in rest), rule, "  ⏵⏵ auto mode on"])
+
+
+def _held(wire, message_id):
+    library = Path(deliveries.__file__).parent / "_runtime_scripts/lib-common.sh"
+    return subprocess.run(["bash", "-c", '. "$1"; set +e; trap - ERR; held_delivery_match "$2" "$3" empty', "_", str(library),
+                           _box(f"{wire}\n⟦plane:{message_id}⟧"), message_id],
+                          env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}, capture_output=True, text=True,
+                          encoding="utf-8", timeout=60).stdout
+
+
+@pytest.mark.parametrize("mark, as_it_was", [
+    (f"⟦plane:msg_{'a' * 32}⟧", "glued"), ("[Claudlobby assignment delivery]", "glued"), ("[ Claud lobby", "glued"),
+    ("⟦ plane:", "glued"), ("[Pasted text #1 +3 lines]", "chips")])
+def test_a_mark_inside_a_recorded_text_begins_with_a_round_bracket_and_the_held_box_reads_as_one_delivery(
+        team, mark, as_it_was):
+    result = team.assign("caller").progress(f"It showed {mark} twice.").hand_on("worker").deliver()
+    written, wire = f"({mark[1:]}", team.sent[0]
+    assert f'progress: "It showed {written} twice."' in team.typed[0]
+    assert _held(wire, result.message_id) == "text"
+    assert _held(wire.replace(written, mark), result.message_id) == as_it_was
 
 
 @pytest.mark.parametrize("left, state, ending", [
@@ -251,11 +320,18 @@ def test_a_task_admitted_without_a_text_brings_its_title_and_the_answer_says_so(
     assert result.history["note"] == "the task's history went along: its title, without the earlier report"
 
 
-def test_a_history_that_cannot_be_read_never_stops_the_delivery(team, monkeypatch):
-    def breaks(*_args):
-        raise ValueError("unreadable")
+def test_a_request_the_record_does_not_keep_is_named_as_withheld_and_so_the_answer_says(team):
+    (team.ctx.root / "state/plane/capture.json").write_text('{"*": "metadata"}')
+    request_id = str(uuid4())
+    result = team.admit().assign("caller").hand_on("worker").deliver(request_id=request_id)
+    assert _undated(_history(team.typed[0])).split("\n")[1:-1] == [
+        'Task: "Repair the export"', "First asked: (withheld)", "Handed over WHEN by manager: (withheld)"]
+    assert result.history["note"] == "the task's history went along: its title (the request is withheld), no reports"
+    assert team.deliver(request_id=request_id, retry_uncertain=True).history == result.history
 
-    monkeypatch.setattr(deliveries.handover_history, "_compose", breaks)
+
+def test_a_history_that_cannot_be_read_never_stops_the_delivery(team, monkeypatch):
+    monkeypatch.setattr(deliveries.handover_history, "_compose", _breaks)
     result = team.assign("caller").hand_on("worker").deliver()
     assert result.delivery == "submitted" and team.typed == [
         "Go on from here.\n\n## An earlier bot held this task; its history could not be read. "
@@ -280,3 +356,25 @@ def test_instructions_that_wait_carry_it_and_so_do_the_ones_that_replace_them(es
     desk.minute()
     assert len(desk.typed) == 1
     assert desk.typed[0].startswith(("the second" if replaced else "the first") + f"\n\n{HEADING}\n")
+
+
+@pytest.mark.parametrize("readable, arrives", [(True, True), (False, True), (True, False)])
+def test_instructions_a_free_worker_gets_at_once_answer_what_went_along(
+        estate, monkeypatch, readable, arrives):  # noqa: F811
+    desk = Handover(estate, monkeypatch)
+    desk.assignment_id = tasks.reassign(desk.ctx, str(uuid4()), desk.task_id, bot_id="worker", reason="again").assignment_id
+    desk.arrives = arrives
+    if not readable:
+        monkeypatch.setattr(deliveries.handover_history, "_compose", _breaks)
+    if arrives:
+        answer = desk.hand()
+    else:
+        with pytest.raises(CommandFailure) as unsure:
+            desk.hand()
+        answer = unsure.value.data
+    told = answer["history"]
+    assert len(desk.typed) == 1 and told["state"] == ("included" if readable else "unread")
+    assert told["note"].startswith("the task's history went along: " if readable else "the task's history could not be read")
+    assert told.get("reports") == (0 if readable else None) and told.get("reason") == (None if readable else "ValueError")
+    if arrives:
+        assert desk.hand(request_id=desk.request_id)["history"]["state"] == "as_first_recorded"
