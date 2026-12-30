@@ -1,4 +1,4 @@
-"""A key that stands twice in one table of a team's files is named: YAML takes the last one and says nothing."""
+"""A key that stands twice in one table of a team's files is named: YAML itself says nothing of it."""
 from __future__ import annotations
 
 import re
@@ -133,6 +133,12 @@ def test_a_doubled_key_of_a_block_that_many_use_is_named_once(fleet_dir):
 
 def test_a_table_that_holds_itself_ends_the_look():
     assert doubled_below(yaml.compose("a: &a {b: *a, c: [*a], c: 1}"))[0].lines == (1, 1)
+
+
+def test_a_key_that_is_a_list_ends_in_the_parsers_own_refusal(fleet_dir):
+    assert [found.above for found in doubled_below(yaml.compose("a: {? [b] : {c: 1, c: 2}}"))] == [("a", "")]
+    with pytest.raises(yaml.YAMLError, match="found unhashable key"):
+        _report(fleet_dir, _lead("env: {? [A] : {B: 1, B: 2}}"))
 
 
 def _plain(path, content):

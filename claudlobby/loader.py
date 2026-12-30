@@ -56,8 +56,7 @@ class DoubledKey:
 
 
 def doubled_keys(table: yaml.MappingNode) -> list[tuple[yaml.ScalarNode, list[int]]]:
-    """Each key that stands more than once in ``table`` itself, and its lines. YAML takes the last one and says
-    nothing."""
+    """Each key that stands more than once in ``table`` itself, and its lines. YAML itself says nothing of it."""
     stands: dict[tuple[str, str], tuple[yaml.ScalarNode, list[int]]] = {}
     for key, _ in table.value:
         if isinstance(key, yaml.ScalarNode):
@@ -77,7 +76,8 @@ def doubled_below(top: yaml.Node) -> list[DoubledKey]:
         if isinstance(node, yaml.MappingNode):
             found += [DoubledKey(above, key.value, key.tag == "tag:yaml.org,2002:merge", tuple(lines))
                       for key, lines in doubled_keys(node)]
-            inside = [((*above, str(key.value)), value) for key, value in node.value]
+            inside = [((*above, key.value if isinstance(key, yaml.ScalarNode) else ""), value)
+                      for key, value in node.value]
         else:
             inside = [(above, value) for value in node.value]
         todo += reversed(inside)
