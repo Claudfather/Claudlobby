@@ -223,6 +223,10 @@ RUNS = {
 }
 
 
+def test_every_intent_of_a_start_is_among_the_runs_here():
+    assert {key for asked, _ in RUNS.values() for key in asked} == owner_stdio._INTENTS
+
+
 @pytest.mark.parametrize("name", RUNS)
 def test_every_run_checks_the_started_computer_once_before_its_card(run, whole, monkeypatch, name):
     asked, ready = RUNS[name]

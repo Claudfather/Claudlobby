@@ -1712,7 +1712,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
                            else "environment_format") from None
     except OSError:
         raise StdioRefused("environment_format") from None
-    operator_checked(root, checked)  # the started computer's own gate, never a fresh computer's
+    operator_checked(root, checked)  # the started computer's gate, never a fresh computer's
     try:
         under = links.standing()  # from before the first card, so every yes was given under it
         named = {}
@@ -2183,27 +2183,27 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         if not intents:
             raise StdioRefused("invalid_request")
         _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
-    checked = getattr(args, "operator_check", None)  # the admission's, if it made one
+    kept = {"checked": args.operator_check} if hasattr(args, "operator_check") else {}  # the admission's
     if getattr(args, "link_claude", False) is True:
         return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh,
                             replace=getattr(args, "replace_claude", False) is True,
-                            signs_in=getattr(args, "link_signin", False) is True, checked=checked)
+                            signs_in=getattr(args, "link_signin", False) is True, **kept)
     if team is not None:
-        return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh, checked=checked)
+        return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh, **kept)
     if answer is not None:
-        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh, checked=checked)
+        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh, **kept)
     if project is not None:
-        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh, checked=checked)
+        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh, **kept)
     if running is not None:
-        return _team_running_run(paths, store, package, state, running, consent=consent, ssh=ssh, checked=checked)
+        return _team_running_run(paths, store, package, state, running, consent=consent, ssh=ssh, **kept)
     if settings is not None:
-        return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh, checked=checked)
+        return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh, **kept)
     if more is not None:
-        return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh, checked=checked)
+        return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh, **kept)
     if leads is not None:
-        return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh, checked=checked)
+        return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh, **kept)
     if leaves is not None:
-        return _off_run(paths, store, package, state, leaves, consent=consent, ssh=ssh, checked=checked)
+        return _off_run(paths, store, package, state, leaves, consent=consent, ssh=ssh, **kept)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT
