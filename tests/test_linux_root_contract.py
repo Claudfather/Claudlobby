@@ -900,7 +900,8 @@ UNRESOLVED = {
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
     # plan runs the installed environment's Python for inspection, and _something_to_do for its look; _head runs the
     # Git command that installation.py's checkout check hands it, and _changed_switches the candidate's Python, twice
-    "claudlobby/git_update.py": 8,
+    # _installed_notice uses the installed environment's Python for a read-only enrollment check.
+    "claudlobby/git_update.py": 9,
     # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
     "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,

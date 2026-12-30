@@ -972,7 +972,7 @@ class FakePlan:
 def _answering(monkeypatch, plan, calls, recorded=None):
     from claudlobby.plane import team_answer
 
-    def plan_answer(access, package, permission_id, decision):
+    def plan_answer(access, package, permission_id, decision, *, checked):
         calls.append(("plan", permission_id, decision))
         return plan
 
@@ -1044,7 +1044,7 @@ def test_a_refusal_of_the_plan_or_the_yes_is_the_runs_own_code(started, monkeypa
     assert refused.value.code == code and channel.cards == []
     plan = FakePlan("approve")
     plan.stands = refuse
-    monkeypatch.setattr(team_answer, "plan_answer", lambda *args: plan)
+    monkeypatch.setattr(team_answer, "plan_answer", lambda *args, **kwargs: plan)
     with pytest.raises(StdioRefused) as refused:
         _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel())
     assert refused.value.code == code

@@ -286,7 +286,7 @@ def _left_running(rows, edit, rendered, root, *, approved):
 
 def _check_selection(record, rendered, current, candidate):
     """An approval covers one purpose and one published generation."""
-    from .config_evidence import TAKE_THE_VERSION, compare_settings
+    from .config_evidence import compare_settings, version_advice
 
     intent, basis = record["update_intent"], record.get("publication_basis")
     if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
@@ -300,8 +300,9 @@ def _check_selection(record, rendered, current, candidate):
                 or any(current[key] != candidate[key] for key in ("fleets", "identities"))
                 or _enrolled(current["units"]) != _enrolled(candidate["units"])):
             raise UpdateError("a software update must keep the published settings and native enrollment. "
-                              + TAKE_THE_VERSION)
-        compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True)
+                              + version_advice(record["before"]))
+        compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True,
+                         revision=record["before"])
     elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
         raise UpdateError("a settings update must use this revision and the reviewed settings")
     check_publication_targets(rendered, current)
@@ -584,7 +585,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         review = {}
-        if typed and existing["update_intent"] == "settings":
+        if typed and (existing["update_intent"] == "settings" or "promotion" in existing):
             review["review_activity"] = _review_schedules(existing, rows)
         rows, left = _the_one_that_leaves(rows, leaves)
         rows, stays = _left_running(rows, existing.get("mission_edit") if existing else None, rendered, store.root,
