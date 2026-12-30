@@ -1035,7 +1035,7 @@ mounts:
   ha-config: /path/to/homeassistant/config
 ```
 
-The folder has to be inside your home folder, also where a link leads. Any other mount is left out: the bot gets no link for it, the rest of the team works as before, and `claudlobby config validate` names it (`mount-left-out`). It also names a mount inside your home folder that can't be followed, such as one below a folder that you can't open; that one holds back updates and `claudlobby config apply` until you put it right or take it out.
+The folder has to be inside your home folder or the bot's own, also where a link leads. Any other mount is left out: the bot gets no link for it, the rest of the team works as before, and `claudlobby config validate` names it (`mount-left-out`). It also names a mount inside your home folder that can't be followed, such as one below a folder that you can't open; that one holds back `claudlobby update` and `claudlobby config apply` until you put it right or take it out.
 
 Edits write to the real location via the symlink. Stale symlinks (removed from config) are cleaned up on re-generate.
 

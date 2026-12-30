@@ -129,7 +129,7 @@ def test_a_path_in_rendered_wiring_is_named_by_its_place(render_case):
     assert "not-to-be-repeated" not in said
 
 
-def test_mount_resolution_is_read_only_and_linker_uses_its_skip_rules(tmp_path):
+def test_mount_resolution_is_read_only_and_linker_uses_its_skip_rules(tmp_path, request):
     directory = tmp_path / "bot"
     mounts = directory / "mounts"
     (mounts / "occupied").mkdir(parents=True)
@@ -140,6 +140,7 @@ def test_mount_resolution_is_read_only_and_linker_uses_its_skip_rules(tmp_path):
     (mounts / "circle").symlink_to(mounts / "circle")
     closed = Path.home() / "closed"
     closed.mkdir(mode=0)
+    request.addfinalizer(lambda: closed.chmod(0o700))
     bot = BotConfig("worker", "worker", [], mounts={
         "allowed": str(target), "missing": str(missing),
         "occupied": str(target), "escape": str(tmp_path / "outside"),
@@ -152,7 +153,6 @@ def test_mount_resolution_is_read_only_and_linker_uses_its_skip_rules(tmp_path):
     assert any("escapes home" in message for message in messages)
     assert any("non-symlink" in message for message in messages)
     link_mounts(bot, directory, messages.append)
-    closed.chmod(0o700)
     assert all((mounts / name).readlink() == path for name, path in resolved.items())
     assert (mounts / "occupied").is_dir()
     assert not (mounts / "escape").exists()
