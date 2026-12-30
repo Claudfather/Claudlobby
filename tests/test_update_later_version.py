@@ -19,10 +19,12 @@ from claudlobby.active_config import read_current_config
 from claudlobby.git_update import read_update
 from claudlobby.update_operation import _require_published_declarations
 from tests import no_team_start
+from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
 from tests.test_update_addition import _boots_again, _computer
 from tests.test_update_operation import _reads_the_levels, _recorded_source
 
+LIBRARY = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts/lib-common.sh"
 LINE = "A line that the later version brings."
 SKILL, TEMPLATE, DEFAULTS = "library/skills/_decision-fork-examples.md", "templates/claude.md.j2", "claudlobby/system.yaml"
 CHECK = """    creds-check:
@@ -364,6 +366,40 @@ def test_named_apply_distinguishes_the_selected_account_from_an_unrelated_one(ca
         _apply(case, target=case.later)
         assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == case.later
     assert path.read_text() == content
+
+
+def _a_bot_starts(account):
+    """What the start script itself enters in the account, by its own function."""
+    subprocess.run(["/bin/bash", "-c", '. "$1"; seed_permission_consent', "-", str(LIBRARY)], check=True, capture_output=True,
+                   env=constructed_env(HOME=account.parent, CLAUDE_CONFIG_DIR=account))
+    return account / "settings.json"
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_the_first_start_of_a_bot_is_no_edit_of_the_account(case, tmp_path, off):
+    """A new computer is published before any bot has started, and its first bot's start answers two questions of
+    Claude's in the account's settings. ``off``: somebody took an answer back, and the next start gives it again."""
+    settings = tmp_path / "home/account/settings.json"
+    assert not settings.exists()
+    assert set(json.loads(_a_bot_starts(settings.parent).read_text())) == {
+        "skipAutoPermissionPrompt", "skipDangerousModePermissionPrompt"}
+    if off:
+        settings.write_text(settings.read_text().replace("true", "false", 1))
+    held = settings.read_bytes()
+    _apply(case, target=case.later)
+    assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == case.later
+    assert settings.read_bytes() == held
+
+
+@pytest.mark.parametrize("change", [
+    {"permissions": {"allow": ["Bash(ls)"]}}, {"enabledPlugins": {"one@market": True}}, {"theme": "dark"}])
+def test_any_other_change_after_that_start_still_refuses(case, tmp_path, change):
+    settings = _a_bot_starts(tmp_path / "home/account")
+    settings.write_text(json.dumps({**json.loads(settings.read_text()), **change}))
+    previous, runs = read_update(case.installation), list(case.dispatches)
+    with pytest.raises(updater.UpdateError, match=r"selected Claude account.*settings\.json"):
+        _apply(case, target=case.later)
+    assert case.dispatches == runs and read_update(case.installation)["request_id"] == previous["request_id"]
 
 
 @pytest.mark.parametrize("lost", ["basis", "publication", "revision", "inputs"])

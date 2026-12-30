@@ -448,6 +448,36 @@ def _launch_digest(contexts, content, gaps):
     return _proven("launch", launches, rows, gaps)
 
 
+#: What each start of a bot enters in its Claude account's settings: `seed_permission_consent` in lib-common.sh.
+_ANSWERS = {"skipAutoPermissionPrompt": True, "skipDangerousModePermissionPrompt": True}
+
+
+def account_after_start(state, content):
+    """An account's settings as the next start of a bot leaves them, or None when it changes nothing there.
+
+    A new computer is published before its first bot starts. Compared as they are, its settings would look edited
+    from then on, and no later version could be taken. So a publication records them with our own answers in place,
+    byte for byte. Whatever else is written there is still a change.
+    """
+    try:
+        held = json.loads(content) if content else {}
+        after = {**held, **_ANSWERS}
+        if after == held:
+            return None
+        text = (json.dumps(after, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    except (ValueError, TypeError, RecursionError):
+        return None  # not settings that a start can add to
+    node = state["node"]
+    linked = node["kind"] == "symlink"
+    file = {"kind": "file", "mode": (node["content"] if linked else node).get("mode", 0o600), "sha256": _digest(text)}
+    return {**state, "node": {**node, "content": file} if linked else file}
+
+
+def _compared_state(rendered, path):
+    """The state of one input that settings are compared by. Renders from before accounts_after_start hold none."""
+    return rendered.effects.get("accounts_after_start", {}).get(path, rendered.inputs[path]["state"])
+
+
 def account_settings_digest(rendered, package):
     """Bind each bot to its selected account and frozen policy, including older renders."""
     from .active_config import context_from_plan
@@ -460,7 +490,7 @@ def account_settings_digest(rendered, package):
             path = os.path.abspath(account_settings_path(bot, context.fleet, context.paths))
             if path not in rendered.inputs:
                 raise PlanError("the selected account policy is not in the render")
-            accounts[f"{fleet}/{name}"] = [path, rendered.inputs[path]]
+            accounts[f"{fleet}/{name}"] = [path, {**rendered.inputs[path], "state": _compared_state(rendered, path)}]
     return _digest(_json(accounts))
 
 
@@ -476,7 +506,7 @@ def _input_digest(builder, package, declarations, contexts=()):
     for path, observed in builder.inputs.items():
         if path in declarations:
             continue
-        state = observed["state"]
+        state = _compared_state(builder, path)
         if path in access:
             # access.json is both source and destination. Compare its actual preimage
             # separately, then retain the postimage for the next generation.
