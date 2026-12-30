@@ -83,7 +83,7 @@ uptime
 
 ## Output
 
-Send via `mcp__plugin_telegram_telegram__reply` to chat_id `$TELEGRAM_GROUP_CHAT_ID` with `parseMode: "Markdown"` (or `markdownv2` for richer formatting — see [_telegram-formatting.md](../_telegram-formatting.md)).
+Send via `mcp__plugin_telegram_telegram__reply` to chat_id `$TELEGRAM_GROUP_CHAT_ID` as plain text (or with `format: "markdownv2"` for richer formatting — see [_telegram-formatting.md](../_telegram-formatting.md)).
 
 ```
 🖥️ *MANAGER STATUS*

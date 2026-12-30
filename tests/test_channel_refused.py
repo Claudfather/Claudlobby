@@ -154,6 +154,20 @@ def test_a_previous_sessions_log_is_not_this_sessions(home, bot):
     assert _log(home, bot) == (0, str(current))
 
 
+def test_a_log_from_earlier_in_the_spawn_second_is_a_previous_sessions(home, bot):
+    """One session can end and the next start within a second."""
+    spawn = bot / "data" / ".spawn"
+    spawn.touch()
+    second = int(time.time()) - 60
+    # Whole microseconds on purpose: a Rust stat can print the last nanoseconds of a millisecond as the next one.
+    os.utime(spawn, ns=(second * 10**9 + 625_999_000,) * 2)
+    write_log(home, bot, capture("registered"), epoch=second + 0.5)
+    rc, why = _log(home, bot)
+    assert rc == 1 and why.startswith(f"no channel MCP log in {log_dir(home, bot)} from the session started at ")
+    current = write_log(home, bot, capture("refused"), epoch=second + 0.625)
+    assert _log(home, bot) == (0, str(current))
+
+
 def test_the_cwd_key_is_the_one_transcript_slug_states(home, tmp_path):
     """claude_cwd_slug is transcript_slug's shell twin: a cwd with dots and
     underscores lands where Claude Code puts it."""
@@ -181,16 +195,27 @@ def test_xdg_cache_home_moves_the_cache_on_linux_only(home, bot, tmp_path):
 
 _VERIFY = (
     'bridge_state() { printf up; }\n'
-    'emit_failure_alert() { printf "%s\\t%s\\n" "$2" "$3" >> "$STUB_ALERTS"; }\n'
+    'emit_failure_alert() { printf "%s\\t%s\\t%s\\n" "$2" "$3" "${*:4}" >> "$STUB_ALERTS"; }\n'
     'bridge_bringup_verify "$1" "$(dirname "$1")" 0\n'
 )
 
 
 def _verify(home: Path, bot: Path, **extra: str) -> tuple[str, list[str]]:
-    """The verdict, and each alert raised as `<event type>\\t<text>`."""
+    """The verdict, and each alert raised as `<event type>\\t<text>\\t<bots>`."""
     alerts = home / "alerts.log"
     verdict = _lib(home, _VERIFY, str(bot), STUB_ALERTS=str(alerts), **extra)
     return verdict, alerts.read_text().splitlines() if alerts.exists() else []
+
+
+def _verify_while(home: Path, bot: Path, then) -> str:
+    """The verdict of a bring-up check that had already begun when `then` was called."""
+    proc = subprocess.Popen(_lib_argv(_VERIFY, str(bot)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env=_lib_env(home, STUB_ALERTS=str(home / "alerts.log"), CHANNEL_DECISION_WAIT_S="20"))
+    time.sleep(1.5)
+    then()
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0, err
+    return out
 
 
 def test_bring_up_reads_a_refused_channel_as_refused_not_ready(home, bot):
@@ -199,8 +224,8 @@ def test_bring_up_reads_a_refused_channel_as_refused_not_ready(home, bot):
     verdict, alerts = _verify(home, bot)
     assert verdict == f"refused\t{REASON}"
     assert len(alerts) == 1
-    kind, text = alerts[0].split("\t", 1)
-    assert kind == "channel_refused"
+    kind, text, named = alerts[0].split("\t")
+    assert (kind, named) == ("channel_refused", "b1")
     assert "b1 Telegram channel refused by Claude Code (bring-up)" in text
     assert REASON in text
     assert "a restart on the same login comes up refused again" in text
@@ -223,7 +248,8 @@ def test_bring_up_reads_a_registered_channel_as_ready(home, bot):
 
 
 def test_bring_up_with_no_log_is_unknown_never_ready(home, bot):
-    assert _verify(home, bot) == (f"unknown:channel\tno channel MCP log in {log_dir(home, bot)}", [])
+    verdict = _verify(home, bot, CHANNEL_DECISION_WAIT_S="0")
+    assert verdict == (f"unknown:channel\tno channel MCP log in {log_dir(home, bot)}", [])
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
@@ -244,22 +270,45 @@ def test_bring_up_with_no_decision_in_time_is_unknown(home, bot):
 def test_bring_up_waits_for_a_decision_that_follows_the_connect(home, bot):
     """The decision lands a fraction of a second after the server connects."""
     log = write_log(home, bot, CONNECTING)
-    proc = subprocess.Popen(_lib_argv(_VERIFY, str(bot)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=_lib_env(home, STUB_ALERTS=str(home / "alerts.log"), CHANNEL_DECISION_WAIT_S="20"))
-    time.sleep(1.5)
-    with log.open("a") as fh:
-        fh.write(decision_line("refused"))
-    out, err = proc.communicate(timeout=30)
-    assert proc.returncode == 0, err
-    assert out == f"refused\t{REASON}"
+
+    def decide():
+        with log.open("a") as fh:
+            fh.write(decision_line("refused"))
+
+    assert _verify_while(home, bot, decide) == f"refused\t{REASON}"
 
 
-def test_bring_up_does_not_read_a_log_from_before_the_session(home, bot):
-    """The previous session's refusal is not this session's decision."""
+def test_bring_up_waits_for_this_sessions_log(home, bot):
+    """The poller can be up before Claude Code opens this session's log."""
     (bot / "data" / ".spawn").touch()
     write_log(home, bot, capture("refused"), epoch=time.time() - 3600)
-    verdict, alerts = _verify(home, bot, CHANNEL_DECISION_WAIT_S="0")
-    assert verdict.startswith("unknown:channel\tno channel MCP log in ")
+    assert _verify_while(home, bot, lambda: write_log(home, bot, capture("registered"))) == "ready"
+
+
+def test_one_limit_covers_the_wait_for_the_log_and_for_its_decision(home, bot):
+    """The log lands in the second second and never holds a decision."""
+    late = log_dir(home, bot) / f"{stamp(time.time())}.jsonl"
+    late.parent.mkdir(parents=True)
+    (home / "connecting").write_text(CONNECTING)
+    sleeps = home / "sleeps"
+    stub = (
+        'sleep() { printf . >> "$STUB_SLEEPS"; '
+        '[ "$(cat "$STUB_SLEEPS")" != .. ] || cp "$STUB_LOG" "$STUB_LATE"; }\n'
+    )
+    verdict = _lib(home, stub + _VERIFY, str(bot), STUB_SLEEPS=str(sleeps), STUB_LOG=str(home / "connecting"),
+                   STUB_LATE=str(late), CHANNEL_DECISION_WAIT_S="3")
+    assert verdict == f"unknown:channel\tno decision in {late} after 3s"
+    assert sleeps.read_text() == "..."
+
+
+@pytest.mark.parametrize("earlier", ["refused", "registered"])
+def test_bring_up_does_not_read_a_log_from_before_the_session(home, bot, earlier):
+    """The previous session's decision is not this session's, also after the wait."""
+    (bot / "data" / ".spawn").touch()
+    write_log(home, bot, capture(earlier), epoch=time.time() - 3600)
+    verdict, alerts = _verify(home, bot, CHANNEL_DECISION_WAIT_S="1")
+    where = log_dir(home, bot)
+    assert verdict.startswith(f"unknown:channel\tno channel MCP log in {where} from the session started at ")
     assert alerts == []
 
 

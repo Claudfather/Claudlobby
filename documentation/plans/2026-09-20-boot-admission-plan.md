@@ -11,6 +11,8 @@ issue: "#1573"
 
 # Boot admission and supervision consolidation — plan
 
+> **Status, audited 2026-12-22: IN PROGRESS.** PR A shipped. PR B ([the gate](archive/2026-09-20-boot-admission-pr-b-the-gate.md)) was parked and PR C superseded when [#1573](https://github.com/Claudfather/Claudlobby/issues/1573) closed, so read the PR B and PR C sections as history. What remains is tracked in [#1964](https://github.com/Claudfather/Claudlobby/issues/1964) and [#3069](https://github.com/Claudfather/Claudlobby/issues/3069).
+
 > **Paths moved under #1989 (2026-09-30):** the runtime scripts this document cites as `lib/<script>` now live at `claudlobby/_runtime_scripts/<script>`, and `lib/validate-bot-change.sh` at `harness/validate-bot-change.sh`. Citations pinned to a named commit remain correct at that commit.
 
 
@@ -69,7 +71,7 @@ Design forks are locked in the spec (§11). These are implementation forks. **F1
 ## Companion Plans
 
 - PR A: `documentation/plans/2026-09-20-boot-admission-pr-a-truth-and-adapter.md` — **merged** (#1684, `3f26afe`).
-- PR B: `documentation/plans/2026-09-20-boot-admission-pr-b-the-gate.md` — the gate, the marker, the door consumer tables, the two reboots.
+- PR B: `documentation/plans/archive/2026-09-20-boot-admission-pr-b-the-gate.md` — the gate, the marker, the door consumer tables, the two reboots.
 - PR C (not yet written; its charter is PR B's `## Deferred` table): the stagger retirement and everything that reads the rung (F11, rows D2–D5), the adapter migration if F12 lands that way (D1), and the removal of PR B's arming carrier if F17 lands as (c).
 - Follow-ups under the ratchet (not planned here): migrate `setup-fleet`, `reconcile-fleet.sh`, the timer installers and the rehearsal scripts onto the adapter, one small PR each.
 

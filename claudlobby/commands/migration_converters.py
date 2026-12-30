@@ -6,13 +6,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from importlib import import_module
 from io import StringIO
 import logging
-import re
 
 from ..command_result import CommandFailure, CommandOutput
 
 _OWNERS = {
-    "memory": ("memory_migrate", "cmd_memory_migrate"),
-    "lessons": ("lessons_migrate", "cmd_lessons_migrate"),
     "workstreams": ("plane", "cmd_plane_import_workstreams"),
 }
 
@@ -56,13 +53,9 @@ def dispatch(args) -> CommandOutput:
 
     if rc:
         code = {2: "invalid_argument", 3: "unavailable", 6: "recording_degraded"}.get(rc, "conflict")
-        # Converter stderr may contain source bytes or provider responses. Only
-        # pass through fields with a known, value-free owner format.
+        # Converter stderr may contain source bytes or provider responses, so none of it
+        # is passed through.
         diagnostics: list[dict] = []
-        if name == "lessons":
-            diagnostics = [{"status": match.group(1), "source": match.group(2)}
-                           for line in capture.lines
-                           if (match := re.fullmatch(r"\s*(rejected|error)\s+(.+?) — .+", line))]
         data = {"mode": "apply" if args.apply else "preview", "converter": name,
                 "backup_path": None, "diagnostics": diagnostics,
                 "failure_count": len(diagnostics)}

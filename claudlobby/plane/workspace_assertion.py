@@ -9,9 +9,12 @@ import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from ..stdio_json import unique_object
 from .ids import ID_PATTERNS
 
 PURPOSE = "claudfather-workspace-host-bootstrap-v1"
+# How far this computer's clock may be from the website's when it reads the time a note was signed.
+LEEWAY_SECONDS = 5
 _CLAIMS = frozenset({"iss", "sub", "workspace_id", "host_uid", "nonce",
                      "operational_origin", "aud", "purpose", "iat", "nbf", "exp", "jti"})
 _REQUIRED_CLAIMS = sorted(_CLAIMS)
@@ -105,21 +108,12 @@ def _origin(value: object, allow_loopback_http: bool) -> bool:
         return False
 
 
-def _unique_object(pairs: list[tuple[str, object]]) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate member")
-        result[key] = value
-    return result
-
-
 def _public_keys(public_jwks: bytes, jwt) -> dict:
     """Bound/configure before maintained parsing; do not silently skip bad keys."""
     try:
         if not isinstance(public_jwks, bytes) or not 1 <= len(public_jwks) <= 65536:
             raise ValueError
-        obj = json.loads(public_jwks, object_pairs_hook=_unique_object)
+        obj = json.loads(public_jwks, object_pairs_hook=unique_object)
         if not isinstance(obj, dict) or set(obj) != {"keys"}:
             raise ValueError
         keys = obj["keys"]
@@ -189,7 +183,7 @@ def verify_workspace_assertion(
         claims = jwt.decode_complete(
             assertion, key, algorithms=["EdDSA"], issuer=expected.issuer,
             audience=f"urn:claudfather:host:{expected.host_uid}:workspace-read-bootstrap:v1",
-            options={"require": _REQUIRED_CLAIMS, "strict_aud": True}, leeway=5,
+            options={"require": _REQUIRED_CLAIMS, "strict_aud": True}, leeway=LEEWAY_SECONDS,
         )["payload"]
         if (set(claims) != _CLAIMS or claims["purpose"] != PURPOSE
                 or claims["host_uid"] != expected.host_uid

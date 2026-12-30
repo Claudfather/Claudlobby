@@ -49,7 +49,24 @@ def _url(value):
     except ValueError as exc:
         raise ReportPayloadError("invalid URL") from exc
     if not parsed.scheme or not (parsed.netloc or parsed.path) or any(c.isspace() or ord(c) < 32 for c in value):
-        raise ReportPayloadError("evidence must use absolute URLs without whitespace")
+        raise ReportPayloadError("evidence must use absolute URLs without whitespace (for a file: file:///PATH)")
+
+
+def one_pull_request(values):
+    """A report names one pull request: a second --pr would take the place of the first, and nothing would say so."""
+    if values and len(values) > 1:
+        raise ReportPayloadError("a report names one pull request; give --pr once, and each other one a report of its own")
+    return values[0] if values else None
+
+
+def refuse_bot_folder_artifacts(report):
+    """No reader of a report can open another bot's own folder. Asked before a report is first recorded: a recorded
+    one is still read, and still repeated under its request ID."""
+    for value in report.artifacts:
+        url = urlsplit(value)
+        if url.scheme == "file" and "/runtime/bots/" in url.path:
+            raise ReportPayloadError("no reader can open a file in a bot's own folder; put it in the team's shared/ "
+                                     "folder and give its file:/// URL, or give a pull request or issue URL")
 
 
 @dataclass(frozen=True)

@@ -9,18 +9,24 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import replace
+import json
+import os
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from claudlobby import git_projects as gp, task_operations as tasks, task_permissions as permissions
-from claudlobby.config import BotConfig, GitProject
+from claudlobby.config import BotConfig, FleetConfig, GitProject, ProjectConfig
 from claudlobby.plane import team_answer as answer_module
-from claudlobby.plane.identity import resolve_party
+from claudlobby.plane.db import db_file
+from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.report_payload import ReportPayload
+from claudlobby.task_state import TASK_EMITTER, TASK_MOVED
 _declared_real = answer_module._declared  # before the fixture stands it in
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_project_create import git
@@ -122,10 +128,17 @@ class Team:
     def review(self, task, text, bot="reviewer", reassign=True):
         """The task goes to ``bot``, which reports ``text``; the lead then takes it back."""
         assigned = tasks.reassign(self.lead, str(uuid4()), task.task_id, bot_id=bot, reason="Review it")
-        who = self.reviewer if bot == "reviewer" else self.engineer
+        who = replace(self.lead, caller=self.lead.bots[bot])
         tasks.progress(who, str(uuid4()), assigned.assignment_id, ReportPayload("progress", summary=text),
                        route=_manager_route(who))
         return assigned
+
+    def join(self, bot, role):
+        """One more bot, with this role in the team's settings."""
+        actor = tasks.TaskActor(resolve_party(self.conn, "bot:example/" + bot, now="2026-12-12T00:00:00Z",
+                                              fleet_uid=self.lead.fleet_uid), "bot:example/" + bot)
+        self.lead.context.fleet.bots[bot] = BotConfig(bot, bot, [], role=role)
+        self.lead, self.human = (replace(ctx, bots={**ctx.bots, bot: actor}) for ctx in (self.lead, self.human))
 
     def report(self, task, text):
         """The reviewer's next report on the assignment it holds."""
@@ -215,6 +228,57 @@ def test_a_note_without_a_clear_verdict_is_unclear_and_the_newest_report_wins(te
     team.report(task, "APPROVE " + commit + "\n" + "z" * 600)
     review = team.plan(permission).card["review"]
     assert review["verdict"] == "approve" and len(review["text"]) == 400
+
+
+def test_a_checker_counts_by_its_role_whatever_it_is_called(team):
+    del team.lead.context.fleet.bots["reviewer"]
+    team.join("prue", "reviewer")
+    team.join("remy", "adviser")
+    task = team.task()
+    commit = team.commit("task/shop-page")
+    team.review(task, f"APPROVE {commit} looks fine to me", bot="remy")
+    permission = team.ask_merge(task, "task/shop-page", commit)
+    assert team.plan(permission).card["review"]["state"] == "none"
+    team.review(task, f"APPROVE {'0' * 40} was the one before", bot="prue")
+    permission = team.ask_merge(task, "task/shop-page", commit)
+    assert team.plan(permission).card["review"]["state"] == "none"
+    team.review(task, f"APPROVE {commit} - static pages match the brief", bot="prue")
+    review = team.plan(team.ask_merge(task, "task/shop-page", commit)).card["review"]
+    assert (review["state"], review["by"], review["verdict"]) == ("found", "prue", "approve")
+    assert review["text"] == f"APPROVE {commit} - static pages match the brief"
+
+
+def test_of_two_checkers_the_one_that_asks_for_changes_is_told_until_it_agrees(team):
+    team.join("prue", "reviewer")
+    team.join("rhea", "reviewer")
+    task = team.task()
+    commit = team.commit("task/shop-page")
+
+    def told(bot, words):
+        team.review(task, words.format(commit), bot=bot)
+        review = team.plan(team.ask_merge(task, "task/shop-page", commit)).card["review"]
+        return review["by"], review["verdict"]
+    assert told("rhea", "APPROVE {}") == ("rhea", "approve")
+    assert told("prue", "CHANGES {} one price is wrong") == ("prue", "changes")
+    assert told("rhea", "APPROVE {} still fine") == ("prue", "changes")
+    assert told("prue", "APPROVE {} fixed") == ("prue", "approve")
+    assert told("rhea", "I looked at {} again") == ("rhea", "unclear")
+
+
+def test_the_bot_that_asks_for_the_merge_is_no_checker_of_it(team):
+    team.lead.context.fleet.bots["manager"] = replace(team.lead.context.fleet.bots["manager"], role="reviewer")
+    task = team.task()
+    commit = team.commit("task/shop-page")
+    team.review(task, f"APPROVE {commit}", bot="manager")
+    permission = team.ask_merge(task, "task/shop-page", commit)
+    assert team.plan(permission).card["review"]["state"] == "none"
+
+
+@pytest.mark.parametrize(("role", "state"), [(None, "found"), ("worker", "found"), ("reviewer", "found"), ("engineer", "none")])
+def test_a_bot_called_reviewer_counts_unless_it_was_given_another_role(team, role, state):
+    team.lead.context.fleet.bots["reviewer"] = BotConfig("reviewer", "reviewer", [], role=role)
+    _, _, permission = _merge_request(team, "APPROVE {commit}")
+    assert team.plan(permission).card["review"]["state"] == state
 
 
 def test_a_fleet_without_a_reviewer_bot_reads_none(team):
@@ -371,7 +435,8 @@ def test_the_list_has_waiting_requests_only_with_no_scope_reason_or_review_text(
     declined = team.ask(team.task("Not this"), "spend", "100 USD")
     answer_module.answer(team.access, team.package, team.plan(declined, "decline"))
     listed = answer_module.waiting(team.access, team.package)
-    assert listed["version"] == 1 and listed["more"] is False
+    assert set(listed) == {"version", "requests", "more", "unread"}
+    assert listed["version"] == 1 and listed["more"] is False and listed["unread"] == []
     assert [row["permission_id"] for row in listed["requests"]] == [deploy.permission_id, merge.permission_id]
     for row in listed["requests"]:
         assert set(row) == {"permission_id", "fleet", "kind", "asked_by", "task_title", "asked_at", "answerable", "project"}
@@ -381,17 +446,63 @@ def test_the_list_has_waiting_requests_only_with_no_scope_reason_or_review_text(
     assert answer_module.waiting_count(team.access, team.package) == 2
 
 
-def test_a_row_is_not_answerable_without_a_name_or_a_target_that_parses_or_a_current_task(team):
+def test_a_row_is_not_answerable_without_a_name_or_a_target_that_parses(team):
     task, commit, merge = _merge_request(team)
     odd = team.ask(team.task("Odd one"), "merge", "everything into main", gp.MERGE_CONSTRAINTS)
-    closing = team.ask(team.task("Closing"), "deploy", "somewhere")
-    tasks.withdraw(team.lead, str(uuid4()), closing.task_id, reason="No longer needed")
-    rows = {row["permission_id"]: row["answerable"] for row in answer_module.waiting(team.access, team.package)["requests"]}
-    assert rows == {merge.permission_id: True, odd.permission_id: False, closing.permission_id: False}
+    listed = answer_module.waiting(team.access, team.package)
+    assert listed["unread"] == [], "a request that cannot be answered here was still read"
+    rows = {row["permission_id"]: row["answerable"] for row in listed["requests"]}
+    assert rows == {merge.permission_id: True, odd.permission_id: False}
     projects = {row["permission_id"]: row["project"] for row in answer_module.waiting(team.access, team.package)["requests"]}
-    assert projects == {merge.permission_id: "shop", odd.permission_id: None, closing.permission_id: None}
+    assert projects == {merge.permission_id: "shop", odd.permission_id: None}
     team.aliases.clear()
     assert {row["answerable"] for row in answer_module.waiting(team.access, team.package)["requests"]} == {False}
+
+
+def _ended(team, number):
+    """A request nobody can approve any more: its task was withdrawn."""
+    task = team.task(f"Given up {number}")
+    asked = team.ask(task, "deploy", f"release {number}")
+    tasks.withdraw(team.lead, str(uuid4()), task.task_id, reason="No longer needed")
+    return asked
+
+
+def test_a_request_whose_work_has_ended_neither_counts_nor_takes_a_place(team, monkeypatch):
+    monkeypatch.setattr(answer_module, "COUNT_CAP", 2)
+    moved = team.task("Moved on")
+    team.ask(moved, "deploy", "the old way")
+    tasks.reassign(team.lead, str(uuid4()), moved.task_id, bot_id="other", reason="Another pair of eyes")
+    live = team.ask(team.task("Ship it"), "deploy", "the shop to production")
+    for number in range(4):
+        _ended(team, number)
+    listed = answer_module.waiting(team.access, team.package)
+    assert [row["permission_id"] for row in listed["requests"]] == [live.permission_id]
+    assert (listed["more"], listed["unread"], answer_module.waiting_count(team.access, team.package)) == (False, [], 1)
+    answer_module.answer(team.access, team.package, team.plan(live))
+    assert _both(team) == ([], 0, [])
+
+
+def test_the_cli_list_marks_a_request_that_can_only_be_declined_and_puts_it_last(team, monkeypatch):
+    monkeypatch.setattr(answer_module, "CLI_LIMIT", 3)
+    bindings = {"host_uid": team.lead.host_uid, "fleet_uid": team.lead.fleet_uid}
+
+    def listed():
+        rows, more, unread = answer_module.cli_rows(team.conn, team.lead.root, team.lead.context.fleet, bindings)
+        assert unread is False
+        return [(row["permission_id"], row["open"]) for row in rows], more
+    live = [team.ask(team.task(f"Ship {number}"), "deploy", f"part {number}").permission_id for number in range(2)][::-1]
+    first, second = (_ended(team, number) for number in range(2))
+    assert listed() == ([(live[0], True), (live[1], True), (second.permission_id, False)], True)
+    answer_module.answer(team.access, team.package, team.plan(second, "decline"))
+    assert listed() == ([(live[0], True), (live[1], True), (first.permission_id, False)], False), "it can still be declined"
+    _unreadable_record(team)
+    assert answer_module.cli_rows(team.conn, team.lead.root, team.lead.context.fleet, bindings) == ([], False, True)
+
+
+def _unreadable_record(team):
+    """A record of the team "example" that no read of its tasks can make sense of."""
+    emit_batch(team.lead.root, [{"event_type": "system", "emitter": TASK_EMITTER, "fleet": "example", "payload": {
+        "event": TASK_MOVED, "subject_kind": "fleet", "subject": "example", "data": {"task_id": "not a move"}}}])
 
 
 def test_the_list_is_bounded_and_says_when_there_is_more(team):
@@ -406,8 +517,170 @@ def test_the_list_is_bounded_and_says_when_there_is_more(team):
 
 def test_the_count_stops_at_99(team, monkeypatch):
     rows = [("2026-12-12T00:00:00Z", {})] * 150
-    monkeypatch.setattr(answer_module, "_waiting_rows", lambda access, package, limit: (rows, True))
+    monkeypatch.setattr(answer_module, "_waiting_rows", lambda access, package: (rows, True, []))
     assert answer_module.waiting_count(team.access, team.package) == 99
+
+
+# --- a team that cannot be read is not a team with nothing waiting ------------------------------------
+# Two committed teams in one real Plane database: "example", whose records each test breaks, and "other",
+# whose one request can always be read.
+
+def _second_team(team, monkeypatch):
+    """The team "other", with one request of its own; its permission id."""
+    uid = resolve(team.conn, "fleet", "other", now="2026-12-12T00:00:00Z")
+    bots = {bot: tasks.TaskActor(resolve_party(team.conn, "bot:other/" + bot, now="2026-12-12T00:00:00Z", fleet_uid=uid),
+                                 "bot:other/" + bot) for bot in ("manager", "engineer")}
+    fleet = FleetConfig("other", "other", "manager", bots={bot: BotConfig(bot, bot, []) for bot in bots},
+                        projects={"site": ProjectConfig("site", "Site", repos=["owner/site"])})
+    lead = tasks.TaskOperationContext(replace(team.lead.context, fleet=fleet), team.lead.host_uid, uid, bots["manager"], bots)
+    uids = {"example": team.lead.fleet_uid, "other": uid}
+    monkeypatch.setattr(answer_module, "_aliases", lambda access, installation: (dict(team.aliases), set(uids)))
+    monkeypatch.setattr(answer_module, "_bindings", lambda root, package, name: (team.lead.host_uid, uids[name]))
+    task = tasks.admit(lead, str(uuid4()), title="Put the site online")
+    tasks.assign(lead, str(uuid4()), task.task_id, bot_id="engineer")
+    scope = permissions.PermissionScope("deploy", "the site", "Only this version")
+    return permissions.request_permission(lead, str(uuid4()), task.task_id, scope=scope, reason="Ready").permission.permission_id
+
+
+def _both(team):
+    """The list and the count of one computer; they agree, whatever the records say."""
+    listed, count = (read(team.access, team.package) for read in (answer_module.waiting, answer_module.waiting_count))
+    assert (count is None) == (listed["unread"] != []), "the count is a number exactly when every team was read"
+    assert count is None or count == len(listed["requests"])
+    return [row["permission_id"] for row in listed["requests"]], count, listed["unread"]
+
+
+def _receipt(team, permission, event="permission_requested"):
+    """The file on this computer that proves the request's row (or, with ``event``, its answer's)."""
+    folder = team.lead.root / "state/requests" / team.lead.fleet_uid
+    detail, = team.conn.execute("SELECT detail FROM events WHERE source_ref=? AND event=?",
+                                ("permission:" + permission.permission_id, event)).fetchone()
+    path = folder / (json.loads(detail)["operation_request_id"] + ".json")
+    assert path.is_file()
+    return path
+
+
+def _change(team, sql, *values):
+    """Change the records in place, as damage would: whatever the database's own rules say."""
+    team.conn.execute("PRAGMA foreign_keys=OFF")
+    assert team.conn.execute(sql, values).rowcount > 0
+
+
+def test_a_team_with_no_records_yet_is_read_and_has_nothing_waiting(team, monkeypatch):
+    other = _second_team(team, monkeypatch)
+    assert _both(team) == ([other], 1, []), "no task and no request is a true nothing"
+    team.task()
+    assert _both(team) == ([other], 1, []), "and so is a task nobody asked about"
+
+
+ROOT_READS = pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+
+
+@pytest.mark.parametrize("broken", [
+    "damaged receipt", "damaged row", "task gone", "lost answer", "unreadable record",
+    pytest.param("closed receipt", marks=ROOT_READS), pytest.param("closed folder", marks=ROOT_READS)])
+def test_one_team_that_cannot_be_read_is_named_and_the_others_requests_stay_listed(team, monkeypatch, broken):
+    other = _second_team(team, monkeypatch)
+    readable = team.ask(team.task("Ship it"), "deploy", "the shop").permission_id
+    permission = team.ask(team.task("Clear the photos"), "delete", "the old photos")
+    assert _both(team) == ([permission.permission_id, readable, other], 3, [])
+    receipt, ref = _receipt(team, permission), "permission:" + permission.permission_id
+    left = [readable, other]
+    closed = None
+    if broken == "damaged receipt":
+        receipt.write_text("{")
+    elif broken == "damaged row":
+        _change(team, "UPDATE events SET detail='{' WHERE source_ref=? AND event='permission_requested'", ref)
+    elif broken == "lost answer":  # answered, but nothing proves the answer: neither waiting nor over
+        answer_module.answer(team.access, team.package, team.plan(permission, "decline"))
+        assert _both(team) == (left, 2, [])
+        _receipt(team, permission, "permission_declined").unlink()
+    elif broken == "unreadable record":
+        _unreadable_record(team)
+        left = [other]
+    elif broken == "task gone":
+        _change(team, "DELETE FROM work_items WHERE work_item_id=?", permission.task_id)
+    else:
+        closed, left = (receipt, [readable, other]) if broken == "closed receipt" else (receipt.parent, [other])
+        mode = closed.stat().st_mode
+        closed.chmod(0)
+    try:
+        assert _both(team) == (left, None, ["example"])
+    finally:
+        if closed is not None:
+            closed.chmod(mode)
+
+
+def test_a_row_that_is_no_request_of_this_computer_is_not_one_it_could_not_read(team):
+    """Any bot can write a row that looks like a request. One that names no receipt this computer could have
+    made, one that is not there, or the receipt of something else, is not a request: the team was still read
+    in full, so one such row cannot keep a computer at "can't tell"."""
+    task = team.task()
+    kept, forged, borrowed, invented = (team.ask(task, "deploy", target) for target in ("the shop", "one", "two", "three"))
+    _receipt(team, invented).unlink()
+    _change(team, "UPDATE events SET detail='{}' WHERE source_ref=?", "permission:" + forged.permission_id)
+    other_receipt = team.conn.execute("SELECT detail FROM events WHERE source_ref=?", ("permission:" + kept.permission_id,)).fetchone()[0]
+    _change(team, "UPDATE events SET detail=? WHERE source_ref=?", other_receipt, "permission:" + borrowed.permission_id)
+    assert _both(team) == ([kept.permission_id], 1, [])
+
+
+def test_a_computer_restored_without_its_receipts_starts_from_nothing_waiting(team):
+    """A backup leaves the receipts out. Nobody can answer the old requests any more, so none of them waits,
+    and a request made after the restore is counted as on any computer."""
+    team.ask(team.task(), "deploy", "the shop")
+    shutil.rmtree(team.lead.root / "state/requests")
+    assert _both(team) == ([], 0, [])
+    fresh = team.ask(team.task(), "deploy", "the shop again")
+    assert _both(team) == ([fresh.permission_id], 1, [])
+
+
+def test_a_long_life_of_requests_is_can_t_tell_only_while_an_older_one_may_wait(team, monkeypatch):
+    """A read proves the newest ones. Of the older ones only one with no recorded answer matters."""
+    monkeypatch.setattr(permissions, "WAITING_SCAN", 2)
+    task = team.task()
+    oldest, *older = (team.ask(task, "deploy", f"release {number}") for number in range(4))
+    for permission in older:
+        answer_module.answer(team.access, team.package, team.plan(permission, "decline"))
+    newest = [team.ask(task, "deploy", target).permission_id for target in ("the shop", "the site")][::-1]
+
+    def more():
+        return answer_module.waiting(team.access, team.package)["more"]
+    assert (_both(team), more()) == ((newest, None, ["example"]), True)
+    receipt = _receipt(team, oldest)
+    kept = receipt.rename(receipt.with_suffix(".kept"))
+    assert (_both(team), more()) == ((newest, 2, []), False), "an older row that is no request does not wait either"
+    kept.rename(receipt)
+    answer_module.answer(team.access, team.package, team.plan(oldest))
+    assert (_both(team), more()) == ((newest, 2, []), False)
+    _receipt(team, older[0], "permission_declined").unlink()
+    assert (_both(team), more()) == ((newest, 2, []), False), "an answer this old is trusted without its proof"
+
+
+@pytest.mark.parametrize("broken", ["a table is missing", "the database is damaged", "the database is gone"])
+def test_a_database_that_cannot_be_read_leaves_every_team_unread(team, monkeypatch, broken):
+    """A committed team always has its database, so one that is not there was lost: never "nothing waits"."""
+    _second_team(team, monkeypatch)
+    team.ask(team.task(), "deploy", "the shop")
+    path = db_file(team.lead.root)
+    if broken == "a table is missing":
+        team.conn.execute("PRAGMA legacy_alter_table=ON")
+        team.conn.execute("ALTER TABLE events RENAME TO events_lost")
+    else:
+        team.conn.close()
+        for part in ("-wal", "-shm"):
+            path.with_name(path.name + part).unlink(missing_ok=True)
+        path.unlink() if broken == "the database is gone" else path.write_bytes(b"not a database" * 500)
+    before = sorted(team.lead.root.rglob("*"))
+    assert _both(team) == ([], None, ["example", "other"])
+    assert sorted(team.lead.root.rglob("*")) == before, "the read made something"
+
+
+def test_a_computer_that_cannot_say_which_teams_it_has_names_none(team, monkeypatch):
+    """``unread`` is None then: not "every team was read", and not a team's name either."""
+    monkeypatch.setattr(answer_module, "_aliases", lambda access, installation: ({}, None))
+    assert _both(team) == ([], None, None)
+    monkeypatch.setattr(answer_module, "_aliases", lambda access, installation: ({}, set()))
+    assert _both(team) == ([], 0, [])
 
 
 def test_the_cli_list_matches_the_workspace_list_and_leaves_out_decided_requests(team):
@@ -428,8 +701,8 @@ def test_the_cli_list_matches_the_workspace_list_and_leaves_out_decided_requests
         finally:
             conn.close()
     with reader() as conn:
-        rows, more = answer_module.cli_rows(conn, team.lead.root, fleet, bindings)
-    assert more is False
+        rows, more, unread = answer_module.cli_rows(conn, team.lead.root, fleet, bindings)
+    assert more is unread is False
     assert [row["permission_id"] for row in rows] == [
         row["permission_id"] for row in answer_module.waiting(team.access, team.package)["requests"]] == [
         deploy.permission_id, merge.permission_id]
@@ -529,7 +802,8 @@ def test_a_not_yet_needs_only_the_name_when_the_task_cannot_be_read(team, monkey
 
 
 def _real_access(tmp_path, monkeypatch, starts):
-    """An access whose database holds ``starts`` (fleet, state, messages, created_at) as team_starts rows."""
+    """An access whose database holds ``starts`` (fleet, state, messages, created_at) as team_starts rows,
+    all of its one owner's."""
     import json as jsonlib, sqlite3
     from claudlobby.plane import team_start
     db = tmp_path / "access.db"
@@ -538,7 +812,7 @@ def _real_access(tmp_path, monkeypatch, starts):
         for number, (fleet, state, messages, created) in enumerate(starts):
             conn.execute("INSERT INTO team_starts VALUES(?,?,?,?,?)",
                          (f"r{number}", f"p{number}", created, "dispatched",
-                          jsonlib.dumps({"fleet": fleet, **({"messages": messages} if messages else {})})))
+                          jsonlib.dumps({"fleet": fleet, "owner_revision": 1, **({"messages": messages} if messages else {})})))
 
     @contextmanager
     def connection(write=False):
@@ -549,7 +823,7 @@ def _real_access(tmp_path, monkeypatch, starts):
         finally:
             conn.close()
     monkeypatch.setattr(team_start, "_committed", lambda root, installation, unread=frozenset(): {"alpha", "beta"})
-    return SimpleNamespace(root=tmp_path, path=db, _connection=connection)
+    return SimpleNamespace(root=tmp_path, path=db, _connection=connection, _own_revisions=lambda conn: {1})
 
 
 def test_the_team_name_is_the_newest_finished_start_of_each_committed_team(tmp_path, monkeypatch):

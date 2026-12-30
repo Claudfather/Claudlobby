@@ -12,8 +12,8 @@ THIS MODULE ANSWERS TWO OF THE THREE SHAPES, AND SAYS SO IN ITS OUTPUT.
     shape 1  declared, no value          -> OK / FAIL   (soundly decidable here)
     shape 2  value, no equipped consumer -> OK / FAIL   (soundly decidable here)
     shape 3  declaration and consumer
-             name DIFFERENT keys         -> UNKNOWN, unless a consumer contract
-                                            is published
+             name DIFFERENT keys         -> UNKNOWN: no consumer publishes
+                                            what it reads
 
 Shape 3 is deliberately NOT attempted, and the reason is a rule this repo
 already holds: *consume siblings by contract, never by assertion*. Discovering
@@ -23,8 +23,8 @@ its source. That is right today and silently wrong the next time the plugin
 changes its read path, with no signal at the moment it turns wrong. It would
 reproduce this issue's own defect one level up.
 
-So shape 3 resolves only where the CONSUMER declares what it reads. Until that
-contract exists, every integration reports:
+So shape 3 could resolve only where the CONSUMER declares what it reads. Nothing
+does, so every integration reports:
 
     UNKNOWN - no consumer contract published for <integration>
 
@@ -39,8 +39,8 @@ THE VISIBILITY TRAP, which this module used to have and now reports on. It read
 `Paths.env_file` — the FLEET `.env` when one exists, else the ROOT one, never
 both — and called that "the tier this fleet reads". The runtime reads FOUR, so
 a credential in `~/.env` was reported "absent from every tier" while the bot
-resolved it fine at boot. `claudlobby/_runtime_scripts/creds-check.sh` had the mirror bug (it read root
-while being invoked per-fleet).
+resolved it fine at boot. The old shell credential probe, since replaced by `key_checks.py`
+(#3400), had the mirror bug (it read root while being invoked per-fleet).
 
 Resolution now goes through `Paths.env_resolved`, the same door the runtime
 answers from, and every finding names the tier the value actually came from.
@@ -49,23 +49,22 @@ simply resolves. What replaces it is strictly worse and previously unreportable:
 BLANKING, an empty assignment at a more specific tier beating a real value
 upstream.
 
-NO VALUE IS EVER EMITTED. Presence, emptiness and tier are facts about a
+NO VALUE IS EVER EMITTED here. Presence, emptiness and tier are facts about a
 credential; the credential itself is not, and this output goes into PR bodies
-and chat.
+and chat. Two doors show more, a key's last four characters (``shown_ending``),
+so a person can tell one key from another: ``connector keys``, to that person's
+own terminal, and the key window (``key_window.py``), to the page they typed it
+in. A pipe, a file, ``--json`` and a bot get "set".
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import connectors, github_login
 from .dotenv import read as read_env_file
-
-# Frontmatter key a consumer would use to declare what it actually READS —
-# the seam shape 3 closes through. Nothing publishes it yet, which is precisely
-# what UNKNOWN reports. Named here so the reconciler consumes a contract rather
-# than inventing one, and so the other half of #1104 has a target to fill.
-CONSUMER_CONTRACT_KEY = "consumer_contract"
 
 
 @dataclass
@@ -74,7 +73,7 @@ class Declaration:
 
     var: str
     source: str  # "railway", "github" ...
-    kind: str  # "integration" | "mcp" | "git_credentials" | "telegram"
+    kind: str  # "integration" | "mcp" | "git_credentials" | "github_login" | "telegram" | "project" | "tool"
     equipped_by: list[str] = field(default_factory=list)
 
 
@@ -95,47 +94,6 @@ class Finding:
 # ----------------------------------------------------------------------
 
 
-def parse_frontmatter_block(text: str, key: str) -> dict:
-    """Pull one nested mapping out of a library file's YAML frontmatter.
-
-    Hand-rolled rather than pulling yaml in, matching `dotenv.py`'s reasoning:
-    the shape is fixed and shallow (`key:` then indented `VAR:` then indented
-    attributes). A malformed block yields {} rather than raising — one bad
-    integration file must not take out the whole inventory, and the file is
-    reported as contributing nothing rather than silently as contributing
-    correctly.
-    """
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}
-    front = text[3:end]
-
-    out: dict[str, dict] = {}
-    in_block = False
-    current: str | None = None
-    for raw in front.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip())
-        stripped = raw.strip()
-
-        if indent == 0:
-            in_block = stripped.rstrip(":") == key and stripped.endswith(":")
-            current = None
-            continue
-        if not in_block:
-            continue
-        if indent == 2 and stripped.endswith(":"):
-            current = stripped[:-1].strip()
-            out[current] = {}
-        elif indent >= 4 and current and ":" in stripped:
-            attr, _, value = stripped.partition(":")
-            out[current][attr.strip()] = value.strip()
-    return out
-
-
 class DeclarationsUnreadable(RuntimeError):
     """What a bot declares could not be read, so its credentials are unknown (#2968)."""
 
@@ -144,15 +102,34 @@ class DeclarationsUnreadable(RuntimeError):
         super().__init__(f"the credentials bot {bot} declares cannot be read: {exc}")
 
 
-def declared_by_bot(name: str, bot, paths) -> list:
+class Declared(list):
+    """What a bot declares (`declared_by_bot`). ``unread`` has each of its tools that could not be read, with why: which
+    keys such a tool reads is not known, and the rest of the bot's are."""
+
+    def __init__(self, needs=()):
+        super().__init__(needs)
+        self.unread: dict[str, str] = {}
+
+
+def needed_by_the_app() -> list:
+    """The values that signing in to GitHub as the team's App takes."""
+    from .config import GITHUB_APP_ENV_VARS
+    from .mcp_resolve import RequiredVar
+
+    return [RequiredVar(var, "fleet", None, description, True, None, "mcp/github-app")
+            for var, description in GITHUB_APP_ENV_VARS.items()]
+
+
+def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     """The credentials one bot declares, each labelled with the surface declaring it.
 
-    The one walk for this question (#2968). The daily credential check
-    (`credential_check.fleet_declarations`) reads it, and so do the reconcile
-    and the doctor (`declared_for_fleet`), so they cannot count two different
-    sets for the same bot again. Its records are `mcp_resolve.RequiredVar`s,
-    and it reads the four surfaces the composer registers
-    (`collect_env_contracts`):
+    The one walk for this question (#2968). The hourly key check
+    (`key_checks.check_fleet`) and doctor's `env-vars` rung read it through
+    `declared_and_resolved`, and the reconcile through `declared_for_fleet`, so
+    they cannot count two different sets for the same bot again. Its records
+    are `mcp_resolve.RequiredVar`s. It reads the four surfaces the composer
+    registers (`collect_env_contracts`), the fleet's `projects`, and the bot's
+    tools:
 
     - `mcp_resolve.required_vars`: the bot's MCP fragments and integration
       docs, instance names applied, labelled `mcp/<fragment>` and
@@ -164,36 +141,82 @@ def declared_by_bot(name: str, bot, paths) -> list:
     - `git_credentials`: the variable holding each org's push token, labelled
       `git_credentials/<org>` (#2969). The composer registers these as well,
       and the bot's composed git config reads them at push time.
+    - the bot's `github` line: the saved keys that it names as logins,
+      labelled `github_login/<owner>`, or `github_login/*` for the usual one
+      (#3402). Where it names the App, that needs the three variables above.
     - `telegram.token_env`: the variable holding the bot's Telegram token,
       labelled `telegram/<bot>`, unless it names the channel plugin's own
       `TELEGRAM_BOT_TOKEN`, whose home is the channel's own `.env`; the
-      composer skips that one too. The daily check has a Telegram check of its
+      composer skips that one too. The key check has a Telegram check of its
       own for each channel bot, which reads no declaration, so this one adds
       no second Telegram row there.
+    - a project's `validation.preview.bypass_env` in projects.yaml: the
+      variable holding the secret its preview tier uses to pass the provider's
+      deployment protection, labelled `project/<key>` (#2489). The bot needs it
+      when its `scope.repos` reach the project (`config.shares_repo`) or it
+      keeps the project's git copy. A value that is not a variable name
+      declares nothing. The key check has no check for it, so it reads "not
+      checked" there when it is set.
+    - `env:` of each of the bot's `tools:` (`tool.yaml`): the variables that
+      tool reads when it runs, labelled `tool/<name>` (#3401). It is a list of
+      names, or one name, which says nothing about which one is a key, so each
+      counts as one unless another surface of the bot says it is not. A name no
+      key can have (`dotenv.name_refusal`) and the channel plugin's
+      `TELEGRAM_BOT_TOKEN` do not count: the bot gets those from its
+      `bot.conf`, its launch or its channel. The key check has a check only for
+      one that another surface declares too.
 
     A walk that raises refuses, with `DeclarationsUnreadable` naming the bot:
     read as declaring nothing, that bot's credentials would go unchecked with
-    no word said.
+    no word said. A tool that cannot be read is in ``unread`` instead, for each
+    reader to say so and go on with every other key.
     """
-    from .config import GITHUB_APP_ENV_VARS
+    from .config import TELEGRAM_PLUGIN_TOKEN_VAR, shares_repo
+    from .dotenv import name_refusal
+    from .known_values import SHELL_IDENT_RE
     from .mcp_resolve import RequiredVar, required_vars
+    from .tool_resolve import load_tool_manifest
 
     try:
         needed = list(required_vars(bot, paths))
     except Exception as exc:  # noqa: BLE001 - any failure leaves them unknown
         raise DeclarationsUnreadable(name, exc) from exc
-    if getattr(bot, "github_app", None):
-        needed += [RequiredVar(var, "fleet", None, description, True, None, "mcp/github-app")
-                   for var, description in GITHUB_APP_ENV_VARS.items()]
+    if github_login.uses_app(bot):
+        needed += needed_by_the_app()
     for org, var in sorted((getattr(bot, "git_credentials", None) or {}).items()):
         needed.append(RequiredVar(var, "fleet", None, f"GitHub token for the {org} org (git push)",
                                   True, None, f"git_credentials/{org}"))
+    for owner, var in (line.keys if (line := github_login.named(bot)) else {}).items():
+        needed.append(RequiredVar(var, "fleet", None, github_login.key_for(owner), True, None, f"github_login/{owner}"))
     telegram = getattr(bot, "telegram", None)
     if telegram and telegram.token_env and not telegram.token_env_is_self_referential:
         needed.append(RequiredVar(telegram.token_env, "bot", None, "Telegram bot token",
                                   True, None, f"telegram/{name}"))
+    kept = {project.name for project in getattr(bot, "projects", ()) or ()}
+    for key, project in sorted((projects or {}).items()):
+        var = (project.validation.preview or {}).get("bypass_env")
+        if (isinstance(var, str) and SHELL_IDENT_RE.fullmatch(var)
+                and (key in kept or shares_repo(bot, project))):
+            needed.append(RequiredVar(var, "fleet", None, f"preview bypass secret of project {key}",
+                                      True, None, f"project/{key}"))
+    is_key, declared = {need.name: need.secret for need in needed}, Declared()
+    for tool in getattr(bot, "tools", None) or ():
+        try:
+            folder = paths.find_library_dir("tools", tool.name)
+            if folder is None:
+                raise ValueError(f"tool '{tool.name}' not in any library/tools/")
+            read = load_tool_manifest(folder).get("env")
+            read = [] if read is None else [read] if isinstance(read, str) else read
+            if not isinstance(read, list):
+                raise ValueError(f"tool '{tool.name}': env: is not a list of names")
+        except Exception as exc:  # noqa: BLE001 - as above
+            declared.unread[tool.name] = str(exc)
+            continue
+        needed += [RequiredVar(var, "fleet", None, f"read by the tool {tool.name}", is_key.get(var, True), None,
+                               f"tool/{tool.name}")
+                   for var in read
+                   if isinstance(var, str) and name_refusal(var) is None and var != TELEGRAM_PLUGIN_TOKEN_VAR]
     seen: set[tuple[str, str]] = set()
-    declared = []
     for req in needed:
         if (req.name, req.origin) not in seen:
             seen.add((req.name, req.origin))
@@ -201,10 +224,73 @@ def declared_by_bot(name: str, bot, paths) -> list:
     return declared
 
 
-def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
+def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list, dict]]:
+    """Each bot's declarations (`declared_by_bot`) and the values it gets, by bot
+    id: what its four `.env` levels resolve to (`env_tiers.resolve`, the levels
+    its session starts with), and over those what fleet.yaml gives the bot itself
+    (`env_tiers.with_fleet_yaml`).
+
+    The hourly key check, doctor's `env-vars` rung, `connector keys` and the
+    reconcile all read this, so they see the same keys with the same values and
+    the same origins; one doctor run reads it once. One
+    resolver run per bot, as many at a time as the key check sends requests.
+    Raises `DeclarationsUnreadable` or `env_tiers.ResolverUnavailable`.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import env_tiers
+    from .key_checks import _WORKERS
+
+    resolve = resolve or env_tiers.resolve
+    names = sorted(fleet.bots)
+    projects = getattr(fleet, "projects", None) or {}
+
+    def read(bot_id):
+        bot = fleet.bots[bot_id]
+        return (declared_by_bot(bot_id, bot, paths, projects=projects),
+                env_tiers.with_fleet_yaml(resolve(paths, bot_name=bot_id, fleet_name=fleet.name), bot_id, bot, paths))
+
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        return dict(zip(names, pool.map(read, names)))
+
+
+def shown_ending(value: str) -> str:
+    """What a person's own terminal shows of a key, and nothing else may: its last
+    four characters, or "set" for a value under 12, of which four say too much, and for
+    a private key, which ends as every other one does."""
+    return f"ending in {value[-4:]}" if len(value) >= 12 and not value.endswith("----") else "set"
+
+
+def shown_address(value: str) -> str:
+    """An address as a person's own terminal shows it, so that they see where a key goes: its computer in full, and no
+    password. What follows a ``?`` can be a key too, and with an ``@`` in the path, or a ``:`` before no port, the rest can
+    be half a password."""
+    scheme, host, path, more = re.match(r"((?:[^/?#]*://)?)([^/?#]*)([^?#]*)(.?)", value, re.S).groups()
+    _login, at, host = host.rpartition("@")
+    if "@" in path or not re.fullmatch(r"(\[[^]]*\]|[^:]*)(:\d*)?", host):
+        name, port, _rest = host.partition(":")
+        host, path, more = f"{name}{port or '/'}...", "", ""
+    return scheme + "...@" * bool(at) + host + (path if len(path) <= 60 else f"{path[:60]}...") + "?..." * bool(more)
+
+
+def unset(res) -> str | None:
+    """Why a value a bot needs cannot work, from its resolution (an
+    `env_tiers.Resolution`, or None): "missing" when no level sets it, "empty"
+    when the level that wins sets it empty, None when it has a value.
+
+    An empty assignment wins (`env_tiers`), so either way the bot runs without
+    the key. Doctor's `env-vars` rung and the key check read this one rule,
+    and both count either answer as a failure.
+    """
+    if res is None:
+        return "missing"
+    return None if res.value else "empty"
+
+
+def declared_for_fleet(fleet, paths) -> tuple[Declared, set[str]]:
     """(declarations, equipped integration names), via the SHIPPED resolver.
 
-    Declarations come from `declared_by_bot`, the walk the daily check reads
+    Declarations come from `declared_by_bot`, the walk the key check reads
     too (#2968), which reaches the library through `mcp_resolve.required_vars`,
     never through a private scan of it. That is not a stylistic preference —
     the first version of this module regex-scraped `${VAR}` out of MCP
@@ -221,28 +307,34 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
     A bot whose declarations cannot be read refuses the whole read
     (`DeclarationsUnreadable`, naming the bot). This door used to skip such a
     bot, so the reconcile and the doctor read it as declaring nothing while the
-    daily check refused (#2968).
+    daily check refused (#2968). A tool that cannot be read is in the list's
+    ``unread``.
     """
+    found = Declared()
     by_var: dict[tuple[str, str], Declaration] = {}
     integrations: set[str] = set()
 
     bots = getattr(fleet, "bots", {})
+    projects = getattr(fleet, "projects", None) or {}
     for bot_name in sorted(bots):
         bot = bots[bot_name]
-        for name in getattr(bot, "integrations", []) or []:
-            integrations.add(name)
-        for req in declared_by_bot(bot_name, bot, paths):
+        equipped = getattr(bot, "connectors", [])
+        integrations |= {entry.name for entry in equipped} - {entry.name for entry, _ in connectors.wired(paths, equipped)}
+        needs = declared_by_bot(bot_name, bot, paths, projects=projects)
+        found.unread |= getattr(needs, "unread", {})
+        for req in needs:
             # The walk labels its ORIGIN "integration/<name>", "mcp/<name>",
-            # "git_credentials/<org>" and "telegram/<bot>". Split on that
+            # "git_credentials/<org>", "github_login/<owner>", "telegram/<bot>", "project/<key>" and "tool/<name>". Split on that
             # rather than testing membership in the equipped-integration set,
             # which silently mislabelled every integration var as mcp because
             # the prefixed string never matched a bare name. Read `.origin`,
             # never `.source` — since #1214 the latter is the resolver
             # descriptor and would partition to garbage.
             kind, _, short = req.origin.partition("/")
-            if kind not in ("integration", "mcp", "git_credentials", "telegram"):
+            if kind not in ("integration", "mcp", "git_credentials", "github_login", "telegram", "project", "tool"):
                 kind, short = "mcp", req.origin
-            key = (req.name, short)
+            # A tool can have the name of a connector, and is still another thing that needs it.
+            key = (req.name, req.origin if kind == "tool" else short)
             decl = by_var.get(key)
             if decl is None:
                 decl = Declaration(var=req.name, source=short, kind=kind)
@@ -252,7 +344,8 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
 
     for decl in by_var.values():
         decl.equipped_by.sort()
-    return (sorted(by_var.values(), key=lambda d: (d.var, d.source)), integrations)
+    found += sorted(by_var.values(), key=lambda d: (d.var, d.source))
+    return found, integrations
 
 
 # ----------------------------------------------------------------------
@@ -296,7 +389,8 @@ def resolved_view(paths) -> tuple[str, dict, dict]:
     establish. NOTE the bot tier is not included: reconciliation is fleet-scoped
     and there is no single bot to name, so a var overridden only inside one bot
     is deliberately out of view here and ``claudlobby config explain --bot`` is
-    the door that answers per-bot.
+    the door that answers per-bot. A declared key that is not in this view is
+    called absent only after each bot that declares it was asked (`_own_way`).
     """
     resolutions = paths.env_resolved()
     return (
@@ -311,11 +405,23 @@ def resolved_view(paths) -> tuple[str, dict, dict]:
 # ----------------------------------------------------------------------
 
 
-def reconcile(
-    paths, fleet, library_dir: Path | None = None
-) -> tuple[list[Finding], dict]:
+def _own_way(var: str, bot_name: str, bot, needs, values) -> str | None:
+    """Where the bot gets ``var``, in words, when the fleet's own levels do not
+    give it: its own `.env`, fleet.yaml, or, for its Telegram token, its
+    channel's `.env`. None when it gets it nowhere."""
+    from .env_tiers import place
+    from .key_checks import channel_token
+
+    found = values.get(var)
+    if not unset(found):
+        return place(found.tier, bot_name)
+    if any(need.name == var and need.origin == f"telegram/{bot_name}" for need in needs) and channel_token(bot):
+        return f"the channel of {bot_name}"
+    return None
+
+
+def reconcile(paths, fleet) -> tuple[list[Finding], dict]:
     """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN."""
-    library_dir = Path(library_dir or paths.base_library)
     declarations, integrations = declared_for_fleet(fleet, paths)
 
     label, visible, resolutions = resolved_view(paths)
@@ -327,9 +433,13 @@ def reconcile(
                 all_tier_vars.setdefault(var, []).append(tier_label)
 
     findings: list[Finding] = []
+    unread = getattr(declarations, "unread", {})
+    findings += [Finding(1, "UNKNOWN", f"tool {tool}", f"which keys it reads is not known: {why}")
+                 for tool, why in sorted(unread.items())]
 
     # ---- shape 1: declared, no value ---------------------------------
     seen: set[str] = set()
+    each: dict = {}  # what each bot gets, read once and only when some key is not in the fleet's own levels
     for decl in sorted(declarations, key=lambda d: (d.var, d.source)):
         if decl.var in seen:
             continue
@@ -349,6 +459,14 @@ def reconcile(
                     f"{res.tier if res else '?'} tier",
                 )
             )
+            continue
+        each = each or declared_and_resolved(fleet, paths)
+        users = sorted({bot for d in declarations if d.var == decl.var for bot in d.equipped_by})
+        ways = {bot: _own_way(decl.var, bot, fleet.bots[bot], *each[bot]) for bot in users}
+        without = [bot for bot, way in ways.items() if way is None]
+        if not without:
+            findings.append(Finding(1, "OK", decl.var, f"declared by {sources}; each bot that declares it has a value "
+                                                       f"of its own: {', '.join(ways.values())}"))
             continue
         if res is not None and res.blanked_upstream:
             # "Shadowed, not missing" used to be reported here as a special
@@ -393,7 +511,7 @@ def reconcile(
                     "FAIL",
                     decl.var,
                     f"declared by {sources}; absent from every tier "
-                    f"({label})",
+                    f"({label}), and none of its own was found for {', '.join(without)}",
                 )
             )
 
@@ -405,36 +523,15 @@ def reconcile(
         findings.append(
             Finding(
                 2,
-                "FAIL",
+                "UNKNOWN" if unread else "FAIL",
                 var,
-                f"value stored in {', '.join(all_tier_vars[var])}; no equipped bot declares it",
+                f"value stored in {', '.join(all_tier_vars[var])}; no equipped bot declares it"
+                + (", but a tool that could not be read may" if unread else ""),
             )
         )
 
-    # ---- shape 3: UNKNOWN unless a consumer contract exists -----------
-    for name in sorted(integrations):
-        path = library_dir / "integrations" / f"{name}.md"
-        contract = {}
-        if path.is_file():
-            contract = parse_frontmatter_block(
-                path.read_text(encoding="utf-8", errors="replace"),
-                CONSUMER_CONTRACT_KEY,
-            )
-        if contract:
-            findings.append(
-                Finding(
-                    3,
-                    "OK",
-                    name,
-                    f"consumer contract published: {', '.join(sorted(contract))}",
-                )
-            )
-        else:
-            findings.append(
-                Finding(
-                    3, "UNKNOWN", name, f"no consumer contract published for {name}"
-                )
-            )
+    # ---- shape 3: UNKNOWN: nothing says what a consumer reads ----------
+    findings += [Finding(3, "UNKNOWN", name, f"no consumer contract published for {name}") for name in sorted(integrations)]
 
     scope = {
         "fleet_visible_tier": label,
@@ -445,7 +542,7 @@ def reconcile(
         # fragment's name without being equipped with it (#2968).
         "mcp_equipped": sorted({d.source for d in declarations if d.kind == "mcp"}
                                & {entry.name for bot in getattr(fleet, "bots", {}).values()
-                                  for entry in getattr(bot, "mcp", []) or []}),
+                                  for entry in getattr(bot, "connectors", []) if entry.server}),
         "declarations": len(declarations),
     }
     return findings, scope
@@ -480,9 +577,9 @@ def format_report(findings: list[Finding], scope: dict) -> str:
     unknown = sum(1 for f in findings if f.verdict == "UNKNOWN")
     ok = sum(1 for f in findings if f.verdict == "OK")
     lines.append(f"summary: ok={ok} fail={fails} unknown={unknown}")
-    if unknown:
+    if gaps := sum(1 for f in findings if f.shape == 3 and f.verdict == "UNKNOWN"):
         lines.append(
-            f"  {unknown} UNKNOWN means shape 3 was NOT checked for those integrations — "
+            f"  {gaps} UNKNOWN means shape 3 was NOT checked for those integrations — "
             "no consumer contract exists to check against. This is a gap, not a pass."
         )
     return "\n".join(lines)

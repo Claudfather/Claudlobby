@@ -30,15 +30,76 @@ def _apple_xml(*, duplicate=False):
             + extra + b"<key>Program</key><string>/System/Library/foreign</string></dict></plist>")
 
 
-def test_spawn_scheduled_projection_is_binding_only_for_explicit_restore(tmp_path):
+def _spawn_scheduled(target, source, installed, *, pid=False):
+    """A print of a job launchd waits to relaunch: spawn scheduled, with no PID unless asked."""
+    if pid:
+        return observed_print(target, source, installed).replace("\tstate = running", "\tstate = spawn scheduled", 1)
+    return observed_print(target, source, installed, active=False).replace(
+        "\tstate = not running", "\tstate = spawn scheduled", 1)
+
+
+def test_spawn_scheduled_without_a_pid_reads_activating_for_every_caller(tmp_path):
     source = {"Label": "fixture", "ProgramArguments": ["/bin/sleep", "60"],
               "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
-    # Grounded in the native failed resident restore: no PID, spawn scheduled.
-    observed = observed_print("gui/501/fixture", source, tmp_path / "fixture.plist", active=False)
-    observed = observed.replace("\tstate = not running", "\tstate = spawn scheduled", 1)
+    installed = tmp_path / "fixture.plist"
+    # Grounded in the native failed resident restore and in a job relaunched on every
+    # failed exit (#2713): no PID, spawn scheduled. systemd shows that wait as
+    # activating (auto-restart), and every caller reads it so, not only a restore.
+    assert inventory._darwin_print(_spawn_scheduled("gui/501/fixture", source, installed),
+                                   "gui/501/fixture")["ActiveState"] == "activating"
+    # With a PID it is no known projection, and neither is any other state.
+    spawned = _spawn_scheduled("gui/501/fixture", source, installed, pid=True)
+    assert "\tpid = " in spawned
     with pytest.raises(InventoryError, match="unknown or transitional"):
-        inventory._darwin_print(observed, "gui/501/fixture")
-    assert inventory._darwin_print(observed, "gui/501/fixture", restore_pending=True)["ActiveState"] == "activating"
+        inventory._darwin_print(spawned, "gui/501/fixture")
+    exited = observed_print("gui/501/fixture", source, installed, active=False).replace(
+        "\tstate = not running", "\tstate = exited", 1)
+    with pytest.raises(InventoryError, match="unknown or transitional"):
+        inventory._darwin_print(exited, "gui/501/fixture")
+
+
+def test_the_parking_recheck_binds_a_waiting_job_only_for_an_explicit_restore(tmp_path):
+    """The list shows the waiting job with no PID (inactive) and its print reads activating:
+    the recheck takes that pair only as a restore's pending binding, as before."""
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    installed = obs.add("com.fixture.worker.plist", scope="bot")
+    content = installed.read_bytes()
+    source = plistlib.loads(content)
+    reads = {"svc_inventory_state": "unchanged loaded inactive\n", "svc_inventory_disabled": obs.disabled,
+             "svc_inventory_properties": _spawn_scheduled("gui/501/com.fixture.worker", source, installed)}
+    native = type("Native", (), {"read": lambda self, function, *args: reads[function]})()
+    binding = dict(source=content, installed_path=str(installed), working_directory=source["WorkingDirectory"],
+                   environment=source["EnvironmentVariables"],
+                   original={"DisabledOverride": "unset", "EnabledState": "enabled", "LoadState": "loaded"})
+    with pytest.raises(InventoryError, match="disabling, binding or load state changed"):
+        inventory.validate_darwin_unit(native, "gui/501/com.fixture.worker", **binding)
+    restored = inventory.validate_darwin_unit(native, "gui/501/com.fixture.worker", restore_pending=True, **binding)
+    assert restored["ActiveState"] == "activating"
+
+
+def test_a_bot_job_launchd_waits_to_relaunch_reads_activating_in_the_inventory(tmp_path):
+    """bot start and bot stop read the bot through this inventory. The list shows the
+    waiting job with no PID and its print says spawn scheduled: that one pair reads
+    activating, and the list/print check still refuses every other disagreement."""
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    name = "com.fixture.worker.plist"
+    installed = obs.add(name, scope="bot")
+    obs.launchd[name] = _spawn_scheduled("gui/501/com.fixture.worker", plistlib.loads(installed.read_bytes()),
+                                         installed)
+
+    def collect():
+        return collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                                  runner=obs.runner, only_names=frozenset({name})).require_complete()
+    obs.launchd_active[name] = False
+    (unit,) = collect().units
+    assert dict(unit.properties)["ActiveState"] == "activating"
+    assert unit.installed[0].path == str(installed)
+    # The list shows a PID while the print waits to spawn: the two reads disagree.
+    obs.launchd_active[name] = True
+    with pytest.raises(InventoryError, match="launchd list/print activity changed"):
+        collect()
 
 
 @pytest.mark.parametrize("fault", [None, "missing-service", "foreign-service", "wrong-trigger"])
@@ -112,6 +173,25 @@ def test_nonstandard_apple_xml_remains_raw_and_classifies_foreign(tmp_path, monk
     assert foreign.read_bytes() == raw
     obs.add("com.fixture.owned.plist", scope="bot")
     assert obs.collect().require_complete().foreign == (str(foreign),)
+
+
+def test_native_plist_conversion_uses_the_remaining_inspection_budget(tmp_path, monkeypatch):
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    (obs.installed / "com.apple.foreign.plist").write_bytes(_apple_xml())
+    normalized = plistlib.dumps({"Label": "com.apple.foreign", "Program": "/System/Library/foreign"})
+    timeouts = []
+
+    def convert(command, *, timeout, **kwargs):
+        assert command[0] == "/usr/bin/plutil"
+        timeouts.append(timeout)
+        return subprocess.CompletedProcess(command, 0, normalized, b"")
+
+    monkeypatch.setattr(inventory.sys, "platform", "darwin")
+    monkeypatch.setattr(inventory.subprocess, "run", convert)
+    adapter = inventory.Adapter(obs.package, runner=obs.runner, remaining=lambda: 0.25)
+    collect_enrollment(obs.root, (), adapter=adapter, bootstrap_empty=True).require_complete()
+    assert timeouts == [0.25]
 
 
 def test_native_plist_normalization_cannot_erase_duplicate_keys(monkeypatch):
@@ -241,6 +321,43 @@ def test_transient_foreign_names_need_fresh_absence_or_bounded_new_identity(tmp_
                            runner=runner).require_complete()
 
 
+@pytest.mark.parametrize("listed_first", [True, False], ids=["listed", "appears"])
+@pytest.mark.parametrize("misses", [1, None], ids=["then_gone", "never_answers"])
+def test_a_job_that_is_listed_but_gone_when_asked_is_read_again(tmp_path, monkeypatch, listed_first, misses):
+    """As one of Apple's short-lived helpers is: launchd lists it, and finds no such service when asked. Only a
+    later complete read passes; a job that stays like that is refused, after a bounded wait."""
+    from claudlobby.supervision_inventory import UnobservableLoadedJobs, read_observed
+    from tests.settle_clock import settle_clock
+    waits, whole, lists = settle_clock(monkeypatch), [], []
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    obs.add("com.fixture.owned.plist", scope="bot")
+    obs.launchd["com.fixture.helper.plist"] = "asked for below"
+
+    def runner(command, **kwargs):
+        function, target = command[5], command[6] if len(command) > 6 else ""
+        if function == "svc_inventory_catalog":
+            lists.append(1)
+            if misses is not None and len(whole) > misses or not listed_first and len(lists) == 1:
+                rows = [row for row in obs.catalog().splitlines() if "com.fixture.helper" not in row]
+                return subprocess.CompletedProcess(command, 0, "\n".join(rows) + "\n", "")
+        if function == "svc_inventory_properties" and target.endswith("com.fixture.helper"):
+            return subprocess.CompletedProcess(command, 113, "", 'Could not find service "com.fixture.helper"')
+        return obs.runner(command, **kwargs)
+
+    def read():
+        whole.append(1)
+        lists.clear()
+        return collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                                  runner=runner).require_complete()
+    if misses is None:
+        with pytest.raises(UnobservableLoadedJobs, match="com.fixture.helper.plist: .*unobservable"):
+            read_observed(read)
+        assert len(whole) == 4 and waits == [1.0, 2.0, 2.0]
+    else:
+        assert read_observed(read).issues == () and len(whole) == 2 and waits == [1.0]
+
+
 def test_managed_launchd_allows_only_observed_semaphore_diagnostic(tmp_path):
     obs = Observations(tmp_path)
     obs.manager = "Darwin"
@@ -291,6 +408,7 @@ def observed_print(target, source, installed, *, active=True, calendar=False):
     """
     fixture = "launchctl-print-26.1-calendar.txt" if calendar else "launchctl-print-26.1-active.txt" if active else "launchctl-print-26.1-idle.txt"
     text = (FIXTURES / fixture).read_text().replace("gui/501/com.fixture.observed", target)
+    text = text.replace("\tpid = 658\n", "\tpid = 710\n")  # Match Observations.catalog's active PID.
     values = {"path": str(installed), "program": source["ProgramArguments"][0],
               "working directory": source["WorkingDirectory"], "domain": "gui/501 [100002]"}
     for key, value in values.items():
@@ -302,6 +420,15 @@ def observed_print(target, source, installed, *, active=True, calendar=False):
     end = text.index("\t}\n", start) + len("\t}\n")
     env = {**source["EnvironmentVariables"], "OSLogRateLimit": "64", "XPC_SERVICE_NAME": source["Label"]}
     return text[:start] + "\tenvironment = {\n" + "".join(f"\t\t{key} => {value}\n" for key, value in env.items()) + "\t}\n" + text[end:]
+
+
+def _launchd_batch(command, reader, **kwargs):
+    domain, *labels = command[6:]
+    replies = [reader([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
+               for label in labels]
+    return subprocess.CompletedProcess(command, 0,
+        "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
+        "".join(item.stderr + "\0" for item in replies))
 
 
 class Observations:
@@ -381,6 +508,8 @@ class Observations:
         assert command[:2] == ["/bin/bash", "-c"]
         assert command[4] == str(self.package.native)
         function, args = command[5], command[6:]
+        if function == "svc_inventory_launchd_batch":
+            return _launchd_batch(command, self.runner, **kwargs)
         self.calls.append((function, args))
         assert function in {"svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled",
                             "svc_bot_unit_owned_by", "svc_activation_quiet"}
@@ -654,13 +783,23 @@ def test_declared_bot_deenrolled_by_stop_reads_absent_without_execstart(tmp_path
     assert only.units[0].installed == ()
 
     # Missing execution identity is never normalized for a present or bound unit.
+    unread = (f"incomplete enrollment inventory: {name}: cannot observe effective definition: "
+              "missing/unknown native unit properties")
+    missing = f"{name}: missing effective native properties"
     for changed in ({"LoadState": "loaded"}, {"ActiveState": "active"},
                     {"FragmentPath": str(obs.installed / name)},
                     {"Environment": f"CLAUDLOBBY_ROOT={obs.root}"},
                     {"WorkingDirectory": str(obs.root)}):
         obs.extra[name] = {**absent, **changed}
-        with pytest.raises(InventoryError, match="missing/unknown native unit properties"):
+        with pytest.raises(InventoryError) as refused:
             obs.collect().require_complete()
+        assert str(refused.value) == f"{unread}; {missing}"
+    # A failed one stays in systemd's memory until it is reset: the refusal names the command.
+    obs.extra[name] = {**absent, "ActiveState": "failed"}
+    with pytest.raises(InventoryError) as failed:
+        obs.collect().require_complete()
+    assert str(failed.value) == (f"{unread}; it failed and its unit file is gone: "
+                                 f"run systemctl --user reset-failed {name}; {missing}")
     # Listed by the catalogue, the absent form still refuses while processes are
     # left in its cgroup (the quiet proof refuses); one that is quiet is #2700's case.
     obs.extra[name] = dict(absent)
@@ -1145,8 +1284,14 @@ launchctl() {{
         "manageruid", "managername", "manageruid", "managername", "manageruid", "managername"]
 
 
-def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=None):
-    """Existing native capture grammar plus the fixed job owner's definition."""
+#: The private word of each fixed job of the installation: the updater, and the notice of a restart.
+RUN, NOTICE = "_run", "_restart-notice"
+
+
+def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=None, words=(RUN,)):
+    """Existing native capture grammar plus the fixed job owner's definition of each of ``words``.
+
+    Returns the first job and the argv its service manager reports."""
     import os
     from claudlobby.installation import Installation, write_installation
     from claudlobby.update_job import update_job_definition
@@ -1166,21 +1311,28 @@ def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=Non
     obs.add("example.worker.service" if manager == "Linux" else "example.worker.plist", scope="bot")
     obs.declarations = [replace(value, release_id="") for value in obs.declarations]
     domain = f"gui/{os.getuid()}" if manager == "Darwin" else ""
-    job = update_job_definition(installation, manager=manager, domain=job_domain or domain, install_directory=obs.installed)
-    for path in (job.source, job.installed):
-        path.write_bytes(job.content)
-        path.chmod(0o644)
     executable = str(updater)
-    if manager == "Linux":
-        obs.properties[job.installed.name] = {"Id": job.target, "LoadState": "loaded", "ActiveState": "inactive",
-            "UnitFileState": "static", "FragmentPath": str(job.installed), "WorkingDirectory": str(installation.directory),
-            "Environment": "", "ExecStart": f"{{ path={executable} ; argv[]={executable} _run ; }}",
-            "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": ""}
-    else:
-        obs.launchd[job.installed.name] = observed_print(job.target,
-            {**plistlib.loads(job.content), "EnvironmentVariables": {}}, job.installed, active=False)
-        obs.launchd_active[job.installed.name] = False
-    native_argv = [executable, [executable, "_run"], False, 0, 0, 0, 0, 0, 0, 0]
+    jobs, argv = {}, {}
+    for word in words:
+        # The updater's own keeps the call that copied recovery support makes.
+        job = update_job_definition(installation, manager=manager, domain=job_domain or domain,
+                                    install_directory=obs.installed, **({} if word == RUN else {"word": word}))
+        for path in filter(None, (job.source, job.installed)):
+            path.write_bytes(job.content)
+            path.chmod(0o644)
+        if manager == "Linux":
+            obs.properties[job.installed.name] = {"Id": job.target, "LoadState": "loaded", "ActiveState": "inactive",
+                "UnitFileState": "enabled" if word == NOTICE else "static", "FragmentPath": str(job.installed),
+                "WorkingDirectory": str(installation.directory),
+                "Environment": "", "ExecStart": f"{{ path={executable} ; argv[]={executable} {word} ; }}",
+                "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": ""}
+        else:
+            obs.launchd[job.installed.name] = observed_print(job.target,
+                {**plistlib.loads(job.content), "EnvironmentVariables": {}}, job.installed, active=False)
+            obs.launchd_active[job.installed.name] = False
+        jobs[job.target] = job
+        argv[job.target] = [executable, [executable, word], False, 0, 0, 0, 0, 0, 0, 0]
+    names = {job.installed.name for job in jobs.values()}
     def runner(command, **kwargs):
         function, args = command[5], command[6:]
         if function == "svc_inventory_catalog":
@@ -1188,25 +1340,27 @@ def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=Non
         if function == "svc_inventory_disabled":
             return subprocess.CompletedProcess(command, 0, obs.disabled, "")
         if function == "svc_inventory_state":
-            assert args == [str(job.installed), job.target]
-            if manager == "Darwin" and job.target.rsplit("/", 1)[0] != domain:
+            assert args == [str(jobs[args[1]].installed), args[1]]
+            if manager == "Darwin" and args[1].rsplit("/", 1)[0] != domain:
                 return subprocess.CompletedProcess(command, 3, "", "")
             return subprocess.CompletedProcess(command, 0,
-                "static loaded inactive\n" if manager == "Linux" else "unchanged loaded inactive\n", "")
+                f"{obs.properties[args[1]]['UnitFileState']} loaded inactive\n" if manager == "Linux"
+                else "unchanged loaded inactive\n", "")
         if function == "svc_update_job_exec":
-            assert manager == "Linux" and args == [str(job.installed), job.target]
+            assert manager == "Linux" and args == [str(jobs[args[1]].installed), args[1]]
             return subprocess.CompletedProcess(command, 0,
-                json.dumps({"type": "a(sasbttttuii)", "data": [native_argv]}), "")
+                json.dumps({"type": "a(sasbttttuii)", "data": [argv[args[1]]]}), "")
         if function == "svc_inventory_properties" and manager == "Darwin":
             name = args[0].split("/")[-1] + ".plist"
             observed_domain = domain
-            if name == job.installed.name:
-                if args[0] != job.target:
+            if name in names:
+                if args[0] not in jobs:
                     return subprocess.CompletedProcess(command, 113, "", "Could not find service")
-                observed_domain = job.target.rsplit("/", 1)[0]
+                observed_domain = args[0].rsplit("/", 1)[0]
             return subprocess.CompletedProcess(command, 0, obs.launchd[name].replace("gui/501", observed_domain), "")
         return obs.runner(command, **kwargs)
-    return obs, job, native_argv, runner
+    first = next(iter(jobs))
+    return obs, jobs[first], argv[first], runner
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -1217,6 +1371,81 @@ def test_exact_independent_updater_is_foreign_never_a_fleet_consumer(tmp_path, m
     assert str(job.installed) in result.foreign
     assert job.target not in {unit.target for unit in result.units}
     assert len(result.units) == 1
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_the_notice_of_a_restart_is_the_one_other_exact_job(tmp_path, manager):
+    """The installation has two fixed jobs, and the inventory knows each by its own name, files and command."""
+    obs, notice, _, runner = _git_inventory_with_independent_updater(tmp_path, manager, words=(NOTICE, RUN))
+    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                                runner=runner).require_complete()
+    ours = sorted(path for path in result.foreign if "com.claudlobby.update." in path)
+    assert len(ours) == 2 and str(notice.installed) in ours
+    assert len(result.units) == 1 and notice.target not in {unit.target for unit in result.units}
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+@pytest.mark.parametrize("word", [RUN, NOTICE])
+@pytest.mark.parametrize("defect", ["another command", "another command on file", "one more argument", "another place",
+                                    "another file of its name", "another working directory"])
+def test_a_fixed_jobs_name_with_anything_else_is_refused(tmp_path, manager, word, defect):
+    obs, job, native_argv, runner = _git_inventory_with_independent_updater(tmp_path, manager, words=(word,))
+    name, other = job.installed.name, NOTICE if word == RUN else RUN
+    if defect == "another command":  # the other fixed job's: each name goes with its own word alone
+        native_argv[1][1] = other
+        if manager == "Darwin":
+            obs.launchd[name] = obs.launchd[name].replace(word, other)
+    elif defect == "another command on file":
+        for path in filter(None, (job.source, job.installed)):
+            path.write_bytes(job.content.replace(word.encode(), other.encode()))
+    elif defect == "one more argument":
+        native_argv[1].append("--force")
+        if manager == "Darwin":
+            obs.launchd[name] = obs.launchd[name].replace(word, f"{word}\n\t\t--force")
+    elif defect == "another place":
+        elsewhere = str(tmp_path / "elsewhere" / name)
+        if manager == "Linux":
+            obs.properties[name]["FragmentPath"] = elsewhere
+        else:
+            obs.launchd[name] = obs.launchd[name].replace(str(job.installed), elsewhere)
+    elif defect == "another file of its name":
+        job.installed.rename(tmp_path / name)
+        job.installed.symlink_to(tmp_path / name)
+    elif manager == "Linux":
+        obs.properties[name]["WorkingDirectory"] = str(tmp_path)
+    else:
+        obs.launchd[name] = obs.launchd[name].replace(f"working directory = {obs.package.installation.directory}",
+                                                      f"working directory = {tmp_path}")
+    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner)
+    assert [issue for issue in result.issues if name in str(issue)], result.issues
+    with pytest.raises(InventoryError):
+        result.require_complete()
+    assert job.target not in {unit.target for unit in result.units}
+
+
+@pytest.mark.parametrize("target, answer", [
+    ("com.claudlobby.update.0123456789abcdef.service", 0),
+    ("com.claudlobby.update.restart.0123456789abcdef.service", 0),
+    ("com.claudlobby.update.restart.0123456789abcde.service", 3),
+    ("com.claudlobby.update.restarts.0123456789abcdef.service", 3),
+    ("com.claudlobby.update.restart.0123456789abcdef.timer", 3),
+])
+def test_only_the_two_fixed_names_have_a_command_to_read(tmp_path, target, answer):
+    job = tmp_path / target
+    job.write_text("fixture")
+    prologue = "uname() { printf 'Linux\\n'; }\nbusctl() { printf '%s\\n' \"$*\"; }\n"
+
+    def recording(command, **kwargs):
+        command[2] = prologue + command[2]
+        return subprocess.run(command, **kwargs)
+
+    adapter = Adapter(source_package(), runner=recording)
+    read = adapter.call("svc_update_job_exec", job, target)
+    assert read.returncode == answer
+    assert ("/unit/" + target.replace(".", "_2e") + " " in read.stdout) is (answer == 0)
+    if "restart" in target:  # only the updater's own is ever started or put in through its verbs
+        for verb in ("svc_update_job_run_exact", "svc_update_job_enroll_exact"):
+            assert adapter.call(verb, job, target).returncode == 3
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -1267,6 +1496,17 @@ def test_foreign_pi_missing_execstart_is_only_parser_shape(load, active, file_st
     assert inventory._properties(text, foreign=True) == {**observed, "ExecStart": ""}
     with pytest.raises(InventoryError, match="missing/unknown native unit properties"):
         inventory._properties(text)
+
+
+def test_a_failed_unit_that_an_update_parked_gets_no_reset_command():
+    shown = {"Id": "com.example.worker.service", "LoadState": "not-found", "ActiveState": "failed",
+             "UnitFileState": "", "FragmentPath": "", "DropInPaths": "/example/worker.conf",
+             "NeedDaemonReload": "no", "WorkingDirectory": "", "Environment": "", "Triggers": "", "TriggeredBy": ""}
+    text = "\n".join(key + "=" + value for key, value in shown.items())
+    with pytest.raises(InventoryError, match="run systemctl --user reset-failed com.example.worker.service$"):
+        inventory._properties(text)
+    with pytest.raises(InventoryError, match="missing/unknown native unit properties$"):
+        inventory._properties(text, parked=True)
 
 
 @pytest.mark.parametrize("directory", ["foreign", "owned", "relative"])
@@ -1405,3 +1645,25 @@ def test_darwin_job_child_policy_imports_exact_source_in_isolated_child(tmp_path
         env=constructed_env(CLAUDLOBBY_NATIVE_PYTHON=str(python)), capture_output=True, text=True)
     assert result.returncode == (3 if "abandon" in policy else 0), result.stderr
     assert "ModuleNotFoundError" not in result.stderr
+
+
+@pytest.mark.parametrize("seen", ["second-list", "print", "both"])
+def test_a_declared_launchd_job_that_moves_during_the_read_is_a_catalog_change(tmp_path, seen):
+    """#3646: a declared job that starts or exits between the reads proves nothing either way, so a
+    caller may read again, as on Linux. The refusal keeps its words."""
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    name = "com.fixture.worker.plist"
+    installed = obs.add(name, scope="bot")
+    if seen != "second-list":
+        obs.launchd[name] = observed_print("gui/501/com.fixture.worker", plistlib.loads(installed.read_bytes()),
+                                           installed, active=False)
+    runner, _ = _second_catalog(obs, lambda text: text if seen == "print" else text.replace("710\t", "-\t"))
+    printed = f"{name}: cannot observe effective definition: launchd list/print activity changed"
+    changed = f"{name}: declared launchd activity changed during inventory"
+    with pytest.raises(inventory.CatalogChanged) as moved:
+        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner,
+                           only_names=frozenset({name})).require_complete()
+    assert changed in str(moved.value) if seen == "second-list" else printed in str(moved.value)
+    if seen == "both":
+        assert str(moved.value).endswith(f"{printed}; {changed}")

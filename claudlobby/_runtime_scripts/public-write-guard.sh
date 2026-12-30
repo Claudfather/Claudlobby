@@ -6,7 +6,8 @@
 # ~/.config/claudlobby/public-write-terms, one case-insensitive regular
 # expression per line. The decision lives in public-write-guard.py (stdlib,
 # unit-tested); this file is the cheap front door. It covers the Bash gh
-# writers, git commit and git push, and every mcp__github__ writer. It refuses
+# writers, git commit and git push, claudlobby task review, and every
+# mcp__github__ writer. It refuses
 # with a reason and never rewrites a call.
 #
 # COMPOSED ONLY FOR A BOT THAT OPTED IN (`public_write_guard: true` in
@@ -43,7 +44,7 @@ payload="$(cat)"
 case "$payload" in
 *mcp__*github*) ;;
 *gh*issue* | *gh*pr* | *gh*release* | *gh*gist* | *gh*repo* | *gh*label* | *gh*api* | \
-    *git*commit* | *git*push*) ;;
+    *git*commit* | *git*push* | *claudlobby*review*) ;;
 *) exit 0 ;;
 esac
 
@@ -61,8 +62,13 @@ _bail() { # <reason> — fail open, but leave a breadcrumb
     exit 0
 }
 
+_feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
+    printf '%s\n' "$1" | "${@:2}"
+    return "${PIPESTATUS[1]}"
+}
+
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
-out="$("$PY_BIN" "$LIB_DIR/public-write-guard.py" <<<"$payload")" || _bail "decider failed"
+out="$(_feed "$payload" "$PY_BIN" "$LIB_DIR/public-write-guard.py")" || _bail "decider failed"
 [ -z "$out" ] || printf '%s\n' "$out"
 exit 0

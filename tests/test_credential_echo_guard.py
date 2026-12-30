@@ -13,7 +13,11 @@ command, and the controls, which never echo, pass untouched.
 from __future__ import annotations
 
 import json
+import os
+import resource
 import shlex
+import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -28,13 +32,14 @@ GUARD = REPO / "claudlobby/_runtime_scripts" / "credential-echo-guard.sh"
 TABLE = json.loads((REPO / "tests/fixtures/credential_echo/registry-rows.json").read_text())
 
 
-def _run(command: str, env: dict | None = None, tool: str = "Bash") -> subprocess.CompletedProcess:
+def _run(command: str, env: dict | None = None, tool: str = "Bash", guard: Path = GUARD,
+         before=None) -> subprocess.CompletedProcess:
     # The keys of a live PreToolUse payload (as in test_heavy_slot_guard), identifiers faked.
     payload = {"session_id": "s", "transcript_path": "/dev/null", "cwd": "/tmp",
                "permission_mode": "auto", "hook_event_name": "PreToolUse", "tool_name": tool,
                "tool_input": {"command": command}, "tool_use_id": "toolu_x", "prompt_id": "p"}
-    return subprocess.run(["bash", str(GUARD)], input=json.dumps(payload), capture_output=True,
-                          text=True, env=env or constructed_env(), timeout=60)
+    return subprocess.run(["bash", str(guard)], input=json.dumps(payload), capture_output=True,
+                          text=True, env=env or constructed_env(), timeout=60, preexec_fn=before)
 
 
 def _decision(p: subprocess.CompletedProcess):
@@ -42,6 +47,71 @@ def _decision(p: subprocess.CompletedProcess):
         return None
     out = json.loads(p.stdout)["hookSpecificOutput"]
     return out.get("permissionDecision"), out.get("permissionDecisionReason", "")
+
+
+def _env_with_no_temp_folder(tmp_path: Path, **overrides) -> dict:
+    """An environment where no temp folder can be made. A stand-in `mktemp` that
+    fails is what a temp folder that cannot be written gives: BSD mktemp ignores
+    an unwritable TMPDIR, so the folder alone would not do it on every host."""
+    stub = tmp_path / "no-mktemp" / "mktemp"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/bash\necho 'mktemp: cannot write the temp folder' >&2\nexit 1\n")
+    stub.chmod(0o755)
+    return constructed_env(PATH=f"{stub.parent}:{os.environ['PATH']}", **overrides)
+
+
+def _file_size_limit_zero() -> None:
+    """A `preexec_fn`: the file-size limit is zero from here on."""
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+
+# A long text: over 64 KiB.
+LONG = " #" + "x" * 70_000
+# Over what a pipe takes before anybody reads it: 16 memory pages, 64 KiB on most hosts, 256 KiB on some.
+LONGER = " #" + "x" * 300_000
+# Two-byte characters before and after a single letter: read in blocks, some stand where two blocks meet.
+TEXT = "é" * 275_000 + "x" + "é" * 275_000
+# Quotes, backslashes and line ends all through, as in a script that a command writes.
+QUOTED = "\n" + "echo \"some words of text\" 'x' a\\ b\n" * 8_000
+SHORT_AND_LONG = pytest.mark.parametrize(
+    "more, rules", [("", {"BASH_COMPAT": "5.0"}), (LONG, {})], ids=["short", "long"])
+REFUSAL = json.dumps({"hookSpecificOutput": {
+    "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "why"}})
+
+
+def _env_with_a_failing(tool: str, tmp_path: Path) -> dict:
+    """An environment whose `tool` prints a part of an answer and ends with an error."""
+    stub = tmp_path / "failing" / tool
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/bash\necho part\nexit 1\n")
+    stub.chmod(0o755)
+    return constructed_env(PATH=f"{stub.parent}:{os.environ['PATH']}")
+
+
+def _beside_a_quick_decider(tmp_path: Path, guard: Path, decider: str, answer: str) -> Path:
+    """A copy of the guard beside a stand-in decider that prints its answer and ends, its input unread."""
+    copy = tmp_path / guard.name
+    shutil.copy2(guard, copy)
+    (tmp_path / decider).write_text(f"print({answer!r})\n")
+    return copy
+
+
+def _breadcrumbs(folder: Path) -> Path:
+    """Where a guard's copy in this folder leaves its breadcrumb: a stand-in lib-common.sh writes it down."""
+    log = folder / "breadcrumbs"
+    log.touch()
+    (folder / "lib-common.sh").write_text(f'emit_script_error() {{ printf "%s\\n" "$4" >> "{log}"; }}\n')
+    return log
+
+
+def _path_with_a_jq_that_fails_on(word: str, folder: Path) -> str:
+    """A PATH whose `jq` ends with an error when its arguments hold this word, and else is the real one."""
+    stand_in = folder / "bin/jq"
+    stand_in.parent.mkdir()
+    stand_in.write_text(f'#!/bin/bash\ncase "$*" in *{word}*) exit 5 ;; esac\nexec "{shutil.which("jq")}" "$@"\n')
+    stand_in.chmod(0o755)
+    return f"{stand_in.parent}:{os.environ['PATH']}"
 
 
 def _as_written(row: dict) -> str:
@@ -325,6 +395,52 @@ def test_a_malformed_payload_fails_open():
     p = subprocess.run(["bash", str(GUARD)], input="Bash neonctl {not json", capture_output=True,
                        text=True, env=constructed_env(), timeout=60)
     assert p.returncode == 0 and _decision(p) is None
+
+
+def test_a_refusal_is_printed_when_no_temp_folder_can_be_made(tmp_path):
+    p = _run("gh auth token", env=_env_with_no_temp_folder(tmp_path))
+    assert p.returncode == 0, (p.returncode, p.stderr)
+    assert _decision(p) is not None and _decision(p)[0] == "deny", p.stdout
+
+
+@SHORT_AND_LONG
+def test_a_refusal_is_printed_for_a_short_and_a_long_command(more, rules):
+    p = _run("gh auth token" + more, env=constructed_env(**rules), before=_file_size_limit_zero)
+    assert p.returncode == 0, (p.returncode, p.stderr)
+    assert _decision(p) is not None and _decision(p)[0] == "deny", p.stdout
+
+
+def test_an_answer_counts_when_its_input_was_not_read_to_the_end(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "credential-echo-decide.py", "deny\trow\tgh\twhy")
+    p = _run("gh auth token" + LONGER, guard=lone)
+    assert p.returncode == 0 and _decision(p) == ("deny", "why"), (p.returncode, p.stdout, p.stderr)
+
+
+def test_an_answer_that_is_not_built_leaves_a_breadcrumb(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "credential-echo-decide.py", "deny\trow\tgh\twhy")
+    log, path = _breadcrumbs(tmp_path), _path_with_a_jq_that_fails_on("permissionDecisionReason", tmp_path)
+    p = _run("gh auth token", env=constructed_env(PATH=path), guard=lone)
+    assert (p.returncode, p.stdout) == (0, ""), p.stderr
+    assert "answer not built" in log.read_text()
+
+
+def test_the_reason_reaches_jq_through_the_pipe(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "credential-echo-decide.py", "deny\trow\tgh\t" + TEXT)
+    p = _run("gh auth token", guard=lone)
+    assert p.returncode == 0 and p.stdout, (p.returncode, p.stderr)
+    assert _decision(p) == ("deny", TEXT)
+
+
+@pytest.mark.parametrize(
+    "command", ["gh auth token" + QUOTED, "gh 'au'th token" + LONG], ids=["full-of-quotes", "split-name"])
+def test_a_long_command_is_refused_like_a_short_one(command):
+    p = _run(command)
+    assert _decision(p) is not None and _decision(p)[0] == "deny", (p.returncode, p.stdout, p.stderr)
+
+
+def test_a_long_command_is_refused_when_tr_fails(tmp_path):
+    p = _run("gh 'au'th token #" + "x" * 1_500, env=_env_with_a_failing("tr", tmp_path))
+    assert _decision(p) is not None and _decision(p)[0] == "deny", (p.returncode, p.stdout, p.stderr)
 
 
 def test_a_refusal_is_recorded_with_its_row_and_never_the_command(tmp_path, scratch_plane_env):

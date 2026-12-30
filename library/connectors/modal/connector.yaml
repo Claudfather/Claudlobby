@@ -1,0 +1,22 @@
+title: Modal
+
+keys:
+  MODAL_TOKEN_ID:
+    description: Modal API token id (the id half of the token pair)
+    level: fleet
+    secret: true
+    docs: &modal
+      - https://modal.com/docs/reference/cli/token
+      - https://github.com/modal-labs/modal-client/issues/1721
+    read: 2026-12-22
+    not_checked: &modal-why >-
+      Modal publishes no web API that reads a token. Its own client speaks
+      gRPC, which Modal calls undocumented and Python's standard library
+      cannot speak.
+  MODAL_TOKEN_SECRET:
+    description: Modal API token secret (the secret half of the token pair)
+    level: fleet
+    secret: true
+    docs: *modal
+    read: 2026-12-22
+    not_checked: *modal-why

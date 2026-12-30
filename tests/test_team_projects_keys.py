@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from claudlobby import projects_edit
+from claudlobby import git_update, projects_edit
 from claudlobby.commands import host_owner_setup, owner_stdio
 from claudlobby.config import PROJECT_NAME_RE
 from claudlobby.plane import owner_setup, projects_read, team_projects
@@ -65,14 +66,14 @@ def test_the_card_keys(tmp_path, monkeypatch, intent, home):  # noqa: F811
     assert set(shown["origin"]) == set(card["originKeys"])
     assert re.fullmatch(card["addedOrigin"], shown["origin"]["local"])
     assert ("notes" in shown["projects"]) is card["projectsHoldName"][intent]
-    assert all(re.fullmatch(card["restartEntry"], unit) for unit in shown["restart"])
+    assert shown["bots"] and all(sorted(bot) == card["botKeys"] and bot["step"] in card["botSteps"] for bot in shown["bots"])
     assert re.fullmatch(card["request_id"], shown["request_id"])
     assert shown["expires_at"] - 1000.0 == card["planSeconds"] == owner_setup.PLAN_SECONDS
 
 
 def test_the_card_bounds_and_decision():
     card = FIXTURE["card"]
-    assert card["projectsMax"] == projects_edit.TEAM_LIMIT and card["restartMax"] == team_projects.RESTART_LIMIT
+    assert card["projectsMax"] == projects_edit.TEAM_LIMIT and card["botsMax"] == team_projects.RESTART_LIMIT
     assert re.fullmatch(card["request_id"], str(uuid4()))
     assert card["named"] is False
     assert set(card["decisionKeys"]) == set(owner_stdio._FIELDS["decide"]) | {"type"}
@@ -128,4 +129,9 @@ def test_the_read_keys(tmp_path, home, monkeypatch):  # noqa: F811
     state = read["state"]
     assert state["path"] == ["team", "projects_change"] and state["keys"] == ["request_id", "state"]
     assert set(state["states"]) == set(read["changeStates"]) - {"none"}
+    assert teams["web-app"]["more"] is teams["edited"]["more"] is False
     assert projects_read.change_record(computer.package.installation, computer.root)[1:3] == ("changing", request)
+    monkeypatch.setattr(git_update, "read_update", lambda installation: (_ for _ in ()).throw(git_update.UpdateError("damaged")))
+    change = owner_setup.SetupEngine._projects_change(SimpleNamespace(root=computer.root), computer.package)
+    assert sorted(change) == state["keys"] and change["state"] == "unknown" and change["state"] in state["states"]
+    assert {team["change"]["state"] for team in computer.read()["teams"]} == {"unknown"}

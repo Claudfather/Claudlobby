@@ -3,6 +3,7 @@ and validator checks that use them."""
 
 from __future__ import annotations
 
+import re
 
 from claudlobby.known_values import (
     _AUTO_ELIGIBLE_RENAMES,
@@ -16,6 +17,7 @@ from claudlobby.known_values import (
     KNOWN_AGENT_CLIS,
     KNOWN_HOOK_EVENTS,
     KNOWN_MODELS,
+    NATIVE_1M_MODELS,
     OUTCOME_ACTIONS,
     OUTCOME_KEYS,
     VALID_PERMISSION_MODES,
@@ -70,11 +72,14 @@ class TestSetsPopulated:
         # Pinned literally, as an independent copy of what --model accepts on
         # code.claude.com/docs/en/model-config (read 2026-11-20): its aliases,
         # the Anthropic API IDs it names, and the harness's dated Haiku 4.5 pin.
+        # The 5.6 IDs are from platform.claude.com/docs/en/models/overview
+        # (read 2026-12-29), and Sonnet 5.5 from that model's own page.
         # A bot pinning a current model must not trip the "not in known
         # models" warning (#771).
         assert KNOWN_MODELS == frozenset(
             {
                 "default", "best", "fable", "opus", "sonnet", "haiku", "opusplan",
+                "claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5",
                 "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2",
                 "claude-fable-5-1", "claude-fable-5", "claude-opus-5", "claude-sonnet-5",
                 "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
@@ -82,6 +87,21 @@ class TestSetsPopulated:
                 "claude-haiku-4-5", "claude-haiku-4-5-20251001",
             }
         )
+
+    def test_the_two_model_lists_agree_on_who_has_a_native_1m_window(self):
+        # The page's rule (read 2026-12-29): the Fable models, Sonnet 5 and
+        # later, Haiku 5.5, and Opus 4.7 and later. Each Fable model has a
+        # Mythos model of the same number and window, which the first list does
+        # not name. Under auto_compact_window: auto, a bot's settings name the
+        # models of the second list, so one that is only in the first is left out.
+        first = {"fable": (5,), "sonnet": (5,), "haiku": (5, 5), "opus": (4, 7)}
+        native = set()
+        for name in KNOWN_MODELS:
+            found = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?", name)
+            if found and tuple(int(n) for n in found.groups()[1:] if n) >= first[found[1]]:
+                native.add(name)
+        native |= {n.replace("fable", "mythos") for n in native}
+        assert native == set(NATIVE_1M_MODELS)
 
     def test_known_efforts(self):
         # What --effort accepts (`claude --help`, Claude Code 2.1.281).
@@ -386,7 +406,9 @@ class TestValidatorModelCheck:
 
     def test_current_full_id_pins_no_warning(self, tmp_path):
         # A bot pinning a current full model ID must not warn (#771).
-        for i, model in enumerate(("claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2",
+        for i, model in enumerate(("claude-opus-5-6", "claude-sonnet-5-6",
+                                   "claude-sonnet-5-5", "claude-opus-5-5",
+                                   "claude-haiku-5-5", "claude-fable-5-2",
                                    "claude-opus-4-8", "claude-sonnet-5")):
             sub = tmp_path / f"case{i}"
             sub.mkdir()

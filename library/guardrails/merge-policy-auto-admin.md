@@ -1,6 +1,6 @@
 ---
 title: Auto-merge with --admin after peer review
-description: Manager auto-merges PRs using --admin after a real peer review verdict + CI green. For same-identity fleets where regular merge is blocked by branch protection.
+description: Manager auto-merges PRs using --admin after a real peer review verdict + CI green. For fleets whose bots share one GitHub login, where branch protection blocks a regular merge.
 ---
 
 # Auto-merge with --admin after peer review
@@ -25,38 +25,17 @@ The manager auto-merges PRs using `--admin` when ALL of:
 
    **A mismatch means you do not yet know what you are merging.** It is not a slow answer to wait out — it is two sources disagreeing about which commit the PR *is*, and there is no rule for picking a winner. Refuse, confirm the push landed (`git ls-remote <remote> refs/heads/$BR` against your local `HEAD`), and start the rungs again.
 
-1. **Peer review posted — and attributed BY HAND.** A reviewer has posted an `APPROVE` verdict, or a `COMMENT` with a `**[<bot>] [VERDICT] approve**` verdict line, anchored to the reviewed SHA (same-identity fallback). The review must be from a different bot than the PR author — no self-reviews. `claudlobby --json task reviews OWNER/REPO --pr N` reads the recorded reviewer attribution and current-head verdict, but does not establish authorship or authorize merging. A verdict counts only when that read attributes it `MATCH` to a recorded review-role report; one it reads `UNKNOWN` or `AMBIGUOUS` never counts.
+1. **Peer review posted — by another bot than the one that opened the PR.** A reviewer has posted an `approve` verdict, anchored to the reviewed SHA, as `claudlobby task review` does. `claudlobby --json task reviews OWNER/REPO --pr N` reads the recorded reviewer attribution, the current-head verdict and who opened the PR. The read does not authorize a merge. A verdict counts only when that read attributes it `MATCH` to a recorded review-role report; one it reads `UNKNOWN` or `AMBIGUOUS` never counts.
 
    **MULTIPLE VERDICTS RESOLVE PER REVIEWER, NEVER GLOBAL-LATEST.** Each reviewer's own latest verdict stands, and the PR is blocked while **any** reviewer's latest is `REQUEST-CHANGES`.
 
-   **Read the recorded state from `claudlobby --json task reviews OWNER/REPO --pr N`.** The read does not authorize a merge.
+   **Who opened the PR is `opened_by` in the same read** (`data.prs[].opened_by`), from the record of the bot's `gh pr create`, whatever fleet of this computer the bot is in. If the bot that approved also opened the PR, **rung 1 is unsatisfied: do not merge**, however green everything else reads. No self-reviews.
 
-   (That is not in tension with the warning below about not reading the tool for **authorship**. It is authoritative on *which verdicts are live and blocking* and is not an authority on *who wrote the PR* — two different questions, one of which it answers.)
+   **When `opened_by` is null, this rung REFUSES — it never passes.** Null says that no record names a bot: a person, another computer or another tool opened the PR. The honest output is "rung 1 unanswerable — do not merge", never a pass. An unavailable read is no answer either.
 
-   **This authorship rung cannot be verified from GitHub or `task reviews`.** Read that before the rungs below, because reviewer attribution alone reads green on a self-review.
+   **The commit status `Team review` never satisfies this rung.** A bot can set it itself, the reviewed bot included. Only a person's own approval on GitHub is independent.
 
-   **So perform it by hand, on every `--admin` merge.** An opening report with explicit `pr_role: authored` is the recorded authorship evidence; older reports may carry only prose, which cannot acquire a missing role afterward:
-
-   ```bash
-   FLEET=ai-platform; SINCE=2026-09-20T00:00:00Z  # replace with the candidate fleet and window
-   claudlobby --json --fleet "$FLEET" fleet reports list --since "$SINCE" --limit 100
-   # Continue with the returned data.next_cursor, keeping FLEET and SINCE identical:
-   claudlobby --json --fleet "$FLEET" fleet reports list --since "$SINCE" --limit 100 --cursor "$NEXT_CURSOR"
-   ```
-
-   Read every page until `data.next_cursor` is null, across each fleet that may have opened the PR. Inspect `data.items[].evidence.pr_url` for the exact owner/repo and bounded `pull/N` URL, and require explicit `data.items[].evidence.pr_role == "authored"` before attributing the opening report. Keep the author distinct from `task reviews`' reviewer actor. If the same bot authored and approved, **rung 1 is unsatisfied: do not merge**, however green everything else reads. An absent role or content-stripped summary cannot prove authorship. Bound the PR number or `pull/328` also matches `pull/3281`.
-
-   **When it cannot answer, this rung REFUSES — it never passes.** Three states are not a pass:
-
-   - **No opening row at all.** No answer is available at any confidence.
-   - **An older row with no explicit authored role.** The current explicit `pr_role: authored` metadata survives that content policy; an older absent role cannot be backfilled or assumed.
-   - **The author is on another fleet.** `fleet reports list` is fleet-scoped. Zero rows from the wrong fleet is indistinguishable from zero rows because nobody reported.
-
-   In all three the honest output is "rung 1 unanswerable — verify by hand or do not merge", never a pass. Neither an empty page nor an unavailable source proves a different author.
-
-   The measurements behind the three states: §Rung 1.
-
-   **Do NOT read `task reviews` as proof of PR authorship.** A result with no live block says nothing about the author.
+   Why GitHub cannot answer who opened it: §Rung 1.
 2. **CI green — the repo's DECLARED required checks, BY NAME, never by count.** Verify that every check **this repo declares as required** appears in the status rollup by name, and that every one is `SUCCESS`.
 
    **The required set is declared per repo and is deliberately not listed here.**

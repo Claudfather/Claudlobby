@@ -7,11 +7,14 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import sys
 import tempfile
 
 from ..command_result import CommandFailure, CommandOutput
 from ..dotenv import _sync_parent, _write_config  # noqa: F401  (kept importable here)
+from ..reference_hints import APPLY_SETTINGS
 from ..setup_observations import RUNTIME_EXECUTABLES
+from ._setup_parsers import PROJECT_TEAMS, READY_MADE_TEAMS, TEMPLATES
 
 
 def _root(args, *, create: bool = False) -> Path:
@@ -40,7 +43,7 @@ def _host_setup(args) -> CommandOutput:
         manager, domain, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
     except (RuntimeError, InventoryError, OSError) as exc:
         raise CommandFailure("unavailable", "unavailable: installed package or native user manager") from exc
-    # Bot startup silently skips consent pre-acceptance and trust seeding without jq.
+    # Without jq, a start does not enter the first-run answers of a browser installation, and says nothing of it.
     missing = [binary for binary in RUNTIME_EXECUTABLES if shutil.which(binary) is None]
     if missing:
         raise CommandFailure("unavailable", "unavailable: required bot runtime executable: " + ", ".join(missing))
@@ -146,12 +149,12 @@ def _account_directory(value: str) -> Path:
 
 
 def _new_project_path(name) -> Path:
-    """Where project-team's new shared repository lives: ``~/claudfather-projects/<name>.git``."""
+    """Where a project team's new shared repository lives: ``~/claudfather-projects/<name>.git``."""
     from ..config import PROJECT_NAME_RE
     from ..git_projects import PROJECTS_FOLDER
 
     if not isinstance(name, str) or not PROJECT_NAME_RE.fullmatch(name):
-        raise CommandFailure("invalid_argument", "project-team requires --project-new NAME: a lowercase letter, "
+        raise CommandFailure("invalid_argument", "this team requires --project-new NAME: a lowercase letter, "
                              "then up to 39 lowercase letters, digits or hyphens")
     return Path.home().resolve() / PROJECTS_FOLDER / f"{name}.git"
 
@@ -164,7 +167,7 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
     Here both folders must exist and be owned; every other argument is checked by ``_template_content``."""
     if template == "local-project" and repository is None:
         project_directory = str(_local_project(project_directory))
-    if template in ("local-project", "project-team") and repository is None and account_directory is not None:
+    if template in ("local-project", *READY_MADE_TEAMS) and repository is None and account_directory is not None:
         account_directory = str(_account_directory(account_directory))
     return _template_content(template, fleet, repository, goal, project_directory=project_directory,
                              account_directory=account_directory, project_new=project_new)
@@ -176,9 +179,48 @@ def one_paragraph_goal(goal: object) -> bool:
             and not any(ord(char) < 32 or ord(char) == 127 for char in goal))
 
 
+#: How a greeting goes out, and what its answer is. No braces: a first prompt is rendered as a template.
+_OPENING = (
+    "Send it with "
+    "claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms), where TEXT is your "
+    "greeting on one line, under 500 characters, in single quotes. Write an apostrophe inside it the way "
+    "/fleet-ops shows, and leave none out. If the command answers opening_format, rewrite the greeting by that rule "
+    "and run it once more. If a message from them has already reached "
+    "you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you as "
+    "an explicit delivered human request; acknowledge it and admit only what they ask for, as your ")
+#: The lead's first prompt, added for a team started with no goal (``_template_content``). No braces: it
+#: is rendered as a startup prompt (composer ``_render_startup_prompt``).
+#: The lead writes the greeting itself; ``message open`` records it once, and only to the person who holds
+#: this team's message grant, so a later start of the lead finds it already sent.
+TEAM_KICKOFF = (
+    "This team started without a goal. Before you wait, once: greet the person who started it in one or two "
+    "short, plain sentences in your own words, and ask one question: what should the team work on? "
+    + _OPENING + "project-team rules say.")
+
+
+def kickoff(alone: bool) -> str:
+    """The first prompt's greeting for the lead of a team made from a person's choices.
+
+    The names that the person typed and the mission stand in the lead's instructions, not here: a person can change
+    them later, and this prompt stays. ``alone``: one bot, with nobody to lead. No braces: it is rendered as a
+    template.
+    """
+    you = "You work alone, as a team of one." if alone else "You lead this team."
+    asks = "Its mission, if it has one, is there too. Do not start on it by yourself."
+    return ("If your person gave you and the team names, your instructions say them. "
+            f"{you} {asks} Before you wait, once: greet the person who started the team "
+            "in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them what "
+            f"they want {'you' if alone else 'the team'} to do first. Write each name letter for "
+            "letter, with every mark. " + _OPENING + ("rules say." if alone else "team rules say."))
+
+
+#: The one tool rule that lets the lead run ``message open``: the text form only (the command takes no file).
+OPENING_RULE = "Bash(claudlobby --json message open --text *)"
+
+
 def _template_content(template: str, fleet: str, repository: str | None, goal: str | None,
                       *, project_directory: str | None = None, account_directory: str | None = None,
-                      project_new: str | None = None, package=None) -> bytes:
+                      project_new: str | None = None, package=None, goal_optional: bool = False) -> bytes:
     """The candidate's YAML from the installed template, without requiring either folder to exist.
 
     ``_template_config`` checks that the project folder and the account directory exist and are owned,
@@ -186,25 +228,32 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     describes a team before Launch has made either folder, and writes nothing. The project path's shape
     and its overlap with protected places are still checked here. ``package``: the resources to read the
     template from (the installed package when omitted).
+
+    ``goal_optional``: only the workspace's team start (``plane/starter_team.py``) passes it, for
+    ``project-team``; every project team accepts it. The team's mission is the goal's own words; with no goal it has none, and the
+    lead's first prompt also asks it to greet the person once and ask what the team should work on
+    (``TEAM_KICKOFF``), through ``message open``, which only its tool rules allow.
     """
     import yaml
 
     from ..config import GITHUB_REPO_RE, ScopeConfig, load_fleet_snapshot
     from ..resources import get_resources
 
-    if template not in ("revenue-web-app", "local-project", "project-team"):
+    if template not in TEMPLATES:
         raise CommandFailure("invalid_argument", "invalid argument: unsupported team template")
-    if project_new is not None and template != "project-team":
+    if project_new is not None and template not in PROJECT_TEAMS:
         raise CommandFailure("invalid_argument", f"{template} does not accept --project-new")
     if template == "local-project":
         if repository is not None:
             raise CommandFailure("invalid_argument", "local-project does not accept --repository")
         project = _local_project(project_directory, present=False)
-    elif template == "project-team":
+    elif template in READY_MADE_TEAMS:
         if repository is not None or project_directory is not None:
             raise CommandFailure("invalid_argument",
-                                 "project-team does not accept --repository or --project-directory")
-        project = _local_project(str(_new_project_path(project_new)), present=False)
+                                 f"{template} does not accept --repository or --project-directory")
+        project = None
+        if template in PROJECT_TEAMS:
+            project = _local_project(str(_new_project_path(project_new)), present=False)
     elif project_directory is not None:
         raise CommandFailure("invalid_argument", "revenue-web-app does not accept --project-directory")
     elif account_directory is not None:
@@ -213,7 +262,8 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     parts = repository.split("/") if isinstance(repository, str) else []
     if template == "revenue-web-app" and not (isinstance(repository, str) and GITHUB_REPO_RE.fullmatch(repository)):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires an explicit OWNER/REPO")
-    if not one_paragraph_goal(goal):
+    goalless = goal is None and goal_optional and template in PROJECT_TEAMS
+    if not goalless and not one_paragraph_goal(goal):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires a single-paragraph --goal of 1–2000 characters")
     try:
         source = (package if package is not None else get_resources()).seeds / f"examples/teams/{template}/fleet.yaml"
@@ -223,17 +273,26 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         body = document["fleet"]
         body["name"] = fleet
         body["service_prefix"] = f"com.claudlobby.{fleet}"
-        body["mission"] = f"Approved goal: {goal}. {body['mission']}"
+        if template in READY_MADE_TEAMS:
+            if not goalless:
+                body["mission"] = goal
+        else:
+            body["mission"] = f"Approved goal: {goal}. {body['mission']}"
         if account is not None:
             body["accounts"]["default"] = str(account)
         if template == "revenue-web-app":
             scope = ScopeConfig(org=parts[0], repos=[repository])
             body["defaults"]["scope"] = {"org": scope.org, "repos": scope.repos}
-        elif template == "project-team":
-            body["defaults"]["projects"] = [{"name": project_new, "origin": {"local": str(project)}, "merge": "ask"}]
+        elif template in READY_MADE_TEAMS:
+            if project is not None:
+                body["defaults"]["projects"] = [{"name": project_new, "origin": {"local": str(project)}, "merge": "ask"}]
             # The GitHub sign-in on this computer stays the owner's. Edit covers Write.
             gh_config = f"/{Path.home().resolve()}/.config/gh/**"
             body["defaults"]["tool_permissions"]["deny"] += [f"Read({gh_config})", f"Edit({gh_config})"]
+            if goalless:
+                lead = body["bots"][body["manager"]]
+                lead["startup_prompt"] = f"{lead['startup_prompt']} {TEAM_KICKOFF}"
+                lead.setdefault("tool_permissions", {}).setdefault("allow", []).append(OPENING_RULE)
         else:
             project_path = str(project)
             project_pattern = f"{project_path}/**"
@@ -283,7 +342,7 @@ def _flat_destination(root: Path, fleet: str) -> Path:
     if observed not in (None, flat):
         raise CommandFailure("conflict", f"conflict: fleet {fleet} is already declared nested at {observed}; "
                              "no flat declaration written",
-                             hint=f"edit {observed / 'fleet.yaml'} in place, review the authored changes, then use host update apply")
+                             hint=f"edit {observed / 'fleet.yaml'} in place, then run {APPLY_SETTINGS}")
     return flat / "fleet.yaml"
 
 
@@ -331,8 +390,21 @@ def _restore_config(destination: Path, written: bytes, prior: bytes | None, crea
         return "restore_failed"
 
 
+def _unit_folder() -> Path:
+    """The one folder where keepalive looks for a bot's unit. It does not follow XDG_CONFIG_HOME, so setup does not."""
+    return Path.home() / ("Library/LaunchAgents" if sys.platform == "darwin" else ".config/systemd/user")
+
+
+def _refuse_unread_unit_folder(directory: Path) -> None:
+    """systemd lists `user.control` ahead of every other folder for user units, but keepalive never looks there."""
+    if directory.name == "user.control":
+        raise CommandFailure("invalid_argument", f"invalid argument: keepalive never looks for bots in {directory}; "
+                             f"the install directory is {_unit_folder()}")
+
+
 def _fleet_setup(args) -> CommandOutput:
-    from ..git_update import UpdateError, UpdateStore, _prepare_update_locked, apply_or_continue
+    from ..git_update import (UpdateError, UpdateStore, _legacy_record, _prepare_update_locked, _refusal_detail,
+                              apply_or_continue)
     from ..resources import get_resources
     from .operator_context import require_operator_context
 
@@ -340,6 +412,7 @@ def _fleet_setup(args) -> CommandOutput:
     require_operator_context()
     if not getattr(args, "install_directory", None):
         raise CommandFailure("invalid_argument", "invalid argument: --install-directory is required")
+    _refuse_unread_unit_folder(Path(args.install_directory))
     if args.seed or not args.fleet or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.fleet):
         raise CommandFailure("invalid_argument", "invalid argument: fleet setup requires one exact --fleet name")
     package = get_resources()
@@ -348,7 +421,7 @@ def _fleet_setup(args) -> CommandOutput:
         raise CommandFailure("release_mismatch", "fleet setup requires this data root's managed Git CLI")
     hint = "inspect the original operation with host update status; resume it with host update continue"
     declaration = "unchanged"
-    prepared_request = None
+    prepared_request, why = None, ""
     try:
         # Serialize declaration authoring with update preparation. An original
         # pending operation must never be retargeted by reading new setup input.
@@ -367,7 +440,7 @@ def _fleet_setup(args) -> CommandOutput:
                 if template == "local-project":
                     _local_project(project, forbidden=forbidden)
                 project_new = getattr(args, "project_new", None)
-                if template == "project-team":
+                if template in PROJECT_TEAMS:
                     new_project = _local_project(str(_new_project_path(project_new)), forbidden=forbidden,
                                                  present=False)
                 content = _template_config(template, args.fleet, getattr(args, "repository", None), getattr(args, "goal", None),
@@ -383,7 +456,7 @@ def _fleet_setup(args) -> CommandOutput:
             destination = _flat_destination(root, args.fleet)
             if template is not None and os.path.lexists(destination.parent / "projects.yaml"):
                 raise CommandFailure("conflict", "template target has an existing project declaration; use authored --config")
-            if template == "project-team":
+            if template in PROJECT_TEAMS:
                 # Before the declaration: its bots clone this repository at their first start.
                 project_state = _start_project(new_project, project_new)
             changed, prior, created = _copy_config(content, destination, replace=args.replace_config)
@@ -392,12 +465,13 @@ def _fleet_setup(args) -> CommandOutput:
                 record = _prepare_update_locked(store, target=package.source_revision,
                     initialization={"directory": str(Path(args.install_directory).expanduser()),
                                     "manifests": [str(destination)]}, prepare_only=True)
-            except BaseException:
+            except BaseException as exc:
                 # This was a fresh operation. Recover its record, or roll back
                 # this run's write, before releasing the original lock.
                 retained = store.load()
                 if retained is not None:
                     prepared_request = retained["request_id"]
+                    why = _refusal_detail(store, exc)
                 elif changed:
                     declaration = _restore_config(destination, content, prior, created)
                 raise
@@ -409,15 +483,16 @@ def _fleet_setup(args) -> CommandOutput:
         if isinstance(exc, CommandFailure):
             raise
         if isinstance(exc, (UpdateError, OSError, ValueError, RuntimeError)):
-            raise CommandFailure("conflict", "first fleet preparation refused; retained state requires inspection",
+            raise CommandFailure("conflict", "first fleet preparation refused" + (
+                                     f": {why}" if why else "; retained state requires inspection"),
                                  data={"config_declaration": declaration,
                                        **({"request_id": prepared_request} if prepared_request else {})}, hint=hint) from exc
         raise
     record = result["update"]
     prepared = getattr(args, "plan_only", False)
     project = ({"project": {"name": project_new, "path": str(new_project), "state": project_state}}
-               if template == "project-team" else {})
-    return CommandOutput({**result, "fleet": args.fleet, "config": str(destination),
+               if template in PROJECT_TEAMS else {})
+    return CommandOutput({**result, "update": _legacy_record(record), "fleet": args.fleet, "config": str(destination),
                           "config_copied": changed, "source_revision": record["target"],
                           "config_fingerprint": record["config_fingerprint"], **project}, None,
                          (("First fleet prepared; resume with host update continue." if prepared else

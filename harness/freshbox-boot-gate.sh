@@ -21,8 +21,9 @@
 #     are seeded, so a clean headless completion is attributable to the composed
 #     project-tier settings.local.json flags — not start-bot's user-tier jq hack.
 #   - Seeding is factored into seed_auth_and_trust() — the Tier-B seam #645 owns
-#     and productionizes ("one harness, two assertion packs"); this file owns the
-#     composed-perms assertions + boot wiring.
+#     and productionizes ("one harness, two assertion packs"). This driver owns
+#     composition, seeding, both boots, and the tally. freshbox_boot_gate.py
+#     checks the composed settings and the captured streams.
 #
 # Gated job, not a per-PR blocker (Risk R4): owner branden; cadence = composer /
 # library PRs + nightly once #645 wires auth into CI. Deps: claude binary, jq,
@@ -75,29 +76,17 @@ trap cleanup EXIT
 
 pass=0
 fail=0
-check_no_match() {  # check_no_match "<desc>" <file> <grep-ERE> ; passes iff the pattern is ABSENT
-  if grep -qiE "$3" "$2" 2>/dev/null; then harness_check "$1" "no"; else harness_check "$1" "yes"; fi
-}
-json_lines() {  # keep only JSONL objects; drop the non-JSON advisory/banner prose
-  # claude -p prints e.g. "Ignoring N permissions.allow entries ... not trusted" as
-  # a bare text line — feeding that to jq is a hard parse error (rc 4), which would
-  # false-read as "no result". Every stream-json record is an object starting with {.
-  grep '^{' "$1" 2>/dev/null
-}
-# These capture jq OUTPUT and test it, rather than relying on `jq -e`'s exit code:
-# over a JSONL stream `-e` reflects only the last input, so a match on a non-final
-# record (e.g. a mid-stream tool_use, with the result line last) mis-reads as absent.
-reached_clean_result() {  # rc 0 iff the result record is non-error
-  [ "$(json_lines "$1" | jq -rc 'select(.type=="result") | .is_error' 2>/dev/null | tail -1)" = "false" ]
-}
-result_has_sentinel() {  # rc 0 iff the final result text carries the probe token
-  json_lines "$1" | jq -rc 'select(.type=="result") | .result // ""' 2>/dev/null |
-    grep -qF "$SENTINEL"
-}
-bash_tool_used() {  # rc 0 iff the transcript contains a Bash tool_use (a gated, non-base tool)
-  [ -n "$(json_lines "$1" |
-    jq -rc 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use" and .name=="Bash") | .name' \
-      2>/dev/null)" ]
+# Keep the shared harness_check tally. Capture the complete check set first so
+# a reader error stops the gate instead of silently dropping rows in a pipeline.
+freshbox_checks() {
+  local checks verdict label
+  checks="$(python3 "$SRC_ROOT/harness/freshbox_boot_gate.py" "$@")"
+  while IFS=$'\t' read -r verdict label; do
+    case "$verdict" in
+      yes|no) harness_check "$label" "$verdict" ;;
+      *) printf 'ERROR: missing or invalid freshbox checks\n' >&2; return 1 ;;
+    esac
+  done <<< "$checks"
 }
 
 # --- compose a scoped freshbox bot into the isolated root ---------------------
@@ -174,43 +163,8 @@ printf '%s\n' "$SENTINEL" > "$BOT_DIR/probe.txt"
 seed_claude_auth_and_trust "$CONFIG_DIR" "$BOT_DIR" "$CLAUDE_BIN" "$HOST_CREDS" \
   || { printf 'SKIP: %s cannot run (the reason is above)\n' "$CLAUDE_BIN"; exit 2; }
 
-# skip-flag isolation (rajan/#648): prove NO user-tier settings.json skip-flags
-# exist, so a clean completion below is attributable to the composed
-# project-tier settings.local.json flags — not start-bot's user-tier jq hack.
-harness_check "composed settings.local.json carries the skip-flags" \
-  "$(jq -e '.skipAutoPermissionPrompt==true and .skipDangerousModePermissionPrompt==true' "$SETTINGS" >/dev/null 2>&1 && echo yes || echo no)"
-harness_check "no user-tier settings.json skip-flags seeded (isolates the project-tier flags)" \
-  "$([ ! -f "$CONFIG_DIR/settings.json" ] && echo yes || echo no)"
-
-# --- L2: the composed session-loop wiring (static — proves composition) -------
-# The vault-wired bot must carry the three engine hooks + the four narrow verb
-# grants, and — the ratified BLOCKER — NO Bash(claudron *) wildcard and no
-# promote grant, so it cannot self-promote (curation stays human-gated).
-loop_cmds="$(jq -r '[.hooks.SessionStart[]?.hooks[]?.command,
-                     .hooks.PreCompact[]?.hooks[]?.command,
-                     .hooks.SessionEnd[]?.hooks[]?.command] | join(" ")' "$SETTINGS")"
-has_all_hooks="yes"
-for suffix in 'hook session-start' 'hook pre-compact' 'hook session-end'; do
-  printf '%s' "$loop_cmds" | grep -qF "$suffix" || has_all_hooks="no"
-done
-harness_check "composed settings carry the three claudron session-loop hooks" "$has_all_hooks"
-
-allow_json="$(jq -c '.permissions.allow // []' "$SETTINGS")"
-grants_ok="yes"
-for verb in lookup recall capture status; do
-  printf '%s' "$allow_json" | jq -e --arg g "Bash(claudron $verb *)" \
-    'any(.[]; . == $g)' >/dev/null 2>&1 || grants_ok="no"
-done
-harness_check "composed settings carry the four narrow claudron verb grants" "$grants_ok"
-
-check_no_match "no Bash(claudron *) wildcard in composed settings" \
-  "$SETTINGS" 'Bash\(claudron \*\)'
-promote_denied="yes"
-printf '%s' "$allow_json" | jq -e \
-  'any(.[]; . == "Bash" or . == "Bash(claudron *)" or (tostring | test("claudron +promote")))' \
-  >/dev/null 2>&1 && promote_denied="no"
-harness_check "vault-wired bot cannot run claudron promote (no promote grant, no wildcard)" \
-  "$promote_denied"
+# Check the project and user tiers before either boot can change them.
+freshbox_checks settings "$SETTINGS" "$CONFIG_DIR/settings.json"
 
 # --- boot: claude -p on the fresh, seeded, composed config --------------------
 # The prompt has the bot retrieve a token from a non-auto-loaded file via a
@@ -233,71 +187,11 @@ boot() {  # boot <config_dir> <out_file>
       > "$2" 2>&1 ) || return $?
 }
 
-# Claude Code logs this on an UNTRUSTED workspace and drops every composed
-# settings.local.json allow — the deterministic signal that the trust seed is
-# load-bearing (documentation/decisions/permissions-model.md).
-ADVISORY_RE='has not been trusted|Ignoring [0-9]+ permissions'
-
 printf 'booting on the fresh CONFIG_DIR ...\n'
 boot_rc=0
 boot "$CONFIG_DIR" "$TRANSCRIPT" || boot_rc=$?
-
-clean_result="no"; reached_clean_result "$TRANSCRIPT" && clean_result="yes"
-harness_check "reaches a clean (non-error) result on the fresh CONFIG_DIR (rc=$boot_rc, no hang within ${BOOT_TIMEOUT}s)" "$clean_result"
-
-# The whole composed settings.local.json (allows AND skip-flags) is HONORED — no
-# untrusted-workspace advisory. This is what proves the trust seed took: an
-# untrusted workspace drops the entire file, so no-advisory == composed config
-# active. (Directly answers #648/rajan: the settings.local.json skip-flags take
-# effect only on a trusted workspace, which the seed provides.)
-check_no_match "composed settings.local.json honored — no untrusted-workspace advisory (allows + skip-flags active)" \
-  "$TRANSCRIPT" "$ADVISORY_RE"
-
-# The bot fired a tool and returned the token from a non-auto-loaded file → it
-# operates end-to-end on the fresh CONFIG_DIR (not a no-op boot).
-tool_worked="no"
-if bash_tool_used "$TRANSCRIPT" && result_has_sentinel "$TRANSCRIPT"; then tool_worked="yes"; fi
-harness_check "the bot ran a tool and returned the probe token (operates end-to-end on the fresh config)" "$tool_worked"
-
-# L2: the SessionStart hook injected the recall brief. CONVENTIONS is the
-# always-loaded layer, so its sentinel surfacing in the model's reply proves the
-# brief reached the session — not merely that the hook entry is registered.
-brief_injected="no"
-if json_lines "$TRANSCRIPT" | jq -rc 'select(.type=="result") | .result // ""' 2>/dev/null | grep -qF "$RECALL_SENTINEL"; then
-  brief_injected="yes"
-fi
-harness_check "SessionStart injected the recall brief (CONVENTIONS sentinel observed in the reply)" "$brief_injected"
-
-# auth wall / onboarding wizard would appear if a seed were missing.
-check_no_match "no auth wall (credential drop authenticated the fresh dir)" \
-  "$TRANSCRIPT" 'not logged in|please run /login|invalid api key'
-check_no_match "no onboarding/trust wizard (trust seed cleared it)" \
-  "$TRANSCRIPT" 'choose the text style|hasTrustDialog|do you trust this folder'
-
-# no permission prompt / missing-perm — the skip-flag no-hang claim, empirically.
-# Anchored to structured tool_result denials (json_lines drops the advisory prose).
-perm_blocked="no"
-if json_lines "$TRANSCRIPT" | jq -rc 'select(.type=="user") | .message.content[]? | select(.type=="tool_result" and .is_error==true) | (.content | tostring)' 2>/dev/null | grep -qiE 'permission|not allowed|requires approval|denied'; then
-  perm_blocked="yes"
-fi
-harness_check "zero permission prompts / missing-perm failures (skip-flags + allow-list held)" \
-  "$([ "$perm_blocked" = no ] && echo yes || echo no)"
-
-# --- transcript tool-set ⊆ composed allow-list --------------------------------
-used_tools=()
-while IFS= read -r t; do
-  [ -n "$t" ] && used_tools+=("$t")
-done < <(json_lines "$TRANSCRIPT" | jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | .name' 2>/dev/null | sort -u)
-allow_json="$(jq -c '.permissions.allow // []' "$SETTINGS")"
-covered="yes"; uncovered=""
-for t in "${used_tools[@]:-}"; do
-  [ -z "$t" ] && continue
-  # covered if the allow-list has the bare tool name or any "<Tool>(...)" scope.
-  if ! printf '%s' "$allow_json" | jq -e --arg t "$t" 'any(.[]; . == $t or startswith($t + "("))' >/dev/null 2>&1; then
-    covered="no"; uncovered="$uncovered $t"
-  fi
-done
-harness_check "transcript tool-set ⊆ composed allow-list (used:${used_tools[*]:-none}${uncovered:+ uncovered:$uncovered})" "$covered"
+freshbox_checks transcript "$SETTINGS" "$TRANSCRIPT" "$boot_rc" "$BOOT_TIMEOUT" \
+  "$SENTINEL" "$RECALL_SENTINEL"
 
 # --- teeth: strip the trust seed → the whole composed settings.local.json inert -
 # The REAL functional divergence (not a jq artifact): with the trust key stripped,
@@ -313,14 +207,7 @@ MUT_OUT="$ROOT/boot-notrust.jsonl"
 mkdir -p "$MUT_DIR"
 seed_claude_auth "$MUT_DIR" "$HOST_CREDS"  # auth seeded, trust NOT seeded (no .claude.json).
 boot "$MUT_DIR" "$MUT_OUT" || true
-notrust_advisory="no"; grep -qiE "$ADVISORY_RE" "$MUT_OUT" 2>/dev/null && notrust_advisory="yes"
-seeded_advisory="no"; grep -qiE "$ADVISORY_RE" "$TRANSCRIPT" 2>/dev/null && seeded_advisory="yes"
-# teeth pass = the composed config is honored ONLY with the seed: the no-trust boot
-# logs the untrusted advisory (composed settings dropped) that the seeded one does
-# not. Mutation-tested (seed both → no divergence → this goes RED).
-teeth="no"
-if [ "$notrust_advisory" = yes ] && [ "$seeded_advisory" = no ]; then teeth="yes"; fi
-harness_check "trust-seed teeth: no-trust boot drops the whole composed settings.local.json (untrusted advisory present only without the seed)" "$teeth"
+freshbox_checks trust "$TRANSCRIPT" "$MUT_OUT"
 
 # --- verdict ------------------------------------------------------------------
 printf '\nfreshbox-boot-gate: %d passed, %d failed\n' "$pass" "$fail"

@@ -10,6 +10,8 @@ updated: 2026-07-06
 
 # Codify the Rolling Code-Audit Sweep — Implementation Plan
 
+> **Status, audited 2026-12-22: IN PROGRESS.** The sweep shipped in [#408](https://github.com/Claudfather/Claudlobby/pull/408), so the line below calling the decision forks open is out of date. Not built: the Phase 6 removal of the old skills (`library/skills/sweep/` and `sweep-personal/` still exist, and `fleet.yaml.example` still lists `sweep`), and the sweep step in the Pi setup runbook.
+
 ## Implementation Status
 
 *Updated 2026-07-06.* **Shipped in PR #408** (commit `e1f754a`, "feat(sweep): rolling code-audit sweep as opt-in claudlobby feature"): Phases 1–5 and nearly all of Phase 7 are complete and live — `SweepConfig` (`claudlobby/config.py`), the `_write_timer_units` compositor consolidation, `_validate_sweep` (`claudlobby/validator.py`), the `lib/code-audit-sweep.sh` selector, the `library/skills/code-audit-sweep/SKILL.md` real skill, cross-platform installers, the observability event vocabulary, and a 321-line test suite (`tests/test_code_audit_sweep.py`) all exist and match this plan's spec closely. Every Decision Fork (F1–F6) was resolved by adopting its Lean (a) option in the shipped code — no formal `[FORK-LOCK]` PR-comment ratification is visible in the git-visible repo, but the decisions were made and shipped, so the banner immediately below is stale/historical (kept for the record of what was proposed).

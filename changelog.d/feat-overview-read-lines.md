@@ -1,0 +1,3 @@
+### Changed — the overview reads say projects, bots and the install in words
+
+Without `--json`, a line of `claudlobby project list` now has the key, the title or folder, the repositories and what work closes on, and a team with no project says so. `project show` adds the mission file, where the project comes from, its folder and a git project's origin. `fleet show` has the mission on one line, `context show` says whether the install is managed, and `bot show` and `bot capabilities` give the bot's role and mission. The release line is gone from these reads, and a last line names what changed since the bots' files were written. The output of `--json` is unchanged.

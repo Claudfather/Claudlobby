@@ -1,0 +1,5 @@
+# git tidies up in the background after a commit or a push, and its files come and go while a test compares a folder.
+[maintenance]
+	auto = false
+[gc]
+	auto = 0

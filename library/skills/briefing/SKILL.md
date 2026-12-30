@@ -51,7 +51,7 @@ Section vocabulary — what each renders (drawing from whichever equipped source
 
 ## Data sources
 
-Pull **only** the sources named in `BRIEFING_SOURCES`, and **only** those whose integration is actually equipped on this bot. Each source is an equipped integration / MCP server — e.g. `github`, `gmail`, `google-calendar`, `notion`, `slack` — named as it appears in the bot's `integrations`/`mcp` config. What each provides is self-evident from its name; the section vocabulary above defines how that data is grouped for display.
+Pull **only** the sources named in `BRIEFING_SOURCES`, and **only** those whose integration is actually equipped on this bot. Each source is an equipped integration / MCP server — e.g. `github`, `gmail`, `google-calendar`, `notion`, `slack` — named as it appears in the bot's `connectors:` list. What each provides is self-evident from its name; the section vocabulary above defines how that data is grouped for display.
 
 **Skip-if-absent.** If a listed source's integration isn't reachable on this bot (its MCP server isn't equipped), skip it silently in the body and name it in **one footer line**: `(skipped: <sources> — not equipped)`. Never fabricate a section for a source you couldn't reach.
 
@@ -61,7 +61,7 @@ Delivered to a phone via Telegram — optimize for a glance:
 
 - **Lead with what needs attention.** The first line is the single most important thing (an overdue item, a failing check, a calendar conflict). If nothing needs attention, say so in one line.
 - **Tight sections.** One short header per section, 1–5 bullets, no paragraph over ~40 words. Drop an empty section entirely rather than printing "nothing."
-- **Plain text.** Do **not** pass `parseMode` — send plain per the `telegram-formatting` protocol.
+- **Plain text.** Do **not** pass `format` — send plain per the `telegram-formatting` protocol.
 - **Scannable order:** attention-needing first, then time-bound (calendar), then FYI. End with the skip footer if any source was absent.
 
 Deliver through the bot's normal Telegram reply path.

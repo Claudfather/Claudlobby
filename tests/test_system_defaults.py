@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shlex
 from pathlib import Path
 from textwrap import dedent
@@ -548,7 +549,7 @@ class TestComposeFleetTimers:
 
     def test_timer_units_carry_telegram_group_chat_id(self, tmp_path):
         """Fleet timers carry the fleet Telegram group, so a scheduled job's
-        alert (creds-check's, say) goes to the fleet chat from its minimal
+        alert goes to the fleet chat from its minimal
         scheduler env (#542). Both the systemd .service and launchd .plist."""
         from claudlobby.composer import compose_fleet_timers
 
@@ -741,7 +742,7 @@ class TestComposeFleetTimers:
 
         timers_dir = compose_fleet_timers(fleet, paths, _default_merged())
 
-        timer = timers_dir / "com.test.creds-check.timer"
+        timer = timers_dir / "com.test.reload-fleet.timer"
         assert timer.is_file()
         timer_text = timer.read_text()
         assert "OnCalendar=" in timer_text
@@ -749,8 +750,26 @@ class TestComposeFleetTimers:
         assert "OnActiveSec" not in timer_text and "OnUnitActiveSec" not in timer_text
 
         # A daily timer (no weekday in its OnCalendar) gets no launchd Weekday.
-        plist_text = (timers_dir / "com.test.creds-check.plist").read_text()
+        plist_text = (timers_dir / "com.test.reload-fleet.plist").read_text()
         assert "<key>Weekday</key>" not in plist_text
+
+    def test_key_check_runs_the_cli_every_hour_in_its_slot(self, tmp_path):
+        """The key check is the CLI's private tick, hourly, at a second of its
+        own in the fleet's band, with no random delay (#3400)."""
+        from claudlobby.composer import compose_fleet_timers
+
+        paths = self._paths(tmp_path)
+        fleet = FleetConfig(manager="lead", bots={"lead": BotConfig(bot_id="lead", name="lead", expertise=[])}, name="test-fleet", service_prefix="com.test")
+        timers_dir = compose_fleet_timers(fleet, paths, _default_merged())
+
+        svc = (timers_dir / "com.test.creds-check.service").read_text()
+        command = shlex.split(next(line.removeprefix("ExecStart=") for line in svc.splitlines()
+                                   if line.startswith("ExecStart=")))
+        assert command[-2:] == ["_creds-check-tick", "test-fleet"]
+        assert not (paths.package.runtime_native / "creds-check.sh").exists()
+        timer = (timers_dir / "com.test.creds-check.timer").read_text()
+        assert "RandomizedDelaySec" not in timer
+        assert "OnCalendar=*-*-* *:25:" in timer
 
     def test_all_default_timers_generated(self, tmp_path):
         from claudlobby.composer import compose_fleet_timers
@@ -769,6 +788,7 @@ class TestComposeFleetTimers:
             "log-rotation",
             "creds-check",
             "reload-fleet",
+            "connector-copies",
             "weekly-worker-restart",
         ]:
             assert (timers_dir / f"com.test.{name}.service").is_file()
@@ -882,6 +902,7 @@ _ALL_JOB_NAMES = {
     "log-rotation",
     "creds-check",
     "reload-fleet",
+    "connector-copies",
     "weekly-worker-restart",
     "data-sweep",
     "task-recheck",
@@ -916,7 +937,7 @@ class TestSystemYamlStructure:
             assert name in d["jobs"], f"{name} missing from defaults.jobs"
 
     # host.jobs are host-global singletons, enrolled once by setup-system under
-    # a fixed claudlobby-<name> identity, all daily/persistent with 10-min
+    # a fixed claudlobby-<name> identity, the daily ones persistent with 10-min
     # jitter. claude-update stages the Claude binary (semantics of the retired
     # self-generating installer); notify-behind is the F5 source-currency nudge
     # (read-only — the auto-pull is a decoupled opt-in follow-up).
@@ -925,7 +946,6 @@ class TestSystemYamlStructure:
         [
             ("claude-update", "update-claude-code.sh", "*-*-* 04:00:00"),
             ("notify-behind", "notify-behind.sh", "*-*-* 08:00:00"),
-            ("disk-monitor", "disk-monitor.sh", "*-*-* 05:00:00"),
             ("fleet-memory-check", "fleet-memory-check.sh", "*-*-* 05:30:00"),
             (
                 "orphan-browser-reaper",
@@ -1154,7 +1174,6 @@ class TestComposeHostTimers:
         [
             ("claude-update", "update-claude-code.sh", "*-*-* 04:00:00"),
             ("notify-behind", "notify-behind.sh", "*-*-* 08:00:00"),
-            ("disk-monitor", "disk-monitor.sh", "*-*-* 05:00:00"),
             ("fleet-memory-check", "fleet-memory-check.sh", "*-*-* 05:30:00"),
             (
                 "orphan-browser-reaper",
@@ -1235,7 +1254,8 @@ class TestComposeHostTimers:
     def test_fleet_units_knobs_match_declarations(self, tmp_path):
         # Guard: persistent/randomized_delay appear in a fleet unit IFF the
         # job declares them — undeclared jobs must not silently grow host
-        # knobs, and declared ones (creds-check jitter) must not lose them.
+        # knobs, and a declared one must not lose them (no fleet job declares
+        # one today; the host jobs do).
         from claudlobby.composer import compose_fleet_timers
 
         paths = self._paths(tmp_path)
@@ -1728,6 +1748,16 @@ fleet:
         interval_jobs = {n: j for n, j in jobs.items() if "interval" in j or "interval_from" in j}
         assert interval_jobs
         assert {n for n, j in interval_jobs.items() if "startup_delay" not in j} == set()
+
+    def test_a_packaged_schedule_names_one_time_of_day(self):
+        """A job that repeats within a day takes `interval`: from a `schedule` launchd
+        gets one HH:MM and at most one weekday, so there it would run once a day."""
+        data = _load_system_defaults()
+        schedules = {n: j["schedule"] for jobs in (data["host"]["jobs"], data["defaults"]["jobs"])
+                     for n, j in jobs.items() if "schedule" in j}
+        assert schedules
+        one = r"((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\*-\*-\* \d\d:\d\d:00"
+        assert {n: s for n, s in schedules.items() if not re.fullmatch(one, s)} == {}
 
     def test_the_frequent_fleet_producers_sit_in_separate_slots_of_the_minute(self):
         # Where a job keeps the interval form (a fleet sets an interval that does not

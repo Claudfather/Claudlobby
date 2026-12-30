@@ -18,8 +18,8 @@ limit until the reset, then resumes the bot once (keepalive.sh, KEEPALIVE_LIMIT_
         One line, tab-separated:  STATE  RESET_EPOCH  POINTER  NATIVE  LIMIT  RESET_TEXT
         STATE    none     no usage limit holds the pane now
                  limit    a usage limit holds it, and the input box is up
-                 menu     the usage-limit menu is up ("What do you want to do?" with the
-                          exact option "Stop and wait for limit to reset")
+                 menu     the usage-limit menu is up ("What do you want to do?" with one
+                          of the two exact wait options, WAIT_LABELS)
                  modal    a usage limit holds it under some other menu or dialog: no keys
         RESET_EPOCH  the printed reset minute as epoch seconds, or - when the text names none
         POINTER  menu only: wait when the menu's pointer is on the wait option, other when
@@ -63,7 +63,11 @@ except ImportError:  # pragma: no cover - Python < 3.9: no zone database, no par
 # the hit. More slack reads a reset just under 24 hours ahead as the same minute
 # today, already past: a day early.
 SLACK_S = 60
-WAIT_LABEL = "Stop and wait for limit to reset"
+# The option that only waits, word for word: in the usage-limit menu, and in the
+# one at a monthly spend limit (#2339). Every other row of either changes the
+# plan, the model, the credits or the spend limit, so a label counts only when it
+# is equal to one of these.
+WAIT_LABELS = ("Stop and wait for limit to reset", "Wait for limit to reset")
 MENU_TITLE = "What do you want to do?"
 _MONTHS = {
     m: i + 1
@@ -175,8 +179,8 @@ def _is_rule(line):
 # releases and from the server: 2.1.296 can add "Press ⏎ to continue after
 # reset", and its continue notices are server copy. The #996 reader took any
 # line it did not know for moving on, and every production stop read IDLE. A
-# turn that ended normally since the stop has removed the hook's record
-# (usage-limit-hook.sh, on Stop), which keepalive asks before this reader.
+# turn that newer input started and that ended normally has removed the hook's
+# record (usage-limit-hook.sh, on Stop), which keepalive asks before this reader.
 _PROMPT_RE = re.compile(r"^❯\s*\S")
 _RESUMED_NOTICE_RE = re.compile(r"^\S Usage limit available again")
 _NATIVE_RE = re.compile(r"[Cc]ontinuing (automatically|shortly)")
@@ -238,10 +242,10 @@ def read_pane(text, anchor, tz_name=None):
             _OPTION_NUM_RE.sub("", _POINTER_RE.sub("", l).strip()).strip()
             for l in options
         ]
-        if WAIT_LABEL not in labels:
+        if not any(label in WAIT_LABELS for label in labels):
             return ("modal", epoch, "-", native, name, reset)
         pointed = [k for k, l in enumerate(options) if _POINTER_RE.match(l)]
-        pointer = "wait" if pointed and labels[pointed[0]] == WAIT_LABEL else "other"
+        pointer = "wait" if pointed and labels[pointed[0]] in WAIT_LABELS else "other"
         return ("menu", epoch, pointer, native, name, reset)
     # The input box: a rule with the prompt glyph on the line under it. A menu
     # draws its pointer under a blank line, never under a rule.

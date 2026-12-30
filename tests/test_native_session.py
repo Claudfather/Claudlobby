@@ -19,6 +19,7 @@ import pytest
 
 from claudlobby import bot_operations, native_session as native
 from claudlobby.isolation import transcript_slug
+from tests.plane_setup import initialize_plane
 
 
 SID = "00000000-0000-4000-8000-000000000001"
@@ -138,9 +139,13 @@ def test_exact_session_continues_despite_newer_decoy_and_requires_matching_captu
     assert all(args[3:] != ("", "start") for _, args in b.adapter.calls)
 
 
-def test_clear_rotates_identity_only_inside_the_recorded_process(bound):
+@pytest.mark.parametrize("source", ["clear", "resume", "fork"])
+def test_clear_resume_or_fork_rotates_identity_only_inside_the_recorded_process(bound, source):
+    # An in-pane /clear, /resume or fork changes the conversation on screen. The
+    # receipt follows it, so the next plain restart continues that one (#2697).
     b = bound
-    payload = session_start(b.bot, b.account, OTHER, source="clear")
+    payload = session_start(b.bot, b.account, OTHER, source=source)
+    Path(payload["transcript_path"]).write_bytes(b"the conversation now on screen\n")
     native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, payload, caller=123)
     assert native.read(b.bot)["session_id"] == OTHER
     assert b.adapter.calls[-1][1][-1] == "123"
@@ -148,8 +153,21 @@ def test_clear_rotates_identity_only_inside_the_recorded_process(bound):
     b.adapter.pid += 1
     with pytest.raises(native.NativeSessionError, match="recorded native process"):
         native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter,
-                       session_start(b.bot, b.account, SID, source="clear"), caller=123)
+                       session_start(b.bot, b.account, SID, source=source), caller=123)
     assert (b.bot / "data" / native.NAME).read_bytes() == before
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", OTHER)
+
+
+@pytest.mark.parametrize("source", ["compact", "startup"])
+def test_a_compaction_or_startup_never_changes_the_recorded_identity(bound, source):
+    b = bound
+    payload = session_start(b.bot, b.account, OTHER, source=source)
+    Path(payload["transcript_path"]).write_bytes(b"another conversation\n")
+    before = (b.bot / "data" / native.NAME).read_bytes()
+    with pytest.raises(native.NativeSessionError, match="recorded native process"):
+        native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, payload, caller=123)
+    assert (b.bot / "data" / native.NAME).read_bytes() == before
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", b.receipt["session_id"])
 
 
 def test_headless_or_foreign_hook_cannot_replace_retained_identity(bound):
@@ -191,18 +209,24 @@ def test_session_working_below_the_bot_directory_is_captured_and_resumed(bound, 
 
 
 @pytest.mark.parametrize("where", ["parent", "another bot", "name-prefix sibling", "unrelated",
-                                   "dot-dot escape", "symlink out", "relative", "missing", "nul byte"])
-def test_session_outside_the_bot_directory_is_refused_before_observation(bound, tmp_path, where):
+                                   "dot-dot escape", "symlink out", "relative", "missing", "nul byte",
+                                   "dot-dot inside", "symlink inside"])
+def test_session_outside_or_redirected_in_the_bot_directory_is_refused_before_observation(bound, tmp_path, where):
+    # The bot directory or one below it, named without redirection: a `..` or a
+    # symlink is refused even where it stays inside (#2697).
     b = bound
     elsewhere, another = tmp_path / "elsewhere", b.bot.parent / "another-bot"
-    for directory in (elsewhere, another, b.bot / "projects", Path(str(b.bot) + "-two")):
+    for directory in (elsewhere, another, b.bot / "projects", Path(str(b.bot) + "-two"), b.bot / "memory"):
         directory.mkdir(exist_ok=True)
     (b.bot / "projects" / "link").symlink_to(elsewhere, target_is_directory=True)
+    (b.bot / "projects" / "inner").symlink_to(b.bot / "memory", target_is_directory=True)
     cwd = {"parent": str(b.bot.parent), "another bot": str(another),
            "name-prefix sibling": str(b.bot) + "-two", "unrelated": str(elsewhere),
            "dot-dot escape": str(b.bot / "projects" / ".." / ".." / "another-bot"),
            "symlink out": str(b.bot / "projects" / "link"), "relative": "projects",
-           "missing": None, "nul byte": str(b.bot / "projects") + "\0"}[where]
+           "missing": None, "nul byte": str(b.bot / "projects") + "\0",
+           "dot-dot inside": str(b.bot / "projects" / ".." / "memory"),
+           "symlink inside": str(b.bot / "projects" / "inner")}[where]
     payload = {**session_start(b.bot, b.account, b.receipt["session_id"], source="compact"), "cwd": cwd}
     if cwd is None:
         del payload["cwd"]
@@ -211,6 +235,92 @@ def test_session_outside_the_bot_directory_is_refused_before_observation(bound, 
         native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, payload, caller=123)
     assert (b.bot / "data" / native.NAME).read_bytes() == before
     assert len(b.adapter.calls) == calls
+
+
+def _named_context():
+    return SimpleNamespace(paths=object(), fleet=SimpleNamespace(name="example"), bot_id="worker")
+
+
+def _capture_entry(b, monkeypatch, payload, *, context):
+    """The composed SessionStart hook's `_native-session capture`, through the private CLI entry."""
+    import io
+    import sys
+    from claudlobby import resources, supervision_inventory
+    monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
+    monkeypatch.setattr(native, "_context", context)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    args = SimpleNamespace(root=b.bot.parent, directory=b.bot, label=b.label, tmpdir=b.tmpdir, action="capture")
+    return native.entry(args)
+
+
+def _refusals(root):
+    from tests.plane_fixtures import ro
+    with ro(root) as conn:
+        return [{**dict(row), "detail": json.loads(row["detail"])} for row in conn.execute(
+            "SELECT severity, emitter, subject_kind, subject_alias, detail FROM events"
+            " WHERE kind = 'system' AND event = 'native_capture_refused'")]
+
+
+def test_a_refused_capture_is_recorded_for_its_bot_not_only_shown_on_the_pane(bound, monkeypatch, capsys):
+    b = bound
+    initialize_plane(b.bot.parent)
+    context = _named_context()
+    before = (b.bot / "data" / native.NAME).read_bytes()
+    b.adapter.pid += 1  # a SessionStart from another process than the recorded one
+    payload = session_start(b.bot, b.account, OTHER, source="clear")
+    assert _capture_entry(b, monkeypatch, payload, context=lambda *_: (context, b.account)) == 6
+    assert "does not belong to the recorded native process" in capsys.readouterr().err
+    assert (b.bot / "data" / native.NAME).read_bytes() == before
+    (row,) = _refusals(b.bot.parent)
+    assert (row["severity"], row["emitter"]) == ("notice", "native-session")
+    assert (row["subject_kind"], row["subject_alias"]) == ("actor", "bot:example/worker")
+    assert row["detail"]["data"] == {"label": b.label,
+                                     "reason": "SessionStart does not belong to the recorded native process"}
+    # A capture that binds records nothing.
+    b.adapter.pid -= 1
+    Path(payload["transcript_path"]).write_bytes(b"the conversation now on screen\n")
+    assert _capture_entry(b, monkeypatch, payload, context=lambda *_: (context, b.account)) == 0
+    assert len(_refusals(b.bot.parent)) == 1
+
+
+def test_a_capture_refused_before_its_bot_is_known_is_recorded_for_the_host(bound, monkeypatch, capsys):
+    b = bound
+    initialize_plane(b.bot.parent)
+
+    def unknown(*_):
+        raise native.NativeSessionError("native session target is not in committed configuration")
+    payload = session_start(b.bot, b.account, b.receipt["session_id"], source="compact")
+    assert _capture_entry(b, monkeypatch, payload, context=unknown) == 6
+    assert "not in committed configuration" in capsys.readouterr().err
+    (row,) = _refusals(b.bot.parent)
+    assert (row["severity"], row["subject_kind"]) == ("notice", "host")
+    assert row["detail"]["data"] == {"label": b.label,
+                                     "reason": "native session target is not in committed configuration"}
+
+
+def test_a_refusal_the_plane_cannot_take_says_so_on_the_pane(bound, monkeypatch, capsys):
+    b = bound  # no plane is initialized under this root
+    context = _named_context()
+    b.adapter.reject_caller = True
+    payload = session_start(b.bot, b.account, b.receipt["session_id"])
+    assert _capture_entry(b, monkeypatch, payload, context=lambda *_: (context, b.account)) == 6
+    err = capsys.readouterr().err
+    assert "native continuation unavailable: native process/session observation is unavailable" in err
+    assert "native_capture_refused not recorded: " in err
+
+
+def test_only_the_capture_records_a_refusal(bound, monkeypatch):
+    from claudlobby import resources, supervision_inventory
+    from claudlobby.plane import emit_api
+    b = bound
+    monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
+    monkeypatch.setattr(emit_api, "emit_batch", lambda *a, **k: pytest.fail("recorded a refusal"))
+    (b.bot / "data" / native.NAME).write_bytes(b"invalid receipt")
+    for action in ("confirm", "launch"):
+        args = SimpleNamespace(root=b.bot.parent, directory=b.bot, label=b.label, tmpdir=b.tmpdir, action=action)
+        assert native.entry(args) == 6
 
 
 @pytest.mark.parametrize("drift", ["account", "label", "tmpdir", "transcript"])
@@ -226,6 +336,41 @@ def test_continuation_refuses_binding_drift_without_overwriting_receipt(bound, d
                       b.tmpdir / "other" if drift == "tmpdir" else b.tmpdir,
                       b.account / "other" if drift == "account" else b.account)
     assert (b.bot / "data" / native.NAME).read_bytes() == before
+
+
+def _saved_with(b, field, other):
+    """A proof of the session, on disk too, in which one value of the transcript is another than the one it has now."""
+    proof = native.checkpoint(b.bot, b.label, b.tmpdir, b.adapter, operation_id="original")
+    image = {**proof["transcript"], field: other}
+    session = {**proof["session"], "checkpoint": image}
+    native._write(b.bot, session, expected=proof["session"])
+    return {**proof, "session": session, "transcript": image}
+
+
+# macOS gives a volume its device number when it mounts it: after a restart the same file can have another one (#3988).
+SAVED_WITH = pytest.mark.parametrize("field, other", [("device", 0), ("inode", 0), ("tail_sha256", "0" * 64)])
+
+
+@SAVED_WITH
+def test_a_stopped_session_is_the_same_one_although_its_device_number_changed(bound, field, other):
+    proof = _saved_with(bound, field, other)
+    if field == "device":
+        bot_operations.verify_checkpoint_after_stop(bound.bot, proof)
+    else:
+        with pytest.raises(native.NativeSessionError, match="differs from the original proof"):
+            bot_operations.verify_checkpoint_after_stop(bound.bot, proof)
+
+
+@SAVED_WITH
+def test_a_stopped_session_starts_again_although_its_device_number_changed(bound, field, other):
+    b = bound
+    proof = _saved_with(b, field, other)
+    if field == "device":
+        assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", b.receipt["session_id"])
+    else:
+        with pytest.raises(native.NativeSessionError, match="changed before continuation launch"):
+            native.launch(b.bot, b.label, b.tmpdir, b.account)
+        assert native.read(b.bot) == proof["session"]
 
 
 @pytest.mark.parametrize("mutation", ["prefix", "truncate", "replacement"])
@@ -639,6 +784,90 @@ def test_renew_lets_an_older_bot_without_a_receipt_start_fresh(older):
     assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("fresh", renewed["session_id"])
 
 
+def _start_cut_off(b, *, mark="4242\n"):
+    """A fresh start whose Claude came up and that ended before its first input: Claude Code
+    writes the transcript with that input, so there is none. The start's own mark is left."""
+    starting = b.bot.parent / "state/pane-send" / f"{b.label}--{b.bot.name}.starting"
+    starting.parent.mkdir(parents=True)
+    starting.write_text(mark)
+    native.renew(b.bot, b.label, b.tmpdir, b.account)
+    mode, sid = native.launch(b.bot, b.label, b.tmpdir, b.account)
+    assert mode == "fresh"
+    b.adapter.pid += 1
+    native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, session_start(b.bot, b.account, sid),
+                   caller=os.getpid())
+    receipt = native.read(b.bot)
+    assert receipt["process"] is not None and not Path(receipt["transcript"]).exists()
+    return receipt, starting
+
+
+@pytest.mark.parametrize("earlier_input", [False, True])
+@pytest.mark.parametrize("mark", ["4242\n", ""])
+def test_a_start_cut_off_before_its_first_input_begins_a_new_session(bound, mark, earlier_input):
+    """The mark counts by being there: a power cut can leave it empty."""
+    b = bound
+    cut, starting = _start_cut_off(b, mark=mark)
+    if earlier_input:  # what the session before was given
+        (b.bot / "data/.turn-input").touch()
+        os.utime(b.bot / "data/.turn-input", ns=(0, starting.stat().st_mtime_ns - 1))
+    mode, sid = native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting)
+    begun = native.read(b.bot)
+    assert mode == "fresh" and sid == begun["session_id"] != cut["session_id"]
+    assert begun["pending"] is True and begun["process"] is None and begun["checkpoint"] is None
+    assert native.predecessor(b.bot, sid) == b.receipt["session_id"]
+    # Cut off once more before Claude is up, the next start begins that same session.
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting) == ("fresh", sid)
+    b.adapter.pid += 1
+    native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, session_start(b.bot, b.account, sid),
+                   caller=os.getpid())
+    assert native.confirm(b.bot, expected=begun)["session_id"] == sid
+    assert starting.read_text() == mark
+
+
+@pytest.mark.parametrize("missing", ["mark", "no input since", "no checkpoint"])
+def test_a_session_without_a_transcript_is_refused_unless_its_start_was_cut_off(bound, missing):
+    b = bound
+    cut, starting = _start_cut_off(b)
+    if missing == "mark":  # every start that ends removes it
+        starting.unlink()
+    elif missing == "no input since":
+        (b.bot / "data/.turn-input").touch()
+        os.utime(b.bot / "data/.turn-input", ns=(0, starting.stat().st_mtime_ns + 1))
+    else:
+        image = {"device": 1, "inode": 1, "size": 1, "tail_sha256": "0" * 64}
+        native._write(b.bot, {**cut, "checkpoint": image}, expected=cut)
+    before = native._path(b.bot).read_bytes()
+    with pytest.raises(FileNotFoundError):
+        native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting)
+    assert native._path(b.bot).read_bytes() == before
+
+
+@pytest.mark.parametrize("captured", [True, False])
+def test_a_start_cut_off_after_something_went_in_continues_its_session(bound, captured):
+    b = bound
+    cut, starting = _start_cut_off(b)
+    if not captured:  # the hook that names the process never landed
+        native._write(b.bot, {**cut, "process": None, "pending": True}, expected=cut)
+    Path(cut["transcript"]).write_bytes(b"the first input\n")
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting) == ("resume", cut["session_id"])
+
+
+def test_the_launch_door_looks_at_the_mark_of_its_own_bot(bound, monkeypatch, capsys):
+    b = bound
+    monkeypatch.setattr("claudlobby.resources.get_resources", lambda: None)
+    cut, starting = _start_cut_off(b)
+    other = starting.rename(starting.with_name(f"{b.label}--other.starting"))
+    args = SimpleNamespace(action="launch", root=str(b.bot.parent), directory=str(b.bot), label=b.label,
+                           tmpdir=str(b.tmpdir))
+    assert native.entry(args) == 6
+    assert "No such file or directory" in capsys.readouterr().err
+    assert native.read(b.bot) == cut
+    other.rename(starting)
+    assert native.entry(args) == 0
+    assert capsys.readouterr().out == f"fresh\t{native.read(b.bot)['session_id']}\n"
+    assert native.read(b.bot)["session_id"] != cut["session_id"]
+
+
 def _missed_capture(b, *, mode, relaunched=True):
     """A launch whose SessionStart capture never lands, so its receipt stays pending (#2748).
 
@@ -940,3 +1169,49 @@ def test_the_launch_after_a_missed_capture_continues_the_id_its_session_used(bou
     native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter,
                    session_start(b.bot, b.account, pending["session_id"], source="resume"), caller=os.getpid())
     assert native.confirm(b.bot, expected=pending)["session_id"] == pending["session_id"]
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_busy_update_progress_does_not_repeat_the_native_checkpoint(older, monkeypatch, busy):
+    from claudlobby import git_update as updater, update_operation
+    from tests.test_git_update import _frame, _progress_record
+    from tests.test_update_operation import Store
+    b = older
+    current = _progress_record()
+    key = "lead.service"
+    current["consumers"][key]["intent"]["bot_binding"] = [str(b.bot), b.label, str(b.tmpdir)]
+    current["scope"] = update_operation.consumer_scope([row["intent"] for row in current["consumers"].values()])
+    # Re-enter the same dispatch. Only the new checkpoint can justify a public wait.
+    clock = 10
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 90 + clock, "monotonic": clock})
+    updater._begin_progress(current, entering=True)
+    store = Store(current)
+    b.adapter.idle = not busy
+    waits = []
+    setup = native.checkpoint_account
+    def slow_setup(*args, **kwargs):
+        nonlocal clock
+        assert "wait" not in store.record["runner_progress"]
+        assert "checkpoint_state" not in store.record["consumers"][key]
+        clock += 200
+        return setup(*args, **kwargs)
+    def finish(seconds):
+        nonlocal clock
+        clock += seconds
+        waits.append(seconds)
+        frame = _frame(store.load(), second=90 + clock)
+        assert (frame["state"], frame["automatic"], frame["entry_seq"]) == ("waiting", True, 2)
+        assert frame["wait"] == {"reason": "native_idle", "seconds": sum(waits), "limit_s": 7,
+                                 "fleet": "studio", "bot": "lead"}
+        assert native.read(b.bot) is None
+        b.adapter.idle = len(waits) == 2
+    monkeypatch.setattr(native, "checkpoint_account", slow_setup)
+    monkeypatch.setattr(bot_operations, "_HANDOFF_CAPTURE_WAIT_S", 7)
+    monkeypatch.setattr(bot_operations, "time", SimpleNamespace(
+        time=lambda: 90 + clock, monotonic=lambda: clock, sleep=finish))
+    update_operation._checkpoint(store, key, b.adapter)
+    assert len(waits) == (2 if busy else 0) and "wait" not in store.record["runner_progress"]
+    assert sum("wait" in row["runner_progress"] for row in store.history) == int(busy)
+    assert _frame(store.load(), second=90 + clock)["state"] == "running"
+    assert store.record["consumers"][key]["checkpoint"]["operation_id"] == SID
+    assert all(name == "svc_bot_native_session" for name, _args in b.adapter.calls)

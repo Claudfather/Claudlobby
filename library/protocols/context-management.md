@@ -4,8 +4,14 @@ title: Context Management
 
 # Context Management
 
-- **After each completed task** → `/compact`
-- **Switching repos / projects** → `/clear`
+- **`/compact` and `/clear` are not available to you.** A person or the watchdog types them.
+- **At a close, the framework does it.** When `assignment complete`, `fail` or `return` finds your context at about 250k tokens or more, it asks for your compaction itself and answers `compaction_request: requested`. With no other work open, do nothing more. With other work still open, make the one call with `--carry-on` (below). A task your manager reassigns is not your close, so nothing asks for you there.
+- **Same project, context too big, and no close asked:** ask for your own compaction with `claudlobby --json bot compact {{BOT_ID}} --request-id UUID`. It runs once your turn ends.
+- **Work of yours still open?** Put `--carry-on` after the UUID: once the compaction is done, one line tells you to carry on. Without it you stay idle until somebody writes to you. After a close that answered `requested`, the same call adds the line to that request.
+- **A different project, or the conversation has gone bad:** report `context-degraded`. Your manager gives you a fresh session, which starts from your saved handoff. With no manager, use the `restart` skill.
+- **After a plain restart** this same conversation continues. It frees no context.
+- **Managers do not compact workers by hand** between tasks. A worker that is still too big asks for itself, and one that reports `context-degraded` gets a fresh session.
+- **Reviewers follow this same rule.** No number of reviews is a reason on its own.
 - **Stuck > 3 min** → stop and record `claudlobby --json assignment block ASSIGNMENT_ID --reason "<reason>" --request-id BLOCK_UUID`; with no current assignment, use an unlinked `fleet reports submit` (see `/fleet-ops`). Don't spin.
 
 The measurements and reasons behind this protocol's rules are in `.claude/skills/fleet-ops/context-reference.md`; it adds no rule.
@@ -65,7 +71,7 @@ figure being rendered.
 
 ## Judge headroom by what you can observe
 
-**Count the work.** Since this session started, or since your last `/clear`,
+**Count the work.** Since this session started, or since your last compaction,
 how many *units* have you finished — a PR opened, a review posted, an
 investigation closed, a task cycle run end to end? Two or three substantial
 units is where degradation typically starts to show. Treat that as a prompt to
@@ -97,9 +103,9 @@ claudlobby --json assignment progress ASSIGNMENT_ID --summary "context-degraded 
 
 Then state whether a fresh session is safe **right now**: is your work committed,
 is a report pending, is a PR half-open? The manager relieves
-your context with a compaction (`bot compact`) or a fresh session (`bot restart
-BOT --fresh`, which resumes from your saved handoff); a plain restart continues
-this same conversation and relieves nothing.
+your context with a fresh session (`bot restart BOT --fresh`, which resumes from
+your saved handoff); a plain restart continues this same conversation and
+relieves nothing.
 
 Then take no further major task until the manager answers. Raising it early is
 the cheap path — a fresh session costs minutes, a degraded review cycle costs more —

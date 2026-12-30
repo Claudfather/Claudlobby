@@ -19,7 +19,13 @@
 # Tailscale Serve already holds exactly the route the root ingress card would set;
 # with system_leaf_sha256 too, whether the root system card left its settled note
 # for that leaf (settled), for an earlier leaf this script's ledger lists as enough
-# for this revision (optional), or neither (unsettled).
+# for this revision (optional), or neither (unsettled). Asked with detail_version 1 it
+# also names what it otherwise answers as unavailable, and any of the three asked with closed_version 1
+# names an update that closed itself: see the owner SSH carrier document.
+# start-again-status and start-again take the request line of prepare. start-again removes the
+# family folder's never-started files, with those of a start of its own that didn't finish well (on Linux
+# its services too, stopped first), refusing by default; start-again-status writes nothing and takes no
+# lock exclusively.
 operation=host-install-v1
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -27,6 +33,8 @@ if [ "$#" -eq 1 ]; then
         update-status) operation=host-update-status-v1 ;;
         update) operation=host-update-v1 ;;
         update-continue) operation=host-update-continue-v1 ;;
+        start-again-status) operation=host-start-again-status-v1 ;;
+        start-again) operation=host-start-again-v1 ;;
     esac
 fi
 refuse() {
@@ -38,7 +46,7 @@ refuse() {
     esac
 }
 if [ "$#" -ne 1 ]; then refuse invalid_request stop refused; exit 2; fi
-case "$1" in prepare|status|update-status|update|update-continue) ;; *) refuse invalid_request stop refused; exit 2 ;; esac
+case "$1" in prepare|status|update-status|update|update-continue|start-again-status|start-again) ;; *) refuse invalid_request stop refused; exit 2 ;; esac
 exec 3<<'FIXED_OPERATION_PYTHON'
 # BEGIN EMBEDDED PYTHON
 # Embedded stdlib operation. The shell selects prepare, status or an update action.
@@ -67,28 +75,35 @@ FIELDS = {"schema", "purpose", "installation", "data_root", "remote", "ref", "in
 GIT_FLAGS = ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
              "-c", "credential.helper=", "-c", "core.askPass=/bin/false", "-c", "http.sslVerify=true",
              "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
-BUDGETS = {"prepare": 900, "status": 15, "update-status": 15, "update": 900, "update-continue": 900}
+BUDGETS = {"prepare": 900, "status": 15, "update-status": 15, "update": 900, "update-continue": 900,
+           "start-again-status": 15, "start-again": 120}
 UPDATE_ACTIONS = {"update-status": "host-update-status-v1", "update": "host-update-v1",
                   "update-continue": "host-update-continue-v1"}
 # Required, then optional, request keys of each update action.
 UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"},
-                                 {"compare_revision", "ingress_node_key", "system_leaf_sha256"}),
-               "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"}, set()),
-               "update-continue": ({"schema_version", "expected_uid", "request_id"}, set())}
+                                 {"compare_revision", "ingress_node_key", "system_leaf_sha256",
+                                  "browser_status_version", "expected_update", "detail_version", "closed_version"}),
+               "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"},
+                          {"closed_version"}),
+               "update-continue": ({"schema_version", "expected_uid", "request_id"}, {"closed_version"})}
 # The updater's exit, before any dispatch, for an undispatched team preparation:
 # continue --expected-request, and apply for that team's own target.
 NOT_CONTINUABLE_EXIT = 7
+# The updater's exit when apply counted edits in team files that are not in use yet.
+EDITS_PENDING_EXIT = 10
 # Each update action's refusals; any other code is answered as unavailable (exit 6),
-# and a malformed request as invalid_request (exit 2).
+# and a malformed request as invalid_request (exit 2). closed: only for a client that asked with closed_version.
 UPDATE_REFUSALS = {"update-status": set(),
                    "update": {"not_prepared", "installed_changed", "already_current", "update_in_progress",
-                              "not_forward", "needs_reset"},
-                   "update-continue": {"not_prepared", "no_such_request", "nothing_to_continue", "not_continuable"}}
+                              "not_forward", "needs_reset", "edits_pending", "closed"},
+                   "update-continue": {"not_prepared", "no_such_request", "nothing_to_continue", "not_continuable",
+                                       "closed"}}
 SHA = re.compile(r"[0-9a-f]{40}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 NODE_KEY = re.compile(r"nodekey:[0-9a-f]{64}")
 MAX_CHILD_OUTPUT = 2 * 1024 * 1024
+MAX_BROWSER_STATUS = 32 * 1024
 PREPARING = re.compile(r"prepare-[a-z0-9_]{8}")  # the names tempfile.mkdtemp gives a prepare's folder
 # The fixed directories this product's own setup guide adds beside a completed
 # preparation (commands/owner_setup_consent.py: policy, provider, account).
@@ -96,8 +111,9 @@ SETUP_FAMILY = {"host-policy", "provider-bin", "provider-profile"}
 
 
 class Refusal(Exception):
-    def __init__(self, code, state="refused", next_step="stop", exit_code=4):
+    def __init__(self, code, state="refused", next_step="stop", exit_code=4, fault=None, ref=None):
         self.code, self.state, self.next_step, self.exit_code = code, state, next_step, exit_code
+        self.fault, self.ref = fault, ref  # update-status with detail_version only
 
 
 def unavailable(code="inspection_unavailable"):
@@ -155,9 +171,36 @@ def request(fd, deadline, action=None):
         raise Refusal("invalid_request", exit_code=2) from None
 
 
+def count(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
+def update_binding(value):
+    return (isinstance(value, dict) and isinstance(value.get("request_id"), str)
+            and UUID.fullmatch(value["request_id"]) is not None and isinstance(value.get("target"), str)
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value["target"]) is not None)
+
+
+def browser_request(value):
+    for key in ("detail_version", "closed_version"):
+        if key in value and (type(value[key]) is not int or value[key] != 1 or "browser_status_version" in value):
+            return False
+    if "browser_status_version" not in value:
+        return "expected_update" not in value
+    if type(value["browser_status_version"]) is not int or value["browser_status_version"] != 2:
+        return False
+    if "expected_update" not in value:
+        return True
+    pin = value["expected_update"]
+    return update_binding(pin) and (set(pin) == {"request_id", "target"} or (
+        set(pin) == {"request_id", "target", "attempt", "entry_seq"}
+        and count(pin["attempt"]) and pin["attempt"] > 0 and count(pin["entry_seq"])))
+
+
 def update_request(action, value):
     required, optional = UPDATE_KEYS[action]
     return (isinstance(value, dict) and required <= set(value) <= required | optional
+            and browser_request(value)
             and type(value["schema_version"]) is int and value["schema_version"] == 1
             and type(value["expected_uid"]) is int and 0 < value["expected_uid"] < 2**32 - 1
             and all(isinstance(value[key], str) and SHA.fullmatch(value[key]) for key in value
@@ -664,7 +707,7 @@ class Runner:
         else:
             self.drained = False
 
-    def __call__(self, arguments, *, env, timeout=300):
+    def __call__(self, arguments, *, env, timeout=300, stdout_limit=None):
         end = time.monotonic() + min(timeout, self.remaining())
         # A prepare's children keep their temporary files inside its own folder.
         env = env if self.tmpdir is None else {**env, "TMPDIR": self.tmpdir}
@@ -689,7 +732,8 @@ class Runner:
                         selector.unregister(key.fileobj)
                     else:
                         output = buffers[key.data]
-                        if len(output) + len(block) > MAX_CHILD_OUTPUT:
+                        limit = stdout_limit if key.data == "stdout" and stdout_limit is not None else MAX_CHILD_OUTPUT
+                        if len(output) + len(block) > limit:
                             raise unavailable()
                         output.extend(block)
             result = subprocess.CompletedProcess(arguments, process.returncode,
@@ -741,7 +785,8 @@ def git(runner, env, source, *arguments, check=True):
                 count += 1
                 if (count > 10000 or path.is_symlink() or name.endswith(".lock")
                         or (Path(root).name == "pack" and name.startswith("tmp_"))):
-                    raise Refusal("existing_installation", next_step="inspect")
+                    raise Refusal("existing_installation", next_step="inspect", fault=(
+                        None if count > 10000 or path.is_symlink() else "source_locked"))
     binary, flags = git_tool()
     value = runner([str(binary), *flags, "-C", str(source), *arguments], env=env,
                    timeout=15 if arguments[0] != "fetch" else 300)
@@ -802,19 +847,25 @@ def receipt(path, expected):
     return value
 
 
-def lock_open(path, create, exclusive):
+def lock_open(path, create, exclusive, record=False):
     flags = os.O_RDWR if exclusive else os.O_RDONLY
     descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT if create else 0), 0o600)
     try:
         info, actual = os.fstat(descriptor), path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size
+                or stat.S_IMODE(info.st_mode) != 0o600 or (info.st_size and not record)
                 or (actual.st_dev, actual.st_ino) != (info.st_dev, info.st_ino)):
             raise Refusal("existing_installation", next_step="inspect")
         try:
             fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refusal("preparation_in_progress", "busy", "inspect") from None
+        try:
+            actual = path.lstat()  # The name may have moved before the lock was ours.
+        except FileNotFoundError:
+            actual = None
+        if actual is None or (actual.st_dev, actual.st_ino) != (info.st_dev, info.st_ino):
+            raise Refusal("preparation_in_progress", "busy", "inspect")
         return descriptor
     except BaseException:
         os.close(descriptor)
@@ -1277,8 +1328,8 @@ BINDING_KEYS = ("schema", "purpose", "installation", "data_root", "remote", "ref
 PHASES = {"prepare", "quiesce", "git", "environment", "publish", "migrate", "commit", "restore", "done"}
 # The updater's own stages, a stage error names one of them; the stages that work
 # through units and the field a finished unit sets; how a job run ended.
-STAGES = {"authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish",
-          "restore"}
+STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs",
+          "quiesce", "quiet", "publish", "restore"}
 UNIT_FIELDS = {"quiesce": "stop", "restore": "restore"}
 RUNNERS = {"pending", "entered", "finished"}
 OUTCOMES = {"finished", "unfinished", "refused"}
@@ -1307,7 +1358,7 @@ def installed(home, python, runner, env):
             raise Refusal("identity_changed", next_step="inspect")
         state = receipt(record, binding(install, data, value["ref"], python))
         if not state["complete"]:
-            raise Refusal("not_prepared")
+            raise Refusal("not_prepared", ref=value["ref"])
         touched = setup_started(family, data, staging, left_preparation(install, data, staging, value["ref"]))
         if touched:
             in_use_data_check(data)
@@ -1388,9 +1439,7 @@ def summary(record, now=None):
     # The update record as `host update status --full --json` prints it, in the names a client reads.
     if record is None:
         return None
-    if (not isinstance(record, dict) or not isinstance(record.get("request_id"), str)
-            or not UUID.fullmatch(record["request_id"]) or record.get("phase") not in PHASES
-            or not isinstance(record.get("target"), str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", record["target"])
+    if (not update_binding(record) or record.get("phase") not in PHASES
             or type(record.get("maintenance")) is not bool or not isinstance(record.get("health_errors") or {}, dict)):
         raise Refusal("unavailable", "unavailable", "inspect", 6)
     scope, dispatch = record.get("initialization_scope"), record.get("job_dispatch")
@@ -1403,9 +1452,12 @@ def summary(record, now=None):
     failed = bool(record.get("stage_error") or record["phase"] == "done" and errors
                   or isinstance(dispatch, dict) and dispatch.get("state") == "finished" and record["phase"] != "done"
                   or found["outcome"] in {"unfinished", "refused"} and record["phase"] != "done")
+    # refused_edit: a reviewed configuration edit the updater refused before it
+    # changed anything (its record rules: done, nothing committed, no consent), so
+    # the installation stays on its last good install.
     return {"request_id": record["request_id"], "kind": kind, "phase": record["phase"], "target": record["target"],
             "maintenance": record["maintenance"], "dispatched": dispatch is not None, "failed": failed,
-            "health_errors": sorted(errors), **found}
+            "health_errors": sorted(errors), **found, "refused_edit": record.get("mission_refused") is True}
 
 
 def unfinished(update):
@@ -1437,25 +1489,70 @@ def continue_refusal(update, request_id):
     return "not_continuable" if undispatched_team(update) else None
 
 
+def closed_notes(data):
+    # What the updater keeps of each update that was closed, by its request id. A note that is
+    # not whole, or not the updater's own, is left out: it never costs the answer.
+    notes = {}
+    try:
+        names = os.listdir(data / "state/closed-updates")
+    except OSError:
+        return notes
+    for name in names:
+        try:
+            note = json.loads(plain_file(data / "state/closed-updates" / name, 65536), object_pairs_hook=unique)
+        except (Refusal, OSError, ValueError, RecursionError):
+            continue
+        if update_binding(note) and name == note["request_id"] + ".json" and count(note.get("at")):
+            notes[note["request_id"]] = note
+    return notes
+
+
+def closed_since(notes, update):
+    # The updater's own rule: an update that closed itself after the one on record, which then
+    # reads as done. None again as soon as another update is asked for.
+    if unfinished(update):
+        return None
+    stands = None if update is None else update["request_id"]
+    last = max((note for note in notes.values() if note.get("stands", "") == stands),
+               key=lambda note: note["at"], default=None)
+    if last is None or last.get("by_itself") is not True:
+        return None
+    return {"request_id": last["request_id"], "target": last["target"], "at": last["at"],
+            "kind": "addition" if last.get("addition") is True else "update",
+            "why": "refused" if last.get("refused") is True else "timed_out"}
+
+
 def launch(runner, env, python, found, *arguments, timeout=15):
     # The stable launcher, as the guide script starts it; host update goes round maintenance.
+    projected = arguments[:2] in (("status", "--browser-status"), ("status", "--browser-status-v2"))
     return runner([python, "-I", "-S", "-B", found["install"] / "bin/claudlobby", "--root", found["data"],
-                   "host", "update", *arguments], env=env, timeout=timeout)
+                   "host", "update", *arguments], env=env, timeout=timeout,
+                  stdout_limit=MAX_BROWSER_STATUS if projected else None)
 
 
-def read_record(runner, env, python, found):
-    # Probe only read-only status. Argparse exit 2 means the installed updater
-    # predates the requested option. A refused or malformed read stays refused.
+def unsupported_status_option(result, option):
+    # argparse also exits 2 for other errors. Only its rejection of the exact
+    # status option permits an older read. Never return the diagnostic.
+    diagnostic = b"claudlobby-update: error: unrecognized arguments: " + option.encode("ascii")
+    return (result.returncode == 2 and not result.stdout
+            and (result.stderr or b"").startswith(b"usage: claudlobby-update ")
+            and result.stderr.splitlines()[-1] == diagnostic)
+
+
+def read_record(runner, env, python, found, confirm=False):
+    # The original record contract, also used by update and update-continue.
     for option in (("--browser-status",), ("--full",), ()):
         result = launch(runner, env, python, found, "status", *option, "--json")
-        if result.returncode != 2:
+        if not option or not unsupported_status_option(result, option[0]):
             break
     try:
+        projected = option == ("--browser-status",)
+        if result.returncode or projected and len(result.stdout) > MAX_BROWSER_STATUS:
+            raise ValueError()
         value = json.loads(result.stdout, object_pairs_hook=unique)
-        if result.returncode or not isinstance(value, dict) or value.get("read_only") is not True:
+        if not isinstance(value, dict) or value.get("read_only") is not True:
             raise ValueError()
         record = value["update"]
-        projected = option == ("--browser-status",)
         if (isinstance(record, dict) and (projected or "health_errors" in record or record.get("phase") == "done")
                 and not isinstance(record.get("health_errors"), dict)):
             raise ValueError()
@@ -1469,9 +1566,214 @@ def read_record(runner, env, python, found):
                 raise ValueError()
             if update is not None:
                 update["units"] = units
-        return update
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
+    if (confirm and projected and update is not None and update["phase"] == "done" and update["failed"]
+            and not update["dispatched"] and not update["health_errors"] and runner.remaining() > 8):
+        # A refused edit ends so, and the projection leaves mission_refused out: the
+        # whole record, read briefly, says; a read that cannot say leaves it false.
+        # At least 4 s stay for the rest of the answer.
+        try:
+            result = launch(runner, env, python, found, "status", "--full", "--json", timeout=4)
+            whole = summary(json.loads(result.stdout, object_pairs_hook=unique)["update"])
+            update["refused_edit"] = (not result.returncode and whole["request_id"] == update["request_id"]
+                                      and whole["refused_edit"])
+        except (ValueError, KeyError, TypeError, UnicodeError, Refusal):
+            pass
+    return update
+
+
+# The updater owns the verdict. Admit only its display vocabulary and related
+# evidence, never raw record fields or a new source of permission to act.
+PROGRESS_KEYS = {
+    "observed_at", "record_written_at", "attempt", "entry_seq", "phase", "maintenance", "kind",
+    "state", "worker", "automatic", "next", "sustained", "prior_error", "entry_elapsed_s",
+    "since_unit_s", "stage_inactive_s", "last_progress_at", "unhealthy_units", "wait", "units", "schedules",
+}
+
+
+def check_totals(view):
+    units, schedules = view["units"], view["schedules"]
+    if units is None and schedules is None:
+        return
+    if (not isinstance(units, dict) or set(units) != {"done", "total", "bots_done", "bots_total",
+                                                      "other_done", "other_total"}
+            or not isinstance(schedules, dict) or set(schedules) != {"held", "restored", "success_after_restore"}
+            or schedules["success_after_restore"] is not None):
+        raise ValueError()
+    counted = view["phase"] in {"quiesce", "restore", "done"}
+    for prefix in ("", "bots_", "other_"):
+        done, total = units[prefix + "done"], units[prefix + "total"]
+        if (not count(total) or counted != (done is not None)
+                or counted and (not count(done) or done > total)):
+            raise ValueError()
+    if (units["total"] != units["bots_total"] + units["other_total"]
+            or counted and units["done"] != units["bots_done"] + units["other_done"]
+            or not count(schedules["held"]) or not count(schedules["restored"])
+            or schedules["held"] + schedules["restored"] > (
+                units["done"] if view["phase"] == "quiesce" else units["total"])):
+        raise ValueError()
+    if view["phase"] in {"restore", "done"} and (
+            schedules["held"] > units["total"] - units["done"] or schedules["restored"] > units["done"]):
+        raise ValueError()
+
+
+def check_progress(view):
+    if not isinstance(view, dict) or set(view) != PROGRESS_KEYS:
+        raise ValueError()
+    attempt, entry = view["attempt"], view["entry_seq"]
+    phase, wait = view["phase"], view["wait"]
+    if (phase not in PHASES or view["kind"] not in {"start", "first_team", "addition", "update"}
+            or any(type(view[key]) is not bool for key in ("maintenance", "automatic", "sustained"))
+            or phase != "commit" and view["maintenance"] != (phase in {"git", "environment", "publish", "migrate"})
+            or view["prior_error"] is not None and type(view["prior_error"]) is not bool
+            or attempt is not None and (not count(attempt) or attempt < 1)
+            or entry is not None and (not count(entry) or attempt is None)
+            or any(view[key] is not None and not count(view[key]) for key in (
+                "entry_elapsed_s", "stage_inactive_s", "since_unit_s", "unhealthy_units"))):
+        raise ValueError()
+    for key in ("observed_at", "record_written_at", "last_progress_at"):
+        stamp = view[key]
+        if stamp is not None or key == "observed_at":
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp):
+                raise ValueError()
+            time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    check_totals(view)
+    elapsed, inactive = view["entry_elapsed_s"], view["stage_inactive_s"]
+    if ((elapsed is None) != (inactive is None)
+            or elapsed is not None and inactive > elapsed
+            or view["since_unit_s"] not in (None, inactive)
+            or view["state"] in {"healthy", "interrupted"} and elapsed is None):
+        raise ValueError()
+    if (view["state"] == "waiting") != (wait is not None):
+        raise ValueError()
+    if wait is not None:
+        phases = {"native_idle": {"quiesce"}, "drain": {"quiesce"},
+                  "cutover": {"quiesce", "git", "environment", "publish", "commit"}}
+        if (not isinstance(wait, dict) or set(wait) != {"reason", "seconds", "limit_s"}
+                or phase not in phases[wait["reason"]] or not count(wait["seconds"])
+                or inactive is None or wait["seconds"] > inactive
+                or not count(wait["limit_s"]) or not wait["limit_s"]
+                or view["automatic"] and wait["seconds"] >= wait["limit_s"]):
+            raise ValueError()
+    if not valid_advice(view):
+        raise ValueError()
+
+
+def valid_advice(view):
+    state, worker, action = view["state"], view["worker"], view["next"]
+    phase, entry = view["phase"], view["entry_seq"]
+    if (worker != "unknown" and (phase == "prepare" or entry is None or view["units"] is None
+                                 or view["prior_error"] is None)
+            or state not in {"running", "waiting"} and (view["automatic"] or view["sustained"])
+            or state not in {"healthy", "health_issues"} and view["unhealthy_units"] is not None):
+        return False
+    if state in {"running", "waiting"}:
+        return (worker == "running" and entry and view["entry_elapsed_s"] is not None
+                and view["stage_inactive_s"] is not None and (view["automatic"] or view["sustained"])
+                and action == ("investigate" if view["sustained"] else "wait"))
+    if state in {"starting", "resolving"}:
+        return worker in {"starting", "running"} and action == "wait"
+    if state == "unknown":
+        return worker in {"unknown", "inactive", "failed"} and action == "inspect"
+    if state == "healthy":
+        return (worker == "inactive" and entry and phase == "done" and action == "verify_schedules"
+                and view["unhealthy_units"] == 0 and view["units"]["done"] == view["units"]["total"])
+    if state == "health_issues":
+        errors = view["unhealthy_units"]
+        return (worker in {"inactive", "failed"} and phase == "done" and action == "repair"
+                and (entry != 0 or view["entry_elapsed_s"] is None)
+                and view["units"]["done"] < view["units"]["total"]
+                and (errors is None or 0 < errors <= view["units"]["total"] - view["units"]["done"]))
+    if state in {"interrupted", "refused"} and action == "continue":
+        return worker in {"inactive", "failed"} and phase != "done" and (entry or state == "refused")
+    return (worker == "unknown" and view["attempt"] is None and (
+        state == "setup" and view["kind"] != "update" and action == "return_to_setup"
+        or state == "preparing" and phase == "prepare" and action == "inspect"
+        or state == "awaiting_review" and phase == "quiesce" and action == "review"
+        or state == "refused" and phase == "done" and action == "review"))
+
+
+def read_browser_status(runner, env, python, found, expected):
+    pin = ("--expected-request", expected["request_id"]) if expected else ()
+    result = launch(runner, env, python, found, "status", "--browser-status-v2", *pin, "--json")
+    try:
+        # An updater predating both flags can parse the UUID as its optional
+        # target or include it with the unknown options, depending on Python.
+        option = "--browser-status-v2"
+        if (unsupported_status_option(result, option)
+                or pin and (unsupported_status_option(result, option + " --expected-request")
+                            or unsupported_status_option(result, " ".join((option, *pin))))):
+            if expected and "attempt" in expected:
+                raise ValueError()  # No legacy read can confirm an entry.
+            record = read_record(runner, env, python, found)
+            binding = None if record is None else {key: record[key] for key in ("request_id", "target")}
+            progress = None if record is None else {
+                **{key: record[key] for key in ("kind", "phase", "maintenance", "units")},
+                "state": "unknown", "worker": "unknown", "automatic": False, "next": "inspect"}
+            value = {"browser_status_version": 1, "read_only": True, "binding": binding, "progress": progress}
+        else:
+            line = result.stdout
+            if result.returncode or len(line) > MAX_BROWSER_STATUS or line.count(b"\n") != 1 or not line.endswith(b"\n"):
+                raise ValueError()
+            value = json.loads(line.decode("ascii"), object_pairs_hook=unique)
+            if (not isinstance(value, dict) or set(value) != {"browser_status_version", "read_only", "binding", "progress"}
+                    or type(value["browser_status_version"]) is not int or value["browser_status_version"] != 2
+                    or value["read_only"] is not True):
+                raise ValueError()
+            binding, progress = value["binding"], value["progress"]
+            if binding is not None or progress is not None:
+                if not update_binding(binding) or set(binding) != {"request_id", "target"}:
+                    raise ValueError()
+                check_progress(progress)
+        if expected and (binding is None or any(expected[key] != binding[key] for key in binding)
+                         or "attempt" in expected and any(expected[key] != progress[key] for key in ("attempt", "entry_seq"))):
+            raise ValueError()
+        return value
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise unavailable("unavailable") from None
+
+
+# What update-status names, asked with detail_version, where it otherwise answers unavailable.
+# A lock or a part-written pack in the checkout is source_locked: git at work, or cut off.
+FAULTS = {"existing_installation": "unknown_content", **{code: code for code in (
+    "identity_changed", "source_mismatch", "account_changed", "unsupported_platform", "prerequisite_missing",
+    "prerequisite_unusable")}}
+
+
+def cut_off(value, ref, deadline):
+    # An unfinished preparation, by the checks the next prepare makes itself: only what
+    # passes them can go on. Without a receipt any revision can, so any stands in here.
+    try:
+        state = execute("status", {"expected_uid": value["expected_uid"], "source_revision": ref or "0" * 40}, deadline)[0]
+    except Refusal as error:
+        if error.code == "preparation_refused":  # a part is missing or not what it was
+            error.fault = "identity_changed"
+        raise
+    if state not in {"incomplete", "absent"}:  # finished in the meantime
+        raise unavailable("unavailable")
+    answer = {**unrecorded(value, "incomplete"), "recorded_revision": ref}
+    if ref and "compare_revision" in value:
+        answer["relation"] = "same" if ref == value["compare_revision"] else "other"
+    return answer
+
+
+def left_off(update, data):
+    # Whether a start or an update was written down and nobody is handing it over: the
+    # updater holds its lock from the one to the other. None: this read cannot tell.
+    if not unfinished(update) or update["dispatched"] or undispatched_team(update):
+        return False
+    try:
+        lock = os.open(data / "state/update.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(lock)
 
 
 def ancestor(runner, env, source, older, newer):
@@ -1510,11 +1812,14 @@ _NATIVE_VERSIONS_SOURCE = r'''
 """Which official Tailscale releases setup admits: the one source of truth.
 
 An official build reports its version (LocalAPI status `Version`) as
-<major>.<minor>.<patch>-t<hash>-g<hash>. Setup admits a well-formed official
-stamp at or above MINIMUM, the oldest release qualified against what setup
-reads and writes (LocalAPI status, profiles/current, and serve-config with its
-ETag). The stamp is a compatibility gate, not proof of the daemon: its identity,
-the LocalAPI allow-list, the answer shapes and the serve-config ETag
+<major>.<minor>.<patch>-t<hash>-g<hash>. A stable build made from a
+release-branch commit that has no patch tag yet also carries one change count,
+<major>.<minor>.<patch>-<count>-t<hash>-g<hash>. The count is never part of the
+release found or of the comparison with MINIMUM. Setup admits a well-formed
+official stamp at or above MINIMUM, the oldest release qualified against what
+setup reads and writes (LocalAPI status, profiles/current, and serve-config with
+its ETag). The stamp is a compatibility gate, not proof of the daemon: its
+identity, the LocalAPI allow-list, the answer shapes and the serve-config ETag
 compare-and-set are checked separately and fail closed with their own codes. A
 weekly CI canary (.github/workflows/tailscale-canary.yml) installs the newest
 stable release and checks it through these readers against the real daemon.
@@ -1532,7 +1837,8 @@ import re
 
 MINIMUM = (1, 104, 7)
 _PART = r"(0|[1-9][0-9]{0,3})"
-_STAMP = re.compile(_PART + r"\." + _PART + r"\." + _PART + r"-t[0-9a-f]{9,40}-g[0-9a-f]{9,40}")
+_COUNT = r"(?:-[1-9][0-9]{0,3})?"
+_STAMP = re.compile(_PART + r"\." + _PART + r"\." + _PART + _COUNT + r"-t[0-9a-f]{9,40}-g[0-9a-f]{9,40}")
 
 
 def release(stamp):
@@ -1724,7 +2030,29 @@ def tailscale_get(endpoint, end):
         connection.close()
 
 
-def ingress(node_key, home, uid, deadline):
+def in_the_way(code, serve, target, home, uid):
+    """What the root card would refuse to replace on port 443, from what Serve holds."""
+    if code == "target_funnel_refused":
+        return "funnel"
+    if code not in {"occupied_443", "foreground_serve_refused"}:
+        return None
+    routes = {key: entry for key, entry in (serve.get("Web") or {}).items() if key.endswith(":443")}
+    found = {handler.get("Proxy") or "" for entry in routes.values()
+             for handler in (entry.get("Handlers") or {}).values()}
+    plain = (serve.get("TCP") or {}).get("443") in (None, {"HTTPS": True})
+    legacy = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"
+    if code == "occupied_443" and plain and found and all(
+            re.fullmatch(r"unix:/run/claudlobby-owner-[0-9]+\.sock", route)
+            or route.startswith("unix:/") and route.endswith(legacy) for route in found):
+        mine = {"unix:/run/claudlobby-owner-" + str(uid) + ".sock", "unix:" + home + legacy}
+        if not found <= mine:
+            return "another_account"
+        if routes.keys() - {target}:
+            return "older_address"
+    return "another_program"
+
+
+def ingress(node_key, home, uid, deadline, way=None):
     """exact: Serve already holds exactly the route the root card would set for this
     account, on the node named, with the daemon as that card requires it; differs: a
     fact read is otherwise, or the card would refuse what Serve holds; unknown:
@@ -1732,7 +2060,9 @@ def ingress(node_key, home, uid, deadline):
     exact says only that the card could not change Serve, not that it would succeed:
     the card also checks what this read does not or cannot (the daemon's executable,
     the current profile, the configuration's ETag, operations pending in its store,
-    the account's shell, the shape of its home, and whether the owner relay is in place)."""
+    the account's shell, the shape of its home, and whether the owner relay is in place).
+    way: a list that gets, beside differs, what is in the way when that is known."""
+    way = [] if way is None else way
     end = min(time.monotonic() + INGRESS_SECONDS, deadline - 5)
     try:
         if platform.system() != "Linux":
@@ -1755,11 +2085,13 @@ def ingress(node_key, home, uid, deadline):
         # at or above the minimum leaves an exact route exact.
         if (state != "Running" or tun is not True or not versions["qualified"](version) or key != node_key
                 or not DNS_NAME.fullmatch(dns) or dns not in (domains or [])):
+            way.append("tailscale")
             return "differs"
         before = read("serve-config")
         try:
             after = predicate["ingress_after"](before, dns, str(home), uid)
-        except predicate["Refusal"]:
+        except predicate["Refusal"] as error:
+            way.append(in_the_way(error.code, before, dns + ":443", str(home), uid))
             return "differs"
         return "exact" if before == after else "differs"
     except Refusal:
@@ -1797,8 +2129,8 @@ host-install-v1.sh; never part of the leaf, which it names. LEAF is sha256 of
 linux-system-v1.sh; CONTRACT fingerprints what the card leaves that this revision
 relies on; SUFFICIENT maps each earlier leaf, newest first, to (its CONTRACT, why
 the change to the next newer leaf is optional). A changed CONTRACT empties it."""
-LEAF = "13b58e8ec822d1f7f9116a3984081ca6227b95d63d54a59f29db366d27231daa"
-CONTRACT = "3327b5c1d83d6952e174edd4d5077bf24fad7349e90b1841621611c3cfe03285"
+LEAF = "a4f5b2d14ed850fb2ca9c1f6c32161b730da26ba4997c32bf5cff19e28097026"
+CONTRACT = "402211bb29b8f5068a49955fb7d3139bca0a01d2b55d2b09375b46517f56f65c"
 SUFFICIENT = {}
 # END LINUX SYSTEM LEDGER
 '''
@@ -1851,40 +2183,33 @@ def system_settled(leaf, node_key, home, uid):
         return "unsettled"
 
 
+def unrecorded(value, state, status_key="update", fault=None):
+    # An answer without a finished preparation: everything about one is null.
+    return {"state": state, "recorded_revision": None, "installed_revision": None, "receipt_is_ancestor": None,
+            "binding_sha256": None, "setup": None, "interpreter": None, status_key: None,
+            **({"relation": None} if "compare_revision" in value else {}),
+            **({"fault": fault, "left_off": None} if "detail_version" in value else {}),
+            **({"closed": None} if "closed_version" in value else {})}
+
+
 def update_execute(action, value, deadline):
-    runner = Runner(deadline)
+    runner, detail, closed = Runner(deadline), "detail_version" in value, "closed_version" in value
     try:
-        home = account_profile(value["expected_uid"])
+        try:
+            home = account_profile(value["expected_uid"])
+            if detail:
+                directory(home / ".local"), directory(home / ".local/share")
+        except Refusal as error:
+            if error.code == "existing_installation":
+                error.fault = "home_folders"
+            raise
         python = independent_python()
         foreign = shutil.which("claudlobby", path=os.environ.get("PATH", ""))
         family = home / ".local/share/claudlobby-browser"
         if foreign and Path(foreign) != family / "install/bin/claudlobby":
             raise Refusal("foreign_cli")
         reads, env = fixed_environment(home), update_environment(home)
-        found = installed(home, python, runner, reads)
-        if found is None:
-            if action != "update-status":
-                raise Refusal("not_prepared")
-            answer = {"state": "absent", "recorded_revision": None, "installed_revision": None,
-                      "receipt_is_ancestor": None, "binding_sha256": None, "setup": None, "interpreter": None,
-                      "update": None, **({"relation": None} if "compare_revision" in value else {})}
-            if "system_leaf_sha256" in value:
-                answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
-                                                  value["expected_uid"])
-            if "ingress_node_key" in value:
-                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
-            return answer
-        head, source = found["head"], found["source"]
-        update = read_record(runner, env, python, found)
-        if action == "update-status":
-            answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
-                      "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
-                      "binding_sha256": found["binding"], "setup": found["setup"],
-                      "interpreter": found["interpreter"], "update": update}
-            if "compare_revision" in value:
-                compare = value["compare_revision"]
-                answer["relation"] = ("same" if compare == head else "ahead"
-                                      if ancestor(runner, reads, source, compare, head) else "other")
+        def native(answer):
             if "system_leaf_sha256" in value:
                 # Local files only; at most 21 bytes more (,"system":"unsettled").
                 answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
@@ -1893,18 +2218,75 @@ def update_execute(action, value, deadline):
                 # Last: everything above is read before this read's own time starts.
                 # At most 20 bytes more (,"ingress":"differs"): an answer already
                 # within 41 bytes of 8192 (with system) answers unavailable, as any longer one does.
-                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
+                # detail_version adds at most 80 more, and closed_version at most 200.
+                way = []
+                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline,
+                                            *([way] if detail else []))
+                if detail:
+                    answer["ingress_in_way"] = way[0] if way else None
             return answer
+        modern = action == "update-status" and "browser_status_version" in value
+        status_key = "browser_status" if modern else "update"
+        try:
+            found = installed(home, python, runner, reads)
+        except Refusal as error:
+            if not detail or error.code != "not_prepared":
+                raise
+            return native(cut_off(value, error.ref, deadline))
+        except FileNotFoundError:
+            raise Refusal("identity_changed") from None
+        if found is None:
+            if action != "update-status":
+                raise Refusal("not_prepared")
+            if "expected_update" in value:
+                raise unavailable("unavailable")
+            return native(unrecorded(value, "absent", status_key))
+        head, source = found["head"], found["source"]
+        if action == "update-status":
+            status = (read_browser_status(runner, env, python, found, value.get("expected_update"))
+                      if modern else read_record(runner, env, python, found, confirm=True))
+            left = None
+            if detail:
+                left = left_off(status, found["data"])
+                if left and runner.remaining() < 8:
+                    left = None  # a slow computer: this read must not cost the whole answer
+                elif left:
+                    # It may have been handed over between that read and the free lock: read it once more.
+                    status = read_record(runner, env, python, found, confirm=True)
+                    left = left_off(status, found["data"])
+            answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
+                      "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
+                      "binding_sha256": found["binding"], "setup": found["setup"],
+                      "interpreter": found["interpreter"], status_key: status,
+                      **({"fault": None, "left_off": left} if detail else {}),
+                      **({"closed": closed_since(closed_notes(found["data"]), status)} if closed else {})}
+            if "compare_revision" in value:
+                compare = value["compare_revision"]
+                answer["relation"] = ("same" if compare == head else "ahead"
+                                      if ancestor(runner, reads, source, compare, head) else "other")
+            return native(answer)
+        update = read_record(runner, env, python, found)
         if action == "update":
             target = value["target_revision"]
             code = update_refusal(update, head, value["expected_installed_revision"], target,
                                   found["setup"] == "started")
             if code:
                 raise Refusal(code)
+            before = closed_notes(found["data"]) if closed else {}
             result = launch(runner, env, python, found, "apply", target, timeout=BUDGETS[action])
             answer = dispatched(result, target=target)
             if answer is not None:
                 return answer
+            if result.returncode == EDITS_PENDING_EXIT:
+                # Before closed: the same call can have closed an older update first.
+                raise Refusal("edits_pending")
+            after = closed_notes(found["data"]) if closed else {}
+            if after.keys() - before.keys():
+                # Only what update-status then names too. It names none while an update is unfinished, such as
+                # one whose closing stopped part way, or a new one to this commit that an older one was closed for.
+                told = closed_since(after, read_record(runner, env, python, found))
+                if told and told["request_id"] not in before and told["target"] == target:
+                    raise Refusal("closed")
             if result.returncode == NOT_CONTINUABLE_EXIT:
                 # A team preparation for this target appeared after the read above.
                 raise Refusal("update_in_progress")
@@ -1914,9 +2296,13 @@ def update_execute(action, value, deadline):
                 raise Refusal("not_forward")
             raise Refusal("unavailable", "unavailable", "inspect", 6)
         request_id = value["request_id"]
+
+        def another():
+            # Another update is on record, or none: was this one closed?
+            return Refusal("closed" if closed and request_id in closed_notes(found["data"]) else "no_such_request")
         code = continue_refusal(update, request_id)
         if code:
-            raise Refusal(code)
+            raise another() if code == "no_such_request" else Refusal(code)
         result = launch(runner, env, python, found, "continue", "--expected-request", request_id, timeout=BUDGETS[action])
         answer = dispatched(result, request_id=request_id)
         if answer is not None:
@@ -1924,10 +2310,17 @@ def update_execute(action, value, deadline):
         if result.returncode == NOT_CONTINUABLE_EXIT:
             raise Refusal("not_continuable")
         if continue_refusal(read_record(runner, env, python, found), request_id) == "no_such_request":
-            raise Refusal("no_such_request")
+            raise another()
         raise Refusal("unavailable", "unavailable", "inspect", 6)
-    except Refusal:
-        raise
+    except Refusal as error:
+        if not detail:
+            raise
+        if error.code == "preparation_in_progress":
+            return unrecorded(value, "busy")
+        fault = error.fault or FAULTS.get(error.code)
+        if fault is None:
+            raise
+        return unrecorded(value, "blocked", fault=fault)
     except Exception:
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
     finally:
@@ -1939,7 +2332,8 @@ def update_main(action, fd=0):
     # this computer move it, dispatch and exit. None waits for the updater,
     # rewrites the receipt or asks anything.
     os.umask(0o077)
-    operation = UPDATE_ACTIONS[action]
+    start = action in START_AGAIN_ACTIONS
+    operation = START_AGAIN_ACTIONS[action] if start else UPDATE_ACTIONS[action]
     deadline = STARTED + BUDGETS[action]
     exit_code = 0
     def interrupted(_number, _frame):
@@ -1949,15 +2343,17 @@ def update_main(action, fd=0):
     signal.signal(signal.SIGALRM, interrupted)
     signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic() - 4))
     try:
-        answer = update_execute(action, request(fd, deadline, action), deadline)
+        answer = (start_again_execute if start else update_execute)(action, request(fd, deadline, action), deadline)
     except Refusal as error:
         if error.code == "invalid_request":
             answer, exit_code = {"state": "refused", "code": "invalid_request"}, 2
         elif error.state == "refused" and error.code == "foreign_cli":
             # Managed-path ambiguity (including a Git lock) remains unavailable.
             answer, exit_code = {"state": "refused", "code": "existing_installation"}, 4
-        elif error.state == "refused" and error.code in UPDATE_REFUSALS[action]:
+        elif error.state == "refused" and error.code in (START_AGAIN_REFUSALS if start else UPDATE_REFUSALS[action]):
             answer, exit_code = {"state": "refused", "code": error.code}, 4
+        elif start and (error.state, error.code) == ("busy", "preparation_in_progress"):
+            answer, exit_code = {"state": "busy", "code": error.code}, 4
         else:
             answer, exit_code = {"state": "unavailable", "code": "unavailable"}, 6
     except Exception:
@@ -1971,6 +2367,546 @@ def update_main(action, fd=0):
                                          "code": "unavailable"}, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"), 6
     sys.stdout.buffer.write(output)
     return exit_code
+
+
+# Start again: see the owner SSH carrier document. Checks and removal run under the locks, held
+# through the last rename. start-again-status holds the preparation lock shared and probes each
+# other lock shared for an instant, so it cannot see a running launcher's shared hold.
+START_AGAIN_ACTIONS = {"start-again-status": "host-start-again-status-v1", "start-again": "host-start-again-v1"}
+# A held preparation lock answers busy (preparation_in_progress); any other failure is unavailable.
+START_AGAIN_REFUSALS = {"account_changed", "already_current", "identity_changed", "started", "in_use",
+                        "unknown_content", "team_files", "first_team_not_empty"}
+# Moved into family/start-again in this order, install last: while install/ is in place the
+# computer still reads as prepared, and a run that stopped part way is finished by the next.
+START_AGAIN_ORDER = ("data", "staging", "provider-profile", "provider-bin", "host-policy", "install")
+UNIT_NAME = re.compile(r"(claudlobby-|com\.claudlobby\.update\.)[A-Za-z0-9_.@-]+\.(service|timer)")
+SIGNIN_LINE = re.compile(rb"(export )?CLAUDE_CODE_OAUTH_TOKEN=.*")
+# What each folder may hold. A name maps to "f" (a regular file), "e" (the settings file, holding
+# nothing but the Claude sign-in that setup saves there), "s" (a socket), "t" (an owned
+# tree: only its kinds of entry, owner and device are checked), "r" (the same for a folder that
+# services write in: sockets too, and an entry may go while it is looked at) or another layout (a
+# private directory). A pattern is a crash leftover or a name that carries an id.
+LAYOUT = {
+    "install": ({"preparation.lock": "f", "preparation.json": "f", "installation.json": "f", "src": "t",
+                 "env": "t", "bin": "bin", "cache": "cache"}, ((r"\.update-.+", "f"), (r"\.installation-.+", "f"))),
+    "bin": ({"claudlobby": "f", "claudlobby-update": "f"},  # the job only of a start whose record names it
+            ((r"\.launcher-.+", "f"), (r"com\.claudlobby\.update\..+\.service", "f"),
+             (r"\.update-job-.+", "f"))),
+    "cache": ({"bootstrap-wheels": "wheels", "bootstrap-requirements.lock": "f"}, ((r"\.update-.+", "f"),)),
+    "wheels": ({}, ((r".+\.whl", "f"),)),
+    "data": ({".env": "e", ".env.lock": "f", "state": "state"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
+    "state": ({"runtime-use.lock": "f", "update.lock": "f", "setup-preview.lock": "f", "provider-signin.lock": "f",
+               "host-uid": "f", "owner": "owner", "plane": "plane", "provider-signin": "signin",
+               "update.json": "f", "update-work": "t"},  # only a start's that was never handed over
+              ((r"\.host-uid\..+\.tmp", "f"), (r"\.update-.+", "f"))),
+    # data/ of a start that was handed over: its services write in state/ and runtime/.
+    "ran": ({".env": "e", ".env.lock": "f", "state": "r", "runtime": "r"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
+    "owner": ({"owner.sock": "s", "owner.sock.lock": "f", "owner.sock.guide": "f", "owner.sock.guide-stop": "f"}, ()),
+    "plane": ({"owner-access.db": "f", "owner-access.db-wal": "f", "owner-access.db-shm": "f",
+               "owner-access.db-journal": "f"}, ((r"\.owner-access-.+", "f"),)),
+    "signin": ({}, ((r"claude-signin-" + UUID.pattern, "attempt"),)),
+    "attempt": ({"claude": "f"}, ()),
+    "host-policy": ({"system.yaml": "f"}, ((r"\.owner-policy-.+", "f"),)),
+    "provider-bin": ({"claude": "f"}, ((r"\.claude-stage-.+", "f"),)),
+}
+COMPONENTS = {"install": "install", "data": "data", "staging": "t", "host-policy": "host-policy",
+              "provider-bin": "provider-bin", "provider-profile": "t"}
+# What the computer's own start writes in data/state: no sign of a start while _own_start knows its record.
+START_WRITTEN = {"update.json", "update-work"}
+# Any of these, or data/runtime, means a team was started: refused as `started`, before anything is removed.
+STARTED_STATE = {"config.json", "selected-release.json", "migrations", "activations", "update.json",
+                 "update-work", "releases", "config-plans"}
+STARTED_STATE_PREFIXES = ("restored-backup", "setup-finish-")
+STARTED_UPDATER_JOB = "com.claudlobby.update."
+LINUX_UNIT_SUFFIXES = (".service", ".timer", ".socket", ".path", ".target", ".mount", ".slice")
+# The locks held after install/preparation.lock, relative to data/, when the file exists.
+START_AGAIN_LOCKS = ("state/runtime-use.lock", "state/update.lock", "state/owner/owner.sock.lock",
+                     "state/setup-preview.lock", "state/provider-signin.lock", "state/owner/owner.sock.guide",
+                     ".env.lock")
+# Services of a start may hold these while they work, so they are taken once those are stopped.
+SERVICE_LOCKS = ("state/runtime-use.lock", "state/owner/owner.sock.lock")
+
+
+def _listing(path):
+    # Names in a real directory; a link or a file lists nothing, and the content check refuses it.
+    try:
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            return []
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return os.listdir(path)
+
+
+def _take(path, exclusive, preparation=False):
+    # lock_open with its size rule off: owner.sock.lock and provider-signin.lock hold bytes.
+    try:
+        return lock_open(path, False, exclusive, True)
+    except FileNotFoundError:
+        return None
+    except Refusal as error:
+        if error.code == "preparation_in_progress":
+            raise error if preparation else Refusal("in_use") from None
+        raise Refusal("unknown_content") from None
+    except OSError:
+        raise Refusal("unknown_content") from None
+
+
+def _lock_folder(path, exclusive):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        raise Refusal("preparation_in_progress", "busy", "inspect") from None
+    return descriptor
+
+
+def _member(path, kind, device):
+    info = path.lstat()
+    shape = stat.S_IFMT(info.st_mode)
+    if info.st_uid != os.geteuid() or info.st_dev != device:
+        raise Refusal("unknown_content")
+    if kind in ("f", "e", "s"):
+        if shape != (stat.S_IFSOCK if kind == "s" else stat.S_IFREG):
+            raise Refusal("unknown_content")
+        if kind == "e" and any(line.strip() and not SIGNIN_LINE.fullmatch(line)
+                               for line in plain_file(path, 65536, mode=None).splitlines()):
+            raise Refusal("unknown_content")
+        return
+    if shape != stat.S_IFDIR or kind != "r" and stat.S_IMODE(info.st_mode) != 0o700:
+        raise Refusal("unknown_content")
+    if kind in ("t", "r"):
+        _owned_tree(path, device, kind == "r")
+    else:
+        _layout(path, kind, device)
+
+
+def _layout(path, name, device):
+    names, patterns = LAYOUT[name]
+    with os.scandir(path) as entries:
+        for entry in list(entries):
+            kind = names.get(entry.name)
+            for pattern, found in patterns:
+                if kind is None and re.fullmatch(pattern, entry.name):
+                    kind = found
+            if kind is None:
+                raise Refusal("unknown_content")
+            _member(Path(entry.path), kind, device)
+
+
+def _owned_tree(root, device, live=False):
+    # Only directories, files and links, all this account's, all on one device; a link is
+    # looked at, never followed. A directory must let its owner list and change it. ``live``: see "r".
+    kinds = (stat.S_IFREG, stat.S_IFLNK) + ((stat.S_IFSOCK,) if live else ())
+    pending = [root]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                entries = list(entries)
+        except FileNotFoundError:
+            if live:
+                continue
+            raise
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                if live:
+                    continue
+                raise
+            shape = stat.S_IFMT(info.st_mode)
+            if info.st_uid != os.geteuid() or info.st_dev != device:
+                raise Refusal("unknown_content")
+            if shape == stat.S_IFDIR:
+                if info.st_mode & 0o700 != 0o700:
+                    raise Refusal("unknown_content")
+                pending.append(entry.path)
+            elif shape not in kinds:
+                raise Refusal("unknown_content")
+
+
+def _recorded_ref(install, pin):
+    # Only the receipt's revision: finished and equal to the pin, there is nothing to start again.
+    try:
+        recorded = read_json(install / "preparation.json")
+        ref = recorded.get("ref") if isinstance(recorded, dict) else None
+        found = isinstance(ref, str) and SHA.fullmatch(ref)
+    except (Refusal, OSError, UnicodeError):
+        found = False
+    if not found:
+        raise Refusal("identity_changed")
+    if ref == pin and recorded.get("complete") is not False:
+        raise Refusal("already_current")
+    return ref
+
+
+def _owned_receipt(install, data, python, ref):
+    # The receipt is this installer's own and the checkout is still at the commit it names. A
+    # preparation that stopped before it finished (complete false) may lack or part-have both.
+    try:
+        state = receipt(install / "preparation.json", binding(install, data, ref, python))
+        try:
+            named = read_json(install / "installation.json", 4096)
+        except FileNotFoundError:
+            named = None
+        # Written just after the receipt: an install that was cut off there has none yet.
+        if named != {"schema": 1, "data_root": str(data)} and (named is not None or state["revision"] is not None):
+            raise Refusal("identity_changed")
+        try:
+            head = plain_file(install / "src/.git/HEAD", 256, mode=None).decode("ascii").strip()
+        except (FileNotFoundError, NotADirectoryError):
+            head = None
+        if head is None and state["complete"]:
+            raise Refusal("identity_changed")
+        if head is not None and (head != state["ref"] if state["complete"] or SHA.fullmatch(head) else False):
+            raise Refusal("identity_changed")
+        return state
+    except (Refusal, OSError, UnicodeError):
+        raise Refusal("identity_changed") from None
+
+
+def _own_start(family, home, data):
+    """What the record in ``data`` says of the computer's own start (no team in it), as the units it named: a
+    dictionary of name to digest. Empty while it was only written down and prepared: nothing of it was installed
+    then, and its folder comes first, so there may be no record at all. The updater's job is put in place just
+    before the record names it, so then it is the one named here. None for anything else, which counts as
+    started: another record, one that can't be read, a start that finished well."""
+    try:
+        record = json.loads(plain_file(data / "state/update.json", 16 * 1024 * 1024), object_pairs_hook=unique)
+    except FileNotFoundError:
+        return {}
+    except (Refusal, OSError, ValueError, TypeError, RecursionError):
+        return None
+    units = home / ".config/systemd/user"
+    try:
+        scope, job = record["initialization_scope"], record.get("updater_job")
+        if (not update_binding(record) or record["schema"] != 1 or record["installation"] != str(family / "install")
+                or record["data_root"] != str(family / "data") or scope["manifests"] != []
+                or any(record.get(key) is not None for key in ("addition_scope", "conversion_scope", "mission_edit"))
+                or record["phase"] == "done" and not record.get("health_errors")):
+            return None
+        if job is None:
+            early = (record.get("job_dispatch") is None and record["phase"] in ("prepare", "quiesce")
+                     and record["maintenance"] is False and record["git_complete"] is False)
+            if not early:
+                return None
+            name, digest = _updater_job(family / "install")
+            there = platform.system() == "Linux" and any(
+                os.path.lexists(folder / name) for folder in (family / "install/bin", units))
+            return {name: digest} if there else {}
+        named = [(job["installed"], job["sha256"])]
+        for item in record["consumers"].values():
+            named.append((item["intent"]["absence"]["destination"], item["intent"]["candidate"]["sha256"]))
+        found = {Path(path).name: digest for path, digest in named}
+        if (platform.system() != "Linux" or len(found) != len(named)
+                or any(path != str(units / Path(path).name) or not UNIT_NAME.fullmatch(Path(path).name)
+                       or not re.fullmatch(r"[0-9a-f]{64}", digest) for path, digest in named)):
+            return None
+        return found
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+
+
+def _ran(start):
+    # Its services were installed by the updater, and wrote in data/: the updater's job alone writes nothing there.
+    return start is not None and len(start) > 1
+
+
+def _job_may_come(data):
+    # The updater's job was asked for and has not looked at the record yet: it can be queued, with no lock held and
+    # nothing to see. team_start.py's team_state has the rule: a run that left an error came, and else only a restart
+    # of the computer ends that.
+    record = json.loads(plain_file(data / "state/update.json", 16 * 1024 * 1024))
+    if record.get("job_outcome") or record.get("stage_error") or (record.get("job_dispatch") or {}).get("state") != "pending":
+        return False
+    asked = (record.get("job_clock") or {}).get("pending_at")
+    up = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    return type(asked) not in (int, float) or asked >= time.time() - up - 1
+
+
+def _updater_job(install):
+    # What update_job.py writes for a path that needs no quoting. Any other path only differs, which is refused.
+    name = "com.claudlobby.update." + hashlib.sha256(str(install).encode()).hexdigest()[:16] + ".service"
+    text = ("[Unit]\nDescription=Claudlobby independent update\n[Service]\nType=exec\n"
+            f"WorkingDirectory={install}\nExecStart=\"{install}/bin/claudlobby-update\" \"_run\"\n"
+            "Restart=no\nKillMode=control-group\nTimeoutStopSec=30\n")
+    return name, hashlib.sha256(text.encode()).hexdigest()
+
+
+def _named_file(path, digest):
+    try:
+        return hashlib.sha256(plain_file(path, 1024 * 1024, mode=None)).hexdigest() == digest
+    except (Refusal, OSError):
+        return False
+
+
+def _started_check(family, home, start):
+    data = family / "data"
+    if start is None or not _ran(start) and "runtime" in _listing(data) or "bots" in _listing(data / "runtime"):
+        raise Refusal("started")
+    signs = STARTED_STATE - START_WRITTEN - ({"config.json"} if _ran(start) else set())
+    for name in _listing(data / "state"):
+        if name in signs or name.startswith(STARTED_STATE_PREFIXES):
+            raise Refusal("started")
+    if not _ran(start) and any(name.startswith("plane.db") for name in _listing(data / "state/plane")):
+        raise Refusal("started")
+    # Every unit here has to be one that the start named, with the content it wrote.
+    units = home / ("Library/LaunchAgents" if platform.system() == "Darwin" else ".config/systemd/user")
+    ours = [(family / "install/bin", name) for name in _listing(family / "install/bin") if name.startswith(STARTED_UPDATER_JOB)]
+    ours += [(units, name) for name in _listing(units)
+             if (name.startswith(("com.claudlobby.", "claudlobby-")) if platform.system() == "Darwin"
+                 else name.startswith("claudlobby") or name.endswith(LINUX_UNIT_SUFFIXES))]
+    if any(name not in start or not _named_file(folder / name, start[name]) for folder, name in ours):
+        raise Refusal("started")
+    # Teams somebody wrote, on a computer that shows no other sign of a start: theirs, never removed.
+    if {"local", "fleet.yaml"} & set(_listing(data)):
+        raise Refusal("team_files")
+
+
+class _Units:
+    """The units of a start that was handed over, through this account's own systemd."""
+    def __init__(self, home, start, runner):
+        self.folder, self.runner = home / ".config/systemd/user", runner
+        self.names = sorted(start, key=lambda name: (not name.endswith(".timer"), name))  # a timer before its service
+        self.start, self.env = start, update_environment(home)
+
+    def call(self, *arguments):
+        result = self.runner(["/usr/bin/systemctl", "--user", *arguments], env=self.env, timeout=100)
+        if result.returncode:
+            raise Refusal("unavailable", "unavailable", "inspect", 6)
+        return result.stdout.decode("utf-8", "replace")
+
+    def look(self):
+        """Which of them systemd has loaded, which of those run, and which it keeps as failed. One that it has from
+        another file, or with somebody's additions, is not the start's own. While the updater's job is at work, with
+        its lock or before it has it, nothing is to be stopped."""
+        blocks = [dict(line.partition("=")[::2] for line in block.splitlines()) for block in self.call(
+            "show", "--property=Id,LoadState,ActiveState,FragmentPath,DropInPaths", *self.names).strip().split("\n\n")]
+        if [block.get("Id") for block in blocks] != self.names:
+            raise Refusal("unavailable", "unavailable", "inspect", 6)
+        loaded = [block for block in blocks if block["LoadState"] != "not-found"]
+        if any(block["LoadState"] != "loaded" or block["DropInPaths"]
+               or block["FragmentPath"] != str(self.folder / block["Id"]) for block in loaded):
+            raise Refusal("started")
+        running = [block["Id"] for block in blocks if block["ActiveState"] not in ("inactive", "failed")]
+        if any(name.startswith(STARTED_UPDATER_JOB) for name in running):
+            raise Refusal("in_use")
+        return ([block["Id"] for block in loaded], running,
+                [block["Id"] for block in blocks if block["ActiveState"] == "failed"])
+
+    def stop(self):
+        loaded, running, _failed = self.look()
+        if loaded or running:  # one whose file somebody deleted can still run
+            self.call("stop", *(name for name in self.names if name in {*loaded, *running}))
+        _loaded, running, failed = self.look()
+        if running:
+            raise Refusal("unavailable", "unavailable", "inspect", 6)
+        if failed:  # systemd keeps the name of a failed one, and the next start takes only names it doesn't know
+            self.call("reset-failed", *failed)
+
+    def disable(self):
+        """Takes their links in *.wants away. Returns those whose file is here."""
+        here = [name for name in self.names if _named_file(self.folder / name, self.start[name])]
+        if here:
+            self.call("disable", *here)
+        return here
+
+    def remove(self, here):
+        if here:
+            for name in here:
+                (self.folder / name).unlink()
+            descriptor = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        self.call("daemon-reload")
+
+
+def _first_team_check(home):
+    # The next guide refuses a first-team folder that holds anything; it is never removed.
+    path = home / "claudfather-projects/first-team"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise Refusal("first_team_not_empty") from None
+    if not stat.S_ISDIR(info.st_mode) or os.listdir(path):
+        raise Refusal("first_team_not_empty")
+
+
+def _purge(parent, name, device):
+    # Never follows a link and never leaves the device: a directory on another device is
+    # refused before anything in it is removed. Safe to run again over what an earlier run left.
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
+        raise Refusal("unknown_content")
+    for _top, directories, files, descriptor in os.fwalk(name, dir_fd=parent, topdown=True, follow_symlinks=False):
+        if os.fstat(descriptor).st_dev != device:
+            raise Refusal("unknown_content")
+        for file in files:
+            os.unlink(file, dir_fd=descriptor)
+        keep = []
+        for directory_name in directories:
+            member = os.stat(directory_name, dir_fd=descriptor, follow_symlinks=False)
+            if stat.S_ISLNK(member.st_mode):
+                os.unlink(directory_name, dir_fd=descriptor)
+            elif member.st_dev != device:
+                raise Refusal("unknown_content")
+            else:
+                keep.append(directory_name)
+        directories[:] = keep
+    for _top, directories, _files, descriptor in os.fwalk(name, dir_fd=parent, topdown=False, follow_symlinks=False):
+        for directory_name in directories:
+            os.rmdir(directory_name, dir_fd=descriptor)
+    os.rmdir(name, dir_fd=parent)
+
+
+def start_again_execute(action, value, deadline):
+    write = action == "start-again"
+    holds, units = [], None
+    try:
+        home = account_profile(value["expected_uid"])
+        python = independent_python()
+        family = home / ".local/share/claudlobby-browser"
+        for path in (home / ".local", home / ".local/share", family):
+            if not directory(path, private=path == family):
+                return {"state": "absent", "next": "prepare"}
+        if platform.system() == "Darwin" and admitted_darwin_profile(value["expected_uid"]).root != family / "runtime/profile":
+            raise Refusal("account_changed")
+        device = family.lstat().st_dev
+        top = set(os.listdir(family))
+        components = set(COMPONENTS)
+        if top - components - {"start-again"} - ({"runtime"} if platform.system() == "Darwin" else set()):
+            raise Refusal("unknown_content")
+        unfinished = family / "start-again"
+        partial = "start-again" in top
+        if partial:
+            # Looked for first: after install/ has moved, nothing else shows a computer was prepared.
+            directory(unfinished, private=True)
+            if unfinished.lstat().st_dev != device:
+                raise Refusal("unknown_content")
+            holder = _lock_folder(unfinished, write)
+            holds.append(holder)
+            inside = set(os.listdir(unfinished))
+            if inside - set(START_AGAIN_ORDER) or inside & top:
+                raise Refusal("unknown_content")
+            for name in inside:  # once install/ is moved too, all was looked at, and data/'s record may be deleted
+                served = name == "data" and ("install" not in top or _ran(_own_start(family, home, unfinished / "data")))
+                _member(unfinished / name, "ran" if served else COMPONENTS[name], device)
+            if "install" not in top and top & components:
+                raise Refusal("unknown_content")
+        elif not top & components:
+            return {"state": "absent", "next": "prepare"}
+        elif "install" not in top:
+            raise Refusal("unknown_content")
+        if "install" in top:
+            install, data = family / "install", family / "data"
+            # Under the locks, in this order: preparation, runtime use, update, the owner
+            # connection, Preview, a sign-in. Held through the last rename.
+            held = _take(install / "preparation.lock", write, True)
+            if held is None:
+                raise Refusal("identity_changed")
+            holds.append(held)
+            base = data if "data" in top else unfinished / "data" if partial and "data" in inside else None
+            start = {}
+            if base is not None:
+                directory(base, private=True)
+                start = _own_start(family, home, base)
+                for relative in START_AGAIN_LOCKS:
+                    if _ran(start) and relative in SERVICE_LOCKS:
+                        continue
+                    parent = base
+                    for part in relative.split("/")[:-1]:
+                        parent = parent / part
+                        if not directory(parent, private=True):
+                            break
+                    else:
+                        found = _take(base / relative, write)
+                        if found is not None and write:
+                            holds.append(found)
+                        elif found is not None:
+                            os.close(found)
+            ref = _recorded_ref(install, value["source_revision"])
+            if base is not None and _own_start(family, home, base) != start:  # before its lock was held
+                raise Refusal("in_use")
+            _started_check(family, home, start)
+            state = _owned_receipt(install, data, python, ref)
+            if state["complete"] and (base is None or not os.path.lexists(base / "state/runtime-use.lock")):
+                raise Refusal("identity_changed")
+            _first_team_check(home)
+            if state["complete"]:
+                try:  # Edits in the checkout are somebody's own.
+                    source_check(install / "src", ref, Runner(deadline, holds), fixed_environment(home))
+                except Refusal as error:
+                    if error.code != "source_mismatch":
+                        raise
+                    raise Refusal("unknown_content") from None
+            for name in sorted(top & components):
+                _member(family / name, "ran" if _ran(start) and name == "data" else COMPONENTS[name], device)
+            if start:
+                units = _Units(home, start, Runner(deadline, holds))
+                _loaded, ran, _failed = units.look()
+                if _job_may_come(base):
+                    raise Refusal("in_use")
+        if not write:
+            return {"state": "eligible", "next": "start_again"}
+        if units is not None:
+            taken = []
+            try:
+                units.stop()
+                for relative in SERVICE_LOCKS if _ran(start) else ():
+                    found = _take(base / relative, True) if directory((base / relative).parent, private=True) else None
+                    if found is not None:
+                        taken.append(found)
+                here = units.disable()
+            except Exception:  # something else works here, or systemd doesn't answer: those that ran run again
+                while taken:
+                    os.close(taken.pop())  # they need these locks themselves
+                if ran:
+                    try:
+                        units.call("start", *ran)
+                    except Exception:
+                        pass
+                raise
+            holds.extend(taken)
+            units.remove(here)
+        if not partial:
+            try:
+                os.mkdir(unfinished, 0o700)
+            except FileExistsError:
+                raise Refusal("preparation_in_progress", "busy", "inspect") from None
+            try:
+                holder = _lock_folder(unfinished, True)
+            except BaseException:
+                try:
+                    os.rmdir(unfinished)
+                except OSError:
+                    pass
+                raise
+            holds.append(holder)
+        parent = os.open(family, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        holds.append(parent)
+        os.fsync(parent)
+        for name in START_AGAIN_ORDER:
+            if name in top:
+                os.rename(name, name, src_dir_fd=parent, dst_dir_fd=holder)
+                os.fsync(holder)
+                os.fsync(parent)
+        for name in START_AGAIN_ORDER:
+            if name in top or partial and name in inside:
+                _purge(holder, name, device)
+        os.rmdir("start-again", dir_fd=parent)
+        os.fsync(parent)
+        return {"state": "removed", "next": "prepare"}
+    except Refusal as error:
+        if error.code == "existing_installation":
+            raise Refusal("unknown_content") from None
+        raise
+    finally:
+        for descriptor in reversed(holds):
+            os.close(descriptor)
 
 
 def main(action, fd=0):
@@ -2007,7 +2943,8 @@ def main(action, fd=0):
 
 
 if __name__ == "__main__":
-    raise SystemExit(update_main(sys.argv[1]) if sys.argv[1] in UPDATE_ACTIONS else main(sys.argv[1]))
+    raise SystemExit(update_main(sys.argv[1]) if sys.argv[1] in UPDATE_ACTIONS or sys.argv[1] in START_AGAIN_ACTIONS
+                     else main(sys.argv[1]))
 # END EMBEDDED PYTHON
 FIXED_OPERATION_PYTHON
 if [ "$(/usr/bin/uname -s 2>/dev/null)" = Darwin ]; then
@@ -2106,6 +3043,8 @@ case "$1" in
     update-status) operation=host-update-status-v1 ;;
     update) operation=host-update-v1 ;;
     update-continue) operation=host-update-continue-v1 ;;
+    start-again-status) operation=host-start-again-status-v1 ;;
+    start-again) operation=host-start-again-v1 ;;
 esac
 if ! darwin_existing_python "$(/usr/bin/id -u)"; then
     case "$operation" in

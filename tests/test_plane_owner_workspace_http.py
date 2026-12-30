@@ -8,10 +8,12 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
+from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_source import bind_source
+from claudlobby.plane.owner_workspace import link_code
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
+from tests.connected_session import NEXT_OWNER, answered_unread
 from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_two_fleets import _Sampler, _seed
 from tests.test_plane_workspace_assertion import profile
@@ -100,9 +102,104 @@ def test_preflight_native_owner_required_and_no_mutation(http):
         assert conn.execute("SELECT count(*) FROM workspace_challenges").fetchone()[0] == 0
 
 
-def test_direct_lifecycle_not_widened_and_methods_preserved(http):
+@pytest.mark.parametrize("path", ["challenge", "stage", "link"])
+@pytest.mark.parametrize("why,status", [("stranger", 403), ("revoked owner", 403), ("source unavailable", 503)])
+def test_a_refusal_comes_before_the_body_is_read(http, monkeypatch, path, why, status):
+    app, store, identity, _, _ = http
+    if why == "stranger":
+        identity[0] = PrincipalRef(OWNER.namespace, "1002")
+    elif why == "revoked owner":
+        store.revoke_owner(expected_revision=store.current_grant().revision)
+    else:
+        def unavailable():
+            raise AccessUnavailable()
+        monkeypatch.setattr(app.workspace_bootstrap, "_setup_source", unavailable)
+    assert answered_unread(app, "/api/owner/workspace/" + path, [(b"host", b"host.example.test"),
+        (b"origin", PLANE.encode()), (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1")]) == status
+
+
+def test_a_page_asks_only_whether_its_own_account_and_workspace_are_linked(http):
+    app, store, identity, _, profile = http
+    subject, workspace_id = profile[3]["sub"], profile[3]["workspace_id"]
+    mine = {"subject": subject, "workspace_id": workspace_id}
+    host_uid = store.current_grant().host_uid
+    with TestClient(app, base_url=HOST) as client:
+        def asked(body=mine, **kwargs):
+            answer = post(client, "link", body, **kwargs)
+            assert "set-cookie" not in answer.headers and answer.headers["cache-control"] == "private, no-store"
+            return answer.status_code, answer.json()
+        assert client.options("/api/owner/workspace/link", headers={"Origin": PLANE, "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-claudlobby-owner,content-type"}).status_code == 204
+        store_before = store.path.read_bytes()
+        assert asked() == (200, {"version": 1, "state": "not_linked", "issuer": ISSUER, "host_uid": host_uid})
+        assert store.path.read_bytes() == store_before, "asking changes nothing"
+        c = post(client, "challenge").json()
+        post(client, "stage", {"nonce": c["nonce"], "assertion": token(http, c)})
+        assert asked()[1]["state"] == "not_linked"
+        store.workspace().confirm(expected_proposal=store.workspace().inspect(c["nonce"]))
+        assert asked() == (200, {"version": 1, "state": "linked", "issuer": ISSUER, "host_uid": host_uid})
+        # Another account or workspace learns that a link is in the way, and nothing about it.
+        for other in ({**mine, "subject": workspace_id}, {**mine, "workspace_id": subject}):
+            assert asked(other) == (200, {"version": 1, "state": "other_link", "issuer": ISSUER, "host_uid": host_uid})
+        assert post(client, "challenge").status_code == 403
+        for body in ({}, {"subject": subject}, {**mine, "issuer": ISSUER}, {**mine, "subject": subject.upper() + "x"},
+                     {**mine, "workspace_id": None}):
+            assert asked(body) == (400, {"state": "invalid_request"})
+        assert asked(headers={"Origin": "https://foreign.example"})[0] == 403
+        assert asked(headers={"Cookie": "fake=value"})[0] == 403
+        identity[0] = PrincipalRef(OWNER.namespace, "1002")
+        assert asked() == (403, {"state": "denied"})
+
+
+def test_an_identity_that_changes_while_the_link_is_asked_about_gets_no_answer(http, monkeypatch):
+    app, _, identity, _, profile = http
+    seen = []
+    admit = app.workspace_bootstrap._admit_owner
+    async def admitted(scope, deadline):
+        principal = await admit(scope, deadline)
+        identity[0] = PrincipalRef(OWNER.namespace, "1002")
+        seen.append(principal)
+        return principal
+    monkeypatch.setattr(app.workspace_bootstrap, "_admit_owner", admitted)
+    with TestClient(app, base_url=HOST) as client:
+        answer = post(client, "link", {"subject": profile[3]["sub"], "workspace_id": profile[3]["workspace_id"]})
+    assert seen == [OWNER] and (answer.status_code, answer.json()) == (403, {"state": "denied"})
+
+
+def test_the_next_owner_asks_beside_a_link_that_stands_and_nobody_else_does(http):
+    app, store, identity, _, profile = http
+    subject, workspace_id = profile[3]["sub"], profile[3]["workspace_id"]
+    replacement = store.replacement()
+    with TestClient(app, base_url=HOST) as client:
+        def link():
+            c = post(client, "challenge")
+            return c.status_code, c.status_code == 202 and post(client, "stage", {
+                "nonce": c.json()["nonce"], "assertion": token(http, c.json())}).status_code
+        def state():
+            answer = post(client, "link", {"subject": subject, "workspace_id": workspace_id})
+            return answer.status_code, answer.json()["state"]
+        assert link() == (202, 202)
+        def waiting():
+            with sqlite3.connect(store.path) as conn:
+                (digest, proposal), = conn.execute("SELECT digest,proposal FROM workspace_challenges").fetchall()
+            return store.workspace().inspect_code(link_code(digest, json.loads(proposal)["jti"]))
+        store.workspace().confirm(expected_proposal=waiting())
+        assert state() == (200, "linked") and link()[0] == 403
+        identity[0] = NEXT_OWNER
+        assert state() == (403, "denied") and link()[0] == 403
+        opened = replacement.open(NEXT_OWNER, issuer=ISSUER, operational_origin=PLANE, expected=replacement.connection())
+        assert state() == (200, "not_linked") and link() == (202, 202)
+        for other in (OWNER, PrincipalRef(OWNER.namespace, "1003")):
+            identity[0] = other
+            assert state() == (403, "denied") and link()[0] == 403
+        replacement.replace(opened, expected_proposal=waiting())
+        assert state() == (403, "denied")
+        identity[0] = NEXT_OWNER
+        assert state() == (200, "linked")
+
+
+def test_methods_preserved(http):
     with TestClient(http[0], base_url=HOST) as client:
-        assert client.post("/api/owner/login", json={}, headers={"Origin": PLANE}).status_code == 403
         response = client.get("/api/owner/workspace/challenge", headers={"Origin": PLANE})
         assert response.status_code == 405 and response.headers["allow"] == "POST, OPTIONS"
 
@@ -221,13 +318,14 @@ def test_preflight_requires_active_current_owner(http, state):
         assert response.status_code == 403 and response.json() == {"state": "denied"}
 
 
-def test_challenge_capacity_is_unavailable_not_policy_denial(http):
+def test_a_challenge_is_answered_however_many_wait(http):
     from claudlobby.plane.owner_workspace import MAX_PENDING
     for _ in range(MAX_PENDING):
         http[1].workspace().begin(OWNER, issuer=ISSUER, operational_origin=PLANE)
     with TestClient(http[0], base_url=HOST) as client:
-        result = post(client, "challenge")
-        assert result.status_code == 503 and result.json() == {"state": "unavailable"}
+        c = post(client, "challenge")
+        assert c.status_code == 202
+        assert post(client, "stage", {"nonce": c.json()["nonce"], "assertion": token(http, c.json())}).status_code == 202
 
 
 async def _raw_challenge(consumer, responses):
@@ -465,6 +563,8 @@ def test_fresh_owner_workspace_pairing_uses_no_recorder_or_read_session(tmp_path
     app.workspace_bootstrap.keys.get = keys
     fixture = (app, store, [OWNER], clock, profile)
     with TestClient(app, base_url=HOST) as client:
+        mine = {"subject": profile[3]["sub"], "workspace_id": profile[3]["workspace_id"]}
+        assert post(client, "link", mine).json()["state"] == "not_linked"
         challenge = post(client, "challenge")
         assert challenge.status_code == 202
         response = post(client, "stage", {"nonce": challenge.json()["nonce"],
@@ -472,8 +572,7 @@ def test_fresh_owner_workspace_pairing_uses_no_recorder_or_read_session(tmp_path
         assert response.status_code == 202
         proposal = store.workspace().inspect(challenge.json()["nonce"])
         store.workspace().confirm(expected_proposal=proposal)
-        assert client.post("/api/owner/login", json={}, headers={"Origin": HOST,
-            "X-Claudlobby-Owner": "1", "Sec-Fetch-Site": "same-origin"}).status_code == 503
+        assert post(client, "link", mine).json()["state"] == "linked"
         assert client.get("/api/overview").status_code == 403
         connected = client.post("/api/owner/connected/challenge", json={}, headers={
             "Origin": PLANE, "X-Claudlobby-Owner": "1", "Sec-Fetch-Site": "cross-site"})

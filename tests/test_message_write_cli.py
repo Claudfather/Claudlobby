@@ -5,19 +5,28 @@ from dataclasses import replace
 import json
 import os
 import sqlite3
+import subprocess
 from uuid import uuid4
 
 import pytest
 
-from claudlobby import assignment_delivery, context, message_operations, operation_context, task_operations
+from claudlobby import (application_messages, application_tasks, assignment_delivery, context, message_operations,
+                        message_transport, operation_context, task_operations)
 from claudlobby.__main__ import main
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
 from claudlobby.plane.ids import mint_msg_id
+from claudlobby.plane.registries import cap_for
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — short private committed runtime root
 from tests.test_task_read_cli import active  # noqa: F401 — active private Plane fixture
+
+
+@pytest.fixture(autouse=True)
+def no_receipt_to_wait_for(monkeypatch):
+    """No bot runs here to confirm anything, so a send only looks once."""
+    monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
 
 
 def _generated(monkeypatch, root, installation, *, bot="manager"):
@@ -213,6 +222,83 @@ def test_busy_send_request_is_retryable_with_same_uuid(active, monkeypatch, caps
     assert _facts(root) == (0, 0)
 
 
+def _compacting(monkeypatch):
+    """Every recipient compacts while ``lease`` holds a number. The real send runs, on a clock of its
+    own, and ``typed`` is what it put into a pane."""
+    now, lease, typed = [0.0], [300.0], []
+    monkeypatch.setattr(application_tasks, "_RECEIPT_WAIT_S", 0)
+    monkeypatch.setattr(message_transport, "_clock", lambda: now[0])
+    monkeypatch.setattr(message_transport, "_sleep", lambda seconds: now.append(now.pop() + seconds))
+    monkeypatch.setattr(message_transport, "compaction_lease", lambda *_: lease[0])
+
+    def run(command, *, input, **_):
+        if message_transport._SCRIPT in command:
+            typed.append(input)
+            answer = b"transport-v1\tinvoked\ntransport-v1\tresult\t0\tsha256:" + b"a" * 64 + b"\t99\n"
+        else:  # a look at the pane: a turn runs in it, the compaction or the next one, and its box is empty
+            answer = b"box-v1\tbusy\n" if command[-1] == "busy" else b"box-v1\tempty\n"
+        return subprocess.CompletedProcess(command, 0, answer, b"")
+    monkeypatch.setattr(message_transport, "_run", run)
+    return lease, typed
+
+
+@pytest.mark.parametrize("command", ["message.send", "fleet.reports.submit", "assignment.deliver",
+                                     "assignment.progress"])
+def test_a_compaction_refuses_a_send_and_the_same_request_goes_in_later(active, monkeypatch, capsys, command):
+    """#3041. Text typed into a compacting pane can sit in its box long after, and shuts every other
+    message out. So nothing is typed, and the answer says why and what to do. The later run is the
+    first to type, so it goes into a busy pane, as any first send does."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    assigned = _assigned(root)[2].assignment_id
+    argv = {"message.send": ("--to", "worker", "--text", "Hello"),
+            "fleet.reports.submit": ("--status", "progress", "--summary", "Half done"),
+            "assignment.deliver": (assigned, "--text", "Hello"),
+            "assignment.progress": (assigned, "--summary", "Half done")}[command]
+    if command in ("fleet.reports.submit", "assignment.progress"):
+        _generated(monkeypatch, root, host.installation, bot="worker")
+    lease, typed = _compacting(monkeypatch)
+    argv = ["--root", str(root), "--json", *command.split("."), *argv, "--request-id", str(uuid4())]
+
+    for again in ([], ["--retry-uncertain"]):  # the second one still meets the compaction
+        assert main([*argv, *again]) == 5
+        refused = json.loads(capsys.readouterr().out)
+        data = refused["data"]
+        assert data["transport"] == "failed" and data["recording"] in ("committed", "unchanged")
+        assert message_transport.COMPACTING in (data.get("transport_reason"), data.get("reason"))
+        assert "run the same command again with --retry-uncertain" in refused["error"]["hint"]
+        assert typed == []
+
+    lease[0] = None
+    assert main([*argv, "--retry-uncertain"]) == 5  # no bot runs here to confirm it
+    sent = json.loads(capsys.readouterr().out)["data"]
+    assert sent["transport"] == "submitted" and sent["message_id"] == data["message_id"]
+    assert len(typed) == 1
+
+
+def test_the_advice_to_run_it_again_needs_a_complete_record():
+    data = {"transport_reason": message_transport.COMPACTING, "recording": "committed", "request_persisted": True}
+    assert "--retry-uncertain" in application_messages._repeat_hint(data)
+    for gap in ({"recording": "unrecorded"}, {"transmission_recording": "unknown"}, {"request_persisted": False}):
+        assert application_messages._repeat_hint({**data, **gap}) is None
+
+
+@pytest.mark.parametrize("command", ["message.send", "task.nudge"])
+def test_a_send_that_comes_once_only_goes_in_during_a_compaction(active, monkeypatch, capsys, command):
+    """A person's message and a nudge can't be run again under their request: a refusal would lose them."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    argv = ("--to", "worker", "--text", "Hello")
+    if command == "task.nudge":
+        argv = (_assigned(root)[1].task_id, "--reason", "Is this still moving?")
+    else:
+        _human(monkeypatch, host.installation)
+    _, typed = _compacting(monkeypatch)
+    assert main(["--root", str(root), "--json", *command.split("."), *argv, "--request-id", str(uuid4())]) == 5
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["transport"] == "submitted" and len(typed) == 1
+
+
 def test_local_human_sends_and_replies_only_to_a_bot_sender(active, monkeypatch, capsys):  # noqa: F811
     root, host = active
     _human(monkeypatch, host.installation)
@@ -346,6 +432,269 @@ def test_a_reply_to_a_human_has_no_receipt_or_carrier_and_send_stays_refused(act
     assert refused["error"]["code"] == "conflict" and len(calls) == 1
 
 
+def test_a_message_that_waits_is_kept_shown_and_sent_by_the_minute_job(active, monkeypatch, capsys):  # noqa: F811
+    """The whole way of `--when-idle` (#3578) over the command line. No bot runs here, so no receipt comes and the sender
+    gets the command that reads it."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    calls, notices = [], []
+    _native(monkeypatch, calls)
+    monkeypatch.setattr(message_transport, "at_rest", lambda package, destination: True)
+    monkeypatch.setattr(message_transport, "read_box", lambda *a, **k: "empty")
+    monkeypatch.setattr(message_transport, "send", lambda package, to, *, message_id, body, repeatable: notices.append(
+        (to.session, message_id, body)) or TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0))
+
+    def marks(bot, *names):
+        for name in names:
+            (root / f"runtime/bots/{bot}/data").mkdir(parents=True, exist_ok=True)
+            (root / f"runtime/bots/{bot}/data/{name}").touch()
+
+    def read(*words, expected):
+        assert main(["--root", str(root), "--json", *words]) == expected
+        return json.loads(capsys.readouterr().out)
+
+    def minute(bot):
+        (root / f"runtime/bots/{bot}/data/.turn-open").unlink(missing_ok=True)
+        assert main(["--root", str(root), "_waiting-messages-tick", "example"]) == 0
+        return capsys.readouterr().out
+
+    marks("worker", ".observed", ".turn-open")
+    request_id = str(uuid4())
+    argv = ("--to", "worker", "--text", "Private waiting message", "--request-id", request_id, "--when-idle")
+    waits = _call(capsys, root, *argv, expected=0)["data"]
+    assert (waits["delivery"], waits["held_for"], waits["waiting_before"], calls) == ("held", "idle", 0, [])
+    said, sent = {key: waits[key] for key in ("held_for", "held_until", "waiting_before")}, waits["message_id"]
+    assert main(["--root", str(root), "message", "send", *argv]) == 0 and calls == [], "the same command, in words"
+    assert capsys.readouterr().out == f"{sent}\trecording=committed\tdelivery=held\n{waits['delivery_note']}.\n"
+    receipt = read("message", "receipt", sent, "--destination", "example/worker", expected=9)  # no bot here has confirmed one
+    assert receipt["data"]["waiting"] == said and "waits until its recipient is free" in receipt["error"]["message"]
+    assert read("request", "show", request_id, expected=0)["data"]["waiting"] == said
+
+    assert minute("worker") == f"waiting-messages: {sent} to worker: unclear\n"
+    assert len(calls) == 1 and "Private waiting message" in calls[0]
+    (_session, notice, text), = notices
+    assert text.startswith(f"Your message {sent} to example/worker may have been typed, but nothing shows yet") and notice != sent
+    assert _facts(root) == (2, 2), "the notice is on record too"
+    assert minute("worker") == "waiting-messages: none went in\n" and not list((root / "state/waiting-messages").glob("*/*/0*"))
+    assert "waiting" not in read("message", "receipt", sent, "--destination", "example/worker", expected=9)["data"]
+    assert _call(capsys, root, *argv, expected=5)["data"]["replayed"] and len(calls) == 1
+
+    _generated(monkeypatch, root, host.installation, bot="worker")
+    marks("manager", ".observed", ".turn-open")
+    reply = _reply_call(capsys, root, sent, "--text", "Private answer", "--request-id", str(uuid4()),
+                        "--when-idle", "5", expected=0)["data"]
+    assert reply["delivery"] == "held" and len(calls) == 1
+    assert minute("manager") == f"waiting-messages: {reply['message_id']} to manager: unclear\n" and len(calls) == 2
+
+
+def test_when_idle_refuses_what_it_cannot_do_before_anything_is_recorded(active, monkeypatch, capsys):  # noqa: F811
+    root, host = active
+    calls = []
+    _native(monkeypatch, calls)
+    argv = ("--to", "worker", "--text", "Private refused message", "--when-idle")
+    _generated(monkeypatch, root, host.installation)
+    for more, why in ((("0",), "from 1 to 1440"), (("1441",), "from 1 to 1440"),
+                      (("--retry-uncertain",), "do not go together")):
+        refused = _call(capsys, root, *argv, *more, "--request-id", str(uuid4()), expected=2)
+        assert refused["error"]["code"] == "invalid_argument" and why in refused["error"]["message"]
+    _human(monkeypatch, host.installation)
+    refused = _call(capsys, root, *argv, "--request-id", str(uuid4()), expected=2)
+    assert "--when-idle is for a bot's message" in refused["error"]["message"]
+    assert calls == [] and _facts(root) == (0, 0)
+
+
+def test_instructions_that_wait_go_in_by_the_minute_job_or_end_with_their_assignment(active, monkeypatch, capsys):  # noqa: F811
+    """The whole way of `assignment deliver --when-idle` (#3578) over the command line."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    ctx, task, assigned = _assigned(root)
+    calls, notices, real = [], [], assignment_delivery.deliver
+    typed = TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+    monkeypatch.setattr(assignment_delivery, "deliver", lambda *args, **options: real(
+        *args, transport=lambda *_, **native: calls.append(native["body"]) or typed, **options))
+    monkeypatch.setattr(message_transport, "at_rest", lambda package, destination: True)
+    monkeypatch.setattr(message_transport, "read_box", lambda *a, **k: "empty")
+    monkeypatch.setattr(message_transport, "send",
+                        lambda package, to, *, message_id, body, repeatable: notices.append((to.session, body)) or typed)
+    data = root / "runtime/bots/worker/data"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / ".observed").touch()
+
+    def hand(text, *more, expected=0):
+        (data / ".turn-open").touch()
+        return _delivery_call(capsys, root, assigned.assignment_id, "--text", text, "--when-idle", *more, expected=expected)
+
+    def minute():
+        assert main(["--root", str(root), "_waiting-messages-tick", "example"]) == 0
+        return capsys.readouterr().out
+
+    request_id = str(uuid4())
+    for more, why in ((("0",), "from 1 to 1440"), (("--retry-uncertain",), "do not go together")):
+        assert why in hand("refused", *more, "--request-id", str(uuid4()), expected=2)["error"]["message"]
+    first = hand("Private first brief", "60", "--request-id", request_id)["data"]
+    assert (first["delivery"], first["held_for"], first["recording"], first["task_id"], calls) == (
+        "held", "idle", "committed", task.task_id, [])
+    assert "or its assignment's deadline" in first["delivery_note"] and "integrity_verdict" in first
+    assert main(["--root", str(root), "assignment", "deliver", assigned.assignment_id, "--text", "Private first brief",
+                 "--when-idle", "60", "--request-id", request_id]) == 0
+    assert capsys.readouterr().out == (f"{task.task_id}\t{assigned.assignment_id}\t{first['message_id']}\trecording=committed\t"
+                                       f"delivery=held\n{first['delivery_note']}.\n")
+    show = ("assignment", "show", assigned.assignment_id)
+    assert main(["--root", str(root), "--json", *show]) == 0
+    shown = json.loads(capsys.readouterr().out)["data"]
+    assert shown["instructions_state"] == "waits" and shown["delivery"]["message_id"] == first["message_id"]
+    assert shown["delivery"]["waiting"] == {key: first[key] for key in ("held_for", "held_until", "waiting_before")}
+    assert main(["--root", str(root), *show]) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == ["instructions_state\twaits", f"waiting\t{first['held_until']}\t0"]
+    second = hand("Private second brief", "--request-id", str(uuid4()))["data"]
+    assert second["replaces"] == first["message_id"] and first["message_id"] in second["delivery_note"]
+    assert minute() == f"waiting-messages: {first['message_id']} to worker: ended\n" and calls == [] == notices
+
+    (data / ".turn-open").unlink()
+    assert minute() == f"waiting-messages: {second['message_id']} to worker: unclear\n"
+    assert len(calls) == 1 and "Private second brief" in calls[0]
+    (bot, text), = notices
+    assert bot == "manager" and f"with the instructions of assignment {assigned.assignment_id} may have been typed" in text
+
+    third = hand("Private third brief", "--request-id", str(uuid4()))["data"]
+    task_operations.withdraw(ctx, str(uuid4()), task.task_id, reason="Not needed")
+    assert minute() == f"waiting-messages: {third['message_id']} to worker: ended\n" and len(calls) == 1
+    assert "did not go in: its assignment was withdrawn" in notices[1][1]
+    assert "stale, closed" in hand("too late", "--request-id", str(uuid4()), expected=4)["error"]["message"]
+
+
+def _open_call(capsys, root, *args, expected):
+    assert main(["--root", str(root), "--json", "message", "open", *args]) == expected
+    output = json.loads(capsys.readouterr().out)
+    assert output["command"] == "message.open" and output["schema_version"] == 1
+    assert output["ok"] is (expected == 0)
+    return output
+
+
+def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(active, monkeypatch, capsys):  # noqa: F811
+    """message open: a team started with no goal has its lead greet its person and ask what to work on.
+    Only the lead, from its own runtime, of a team started with no goal; only to the person core reads from
+    the start's finish; text only, one short paragraph; recorded once beside the team's start and carried by
+    nothing. It waits for that person, and any second opening is already_opened, even with its receipt gone."""
+    from claudlobby import message_context, request_receipts
+    from claudlobby.activation_identity import read_current_identity_bindings
+    from claudlobby.plane import team_start
+    from claudlobby.task_operations import TaskActor
+    root, host = active
+    _human(monkeypatch, host.installation)
+    calls = []
+    _native(monkeypatch, calls)
+    person = _call(capsys, root, "--to", "worker", "--text", "Hello", "--request-id", str(uuid4()),
+                   expected=5)["data"]["sender"]
+    ids = read_current_identity_bindings(root, "example", package=host.package)
+    start_id = str(uuid4())
+    # The owner's records as a no-goal start's finish leaves them: the state, and the opening beside the start.
+    state = {"refusal": None, "opening": None}
+
+    def opening(_root, fleet):
+        assert fleet == "example"
+        if state["refusal"] is not None:
+            raise state["refusal"]
+        if state["opening"] is not None:
+            raise message_context.AlreadyOpened("opened")
+        return message_context.TeamOpening(start_id, ids["fleet_uid"], state.get("led", ids["bots"]["manager"]),
+                                           TaskActor(person["uid"], person["alias"]))
+
+    def record(_access, request_id, value):
+        assert request_id == start_id and state["opening"] in (None, value)
+        state["opening"] = value
+    monkeypatch.setattr(message_context, "team_opening", opening)
+    monkeypatch.setattr(team_start, "record_opening", record)
+    text = "Hi, I lead your new team. What should we work on first?"
+    # A person's own session, and a bot that is not the lead, cannot open.
+    assert _open_call(capsys, root, "--text", text, expected=4)["error"]["code"] == "conflict"
+    _generated(monkeypatch, root, host.installation, bot="worker")
+    assert _open_call(capsys, root, "--text", text, expected=4)["error"]["code"] == "conflict"
+    # The lead's name without its own runtime: BOT_DIR (or FLEET_ROOT) must be present and the lead's.
+    _generated(monkeypatch, root, host.installation)
+    (root / "runtime/bots/manager").mkdir(parents=True, exist_ok=True)
+    for missing in ("BOT_DIR", "FLEET_ROOT"):
+        with monkeypatch.context() as patch:
+            patch.delenv(missing)
+            assert _open_call(capsys, root, "--text", text, expected=4)["error"]["code"] == "conflict", missing
+    # Text only, one short paragraph: no file, no line breaks or controls, at most 500 characters.
+    with pytest.raises(SystemExit) as exited:
+        main(["--root", str(root), "--json", "message", "open", "--file", str(root / "state/host-uid")])
+    assert exited.value.code == 2
+    capsys.readouterr()
+    for bad in ("line one\nline two", "x" * 501, " padded", "bidi \u202e text", "bell \x07"):
+        refused = _open_call(capsys, root, "--text", bad, expected=2)
+        assert refused["error"]["code"] == "invalid_argument" and refused["data"] == {"reason": "opening_format"}
+        # A reason the lead can act on, to retry once.
+        assert refused["error"]["message"].startswith("opening_format: ") and "once more" in refused["error"]["message"]
+    assert "501 characters, more than 500" in _open_call(capsys, root, "--text", "x" * 501, expected=2)["error"]["message"]
+    assert _open_call(capsys, root, "--text", "Hi \U0001F44B\u200d\U0001F4BB what next?" + "x" * 470,
+                      "--wait", "0", expected=0)["data"]["recording"] == "committed", "near the cap, an emoji sequence"
+    state["opening"] = None
+    # Not a team started with no goal: refused at once, with its own reason.
+    state["refusal"] = message_context.NotGoallessStart("goal")
+    refused = _open_call(capsys, root, "--text", text, expected=4)
+    assert refused["error"]["code"] == "conflict" and refused["data"] == {"reason": "not_a_goalless_start"}
+    # Another bot led at the start, and nobody greeted: the one that leads now is told what its first prompt says to skip.
+    state["refusal"], state["led"] = None, ids["bots"]["worker"]
+    refused = _open_call(capsys, root, "--text", text, "--wait", "540", expected=4)
+    assert refused["data"] == {"reason": "not_a_goalless_start"} and "led the team at its start" in refused["error"]["message"]
+    del state["led"]
+    # Before anyone may message the team: it waits up to --wait, then says why.
+    state["refusal"] = message_context.OwnerNotReady("not yet")
+    waiting = _open_call(capsys, root, "--text", text, "--wait", "0", expected=6)
+    assert waiting["error"]["code"] == "unavailable" and waiting["data"] == {"reason": "owner_not_ready"}
+    assert _open_call(capsys, root, "--text", text, "--wait", "541", expected=2)["error"]["code"] == "invalid_argument"
+    state["refusal"] = None
+    # The receipt of the trial opening above is removed, so this test opens afresh, as a team whose
+    # records were reset would.
+    receipt = root / "state/requests" / ids["fleet_uid"] / f"{request_receipts.opening_request_id(ids['fleet_uid'])}.json"
+    receipt.unlink()
+    before = _facts(root)
+    opened = _open_call(capsys, root, "--text", text, expected=0)["data"]
+    assert opened["destination"] == {"uid": person["uid"], "alias": person["alias"]}
+    assert opened["sender"]["alias"] == "bot:example/manager" and opened["recording"] == "committed"
+    assert (opened["transport"], opened["delivery"]) == ("not_requested", "not_requested")
+    assert opened["request_id"] == request_receipts.opening_request_id(ids["fleet_uid"])
+    assert state["opening"] == {"request_id": opened["request_id"], "message_id": opened["message_id"]}
+    assert len(calls) == 1, "no pane received it: the person has none"
+    assert _facts(root)[0] == before[0] + 1
+    assert main(["--root", str(root), "--json", "message", "show", opened["message_id"]]) == 0
+    shown = json.loads(capsys.readouterr().out)["data"]["message"]
+    assert shown["destination"]["alias"] == person["alias"] and shown["reply_to_message_id"] is None
+    # Once recorded beside the team's start, any opening is refused, the same text too.
+    for again_text in (text, "Hello again!"):
+        again = _open_call(capsys, root, "--text", again_text, expected=4)
+        assert again["error"]["code"] == "conflict" and again["data"] == {"reason": "already_opened"}
+    # Either record alone holds it: the receipt with the owner's record lost, the owner's record with the
+    # receipt removed.
+    recorded, state["opening"] = state["opening"], None
+    again = _open_call(capsys, root, "--text", "A different greeting.", expected=4)
+    assert again["data"] == {"reason": "already_opened"}
+    state["opening"] = recorded
+    receipt.unlink()
+    again = _open_call(capsys, root, "--text", "Hello once more!", expected=4)
+    assert again["data"] == {"reason": "already_opened"}
+    assert _facts(root)[0] == before[0] + 1
+
+
+def test_a_carrier_less_send_is_only_the_team_s_opening():
+    """The encoder refuses a no-parent send recorded for a person under any request id but the opening's."""
+    from claudlobby.message_payload import MessageBody, MessagePayloadError, encode_communication
+    from claudlobby.request_receipts import RecordedReplyBinding, RequestIntent, StagePlan, opening_request_id
+    fleet = "fleet_" + "2" * 32
+    intent = RequestIntent("message.send", 1, "host_" + "1" * 32, fleet, "actor_" + "3" * 32, "actor_" + "4" * 32,
+                           "0" * 64, (StagePlan("recording"),), message_id="msg_" + "5" * 32,
+                           route=RecordedReplyBinding("a", "p", "r", fleet, "bot:x/lead", "human:owner", None))
+    body = MessageBody.from_input("Hi")
+    with pytest.raises(MessagePayloadError, match="one opening"):
+        encode_communication(intent, body, request_id=str(uuid4()), event_id="ev_" + "6" * 32,
+                             occurred_at="2026-12-16T00:00:00+00:00")
+    encoded = encode_communication(intent, body, request_id=opening_request_id(fleet), event_id="ev_" + "6" * 32,
+                                   occurred_at="2026-12-16T00:00:00+00:00")
+    assert encoded["payload"]["recipient"] == "human:owner" and "reply_to_msg_id" not in encoded["payload"]
+
+
 def test_reply_requires_recorded_recipient_and_replays_to_parent_sender(active, monkeypatch, capsys):
     root, host = active
     _generated(monkeypatch, root, host.installation)
@@ -391,6 +740,21 @@ def test_bad_context_release_and_file_refuse_before_native(active, monkeypatch, 
     wrong = _call(capsys, root, "--to", "worker", "--text", "Valid",
                   "--request-id", str(uuid4()), expected=7)
     assert wrong["error"]["code"] == "release_mismatch" and calls == []
+
+
+def test_a_refused_body_names_its_own_cause(active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    root, host = active
+    calls = []
+    _native(monkeypatch, calls)
+    _generated(monkeypatch, root, host.installation)
+    cap, message = cap_for("communication", "body"), tmp_path / "message.txt"
+    # A file is read one byte past the limit. In the last one that is inside a character.
+    for raw, says in ((b" \n", "message body is empty"), (b"\xff", "message file must be UTF-8"),
+                      ("é".encode() * cap, f"message body is over the limit of {cap} bytes")):
+        message.write_bytes(raw)
+        refused = _call(capsys, root, "--to", "worker", "--file", str(message), "--request-id", str(uuid4()), expected=2)
+        assert refused["error"]["message"].startswith(says)
+    assert calls == []
 
 
 def test_unlinked_report_routes_to_own_manager_without_task_effect(active, monkeypatch, capsys):
@@ -536,7 +900,6 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
 ):
     from hashlib import sha256
 
-    from claudlobby.commands import assignment_delivery as deliver_command
     from claudlobby.plane.emit_api import emit_batch
     from claudlobby.report_payload import ReportPayload
 
@@ -547,7 +910,7 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
     real = assignment_delivery.deliver
 
     def injected(*args, **kwargs):
-        def transport(_, destination, *, message_id, body):
+        def transport(_, destination, *, message_id, body, **_options):
             wire = body.encode("utf-8")
             digest = "sha256:" + sha256(wire).hexdigest()
             submitted.append((destination.session, message_id, body, len(wire), digest))
@@ -556,7 +919,6 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
         return real(*args, transport=transport, **kwargs)
 
     monkeypatch.setattr(assignment_delivery, "deliver", injected)
-    monkeypatch.setattr(deliver_command, "_RECEIPT_WAIT_S", 0)
     monkeypatch.setattr(message_operations, "read_recipient_box", lambda *_: None)
     monkeypatch.setattr(message_operations, "repair_held_delivery", lambda *_, first, **__: (None, first))
 
@@ -671,7 +1033,6 @@ def test_assignment_show_names_its_delivery_attempts_and_receipt(active, monkeyp
     committed: its message, request, attempts and the receiver's newest receipt.
     A re-delivery under a new request becomes the delivery it names. Read by an
     ID prefix (#2380), it answers the same, with the prefix note last."""
-    from claudlobby.commands import assignment_delivery as deliver_command
     from claudlobby.plane.emit_api import emit_batch
     root, host = active
     _generated(monkeypatch, root, host.installation)
@@ -682,7 +1043,6 @@ def test_assignment_show_names_its_delivery_attempts_and_receipt(active, monkeyp
         return real(*args, transport=lambda *_, **__: TransportOutcome(
             "submitted", "sha256:" + "a" * 64, 99, 0), **kwargs)
     monkeypatch.setattr(assignment_delivery, "deliver", injected)
-    monkeypatch.setattr(deliver_command, "_RECEIPT_WAIT_S", 0)
     body = tmp_path / "assignment.txt"
     body.write_text("Private assignment delivery", encoding="utf-8")
     request_id = str(uuid4())
@@ -715,7 +1075,8 @@ def test_assignment_show_names_its_delivery_attempts_and_receipt(active, monkeyp
     assert delivery["attempts"] == 1 and delivery["receipt_observation"] == "not_recorded"
     assert main(["--root", str(root), "assignment", "show", assigned.assignment_id]) == 0
     plain = capsys.readouterr().out.splitlines()
-    assert plain[1].split("\t")[:2] == ["delivery", second["message_id"]]
+    assert [line.split("\t")[:2] for line in plain if line.startswith("delivery\t")] == [
+        ["delivery", second["message_id"]]]
     # By an ID prefix: the full ID's data and lines, and the prefix note last.
     prefix = assigned.assignment_id[:12]
     full = _show_call(capsys, root, assigned.assignment_id)

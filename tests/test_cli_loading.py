@@ -79,10 +79,12 @@ def test_inventory_parser_selection_leaves_other_commands_and_help_intact(argv, 
     (("brief", "--help"), "--boot"),
     (("bot", "automation", "status", "--help"), "BOT"),
     (("bot", "create", "--help"), "--expertise"),
+    (("bot", "add", "--help"), "--start"),
     (("bot", "handoff", "--help"), "BOT"),
     (("plane", "view", "--help"), "--host"),
     (("host", "setup", "--help"), "--installation"),
     (("fleet", "setup", "--help"), "--install-directory"),
+    (("fleet", "add", "--help"), "--start"),
     (("migration", "workstreams", "--help"), "--archive"),
     (("message", "show", "--help"), "MESSAGE_ID"),
     (("message", "reply", "--help"), "MESSAGE_ID"),
@@ -103,13 +105,45 @@ def test_inventory_parser_selection_leaves_other_commands_and_help_intact(argv, 
     (("task", "permission", "approve", "--help"), "--scope-sha256"),
     (("workstream", "open", "--help"), "--request-id"),
     (("checkin", "record", "--help"), "--selection-file"),
-    (("migration", "memory", "--help"), "--force"),
-    (("migration", "lessons", "--help"), "--vault-fleet"),
 ])
 def test_help_needs_only_stdlib(argv, expected, tmp_path):
     result = _run(PARSE, *argv, tmp_path=tmp_path)
     assert result.returncode == 0, result.stderr
     assert expected in result.stdout
+
+
+def test_every_help_page_prints_on_a_narrow_terminal(tmp_path):
+    """Builds the pages and starts no command.
+
+    argparse wraps a usage line that is longer than the terminal is wide, and some versions
+    of Python fail in that step alone.
+    """
+    result = _run("""
+        import argparse
+        import os
+        from claudlobby.__main__ import main
+
+        def pages(parser, words=()):
+            yield words, parser
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for word, below in action.choices.items():
+                        yield from pages(below, (*words, word))
+
+        def every_page(parser, *args, **kwargs):
+            assert ('host', 'owner', 'setup') in dict(pages(parser))
+            os.environ['COLUMNS'] = '20'
+            for words, page in pages(parser):
+                try:
+                    page.format_help()
+                except Exception as failure:
+                    print(*words, type(failure).__name__)
+            sys.exit(0)
+
+        argparse.ArgumentParser.parse_args = every_page
+        main([])
+    """, tmp_path=tmp_path)
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr
 
 
 @pytest.mark.parametrize(("args", "examples"), [
@@ -132,14 +166,15 @@ def test_operator_help_explains_the_remote_path_without_internal_commands(args, 
     if args == ("host", "owner"):
         assert not re.search(r"\bapi\b", help_text)
     for private in ("==SUPPRESS==", "_native-session", "_handoff-files",
-                    "_session-export-tick", "_task-recheck-tick"):
+                    "_session-export-tick", "_task-recheck-tick", "_creds-check-tick", "_connector-copies-tick",
+                    "_waiting-messages-tick", "_host-boot-tick"):
         assert private not in help_text
 
 
 def test_invalid_arguments_refuse_before_loading_commands(tmp_path):
     result = _run(PARSE, "task", "recheck", "--max-age-h", "bad", tmp_path=tmp_path)
     assert result.returncode == 2, result.stderr
-    assert result.stderr == "invalid argument: command syntax\ninspect claudlobby task --help\n"
+    assert result.stderr == "invalid argument: --max-age-h takes a number\ninspect claudlobby task recheck --help\n"
     assert result.stdout == ""
     assert "Traceback" not in result.stderr
 
@@ -189,6 +224,7 @@ def test_main_passes_namespace_to_only_selected_handler_and_returns_its_result(t
     "env-migrate", "data-migrate", "cron-migrate", "memory-migrate",
     "lessons-migrate", "plane import-workstreams",
     "migration env", "migration data", "migration cron",
+    "migration memory", "migration lessons",
 ))
 def test_retired_converter_spellings_are_not_aliases(old, tmp_path):
     result = _run(PARSE, *old.split(), "--help", tmp_path=tmp_path)

@@ -252,8 +252,8 @@ def test_view_carries_the_machine_status_beside_the_phrase(tmp_path):
 
 def test_view_excludes_the_received_row_from_the_display_tx(tmp_path):
     """fold F4 (view half): `received` is the receiver's proof, rendered ONLY as
-    delivery_state. It must not enter the display tx list, or app.js's latest-tx
-    would show the raw token "received" as the newest carrier state."""
+    delivery_state. It must not enter the display tx list, or a screen that shows
+    the latest tx would print the raw token "received"."""
     _seed(tmp_path)
     msgs = _channel(tmp_path)
     m1 = msgs[_mid("1")]
@@ -429,3 +429,20 @@ def test_a_carrier_queued_fact_counts_as_submitted_and_is_the_only_proof_read(tm
     rows = _join(tmp_path, "cd")
     assert rows[_mid("c")]["delivery"] == "unconfirmed"
     assert rows[_mid("d")]["delivery"] == "unconfirmed"
+
+
+def test_a_held_message_reads_waiting_until_its_teammate_is_back(tmp_path):
+    from uuid import uuid4
+
+    from claudlobby import planned_restart
+    _seed(tmp_path)
+    for mid in ("1", "5"):
+        planned_restart.hold(tmp_path, {"request_id": str(uuid4()), "message_id": _mid(mid)})
+    msgs = _channel(tmp_path)
+    # A message the restore will deliver says so plainly, never FAILED; a delivered one keeps its proof.
+    assert (msgs[_mid("5")]["delivery"], msgs[_mid("5")]["delivery_state"]) == (
+        "unconfirmed", "Waiting — teammate restarting")
+    assert msgs[_mid("1")]["delivery_state"] == "Delivered"
+    for path, _ in planned_restart.held(tmp_path):
+        path.unlink()
+    assert _channel(tmp_path)[_mid("5")]["delivery_state"] is None

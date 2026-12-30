@@ -204,6 +204,7 @@ def test_keepalive_sweep_reports_fault_once_but_not_activation_pause(tmp_path, m
         'bot_in_fleet() { return 0; }\n'
         'bot_conf_get() { echo worker; }\n'
         'emit_failure_alert() { echo "$2" >> "$ALERTS"; _ALERT_DELIVERED=0; _ALERT_TMUX_REACHED="$STUB_TMUX"; }\n'
+        'job_observation() { echo "observed $1"; }\n'
         'debounce_notify() { local marker="$1/$2.$3"; if [ ! -f "$marker" ]; then "$4" "$5"; touch "$marker"; fi; }\n'
         'debounce_clear() { rm -f "$1/$2.$3"; }\n'
     )
@@ -223,8 +224,10 @@ def test_keepalive_sweep_reports_fault_once_but_not_activation_pause(tmp_path, m
     assert sweep(7).returncode == 1
     assert "worker (exit 7)" in sweep(7).stderr
     assert alerts.read_text().splitlines() == ["keepalive_failed"]
-    assert sweep(75).returncode == 0
+    paused = sweep(75)
+    assert paused.returncode == 0 and "observed done" not in paused.stdout
     assert alerts.read_text().splitlines() == ["keepalive_failed"]
-    assert sweep(0).returncode == 0
+    finished = sweep(0)
+    assert finished.returncode == 0 and "observed done" in finished.stdout
     assert sweep(7).returncode == 1
     assert alerts.read_text().splitlines() == ["keepalive_failed", "keepalive_failed"]

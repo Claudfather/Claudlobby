@@ -41,7 +41,7 @@ def _actual() -> dict[str, int]:
             p for p in (LIBRARY / "skills").iterdir()
             if p.is_dir() and not p.name.startswith((".", "_"))
         ]),
-        "MCP fragments": len(sorted((LIBRARY / "mcp").glob("*.json"))),
+        "connectors": len(sorted((LIBRARY / "connectors").glob("*/connector.yaml"))),
         "guardrails": len(_md_members("guardrails")),
         "protocols": len(_md_members("protocols")),
     }
@@ -64,6 +64,7 @@ def _claimed() -> dict[str, int]:
     return claims
 
 
+@pytest.mark.pin("README.md's library counts", steps="the failure message, which gives the new count")
 @pytest.mark.parametrize("label", sorted(_actual()))
 def test_readme_count_matches_the_library(label: str) -> None:
     claimed, actual = _claimed(), _actual()

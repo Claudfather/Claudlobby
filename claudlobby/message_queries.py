@@ -24,13 +24,16 @@ from typing import Literal, TYPE_CHECKING
 from .plane.db import connect_ro, db_file
 from .plane.ids import ID_PATTERNS
 from .plane.migrations import DowngradeError
-from .plane.queries import DELIVERY_STATUS_SQL, EVENT_OCCURRED_AT_SQL, RECEIPT_HISTORY_SQL
+from .plane.queries import (DELIVERY_STATUS_SQL, EVENT_OCCURRED_AT_SQL, MESSAGE_RECEIVED_SQL,
+                            RECEIPT_HISTORY_SQL)
 from .plane.queue_names import may_hold_transmission
 from .plane.queue_paths import scan_queue_dir, scan_spool, staged_dir, staged_payload
 from .plane.schema_state import PendingMigrationError, require_current_schema
+from .plane.time import first_row_since
 from .reference_hints import (PREFIX_HINT_LIMIT, PREFIX_MIN_HEX, PREFIX_SCAN_LIMIT, PrefixCandidate,
                               PrefixHint, id_shape)
 from .source_state import SOURCE_ABSENT, SOURCE_OK, SOURCE_UNREADABLE
+from .task_queries import _request_id
 
 if TYPE_CHECKING:
     from .task_operations import TaskOperationContext
@@ -46,6 +49,9 @@ DIRECT_REPLY_SQL = (
 # followed by 'g' closes the range.
 MESSAGE_PREFIX_SQL = ("SELECT msg_id FROM communications WHERE msg_id >= ? AND msg_id < ?"
                       " ORDER BY msg_id LIMIT ?")
+# A report's notice names the report on its own row: only its send attempts name the request.
+REPORT_ATTEMPT_SQL = ("SELECT source_ref FROM events WHERE kind='transmission' AND msg_id=? AND host_uid=?"
+                      " AND source_ref LIKE 'request:%' LIMIT 1")
 _LIST_WINDOW = timedelta(days=7)
 _LIST_RECEIPT_BUDGET_S = 0.5
 
@@ -55,7 +61,7 @@ class MessageQueryError(ValueError):
     exit_code = 2
     retryable = False
 
-    def __init__(self, message: str = "", *, hint: PrefixHint | None = None):
+    def __init__(self, message: str = "", *, hint: str | PrefixHint | None = None):
         super().__init__(message)
         self.hint = hint
 
@@ -161,16 +167,16 @@ class QueuedProof:
 _PAGE_DEADLINE_REACHED = QueuedProof("unavailable", "the page's receipt-check deadline was reached")
 
 
-def _queued_proof(value, message_id) -> bool:
+def _queued_proof(value, message_id, states=_SUBMISSION_PROOF) -> bool:
     if isinstance(value, list):
-        return any(_queued_proof(item, message_id) for item in value)
+        return any(_queued_proof(item, message_id, states) for item in value)
     if not isinstance(value, dict):
         return False
     payload = value.get("payload")
     if (value.get("event_type") == "transmission" and isinstance(payload, dict)
-            and payload.get("msg_id") == message_id and payload.get("state") in _SUBMISSION_PROOF):
+            and payload.get("msg_id") == message_id and payload.get("state") in states):
         return True
-    return any(_queued_proof(item, message_id) for item in value.values())
+    return any(_queued_proof(item, message_id, states) for item in value.values())
 
 
 def _queued_bytes(path: Path, limit: int) -> bytes | None:
@@ -216,7 +222,8 @@ def pending_transmission_proof(root: Path, message_id: str, *,
 
 
 def queued_transmission_proof(root: Path, message_id: str, *, written_after: float | None = None,
-                              probe_timeout: float = 0.5, deadline: float | None = None) -> QueuedProof:
+                              probe_timeout: float = 0.5, deadline: float | None = None,
+                              states: frozenset[str] = _SUBMISSION_PROOF) -> QueuedProof:
     """Submission/receiver proof for one message still awaiting Plane ingest.
 
     Bounded and read-only over the existing staged and spool queues: it never
@@ -243,6 +250,9 @@ def queued_transmission_proof(root: Path, message_id: str, *, written_after: flo
 
     A list page shares one monotonic deadline across its queue reads and
     daemon probes. An unfinished check leaves the receipt unavailable.
+
+    `states` names what counts as proof: either one, unless the caller asks for
+    the receiver's alone.
     """
     if deadline is not None and time.monotonic() >= deadline:
         return _PAGE_DEADLINE_REACHED
@@ -281,7 +291,7 @@ def queued_transmission_proof(root: Path, message_id: str, *, written_after: flo
                                               f" {_PENDING_BYTES} bytes a receipt check reads")
         try:
             value = json.loads(data)
-            found = needle in data and _queued_proof(value, message_id)
+            found = needle in data and _queued_proof(value, message_id, states)
         except ValueError:
             # A torn entry cannot establish irrelevance.
             return QueuedProof("unavailable", f"queued Plane entry {path.name} is not a whole batch"
@@ -355,7 +365,10 @@ def _identity(conn, uid, alias):
 
 def _visible_parties(conn, ctx, row, message_id):
     """The scope and identity checks shared by point and list reads."""
-    missing = MessageNotFoundError(f"message not found: {message_id}")
+    # One answer whether the ID names no message or one between two others.
+    missing = MessageNotFoundError(f"no message this caller may read has the ID {message_id}",
+                                   hint="a bot reads the messages it sent or received, so ask one of the two; "
+                                        "an operator reads those of the fleet selected with --fleet")
     if row is None or row["host_uid"] != ctx.host_uid:
         raise missing
     bot_caller = ctx.caller.alias.startswith("bot:")
@@ -375,6 +388,11 @@ def _visible_parties(conn, ctx, row, message_id):
 
 
 def _show(conn, ctx, message_id):
+    return _shown(conn, ctx, message_id)[0]
+
+
+def _shown(conn, ctx, message_id):
+    """The message this caller may read, with the row it was read from."""
     row = conn.execute("SELECT * FROM communications WHERE msg_id=?", (message_id,)).fetchone()
     sender, destination = _visible_parties(conn, ctx, row, message_id)
     body = row["body"] if row["privacy"] != "metadata" else None
@@ -383,7 +401,16 @@ def _show(conn, ctx, message_id):
     return Message(message_id, row["ingest_seq"], row["occurred_at"], sender, destination,
                    row["message_class"], row["reply_to_msg_id"], row["work_item_id"],
                    row["assignment_id"], body, row["body_bytes"], row["body_sha256"],
-                   row["privacy"], bool(row["truncated"]), content)
+                   row["privacy"], bool(row["truncated"]), content), row
+
+
+def _send_request(conn, row) -> str | None:
+    """The request UUID the message was sent with, or None where none is recorded."""
+    source_ref = row["source_ref"]
+    if source_ref and source_ref.startswith("report:"):
+        attempt = conn.execute(REPORT_ATTEMPT_SQL, (row["msg_id"], row["host_uid"])).fetchone()
+        source_ref = attempt[0] if attempt else None
+    return _request_id(source_ref)
 
 
 def _resolve(conn, ctx, reference):
@@ -439,6 +466,20 @@ def show_message(ctx: TaskOperationContext, message_id: str) -> Message:
     _message_id(message_id)
     with _snapshot(ctx) as conn:
         return _show(conn, ctx, message_id)
+
+
+def show_message_and_request(ctx: TaskOperationContext, message_id: str) -> tuple[Message, dict[str, str | None]]:
+    """`message show`'s read: the message, and the request it was sent with where this caller is told.
+
+    The sender and the operator get {"request_id": UUID or None}; a bot that
+    only received the message gets {}.
+    """
+    _message_id(message_id)
+    with _snapshot(ctx) as conn:
+        message, row = _shown(conn, ctx, message_id)
+        if ctx.caller.alias.startswith("bot:") and ctx.caller.uid != message.sender.uid:
+            return message, {}
+        return message, {"request_id": _send_request(conn, row)}
 
 
 def _utc_key(value: str) -> str | None:
@@ -510,10 +551,25 @@ def _list_party(conn, ctx, value):
     raise MessageQueryError("--from and --to require a bot name or canonical actor alias")
 
 
-def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit):
+def _day(instant, by):
+    """The day *by* days from *instant*, or its own day at either end of the calendar."""
+    try:
+        return (datetime.fromisoformat(instant) + timedelta(days=by)).date().isoformat()
+    except OverflowError:
+        return instant[:10]
+
+
+def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit, not_arrived):
     conn.create_function("message_utc_key", 1, _utc_key, deterministic=True)
-    clauses = ["host_uid=?", "sort_at>=?", "sort_at<?"]
-    params = [ctx.host_uid, start, end]
+    # sort_at is a call into Python for each row. The plain day before it keeps that to the
+    # rows near the window: an offset moves an instant by less than the day to spare on each
+    # side, and a time in another form than YYYY-MM-DD goes on to the exact comparison.
+    # The number says where in the record the window can begin (first_row_since), so older
+    # messages are not read at all.
+    clauses = ["host_uid=?", "ingest_seq>=?", "(occurred_at NOT GLOB ? OR substr(occurred_at, 1, 10) BETWEEN ? AND ?)",
+               "sort_at>=?", "sort_at<?"]
+    params = [ctx.host_uid, first_row_since(conn, datetime.fromisoformat(start)),
+              "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*", _day(start, -1), _day(end, 1), start, end]
     if ctx.caller.alias.startswith("bot:"):
         clauses.append("(sender_uid=? OR recipient_uid=?)")
         params.extend((ctx.caller.uid, ctx.caller.uid))
@@ -521,6 +577,9 @@ def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit):
         if value is not None:
             clauses.append(f"{column}=?")
             params.append(value)
+    if not_arrived:
+        # To a bot, with no receipt on record. Asked here, so that a page is filled with such messages.
+        clauses.extend(("substr(recipient_alias, 1, 4)='bot:'", f"NOT EXISTS ({MESSAGE_RECEIVED_SQL})"))
     if after is not None:
         clauses.append("(sort_at, msg_id) < (?, ?)")
         params.extend(after)
@@ -560,8 +619,11 @@ def _proof_state(proof, *, history, queued):
 
 def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, sender: str | None,
                   recipient: str | None, kind: str | None, limit: int, cursor: str | None,
-                  selection: dict) -> dict:
-    """List visible metadata, then observe delivery evidence for this page only."""
+                  selection: dict, not_arrived: bool = False) -> dict:
+    """List visible metadata, then observe delivery evidence for this page only.
+
+    ``since_at`` in the answer is the instant the window begins at, for the lines a person reads.
+    """
     from .plane.contracts import MESSAGE_CLASSES
 
     if not 1 <= limit <= 100:
@@ -569,14 +631,14 @@ def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, s
     if kind is not None and kind not in MESSAGE_CLASSES:
         raise MessageQueryError("--kind must name a recorded message class")
     scope = [str(ctx.root), ctx.host_uid, ctx.fleet_uid, ctx.caller.uid, selection,
-             since, until, sender, recipient, kind]
+             since, until, sender, recipient, kind, *(["not_arrived"] if not_arrived else [])]
     cursor_end, after = _list_cursor(cursor, scope)
     start, end = _list_window(since, until, cursor_end)
     if after is not None and (cursor_end != end or not start <= after[0] < end):
         raise MessageQueryError("message cursor falls outside the requested time window")
     with _snapshot(ctx) as conn:
         page = _list_rows(conn, ctx, start, end, after, _list_party(conn, ctx, sender),
-                          _list_party(conn, ctx, recipient), kind, limit)
+                          _list_party(conn, ctx, recipient), kind, limit, not_arrived)
         proofs = _delivery_proofs(conn, [row["msg_id"] for row, _, target in page[:limit]
                                          if target is not None and target.fleet_uid is not None])
     queued = {}
@@ -608,6 +670,8 @@ def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, s
                 elif queue_state == "absent" and target.uid not in histories:
                     histories[target.uid] = bool(conn.execute(RECEIPT_HISTORY_SQL, (message_id,)).fetchone()[0])
                 observation, verdict = _proof_state(proof, history=histories.get(target.uid), queued=queue_state)
+            if not_arrived and observation == "received":
+                continue  # its receipt was recorded after the page was read
             items.append({"message_id": message_id, "occurred_at": row["occurred_at"],
                           "sender": asdict(author), "destination": asdict(target) if target else None,
                           "message_class": row["message_class"], "reply_to_message_id": row["reply_to_msg_id"],
@@ -619,7 +683,7 @@ def list_messages(ctx: TaskOperationContext, *, since: str, until: str | None, s
         last = page[limit - 1][0]
         raw = json.dumps([1, scope, end, last["sort_at"], last["msg_id"]], separators=(",", ":")).encode()
         next_cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-    return {"items": items, "next_cursor": next_cursor}
+    return {"items": items, "next_cursor": next_cursor, "since_at": start}
 
 
 def _destination(conn, ctx, message, supplied):
@@ -664,13 +728,15 @@ def receipt(ctx: TaskOperationContext, message_id: str, *, destination: str | No
             wait: float = 0) -> ReceiptObservation:
     """Wait for final byte integrity, never just a receipt and never a send.
 
-    No-history is immediate. Qualified destinations retain their fleet; a bare
+    A recipient that never confirmed one may be about to confirm its first, so
+    no-history is final only once the wait is over (at once without one).
+    Qualified destinations retain their fleet; a bare
     destination resolves within the already selected fleet, including on reads.
     """
     _message_id(message_id)
     _seconds(wait, 0, "wait")
     deadline = time.monotonic() + wait
-    message = None
+    message = known = None
     since = _recorded_instant(ctx, message_id)
     while True:
         queued = queued_transmission_proof(ctx.root, message_id, written_after=since)
@@ -693,7 +759,10 @@ def receipt(ctx: TaskOperationContext, message_id: str, *, destination: str | No
                 message = observed
                 proof = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (message_id,)).fetchone()
                 received = proof["received_ingest_seq"] is not None
-                history = received or bool(conn.execute(RECEIPT_HISTORY_SQL, (message_id,)).fetchone()[0])
+                if not received and known is None:
+                    # Once per wait, as of the first look: with no history it reads every transmission on record.
+                    known = bool(conn.execute(RECEIPT_HISTORY_SQL, (message_id,)).fetchone()[0])
+                history = received or known
         except MessageUnavailableError as exc:
             return ReceiptObservation(message_id, str(ctx.root), message.sender if message else None,
                 message.destination if message else None, "unavailable", "unknown", 6, "unavailable", str(exc))
@@ -701,23 +770,24 @@ def receipt(ctx: TaskOperationContext, message_id: str, *, destination: str | No
         observation, verdict = _proof_state(proof, history=history, queued=queued.state)
         if observation == "pending":
             observation = "unavailable"
+        over = time.monotonic() >= deadline
         if verdict in ("delivered", "truncated", "altered"):
             code = None if verdict == "delivered" else "receipt_mismatch"
             reason = None if code is None else f"receipt {message_id} is {verdict}; delivery not verified"
             exit_code = 0 if code is None else 10
         elif observation == "unavailable":
-            if time.monotonic() < deadline:
+            if not over:
                 time.sleep(min(0.25, max(0, deadline - time.monotonic())))
                 continue
             code, exit_code = "unavailable", 6
             reason = ("transmission proof for this message is staged (pending Plane ingest); "
                       "not yet queryable" if queued.state == "pending" else
                       f"{queued.reason}; receipt absence is unproven")
-        elif observation == "no_history":
+        elif observation == "no_history" and over:
             code, exit_code = "receipt_unobservable", 9
             reason = (f"no receipt history for {message.destination.alias} under {ctx.root}; "
                       "hook may be inactive or lookup context may not reach it")
-        elif time.monotonic() >= deadline:
+        elif over:
             code, exit_code = "timeout", 8
             reason = f"final receipt integrity not observed within {wait}s"
         else:

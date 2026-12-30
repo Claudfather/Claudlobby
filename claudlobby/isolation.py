@@ -4,7 +4,7 @@ Layer 0 (``composer.compose_settings_local``) denies each fleet sibling's bot
 DIRECTORY. Most cross-bot content does not live there. A session transcript is
 written under the shared Claude config dir (``<config>/projects/<slug>/``),
 beside the shared prompt history, the OAuth credential and the account config,
-and none of those, no ``.env`` tier, and nothing in the install root is named by
+and none of those, no ``.env`` tier or key file, and nothing in the install root is named by
 any Layer 0 rule. Layer 0b names them, one CLASS per kind of content
 (:data:`CLASSES`; rows A to H of the #1665 design).
 
@@ -47,6 +47,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .dotenv import KEY_FILES
+
 if TYPE_CHECKING:  # pragma: no cover
     from .config import BotConfig, FleetConfig
     from .paths import Paths
@@ -67,8 +69,8 @@ CLASSES: dict[str, str] = {
     HISTORY: "the shared prompt history, history.jsonl (Read + Edit)",
     CREDENTIALS: "the shared OAuth credential, .credentials.json (Read + Edit)",
     ACCOUNT_CONFIG: "the account config, .config.json* and .claude.json* (Read + Edit)",
-    ENV: "every .env tier: host, root, each fleet and each bot, its own included"
-    " (Read + Edit)",
+    ENV: "every .env tier: host, root, each fleet and each bot, its own included,"
+    " and the keys that are files (Read + Edit)",
     INSTALL_ROOT: "the installed package's code and assets, release store and"
     " retained release targets (Edit only)",
     TELEGRAM: "other bots' Telegram state dirs, token included (Read + Edit)",
@@ -176,13 +178,13 @@ def host_bot(bot: BotConfig, fleet: FleetConfig, paths: Paths, home: Path) -> Ho
     )
 
 
-def host_roster(fleet: FleetConfig, paths: Paths, *, home: Path) -> Roster:
+def host_roster(fleet: FleetConfig, paths: Paths, *, home: Path, published=None) -> Roster:
     """This fleet from the config being composed, and every other fleet on the
     host from its own manifest. Nobody is excluded here: excluding self is the
     rule builder's job."""
     import yaml
 
-    from .config import load_fleet
+    from .config import load_fleet, load_fleet_snapshot
     from .paths import Paths as _Paths
     from .paths import _iter_fleet_dirs
 
@@ -203,8 +205,20 @@ def host_roster(fleet: FleetConfig, paths: Paths, *, home: Path) -> Roster:
     for fleet_dir, manifest in others:
         if fleet_dir is not None:
             fleet_dirs.append(fleet_dir)
+        if published is not None:
+            # An update keeping published settings must use the *same* roster
+            # to generate the sibling deny rules and to validate them.
+            item = published.get(manifest)
+            if item is None:
+                raise ValueError("a local fleet is outside the published roster")
+            projects = item["projects"]
+            other, _ = load_fleet_snapshot(manifest, item["fleet"].encode(),
+                                           projects.encode() if projects is not None else None)
+        else:
+            other = None
         try:
-            other, _defaults = load_fleet(manifest)
+            if other is None:
+                other, _defaults = load_fleet(manifest)
         # A sibling's broken manifest must not stop this generate, and must not
         # be swallowed either: it is returned, and every reader says it. Narrow
         # to what malformed DATA raises, so a programming error still surfaces
@@ -330,9 +344,10 @@ def layer0b(
     # model's tools puts that read in the transcript.
     both(ENV, f"{home}/.env", "env_host")
     both(ENV, f"{home}/.env.*", "env_host")
-    # `.env.bak*`, not `.env.*`: the root holds the tracked `.env.example`.
-    both(ENV, f"{root}/.env", "env_root")
-    both(ENV, f"{root}/.env.bak*", "env_root")
+    # These names, not `.env.*`: the root holds the tracked `.env.example`.
+    for name in (".env", ".env.bak*", ".env.tmp-*", ".env.lock"):
+        both(ENV, f"{root}/{name}", "env_root")
+    both(ENV, f"{root}/{KEY_FILES}/**", "key_files")
     for fleet_dir in _unique(roster.fleet_dirs):
         both(ENV, f"{fleet_dir}/.env", "env_fleet")
         both(ENV, f"{fleet_dir}/.env.*", "env_fleet")

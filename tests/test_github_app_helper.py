@@ -1,6 +1,6 @@
 """App-auth P1 (#1271): claudlobby/_runtime_scripts/git-credential-github-app + mint + setup.
 
-Lane-A wrappers (model: tests/test_creds_check_telegram.py): the real scripts
+Lane-A wrappers: the real scripts
 run under subprocess with the network stubbed on a private PATH. Real openssl
 signs a real throwaway RSA key — only curl is faked, so the JWT the stub
 captures is the JWT production would send.
@@ -231,6 +231,10 @@ class TestHelperGet:
         events = read_fleet_events(app_env["root"])
         assert '"type":"auth_mint_failed"' in events
         assert "ghs_" not in events, "event must never carry a token"
+        # #3399, 1a: the alert names the second step for a bot whose GitHub
+        # tools gave up waiting; plain git asks again on its own.
+        assert "restart any bot whose GitHub tools did not start" in events
+        assert "restart any bot" not in r.stderr
 
     def test_missing_config_is_loud(self, app_env):
         env = _without_app_vars(app_env["env"])
@@ -263,6 +267,19 @@ class TestHelperGet:
         assert r2.returncode == 0, r2.stderr
         argv = (app_env["stub"] / "argv.log").read_text()
         assert "555002" in argv and "111999" not in argv
+
+    @pytest.mark.parametrize("lacks", ["GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"])
+    def test_a_bot_with_a_login_line_never_takes_a_value_of_the_computers_app(self, app_env, rsa_key, lacks):
+        """The computer's file has whichever App was set up last. By the older settings it still fills in a value (#3403)."""
+        conf = app_env["home"] / ".config/claudlobby/github-app.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text(f"GITHUB_APP_ID=7\nGITHUB_APP_INSTALLATION_ID=8\nGITHUB_APP_PRIVATE_KEY_PATH={rsa_key}\n")
+        env = {name: value for name, value in app_env["env"].items() if name != lacks}
+        r = _run(HELPER, env | {"CLAUDLOBBY_GITHUB_APP_CONF": "/dev/null", "FLEET_NAME": "crew"})
+        assert r.returncode != 0 and r.stdout == "quit=1\n" and not (app_env["stub"] / "argv.log").exists()
+        assert (f"has no value for {lacks}. A person sets that with: "
+                "claudlobby --fleet crew connector link github --existing\n") in r.stderr
+        assert STUB_TOKEN in _run(HELPER, env).stdout
 
     def test_rogue_config_keys_never_reach_subprocesses(self, app_env, rsa_key):
         # parse_env_file exports every key it accepts; the helper contains it

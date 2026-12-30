@@ -11,8 +11,10 @@ import pytest
 
 from claudlobby import validator as validator_module
 from claudlobby.config import load_fleet
+from claudlobby.github_login import APP, COMPUTER, Login
 from claudlobby.known_values import _AUTO_ELIGIBLE_RENAMES
 from tests.package_fixtures import source_package
+from tests.test_plugin_update_scope import REGISTRIES, registry_text
 from claudlobby.paths import Paths
 from claudlobby.validator import _grant_wellformed, validate
 
@@ -232,12 +234,12 @@ class TestValidate:
         report = validate(fleet, paths)
         assert any("GITHUB_PAT" in w for w in report.warnings)
 
-    def test_an_explicit_integrations_list_keeps_the_auto_paired_doc_contract(
+    def test_a_guide_without_a_server_keeps_the_contract_of_another_connectors_guide(
         self, fleet_dir, monkeypatch
     ):
-        # An explicit integrations: list adds to auto-pairing (the composer's
-        # union), so validate still checks the env contract of the doc paired
-        # with the bot's mcp server. Only that doc declares the var here.
+        # Both lists of a file from before `connectors:` count, so validate
+        # checks the env contract of the guide beside the bot's server. Only
+        # that guide declares the var here.
         monkeypatch.delenv("SPROCKET_API_KEY", raising=False)
         library = fleet_dir / "library"
         (library / "mcp" / "sprocket.json").write_text(
@@ -431,6 +433,21 @@ class TestValidate:
         assert any("both allow and deny" in w for w in report.warnings)
 
 
+def test_a_fleet_that_still_lists_the_removed_review_protocol_is_told_the_command(fleet_dir, monkeypatch):
+    """A warning, and its bots still compose (#2188)."""
+    from claudlobby.composer import compose_claude_md
+    yaml = fleet_dir / "fleet.yaml"
+    before = _validate_with_real_resolver(fleet_dir, monkeypatch)[0]
+    yaml.write_text(yaml.read_text().replace(
+        "expertise: [software-engineering]", "expertise: [software-engineering]\n      protocols: [same-identity-fallback]"))
+    fleet, paths = load_fleet(yaml)[0], _make_paths(fleet_dir)
+    report = validate(fleet, paths)
+    [said] = [w for w in report.warnings if "same-identity-fallback" in w]
+    assert "section will be skipped" in said and "`claudlobby task review`" in said
+    assert report.errors == before.errors
+    assert "Build things." in compose_claude_md(fleet.bots["worker-1"], fleet, paths)
+
+
 class TestPluginValidation:
     """_validate_fleet warns about missing plugins and validates format."""
 
@@ -456,7 +473,7 @@ class TestPluginValidation:
         """No plugins: section in yaml → defaults still apply and get validated."""
         self._env_patch(monkeypatch)
         self._fake_installed(
-            tmp_path, monkeypatch, {"claudna@Claudfather": {"version": "0.2.0"}}
+            tmp_path, monkeypatch, {"claudna@Claudfather": [{"scope": "user"}]}
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         paths = _make_paths(fleet_dir)
@@ -501,7 +518,7 @@ class TestPluginValidation:
         """Plugin declared but not in installed_plugins.json."""
         self._env_patch(monkeypatch)
         self._fake_installed(
-            tmp_path, monkeypatch, {"telegram@claude-plugins-official": {}}
+            tmp_path, monkeypatch, {"telegram@claude-plugins-official": [{"scope": "user"}]}
         )
         from claudlobby.config import PluginsConfig
 
@@ -523,7 +540,7 @@ class TestPluginValidation:
         """Plugin declared and present in installed_plugins.json → no warning."""
         self._env_patch(monkeypatch)
         self._fake_installed(
-            tmp_path, monkeypatch, {"claudna@Claudfather": {"version": "0.2.0"}}
+            tmp_path, monkeypatch, {"claudna@Claudfather": [{"scope": "user"}]}
         )
         from claudlobby.config import PluginsConfig
 
@@ -534,6 +551,23 @@ class TestPluginValidation:
         assert not any(
             "claudna@Claudfather" in w and "not installed" in w for w in report.warnings
         )
+
+    @pytest.mark.parametrize("case", sorted(REGISTRIES))
+    def test_a_plugin_counts_as_installed_as_a_bots_start_counts_it(
+        self, fleet_dir, monkeypatch, tmp_path, case
+    ):
+        """The same registries, the same answer as plugin_ensure's (#3303)."""
+        from claudlobby.config import PluginsConfig
+
+        self._env_patch(monkeypatch)
+        self._fake_installed(tmp_path, monkeypatch, {})
+        registry = tmp_path / "fakehome/.claude/plugins/installed_plugins.json"
+        registry.write_text(registry_text(case, tmp_path / "bot"))
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        fleet.plugins = PluginsConfig(required=["claudna@Claudfather"])
+        report = validate(fleet, _make_paths(fleet_dir))
+        kinds = [kind for kind, _ in report.categorized() if kind.startswith("plugin-")]
+        assert kinds == [kind for kind in [REGISTRIES[case][2]] if kind]
 
     def test_validate_warns_bad_plugin_format(self, fleet_dir, monkeypatch, tmp_path):
         """Plugin name not matching name@marketplace gets a warning."""
@@ -1596,6 +1630,23 @@ class TestClaudronDoor:
         warnings = self._warnings(fleet_dir)
         assert any("is not a directory on this host" in w for w in warnings), warnings
 
+    @pytest.mark.parametrize("written", ["vault", "~/vault", "${HOME}/vault", "/srv/${TEAM}/vault"])
+    def test_a_path_that_is_not_a_full_one_warns_though_the_vault_is_there(
+        self, fleet_dir, tmp_path, monkeypatch, written
+    ):
+        """#1941. A bot's CLI takes the value as written, from the folder it runs
+        in, so what validate finds from its own folder says nothing. One cause is
+        one line, not a second one about a missing directory."""
+        self._env(monkeypatch)
+        self._cli_on_path(tmp_path, monkeypatch)
+        self._vault(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        self._wire(fleet_dir, written)
+        warnings = [w for w in self._warnings(fleet_dir) if "claudron" in w.lower()]
+        assert len(warnings) == 1, warnings
+        assert f"claudron_vault_path '{written}' is not a full path" in warnings[0]
+
     def test_cli_check_is_never_an_error(self, fleet_dir, tmp_path, monkeypatch):
         """Bots can be composed before a host has the CLI — warn is the
         contract-honest level, so a broken door must never block `generate`."""
@@ -1685,13 +1736,13 @@ class TestSourceGuardParity:
         assert not any("printify" in e for e in report.errors)
 
     def test_foreign_mcp_fragment_arg_is_a_validate_error(self, fleet_dir, monkeypatch):
-        from claudlobby.config import McpEntry
+        from claudlobby.config import ConnectorEntry
 
         self._env_patch(monkeypatch)
         frag = {"srv": {"command": "node", "args": ["/opt/evil/index.js"]}}
         (fleet_dir / "library" / "mcp" / "evil.json").write_text(json.dumps(frag))
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        fleet.bots["lead"].mcp = [McpEntry(name="evil")]
+        fleet.bots["lead"].connectors = [ConnectorEntry(name="evil")]
         report = validate(fleet, _make_paths(fleet_dir))
         assert any("/opt/evil/index.js" in e for e in report.errors)
 
@@ -1705,7 +1756,8 @@ class TestSourceGuardParity:
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         fleet.bots["lead"].env = {"P": "${FLEET_ROOT}/$(touch pwned)/x"}
         report = validate(fleet, _make_paths(fleet_dir))
-        assert any("$(touch pwned)" in e and "lead" in e for e in report.errors)
+        [said] = [e for e in report.errors if e.startswith("bot 'lead': bots.lead.env.P — ")]
+        assert "'$' at character 15 (anchor on" in said and "pwned" not in said
 
     def test_tool_param_declared_external_is_clean(self, fleet_dir, monkeypatch):
         # #731 Fix 3: the validator must thread bot.external_paths into
@@ -1740,6 +1792,51 @@ class TestSourceGuardParity:
         ]
         report = validate(fleet, _make_paths(fleet_dir))
         assert not any("/opt/tool/bin/run" in e for e in report.errors)
+
+    @pytest.mark.parametrize("target", ["gh", "github-signature.json"])
+    def test_a_tool_named_like_the_gh_wrapper_gives_way_to_it_with_a_warning(
+        self, fleet_dir, monkeypatch, target
+    ):
+        from claudlobby.composer import compose_tool_outputs
+        from claudlobby.config import ToolEntry
+
+        self._env_patch(monkeypatch)
+        tool_dir = fleet_dir / "library" / "tools" / "mine"
+        tool_dir.mkdir(parents=True)
+        (tool_dir / "tool.yaml").write_text("type: script\n")
+        (tool_dir / f"{target}.j2").write_text("mine\n")
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        bot, paths = fleet.bots["lead"], _make_paths(fleet_dir)
+        bot.tools = [ToolEntry(name="mine", params={})]
+        report = validate(fleet, paths)
+        assert not any(target in e for e in report.errors)
+        assert any(f"renders '{target}'" in w for w in report.warnings)
+        assert compose_tool_outputs(bot, fleet, paths, fleet_dir)[target] != "mine\n"
+
+    def test_a_tool_with_the_name_of_a_program_warns_naming_it(self, fleet_dir, tmp_path, monkeypatch):
+        """tools/ is first on every bot's PATH, so the tool runs where the program would."""
+        from claudlobby import tool_resolve
+        from claudlobby.config import ToolEntry
+
+        self._env_patch(monkeypatch)
+        programs, own = tmp_path / "programs", tmp_path / "a-bots-own-tools"
+        for folder in (programs, own):
+            folder.mkdir()
+            (folder / "zz-mine").write_text("#!/bin/sh\n")
+            (folder / "zz-mine").chmod(0o755)
+        (own / tool_resolve.SIGNATURE_FILENAME).write_text("{}\n")  # passed over
+        monkeypatch.setenv("PATH", f"{own}{os.pathsep}{programs}")
+        monkeypatch.setattr(tool_resolve, "PROGRAM_FOLDERS", "")
+        tool_dir = fleet_dir / "library" / "tools" / "mine"
+        tool_dir.mkdir(parents=True)
+        (tool_dir / "tool.yaml").write_text("type: script\n")
+        (tool_dir / "zz-mine.j2").write_text("mine\n")
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        fleet.bots["lead"].tools = [ToolEntry(name="mine", params={})]
+        shadowed = [w for w in validate(fleet, _make_paths(fleet_dir)).warnings if "renders 'zz-mine'" in w]
+        assert len(shadowed) == 1 and f"{programs / 'zz-mine'} on this computer" in shadowed[0]
+        (programs / "zz-mine").unlink()
+        assert not any("renders 'zz-mine'" in w for w in validate(fleet, _make_paths(fleet_dir)).warnings)
 
 
 class TestMissionFileAbsolute:
@@ -1960,7 +2057,7 @@ class TestManagerCheckinUnarmedLeafWarning:
             "defaults: { jobs: { manager-checkin: { enroll: true } } }"
             in matches[0]
         )
-        assert "host update apply FULL_COMMIT_SHA" in matches[0] and "host activate" not in matches[0]
+        assert "`claudlobby config apply`." in matches[0] and "host activate" not in matches[0]
 
     def test_leaf_manager_and_armed_stays_silent(self, fleet_dir, monkeypatch):
         fleet, paths = self._load(fleet_dir, monkeypatch)
@@ -2157,7 +2254,7 @@ class TestEnvContractShapeGate:
             fleet_dir, {"GITHUB_PAT": {"default_tier": "fleet", "secret": "true"}}
         )
         errors = self._errors(fleet_dir, monkeypatch)
-        assert any("must be a JSON boolean" in e for e in errors), errors
+        assert any("'secret' must be true or false, got str" in e for e in errors), errors
 
     def test_secret_false_is_accepted_and_is_not_read_as_missing(
         self, fleet_dir, monkeypatch
@@ -2246,7 +2343,7 @@ class TestEnvContractShapeGate:
             name="orphan",
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        assert all("orphan" not in [e.name for e in b.mcp] for b in fleet.bots.values())
+        assert all("orphan" not in [e.name for e in b.connectors] for b in fleet.bots.values())
         errors = self._errors(fleet_dir, monkeypatch)
         assert any("unregistered source" in e and "orphan" in e for e in errors), errors
 
@@ -2268,7 +2365,7 @@ class TestEnvContractShapeGate:
             )
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        equipping = [b for b in fleet.bots.values() if [e.name for e in b.mcp]]
+        equipping = [b for b in fleet.bots.values() if [e.name for e in b.connectors]]
         assert len(equipping) == 2, "fixture must have >1 bot equipping it"
         errors = self._errors(fleet_dir, monkeypatch)
         secret_errors = [e for e in errors if "missing required 'secret'" in e]
@@ -2374,7 +2471,7 @@ class TestGithubAppWarnings:
         return [
             w
             for w in report.warnings
-            if "github_app" in w or "shim exists to stop" in w or "cross-serve" in w
+            if "github_app" in w or "wrapper exists to stop" in w
         ]
 
     def test_unset_app_vars_warn_never_fail(self, fleet_dir, tmp_path, monkeypatch):
@@ -2409,16 +2506,19 @@ class TestGithubAppWarnings:
         report = self._report(fleet_dir, monkeypatch, GithubAppConfig(), operator=op)
         assert any("ssh-forcing rewrite bypasses" in w for w in self._app_warns(report))
 
-    def test_bot_tier_app_var_override_warns(self, fleet_dir, tmp_path, monkeypatch):
+    def test_bot_tier_app_var_override_is_not_warned(self, fleet_dir, tmp_path, monkeypatch):
+        # #3399, 1c: nothing stores an App token any more, so a bot's own App
+        # values reach only that bot and there is nothing to warn about.
         from claudlobby.config import GithubAppConfig
 
         op = tmp_path / "op.gitconfig"
         op.write_text("[user]\n\temail = o@example.com\n")
-        report = self._report(
+        plain = self._report(fleet_dir, monkeypatch, GithubAppConfig(), operator=op)
+        with_bot_value = self._report(
             fleet_dir, monkeypatch, GithubAppConfig(),
             operator=op, bot_env={"GITHUB_APP_INSTALLATION_ID": "9"},
         )
-        assert any("cross-serve" in w for w in self._app_warns(report))
+        assert self._app_warns(with_bot_value) == self._app_warns(plain)
 
     def test_ambient_gh_token_shadow_warns(self, fleet_dir, tmp_path, monkeypatch):
         from claudlobby.config import GithubAppConfig
@@ -2429,11 +2529,106 @@ class TestGithubAppWarnings:
             fleet_dir, monkeypatch, GithubAppConfig(),
             operator=op, env={"GH_TOKEN": "ghp_operatorpat"},
         )
-        assert any("shim exists to stop" in w for w in report.warnings)
+        assert any("wrapper exists to stop" in w for w in report.warnings)
 
     def test_no_app_declaration_means_no_app_warnings(self, fleet_dir, tmp_path, monkeypatch):
         report = self._report(fleet_dir, monkeypatch, None)
         assert self._app_warns(report) == []
+
+
+class TestGithubLineWarnings:
+    """What a bot with a login on its ``github`` line is missing: always a warning, never an error."""
+
+    def _said(self, fleet_dir, tmp_path, monkeypatch, login, owners=None, *, app=None, git="", system="", env=None):
+        from claudlobby.config import ConnectorEntry
+        import claudlobby.composer as comp
+
+        operator = tmp_path / "op.gitconfig"
+        operator.write_text(git)
+        monkeypatch.setattr(comp, "_operator_gitconfig", lambda: operator)
+        (tmp_path / "system.gitconfig").write_text(system)
+        for name, value in {"GITHUB_PAT": "ghp_test123", "TELEGRAM_TOKEN_LEAD": "123:abc", "TELEGRAM_TOKEN_WORKER1": "456:def",
+                            "GIT_CONFIG_SYSTEM": str(tmp_path / "system.gitconfig"), **(env or {})}.items():
+            monkeypatch.setenv(name, value)
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        fleet.bots["lead"].connectors = [ConnectorEntry("github", server=False, login=login, owners=owners or {})]
+        fleet.bots["lead"].github_app = app
+        report = validate(fleet, _make_paths(fleet_dir))
+        assert not report.errors
+        return report.warnings
+
+    PERSON = "[user]\n\temail = o@example.com\n"
+
+    def test_a_key_without_a_value_is_named_with_its_owner_and_how_to_set_it(self, fleet_dir, tmp_path, monkeypatch):
+        logins = Login("key", "MAIN_KEY"), {"OneOrg": Login("key", "ONE_KEY"), "TwoOrg": Login("key", "SET_KEY")}
+        said = [w for w in self._said(fleet_dir, tmp_path, monkeypatch, *logins, git=self.PERSON, env={"SET_KEY": "x"})
+                if "`github` line names" in w]
+        assert len(said) == 2 and not any("SET_KEY" in w for w in said)
+        assert "MAIN_KEY, the GitHub login that its `github` line names, is not set" in said[0]
+        assert "ONE_KEY, the GitHub login that its `github` line names for OneOrg, is not set" in said[1]
+        assert said[1].endswith("connector keys set ONE_KEY")
+
+    @pytest.mark.parametrize("login, owners, wants", [
+        (APP, {}, True), (Login("key", "ONE_KEY"), {"OneOrg": APP}, True), (Login("key", "ONE_KEY"), {}, False),
+        (COMPUTER, {}, False)])
+    def test_the_apps_values_are_wanted_where_the_line_names_the_app(self, fleet_dir, tmp_path, monkeypatch, login, owners, wants):
+        from claudlobby.config import GithubAppConfig
+
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, git=self.PERSON,
+                          env={"ONE_KEY": "x", "GH_TOKEN": "x"}, app=GithubAppConfig(slug="my-app", bot_user_id=7))
+        for name in ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH"):
+            assert any(name in w and "its GitHub App login requires" in w and "connector link github --existing" in w
+                       for w in said) == wants
+        assert not [w for w in said if "github_app routing" in w or "wrapper exists to stop" in w]
+
+    @pytest.mark.parametrize("login, who, missing", [
+        (Login("key", "ONE_KEY"), {}, True), (APP, {}, True), (APP, {"slug": "my-app"}, True),
+        (APP, {"slug": "my-app", "bot_user_id": 7}, False),
+        (Login("key", "ONE_KEY"), {"slug": "my-app", "bot_user_id": 7}, True), (COMPUTER, {}, False)])
+    def test_commits_without_a_name_are_said(self, fleet_dir, tmp_path, monkeypatch, login, who, missing):
+        from claudlobby.config import GithubAppConfig
+
+        said = self._said(fleet_dir, tmp_path, monkeypatch, login, app=GithubAppConfig(**who), env={"ONE_KEY": "x"})
+        assert any("Author identity unknown" in w for w in said) == missing
+        half = [w for w in said if "declares slug without bot_user_id" in w]
+        assert len(half) == (len(who) == 1) and all("connector link github --existing" in w for w in half)
+
+    @pytest.mark.parametrize("target, defeated", [
+        ("git@github.com:Mid/", True), ("ssh://user@ssh.github.com:443/Mid/", True), ("git@github-work:Mid/", True),
+        ("github-work:Mid/", True), ("https://mirror.example/Mid/", False), ("file:///srv/Mid/", False)])
+    def test_any_ssh_address_counts_as_one(self, fleet_dir, tmp_path, monkeypatch, target, defeated):
+        said = self._said(fleet_dir, tmp_path, monkeypatch, APP,
+                          git=self.PERSON + f'[url "{target}"]\n\tinsteadOf = https://github.com/Mid/\n')
+        assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated
+
+    @pytest.mark.parametrize("login, owners, rewritten, persons, systems", [
+        (APP, {}, "", False, True), (APP, {}, "OneOrg/", True, True), (COMPUTER, {"OneOrg": APP}, "", False, True),
+        (COMPUTER, {"OneOrg": APP}, "ONEorg/", True, True), (COMPUTER, {"OneOrg": APP}, "One", True, True),
+        (COMPUTER, {"OneOrg": APP}, "Third/", False, False), (COMPUTER, {"OneOrg": APP}, "Th", False, False),
+        (APP, {"OneOrg": COMPUTER}, "OneOrg/site", False, False), (APP, {"OneOrg": COMPUTER}, "OneOrg", True, True)])
+    def test_a_rewrite_to_ssh_is_said_where_it_counts_before_a_token(
+            self, fleet_dir, tmp_path, monkeypatch, login, owners, rewritten, persons, systems):
+        """Git reads the system-wide settings before the bot's own, and the person's after them."""
+        rewrite = f'[url "git@github.com:{rewritten}"]\n\tinsteadOf = https://github.com/{rewritten}\n'
+        for where, defeated in ({"git": self.PERSON + rewrite}, persons), ({"git": self.PERSON, "system": rewrite}, systems):
+            said = self._said(fleet_dir, tmp_path, monkeypatch, login, owners, **where)
+            assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated, where
+
+    @pytest.mark.parametrize("taken, persons, systems", [
+        ("git@github.com:Mid/", True, True), ("ssh://git@github.com/Mid/", True, True), ("git@github.com:", False, True),
+        ("https://GitHub.com/Mid/", False, False), ("https://github.com", False, False), ("git@example.com:Mid/", False, False)])
+    def test_a_rewrite_of_an_ssh_address_counts_too_and_letters_count_as_they_do_for_git(
+            self, fleet_dir, tmp_path, monkeypatch, taken, persons, systems):
+        """A host name of one's own for a second account is the usual reason for the first."""
+        from claudlobby.config import GithubAppConfig
+
+        rewrite = f'[url "git@github-work:Mid/"]\n\tinsteadOf = {taken}\n'
+        for where, defeated in ({"git": self.PERSON + rewrite}, persons), ({"git": self.PERSON, "system": rewrite}, systems):
+            said = self._said(fleet_dir, tmp_path, monkeypatch, APP, **where)
+            assert any("the GitHub login of a `github` line is defeated" in w for w in said) == defeated, where
+            # The older setting turns SSH into HTTPS after the person's file, and its check is about a rule for HTTPS alone.
+            older = self._said(fleet_dir, tmp_path, monkeypatch, None, app=GithubAppConfig(), **where)
+            assert any("github_app routing is defeated" in w for w in older) == taken.startswith("https"), where
 
 
 class TestExpertiseGrantValidation:
@@ -2949,7 +3144,7 @@ class TestGoalBindingAndIgnitionNameEachOther:
     ):
         ignition = self._ignition(self._report(fleet_dir, monkeypatch))
         assert ignition.index("co-requisite") < ignition.index("Cheapest to arm:")
-        assert ignition.rstrip().endswith("host update apply FULL_COMMIT_SHA"), ignition
+        assert ignition.rstrip().endswith("claudlobby config apply"), ignition
 
 
 class TestTheValidatorFixtureRefusesDeadWiring:
@@ -2966,9 +3161,9 @@ class TestTheValidatorFixtureRefusesDeadWiring:
         """Armed with the REAL shipped armer rather than a synthetic
         directory: `conftest.equip_grammar` plants a one-file `claudlobby/_runtime_scripts/` for the
         modules that need the package grammar, and its own docstring records
-        that thirteen helpers key on `(root / "lib").exists()` — so a partial
-        `claudlobby/_runtime_scripts/` makes that check answer yes, skip, and run the test against
-        doors it cannot read. A module that equips the grammar and then calls
+        that helpers linked the real tree only when `root / "lib"` did not exist
+        — so a partial one made them skip, and run the test against doors it
+        could not read. A module that equips the grammar and then calls
         this helper is the live pairing, and it must be repaired, not skipped.
         """
         from tests.conftest import equip_grammar
@@ -2993,3 +3188,59 @@ class TestTheValidatorFixtureRefusesDeadWiring:
         (fleet_dir / "lib" / "env-tiers.sh").mkdir()
         with pytest.raises(AssertionError, match="does not carry the real claudlobby/_runtime_scripts/"):
             _validate_with_real_resolver(fleet_dir, monkeypatch)
+
+
+class TestAnUnknownCredentialSourceIsAnError:
+    """#1817: an unknown `credential_sources` value is a validation error, and
+    every bot is still validated. `_validate_bots` used to bind `hint` to a
+    text hint as well, so the call to the `hint` helper raised
+    UnboundLocalError, or TypeError once a missing expertise had set the text."""
+
+    LEAD = "    lead:\n      expertise: [orchestration]\n"
+    WORKER = "    worker-1:\n      expertise: [software-engineering]\n"
+
+    def _write(self, fleet_dir, *, lead_expertise="orchestration"):
+        text = (fleet_dir / "fleet.yaml").read_text()
+        assert self.LEAD in text and self.WORKER in text, "the fixture manifest moved"
+        text = text.replace(self.LEAD, f"    lead:\n      expertise: [{lead_expertise}]\n"
+                                       "      credential_sources: {PROBE_TOKEN: 'cli:typo'}\n")
+        text = text.replace(self.WORKER, self.WORKER
+                            + "      credential_sources: {OTHER_TOKEN: 'cli:gh-tokn'}\n")
+        (fleet_dir / "fleet.yaml").write_text(text)
+
+    @pytest.mark.parametrize("lead_expertise", ["orchestration", "no-such-area"])
+    def test_each_unknown_source_is_reported_and_validation_goes_on(
+        self, fleet_dir, monkeypatch, lead_expertise
+    ):
+        monkeypatch.setenv("GITHUB_PAT", "ghp_xxxxxxxxxxxxxxxxxxxx")
+        self._write(fleet_dir, lead_expertise=lead_expertise)
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        report = validate(fleet, _make_paths(fleet_dir))
+        sources = [e for e in report.errors if "credential_sources" in e]
+        known = "one of: cli:gh-token, literal, mint:github-app — did you mean 'cli:gh-token'?"
+        assert sources == [
+            f"bot 'lead': credential_sources['PROBE_TOKEN'] = 'cli:typo' is not in the closed "
+            f"source registry, {known}",
+            f"bot 'worker-1': credential_sources['OTHER_TOKEN'] = 'cli:gh-tokn' is not in the "
+            f"closed source registry, {known}",
+        ]
+        missing = [e for e in report.errors if "expertise 'no-such-area'" in e]
+        assert len(missing) == (lead_expertise == "no-such-area")
+
+    def test_config_validate_exits_with_the_error_and_no_traceback(
+        self, fleet_dir, monkeypatch, capsys
+    ):
+        from claudlobby.__main__ import main
+
+        monkeypatch.setenv("GITHUB_PAT", "ghp_xxxxxxxxxxxxxxxxxxxx")
+        self._write(fleet_dir)
+        rc = main(["--root", str(fleet_dir), "--json", "config", "validate"])
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+        # A validation error is a conflict (exit 4); an exception would be an
+        # internal error (exit 1) with a diagnostic line on stderr.
+        assert rc == 4, captured
+        assert result["error"]["code"] == "conflict"
+        assert any("'cli:typo' is not in the closed source registry" in e
+                   for e in result["data"]["errors"])
+        assert "diagnostic" not in captured.err and "Traceback" not in captured.err

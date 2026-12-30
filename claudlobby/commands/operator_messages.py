@@ -11,6 +11,16 @@ from ..request_ids import canonical_request_id
 from ..operator_protocol import recipient_alias
 
 
+def bots_only(args):
+    """A message that waits (#3578) ends with a message to its sender, which a person has no session for."""
+    if getattr(args, "when_idle", None) is not None:
+        raise CommandFailure("invalid_argument", "--when-idle is for a bot's message: nothing could tell a person that "
+                                                 "the message did not go in")
+    if getattr(args, "more_to", None):
+        raise CommandFailure("invalid_argument", "more than one --to is for a bot's message: a person's send names one "
+                                                 "recipient. Nothing was sent")
+
+
 def check_id(args):
     if args.retry_uncertain:
         raise CommandFailure("invalid_argument", "inspect request show instead of retrying an operator send")
@@ -105,12 +115,13 @@ def remote(args):
         params = {"request_id": request_id, "fleet": fleet, "recipient": pointer.recipient if pointer else None}
         reply = remote_operation(host, "request.show", params, binding=binding)
         message = _validated(reply, binding, params, sending=False)
-        lines = ("{request_id}  {sender} -> {recipient}  recording={recording}  proof={recording_proof}  transport={transport}  "
-                 "receipt={receipt_observation}  integrity={integrity_verdict}".format(**message),)
+        from .request_read import message_line
+        lines = (f"{request_id}  {message_line(message)}",)
         cleanup = (lambda: pending.complete(pointer)) if pointer and message["confirmed"] else None
         return CommandOutput({"host": host, "fleet": fleet, "message": message}, lines=lines,
                              after_flush=cleanup)
 
+    bots_only(args)
     check_id(args)
     bot = args.to.removeprefix(fleet + "/")
     recipient = recipient_alias(fleet, bot)

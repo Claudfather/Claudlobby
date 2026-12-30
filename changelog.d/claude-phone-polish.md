@@ -1,0 +1,3 @@
+### Changed — the connected workspace reads better on a phone
+
+The status card shows Projects as its own full-width block below the status rows, no longer inside the Bots row. A check-in names only its team, never a computer's internal id. Consecutive check-ins with the same title fold into the newest one, with a line such as "Same as 4 earlier check-ins"; a request for input is never folded. Controls this connected view cannot offer (Team details, Recorder, activity search) are left out instead of shown disabled, and the sentence explaining them is gone. Chat messages show **bold**, `inline code` and bullet lines as formatting, built from plain text nodes; any other markup stays literal text. The "Check workspace" button is hidden while the workspace check runs.

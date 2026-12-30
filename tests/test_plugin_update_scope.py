@@ -1,4 +1,5 @@
-"""Plugin updates name the user scope, wherever they run from (#3088).
+"""Plugin updates name the user scope, wherever they run from (#3088), and a
+plugin counts as installed only with an entry at that scope (#3303).
 
 With no ``--scope``, ``claude plugin update`` picks the installation to update
 from its working directory: run from a directory that has a local entry in
@@ -114,3 +115,44 @@ def test_start_plugin_step_in_a_directory_with_a_local_entry_updates_the_user_sc
     stamp = root / "state" / "boot" / f"plugins-updated.1000000000.{PLUGINS[0].replace('@', '_')}"
     assert stamp.exists() is stamps
     assert _calls(record) == [(holder, ["plugin", "update", "--scope", "user", PLUGINS[0]])]
+
+
+# Claude Code's registry as a start finds it (#3303): what it holds for one plugin
+# (text = the whole file), what the start then runs, and the validator's category.
+_BOTS_OWN = {"scope": "local", "projectPath": "{bot}", "installPath": "/cache/1.0.0"}
+REGISTRIES = {
+    "at-the-user-scope": ([{"scope": "user"}], ["update", "--scope", "user"], None),
+    "behind-the-bots-own-entry": ([_BOTS_OWN, {"scope": "user"}], ["update", "--scope", "user"], None),
+    "only-for-the-bots-directory": ([_BOTS_OWN], ["install"], "plugin-uninstalled"),
+    "only-for-another-directory": ([{**_BOTS_OWN, "projectPath": "/elsewhere"}], ["install"], "plugin-uninstalled"),
+    "not-json": ('{"version": 2, "plugins": {"claudna@Claudfather"', None, "plugin-state-unknown"),
+    "of-another-form": ({"version": "1.0.0"}, None, "plugin-state-unknown"),
+}
+
+
+def registry_text(case: str, bot: Path) -> str:
+    entries = REGISTRIES[case][0]
+    text = entries if isinstance(entries, str) else json.dumps({"version": 2, "plugins": {PLUGINS[0]: entries}})
+    return text.replace("{bot}", str(bot))
+
+
+@pytest.mark.parametrize("case", sorted(REGISTRIES))
+def test_a_start_installs_a_plugin_that_has_no_user_scope_entry(tmp_path, case):
+    """An entry for one directory is no install: a bot in another one has nothing to load then. A registry
+    that cannot be read leads to no install, which would drop every other plugin's entry, but to the start's alert."""
+    home, root, bot = tmp_path / "home", tmp_path / "root", tmp_path / "bot"
+    registry = home / ".claude/plugins/installed_plugins.json"
+    log, claude = tmp_path / "startup.log", tmp_path / "claude"
+    for folder in (registry.parent, root, bot):
+        folder.mkdir(parents=True)
+    registry.write_text(registry_text(case, bot))
+    record = _recording_claude(claude, tmp_path / "claude-record")
+    script = f'. "{LIB}/lib-common.sh"\nplugin_ensure "{PLUGINS[0]}" "{claude}" "{log}" 0\n'
+    result = subprocess.run(["bash", "-c", script], cwd=bot, capture_output=True, text=True, timeout=60,
+                            env=constructed_env(HOME=home, CLAUDLOBBY_ROOT=root))
+    assert (result.returncode, result.stderr) == (0, "")
+    runs = REGISTRIES[case][1]
+    assert _calls(record) == ([(bot.resolve(), ["plugin", *runs, PLUGINS[0]])] if runs else [])
+    reason = f"{registry} cannot be read, so {PLUGINS[0]} was neither installed nor updated"
+    assert result.stdout == ("" if runs else reason + "\n")
+    assert (f"PLUGIN ERROR {reason}\n" in log.read_text()) is (runs is None)

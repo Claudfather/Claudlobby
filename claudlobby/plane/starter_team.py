@@ -27,8 +27,6 @@ PROJECTS = git_projects.PROJECTS_FOLDER
 DEFAULT_PROJECT = "first-project"
 #: The typed guide's project folder (``guide_team_source``), under the home folder.
 GUIDE_PROJECT = f"{git_projects.PROJECTS_FOLDER}/first-team"
-#: Composed where the goal will go; the instructions view says so.
-GOAL_PLACEHOLDER = "the first goal you give your team"
 #: The most the instructions answer may be, measured on its serialized JSON body (exactly what the
 #: door sends). Every hop's limit for ``setup-instructions`` (512 KiB) is above it.
 INSTRUCTIONS_MAX = 262144
@@ -70,27 +68,24 @@ def folders():
 
 def compose(goal, package, project=DEFAULT_PROJECT):
     """The first team's file for ``goal`` over the new project ``project``, exactly as a team start
-    writes it. Writes nothing."""
+    writes it. Writes nothing. With no goal (None, the workspace's start) the team has no mission
+    and the lead's first prompt asks the person what to work on (setup.py ``TEAM_KICKOFF``)."""
     from ..commands.setup import _template_content
     _, account = folders()
     return _template_content(TEMPLATE, FLEET, None, goal, account_directory=str(account),
-                             project_new=project, package=package)
+                             project_new=project, package=package, goal_optional=True)
 
 
 def _template_mission(package):
-    """The template's own mission, without any goal."""
+    """The template's own mission, without any goal; empty when it has none."""
     import yaml
-    return yaml.safe_load((package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml").read_bytes())["fleet"]["mission"]
+    return yaml.safe_load((package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml").read_bytes())["fleet"].get("mission") or ""
 
 
-def written_goal(content, package):
-    """The goal exactly as a composed team file carries it, or None when its mission has another shape."""
+def written_goal(content):
+    """The goal exactly as a composed team file carries it: its mission. None for a team started with no goal."""
     import yaml
-    mission = (yaml.safe_load(content) or {}).get("fleet", {}).get("mission")
-    prefix, suffix = "Approved goal: ", ". " + _template_mission(package)
-    if not isinstance(mission, str) or not mission.startswith(prefix) or not mission.endswith(suffix):
-        return None
-    return mission[len(prefix):-len(suffix)]
+    return (yaml.safe_load(content) or {}).get("fleet", {}).get("mission")
 
 
 def _load(root, package, content=None, project=DEFAULT_PROJECT):
@@ -98,7 +93,7 @@ def _load(root, package, content=None, project=DEFAULT_PROJECT):
     from ..paths import Paths
 
     if content is None:
-        content = compose(GOAL_PLACEHOLDER, package, project)
+        content = compose(None, package, project)  # what a start from the workspace writes: no goal
     source = package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml"
     fleet, _ = load_fleet_snapshot(source, content, None)
     # Production composes with the fleet's own folder under local/; it need not exist, and nothing is made.
@@ -136,6 +131,15 @@ def _rules(bot, paths):
             [*(permissions.deny or []), *expertise_deny, *guardrail_deny])
 
 
+def _told(bot, paths):
+    """The text of the bot's expertise files, on one line in lower case."""
+    from ..loader import parse_expertise_file
+
+    files = (paths.find_library_file("expertise", name, ".md") for name in bot.expertise)
+    items = (parse_expertise_file(path) for path in files if path is not None)
+    return " ".join(" ".join(item.body for item in items if item is not None).split()).lower()
+
+
 def holds(rule, fleet, paths, rules=None, mission=None):
     """Whether one rule a team-level line rests on holds for this team (team_words).
 
@@ -146,6 +150,9 @@ def holds(rule, fleet, paths, rules=None, mission=None):
     bots = list(fleet.bots.values())
     if kind == "guardrail":
         return all(value in bot.guardrails for bot in bots)
+    if kind == "told":
+        phrase = " ".join(value.split()).lower()
+        return all(phrase in _told(bot, paths) for bot in bots)
     if kind == "mission":
         said = " ".join(str((fleet.mission if mission is None else mission) or "").split()).lower()
         return " ".join(value.split()).lower() in said

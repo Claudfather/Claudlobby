@@ -17,15 +17,15 @@ from __future__ import annotations
 from contextlib import nullcontext
 import json
 from pathlib import Path
-import shlex
+import re
 from uuid import uuid4
 
 import yaml
 
 from .config import PROJECT_NAME_RE, _parse_projects
 from .git_update import (
-    MissionConflict, UpdateBusyError, UpdateError, _digest, mission_receipt as _receipt, public_mission_outcome,
-    read_update, valid_projects_change,
+    MissionConflict, UpdateBusyError, UpdateError, UpdateStore, _digest, _ran_out, closing_update,
+    mission_receipt as _receipt, public_mission_outcome, read_update, valid_projects_change,
 )
 from .mission_edit import (
     MissionError, MissionReceiptMissing, _apply_reviewed, _id, _key, _load, _review_inputs, _selected,
@@ -40,14 +40,10 @@ TEAM_FILES = ("bot.conf", "CLAUDE.md", ".claude/settings.local.json")
 
 
 class ProjectsRefused(MissionError):
-    """A refusal the caller can name: ``code`` is one fixed word (see the module docstring).
-    ``cause`` is the updater's own reason behind a ``preview_lapsed`` or ``busy`` that came under the
-    update lock (``conflict`` for a candidate check's refusal), else None."""
+    """A refusal the caller can name: ``code`` is one fixed word (see the module docstring)."""
 
     def __init__(self, code, cause=None):
-        super().__init__(code)
-        self.code = code
-        self.cause = cause
+        super().__init__(code, code, cause)
 
 
 def _last_end(node):
@@ -200,9 +196,9 @@ def _proven(path, updated, projects_yaml, listed, change):
     return team
 
 
-def _render(package, snapshot, path, content):
+def _render(package, snapshot, path, content, updated=None):
     """Every committed team rendered in memory, as the updater renders a reviewed edit, but with the
-    declaration at ``path`` kept as ``content``. No output is written."""
+    declaration at ``path`` as ``updated``, or kept as ``content``. No output is written."""
     from .config_plan import ConfigPlanBuilder
     from .config_staging import _render_configuration
 
@@ -211,22 +207,39 @@ def _render(package, snapshot, path, content):
                          else Path(item["manifest"]).parent) for item in snapshot["fleets"].values()]
     return _render_configuration(fleet_paths, ConfigPlanBuilder(root, effects={}), root=root, package=package,
                                  log=lambda _message: None, validation_warning=None,
-                                 declaration_edit=(path, content, content))
+                                 declaration_edit=(path, content, content if updated is None else updated))
 
 
-def _team_files(effects, fleet):
+def _team_files(effects, fleet, names=TEAM_FILES):
     return {str(Path(paths[0]) / name) for bot, paths in effects["bot_paths"].items()
-            if bot.startswith(fleet + "/") for name in TEAM_FILES}
+            if bot.startswith(fleet + "/") for name in names}
+
+
+def _content(state):
+    """What a published file holds, or each file of a published folder; None for anything else."""
+    if state.get("kind") == "tree":
+        return {name: file["sha256"] for name, file in state["files"].items()}
+    return state.get("sha256")
 
 
 def _as_published(builder, published, targets):
-    """Whether each target renders, from the current inputs, to exactly its last publication."""
+    """Whether each target renders, from the current inputs, to exactly its last publication, or is in neither."""
     for target in targets:
-        change = builder.changes.get(target)
-        digest = change.after.get("sha256") if change is not None else None
-        if digest is None or digest != (published.get(target) or {}).get("sha256"):
+        change, state = builder.changes.get(target), published.get(target) or {}
+        content = _content(change.after) if change is not None else None
+        if content != _content(state) or content is None and not (
+                change is not None and change.after["kind"] == state.get("kind") == "absent"):
             return False
     return True
+
+
+def _but_content(state):
+    """A published file's state without what it holds. In a folder of skills only a ``SKILL.md`` may hold something new:
+    the other files, and each one's mode, are part of its state."""
+    if state.get("kind") == "tree":
+        return {**state, "files": {name: {**file, "sha256": None} if Path(name).name == "SKILL.md" else file
+                                   for name, file in state["files"].items()}}
+    return {**state, "sha256": None}
 
 
 def _review(package, fleet, op, name, origin, request_id, authority):
@@ -261,7 +274,9 @@ def _review(package, fleet, op, name, origin, request_id, authority):
         record = read_update(package.installation)
     except UpdateError as exc:
         raise ProjectsRefused("busy") from exc
-    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+    # One that stopped nobody and is only not closed yet is no reason: ``_apply_reviewed`` closes it first.
+    if (record is not None and (record["phase"] != "done" or record.get("health_errors"))
+            and closing_update(UpdateStore(package.installation), record) is None and not _ran_out(record)):
         raise ProjectsRefused("busy")
     try:
         _sequence(text)
@@ -332,14 +347,13 @@ def projects_status(package, fleet, request_id):
 _REFUSALS = {"busy": "busy", "changed": "preview_lapsed", "approval": "preview_lapsed", "conflict": "preview_lapsed"}
 
 
-def apply_projects(package, fleet, change, request_id, review, *, authorize, owner_process=False,
-                   guard=nullcontext):
+def apply_projects(package, fleet, change, request_id, review, *, authorize, guard=nullcontext):
     """Dispatch one reviewed change, and return its receipt.
 
     The caller's approval is the only authority: ``authorize()`` returns its label, the same at both
-    calls under the update lock, or raises. No grant is read or written. With ``owner_process``
-    False the update's authorize stage is the operator gate, as for a team start or an answer:
-    that gate is the boundary. A request id that already has a receipt is refused, never replayed.
+    calls under the update lock, or raises. No grant is read or written. The update's authorize
+    stage is the operator gate, as for a team start or an answer: that gate is the boundary. A
+    request id that already has a receipt is refused, never replayed.
     """
     if not valid_projects_change(change):
         raise MissionError("Select one reviewed project change.")
@@ -356,7 +370,7 @@ def apply_projects(package, fleet, change, request_id, review, *, authorize, own
 
     try:
         return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
-                               guard=guard, owner_process=owner_process, status=projects_status,
+                               guard=guard, status=projects_status,
                                refuse=lambda code, _detail=None: ProjectsRefused(_REFUSALS[code], code))
     except UpdateBusyError as exc:
         raise ProjectsRefused("busy") from exc
@@ -375,24 +389,53 @@ def reviewed_declaration(package, record):
     return path, content, updated
 
 
-def _projects_line(data):
-    lines = [line for line in data.decode().splitlines() if line.startswith("export CLAUDLOBBY_PROJECTS=")]
-    words = shlex.split(lines[0].removeprefix("export CLAUDLOBBY_PROJECTS=")) if len(lines) == 1 else []
-    return words[0] if len(words) == 1 else None
-
-
 def check_candidate(current, candidate, rendered, edit, *, package, candidate_source=None):
-    """A reviewed projects change publishes the splice and nothing else; anything more is a conflict.
+    """A reviewed projects change publishes the splice and nothing else; anything more is a conflict."""
+    prove_candidate(current, candidate, rendered, edit, package=package, candidate_source=candidate_source,
+                    splice=lambda content: splice_projects(content, edit["change"]), names=TEAM_FILES)
 
-    ``candidate_source`` is the checkout the candidate was rendered from (the record's), when it is
-    not this stage's own.
+
+def prove_candidate(current, candidate, rendered, edit, *, package, candidate_source, splice, names, stays=None,
+                    joins=None, begins=(), trades=(), proves=None):
+    """The candidate publishes ``splice`` of the team's declaration and nothing else; anything more is a conflict.
+
+    Only ``names`` of the team's bots and the teams' stamps may differ from what is published: what a bot may do
+    (its settings and hooks, its tools) is not among them unless ``names`` says so. ``stays(name, content)`` gives the
+    part of one of those files that must be the same before and after; a file in a folder of skills goes by its name
+    there. ``joins`` is the one bot that the splice adds to the team: then its own service and what is made in its own
+    folder, where nothing is yet, may be there too, the computer's list of bots' names may gain it, and the bots after
+    it in the computer's start order may wait longer before they start (``_starts_later``). ``begins`` are the team's timed
+    jobs that may start or change with that bot; then a file or a skill in ``names`` that wasn't there may come too.
+    ``trades`` are the two bots of which one runs the team in the other's place: their skills and who they sign as may
+    change with that, and so may the computer's start order.
+    ``proves(prior, spliced)`` gets this stage's two renders last, and raises for what else must hold.
+    ``candidate_source`` is the checkout the candidate was rendered from (the record's), when it is not this
+    stage's own.
     """
     try:
-        _check(current, candidate, rendered, edit, package, candidate_source)
+        _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays, joins, begins, trades,
+               proves)
     except MissionConflict:
         raise
     except (MissionError, ValueError, KeyError, TypeError, OSError, yaml.YAMLError, RecursionError) as exc:
-        raise MissionConflict("the reviewed projects change cannot be proven; recompose refused") from exc
+        raise MissionConflict("the reviewed change cannot be proven; recompose refused") from exc
+
+
+def _as_git_keeps(node):
+    """A package input's state as Git keeps it: kinds, names, contents, link targets and each file's
+    executable bit. The rest of a mode is the umask of whoever made the checkout: the installed one
+    the installer's, a candidate worktree the updater caller's. Git never sets the setuid, setgid or
+    sticky bits, so any of those still counts as a change. Absent paths and unfollowed links carry no
+    mode and compare whole."""
+    if node["kind"] == "file":
+        return {"kind": "file", "executable": bool(node["mode"] & 0o100), "special": node["mode"] & 0o7000,
+                "sha256": node["sha256"]}
+    if node["kind"] == "directory":
+        return {"kind": "directory", "special": node["mode"] & 0o7000,
+                "entries": {name: _as_git_keeps(child) for name, child in node["entries"].items()}}
+    if node["kind"] == "symlink" and "content" in node:
+        return {**node, "content": _as_git_keeps(node["content"])}
+    return node
 
 
 def _same_inputs(prior, rendered, source, candidate):
@@ -401,12 +444,14 @@ def _same_inputs(prior, rendered, source, candidate):
     The one expected difference: this stage reads the package's own files (its library, templates
     and scripts) from its own checkout ``source``, and the candidate may read them from its
     ``candidate`` checkout of the same revision. Such a file is matched by its place in the
-    checkout and its content. No other input may be missing or extra.
+    checkout and its state as Git keeps it (``_as_git_keeps``): the two checkouts were made under
+    different umasks. No other input may be missing or extra.
     """
+    from .config_plan import same_input
     moved = source is not None and candidate is not None and candidate != source
     matched = set()
     for key, state in prior.inputs.items():
-        if rendered.inputs.get(key) == state:
+        if same_input(rendered.inputs.get(key), state):
             matched.add(key)
             continue
         path = Path(key)
@@ -415,17 +460,23 @@ def _same_inputs(prior, rendered, source, candidate):
         theirs_key = str(candidate / path.relative_to(source))
         theirs = rendered.inputs.get(theirs_key)
         if (theirs is None or theirs["follow_links"] != state["follow_links"]
-                or theirs["state"]["node"] != state["state"]["node"]):
+                or not same_input(_as_git_keeps(theirs["state"]["node"]), _as_git_keeps(state["state"]["node"]))):
             return False
         matched.add(theirs_key)
     return matched == set(rendered.inputs)
 
 
-def _stamp(data, swap=None, moved=None):
-    """A composed.json stamp without its compose time. ``swap`` is ``(proposed, source)``: the stamp
-    must name the approved declaration, which is put back to the original for the comparison.
-    ``moved`` is ``(candidate, source)``: a package file the candidate read from its own checkout (its
-    system.yaml) is named by its place in this stage's checkout, as in ``_same_inputs``."""
+def _same_shared_inputs(one, other):
+    """Whether every input that both of this stage's renders read was in the same state. A new voice is read by one of
+    them only."""
+    from .config_plan import same_input
+    return all(same_input(one[key], other[key]) for key in one.keys() & other.keys())
+
+
+def _stamp(data, moved=None):
+    """A composed.json stamp without its compose time. ``moved`` is ``(candidate, source)``: a package file the
+    candidate read from its own checkout (its system.yaml) is named by its place in this stage's checkout, as in
+    ``_same_inputs``."""
     stamp = json.loads(data)
     stamp.pop("composed_at")
     if moved is not None:
@@ -433,55 +484,132 @@ def _stamp(data, swap=None, moved=None):
             path = Path(entry["path"])
             if path.is_relative_to(moved[0]):
                 entry["path"] = str(moved[1] / path.relative_to(moved[0]))
-    if swap is not None:
-        declared = stamp["files"]["fleet.yaml"]
-        if declared["sha256"] != swap[0]:
-            return None
-        declared["sha256"] = swap[1]
     return stamp
 
 
-def _check(current, candidate, rendered, edit, package, candidate_source):
+def _staying(builder, target, stays):
+    """What ``stays`` keeps of one of the team's files, or of each file in its folder of skills."""
+    state = builder.changes[target].after
+    files = state["files"] if state["kind"] == "tree" else {Path(target).name: state}
+    return {name: stays(name, builder.contents[file["sha256"]]) for name, file in files.items()}
+
+
+#: How long a bot's service waits before it starts, so that not all of them start at once (``composer.bot_boot_delay_s``).
+_WAITS = re.compile(rb"^ExecStartPre=/bin/sleep [0-9]+\n", re.MULTILINE)
+
+
+def _starts_later(target, old, prior, spliced):
+    """Whether this published file is a service that one more bot on the computer, or another lead, gives another place in
+    the start order, and nothing else."""
+    before, after = prior.changes.get(target), spliced.changes.get(target)
+    if not target.endswith(".service") or before is None or after is None or before.after != old:
+        return False
+    was, now = (render.contents[change.after["sha256"]] for render, change in ((prior, before), (spliced, after)))
+    return _but_content(after.after) == _but_content(old) and _WAITS.sub(b"", was) == _WAITS.sub(b"", now)
+
+
+def _other_units(units, fleet, joins, begins, trades):
+    """The services but those of the bot that joins and of the jobs that begin with it. With such a bot, or with two that
+    change places, the content of the others is left to each file."""
+    if joins is None and not trades:
+        return units
+    return [{key: value for key, value in unit.items() if key != "sha256"} for unit in units
+            if (unit["scope"], unit["fleet"], unit["bot"]) != ("bot", fleet, joins)
+            and not ((unit["scope"], unit["fleet"]) == ("fleet", fleet) and _job(unit["source"]) in begins)]
+
+
+def _job(path):
+    """The timed job that a service file is about: the last part of its name."""
+    return Path(path).stem.rpartition(".")[2]
+
+
+def _other_timers(state, begins):
+    """A team's folder of timed jobs without those in ``begins``, and without its list of what is switched off."""
+    return {**state, "files": {name: file for name, file in state["files"].items()
+                               if name != "DORMANT" and _job(name) not in begins}}
+
+
+def _only_more(old, new):
+    """Whether this file wasn't there before, or this folder of skills has each one as before and others beside them."""
+    if old["kind"] == "absent":
+        return new["kind"] == "file"
+    return old["kind"] == new["kind"] == "tree" and _but_content(old) == _but_content(
+        {**new, "files": {name: file for name, file in new["files"].items() if name in old["files"]}})
+
+
+#: The one tool of a bot that follows from who it is on its team: what it signs its texts with.
+_SIGNATURE = "github-signature.json"
+
+
+def _traded(name, old, new):
+    """Whether this is what may change with a bot's place on its team: which skills it has, or its signature."""
+    if name == ".claude/skills":
+        return old["kind"] == new["kind"] == "tree"
+    return name == "tools" and old["kind"] == new["kind"] == "tree" and _SIGNATURE in old["files"] and new == {
+        **old, "files": {**old["files"], _SIGNATURE: {**old["files"][_SIGNATURE], "sha256": new["files"][_SIGNATURE]["sha256"]}}}
+
+
+def _check(current, candidate, rendered, edit, package, candidate_source, splice, names, stays, joins, begins, trades,
+           proves):
     from .config_install import change_effect
     from .config_plan import ConfigChange
 
     fleet = edit["fleet"]
     expected = dict(current["fleets"])
     original = expected[fleet]
-    proposed = splice_projects(original["fleet"].encode(), edit["change"])
+    content = original["fleet"].encode()
+    proposed = splice(content)
     expected[fleet] = {**original, "fleet": proposed.decode()}
     if (current["fingerprint"] != edit["snapshot"] or expected != candidate["fleets"]
-            or _digest(original["fleet"].encode()) != edit["source"] or _digest(proposed) != edit["proposed"]
-            or current["units"] != candidate["units"]):
+            or _digest(content) != edit["source"] or _digest(proposed) != edit["proposed"]
+            or _other_units(current["units"], fleet, joins, begins, trades) != _other_units(
+                candidate["units"], fleet, joins, begins, trades)):
         raise MissionConflict("other team configuration changed; recompose refused")
     manifest = original["manifest"]
     if rendered.effects.get("authored_edit") != manifest:
         raise MissionConflict("reviewed declaration is missing from publication")
     changes = [change for change in rendered.changes if change.target != manifest]
     previous = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    home = Path(rendered.effects["bot_paths"][f"{fleet}/{joins}"][0]) if joins is not None else None
+
+    def of_the_new_bot(target):
+        return home is not None and Path(target).is_relative_to(home)
+
+    own = {change.target: change for change in changes if of_the_new_bot(change.target)}
+    changes = [change for change in changes if change.target not in own]
     # The builder proposes an ordinary directory only on its first creation.
     retained = {target for target, state in previous.items() if state["kind"] != "directory"}
     if retained != {change.target for change in changes if change.after["kind"] != "directory"}:
         raise MissionConflict("configuration output ownership changed; recompose refused")
-    # Render the unspliced declaration here, in this stage: each team file must be exactly its
-    # publication, so the splice is the only thing that can explain a difference in the candidate.
-    prior = _render(package, current, Path(manifest), original["fleet"].encode())
+    # Render the declaration here twice, in this stage. As it was: each team file must be exactly its publication. And
+    # spliced: the candidate must be exactly that. So the splice is the only thing that can explain a difference.
+    prior = _render(package, current, Path(manifest), content)
+    spliced = _render(package, current, Path(manifest), content, proposed)
     # The checkout this stage's package reads from: its seeds sit at the checkout's top.
     source = Path(package.seeds) if package is not None else None
     checkout = Path(candidate_source) if candidate_source else None
-    if not _same_inputs(prior, rendered, source, checkout):
+    if not _same_shared_inputs(prior.inputs, spliced.inputs) or not _same_inputs(spliced, rendered, source, checkout):
         raise MissionConflict("configuration inputs changed during recompose")
     moved = (checkout, source) if source is not None and checkout is not None and checkout != source else None
-    team = _team_files(rendered.effects, fleet)
-    if team != _team_files(prior.effects, fleet) or not _as_published(prior, previous, team):
+    team = {target for target in _team_files(rendered.effects, fleet, names) if not of_the_new_bot(target)}
+    if team != _team_files(prior.effects, fleet, names) or not _as_published(prior, previous, team):
         raise MissionConflict("the team's published files differ from its declaration; recompose refused")
-    spliced = _load(Path(manifest), proposed, original["projects"])
-    sources = {Path(paths[0]) / "bot.conf": " ".join(f"{project.name}={project.clone_url}"
-                                                     for project in spliced.bots[name.removeprefix(fleet + "/")].projects)
-               for name, paths in rendered.effects["bot_paths"].items() if name.startswith(fleet + "/")}
     # Every stamp carries its compose time, and this team's its declaration's digest too.
-    stamps = {str(Path(path).parent / "runtime" / "composed.json"): name
-              for name, path in rendered.effects["fleet_manifests"].items()}
+    stamps = {str(Path(path).parent / "runtime" / "composed.json")
+              for path in rendered.effects["fleet_manifests"].values()}
+    # A new bot's own service and files: nothing was there, and all of it is as this stage renders it.
+    if joins is not None and (
+            json.loads(json.dumps(spliced.effects["units"])) != candidate["units"]
+            or any(target in previous or change.before["node"]["kind"] != "absent" for target, change in own.items())
+            or {target: change.after for target, change in own.items()} != {
+                target: change.after for target, change in spliced.changes.items() if of_the_new_bot(target)}):
+        raise MissionConflict("the new bot differs from the reviewed change")
+    # The services were compared without their content: what these hold is what this stage renders.
+    if trades and json.loads(json.dumps(spliced.effects["units"])) != candidate["units"]:
+        raise MissionConflict("the team's services differ from the reviewed change")
+    traded = {str(Path(rendered.effects["bot_paths"][f"{fleet}/{bot}"][0]) / name): name for bot in trades for name in names}
+    handles = str(package.installation.data_root / "runtime/_host/bot-handles") if joins is not None else None
+    timers = str(Path(manifest).parent / "runtime/fleet/timers") if begins else None
     for change in changes:
         if change.after["kind"] == "directory" and change.target not in previous:
             raise MissionConflict("new runtime directories require a separate update")
@@ -489,19 +617,27 @@ def _check(current, candidate, rendered, edit, package, candidate_source):
         # Compare the frozen destination to the last publication, including managed trees.
         if old["kind"] != "directory" and change_effect(ConfigChange(change.target, change.before, old)) != "unchanged":
             raise MissionConflict("published files have local changes; recompose refused")
-        if change.target in team:
-            if change.after != {**old, "sha256": change.after["sha256"]}:
-                raise MissionConflict("team file metadata changed; recompose refused")
-            listed = sources.get(Path(change.target))
-            if listed is not None and _projects_line(rendered.content(change)) != listed:
-                raise MissionConflict("rendered projects differ from the reviewed change")
-            continue
-        theirs = prior.changes.get(change.target)
+        ours = spliced.changes.get(change.target)
         if change.target in stamps:
-            swap = (edit["proposed"], edit["source"]) if stamps[change.target] == fleet else None
-            if (theirs is None or {**change.after, "sha256": None} != {**theirs.after, "sha256": None}
-                    or _stamp(rendered.content(change), swap, moved) != _stamp(prior.contents[theirs.after["sha256"]])):
+            if (ours is None or _but_content(change.after) != _but_content(ours.after)
+                    or _stamp(rendered.content(change), moved) != _stamp(spliced.contents[ours.after["sha256"]])):
                 raise MissionConflict("a team's stamp differs from its declaration; recompose refused")
-        elif change.after != old or change.after["kind"] != "directory" and (theirs is None or theirs.after != change.after):
-            # Unchanged since publication, and exactly what the unspliced declaration renders.
+            continue
+        as_ours = change.after["kind"] == "directory" or ours is not None and ours.after == change.after
+        if change.target in team:
+            if _but_content(change.after) != _but_content(old) and not (begins and _only_more(old, change.after)) and not (
+                    change.target in traded and _traded(traded[change.target], old, change.after)):
+                raise MissionConflict("team file metadata changed; recompose refused")
+            if not as_ours:
+                raise MissionConflict("rendered team files differ from the reviewed change")
+            if stays is not None and _staying(prior, change.target, stays) != _staying(spliced, change.target, stays):
+                raise MissionConflict("the reviewed change reaches further into a team file than it may")
+        elif change.target == timers:
+            if (not as_ours or not _as_published(prior, previous, [timers])
+                    or _other_timers(change.after, begins) != _other_timers(old, begins)):
+                raise MissionConflict("the team's timed jobs differ from the reviewed change")
+        elif not as_ours or change.after != old and change.target != handles and not (
+                (joins is not None or trades) and _starts_later(change.target, old, prior, spliced)):
             raise MissionConflict("other generated settings changed; recompose refused")
+    if proves is not None:
+        proves(prior, spliced)

@@ -105,7 +105,10 @@ class MessageRouteBinding:
 class RecordedReplyBinding:
     """A bot's answer to a human sender (#2068): recorded on the Plane and carried
     by nothing, because a human has no pane. The recipient is named positively,
-    so a reply whose native route is merely missing never takes this shape."""
+    so a reply whose native route is merely missing never takes this shape.
+
+    With no parent (None) it is a team lead's one opening to the person who holds
+    its team's message grant (``message open``), an ordinary ``message.send``."""
 
     activation_id: str | None
     plan_id: str | None
@@ -113,16 +116,29 @@ class RecordedReplyBinding:
     caller_fleet_uid: str
     caller_alias: str
     recipient_alias: str
-    parent_message_id: str
+    parent_message_id: str | None
     revision: str | None = None
     config_fingerprint: str | None = None
 
 
+#: Requests that go to a bot by its name. Every other one goes to a team's lead as such.
+_TO_A_NAMED_BOT = frozenset({"message.send", "message.reply", "assignment.deliver"})
+
+
 def same_native_route(frozen: MessageRouteBinding | RecordedReplyBinding | None,
-                      current: MessageRouteBinding | RecordedReplyBinding | None) -> bool:
-    """Selection stamps are provenance; every party and native target stays fixed."""
+                      current: MessageRouteBinding | RecordedReplyBinding | None, operation: str | None = None) -> bool:
+    """Selection stamps are provenance; every party and native target stays fixed.
+
+    With the request's ``operation``, who leads the team is provenance too where the request goes to a bot by its name:
+    it still reaches that bot when another one of the team leads by then."""
     if frozen is None or current is None:
         return frozen is current
+    if (operation in _TO_A_NAMED_BOT and isinstance(frozen, MessageRouteBinding) and isinstance(current, MessageRouteBinding)
+            and frozen.manager_uid != current.manager_uid
+            and (frozen.manager_destination.root, frozen.manager_destination.fleet)
+            == (current.manager_destination.root, current.manager_destination.fleet)):
+        frozen = replace(frozen, manager_uid=current.manager_uid, manager_alias=current.manager_alias,
+                         manager_destination=current.manager_destination)
     return (type(frozen) is type(current)
             and isinstance(current, (MessageRouteBinding, RecordedReplyBinding))
             and replace(frozen, activation_id=current.activation_id,
@@ -145,6 +161,9 @@ class RequestIntent:
     message_id: str | None = None
     route: MessageRouteBinding | RecordedReplyBinding | None = None
     expected_by: str | None = None  # task routing's frozen fleet-default deadline only
+    # A message to several bots only (SEVERAL): each one's alias, actor uid and own request ID, sorted.
+    # Left out of the written receipt when None.
+    recipients: tuple[tuple[str, str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -189,9 +208,10 @@ class RequestReceipt:
 
 _OPERATIONS = frozenset(
     "task.permission.request task.permission.approve task.permission.decline task.permission.revoke "
+    "task.question.answer task.question.withdraw "
     "task.admit task.assign task.withdraw task.reassign task.escalate task.nudge task.recheck task.feedback task.move "
     "assignment.deliver assignment.reschedule assignment.accept assignment.progress assignment.block assignment.return "
-    "assignment.complete assignment.fail message.send message.reply fleet.reports.submit fleet.reports.ack "
+    "assignment.complete assignment.fail message.send message.send.several message.reply fleet.reports.submit fleet.reports.ack "
     "checkin.record project.merge workstream.open workstream.progress workstream.renew workstream.block "
     "workstream.unblock workstream.close workstream.prune workstream.backfill".split())
 _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
@@ -199,7 +219,7 @@ _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
              "notification": {"prepared", "unknown", "received", "submitted", "failed"}}
 # This operation codec supports task/message facts and report acknowledgements.
 # These are wire event_type / ingest_ledger.family values, never SQL table names;
-# physical storage mapping remains owned by ingest.CONSTRUCT_TABLES.
+# physical storage mapping remains owned by registries.CONSTRUCT_TABLES.
 FACT_FAMILIES = frozenset({"communication", "transmission", "work_item", "assignment", "task", "system", "workstream", "workstream_event"})
 _NATIVE_STAGES = {
     "message.send": "delivery", "message.reply": "delivery",
@@ -292,17 +312,66 @@ def _message_route(intent):
         raise ReceiptError("message route aliases differ from native destinations")
 
 
-def _recorded_reply(intent):
+#: ``message open``'s one request per team (``opening_request_id``).
+_OPENING_LABEL = "claudlobby:team-opening:"
+
+
+def opening_request_id(fleet_uid: str) -> str:
+    """A team lead's opening's request id, derived from the team alone: one opening per team, ever.
+    The only request id a carrier-less ``message.send`` may have (``_recorded_reply``)."""
+    from uuid import NAMESPACE_URL, uuid5
+    return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
+
+
+#: One ``message send`` to several bots: a record of its own, beside an ordinary ``message.send`` for each of them.
+SEVERAL = "message.send.several"
+SEVERAL_MOST = 10
+
+
+def several_request_id(request_id: str, recipient_uid: str) -> str:
+    """The request ID of one recipient's own message, made from the group's, so that a repeat finds the same one."""
+    from uuid import uuid5
+    return str(uuid5(UUID(request_id), "claudlobby:message-several:" + recipient_uid))
+
+
+def _several(receipt):
+    """The record of a message to several bots of one team says who gets it, and nothing that a send has."""
+    intent, rows = receipt.intent, receipt.intent.recipients
+    if (intent.stages or receipt.attempt or receipt.message_attempts
+            or any(getattr(intent, field) is not None for field in
+                   ("recipient_uid", "task_id", "assignment_id", "message_id", "route", "expected_by"))):
+        raise ReceiptError("a message to several bots is sent by each one's own request")
+    if (type(rows) is not tuple or not 2 <= len(rows) <= SEVERAL_MOST or any(len(row) != 3 for row in rows)
+            or list(rows) != sorted(rows) or len({row[1] for row in rows}) != len(rows)):
+        raise ReceiptError("invalid recipients of a message to several bots")
+    teams = set()
+    for alias, uid, own in rows:
+        _id(uid, "actor")
+        named = re.fullmatch(r"bot:([A-Za-z0-9_-]+)/[A-Za-z0-9_-]+", alias)
+        if named is None or own != several_request_id(receipt.request_id, uid):
+            raise ReceiptError("invalid recipient of a message to several bots")
+        teams.add(named[1])
+    if len(teams) != 1:
+        raise ReceiptError("a message to several bots names one team")
+
+
+def _recorded_reply(intent, request_id):
     """The one message shape with no delivery stage (#2068), keyed on positive
-    facts only: a reply, from a bot, to a recorded human, planning one recording."""
+    facts only: a reply, from a bot, to a recorded human, planning one recording;
+    or a lead's opening to its person, a send with no parent under the team's own
+    opening request id and no other."""
     route = intent.route
-    if intent.operation != "message.reply":
-        raise ReceiptError("only a reply can be recorded without a carrier")
+    opening = intent.operation == "message.send" and route.parent_message_id is None
+    if intent.operation != "message.reply" and not opening:
+        raise ReceiptError("only a reply or a lead's opening can be recorded without a carrier")
+    if opening and request_id != opening_request_id(intent.fleet_uid):
+        raise ReceiptError("a carrier-less send is only its team's one opening")
     if intent.recipient_uid is None or intent.message_id is None:
         raise ReceiptError("a recorded reply requires a recipient and message ID")
     _selection_stamp(route)
     _id(route.caller_fleet_uid, "fleet")
-    _id(route.parent_message_id, "msg")
+    if not opening:
+        _id(route.parent_message_id, "msg")
     if (not isinstance(route.caller_alias, str)
             or not re.fullmatch(r"bot:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", route.caller_alias)):
         raise ReceiptError("a recorded reply comes from a bot caller")
@@ -350,6 +419,10 @@ def _validate(receipt):
         if getattr(intent, field) is not None:
             _id(getattr(intent, field), kind)
     _sha(intent.semantic_sha256)
+    if (intent.operation == SEVERAL) != (intent.recipients is not None):
+        raise ReceiptError("only a message to several bots names recipients")
+    if intent.recipients is not None:
+        _several(receipt)
     if intent.expected_by is not None:
         from datetime import datetime
         try:
@@ -362,7 +435,7 @@ def _validate(receipt):
     is_message = intent.operation in _O1_NATIVE
     native_stage = _NATIVE_STAGES.get(intent.operation)
     if isinstance(intent.route, RecordedReplyBinding):
-        _recorded_reply(intent)
+        _recorded_reply(intent, receipt.request_id)
         is_message, native_stage = False, None  # recorded, and carried by nothing
     elif is_message or intent.route is not None:
         if native_stage is None:
@@ -468,6 +541,8 @@ def _receipt_payload(receipt):
     payload = asdict(receipt)
     if payload["provenance"] is None:
         payload.pop("provenance")
+    if payload["intent"]["recipients"] is None:
+        payload["intent"].pop("recipients")
     route = payload["intent"]["route"]
     if route is not None and route["revision"] is None and route["config_fingerprint"] is None:
         route.pop("revision")
@@ -485,6 +560,8 @@ def _decode(raw):
         if "expected_by" not in raw["intent"]:
             # Receipts written before the frozen default kept routing open-ended.
             raw = {**raw, "intent": {**raw["intent"], "expected_by": None}}
+        if "recipients" not in raw["intent"]:
+            raw = {**raw, "intent": {**raw["intent"], "recipients": None}}
         intent = raw["intent"]
         route = intent["route"]
         if route is not None and "revision" not in route and "config_fingerprint" not in route:
@@ -499,7 +576,9 @@ def _decode(raw):
                 "peer_destination": NativeDestination(**route["peer_destination"]),
                 "manager_destination": NativeDestination(**route["manager_destination"]),
             })
-        intent = RequestIntent(**{**intent, "route": route, "stages": tuple(
+        rows = intent["recipients"]
+        rows = None if rows is None else tuple(tuple(row) for row in rows)
+        intent = RequestIntent(**{**intent, "route": route, "recipients": rows, "stages": tuple(
             StagePlan(**{**s, "facts": tuple(ExpectedFact(**{**f, "fields": tuple(f["fields"])})
                                              for f in s["facts"])})
             for s in intent["stages"])})

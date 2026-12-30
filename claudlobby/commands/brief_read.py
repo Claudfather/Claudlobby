@@ -1,4 +1,4 @@
-"""Read the selected fleet's schema-2 brief through the shared public result."""
+"""Read the selected fleet's schema-3 brief through the shared public result."""
 
 from __future__ import annotations
 
@@ -69,6 +69,11 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("invalid_argument", "--boot and --json cannot be combined")
     if args.boot and args.usage_since is not None:
         raise CommandFailure("invalid_argument", "--usage-since is for the full brief, not the boot payload")
+    start = getattr(args, "start", False)
+    if start and args.boot:
+        raise CommandFailure("invalid_argument", "--start and --boot cannot be combined")
+    if start and args.usage_since is not None:
+        raise CommandFailure("invalid_argument", "--usage-since is for the full brief, not --start")
     if args.seed:
         raise CommandFailure("conflict", "seed configuration has no operational brief")
     usage_window = None
@@ -80,7 +85,8 @@ def dispatch(args) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..active_config import runtime_read_stamp
     from ..brief import (BriefIdentityMismatch, boot_provenance, build_brief,
-                         format_boot_brief, format_brief)
+                         format_boot_brief, format_brief, format_start_brief, start_view)
+    from ..brief_bots import left_alone_at_start
     from ..config_plan import PlanError
     from ..context import BotNotFoundError, resolve_paths
     from ..env_tiers import ResolverUnavailable, resolve as resolve_env_tiers
@@ -116,7 +122,7 @@ def dispatch(args) -> CommandOutput:
         with _viewer_knobs(resolved, caller_bot=origin.bot_id if origin else None,
                            viewer=viewer):
             brief = build_brief(context.fleet, context.paths, viewer, now,
-                                selected_identity=selected_identity)
+                                selected_identity=selected_identity, bots=not args.boot, whole=start)
             if usage_window is not None:
                 from ..transcript_usage import collect_bot_usage, current_context
 
@@ -125,11 +131,14 @@ def dispatch(args) -> CommandOutput:
                                                    viewer, since, until)
                 # #2206: the same reader's live context, the newest main-chain call.
                 brief["context"] = current_context(context.paths, context.fleet, viewer)
+            if start:
+                brief = start_view(brief)
             lines = ((format_boot_brief(brief, boot_provenance(
                 context.paths, now, fleet_name=context.fleet.name, viewer=viewer,
-                selected_identity=selected_identity)).rstrip("\n"),)
+                selected_identity=selected_identity), left_alone=left_alone_at_start(
+                    context.fleet, context.paths, viewer, now)).rstrip("\n"),)
                      if args.boot else (f"Brief viewer: bot:{context.fleet.name}/{viewer} ({source})",
-                                        format_brief(brief).rstrip("\n")))
+                                        (format_start_brief if start else format_brief)(brief).rstrip("\n")))
         stamp.check(context.paths.root, package=context.paths.package,
                     message="active brief selection changed during read")
         return CommandOutput({"brief": brief, "viewer_selection": source, **stamp.provenance},

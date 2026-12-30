@@ -32,6 +32,12 @@ class MessagePayloadError(ValueError):
     """An ordinary message cannot be encoded without frozen, valid inputs."""
 
 
+def _within_cap(raw: bytes) -> None:
+    cap = cap_for("communication", "body")
+    if len(raw) > cap:
+        raise MessagePayloadError(f"message body is over the limit of {cap} bytes; shorten it or send it in parts")
+
+
 @dataclass(frozen=True)
 class MessageBody:
     """One input rule for --text and UTF-8 --file, preserving authored bytes."""
@@ -41,15 +47,15 @@ class MessageBody:
     authored_sha256: str = field(init=False)
 
     def __post_init__(self):
-        if not isinstance(self.text, str) or not self.text.strip() or "\0" in self.text:
-            raise MessagePayloadError("message body must be nonempty text without null bytes")
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise MessagePayloadError("message body is empty")
+        if "\0" in self.text:
+            raise MessagePayloadError("message body holds a null byte")
         try:
             raw = self.text.encode("utf-8")
         except UnicodeError as exc:
             raise MessagePayloadError("message body must be valid UTF-8") from exc
-        cap = cap_for("communication", "body")
-        if len(raw) > cap:
-            raise MessagePayloadError(f"communication.body exceeds {cap} bytes")
+        _within_cap(raw)
         if not cap_body(self.text).body.strip():
             raise MessagePayloadError("message body has no capturable text")
         object.__setattr__(self, "byte_count", len(raw))
@@ -58,6 +64,7 @@ class MessageBody:
     @classmethod
     def from_input(cls, value: str | bytes) -> MessageBody:
         if isinstance(value, bytes):
+            _within_cap(value)  # before decoding: a long file is read one byte past the limit, maybe into a character
             try:
                 value = value.decode("utf-8")
             except UnicodeError as exc:
@@ -83,7 +90,8 @@ def _request_id(value: str) -> None:
 def _ordinary_intent(intent: RequestIntent) -> MessageRouteBinding | RecordedReplyBinding:
     if not isinstance(intent, RequestIntent) or not (
             isinstance(intent.route, MessageRouteBinding)
-            or isinstance(intent.route, RecordedReplyBinding) and intent.operation == "message.reply"):
+            or isinstance(intent.route, RecordedReplyBinding)
+            and (intent.operation == "message.reply") == (intent.route.parent_message_id is not None)):
         raise MessagePayloadError("frozen message intent and route required")
     if intent.task_id is not None or intent.assignment_id is not None:
         raise MessagePayloadError("ordinary messages cannot carry work or assignment links")
@@ -105,6 +113,8 @@ def _message_class(intent: RequestIntent, *, kind: SendKind | None,
             raise MessagePayloadError("ordinary send kind must be question, notice or chat")
         if parent_message_id is not None:
             raise MessagePayloadError("ordinary send cannot claim a reply parent")
+        if isinstance(intent.route, RecordedReplyBinding) and kind not in (None, "chat"):
+            raise MessagePayloadError("a lead's opening to its person is a chat")
         return kind or "chat"
     if intent.operation == "message.reply":
         if kind is not None:
@@ -147,6 +157,10 @@ def encode_communication(intent: RequestIntent, body: MessageBody, *, request_id
     if not isinstance(body, MessageBody):
         raise MessagePayloadError("validated message body required")
     route = intent.route
+    if isinstance(route, RecordedReplyBinding) and intent.operation == "message.send":
+        from .request_receipts import opening_request_id
+        if request_id != opening_request_id(intent.fleet_uid):
+            raise MessagePayloadError("a carrier-less send is only its team's one opening")
     if isinstance(route, RecordedReplyBinding):  # a human has no native address
         payload = {"msg_id": intent.message_id, "sender": route.caller_alias,
                    "recipient": route.recipient_alias,

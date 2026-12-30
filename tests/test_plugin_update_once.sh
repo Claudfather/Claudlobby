@@ -82,7 +82,7 @@ _reset_plugin_state() {
     : > "$LOGFILE"
     echo 0 > "$CLAUDE_EXIT_FILE"
     rm -rf "$CLAUDLOBBY_ROOT/state"
-    printf '{"plugins":["%s"]}\n' "$PLUGIN_REF" > "$HOME/.claude/plugins/installed_plugins.json"
+    printf '{"version":2,"plugins":{"%s":[{"scope":"user"}]}}\n' "$PLUGIN_REF" > "$HOME/.claude/plugins/installed_plugins.json"
 }
 
 echo "=== plugin_ensure — once-per-host-boot update gate (#1573) ==="
@@ -107,12 +107,12 @@ assert_eq "epoch B: its own stamp is written" "true" "$(exists "$(stamp_path 200
 # (3) Plugin absent from installed_plugins.json: install runs on every call,
 # regardless of once_flag -- the flag only ever gates UPDATE.
 _reset_plugin_state
-printf '{"plugins":["someotherplugin@trial"]}\n' > "$HOME/.claude/plugins/installed_plugins.json"
+printf '{"version":2,"plugins":{"someotherplugin@trial":[{"scope":"user"}]}}\n' > "$HOME/.claude/plugins/installed_plugins.json"
 CLAUDLOBBY_BOOT_EPOCH=1000000000 plugin_ensure "$PLUGIN_REF" claude "$LOGFILE" 1
 CLAUDLOBBY_BOOT_EPOCH=1000000000 plugin_ensure "$PLUGIN_REF" claude "$LOGFILE" 1
 assert_eq "plugin missing: install runs on every call" "2" "$(install_calls)"
 assert_eq "plugin missing: never updates" "0" "$(update_calls)"
-assert_eq "plugin missing: cold-start line logged" "true" "$(log_has "PLUGIN installing $PLUGIN_REF (cold start)")"
+assert_eq "plugin missing: the install is logged" "true" "$(log_has "PLUGIN installing $PLUGIN_REF (no user-scope install)")"
 
 # (4) once_flag=0 (or absent, which the start-bot.sh call site coerces to
 # "0"): update runs on every call -- the behaviour of today, unchanged.

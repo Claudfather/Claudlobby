@@ -4,7 +4,7 @@
 # Use when:
 #   - Worker is dispatched via tmux (no inbound Telegram to "reply" to)
 #   - Plugin reply tool is flaking
-#   - An env-less / host-timer job needs to deliver (creds-check, fleet-pulse escalation)
+#   - An env-less / host-timer job needs to deliver (a fleet alert, fleet-pulse escalation)
 #
 # Reads TELEGRAM_BOT_TOKEN from the bot's per-bot channel state dir.
 # Posts to TELEGRAM_GROUP_CHAT_ID (env) or the default in bot.conf.
@@ -14,6 +14,7 @@ set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLANE_EMIT_CLASS=background   # nothing reads its plane record's result: its socket deadline (#1693, claudlobby/_runtime_scripts/plane-emit.sh)
+LIB_COMMON_NO_SCRATCH=1   # it has to post from a full disk too, so it uses no temporary file
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
 install_error_trap ""
@@ -21,11 +22,9 @@ install_error_trap ""
 MSG="${1:?Usage: tg-post.sh <message>}"
 CHAT_ID="${TELEGRAM_GROUP_CHAT_ID:-}"
 STATE_DIR="${TELEGRAM_STATE_DIR:-$HOME/.claude/channels/telegram}"
-# An unprovisioned channel dir (no .env) must not silently mute the post: fall
-# back to the default channel's token. This applies to EVERY caller — the
-# message goes out under the default sender identity rather than not at all —
-# so leave a breadcrumb when it happens.
-if [ ! -f "$STATE_DIR/.env" ] && [ -f "$HOME/.claude/channels/telegram/.env" ]; then
+# A published sweep must keep its selected sender even on failure.
+# Other callers can still use the default channel when their own has no .env.
+if [ -z "${CLAUDLOBBY_SWEEP_GENERATION:-}" ] && [ ! -f "$STATE_DIR/.env" ] && [ -f "$HOME/.claude/channels/telegram/.env" ]; then
   echo "tg-post: no .env in $STATE_DIR — falling back to the default channel token" >&2
   STATE_DIR="$HOME/.claude/channels/telegram"
 fi
@@ -44,16 +43,14 @@ fi
 # quoted token built a bot"<token>" URL and every timer send was a 404 while the
 # bots themselves worked (#1771). The telegram plugin's own .env loader keeps a
 # value verbatim, so a quoted channel file is still one it could not read.
-# creds-check certifies the same token through the same reader.
+# The key check (key_checks.py) certifies the same token from the same file,
+# through the Python .env reader, which strips one outer quote pair the same way.
 # shellcheck disable=SC2031  # channel_state_token scopes its read to a subshell by design
 TOKEN="${TELEGRAM_BOT_TOKEN:-$(channel_state_token "$STATE_DIR")}"
 if [ -z "$TOKEN" ]; then
   echo "tg-post: no TELEGRAM_BOT_TOKEN in $STATE_DIR/.env" >&2
   exit 1
 fi
-
-URL_CFG=$(safe_mktemp)
-printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" > "$URL_CFG"
 
 # Plain text — no parse_mode. Telegram parses Markdown/MarkdownV2 entities only
 # when asked; forcing a mode makes the API reject any message with unbalanced
@@ -64,7 +61,7 @@ printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" > "$URL_C
 # token or a bad chat returns HTTP 200 with {"ok":false,...}, so `curl -s`
 # succeeds and the delivery failure lives ONLY in the body — an HTTP 200 does
 # NOT imply delivery. Piping to jq (its exit becoming the script exit) surfaces
-# exit 0 on a REJECTED send, so env-less callers (creds-check, host timers) log
+# exit 0 on a REJECTED send, so env-less callers (fleet alerts, host timers) log
 # a false success on an alert that never went out. Parse `.ok` and exit NON-ZERO
 # on failure so the caller can escalate a genuinely undelivered alert instead of
 # trusting a silent drop.
@@ -97,20 +94,73 @@ if [ "$PLANE_ARMED" = "1" ]; then
     | plane_emit_events tg-post || true
 fi
 
-# Finish below the alert adapter's eight-second channel deadline so the EXIT
-# cleanup can remove the token-bearing config even when Telegram stalls.
-RESP="$(curl -s --max-time 6 -X POST --config "$URL_CFG" \
-  -d "chat_id=${CHAT_ID}" \
-  --data-urlencode "text=${MSG}" \
-  -d "disable_web_page_preview=true")" || RESP=""
+# Finish below the alert adapter's eight-second channel deadline, even when
+# Telegram stalls. The address holds the token, so curl reads it from a pipe: it
+# is on no command line and in no file.
+# Two marked lines follow the reply: the HTTP status, which curl writes, and
+# curl's exit with a closing sign behind it. The mark holds a byte that no JSON
+# text can. At most 64 KB are read, more than Telegram answers with, so a reply
+# without the closing sign was cut.
+MARK=$'\n\036' END=$'\036'
+RESP="$(
+  {
+    rc=0
+    curl -s --max-time 6 -X POST \
+      --config <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN") \
+      -d "chat_id=${CHAT_ID}" \
+      --data-urlencode "text=${MSG}" \
+      -d "disable_web_page_preview=true" \
+      -w "${MARK}%{http_code}" || rc=$?
+    printf '%s%s%s' "$MARK" "$rc" "$END" 2>/dev/null
+  } | head -c 65536 || true)"
+CURL_RC="" HTTP=""
+case "$RESP" in
+  *"$MARK"[0-9]"$END" | *"$MARK"[0-9][0-9]"$END" | *"$MARK"[0-9][0-9][0-9]"$END")
+    RESP=${RESP%"$END"}
+    CURL_RC=${RESP##*"$MARK"} RESP=${RESP%"$MARK"*}
+    ;;
+esac
+case "$RESP" in *"$MARK"[0-9][0-9][0-9]) HTTP=${RESP##*"$MARK"} RESP=${RESP%"$MARK"*} ;; esac
 
-# `.ok // empty` would turn a definitive ok:false into nothing, and the
-# rejection line below would read ok=<none>: keep false as false.
-OK="$(printf '%s' "$RESP" | jq -r 'if type == "object" and has("ok") then (.ok | tostring) else empty end' 2>/dev/null || true)"
+# One read of the reply gives four things: `ok`, the message's ID, why the send
+# was refused, and the JSON for the standard output. A reply that is no JSON
+# object, or has neither `ok` nor a description, is named by its size and
+# status, and a refusal without a description by its status. A description is
+# shown as one line of at most 200 characters, with [token] in place of the
+# bot's token. jq reads the token and then the reply from its standard input.
+# shellcheck disable=SC2016  # jq's variables, not the shell's
+SAID="$(printf '%s\n%s' "${TOKEN#*:}" "$RESP" | jq -Rrs --arg curl "$CURL_RC" --arg http "$HTTP" '
+  split("\n")[0] as $token | .[($token | length) + 1:] as $text
+  | (if $curl == "0" then [$text | try fromjson catch null][0] else null end
+     | if type == "object" then . else null end) as $reply
+  | def told: reduce range($token | length; 7; -1) as $n (.[:4000]; split($token[:$n]) | join("[token]"))
+      | explode | map(if . < 32 or (. > 126 and . < 160) then 32 else . end) | implode
+      | split(" ") | map(select(. != "")) | join(" ")
+      | if length > 200 then .[:199] + "…" else . end;
+    ($reply.ok | if type == "boolean" then . else null end) as $ok
+  | ([$reply | .result?.message_id? | numbers][0]) as $id
+  | ($reply.description | if type == "string" then told else "" end) as $words
+  | (if $http == "" then "" else ", HTTP \($http)" end) as $status
+  | (if $curl == "" then "the answer was not Telegram\u0027s JSON, longer than 64 KB"
+     elif $curl != "0" then "no answer, curl exit \($curl)"
+     elif $words != "" then $words
+     elif $ok == null then "the answer was not Telegram\u0027s JSON, \($text | length) characters" + $status
+     else "the answer gave no reason" + $status end) as $why
+  | (if $ok == null then "" else $ok end), ($id // ""), $why,
+    (if $ok then {ok: $ok, msg_id: $id} else {ok: $ok, error: $why} end)
+' 2>/dev/null || true)"
+if [ -z "$SAID" ]; then
+  ERR="the answer could not be read, jq did not run"
+  SAID="$(printf '\n\n%s\n{\n  "ok": null,\n  "error": "%s"\n}' "$ERR" "$ERR")"
+fi
+NL=$'\n'
+OK=${SAID%%"$NL"*} SAID=${SAID#*"$NL"}
+TG_MSGID=${SAID%%"$NL"*} SAID=${SAID#*"$NL"}
+ERR=${SAID%%"$NL"*} SAID=${SAID#*"$NL"}
+
 if [ "$OK" = "true" ]; then
   if [ "$PLANE_ARMED" = "1" ]; then
-    TG_MSGID="$(printf '%s' "$RESP" | jq -r '.result.message_id // empty' 2>/dev/null || true)"
-    # Digits-only gate (gauntlet round): TG_MSGID is jq -r output from the
+    # Digits-only gate (gauntlet round): TG_MSGID comes from the
     # carrier's response — interpolating a non-numeric value into the ref
     # would corrupt the batch; a message_id is always an integer.
     case "$TG_MSGID" in *[!0-9]*) TG_MSGID="" ;; esac
@@ -119,17 +169,16 @@ if [ "$OK" = "true" ]; then
        '{events:[{event_type:"transmission",emitter:"tg-post",fleet:$fleet,payload:({msg_id:$msg_id,attempt_no:1,carrier:"telegram-tgpost",destination:$dest,state:"carrier_accepted"} + (if $ref == "" then {} else {carrier_ref:("tg:"+$ref)} end))}]}' \
       | plane_emit_events tg-post || true
   fi
-  printf '%s' "$RESP" | jq -r '{ok, msg_id: .result.message_id}' 2>/dev/null || true
+  printf '%s\n' "$SAID" || true
   exit 0
 fi
 
-ERR="$(printf '%s' "$RESP" | jq -r '.description // empty' 2>/dev/null || true)"
 if [ "$PLANE_ARMED" = "1" ]; then
   jq -nc --arg fleet "$FLEET_NAME" --arg msg_id "$PLANE_MSG_ID" \
-     --arg dest "$CHAT_ID" --arg err "${ERR:-rejected}" \
+     --arg dest "$CHAT_ID" --arg err "$ERR" \
      '{events:[{event_type:"transmission",emitter:"tg-post",fleet:$fleet,payload:{msg_id:$msg_id,attempt_no:1,carrier:"telegram-tgpost",destination:$dest,state:"failed",error:$err}}]}' \
     | plane_emit_events tg-post || true
 fi
-echo "tg-post: send REJECTED — message NOT delivered (ok=${OK:-<none>}${ERR:+; error: $ERR})" >&2
-printf '%s' "$RESP" | jq -r '{ok, error: .description}' 2>/dev/null || printf '%s\n' "${RESP:-<no response>}"
+echo "tg-post: send REJECTED — message NOT delivered (ok=${OK:-<none>}; error: $ERR)" >&2
+printf '%s\n' "$SAID" || true
 exit 3

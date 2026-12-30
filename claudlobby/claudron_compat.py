@@ -84,7 +84,7 @@ COMPAT_FLOOR: tuple[ClaudronCapability, ...] = (
         probe=PROBE_VERB_PREFIX + "amend",
     ),
     ClaudronCapability(
-        feature="MCP fragment library/mcp/claudron.json",
+        feature="MCP fragment library/connectors/claudron/connector.yaml",
         requires="claudron-mcp stdio server",
         default_order_release="unbuilt — demand-gated",
         parked="decision C",
@@ -104,6 +104,7 @@ class VaultMigrationState:
 
     ``old_format`` means unequal formats, including a vault newer than its engine.
     Findings are normalized (code, message) pairs; no vault contents are read here.
+    ``git`` is the engine's account of the vault's repository as it gave it, None without one.
     """
 
     status: Literal["ok", "pending", "old_format", "unknown"]
@@ -114,6 +115,7 @@ class VaultMigrationState:
     findings: tuple[tuple[str, str], ...] = ()
     probe_status: str = "warn"
     probe_detail: str = ""
+    git: dict | None = None
 
 
 MigrationReader = Callable[[str], VaultMigrationState]
@@ -184,9 +186,9 @@ def vault_migration_state(
             f"{vault}: capability probe budget ({budget:g}s) exhausted; pending migrations are unknown")
     probe_status, probe_detail, probe = _claudron_probe(vault, run=run, timeout=min(10.0, remaining))
 
-    def state(status, detail="", *, pending=(), vault_format=None, engine_format=None, findings=()):
+    def state(status, detail="", *, pending=(), vault_format=None, engine_format=None, findings=(), git=None):
         return VaultMigrationState(status, pending, vault_format, engine_format, detail,
-                                   findings, probe_status, probe_detail)
+                                   findings, probe_status, probe_detail, git)
 
     if probe is None:
         return state("unknown", f"{vault}: {probe_detail}; pending migrations are unknown "
@@ -245,7 +247,9 @@ def vault_migration_state(
     pending = tuple((p["id"], p["title"]) for p in raw_pending)
     status = ("pending" if pending or any(code == "D001" for code, _ in findings)
               else "old_format" if vault_format != engine_format else "ok")
-    return state(status, pending=pending, vault_format=vault_format, engine_format=engine_format, findings=findings)
+    git = data.get("git")
+    return state(status, pending=pending, vault_format=vault_format, engine_format=engine_format, findings=findings,
+                 git=git if isinstance(git, dict) else None)
 
 
 def vault_migration_reader(*, run: Run | None = None, timeout: float | None = None) -> MigrationReader:

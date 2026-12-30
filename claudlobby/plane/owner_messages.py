@@ -14,6 +14,7 @@ from uuid import UUID
 from ..active_config import resolve_active_context
 from ..command_result import CommandFailure
 from ..application_result import ApplicationOutcome
+from ..phase_timing import phase
 from ..application_messages import deliver_bound_message
 from ..message_context import resolve_message_route
 from ..message_payload import MessageBody
@@ -29,12 +30,6 @@ from .owner_action_authorization import action_authorization
 from .owner_access import AccessDenied, OwnerMessageGrant, VerifiedReader
 
 
-# These selectors can turn an otherwise explicit operation into a generated
-# bot/timer call. Refuse even empty carriers; never clear or reinterpret them.
-_GENERATED_ENV = ("BOT_ID", "BOT_NAME", "BOT_DIR", "FLEET_ROOT", "FLEET_NAME",
-                  "CLAUDLOBBY_FLEET", "CLAUDLOBBY_ROOT", "CLAUDLOBBY_RELEASE_ID")
-
-
 class OwnerMessages:
     """Pin one installation; reauthorize every operation against host state.
 
@@ -45,7 +40,7 @@ class OwnerMessages:
     in a future browser adapter. No constructor or method enables a service.
     """
 
-    def __init__(self, root: Path, *, package: PackageResources, authorization=None):
+    def __init__(self, root: Path, *, package: PackageResources, authorization):
         self.root = Path(root)
         if not self.root.is_absolute() or self.root.resolve(strict=True) != self.root:
             raise ValueError("owner messages require an explicit unredirected root")
@@ -90,9 +85,36 @@ class OwnerMessages:
         return matches[0]
 
     @admitted_action
-    def send(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
-             recipient_uid: str, request_id: str, text: str,
-             expected_grant: OwnerMessageGrant, provenance: dict | None = None) -> ApplicationOutcome:
+    def send(self, reader: VerifiedReader, **asked) -> ApplicationOutcome:
+        """One ordinary send in an admission of its own (``_send``)."""
+        return self._send(reader, **asked)
+
+    @admitted_action
+    def inspect(self, reader: VerifiedReader, **asked) -> OwnerMessageObservation:
+        """Read an earlier send's proof in an admission of its own (``_inspect``)."""
+        return self._inspect(reader, **asked)
+
+    @admitted_action
+    def send_and_inspect(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
+                         recipient_uid: str, request_id: str, text: str,
+                         expected_grant: OwnerMessageGrant,
+                         provenance: dict | None = None) -> OwnerMessageObservation:
+        """Send, then read that send's proof, both inside this one admission.
+
+        Each of the two still authorizes for itself, selectors included. What
+        changes about the service between them is the next request's to see. A
+        failure of either ends the admission with it: whoever then inspects the
+        original request does so with ``inspect``, in an admission of its own.
+        """
+        original = dict(fleet=fleet, fleet_uid=fleet_uid, recipient_uid=recipient_uid,
+                        request_id=request_id, expected_grant=expected_grant)
+        self._send(reader, **original, text=text, provenance=provenance)
+        with phase("inspect"):
+            return self._inspect(reader, **original)
+
+    def _send(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
+              recipient_uid: str, request_id: str, text: str,
+              expected_grant: OwnerMessageGrant, provenance: dict | None = None) -> ApplicationOutcome:
         """Authorize one ordinary send; reuse canonical idempotency and proof.
 
         Exceptions may follow a committed/native effect. Keep the original
@@ -101,7 +123,7 @@ class OwnerMessages:
         The caller supplies the grant bound to its action context. A later grant
         must not silently replace that expected principal/revision/actor binding.
         ``provenance`` is set only by the connected action path, from its checked
-        session binding; a direct session or a computer send leaves it None.
+        session binding; a computer send leaves it None.
         """
         self._authorize(reader, fleet_uid, expected_grant)
         if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
@@ -111,10 +133,11 @@ class OwnerMessages:
         body = MessageBody.from_input(text)
         identity = action_runtime_identity(self.package)
         with mutation_admission(self.root, identity=identity) as release:
-            grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
-            target = self._target(ctx, recipient_uid)
-            route = resolve_message_route(target, root=self.root, fleet=ctx.context.fleet.name,
-                                          package=self.package, caller_context=ctx)
+            with phase("route"):
+                grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
+                target = self._target(ctx, recipient_uid)
+                route = resolve_message_route(target, root=self.root, fleet=ctx.context.fleet.name,
+                                              package=self.package, caller_context=ctx)
             if (not action_runtime_matches(release, route) or route.host_uid != self.host_uid
                     or route.selected_fleet_uid != fleet_uid or route.peer_fleet_uid != fleet_uid
                     or route.caller != ctx.caller or route.peer.uid != recipient_uid):
@@ -134,10 +157,9 @@ class OwnerMessages:
             self._authorize(reader, fleet_uid, grant)
             return result
 
-    @admitted_action
-    def inspect(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
-                recipient_uid: str, request_id: str,
-                expected_grant: OwnerMessageGrant) -> OwnerMessageObservation:
+    def _inspect(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
+                 recipient_uid: str, request_id: str,
+                 expected_grant: OwnerMessageGrant) -> OwnerMessageObservation:
         """Read the original request and receiver proof, with no native effect."""
         grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
         recipient = ctx.bots[self._target(ctx, recipient_uid)]

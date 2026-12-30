@@ -1,0 +1,3 @@
+title: Google Calendar (native connector)
+
+tool_grants: [mcp__claude_ai_Google_Calendar__*]

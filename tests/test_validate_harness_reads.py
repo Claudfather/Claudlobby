@@ -272,12 +272,11 @@ _HEREDOC = re.compile(r"<<-?'?(\w+)'?[^\n]*\n(.*?)\n\1\n", re.S)
 
 
 def _bare_door_calls(text: str) -> list[str]:
-    """Plane reads that bypass val_read. A val_probe is not a read: it calls a
-    door the wrong way on purpose, and the refusal is the answer."""
+    """Plane reads that bypass val_read."""
     bare = [
         f"{a}: {cmd.strip()[:120]}"
         for a, _, cmd in _code_lines(text)
-        if _DOOR_CALL.search(cmd) and not re.search(r"\bval_(?:read|probe)\b", cmd)
+        if _DOOR_CALL.search(cmd) and not re.search(r"\bval_read\b", cmd)
     ]
     bare += [
         f"heredoc: {m.group(2).strip()[:120]}"

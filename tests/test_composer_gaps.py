@@ -11,7 +11,7 @@ import pytest
 
 from claudlobby.config import (
     BotConfig,
-    McpEntry,
+    ConnectorEntry,
     TelegramConfig,
     load_fleet,
 )
@@ -197,13 +197,16 @@ class TestComposeMcpJson:
             bot_id="lead",
             name="lead",
             expertise=["orchestration"],
-            mcp=[McpEntry(name="github")],
+            connectors=[ConnectorEntry(name="github")],
             telegram=TelegramConfig(handle="lead_bot", token_env="TELEGRAM_TOKEN_LEAD"),
         )
         result = compose_mcp_json(bot_with_mcp, paths)
         assert "mcpServers" in result
         assert "github" in result["mcpServers"]
-        assert result["mcpServers"]["github"]["command"] == "gh"
+        server = result["mcpServers"]["github"]
+        # Started through the connector launcher, its own command after `--`.
+        assert Path(server["command"]).name == "connector-launch.py"
+        assert server["args"][server["args"].index("--") + 1] == "gh"
 
     def test_empty_mcp_returns_empty(self, fleet_dir):
         paths = _make_paths(fleet_dir)
@@ -212,7 +215,7 @@ class TestComposeMcpJson:
             bot_id="t",
             name="t",
             expertise=["orchestration"],
-            mcp=[],
+            connectors=[],
             telegram=TelegramConfig(handle="t_bot", token_env="T"),
         )
         result = compose_mcp_json(bot, paths)
@@ -224,7 +227,7 @@ class TestComposeMcpJson:
             bot_id="t",
             name="t",
             expertise=["orchestration"],
-            mcp=[McpEntry(name="nonexistent")],
+            connectors=[ConnectorEntry(name="nonexistent")],
             telegram=TelegramConfig(handle="t_bot", token_env="T"),
         )
         result = compose_mcp_json(bot, paths)
@@ -250,7 +253,7 @@ class TestComposeMcpJson:
             bot_id="t",
             name="t",
             expertise=["orchestration"],
-            mcp=[McpEntry(name="notion", instances=["work", "personal"])],
+            connectors=[ConnectorEntry(name="notion", instances=["work", "personal"])],
             telegram=TelegramConfig(handle="t_bot", token_env="T"),
         )
         result = compose_mcp_json(bot, paths)
@@ -405,7 +408,7 @@ class TestComposeBot:
         paths = _make_paths(fleet_dir)
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         bot = fleet.bots["worker-1"]
-        bot.mcp = [McpEntry(name="github")]  # fixture ships library/mcp/github.json
+        bot.connectors = [ConnectorEntry(name="github")]  # fixture ships library/mcp/github.json
 
         bot_dir = compose_bot(bot, fleet, paths)
         settings_path = bot_dir / ".claude" / "settings.local.json"

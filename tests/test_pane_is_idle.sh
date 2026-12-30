@@ -45,6 +45,11 @@ assert_idle "animated spinner (busy)"    busy "$(printf '⠹ Cogitating… (esc 
 assert_idle "verb activity (busy)"       busy "Running tests…"
 assert_idle "arbitrary output (busy)"    busy "$(printf 'line one\nline two\nline three')"
 
+# With no UTF-8 locale (#2072): a line that ends in a box border is no prompt, and
+# the glyph with Claude Code's no-break space after it still is one.
+LC_ALL=C assert_idle "a box border, LC_ALL=C"      busy "$(printf 'an answer\n────────\n  auto mode on')"
+LC_ALL=C assert_idle "prompt glyph ❯, LC_ALL=C"    idle "$(printf 'done\n❯\302\240')"
+
 # Operator-extended idle pattern
 KEEPALIVE_IDLE_PATTERNS='WAITING_FOR_REVIEW' assert_idle "custom idle pattern" idle "WAITING_FOR_REVIEW"
 

@@ -25,7 +25,9 @@ def test_the_start_intent_shapes():
     intent = FIXTURE["intent"]
     assert intent["key"] == "start_team" and intent["key"] in owner_stdio._ACTIONS
     for shape in intent["shapes"]:
-        assert owner_stdio._team_intent({key: "Build it" for key in shape})
+        assert owner_stdio._team_intent({key: True if key == "again" else "Build it" for key in shape})
+    for again in (False, 1, None, "true"):
+        assert not owner_stdio._team_intent({"goal": "x", "again": again})
     assert not owner_stdio._team_intent({"goal": "x", "project": FIXTURE["project"]["default"]})
     assert owner_stdio._team_intent({"goal": "x" * intent["goalMax"]})
     assert not owner_stdio._team_intent({"goal": "x" * (intent["goalMax"] + 1)})
@@ -52,13 +54,19 @@ def test_the_card_keys_and_the_refusals(tmp_path, monkeypatch):
     assert sorted(plan["card"]["team"]) == card["team"]
     project = FIXTURE["project"]
     assert re.fullmatch(project["card"], plan["card"]["project"])[1] == plan["project"] == project["default"]
+    # A start with no goal: the same keys, its goal null (the website draws both cards with goal null).
+    assert card["goalNullFor"] == ["finish_team", "start_team"]
+    bare = computer.plan(None)
+    assert sorted({**bare["card"], "plan_id": bare["plan_id"], "expires_at": bare["expires_at"]}) == card["keys"]
+    assert bare["card"]["goal"] is None
     computer.take()
     assert computer.plan()["project"] == project["next"]
-    # Every refusal the view names is in the fixture, and the view's own list is the fixture's.
-    view = (ROOT / "claudlobby/plane/ui/team-start.js").read_text()
-    block = view[view.index("export const TEAM_REASON_TEXT"):view.index("export const PROJECT_EXISTS_HELP")]
-    named = set(re.findall(r"^\s+([a-z_]+):'", block, re.M))
-    assert sorted(set(FIXTURE["refusals"]) - {"team_start_failed", "no_team"}) == sorted(named)
+    # Every refusal in the fixture is one core can send, but `other`, the website's own. The website words each one.
+    sources = "".join((ROOT / path).read_text() for path in (
+        "claudlobby/plane/team_start.py", "claudlobby/commands/host_owner_setup.py", "claudlobby/commands/owner_stdio.py",
+        "claudlobby/preinstall/owner-guide-v1.sh"))
+    for code in set(FIXTURE["refusals"]) - {"other"}:
+        assert f'"{code}"' in sources, code
 
 
 def test_the_worst_case_card_fits_a_frame_with_room_to_spare(tmp_path, monkeypatch, capsys):

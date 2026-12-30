@@ -6,8 +6,7 @@ and legacy task semantics. Receipt zero means absence only, never a serialized
 v0 receipt decoder. Receipt v1 uses request_receipts; task v1 uses task_state's
 emitter-aware reducer, which also preserves legacy history without rewriting it.
 Schema migrations are separate from runtime readability: ordinary runtime
-entrypoints require schema 14 even though explicit migration can upgrade older
-databases. Add readable versions only alongside their implemented decoders.
+entrypoints require schema 14, and no command upgrades an older database. Add readable versions only alongside their implemented decoders.
 """
 
 SQL_SCHEMA_VERSION = 14

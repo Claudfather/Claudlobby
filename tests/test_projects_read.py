@@ -10,14 +10,14 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from claudlobby import git_projects as gp
+from claudlobby import git_projects as gp, git_update
 from claudlobby.config import GitProject, load_fleet_snapshot
 from claudlobby.plane import projects_read
 from tests.test_project_create import git
 
-TEAM_KEYS = {"fleet", "editable", "projects", "change"}
+TEAM_KEYS = {"fleet", "editable", "projects", "change", "more"}
 PROJECT_KEYS = {"name", "origin", "merge", "tier", "removable", "why", "copies"}
-CHANGE_KEYS = {"state", "request_id", "line"}
+CHANGE_KEYS = {"state", "request_id", "line", "busy"}
 LOCAL_KEYS = {"name", "path", "teams"}
 
 
@@ -127,7 +127,7 @@ class Computer:
     def __init__(self, root, tmp_path, monkeypatch, home):
         self.root, self.tmp, self.home, self.record = Path(root), tmp_path, home, None
         self.teams = {}
-        self.package = SimpleNamespace(installation=object())
+        self.package = SimpleNamespace(installation=SimpleNamespace(data_root=self.root))
         from claudlobby import active_config, git_update
         monkeypatch.setattr(active_config, "read_current_config", lambda root, *, installation, revision=None: {"fleets": dict(self.teams)})
         monkeypatch.setattr(active_config, "snapshot_context", self._context)
@@ -175,10 +175,11 @@ def test_a_team_lists_its_projects_each_bots_copy_and_the_repositories_here(comp
     clone(shop, computer.bot("web-app", "lead") / "projects/shop")
     clone(notes, computer.bot("web-app", "engineer") / "projects/shop")
     answer = computer.read()
-    assert set(answer) == {"version", "teams", "local", "more"} and answer["version"] == 1 and answer["more"] is False
+    assert set(answer) == {"version", "teams", "local", "more", "unread"} and answer["version"] == 1
+    assert answer["more"] is False and answer["unread"] == []
     (team,) = answer["teams"]
-    assert set(team) == TEAM_KEYS and team["fleet"] == "web-app" and team["editable"] is None
-    assert team["change"] == {"state": "none", "request_id": None, "line": None} and set(team["change"]) == CHANGE_KEYS
+    assert set(team) == TEAM_KEYS and team["fleet"] == "web-app" and team["editable"] is None and team["more"] is False
+    assert team["change"] == {"state": "none", "request_id": None, "line": None, "busy": []} and set(team["change"]) == CHANGE_KEYS
     projects = {project["name"]: project for project in team["projects"]}
     assert set(projects["shop"]) == PROJECT_KEYS and set(projects["site"]) == PROJECT_KEYS
     assert projects["shop"] == {"name": "shop", "origin": {"local": "~/claudfather-projects/shop.git"}, "merge": "ask",
@@ -209,7 +210,7 @@ def test_the_copies_of_a_project_wait_while_its_change_runs(computer, home):
     computer.record = {"request_id": request, "phase": "quiesce",
                        "mission_edit": {"kind": "projects", "fleet": "web-app", "change": {"op": "add", "name": "shop", "origin": {"local": str(shop)}}}}
     team = computer.read()["teams"][0]
-    assert team["change"] == {"state": "changing", "request_id": request, "line": None}
+    assert team["change"] == {"state": "changing", "request_id": request, "line": None, "busy": []}
     assert team["projects"][0]["copies"] == {"lead": "waiting", "engineer": "waiting", "reviewer": "waiting"}
 
 
@@ -226,14 +227,23 @@ def test_the_change_state_comes_from_the_update_record(computer, home, extra, st
     shown = computer.read()["teams"][0]["change"]
     assert (shown["state"], shown["request_id"]) == (state, request) and (shown["line"] is not None) == line
     if line:
-        assert "did not finish" in shown["line"]
+        assert ("did not finish" if "stage_error" in extra else "could not start") in shown["line"]
     assert projects_read.change_record(computer.package.installation, computer.root)[1:3] == (state, request)
+
+
+def test_a_change_that_waited_in_vain_names_the_bots_that_were_at_work(computer, home):
+    computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
+    request = str(uuid4())
+    computer.record = {"request_id": request, "phase": "done", "mission_refused": True, "waited_out": {"busy": ["web-app/engineer"]},
+                       "mission_edit": {"kind": "projects", "fleet": "web-app", "change": {}}}
+    assert computer.read()["teams"][0]["change"] == {
+        "state": "refused", "request_id": request, "line": None, "busy": ["web-app/engineer"]}
 
 
 def test_a_mission_edit_or_another_teams_change_says_none(computer, home):
     computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
     computer.team("other", [local_entry(shared(home, "notes"), "notes")])
-    none = {"state": "none", "request_id": None, "line": None}
+    none = {"state": "none", "request_id": None, "line": None, "busy": []}
     computer.record = {"request_id": str(uuid4()), "phase": "quiesce", "mission_edit": {"fleet": "web-app", "mission": "x"}}
     assert [team["change"] for team in computer.read()["teams"]] == [none, none]
     assert projects_read.change_record(computer.package.installation, computer.root) is None
@@ -243,7 +253,30 @@ def test_a_mission_edit_or_another_teams_change_says_none(computer, home):
     assert projects_read.change_record(computer.package.installation, computer.root) is None
 
 
-def test_only_teams_under_local_are_listed_and_editable_says_why_not(computer, home):
+@pytest.mark.parametrize("error", [git_update.UpdateError("damaged"), PermissionError("closed")])
+def test_a_record_that_cannot_be_read_is_not_a_record_with_no_change(computer, home, monkeypatch, error):
+    """The change may be any team's, so none of them says that it has none."""
+    computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
+    monkeypatch.setattr(git_update, "read_update", lambda installation: (_ for _ in ()).throw(error))
+    with pytest.raises(projects_read.RecordUnread):
+        projects_read.change_record(computer.package.installation, computer.root)
+    computer.team("other", [local_entry(shared(home, "notes"), "notes")])
+    assert [team["change"] for team in computer.read()["teams"]] == [
+        {"state": "unknown", "request_id": None, "line": None, "busy": []}] * 2
+
+
+def test_a_team_that_cannot_be_read_is_named_and_the_rest_are_listed(computer, home):
+    entry = [local_entry(shared(home, "shop"), "shop")]
+    computer.team("web-app", entry)
+    computer.team("broken", entry)
+    computer.team("no-file", entry)
+    computer.teams["broken"]["fleet"] = "fleet: ["
+    del computer.teams["no-file"]["manifest"]
+    answer = computer.read()
+    assert [team["fleet"] for team in answer["teams"]] == ["web-app"] and answer["unread"] == ["broken", "no-file"]
+
+
+def test_editable_says_why_a_teams_projects_cannot_be_changed_here(computer, home):
     shop = shared(home, "shop")
     entry = [local_entry(shop, "shop")]
     computer.team("web-app", entry)
@@ -252,29 +285,62 @@ def test_only_teams_under_local_are_listed_and_editable_says_why_not(computer, h
     computer.team("no-projects", None)
     computer.team("edited", entry)
     (computer.root / "local/edited/fleet.yaml").write_text("# changed\n" + (computer.root / "local/edited/fleet.yaml").read_text())
-    teams = {team["fleet"]: team["editable"] for team in computer.read()["teams"]}
-    assert teams == {"web-app": None, "own-lists": "bot_projects", "no-projects": "not_a_project_team", "edited": "team_file_edited"}
+    answer = computer.read()
+    assert {team["fleet"]: team["editable"] for team in answer["teams"]} == {
+        "web-app": None, "seed": "team_file_elsewhere", "own-lists": "bot_projects",
+        "no-projects": "not_a_project_team", "edited": "team_file_edited"}
+    # A team that keeps its file elsewhere still keeps the repository, and the list says so.
+    assert "seed" in answer["local"][0]["teams"]
+
+
+@pytest.mark.parametrize("written", [
+    "projects: [{{name: shop, origin: {{local: {path}}}}}]",
+    "projects: &ours\n    - name: shop\n      origin: {{local: {path}}}",
+    "projects:\n    - &shop\n      name: shop\n      origin: {{local: {path}}}",
+], ids=["on one line", "an anchor on the list", "an anchor in it"])
+def test_a_list_that_the_change_cannot_take_is_not_offered(computer, home, written):
+    from claudlobby.projects_edit import ProjectsRefused, splice_projects
+    path = shared(home, "shop")
+    text = ("fleet:\n  name: web-app\n  manager: lead\n  service_prefix: com.example.web-app\n  defaults:\n    "
+            + written.format(path=path).replace("\n", "\n  ") + "\n  bots:\n    lead: {expertise: [project-team]}\n")
+    computer.team("web-app", [local_entry(path, "shop")], bots=("lead",), edit=text)
+    computer.teams["web-app"]["fleet"] = text
+    (team,) = computer.read()["teams"]
+    assert team["editable"] == "team_file_edited" and [row["name"] for row in team["projects"]] == ["shop"]
+    # The change itself says the same.
+    with pytest.raises(ProjectsRefused, match="^team_file_edited$"):
+        splice_projects(text.encode(), {"op": "add", "name": "notes", "origin": {"local": str(path)}})
 
 
 def test_a_team_lists_at_most_20_projects_and_local_at_most_50(computer, home, monkeypatch):
-    names = [f"p{index:02d}" for index in range(25)]
-    computer.team("web-app", [local_entry(home / "claudfather-projects" / f"{name}.git", name) for name in names])
+    names = [f"p{index:02d}" for index in range(21)]
+    entries = [local_entry(home / "claudfather-projects" / f"{name}.git", name) for name in names]
+    computer.team("web-app", entries)
+    computer.team("web-shop", entries[:20])
     folder = home / "claudfather-projects"
     for index in range(55):
         (folder / f"r{index:02d}.git").mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(projects_read, "branch_tip", lambda path, branch: "a" * 40)
+    monkeypatch.setattr(projects_read, "usable_local_project", lambda path, root: True)
     answer = computer.read()
-    assert [row["name"] for row in answer["teams"][0]["projects"]] == names[:20]
+    assert [[row["name"] for row in team["projects"]] for team in answer["teams"]] == [names[:20], names[:20]]
+    assert [team["more"] for team in answer["teams"]] == [True, False], "only the team with a 21st has others"
     assert len(answer["local"]) == 50 and answer["more"] is True
     assert answer["local"][0]["name"] == "r00" and answer["local"][-1]["name"] == "r49"
     for index in range(5, 55):
         (folder / f"r{index:02d}.git").rmdir()
-    assert computer.read()["more"] is False and len(computer.read()["local"]) == 5
+    answer = computer.read()
+    assert answer["more"] is False and len(answer["local"]) == 5 and answer["teams"][0]["more"] is True
 
 
-def test_a_repository_without_main_a_link_a_bad_name_or_another_owner_is_not_listed(computer, home, monkeypatch):
+def test_a_repository_that_no_team_can_be_given_is_not_listed(computer, home, monkeypatch):
     shared(home, "good")
     folder = home / "claudfather-projects"
+    # One with a hook of its own: the change would refuse it, so it isn't offered.
+    hook = shared(home, "hooked") / "hooks/post-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "clone", "--quiet", str(folder / "good.git"), str(folder / "worktree.git")], check=True)
     (folder / "empty.git").mkdir()
     subprocess.run(["git", "init", "--bare", "--quiet", str(folder / "empty.git")], check=True)
     (folder / "linked.git").symlink_to(folder / "good.git")
@@ -282,8 +348,8 @@ def test_a_repository_without_main_a_link_a_bad_name_or_another_owner_is_not_lis
     (folder / "file.git").write_text("x")
     computer.team("web-app", [local_entry(folder / "good.git", "good")])
     assert [row["name"] for row in computer.read()["local"]] == ["good"]
-    real = projects_read.os.getuid()
-    monkeypatch.setattr(projects_read.os, "getuid", lambda: real + 1)
+    real = gp.os.getuid()
+    monkeypatch.setattr(gp.os, "getuid", lambda: real + 1)
     assert computer.read()["local"] == []
 
 
@@ -302,11 +368,11 @@ def test_a_repository_git_cannot_read_is_skipped_and_the_rest_are_listed(compute
     for name in ("alpha", "beta", "gamma"):
         (folder / f"{name}.git").mkdir(parents=True, exist_ok=True)
 
-    def tip(path, branch):
+    def usable(path, root):
         if path.name == "beta.git":
             raise gp.ProjectGitError("git_timeout", "timed out")
-        return "a" * 40
-    monkeypatch.setattr(projects_read, "branch_tip", tip)
+        return True
+    monkeypatch.setattr(projects_read, "usable_local_project", usable)
     answer = computer.read()
     assert [row["name"] for row in answer["local"]] == ["alpha", "gamma"] and answer["more"] is True
 

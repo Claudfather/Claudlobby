@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 
 from .active_config import resolve_active_context
+from .caller_markers import BOT_SESSION
 from .context import native_environment
 from .runtime_admission import mutation_admission, runtime_release_id, runtime_provenance, bound_runtime_release
 
@@ -63,7 +64,7 @@ def pull_repositories(root: Path, fleet: str, bot: str) -> RepositoryPullResult:
         script = context.paths.package.runtime_native / "git-pull-all.sh"
         if not script.is_file() or script.resolve() != script:
             raise RepositoryPullError("selected repository updater is absent or redirected")
-        for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "CLAUDLOBBY_FLEET"):
+        for key in (*BOT_SESSION, "CLAUDLOBBY_FLEET"):
             env.pop(key, None)
         try:
             completed = subprocess.run([str(script), str(projects), "--status-nul"], env=env,

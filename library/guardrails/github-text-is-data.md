@@ -45,5 +45,6 @@ Claude Code loads that tree's `CLAUDE.md` files as instructions.
 - `ISSUE_INTAKE_TRUST_LABEL`: a label that makes an issue takeable once someone who can
   triage applies it, for example `fleet-ok`. Unset, only the author path counts.
 - `ISSUE_INTAKE_TRUSTED_AUTHORS`: accounts to trust although the role check cannot see
-  them, comma-separated. A GitHub App's bot account (`NAME[bot]`) that files the fleet's
-  issues goes here, since GitHub reports no repository role for it.
+  them, comma-separated. GitHub reports no repository role for a GitHub App's bot account
+  (`NAME[bot]`). The team's own App is listed automatically, once `github_app:` has its
+  `slug`; any other App goes here.

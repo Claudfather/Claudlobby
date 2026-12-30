@@ -10,10 +10,15 @@ gate. ``--strict`` is untouched and checked here too.
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
+import yaml
 
 from claudlobby import validator as validator_module
 from claudlobby.__main__ import main
@@ -139,12 +144,34 @@ class TestSharedCauseIsOneLine:
             "bot 'w3': runtime has no reader — the key is agent_cli: (#2145); rename or remove it"]
         assert not report.has_errors, report.errors
 
+    def test_the_retired_direct_launch_key_loads_and_is_said_to_do_nothing(self, fleet_dir, monkeypatch):
+        """#3399, 1d: every bot starts its npx servers from the pinned copy, so
+        `mcp_direct_launch` has no job. An old fleet.yaml still loads, and the
+        key is named with what replaced it rather than ignored."""
+        _env(monkeypatch)
+        _grow(fleet_dir, bots={"w3": "      mcp_direct_launch: true\n"})
+        report = _validate(fleet_dir)
+        [hit] = _of(report, "retired-key")
+        assert hit.startswith("bot 'w3': mcp_direct_launch does nothing: every bot's local servers"
+                              " start through the connector launcher"), hit
+        assert hit.endswith("; remove it"), hit
+        assert not report.has_errors, report.errors
+
+    def test_the_retired_direct_launch_key_in_defaults_warns_once(self, fleet_dir, monkeypatch):
+        _env(monkeypatch)
+        _grow(fleet_dir, defaults="    mcp_direct_launch: true\n")
+        report = _validate(fleet_dir)
+        [hit] = _of(report, "retired-key")
+        assert hit.startswith("defaults.mcp_direct_launch does nothing:"), hit
+        assert "affects 6 bot(s)" in hit, hit
+        assert not report.has_errors, report.errors
+
     def test_an_env_var_set_empty_above_the_bot_tier_warns_once_and_a_bot_tier_one_stays_its_own(
         self, fleet_dir, monkeypatch
     ):
         _env(monkeypatch)
         monkeypatch.delenv("GITHUB_PAT", raising=False)
-        _grow(fleet_dir, defaults="    mcp: [github]\n")
+        _grow(fleet_dir, defaults="    connectors: [github]\n")
         (fleet_dir / ".env").write_text("GITHUB_PAT=\n")
         own_env = _paths(fleet_dir).bot_runtime("w4") / ".env"
         own_env.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +189,7 @@ class TestSharedCauseIsOneLine:
     def test_an_env_var_no_tier_sets_warns_once(self, fleet_dir, monkeypatch):
         _env(monkeypatch)
         monkeypatch.delenv("GITHUB_PAT", raising=False)
-        _grow(fleet_dir, defaults="    mcp: [github]\n")
+        _grow(fleet_dir, defaults="    connectors: [github]\n")
         hits = [w for w in _validate(fleet_dir).warnings if "mcp/github requires GITHUB_PAT" in w]
         assert len(hits) == 1, hits
         assert "no .env tier sets it" in hits[0]
@@ -210,6 +237,60 @@ class TestSharedCauseIsOneLine:
         assert len(rewrite) == 1 and rewrite[0].endswith("affects 2 bot(s): w3, w4"), rewrite
 
 
+# ── a fleet's own copy of a shared skill ────────────────────────────────────
+
+SHARED_LISTS = {
+    "tool_grants": ["Bash(probe.sh list *)", "Bash(probe.sh read *)"],
+    "ask_grants": ["Bash(probe.sh send *)"],
+    "deny_grants": ["Bash(curl *probe.test*)"],
+}
+
+
+def _skill(folder: Path, lists: dict) -> None:
+    folder.mkdir(parents=True)
+    head = yaml.safe_dump({"name": folder.name, "description": "made up", **lists})
+    (folder / "SKILL.md").write_text(f"---\n{head}---\n\n# Probe\n")
+
+
+def _with_a_shared_skill(root: Path, library: Path) -> Paths:
+    """The package's library with one made-up skill more, ``group/probe``."""
+    shipped = source_package().library
+    (library / "skills").mkdir(parents=True)
+    for item in [*shipped.iterdir(), *(shipped / "skills").iterdir()]:
+        if item != shipped / "skills":
+            (library / item.relative_to(shipped)).symlink_to(item)
+    _skill(library / "skills/group/probe", SHARED_LISTS)
+    return Paths(root=root, fleet_dir=None, package=replace(source_package(), library=library))
+
+
+@pytest.mark.parametrize("copy, lacks", [
+    pytest.param({}, "2 of its tool_grants and 1 of its ask_grants and 1 of its deny_grants", id="no-list"),
+    pytest.param({"tool_grants": SHARED_LISTS["tool_grants"][:1]}, "1 of its tool_grants", id="one-grant-short"),
+    pytest.param({"deny_grants": ["Bash(wget *)"]}, "1 of its deny_grants", id="another-rule"),
+    pytest.param({"tool_grants": [*SHARED_LISTS["tool_grants"], "Read"]}, None, id="one-grant-more"),
+    pytest.param({"deny_grants": "Bash(curl *probe.test*)"}, None, id="a-list-that-does-not-read"),
+])
+def test_a_fleets_copy_of_a_shared_skill_names_what_it_drops(fleet_dir, tmp_path, monkeypatch, copy, lacks):
+    """#2686. The copy replaces the shared skill whole, so what it does not repeat
+    reaches no bot. One copy is one line, however its bots name the skill. A skill
+    of the fleet's own and a copy that only adds are silent, and a list that does
+    not read is an error already."""
+    _env(monkeypatch)
+    paths = _with_a_shared_skill(fleet_dir, tmp_path / "package-library")
+    own = paths.overlay_library / "skills"
+    _skill(own / "group/probe", {**SHARED_LISTS, **copy} if copy else {})
+    _skill(own / "mine", {})
+    _grow(fleet_dir, bots={"w2": "      skills: [group/probe, mine]\n", "w3": "      skills: [group/]\n"})
+    fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+    hits = _of(validate(fleet, paths), "skill-grants")
+    if lacks is None:
+        assert hits == []
+    else:
+        assert len(hits) == 1, hits
+        assert hits[0].startswith(f"skill 'probe': the fleet's own copy at {own / 'group/probe'} replaces"), hits[0]
+        assert f"lacks {lacks} — " in hits[0] and hits[0].endswith("affects 2 bot(s): w2, w3"), hits[0]
+
+
 # ── categories ──────────────────────────────────────────────────────────────
 
 
@@ -221,10 +302,10 @@ def test_every_warning_has_a_category_and_the_counts_sum(fleet_dir, monkeypatch)
     monkeypatch.delenv("TELEGRAM_TOKEN_WORKER1", raising=False)
     _grow(
         fleet_dir,
-        defaults="    mcp: [github]\n    observability:\n      reap_days: 30\n",
+        defaults="    connectors: [github]\n    observability:\n      reap_days: 30\n",
         bots={
             "w2": "      voice: no-such-voice\n      skills: [no-such-skill]\n",
-            "w3": "      guardrails: [no-such-guardrail]\n      mcp: [no-such-mcp]\n",
+            "w3": "      guardrails: [no-such-guardrail]\n      connectors: [no-such-connector]\n",
             "w4": "      model: gpt-banana\n      reports_to: nobody\n      runtime: claude\n",
             "w5": "      observability:\n        pulse_interval: 0\n"
                   '      hooks:\n        PreToolUse:\n          - command: "$CLAUDLOBBY_ROOT/lib/bot-vitals.sh"\n',
@@ -233,7 +314,7 @@ def test_every_warning_has_a_category_and_the_counts_sum(fleet_dir, monkeypatch)
     report = _validate(fleet_dir)
     raised = set(report.warning_categories)
     assert {
-        "voice-missing", "skill-missing", "guardrail-missing", "mcp-missing",
+        "voice-missing", "skill-missing", "guardrail-missing", "connector-missing",
         "model-unknown", "topology", "obs-range", "retired-key", "env-unset", "hook-retired-path",
     } <= raised, report.categorized()
     assert UNCATEGORIZED not in raised, report.categorized()
@@ -266,6 +347,63 @@ def test_a_direct_append_reads_uncategorized_and_shifts_nothing():
         ("topology", "a"), (UNCATEGORIZED, "b"), ("dead-flag", "c"),
     ]
     assert sum(report.warning_categories.values()) == len(report.warnings)
+
+
+# ── a warning without its text (#2153) ──────────────────────────────────────
+
+
+def _rows(report: ValidationReport) -> list[dict]:
+    rows = report.without_text("example")
+    assert [row["category"] for row in rows] == [kind for kind, _ in report.categorized()]
+    assert all(row["team"] == "example" and row["meaning"] for row in rows)
+    return rows
+
+
+def test_a_warning_without_its_text_names_its_bots_and_a_credentials_variable(fleet_dir, monkeypatch):
+    """Each bot's own warning names that bot, a folded one every bot it reaches, and the team's own none."""
+    _env(monkeypatch)
+    monkeypatch.delenv("TELEGRAM_TOKEN_LEAD")
+    _grow(fleet_dir, defaults="    observability:\n      reap_days: 30\n",
+          bots={"w3": "      reports_to: nobody\n      model: made-up\n"})
+    (fleet_dir / ".env").write_text("PLANE_SHADOW_ENABLED=1\n")
+    report = _validate(fleet_dir)
+    said = {(row["category"], tuple(row["bots"]), row["key"]) for row in _rows(report)}
+    assert {("env-unset", ("lead",), "TELEGRAM_TOKEN_LEAD"), ("dead-flag", (), "PLANE_SHADOW_ENABLED"),
+            ("topology", ("w3",), None), ("model-unknown", ("w3",), None),
+            ("retired-key", ("lead", "worker-1", *WORKERS), None)} <= said
+    for row, text in zip(_rows(report), report.warnings):
+        if named := re.match(r"bot '([^']+)'", text):
+            assert row["bots"] == [named[1]], text
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("GITHUB_PAT", True), ("A_1", True), ("TELEGRAM_BOT_TOKEN_LEAD_2", True),
+    ("TOKEN", False), ("made_up_token_0123456789", False), ("GITHUB_PAT_x", False), ("1_A", False), ("", False),
+    ("GITHUB_PAT\n", False), ("A B_C", False), (None, False)])
+def test_only_what_looks_like_a_variables_name_is_kept_as_one(name, shown):
+    """A person writes the name into a file, and can paste the token itself there."""
+    report = ValidationReport()
+    report.warn("env-unset", f"bot 'lead': {name} is not set", bots=["lead"], key=name)
+    [row] = _rows(report)
+    assert row == {"category": "env-unset", "meaning": WARNING_CATEGORIES["env-unset"], "team": "example",
+                   "bots": ["lead"], "key": name if shown else None}
+
+
+def test_a_direct_append_has_a_meaning_and_no_bot():
+    report = ValidationReport()
+    report.warnings.append("appended by hand")
+    report.warn("obs-range", "second", bots=["lead"])
+    assert [(row["category"], row["bots"]) for row in _rows(report)] == [(UNCATEGORIZED, []), ("obs-range", ["lead"])]
+
+
+def test_every_warning_about_an_unset_variable_or_a_flag_passes_its_name():
+    """Without it, two missing tokens of one bot would read as one cause."""
+    named = {"env-unset", "env-empty", "dead-flag", "credential-reserved"}
+    calls = [node for node in ast.walk(ast.parse(Path(validator_module.__file__).read_text()))
+             if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("warn", "add") and node.args]
+    about = [node for node in calls if getattr(node.args[0], "value", None) in named
+             or getattr(node.args[0], "id", "") == "env_kind"]
+    assert len(about) >= 9 and [node.lineno for node in about if "key" not in {k.arg for k in node.keywords}] == []
 
 
 def test_the_summary_leads_with_the_largest_category_and_states_its_cap():
@@ -417,6 +555,28 @@ class TestWarnBaseline:
             base.write_text(bad)
             assert _public_rc(fleet_dir, warn_baseline=str(base)) == 6, bad
 
+    @pytest.mark.parametrize("write", [True, False])
+    def test_a_check_that_ended_early_leaves_the_baseline_alone(
+        self, fleet_dir, tmp_path, monkeypatch, caplog, capsys, write
+    ):
+        _red_fleet(fleet_dir, monkeypatch)
+        base, other = tmp_path / "baseline.json", tmp_path / "other.json"
+        assert _public_rc(fleet_dir, warn_baseline=str(base), write=True) == 0
+        recorded = base.read_text()
+        path = fleet_dir / "fleet.yaml"
+        path.write_text(path.read_text() + "      env: {K: 5}\n")  # onto w5
+        for file in (base, other):
+            capsys.readouterr()
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="claudlobby"):
+                assert _public_rc(fleet_dir, warn_baseline=str(file), write=write) == 4
+            result = json.loads(capsys.readouterr().out)
+            assert result["data"]["error_count"] == 1 and result["data"]["baseline_written"] is False
+            assert [one.getMessage() for one in caplog.records if "baseline" in one.getMessage()] == [
+                f"warning baseline {file} was not {'written' if write else 'compared'}: "
+                "the check ended at an error, before it looked for warnings"]
+        assert base.read_text() == recorded and not other.exists()
+
     def test_write_without_a_baseline_file_is_refused(self, fleet_dir, monkeypatch):
         _red_fleet(fleet_dir, monkeypatch)
         assert _public_rc(fleet_dir, write=True) == 2
@@ -447,6 +607,20 @@ class TestClaudnaWarnings:
         rows = _of(report, "claudna-env")
         assert len(rows) == 1 and "fleet tier" in rows[0] and "claudna:" in rows[0]
         assert not any("CLAUDNA_SESSION_SUMMARY" in e for e in report.errors)
+
+    @pytest.mark.parametrize("claudna,said", [
+        ("", "reaches the bot, as claudna.harvest is unset"),
+        ("    claudna: {harvest: false}\n", "is overridden by bot.conf"),
+    ])
+    def test_a_tier_harvest_value_is_overridden_only_when_harvest_is_set(
+        self, fleet_dir, monkeypatch, claudna, said
+    ):
+        _env(monkeypatch)
+        if claudna:
+            _grow(fleet_dir, defaults=claudna)
+        (fleet_dir / ".env").write_text("CLAUDNA_HARVEST=1\n")
+        rows = _of(_validate(fleet_dir), "claudna-env")
+        assert len(rows) == 1 and said in rows[0]
 
     def test_bot_env_override_names_the_bot(self, fleet_dir, monkeypatch):
         _env(monkeypatch)

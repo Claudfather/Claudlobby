@@ -2,20 +2,21 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
+import inspect
 import shlex
 from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import fleet_notification as operation
-from claudlobby.command_result import CommandFailure
+from claudlobby import fleet_notification as operation, message_transport
+from claudlobby.command_result import CommandFailure, execute
 from claudlobby.commands import fleet_notify
-from claudlobby.composer import compose_fleet_timers
+from claudlobby.composer import _JOB_FAILED_TIMEOUT_S, compose_fleet_timers
 from claudlobby.config import FLEET_PULSE_ENV_KEYS, FleetPulseConfig, load_fleet
 from claudlobby.plane.emit_api import validate_item
 from claudlobby.plane.migrations import DowngradeError
 from claudlobby.plane.schema_state import PendingMigrationError
-from claudlobby.recording_alerts import (clear_recording_degraded, notify_recording_degraded,
+from claudlobby.recording_alerts import (ChannelOutcome, clear_recording_degraded, notify_recording_degraded,
                                          send_fleet_notification)
 from tests.plane_setup import initialize_plane
 from tests.package_fixtures import git_package, source_package
@@ -450,3 +451,102 @@ def test_a_failed_message_write_alerts_the_managers_own_chat_too(
     assert (available, result.telegram.status) == (True, "carrier_accepted")
     sender = tmp_path / "home" / ".claude/channels/telegram-manager"
     assert _targets(context) == [f"-1004444444444|{sender}|"]
+
+
+def test_a_manager_only_notice_reaches_the_lead_and_never_the_owners_chat(private_alert):  # noqa: F811
+    context, package, manager, tier = private_alert
+    result = send_fleet_notification(context, package, manager, message="Your team is back.",
+                                     event="team_restarted", request_id=REQUEST, at=AT,
+                                     trusted_tiers=tier, channels=("manager",))
+    assert result.manager.status == "submitted"
+    assert (result.telegram.status, result.telegram.reason) == ("unconfigured", "not_requested")
+    assert "Your team is back." in (context.paths.root / "manager-capture").read_text()
+    assert not (context.paths.root / "telegram-capture").exists()
+
+
+def _times_given(notify) -> dict[str, float]:
+    """How many seconds each channel of this alert was given."""
+    given = {}
+
+    def run(command, *, input, env, timeout):
+        given[command[9]] = timeout
+        return SimpleNamespace(returncode=0, stdout=b"recording-alert-v1\tsubmitted\t1\n")
+    notify(run)
+    return given
+
+
+def test_an_alert_gives_the_managers_pane_the_time_of_an_ordinary_message(private_alert):  # noqa: F811
+    context, package, manager, tier = private_alert
+    given = _times_given(lambda run: send_fleet_notification(
+        context, package, manager, message="FLEET ALERT [test]: check", event="test", request_id=REQUEST, at=AT,
+        trusted_tiers=tier, runner=run))
+    ordinary = inspect.signature(message_transport.send).parameters["timeout"].default
+    assert given == {"manager": pytest.approx(ordinary, abs=2), "telegram": pytest.approx(8, abs=2)}
+    # The unit that sends a failed job's alert must live long enough for both.
+    assert sum(given.values()) < _JOB_FAILED_TIMEOUT_S
+
+
+def test_the_alert_of_a_failed_recording_keeps_its_own_time(private_alert):  # noqa: F811
+    context, package, manager, tier = private_alert
+    given = _times_given(lambda run: notify_recording_degraded(
+        context, package, manager, request_id=REQUEST, component="message", at=AT, trusted_tiers=tier, runner=run))
+    assert given == {"manager": pytest.approx(8, abs=2), "telegram": pytest.approx(8, abs=2)}
+
+
+REPLY = "a made-up reply"
+EVENT = "ev_" + "a" * 32
+
+
+def _notified(monkeypatch, recording, manager, telegram, *, json_output=False) -> int:
+    result = operation.FleetNotificationResult("fleet", None, EVENT, REQUEST, "alert", "test", recording,
+                                               manager, telegram)
+    monkeypatch.setattr(operation, "notify_fleet", lambda **_: result)
+    args = SimpleNamespace(seed=False, root=None, fleet="fleet", level="alert", event="test", message="check")
+    return execute("fleet.notify", lambda: fleet_notify.dispatch(args), json_output=json_output)
+
+
+UNVERIFIED = "fleet notification recording is unverified; inspect channel outcomes before retrying"
+NOT_SENT = "fleet notification has no confirmed channel submission; inspect outcomes before retrying"
+
+
+@pytest.mark.parametrize("recording, manager, telegram, words, status, message", [
+    ("unknown", "submitted", "carrier_accepted", "manager=submitted, telegram=carrier_accepted", 11, UNVERIFIED),
+    ("unknown", "suppressed", "failed", "manager=suppressed, telegram=failed", 11, UNVERIFIED),
+    ("unknown", REPLY, "submitted", "manager=unknown, telegram=submitted", 11, UNVERIFIED),
+    ("committed", "failed", "unconfigured", "manager=failed, telegram=unconfigured", 5, NOT_SENT),
+    ("committed", "failed", REPLY, "manager=failed, telegram=unknown", 5, NOT_SENT),
+    ("committed", None, "", "manager=unknown, telegram=unknown", 5, NOT_SENT),
+], ids=["not recorded, sent", "not recorded, one failed", "not recorded, no known word", "not sent",
+        "not sent, no known word", "not sent, no word at all"])
+def test_a_failed_notification_names_its_ids_and_how_each_channel_ended(
+        monkeypatch, capsys, recording, manager, telegram, words, status, message):
+    """Only a known word is printed for a channel, never what it replied."""
+    sent = ChannelOutcome(manager, None, REPLY), ChannelOutcome(telegram, None, REPLY)
+    assert _notified(monkeypatch, recording, *sent) == status
+    printed = capsys.readouterr()
+    assert printed.out == f"fleet: alert; {words}\nrequest {REQUEST}, event {EVENT}\n"
+    assert printed.err == message + "\n"
+    assert REPLY not in printed.out + printed.err
+
+
+def test_what_a_carrier_replied_reaches_no_answer(private_alert, monkeypatch, capsys):  # noqa: F811
+    context, package, manager, tier = private_alert
+    (context.paths.root / "manager-fails").touch()
+    post = package.native / "tg-post.sh"
+    post.write_text(f"#!/bin/bash\necho {shlex.quote(REPLY)}\necho {shlex.quote(REPLY)} >&2\nexit 3\n")
+    channels = send_fleet_notification(context, package, manager, message="FLEET ALERT [test]: check", event="test",
+                                       request_id=REQUEST, at=AT, trusted_tiers=tier)
+    for json_output in (False, True):
+        assert _notified(monkeypatch, "committed", channels.manager, channels.telegram, json_output=json_output) == 5
+        printed = capsys.readouterr()
+        assert REPLY not in printed.out + printed.err
+        assert ("manager=failed, telegram=failed" in printed.out) is not json_output
+    assert not (context.paths.root / "telegram-capture").exists()
+
+
+def test_a_notification_that_went_out_says_what_it_said_before(monkeypatch, capsys):
+    sent = ChannelOutcome("submitted", True), ChannelOutcome("unconfigured", None)
+    assert _notified(monkeypatch, "committed", *sent) == 0
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (
+        "fleet: alert recording committed; manager=submitted, telegram=unconfigured.\n", "")

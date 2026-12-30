@@ -8,15 +8,16 @@ vars are set) call into this module so the two can never disagree.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
+from . import connectors
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from .config import BotConfig, McpEntry
+    from .config import BotConfig, ConnectorEntry
     from .paths import Paths
 
 _log = logging.getLogger(__name__)
@@ -32,12 +33,12 @@ class ExpandedMcp(NamedTuple):
     output_name: str
 
 
-def expand_mcp_entries(entries: list[McpEntry]) -> list[ExpandedMcp]:
+def expand_mcp_entries(entries: list[ConnectorEntry]) -> list[ExpandedMcp]:
     """Expand the merged declarations, refusing ambiguous server identities.
 
     Repeated fragment names keep the loader's first-seen declaration; repeated
     instances within that declaration are collisions. An explicit empty
-    instance list contributes no identities. Naming remains McpEntry's contract.
+    instance list contributes no identities. Naming remains ConnectorEntry's contract.
     """
     expanded: list[ExpandedMcp] = []
     fragments: set[str] = set()
@@ -60,7 +61,7 @@ def expand_mcp_entries(entries: list[McpEntry]) -> list[ExpandedMcp]:
     return expanded
 
 
-def canonical_var_name(var: str, contract: dict, entry: McpEntry, instance: str) -> str:
+def canonical_var_name(var: str, contract: dict, entry: ConnectorEntry, instance: str) -> str:
     """Return the canonical env-var name for *var* given its contract scope.
 
     Instance-scoped vars get the entry/instance prefix
@@ -75,7 +76,7 @@ def canonical_var_name(var: str, contract: dict, entry: McpEntry, instance: str)
 
 
 def resolve_placeholders(
-    val: object, contract: dict, entry: McpEntry, instance: str
+    val: object, contract: dict, entry: ConnectorEntry, instance: str
 ) -> object:
     """Recursively resolve ``${VAR}`` placeholders in *val*.
 
@@ -98,6 +99,21 @@ def resolve_placeholders(
     if isinstance(val, list):
         return [resolve_placeholders(v, contract, entry, instance) for v in val]
     return val
+
+
+def referenced_vars(val: object) -> set[str]:
+    """Every ``${VAR}`` name *val* holds, in strings, lists and dicts alike.
+
+    The launcher arguments name these (#3399, 1d): read after
+    :func:`resolve_placeholders`, they are the canonical names the server will
+    read from its environment."""
+    if isinstance(val, str):
+        return set(_VAR_RE.findall(val))
+    if isinstance(val, dict):
+        return set().union(*(referenced_vars(v) for v in val.values()))
+    if isinstance(val, list):
+        return set().union(*(referenced_vars(v) for v in val))
+    return set()
 
 
 class ContractVar(NamedTuple):
@@ -142,13 +158,17 @@ class ContractVar(NamedTuple):
     # becoming noise, and being suppressed along with the real alerts.
     #
     # `source` is OPTIONAL. Absent means a human supplies the value, as today
-    # (47 of the 48 declared vars). When present it must be a whole identifier
+    # (49 of the 50 declarations). When present it must be a whole identifier
     # from `known_values.KNOWN_CREDENTIAL_SOURCES` — never invent one.
     secret: bool = False
     source: str | None = None
     # Set by whichever enumerator labelled this var; empty from the bare walk,
     # which does not know which surface asked.
     origin: str = ""
+    # The connector launcher starts nothing while this is empty (#3399, 1d):
+    # a `secret` var of a SHIPPED fragment. A fleet's own fragment may not need
+    # every key it marks secret, so its server starts and the key is reported.
+    required: bool = False
 
     @property
     def name(self) -> str:
@@ -162,7 +182,7 @@ RequiredVar = ContractVar
 
 
 def iter_operator_contract_vars(
-    contract: dict, entry: McpEntry
+    contract: dict, entry: ConnectorEntry, *, shipped: bool = False
 ) -> Iterator[ContractVar]:
     """Single home for the operator-facing MCP ``_env_contract`` walk.
 
@@ -173,8 +193,10 @@ def iter_operator_contract_vars(
     (.env scaffolding + doctor) — consumes this, so the skip and naming rules can
     never drift again (#568, finishes #233).
 
-    NOT for ``compose_mcp_json``: that must KEEP composer-provided vars to
-    substitute them into the real ``.mcp.json``, so it reads the contract directly.
+    ``compose_mcp_json`` uses it only to name what each server reads and needs:
+    it substitutes values from the contract directly, because it must KEEP the
+    composer-provided vars this walk skips. ``shipped``, for a fragment of the
+    install's own library, marks each secret var ``required`` (see :class:`ContractVar`).
     """
     for var_name, meta in contract.items():
         if not isinstance(meta, dict):
@@ -189,6 +211,7 @@ def iter_operator_contract_vars(
         # and False is the safe direction: it under-alerts on a malformed
         # fragment rather than firing a credential alert for every var in it.
         secret = bool(meta.get("secret", False))
+        required = secret and shipped
         source = meta.get("source")
         if scope == "instance":
             for inst in entry.instances:
@@ -199,10 +222,12 @@ def iter_operator_contract_vars(
                     description,
                     secret,
                     source,
+                    required=required,
                 )
         else:
             yield ContractVar(
-                var_name, default_tier, None, description, secret, source
+                var_name, default_tier, None, description, secret, source,
+                required=required,
             )
 
 
@@ -215,36 +240,34 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
     Yields records, not bare tuples — see :class:`RequiredVar` for why the
     provenance slot is ``origin`` and ``source`` now means the resolver.
     """
-    from .loader import parse_frontmatter
-
     out: list[RequiredVar] = []
 
     # --- MCP fragment contracts ---
     seen_mcp: set[str] = set()
-    for entry in bot.mcp:
+    said: set[tuple] = set()  # each server's file, with each key it names
+    for entry, server in connectors.wired(paths, bot.connectors):
         if entry.name in seen_mcp:
             continue
         seen_mcp.add(entry.name)
-        frag_path = paths.find_library_file("mcp", entry.name, ".json")
-        if frag_path is None:
-            continue
         try:
-            frag = json.loads(frag_path.read_text())
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-            _log.warning("failed to parse %s, skipping", frag_path)
+            contract = server.keys
+        except ValueError as exc:
+            if exc.__cause__ is None:  # it parses, and holds something else than keys
+                raise
+            _log.warning("failed to parse %s, skipping", server.path)
             continue
-        contract = frag.get("_env_contract", {})
         # Shared operator-facing walk: skips provided_by:composer + applies
         # instance naming (one home, no drift — #568, was #547). Re-labelled
         # with this declaring surface; every other field is carried as-is, so
         # a new contract field is one edit rather than a hand-written re-pack
         # whose permuted slots would mis-bind silently.
-        for cv in iter_operator_contract_vars(contract, entry):
+        for cv in iter_operator_contract_vars(contract, entry, shipped=server.shipped):
             out.append(cv._replace(origin=f"mcp/{entry.name}"))
+        said |= {(server.path, var_name) for var_name in contract}
 
     # --- Integration doc contracts ---
-    # The composer's own effective set: the explicit list plus every
-    # auto-paired name, so validate checks the contracts compose stubs.
+    # The composer's own set: every connector of the bot that has a guide,
+    # so validate checks the contracts compose stubs.
     # Imported here because the composer imports this module.
     from .composer import resolve_effective_integrations
 
@@ -254,20 +277,18 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
         if int_name in seen_int:
             continue
         seen_int.add(int_name)
-        int_path = paths.find_library_file("integrations", int_name, ".md")
-        if int_path is None:
+        guide = connectors.find_guide(paths, int_name)
+        if guide is None:
             continue
         try:
-            fm, _ = parse_frontmatter(int_path.read_text())
-        except (OSError, ValueError, KeyError):
-            _log.warning("failed to parse frontmatter in %s, skipping", int_path)
-            continue
-        contract = fm.get("env_contract", {}) if isinstance(fm, dict) else {}
-        if not isinstance(contract, dict):
+            contract = guide.keys
+        except ValueError as exc:
+            if exc.__cause__ is not None:
+                _log.warning("failed to parse frontmatter in %s, skipping", guide.path)
             continue
         for var_name, meta in contract.items():
-            if not isinstance(meta, dict):
-                continue
+            if not isinstance(meta, dict) or (guide.path, var_name) in said:
+                continue  # one folder is one declaration: its server has named this key
             default_tier = meta.get("default_tier", "fleet")
             # Integration-doc frontmatter is the OTHER declaration surface for
             # the same two facts, and it is backfilled and gated exactly like
@@ -298,9 +319,9 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
 def _reconcile_secret(records: list[ContractVar]) -> list[ContractVar]:
     """Make ``secret`` independent of traversal order for a both-surface var.
 
-    11 real vars are declared on BOTH surfaces (e.g. ``PRINTIFY_API_KEY`` in
-    both ``library/mcp/printify.json`` and ``library/integrations/printify.md``),
-    and this function emits a record per declaration — so without reconciling,
+    A var can be declared on BOTH surfaces (a fleet's own server file and the
+    shipped guide of the same service, or two services that share a key), and
+    this function emits a record per declaration — so without reconciling,
     the same var arrives twice carrying two different answers to "is this a
     credential", and which one a consumer sees is decided by walk order. **A
     required field whose value depends on file traversal order is not a

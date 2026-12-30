@@ -1,6 +1,7 @@
 """Bounded session and heartbeat observations on disposable installations."""
 
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,11 +11,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from claudlobby import directory_observations as directory
+from claudlobby import directory_observations as directory, planned_restart, stop_record
+from claudlobby.__main__ import main as cli
 from claudlobby.active_config import load_active_context
+from claudlobby.config import BotConfig
+from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
-from claudlobby.supervision_inventory import Adapter
+from claudlobby.supervision_inventory import Adapter, InventoryError
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
+from tests.fixtures.fake_provider import endpoints, fake, table  # noqa: F401 - one is a fixture
+from tests.test_session_key import WAITS, claude, start  # noqa: F401 - the last two are fixtures
 from tests.test_status import _land_heartbeats
 
 
@@ -60,6 +66,50 @@ def published(current_runtime, monkeypatch):
     return root, published, native
 
 
+def test_a_bot_claude_refused_reads_signed_out_while_its_session_is_up(published):
+    root, selected, _ = published
+    for bot in ("manager", "worker"):  # the worker's session is absent: down, whatever its record says
+        data = selected.contexts[0].paths.bot_runtime(bot) / "data"
+        data.mkdir(parents=True, exist_ok=True)
+        (data / ".signed-out").write_text("1791578400\n")
+    assert [row["activity"] for row in directory.observe_bots(selected)["items"]] == ["signed_out", "down"]
+
+
+def test_a_bot_stopped_on_purpose_reads_stopped_not_down(published, monkeypatch):
+    _, selected, _ = published
+    monkeypatch.setattr(stop_record, "unit_installed", lambda label: label != "com.example.worker")
+    bots = {bot: selected.contexts[0].paths.bot_runtime(bot) for bot in ("manager", "worker")}
+    for bot_dir in bots.values():  # the manager's session is up, whatever its record says
+        stop_record.write_stop(bot_dir, by="human:operator", reason=None, request_id="r1", now=1791578400)
+
+    def activities():
+        return [row["activity"] for row in directory.observe_bots(selected)["items"]]
+    assert activities() == ["unknown", "stopped"]
+    stop_record.record_path(bots["worker"]).write_text("damaged")
+    assert activities() == ["unknown", "unknown"]
+    stop_record.write_stop(bots["worker"], by="human:operator", reason=None, request_id="r1", now=1791578400)
+    monkeypatch.setattr(stop_record, "unit_installed", lambda label: True)  # started since, and down
+    assert activities() == ["unknown", "down"]
+    monkeypatch.setattr(stop_record, "unit_installed", Mock(side_effect=PermissionError))
+    assert activities() == ["unknown", "unknown"]
+
+
+def test_a_bot_an_update_took_down_reads_restarting_not_down(published, monkeypatch):
+    root, selected, _ = published
+    bots = {bot: selected.contexts[0].paths.bot_runtime(bot) for bot in ("manager", "worker")}
+    for bot_dir in bots.values():  # the manager's session is still up
+        planned_restart.write_marker(bot_dir, request_id="r1", reason="update")
+
+    def activities(phase):
+        (root / "state/update.json").write_text(json.dumps({"request_id": "r1", "phase": phase}))
+        return [row["activity"] for row in directory.observe_bots(selected)["items"]]
+    assert activities("quiesce") == ["unknown", "restarting"]
+    assert activities("done") == ["unknown", "down"], "the update is over and it is not back"
+    monkeypatch.setattr(stop_record, "unit_installed", lambda label: False)
+    stop_record.write_stop(bots["worker"], by="human:operator", reason=None, request_id="r2", now=1791578400)
+    assert activities("quiesce") == ["unknown", "stopped"], "and nobody brings it back"
+
+
 def test_direct_session_observations_survive_missing_plane_and_keep_orphans(published):
     root, selected, native = published
     db_file(root).unlink()
@@ -77,6 +127,123 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
     assert [sorted(a) for f, a in native.calls if f == "svc_inventory_properties"] == [names]
     assert not any(f == "svc_bot_unit_owned_by" for f, _ in native.calls)
     selected.check.assert_called_once_with()
+
+
+def test_a_key_change_gets_every_teams_sessions_and_asks_for_their_processes_each_time(published, monkeypatch):
+    from claudlobby import connector_changes
+
+    root, selected, _ = published
+    asked = []
+    monkeypatch.setattr("claudlobby.directory.published_directory", lambda *_a: selected)
+    monkeypatch.setattr(connector_changes, "_LOOK_S", directory.LOCAL_SECONDS)
+    monkeypatch.setattr(Adapter, "session_process", lambda _self, *of: asked.append(of) or 100 + len(asked))
+    contexts, sessions = connector_changes._sessions(root)
+    assert contexts == selected.contexts
+    assert {who: session for who, (session, _) in sessions.items()} == {
+        ("example", "manager"): "ready", ("example", "worker"): "absent"}
+    process = sessions["example", "manager"][1]
+    assert process() + 1 == process()
+    assert asked[-1][:2] == (selected.contexts[0].paths.bot_runtime("manager"), "com.example.manager")
+    # Each of these questions has time of its own, however long the look before it took.
+    with monkeypatch.context() as later:
+        later.setattr(directory, "monotonic", lambda: monotonic() + 1000)
+        later.setattr(Adapter, "_run", staticmethod(lambda _command, *, timeout, **_: asked.append(timeout) or 7))
+        later.setattr(Adapter, "session_process", lambda self, *_of: self.runner(["tmux"], timeout=30))
+        assert process() == 7 and 0 < asked[-1] <= directory._PROCESS_S
+    # One that cannot be asked is not known, and what cannot be read at all has seen nothing.
+    monkeypatch.setattr(Adapter, "session_process", Mock(side_effect=InventoryError("made up")))
+    assert process() == 0
+    selected.check.side_effect = ValueError("generation changed")
+    assert connector_changes._sessions(root) == ((), {})
+
+
+LINEAR, OLD_KEY, NEW_KEY = "LINEAR_API_KEY", "lin-made-up-old-key-0001", "lin-made-up-new-key-7q9z"
+
+
+@pytest.fixture
+def sessions(published, monkeypatch, claude, start):  # noqa: F811
+    """A Claude for each bot, started with the variables given: real processes of this test's own, and nothing but the
+    supervisor's adapter replaced, which is asked for each bot's session and the process in it."""
+    from claudlobby import connector_changes
+
+    root, _, native = published
+    processes = {}
+
+    def session_process(_self, bot_dir: Path, label: str, tmpdir: str) -> int | None:
+        assert label == f"com.example.{bot_dir.name}" and Path(tmpdir).is_absolute()
+        return processes.get(bot_dir.name)
+
+    monkeypatch.setattr(Adapter, "session_process", session_process)
+    monkeypatch.setattr(connector_changes, "_LOOK_S", directory.LOCAL_SECONDS)
+    (root / ".env").write_text(f"{LINEAR}={NEW_KEY}\n")
+
+    def begins(bot, **variables):
+        native.observations[bot] = "ready"
+        processes[bot] = start(claude, "-c", WAITS, **variables).pid
+    return root, begins
+
+
+NEEDS_A_KEY = pytest.mark.parametrize("current_runtime", [{"worker": "testing], mcp: [linear"}], indirect=True)
+
+
+@NEEDS_A_KEY
+def test_the_listed_keys_are_looked_for_in_the_sessions_of_an_installation(sessions, capsys):
+    root, begins = sessions
+
+    def worker() -> tuple:
+        assert cli(["--root", str(root), "--fleet", "example", "connector", "keys", "list", "--json"]) == 0
+        row, = [row for row in json.loads(capsys.readouterr().out)["data"]["keys"] if row["key"] == LINEAR]
+        assert (row["level"], row["file"]) == ("fleet", str(root / ".env"))
+        bot, = row["bots"]
+        return bot["bot"], bot["runs_with"], bot["restart"]
+
+    assert worker() == ("worker", "not_running", None)
+    begins("worker", **{LINEAR: NEW_KEY})
+    assert worker() == ("worker", "current", None)
+    begins("worker", **{LINEAR: OLD_KEY})
+    assert worker() == ("worker", "another", "claudlobby --fleet example bot restart worker")
+    begins("worker")
+    assert worker()[1] == "none"
+
+
+@NEEDS_A_KEY
+def test_a_key_change_looks_for_the_key_in_the_sessions_of_an_installation(sessions):
+    from claudlobby.connector_changes import NEW, OLD, begin_set
+
+    root, begins = sessions
+    begins("worker", **{LINEAR: OLD_KEY})
+    begins("manager", OTHER=OLD_KEY)
+    (root / ".env").write_text(f"{LINEAR}={OLD_KEY}\n")
+    changes = begin_set(root=root, fleet="example", names=[LINEAR])
+    (change,) = changes.keys
+    change.take(NEW_KEY)
+    changes.look()
+    assert (change.saw("worker").has, change.saw("worker").old_in, change.late("worker")) == (OLD, (LINEAR,), True)
+    assert change.saw("manager").old_in == ("OTHER",)  # a bot that does not use it is looked at too
+    begins("worker", **{LINEAR: NEW_KEY})
+    changes.look()
+    assert (change.saw("worker").has, change.late("worker")) == (NEW, False)
+
+
+@NEEDS_A_KEY
+def test_a_key_of_an_installation_is_tested_and_the_answer_recorded(sessions, fake, monkeypatch, capsys):  # noqa: F811
+    """Only the address of the provider is another one."""
+    from claudlobby import key_checks
+
+    root, _ = sessions
+    plan = key_checks.plan_fleet
+
+    def asks_the_fake(paths, fleet, *, declared=None):
+        return plan(paths, fleet, endpoints=endpoints(fake), table=table(fake), gh=None, declared=declared)
+
+    monkeypatch.setattr(key_checks, "plan_fleet", asks_the_fake)
+    fake.on("GET", "/linear/viewer", body={"ok": True})
+    here = ["--root", str(root), "--fleet", "example", "connector", "keys"]
+    assert cli([*here, "list", "--bot", "worker"]) == 0 and "never tested" in capsys.readouterr().out
+    assert cli([*here, "test", LINEAR]) == 0
+    assert capsys.readouterr().out == f"{LINEAR}\n  From       the team\n  Test       works\n  Used by    worker\n"
+    assert [seen.headers["authorization"] for seen in fake.seen] == [NEW_KEY]
+    assert cli([*here, "list", "--bot", "worker"]) == 0 and "  Last test  works (" in capsys.readouterr().out
 
 
 def test_stopped_socket_needs_quiet_proof_and_changed_generation_refuses(published):
@@ -226,8 +393,8 @@ def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_pat
     _land_heartbeats(tmp_path, "alpha", "lead", ["BUSY"])
     _land_heartbeats(tmp_path, "beta", "LEAD", ["IDLE"])
     selected = SimpleNamespace(contexts=tuple(SimpleNamespace(
-        paths=SimpleNamespace(root=tmp_path),
-        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": SimpleNamespace(name="Lead")}))
+        paths=Paths(root=tmp_path, package=None, fleet_dir=tmp_path / "local" / fleet),
+        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": BotConfig("lead", "Lead", [])}))
         for fleet in ("alpha", "beta")), check=Mock())
     monkeypatch.setattr(directory, "_sessions", lambda *a: {
         ("alpha", "lead"): Mock(result=lambda: ("unknown", False)),

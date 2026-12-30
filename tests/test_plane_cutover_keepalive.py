@@ -26,7 +26,8 @@ from claudlobby.plane.emit_api import emit_batch
 from claudlobby.uptime import compute_metrics, entries_from_plane
 from tests.plane_fixtures import _stdlib_readers
 from tests.conftest import constructed_env
-from tests.test_plane_keepalive_door import CLI, LIB, _replay_pending, _rig, _tick
+from tests.conftest import replay_staged
+from tests.test_plane_keepalive_door import CLI, LIB, _rig, _tick
 
 FLEET = "kfleet"
 TODAY = datetime.now().strftime("%Y-%m-%d")
@@ -43,8 +44,6 @@ def _manifest(root: Path):
     (root / "local" / FLEET).mkdir(parents=True, exist_ok=True)
     (root / "local" / FLEET / "fleet.yaml").write_text(
         f"fleet:\n  name: {FLEET}\n  manager: b1\n  service_prefix: com.k\n  bots:\n    b1:\n      expertise: [software-engineering]\n")
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(LIB)
 
 
 def _cli(root: Path, *args, env=None):
@@ -79,7 +78,7 @@ def _await(root: Path, sql: str, want, *, timeout=30):
     deadline = time.monotonic() + timeout
     while True:
         got = None
-        _replay_pending(root)
+        replay_staged(root)
         if db_path(root).exists():
             try:
                 with connect(db_path(root)) as conn:
@@ -162,7 +161,7 @@ def test_the_vitals_hook_never_falls_back_to_the_cwd(tmp_path, bot_dir, hook_pay
     assert not list(cwd.rglob(".last-tool-call"))
     assert not (bot / "data" / ".last-tool-call").exists()
     # The hook has exited; replay anything it staged, then read once: an emit that slipped through is counted.
-    _replay_pending(tmp_path)
+    replay_staged(tmp_path)
     if db_path(tmp_path).exists():
         with connect(db_path(tmp_path)) as conn:
             assert conn.execute("SELECT COUNT(*) FROM events WHERE event = 'tool_call'").fetchone()[0] == 0

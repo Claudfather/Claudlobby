@@ -1,8 +1,9 @@
 """Dependency-light registration for the first canonical task mutations."""
 
 from importlib import import_module
+import sys
 
-from ..command_result import execute
+from ..command_result import CommandFailure, execute, missing
 
 _DEADLINE_HELP = ("RFC3339 deadline, or 'none' for open-ended; omitted freezes now plus the "
                   "fleet manager's observability.dispatch_deadline (default 86400s, 0 open-ended)")
@@ -17,14 +18,37 @@ _PROGRESS_HELP = ("Record that you are working on the assignment, with what is d
                   "after the move or the new deadline, whichever is later, it reads past_due with or without a "
                   "report. complete, fail and return end the assignment. block does not clear the watch.")
 
+_REVIEW_HELP = ("Posts your review as a signed comment on the pull request, files your reviewed report with its address, and "
+                "sets the commit status \"Team review\" from what claudlobby task reviews then resolves: failure while any "
+                "reviewer's newest verdict asks for changes, success for your approval, and pending when nothing here says "
+                "who opened the pull request. It never gives GitHub's own approval, and a bot can set this status itself, "
+                "the reviewed bot included: only a person's own approval on GitHub is independent. Run again, it finds what "
+                "is already done and does only the rest.")
+
 
 def _dispatch(args):
     module = (".task_permissions" if args.public_command.startswith("task.permission.") else
+              ".task_questions" if args.public_command.startswith("task.question.") else
               ".assignment_delivery" if args.public_command == "assignment.deliver" else
+              ".task_reviews" if args.public_command == "task.review" else
               ".task_recheck" if args.public_command == "task.recheck" else ".task_write")
     return execute(args.public_command,
                    lambda: import_module(module, __package__).dispatch(args),
                    json_output=args.json, request_id=getattr(args, "request_id", None))
+
+
+def _decide(args):
+    """``approve`` and ``decline``: at a terminal a person may leave out what the terminal can show and ask.
+    Anywhere else, and with ``--json``, every value is needed, as for any other command. ``_terminal`` looks for
+    a terminal again; here it comes first, so that the answer is the usage error it always was."""
+    absent = [name for name, value in (("permission_id", args.permission_id), ("--request-id", args.request_id),
+                                       ("--reason", args.reason), ("--scope-sha256", args.scope_sha256)) if value is None]
+    if absent and (args.json or not sys.stdin.isatty()):
+        def refuse():
+            raise CommandFailure("invalid_argument", f"invalid argument: {missing(absent)}",
+                                 hint=f"inspect claudlobby {args.public_command.replace('.', ' ')} --help")
+        return execute(args.public_command, refuse, json_output=args.json)
+    return _dispatch(args)
 
 
 def _route(children, verb, command, help, description=None):
@@ -38,7 +62,8 @@ def _route(children, verb, command, help, description=None):
 
 def add_report_flags(parser):
     parser.add_argument("--percent", type=int, metavar="0..100")
-    parser.add_argument("--pr", metavar="URL")
+    parser.add_argument("--pr", action="append", metavar="URL",
+                        help="The one pull request this report is about; --artifact and --issue may repeat")
     parser.add_argument("--pr-role", choices=("authored", "reviewed"))
     parser.add_argument("--artifact", action="append", default=[], metavar="URL")
     parser.add_argument("--issue", action="append", default=[], metavar="URL")
@@ -48,24 +73,51 @@ def add_report_flags(parser):
 def _register_permissions(task_children):
     parser = task_children.add_parser("permission", help="Request and decide exact task permissions")
     children = parser.add_subparsers(dest="permission_action", required=True)
+    helps = {"list": "List the requests waiting for a decision",
+             "approve": "Say yes to a request, as a person at this computer; the bot that asked is told",
+             "decline": "Say no to a request, as a person at this computer; the bot that asked is told"}
     for verb in ("request", "show", "list", "check", "approve", "decline", "revoke"):
-        child = children.add_parser(verb, **({"help": "List the requests waiting for a decision"} if verb == "list" else {}))
+        asks = verb in {"approve", "decline"}  # at a terminal: shows the request and asks for what is left out
+        child = children.add_parser(verb, **({"help": helps[verb]} if verb in helps else {}),
+                                    **({"description": helps[verb] + ". At a terminal nothing more is needed: it shows "
+                                        "what waits, in full, and asks. Anywhere else every value below is."}
+                                       if asks else {}))
         child.add_argument("--json", action="store_true")
         if verb != "list":
-            child.add_argument("task_id" if verb == "request" else "permission_id")
+            child.add_argument("task_id" if verb == "request" else "permission_id", **({"nargs": "?"} if asks else {}))
         if verb not in {"show", "check", "list"}:
-            child.add_argument("--request-id", required=True, metavar="UUID")
-            child.add_argument("--reason", required=True, metavar="TEXT")
+            child.add_argument("--request-id", required=not asks, metavar="UUID")
+            child.add_argument("--reason", required=not asks, metavar="TEXT")
         if verb in {"request", "check"}:
             child.add_argument("--scope-file", required=True, metavar="JSON")
         if verb in {"approve", "decline", "revoke"}:
-            child.add_argument("--scope-sha256", required=True,
+            child.add_argument("--scope-sha256", required=not asks,
                                help="Exact digest displayed by permission show")
-        child.set_defaults(func=_dispatch, public_command="task.permission." + verb)
+        child.set_defaults(func=_decide if asks else _dispatch, public_command="task.permission." + verb)
+
+
+def _register_questions(task_children):
+    parser = task_children.add_parser("question", help="Read, answer or take back a question a bot asked a person")
+    children = parser.add_subparsers(dest="question_action", required=True)
+    for verb, help in (("show", "Show a question, and its answer if it has one"),
+                       ("answer", "Answer it, as a person at this computer; the bot that asked is told"),
+                       ("withdraw", "Take it back: for the bot that asked, or its team's lead")):
+        child = children.add_parser(verb, help=help)
+        child.add_argument("--json", action="store_true", help="One schema-1 result object")
+        child.add_argument("question_id", metavar="QUESTION_ID", help="The event ID of the question, from fleet inbox")
+        if verb != "show":
+            child.add_argument("--request-id", required=True, metavar="UUID",
+                               help="Caller-retained canonical UUID for this operation")
+        if verb == "answer":
+            words = child.add_mutually_exclusive_group(required=True)
+            words.add_argument("--text", metavar="TEXT", help="The answer, up to 4,000 bytes")
+            words.add_argument("--file", metavar="FILE", help="Read the answer from a UTF-8 file")
+        child.set_defaults(func=_dispatch, public_command="task.question." + verb)
 
 
 def register_task_write_subparsers(task_children, assignment_children):
     _register_permissions(task_children)
+    _register_questions(task_children)
     admitting = _route(task_children, "admit", "task.admit", "Admit unassigned fleet work")
     admitting.add_argument("--title", required=True, metavar="TEXT")
     admitting.add_argument("--body-file", metavar="FILE")
@@ -124,6 +176,24 @@ def register_task_write_subparsers(task_children, assignment_children):
     rechecking.add_argument("--dry-run", action="store_true")
     rechecking.add_argument("--by", metavar="ACTOR", help="Provenance, never caller authority")
 
+    reviewing = _route(task_children, "review", "task.review", "Deliver your verdict on a GitHub pull request, as a bot",
+                       description=_REVIEW_HELP)
+    reviewing.add_argument("repo", metavar="OWNER/REPO")
+    reviewing.add_argument("--pr", required=True, type=int, metavar="N")
+    reviewing.add_argument("--commit", required=True, metavar="FULL_SHA",
+                           help="The commit you reviewed. It must be the pull request's newest")
+    verdict = reviewing.add_mutually_exclusive_group(required=True)
+    verdict.add_argument("--approve", action="store_true")
+    verdict.add_argument("--request-changes", action="store_true")
+    reviewing.add_argument("--body-file", required=True, metavar="FILE",
+                           help="Your findings, as UTF-8 text without a verdict line: the command writes that line")
+    reviewing.add_argument("--assignment", metavar="ASG_ID",
+                           help="The assignment this review is for. Its task stays open, and an approval card and the "
+                                "finished tasks find the verdict there. Without it the report goes to the fleet manager "
+                                "on no task")
+    reviewing.add_argument("--ends-task", action="store_true",
+                           help="Also complete that assignment, which ends its whole task, as assignment complete does")
+
     reassigning = _route(task_children, "reassign", "task.reassign",
                          "Close the current assignment and route its successor")
     reassigning.add_argument("task_id", metavar="TASK_ID")
@@ -143,6 +213,15 @@ def register_task_write_subparsers(task_children, assignment_children):
     content.add_argument("--text", metavar="TEXT", help="Assignment instructions as one argument")
     content.add_argument("--file", metavar="FILE", help="Read assignment instructions from a UTF-8 file")
     delivering.add_argument("--retry-uncertain", action="store_true")
+    from ..task_defaults import WHEN_IDLE_MINUTES, WHEN_IDLE_MOST_MINUTES
+    delivering.add_argument(
+        "--when-idle", nargs="?", type=int, const=WHEN_IDLE_MINUTES, metavar="MINUTES",
+        help="Let the instructions wait until the worker is free and its input box is empty, at most this many minutes "
+             f"(without a number {WHEN_IDLE_MINUTES}, at most {WHEN_IDLE_MOST_MINUTES}) and never past the assignment's "
+             "deadline. The command returns at once. They go in once, behind older messages that wait for the same bot. The "
+             "wait ends when the assignment ends or newer instructions for it are on record, also when the newer ones then "
+             "don't go in. If those that wait do not go in, the framework tries for a day to give you a message that says "
+             "why; it sends none when newer ones took their place.")
 
     rescheduling = _route(assignment_children, "reschedule", "assignment.reschedule",
                           "Move an open assignment's deadline, recorded on the same assignment")

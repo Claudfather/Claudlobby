@@ -27,7 +27,7 @@ from claudlobby.composer import (
     _resolve_skill_grants,
     compose_settings_local,
 )
-from claudlobby.config import BotConfig, FleetConfig, McpEntry, ToolPermissionsConfig
+from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry, ToolPermissionsConfig
 from claudlobby.path_audit import ExternalDecl
 
 
@@ -143,6 +143,15 @@ class TestResolveGuardrailPermissions:
         allow, deny = _resolve_guardrail_permissions(bot, paths)
         assert allow == ["Read"]
         assert deny == ["Bash"]
+
+    def test_the_shipped_monitor_denies_merging_through_every_github_server(self, tmp_path):
+        # #3399, 1a: the App's server (`github-app`) and a plugin's server
+        # merge too, and the deny named only `github`'s tool.
+        _, paths = _setup(tmp_path)
+        _allow, deny = _resolve_guardrail_permissions(_bot(guardrails=["monitor-read-only"]), paths)
+        assert "mcp__github__merge_pull_request" in deny
+        assert "mcp__github-app__merge_pull_request" in deny
+        assert "mcp__plugin_github_github__merge_pull_request" in deny
 
     def test_prose_guardrail_contributes_nothing(self, tmp_path):
         # Snowflake SELECT-only stays prose (grammar can't express it).
@@ -375,7 +384,7 @@ class TestComposeAskAndDenyGrants:
         _write_integration(
             root, "probe-cli", _grants(ask_grants=[self.ASK], deny_grants=[self.DENY])
         )
-        permissions = self._compose(paths, integrations=["probe-cli"])
+        permissions = self._compose(paths, connectors=[ConnectorEntry("probe-cli")])
         assert permissions["ask"] == [self.ASK]
         assert permissions["deny"].count(self.DENY) == 1
         assert self.ASK not in permissions["deny"]
@@ -392,7 +401,7 @@ class TestComposeAskAndDenyGrants:
             ),
         )
         permissions = self._compose(
-            paths, mcp=[McpEntry(name="ledger", instances=["prod", "staging"])]
+            paths, connectors=[ConnectorEntry(name="ledger", instances=["prod", "staging"])]
         )
         # An mcp rule becomes one rule per server instance; any other rule stays as written.
         assert permissions["ask"] == [
@@ -411,7 +420,7 @@ class TestComposeAskAndDenyGrants:
         reads, writes = ["get_entry", "list_entries"], ["delete_entry", "post_entry"]
         contract = {"tools": reads + writes, "read_only_tools": reads}
         mirror = [f"mcp__ledger__{tool}" for tool in reads]
-        server = [McpEntry(name="ledger", instances=["prod"])]
+        server = [ConnectorEntry(name="ledger", instances=["prod"])]
 
         root, paths = _setup(tmp_path / "ask-and-deny")
         _write_mcp_fragment(root, "ledger", contract)
@@ -424,7 +433,7 @@ class TestComposeAskAndDenyGrants:
                 deny_grants=["mcp__ledger__delete_entry"],
             ),
         )
-        permissions = self._compose(paths, mcp=server)
+        permissions = self._compose(paths, connectors=server)
         assert permissions["ask"] == ["mcp__ledger-prod__post_entry"]
         assert "mcp__ledger-prod__delete_entry" in permissions["deny"]
         # The writes are named to ask about and to refuse, and are still not allowed.
@@ -443,7 +452,7 @@ class TestComposeAskAndDenyGrants:
             _grants(tool_grants=[*mirror, "mcp__ledger__post_entry"]),
         )
         with pytest.raises(ValueError, match="post_entry"):
-            self._compose(paths, mcp=server)
+            self._compose(paths, connectors=server)
 
     def test_ask_sits_between_deny_and_allow_and_only_when_a_rule_survives(
         self, tmp_path

@@ -1,11 +1,11 @@
 """Compositor-side defaults for every library entity type (#1168 Phase 1).
 
 A hand-rolled fleet should get a working baseline without going to find it. The
-merge pathway for that already exists and is universal — all 12 entity types
+merge pathway for that already exists and is universal — all 11 entity types
 merge fleet defaults in ``_coerce_bot``. This module is where each type's
 disposition gets decided.
 
-FOUR of the twelve are settled: ``guardrails`` (RESTRICT), and ``protocols``,
+FOUR of the eleven are settled: ``guardrails`` (RESTRICT), and ``protocols``,
 ``skills`` and ``resources`` (INSTRUCT). An entry that was ALREADY COMPOSING
 before it was registered, and changes no composed byte on the default path when
 it is, is the only shape of entry that may land without an A/B on real bots. See ``grandfathered`` on ``Disposition``: an entry that
@@ -412,9 +412,8 @@ REGISTRY: dict[str, Disposition] = {
         ),
     ),
     # --- WIRE ----------------------------------------------------------------
-    "mcp": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
+    "connectors": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
     "tools": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
-    "integrations": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
     "lessons": Disposition(tier=Tier.WIRE, reason=_UNARGUED),
 }
 
@@ -611,3 +610,22 @@ def resolve(entity_type: str, roles: tuple[str, ...] = ()) -> list[str]:
 # asserts over the value the composer actually consumes (F4, binding).
 DEFAULT_GUARDRAILS: list[str] = resolve("guardrails")
 DEFAULT_RESOURCES: list[str] = resolve("resources")
+
+
+#: An expertise file and the one that carries its lead's rules. Not a default: it follows a file the
+#: fleet already lists, so no switch turns it off.
+LEAD_EXPERTISE = {"project-team": "project-team-lead", "specialist-team": "specialist-team-lead"}
+
+
+def with_lead_expertise(expertise: list[str], *, manager: bool) -> list[str]:
+    """A bot's expertise with each listed file's lead rules right after it for the fleet manager, and
+    without them for any other bot, whatever the fleet file lists. So a changed manager takes the
+    rules (and the tool rules in their header) along."""
+    leads = {lead for base, lead in LEAD_EXPERTISE.items() if base in expertise}
+    out: list[str] = []
+    for name in expertise:
+        if name not in leads:
+            out.append(name)
+            if manager and name in LEAD_EXPERTISE:
+                out.append(LEAD_EXPERTISE[name])
+    return out

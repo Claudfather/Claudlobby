@@ -83,6 +83,7 @@ def register_mission(commands):
     mission = commands.add_parser("mission", help="Review and change a team or member mission")
     actions = mission.add_subparsers(dest="action", required=True)
     for action, help_text in (("read", "Read the current authored mission"),
+                              ("history", "Read the current mission and the earlier ones this computer kept"),
                               ("preview", "Preview a new mission and restart scope"),
                               ("recompose", "Apply the reviewed mission"),
                               ("status", "Read the original operation")):
@@ -94,7 +95,9 @@ def register_mission(commands):
             target.add_argument("--bot", dest="target", type="bot:{}".format, metavar="NAME",
                                 help="Select a team member by name")
         if action in ("preview", "recompose"):
-            route.add_argument("--mission", required=True)
+            text = route.add_mutually_exclusive_group(required=True)
+            text.add_argument("--mission")
+            text.add_argument("--earlier", metavar="ID", help="Go back to a mission config mission history lists")
         if action in ("recompose", "status"):
             route.add_argument("--request-id", required=True)
         if action == "recompose":
@@ -137,7 +140,9 @@ def register_release_subparsers(sub, *, stdio_only=False):
     hosts = host.add_subparsers(dest="host_command", required=True)
     if stdio_only:
         return _register_operator_stdio(hosts)
-    listing = hosts.add_parser("list", help="List known hosts offline, optionally scoped to a published fleet")
+    listing = hosts.add_parser(
+        "list", help="List known hosts offline, optionally scoped to a published fleet",
+        description="List hosts offline. A configured route says nothing about approval or reachability.")
     listing.add_argument("--json", action="store_true", help="One schema-1 result object")
     listing.set_defaults(func=lazy(".host_list"), public_command="host.list")
     backup = hosts.add_parser("backup", help="Create, inspect or restore an owner-managed private recovery bundle")
@@ -190,6 +195,47 @@ def register_release_subparsers(sub, *, stdio_only=False):
     tiers.add_argument("--bot", help="Declared bot whose .env tier to include")
     tiers.add_argument("--json", action="store_true", help="One schema-1 result object")
     tiers.set_defaults(func=_dispatch_host_env_cache, public_command="host.env.tiers")
+    usage = hosts.add_parser("usage-reading", help="Write down or show the weekly-limit figure that a person read")
+    readings = usage.add_subparsers(dest="usage_reading_command", required=True)
+    write = readings.add_parser(
+        "record", help="Write down what you read; every manager's full brief shows it with its age",
+        description="Write down how much of the week's limit is used, as you read it. The full brief of every manager "
+                    "on this computer shows it with its age, until you write another or the week is over. The short "
+                    "brief at a bot's start leaves it out. Nobody asks the provider, and no sign-in is read.")
+    write.add_argument("--used", type=int, required=True, metavar="PERCENT",
+                       help="The figure, a whole number from 0 to 100")
+    write.add_argument("--source", required=True, help='Where you read it, for example "usage page"')
+    write.add_argument("--read-at", metavar="TIME",
+                       help="When you read it, with its zone: 2026-01-05T08:31+01:00 (default: now)")
+    write.add_argument("--resets-at", metavar="TIME",
+                       help="When the week starts again (default: the reading counts for 7 days)")
+    write.add_argument("--login", metavar="LABEL",
+                       help="A short label of your own, when this computer uses several logins")
+    show = readings.add_parser("show", help="Show the readings that stand now, with their age")
+    for route, action in ((write, "record"), (show, "show")):
+        route.add_argument("--json", action="store_true", help="One schema-1 result object")
+        route.set_defaults(func=lazy(".host_usage_reading"), public_command=f"host.usage-reading.{action}")
+    holding = hosts.add_parser("hold", help="Hold new heavy runs on this computer for a while, or lift the hold")
+    holds = holding.add_subparsers(dest="hold_command", required=True)
+    held = holds.add_parser(
+        "set", help="Stop new heavy runs until a time; runs under way finish",
+        description="Operator only. While the hold stands, no new heavy run starts that asks this computer's "
+                    "heavy-job slot: a bot with heavy_slot: true, and any `heavy-slot.py run`. A run under way "
+                    "finishes. The hold ends by itself, and a second `set` replaces it.")
+    held.add_argument("--reason", required=True, metavar="TEXT",
+                      help="Why, in one line. `heavy-slot.py status` shows it to you; a refusal does not carry it")
+    held.add_argument("--by", required=True, metavar="NAME", help="Who holds, recorded with the hold")
+    held.add_argument("--minutes", type=int, metavar="N", help="How long it stands, 1 to 1440 (default: 60)")
+    lifted = holds.add_parser("lift", help="Lift the host hold; a render hold is another thing")
+    lifted.add_argument("--by", required=True, metavar="NAME", help="Who lifts it, recorded")
+    for route, action in ((held, "set"), (lifted, "lift")):
+        route.add_argument("--json", action="store_true", help="One schema-1 result object")
+        route.set_defaults(func=lazy(".host_hold"), public_command=f"host.hold.{action}")
+    boots = hosts.add_parser("boots", help="Each start of this computer on record, and how the start before it ended",
+                             description="The hourly health check puts each start of this computer on record once. "
+                                         "This prints them, newest first. It changes nothing.")
+    boots.add_argument("--json", action="store_true", help="One schema-1 result object")
+    boots.set_defaults(func=lazy(".host_boots"), public_command="host.boots")
     cache = hosts.add_parser("cache", help="Prepare host-shared MCP package caches")
     caches = cache.add_subparsers(dest="cache_command", required=True)
     warm = caches.add_parser("warm", help="Pre-download npx and uvx packages used by the fleet")
@@ -204,6 +250,9 @@ def register_release_subparsers(sub, *, stdio_only=False):
         if action == "show":
             route.add_argument("name", help="Packaged host job name, e.g. plane-prune")
         route.set_defaults(func=_dispatch_host_job, public_command=f"host.job.{action}")
+    status = jobs.add_parser("status", help="Which timed jobs ran when planned, and which were missed")
+    status.add_argument("--json", action="store_true", help="One schema-1 result object")
+    status.set_defaults(func=_dispatch_host_job, public_command="host.job.status")
     run = jobs.add_parser("run", help="Request one selected, enabled host timer job")
     run.add_argument("name", help="Packaged host timer job name")
     run.add_argument("--json", action="store_true", help="One schema-1 result object")
@@ -215,7 +264,7 @@ def register_release_subparsers(sub, *, stdio_only=False):
     reconcile.add_argument("--json", action="store_true", help="One schema-1 result object")
     reconcile.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.reconcile")
     check = credential_actions.add_parser(
-        "check", help="Run the selected fleet's credential probe and transition alerts once")
+        "check", help="Test every key the selected fleet's bots need, record the answers and send what they call for")
     check.add_argument("--json", action="store_true", help="One schema-1 result object")
     check.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.check")
     channels = hosts.add_parser("channels", help="Inspect or explicitly approve managed channel plugins")
@@ -247,18 +296,29 @@ def register_release_subparsers(sub, *, stdio_only=False):
     siblings.add_argument("--dry-run", action="store_true", help="Report without a checkout merge or notices")
     siblings.add_argument("--json", action="store_true", help="One schema-1 result object")
     siblings.set_defaults(func=_dispatch_host_update, public_command="host.update.siblings")
+    history = _route(updates, "history", "host.update.history",
+                     "List the versions of Claudlobby that were on this computer, and when")
+    history.add_argument("--as-of", metavar="TIME",
+                         help="Only the version that was there at TIME, which needs its zone "
+                              "(2026-12-23T00:00:00+01:00), has passed and is not before the record's start")
+    history.set_defaults(func=lazy(".host_update_history"))
     doctor = _route(hosts, "doctor", "host.doctor", "Diagnose configured fleets on this host")
     doctor.set_defaults(func=_dispatch_doctor)
     doctor.add_argument("--switches", action="store_true", help="Only show resolved opt-in/out switches")
     doctor.add_argument("--markdown", action="store_true", help="With --switches, render documentation tables")
     doctor.add_argument("--no-delivery", dest="delivery", action="store_false", default=True,
                         help="Skip repository delivery probes, reporting that evidence as unchecked")
+    doctor.add_argument("--live", action="store_true",
+                        help="Test each key the fleet declares with its provider now, naming the "
+                             "addresses first; without it doctor reads the last recorded key check "
+                             "and contacts no provider to test one")
     _route(hosts, "releases", "host.releases", "Verify installed releases and report selection")
     status = _route(hosts, "status", "host.status", "Inspect recorded state and passive cold-host prerequisites; no setup effects")
     status.set_defaults(func=_dispatch_host)
     config = sub.add_parser("config", help="Stage and inspect configuration proposals")
     configs = config.add_subparsers(dest="config_command", required=True)
     register_mission(configs)
+    _route(configs, "apply", "config.apply", "Review and apply settings on this computer without changing software")
     bots = _route(configs, "bots", "config.bots", "List authored bots in the selected fleet or seed")
     bots.set_defaults(func=lazy(".orientation"))
     explain = configs.add_parser("explain", help="Explain environment tiers or supported fleet/bot scalar sources without values")
@@ -283,7 +343,7 @@ def register_release_subparsers(sub, *, stdio_only=False):
                       help="Pending Git render fingerprint; omit for committed output drift")
     diff.add_argument("--bot", metavar="BOT", help="Limit current drift to one declared bot")
 
-    migration = sub.add_parser("migration", help="Inspect migration evidence, convert memory or lessons, or migrate workstreams")
+    migration = sub.add_parser("migration", help="Inspect migration evidence or migrate workstreams")
     migrations = migration.add_subparsers(dest="migration_command", required=True)
     status = _route(migrations, "status", "migration.status", "Actual SQL version and recorded activation evidence")
     status.add_argument("--activation", metavar="ID", help="Inspect one named host activation")

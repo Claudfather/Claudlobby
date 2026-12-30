@@ -8,6 +8,7 @@ clears an unfinalized addition, and a finalized one is dispatched by its request
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -16,11 +17,18 @@ from pathlib import Path
 import pytest
 
 from claudlobby import git_update as updater
+from claudlobby.activation_identity import ActivationRefusal
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import AdditionLapsed, NotContinuable, UpdateError, UpdateStore, read_update
-from tests.no_team_start import Case
+from tests.no_team_start import Case, nobody_reads
 
 GOAL = "Build a small page that lists my reading"
+
+
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # The new team's registry scan runs at publication, as a first install's does.
+    monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
 
 
 def _computer(tmp_path, monkeypatch, *, owner=None):
@@ -28,9 +36,7 @@ def _computer(tmp_path, monkeypatch, *, owner=None):
     home = tmp_path / "home"
     (home / "project").mkdir(parents=True)
     (home / "account").mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    # The new team's registry scan runs at publication, as a first install's does.
-    monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
+    _home(tmp_path, monkeypatch)
     case = Case(tmp_path, monkeypatch, owner=owner)
     case.start()
     return case
@@ -53,6 +59,7 @@ def _settings(case):
 def _start(case, files=None, **kwargs):
     kwargs.setdefault("previous_config", read_current_config(case.root, installation=case.installation)["fingerprint"])
     kwargs.setdefault("settings", _settings(case))
+    kwargs.setdefault("package", case.package(updater._head(case.installation)))
     return updater.start_addition(case.installation, files=files or _team(case), **kwargs)
 
 
@@ -80,6 +87,17 @@ def _stopped(case, monkeypatch, step=None, instead=None, **kwargs):
 def _local(case):
     local = case.root / "local"
     return sorted(str(path.relative_to(local)) for path in local.rglob("*")) if local.exists() else []
+
+
+def _last_update_stands(case):
+    """After a refusal, the finished update from before the start is the one on record again."""
+    record = read_update(case.installation)
+    return record["phase"] == "done" and "addition_scope" not in record and not list(
+        (case.root / "state").glob("update-before-*"))
+
+
+def _nothing_pending(case):
+    return updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending" and _last_update_stands(case)
 
 
 def _updates_again(case):
@@ -133,8 +151,8 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     bots = {f"com.claudlobby.web-app.{bot}.service" for bot in ("lead", "engineer", "reviewer")}
     assert bots <= set(result["consumers"]) and all(case.native.states[key].endswith(" active") for key in bots)
     assert len(after["units"]) > len(before["units"])
-    # A second addition is refused: the addition is the first team only.
-    with pytest.raises(UpdateError, match="first team"):
+    # The same team under another folder is refused, and nothing of it stays.
+    with pytest.raises((UpdateError, ValueError), match="requested fleet|must be unique"):
         _start(case, {str(case.root / "local/other/fleet.yaml"): content})
     assert not (case.root / "local/other").exists()
 
@@ -173,10 +191,10 @@ def test_a_start_whose_plan_lapsed_starts_nothing(tmp_path, monkeypatch, capsys)
         _start(case, previous_config="0" * 64)
     assert read_update(case.installation) == finished and _local(case) == []
     # The host settings file the render reads itself must be the one the plan read, and the addition
-    # is cleared. Its record had replaced the start's finished one, so no operation is left.
+    # is cleared. The start's finished record, which its own had replaced, stands again.
     with pytest.raises(AdditionLapsed, match="setting"):
         _start(case, settings="0" * 64)
-    assert read_update(case.installation) is None and _local(case) == []
+    assert _last_update_stands(case) and _local(case) == []
     assert not (case.root / "state/update-work/render").exists() and len(case.dispatches) == 1
     _updates_again(case)
     # A team file whose bytes are not the approved ones (torn, or changed under the start) renders
@@ -189,7 +207,7 @@ def test_a_start_whose_plan_lapsed_starts_nothing(tmp_path, monkeypatch, capsys)
             _start(case, recorded=lambda record: seen.append(record["request_id"]))
     aside = updater.set_aside_path(case.root / "local/web-app/fleet.yaml", seen[0])
     assert _local(case) == ["web-app", str(aside.relative_to(case.root / "local"))]
-    assert read_update(case.installation) is None
+    assert _last_update_stands(case)
     assert f"a changed team file was kept at {aside}" in capsys.readouterr().err
 
 
@@ -239,7 +257,7 @@ def test_a_start_stopped_before_its_consent_is_frozen_is_cleared_by_the_next_ent
         record = _stopped(case, monkeypatch, {"file": "_write_team_file", "render": "prepare_candidate_render"}[step])
     assert updater.unfinalized_addition(record) and len(case.dispatches) == 1
     assert bool(record.get("candidate_render")) == (step in ("render", "torn checkout"))
-    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert _nothing_pending(case)
     assert _local(case) == [] and len(case.dispatches) == 1
     assert not (case.root / f"state/update-work/candidate-{record['request_id']}").exists()
     _updates_again(case)
@@ -274,20 +292,22 @@ def test_a_team_file_that_appears_under_a_start_is_never_overwritten(tmp_path, m
         _start(case, recorded=appears)
     aside = updater.set_aside_path(path, seen[0])
     assert not path.exists() and aside.read_bytes() == b"fleet: {name: mine}\n"
-    assert read_update(case.installation) is None
+    assert _last_update_stands(case)
 
 
-def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_deleted(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("read", [True, False], ids=["told", "nobody reads"])
+def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_deleted(tmp_path, monkeypatch, capsys, read):
     case = _computer(tmp_path, monkeypatch)
     request_id = _stopped(case, monkeypatch, "_write_team_file")["request_id"]
     path = case.root / "local/web-app/fleet.yaml"
     edited = path.read_bytes() + b"# my own line\n"
     path.write_bytes(edited)
-    done = case.update(case.add_target())
+    with nullcontext() if read else nobody_reads():
+        done = case.update(case.add_target())
     assert done["phase"] == "done" and done["health_errors"] == {}
     aside = updater.set_aside_path(path, request_id)
     assert not path.exists() and aside.read_bytes() == edited
-    assert f"a changed team file was kept at {aside}" in capsys.readouterr().err
+    assert (f"a changed team file was kept at {aside}" in capsys.readouterr().err) is read
     assert read_current_config(case.root, installation=case.installation)["fleets"] == {}
 
 
@@ -336,3 +356,41 @@ def test_an_addition_refuses_a_pending_update_or_an_existing_team_file(tmp_path,
     with pytest.raises(UpdateError, match="already exists"):
         _start(case)
     assert path.read_bytes() == b"fleet: {}\n" and read_update(case.installation)["phase"] == "done"
+
+
+@pytest.mark.parametrize("at", ["dispatched", "stopped"])
+def test_a_scan_switched_off_after_the_approval_never_strands_the_first_team(tmp_path, monkeypatch, at):
+    """PLANE_EMIT_ENABLED=0 refuses the start before its approval, and is the next update's after it (#3401)."""
+    case = _computer(tmp_path, monkeypatch)
+    finished = read_update(case.installation)["request_id"]
+    level = case.root / ".env"
+    level.write_text("export PLANE_EMIT_ENABLED=0\n")
+    with pytest.raises(ActivationRefusal, match="remove that line, then add the team again$"):
+        _start(case)
+    assert read_update(case.installation)["request_id"] == finished and not (case.root / "local/web-app").exists()
+    level.unlink()
+    _start(case)
+    if at == "dispatched":
+        level.write_text("export PLANE_EMIT_ENABLED=0\n")
+    else:
+        monkeypatch.setattr(updater, "_application_stage", lambda store, stage, **kwargs: (
+            level.write_text("export PLANE_EMIT_ENABLED=0\n") if stage == "publish" else None,
+            case.stage(store, stage, **kwargs))[1])
+    done = case.run_job()
+    assert (done["phase"], done["health_errors"]) == ("done", {}) and level.exists()
+    assert read_current_config(case.root, installation=case.installation)["identities"]["fleets"]["web-app"]
+
+
+def test_an_addition_of_the_older_version_that_stopped_is_cleared_whatever_its_env_file_says(tmp_path, monkeypatch):
+    """Its render lists the `.env` files; clearing it asks nothing of them, and the next start goes through."""
+    from tests.test_update_operation import _as_the_older_version
+    case = _computer(tmp_path, monkeypatch)
+    level = case.root / ".env"
+    level.write_text("export PLANE_PRUNE_ENABLED=1\n")
+    with monkeypatch.context() as patch:
+        _as_the_older_version(patch, level)
+        record = _stopped(case, monkeypatch, "prepare_candidate_render")
+    assert updater.unfinalized_addition(record) and record["candidate_render"]
+    level.write_text("export PLANE_PRUNE_ENABLED=0\n")
+    _updates_again(case)
+    _boots_again(case)

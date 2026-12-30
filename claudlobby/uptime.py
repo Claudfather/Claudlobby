@@ -39,6 +39,20 @@ _MAX_INTERVAL_SECS = 600
 _UP_STATES = frozenset({"BUSY", "IDLE", "UNKNOWN", "SKIP", "HELD", "LIMIT"})
 
 
+def _pause_union(pauses, cutoff, now):
+    """Disjoint half-open intervals intersecting this window."""
+    spans = []
+    for start, end in sorted(pauses):
+        start, end = max(start, cutoff), min(end, now)
+        if start >= end:
+            continue
+        if spans and start <= spans[-1][1]:
+            previous, stop = spans.pop()
+            start, end = previous, max(stop, end)
+        spans.append((start, end))
+    return spans
+
+
 def _restart_episodes(entries: list[tuple[datetime, str]]) -> list[tuple[datetime, bool]]:
     """``[(start, seen_up)]`` for each restart episode in time-ordered *entries*.
 
@@ -80,6 +94,8 @@ def compute_metrics(
     entries: list[tuple[datetime, str]],
     window: timedelta,
     now: datetime | None = None,
+    *,
+    update_pauses=(),
 ) -> dict:
     """Compute uptime metrics for a time window.
 
@@ -94,6 +110,8 @@ def compute_metrics(
                           UNKNOWN/SKIP/HELD/LIMIT); None when nothing was observed
         observed_pct    - % of the window observed
         observed_seconds - seconds observed, up or down
+        update_overlap_seconds - unobserved seconds overlapping verified pauses
+                          of the current update, None without evidence in the window
         restart_count   - restart episodes in window the bot was seen up just
                           before (see ``_restart_episodes``)
         restarts_after_silence - episodes in window that followed over
@@ -127,6 +145,11 @@ def compute_metrics(
     down_secs = 0.0
 
     samples = [(ts, state) for ts, state in windowed if state != "RESTART"]
+    pauses = _pause_union(update_pauses, cutoff, now)
+    overlap = sum((end - start for start, end in pauses), timedelta())
+    if pauses:
+        # A sample earlier than this cannot reach even the first pause.
+        earliest = pauses[0][0] - timedelta(seconds=_MAX_INTERVAL_SECS)
     for i, (ts, state) in enumerate(samples):
         if i + 1 < len(samples):
             duration = (samples[i + 1][0] - ts).total_seconds()
@@ -143,6 +166,16 @@ def compute_metrics(
             unknown_secs += duration
         elif state == "DOWN":
             down_secs += duration
+        else:
+            continue
+
+        # Subtract the very intervals credited above. A restart is not
+        # a sample and the uncredited tail past the cap stays a gap.
+        if pauses and duration and earliest < ts < pauses[-1][1]:
+            stop = ts + timedelta(seconds=duration)
+            for start, end in pauses:
+                if ts < end and stop > start:
+                    overlap -= min(stop, end) - max(ts, start)
 
     up_secs = busy_secs + idle_secs + unknown_secs
     observed_secs = up_secs + down_secs
@@ -166,6 +199,7 @@ def compute_metrics(
         "uptime_pct": uptime_pct,
         "observed_pct": observed_pct,
         "observed_seconds": round(observed_secs),
+        "update_overlap_seconds": int(overlap.total_seconds()) if pauses else None,
         "restart_count": sum(1 for start in counted if start >= cutoff),
         "restarts_after_silence": sum(1 for start, seen_up in episodes if not seen_up and start >= cutoff),
         "restart_events": sum(1 for _, state in windowed if state == "RESTART"),
@@ -179,12 +213,13 @@ def compute_metrics(
     }
 
 
-def entries_from_plane(pr, conn, fleet: str, bot: str, since_iso: str) -> list[tuple[datetime, str]]:
+def entries_from_plane(pr, conn, fleet: str, bot: str, since_iso: str, restarts=None) -> list[tuple[datetime, str]]:
     """The (timestamp, state) entries `compute_metrics` consumes, from the
     plane's keepalive entries — the heartbeat samples, the dead-session fact
-    (DOWN), the restart transitions. The only provider (F18 closure R2b)."""
+    (DOWN), the restart transitions. The only provider (F18 closure R2b).
+    *restarts*: the fleet's, from `keepalive_restarts` with the same start."""
     out: list[tuple[datetime, str]] = []
-    for at, state in pr.keepalive_entries(conn, fleet, bot, since_iso):
+    for at, state in pr.keepalive_entries(conn, fleet, bot, since_iso, restarts):
         try:
             ts = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
         except ValueError:
@@ -202,6 +237,7 @@ def aggregate_fleet(
     bot_dirs: list[Path] | None = None,
     *,
     entries_for,
+    update_pauses=None,
 ) -> dict:
     """Aggregate metrics for all bots (or one) in a fleet's runtime dir.
 
@@ -241,7 +277,8 @@ def aggregate_fleet(
         entries = entries_for(bot_dir)
         results[bot_name] = {}
         for w in windows:
-            results[bot_name][w] = compute_metrics(entries, WINDOWS[w], now=now)
+            results[bot_name][w] = compute_metrics(entries, WINDOWS[w], now=now,
+                                                   update_pauses=(update_pauses or {}).get(bot_name, ()))
 
     return results
 

@@ -11,15 +11,18 @@ a registry nobody renders is the same opacity in a tidier shape.
 
 from __future__ import annotations
 
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
 from textwrap import dedent
 
 import pytest
+import yaml
 
 from claudlobby import switches as sw
 from claudlobby.config import load_fleet
+from tests.conftest import constructed_env
 from tests.package_fixtures import source_package, git_package
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401 — committed configuration for CLI doors
 from claudlobby.paths import Paths
@@ -40,11 +43,6 @@ _FLEET = """\
 def _root(tmp_path: Path, env: str | None = None) -> Path:
     root = tmp_path / "r"
     root.mkdir(parents=True, exist_ok=True)
-    # The REAL resolver, not a stub: the whole reason env_tiers shells out is
-    # that a Python copy of the cascade drifts from the runtime (#1226), and a
-    # test that stubs it certifies the copy instead of the contract.
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     (root / "fleet.yaml").write_text(dedent(_FLEET))
     if env is not None:
         (root / ".env").write_text(env)
@@ -131,14 +129,6 @@ def test_exactly_the_categories_that_ship_off():
                       # pages a human with no rate guard beyond the debounce
                       # — outbound-to-people-at-scale's risk, not its volume
                       "worker-unassigned",
-                      # DELETES DATA — the original category, and the sharper
-                      # version of it: unlike the sample lane beside it, this
-                      # one could delete a RECORD. `selfstart-snapshot.sh`'s
-                      # boot gate fails closed on an unreachable receipt read
-                      # but reads an ABSENT receipt as a certain no-receipt,
-                      # so a wrongly-pruned type breaks a boot-integrity gate
-                      # without touching it. Hence an allowlist, and hence off.
-                      "plane-prune-system-events",
                       # standing per-session cost pending the #1102 R3
                       # ratification — an unratified spend, not a new category
                       "boot-brief",
@@ -166,15 +156,6 @@ def test_exactly_the_categories_that_ship_off():
                       # per-bot key is the operator's canary choice. It
                       # only ever narrows what a bot's own tools may touch.
                       "shared-config-isolation",
-                      # #1604, the same arrival category as the isolation rules
-                      # above and argued the same way: a composed .mcp.json is
-                      # read at SESSION START, so it waits for a restart, but
-                      # restarts happen with nobody choosing them (keepalive,
-                      # context restarts). Selected activation and the manifest
-                      # let one bot go first. Nothing from the four list: it
-                      # deletes nothing, spends nothing, sends nothing, and the
-                      # install it arms writes only under state/mcp.
-                      "mcp-direct-launch",
                       # #1686, the same arrival category again: a composed hook
                       # reaches every bot the nightly generate composes it for,
                       # with nobody choosing which goes first, and this one
@@ -207,7 +188,7 @@ def test_manager_checkin_states_its_money_category():
     row = sw.by_key("manager-checkin")
     assert row.polarity == sw.OPT_IN
     assert row.why_opt_in.strip()
-    assert "one manager turn per idle beat" in row.why_opt_in
+    assert "a manager turn for each /checkin sent" in row.why_opt_in
     # `what` now NAMES the leaf-manager condition, not just "an idle manager
     # the compose equipped" — the equipment is no longer something a fleet
     # had to hand-declare to get.
@@ -267,11 +248,11 @@ def test_the_shipped_tier_agrees_with_the_registry():
     estate's recurring defect is two spellings drifting (#892/#1143). Pinned
     together so a future `enroll: false` in the yaml with no registry row — or
     the reverse — fails here rather than on a host."""
-    from claudlobby.config import load_host_jobs
+    from claudlobby.config import load_all_host_jobs
 
     from claudlobby.config import _load_system_defaults
 
-    host = load_host_jobs()
+    host = load_all_host_jobs()
     fleet_jobs = (_load_system_defaults().get("defaults") or {}).get("jobs") or {}
     checked = 0
     for s in sw.SWITCHES:
@@ -384,6 +365,112 @@ def test_an_armed_opt_in_names_what_armed_it(tmp_path):
         assert "1 opt-in (1 on, 0 off, 0 unknown)" in rendered
 
 
+_RESUME = "KEEPALIVE_LIMIT_RESUME_ENABLED"
+
+
+@pytest.mark.parametrize("own, shared, armed", [
+    ({}, None, []), ({"a": "1"}, None, ["a"]), ({"a": "1", "b": "0"}, None, ["a"]), ({"a": "1", "b": "1"}, None, ["a", "b"]),
+    ({}, "1", []), ({"a": "1"}, "0", ["a"]), ({"a": "0"}, "1", []), ({"a": ""}, "1", [])])
+def test_the_resume_switch_names_the_bots_that_have_it(tmp_path, own, shared, armed):
+    """#4153: keepalive reads a bot's bot.conf and no .env level, so the row says what the composed files say."""
+    from claudlobby.composer import compose_bot_conf
+
+    bots = {name: {"expertise": ["software-engineering"],
+                   "env": {"UNRELATED": "not-for-the-table", **({_RESUME: own[name]} if name in own else {})}}
+            for name in ("a", "b")}
+    (tmp_path / "fleet.yaml").write_text(yaml.safe_dump(
+        {"fleet": {"name": "sw-fleet", "service_prefix": "com.sw", "manager": "a", "bots": bots}}))
+    if shared is not None:
+        (tmp_path / ".env").write_text(f"{_RESUME}={shared}\n")
+    fleet, _ = load_fleet(tmp_path / "fleet.yaml")
+    paths = Paths(root=tmp_path, fleet_dir=tmp_path, package=source_package())
+    st = _state(sw.resolve(paths, fleet), "keepalive-limit-resume")
+    composed = [b.bot_id for b in fleet.bots.values()
+                if f"export {_RESUME}=1" in compose_bot_conf(b, fleet, paths).replace("'", "").splitlines()]
+    assert list(st.bots) == list(st.as_dict()["bots"]) == armed == composed
+    assert st.on is bool(armed) and not st.unknown
+    text = sw.format_table([st])
+    if armed:
+        assert f"{len(armed)} of 2 bot(s): {', '.join(armed)}" in text, text
+    else:
+        assert "off (opt-in)" in text
+    assert ("reaches no bot" in text) is (shared is not None)
+    assert "not-for-the-table" not in text + str(st.as_dict())
+
+
+def test_the_resume_switch_without_a_team_is_unknown_and_without_the_levels_is_not(tmp_path, monkeypatch):
+    import claudlobby.env_tiers as et
+
+    root = _root(tmp_path)
+    st = _state(sw.resolve(Paths(root=root, fleet_dir=root, package=source_package()), None), "keepalive-limit-resume")
+    assert st.unknown and st.unknown_reason == "no-fleet" and st.bots == ()
+
+    def boom(*a, **k):
+        raise et.ResolverUnavailable("no resolver")
+
+    monkeypatch.setattr(et, "read_tiers", boom)
+    assert not _state(_resolve(tmp_path), "keepalive-limit-resume").unknown, "it reads no .env level"
+
+
+_STAMP = "BOOT_CAPTURE_ENABLED"
+
+
+@pytest.mark.parametrize("own, shared, bot_env, armed", [
+    (None, None, None, []), ("1", None, None, ["a"]), (None, "1", None, ["a", "b"]), ("1", "0", None, []),
+    ("0", "1", None, ["a", "b"]), ("1", "", None, []), ("0", None, "1", ["a"]), (None, "1", "0", ["b"])])
+def test_the_boot_stamp_names_the_bots_that_have_it(tmp_path, own, shared, bot_env, armed):
+    """#4153: a start loads bot.conf and then the .env levels, so a level wins. The script's own functions say the same."""
+    bots = {name: {"expertise": ["software-engineering"], "env": {_STAMP: own} if name == "a" and own else {}}
+            for name in ("a", "b")}
+    (tmp_path / "fleet.yaml").write_text(yaml.safe_dump(
+        {"fleet": {"name": "sw-fleet", "service_prefix": "com.sw", "manager": "a", "bots": bots}}))
+    if shared is not None:
+        (tmp_path / ".env").write_text(f"{_STAMP}={shared}\n")
+    fleet, _ = load_fleet(tmp_path / "fleet.yaml")
+    paths = Paths(root=tmp_path, fleet_dir=tmp_path, package=source_package())
+    stamped = []
+    for name in ("a", "b"):
+        folder = paths.bot_runtime(name)
+        folder.mkdir(parents=True)
+        lines = [f"export CLAUDLOBBY_ROOT='{tmp_path}'", f"export FLEET_ROOT='{tmp_path}'", "export FLEET_NAME=sw-fleet",
+                 f"export BOT_DIR='{folder}'"]
+        if name == "a" and own:
+            lines.append(f"export {_STAMP}={own}")
+        (folder / "bot.conf").write_text("\n".join(lines) + "\n")
+        if name == "a" and bot_env is not None:
+            (folder / ".env").write_text(f"{_STAMP}={bot_env}\n")
+        subprocess.run(["bash", "-c", '. "$1/lib-common.sh"; load_bot_conf "$2"; source_env_tiered;'
+                        ' inject_stamp "$2" startup sending', "_", str(paths.lib), str(folder)],
+                       check=True, capture_output=True, env=constructed_env())
+        if (folder / "data" / ".inject").exists():
+            stamped.append(name)
+    st = _state(sw.resolve(paths, fleet), "boot-capture-stamp")
+    assert list(st.bots) == armed == stamped
+    assert st.on is bool(armed) and not st.unknown
+    text = sw.format_table([st])
+    assert (f"{len(armed)} of 2 bot(s): {', '.join(armed)}" if armed else "off (opt-in)") in text
+    decided = "a, b" if shared is not None else "a" if bot_env is not None else ""
+    assert (f"a .env sets {_STAMP} for {decided}, and a .env wins" in text) is bool(decided)
+
+
+@pytest.mark.parametrize("only_the_bots_own", [False, True])
+def test_the_boot_stamp_is_unknown_when_the_levels_cannot_be_read(tmp_path, monkeypatch, only_the_bots_own):
+    import claudlobby.env_tiers as et
+
+    real = et.read_tiers
+
+    def read(paths, bot_name=None, **kw):
+        if only_the_bots_own and bot_name is None:
+            return real(paths, **kw)
+        raise et.ResolverUnavailable("no resolver")
+
+    monkeypatch.setattr(et, "read_tiers", read)
+    rows = _resolve(tmp_path)
+    st = _state(rows, "boot-capture-stamp")
+    assert st.unknown and st.unknown_reason == "resolver" and st.bots == ()
+    assert not _state(rows, "keepalive-limit-resume").unknown
+
+
 def test_an_unreachable_resolver_says_so_rather_than_guessing(tmp_path,
                                                              monkeypatch):
     """Unreachable is not empty (source_state's rule). A table that quietly
@@ -426,6 +513,15 @@ def test_the_table_leads_with_the_opt_ins(tmp_path):
             assert s.why_opt_in in text
 
 
+def test_the_table_says_that_a_fleet_jobs_on_is_its_setting(tmp_path):
+    job = _state(_resolve(tmp_path), "task-recheck")
+    assert "removed by hand" in sw.format_table([job])
+    assert "removed by hand" not in sw.format_table([_state(_resolve(tmp_path, "TASK_RECHECK_ENABLED=0\n"), job.switch.key)])
+    # The sweep has no enroll of its own.
+    sweep = sw.SwitchState(switch=next(s for s in sw.SWITCHES if s.key == "code-audit-sweep"), on=True, source="fleet.yaml")
+    assert "removed by hand" not in sw.format_table([sweep])
+
+
 def _cli(root: Path, *argv):
     return subprocess.run(
         [sys.executable, "-m", "claudlobby", "--root", str(root), *argv],
@@ -466,8 +562,8 @@ def test_doctor_switches_prints_the_table_alone(current_runtime, capsys, tmp_pat
     # ...and ONLY the table: the shell setup doors call this, and a health
     # command's service probes / credential curls have no business in a
     # setup summary.
-    # The npx-cache RUNG is the probe this guards against. Its name, not the
-    # word: the table itself now names npx (mcp-direct-launch, #1604).
+    # The npx-cache RUNG is the probe this guards against: its name, not
+    # the word npx, which a switch row may name.
     assert "npx-cache" not in r.stdout and "=== claudlobby host doctor ===" not in r.stdout
     import json
     structured = _cli_current(capsys, root, "host", "doctor", "--switches", "--json")
@@ -508,6 +604,83 @@ def test_status_header_names_a_disabled_reaction(tmp_path):
 # ---------------------------------------------------------------------------
 # the composed side
 # ---------------------------------------------------------------------------
+
+
+def _switch_command(root, *argv, **env):
+    result = subprocess.run(argv, cwd=root, env=constructed_env(CLAUDLOBBY_ROOT=root, **env),
+                            text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result
+
+
+def _generate_switch_fleet(tmp_path, *, tier="", telegram=False, chat=False):
+    fleet = yaml.safe_load(_FLEET)["fleet"]
+    if telegram:
+        fleet["bots"]["worker"]["telegram"] = {"token_env": "TELEGRAM_BOT_TOKEN"}
+    if chat:
+        fleet["telegram_group_chat_id"] = "-1001234567890"
+    root = tmp_path / fleet["name"]
+    root.mkdir()
+    (root / ".claudlobby-harness-root").write_text(str(root.resolve()))
+    (root / "fleet.yaml").write_text(yaml.safe_dump({"fleet": fleet}))
+    if tier:
+        (root / ".env").write_text(tier)
+    result = _switch_command(root, sys.executable, REPO / "harness/compose.py", "--root", root)
+    assert (root / "runtime/bots/worker/bot.conf").is_file()
+    return root, result.stdout + result.stderr
+
+
+def _check_plane_services(out):
+    names = {p.name for p in out.iterdir() if p.is_file()}
+    for job in ("plane-daemon", "plane-view"):
+        assert f"claudlobby-{job}.service" in names
+        assert f"claudlobby-{job}.plist" in names
+        assert f"claudlobby-{job}.timer" not in names   # resident, not timed
+    for job in ("plane-expire", "plane-prune", "plane-host-probe"):
+        assert f"claudlobby-{job}.timer" in names
+
+
+@pytest.mark.harness
+def test_generated_fleet_switch_defaults_and_doctor(tmp_path):
+    root, log = _generate_switch_fleet(tmp_path)
+    assert "[alert-pane-only]" not in log  # #2654, no Telegram configured
+    assert "PLANE_EMIT_DISABLED" not in (root / "runtime/bots/worker/bot.conf").read_text()
+    timers = root / "runtime/fleet/timers"
+    assert (timers / "com.sw.task-recheck.timer").is_file()
+    assert "com.sw.task-recheck" not in (timers / "DORMANT").read_text().splitlines()
+    assert "TASK_RECHECK_ENABLED" not in (timers / "com.sw.task-recheck.service").read_text()
+    host = root / "runtime/_host/timers"
+    assert not list(host.glob("claudlobby-update-siblings.*"))
+    assert not (host / "DORMANT").exists()
+    _check_plane_services(host)
+
+    prepared = _switch_command(root, sys.executable, REPO / "harness/compose.py",
+                               "--root", root, "--fleet", root.name, "--prepare-runtime")
+    doctor = _switch_command(root, prepared.stdout.strip(), "--root", root, "host", "doctor", "--switches")
+    for text in ("update-siblings", "claudna-harvest", "code-audit-sweep", "bots.<bot>.claudna.harvest: true"):
+        assert text in doctor.stdout
+
+
+@pytest.mark.harness
+def test_generated_recheck_switch_reaches_both_units_and_skips_loudly(tmp_path, test_cli):
+    root, _ = _generate_switch_fleet(tmp_path, tier="TASK_RECHECK_ENABLED=0\n")
+    timers = root / "runtime/fleet/timers"
+    unit = (timers / "com.sw.task-recheck.service").read_text()
+    assert "Environment=TASK_RECHECK_ENABLED=0" in unit.splitlines()
+    plist = plistlib.loads((timers / "com.sw.task-recheck.plist").read_bytes())
+    flag = plist["EnvironmentVariables"]["TASK_RECHECK_ENABLED"]
+    assert flag == "0"
+    tick = _switch_command(root, test_cli, "--root", root, "_task-recheck-tick", root.name,
+                           TASK_RECHECK_ENABLED=flag, PATH="/usr/bin:/bin")
+    for text in ("task-recheck: OFF here", "TASK_RECHECK_ENABLED=0", "no re-check will be sent"):
+        assert text in tick.stdout
+
+
+@pytest.mark.harness
+@pytest.mark.parametrize("chat", [False, True], ids=["pane-only", "fleet-chat"])
+def test_generate_warns_only_when_telegram_alerts_end_at_the_pane(tmp_path, chat):
+    _, log = _generate_switch_fleet(tmp_path, telegram=True, chat=chat)
+    assert ("[alert-pane-only]" in log) is not chat
 
 
 def test_host_timer_dormancy_is_COMPOSE_TIME_now(tmp_path):
@@ -557,14 +730,7 @@ def test_the_plane_services_compose_by_default(tmp_path):
 
     root = tmp_path / "h"
     root.mkdir(parents=True)
-    out = compose_host_timers(Paths(root=root, package=git_package(root)))
-    names = {p.name for p in out.iterdir()}
-    for job in ("plane-daemon", "plane-view"):
-        assert f"claudlobby-{job}.service" in names
-        assert f"claudlobby-{job}.plist" in names
-        assert f"claudlobby-{job}.timer" not in names   # resident, not timed
-    for job in ("plane-expire", "plane-prune", "plane-host-probe"):
-        assert f"claudlobby-{job}.timer" in names
+    _check_plane_services(compose_host_timers(Paths(root=root, package=git_package(root))))
 
 
 def test_the_view_is_NOT_composed_without_its_extra(tmp_path, monkeypatch):
@@ -644,10 +810,10 @@ def test_the_composer_arming_tables_are_derived_not_listed():
     assert FLEET_JOB_ARMING == sw.jobs_with_env(sw.FLEET_JOB)
     # DOOR is in the host list because a DOOR-scoped switch that NAMES a job
     # is a lane inside that job, and the job's script reads the flag by name.
-    # Excluding it left `PLANE_PRUNE_SYSTEM_EVENTS_ENABLED` unstampable and so
-    # unreachable from the timer's closed environment (#1383's shape, caught in
-    # review of #1659). The property this test exists for is unchanged: the
-    # table is DERIVED from the registry, never hand-listed.
+    # Excluding it would leave such a flag unstampable and so unreachable from
+    # the timer's closed environment (#1383's shape). The property this test
+    # exists for is unchanged: the table is DERIVED from the registry, never
+    # hand-listed.
     assert HOST_JOB_ARMING == sw.jobs_with_env(
         sw.HOST_JOB, sw.HOST_SERVICE, sw.DOOR)
     # claude-update (#1768): the staged mode is a DOOR lane inside that timer,
@@ -735,9 +901,8 @@ def test_every_switch_declares_a_carrier_and_derives_its_two_lines():
 def test_the_four_corrected_carriers():
     """Each was measured, not argued:
 
-    * `spindown-receipt` run INSIDE a bot session, and
-      start-bot.sh sources the .env tiers before `set -a` — so a tier line is
-      assigned unexported and never reaches them. bot.conf is the carrier.
+    * `spindown-receipt` run INSIDE a bot session, and spin-down loads the
+      bot's own bot.conf. bot.conf is the carrier.
     * `plane-host-probe` is a host timer with no flag of its own; naming the
       estate silencer as its arm pointed at a variable no unit carries.
     * `plane-recording` keeps the .env tier — and the composer now carries the
@@ -755,32 +920,17 @@ def test_the_four_corrected_carriers():
                                     else sd.disarm)
 
 
+@pytest.mark.harness
 def test_the_silencer_reaches_the_bot_conf_AND_the_timer_units(tmp_path):
     """F2's live half. A fleet that silences the plane silenced `generate` and
-    nothing else: a session sees no unexported tier assignment and a timer
-    sources no .env at all, so every door the fleet actually runs kept
-    recording. An off switch that reaches one of its doors is not an off
-    switch."""
-    from claudlobby.composer import compose_bot_conf, compose_fleet_timers
-    from claudlobby.config import load_fleet
-
-    root = _root(tmp_path, "PLANE_EMIT_DISABLED=1\n")
-    fleet, merged = load_fleet(root / "fleet.yaml")
-    paths = Paths(root=root, fleet_dir=root, package=git_package(root))
-    conf = compose_bot_conf(fleet.bots["worker"], fleet, paths)
-    assert [ln for ln in conf.splitlines()
-            if ln.startswith("export PLANE_EMIT_DISABLED=")
-            and ln.rstrip().endswith("1")], conf
-    timers = compose_fleet_timers(fleet, paths, merged)
-    unit = (timers / "com.sw.task-recheck.service").read_text()
-    assert "Environment=PLANE_EMIT_DISABLED=1" in unit
-    # ...and a fleet that says nothing stamps nothing: the door's own default
-    # stays the ONE place the answer lives.
-    quiet = _root(tmp_path / "q")
-    qfleet, qmerged = load_fleet(quiet / "fleet.yaml")
-    qpaths = Paths(root=quiet, fleet_dir=quiet, package=git_package(quiet))
-    assert "PLANE_EMIT_DISABLED" not in compose_bot_conf(
-        qfleet.bots["worker"], qfleet, qpaths)
+    nothing else: a timer sources no .env at all, so every door the fleet
+    actually runs kept recording. An off switch that reaches one of its doors
+    is not an off switch."""
+    root, _ = _generate_switch_fleet(tmp_path, tier="PLANE_EMIT_DISABLED=1\n")
+    conf = (root / "runtime/bots/worker/bot.conf").read_text()
+    unit = (root / "runtime/fleet/timers/com.sw.task-recheck.service").read_text()
+    assert "export PLANE_EMIT_DISABLED=1" in conf.splitlines()
+    assert "Environment=PLANE_EMIT_DISABLED=1" in unit.splitlines()
 
 
 # ---------------------------------------------------------------------------
@@ -801,8 +951,8 @@ def test_pane_send_chunking_is_a_registered_switch(tmp_path):
     s = sw.by_key("pane-send-chunking")
     assert s.polarity == sw.OPT_OUT and s.scope == sw.DOOR
     assert s.env == "PANE_SEND_CHUNK_BYTES"
-    # bot.conf, for the session-door reason: the door runs inside a bot session
-    # and start-bot.sh sources the .env tiers before `set -a`.
+    # bot.conf, for the session-door reason: the door runs inside a bot session,
+    # whose shell reads bot.conf last.
     assert s.carrier == sw.BOT_CONF
     assert "bots.NAME.env:" in s.disarm
     # ...and the `what` says BOTH carriers, because a host-side sender (a hand

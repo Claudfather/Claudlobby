@@ -122,7 +122,12 @@ def test_lost_reply_recovers_by_fresh_command_without_retransmission(machines, c
     monkeypatch.setattr(remote_operator, "confirm", lambda prompt: pytest.fail("prompted before recovery"))
     _run(capsys, _send(root, True), 4)
     result = _run(capsys, shlex.split(pending["command"])[1:])
-    assert result["data"]["message"]["confirmed"]
+    message = result["data"]["message"]
+    assert message["request_id"] == request_id
+    assert message["recording"] == message["recording_proof"] == "committed"
+    assert message["transport"] == "submitted"
+    assert message["receipt_observation"] == "received"
+    assert message["integrity_verdict"] == "delivered" and message["confirmed"] is True
     assert "route" not in json.dumps(result) and str(root) not in json.dumps(result)
     assert len(sent) == 1 and not pending_requests._all()
     assert [f["operation"] for f in frames] == ["identity", "message.send", "request.show"]
@@ -372,3 +377,35 @@ def test_recovery_cannot_retire_a_replaced_pointer(machines, active, monkeypatch
     assert result.data["message"]["confirmed"]
     result.after_flush()
     assert pending_requests._all() == [replacement] and len(sent) == 1
+
+
+def test_show_after_pointer_cleanup_preserves_prefix_and_delivery_evidence(machines, capsys):
+    root, frames, sent = machines
+    request_id = str(uuid4())
+    _run(capsys, _send(root, True, request_id))
+    assert not _run(capsys, ["request", "pending"])["data"]["items"]
+    lookup = ["--fleet", "example", "request", "show", request_id]
+    proof = ("human:operator -> bot:example/worker  recording=committed  proof=committed  "
+             "transport=submitted  receipt=received  integrity=delivered")
+    assert main(["--host", "mini", *lookup]) == 0
+    assert capsys.readouterr().out.splitlines() == [f"{request_id}  {proof}"]
+    assert main(["--root", str(root), *lookup]) == 0
+    local = capsys.readouterr().out.splitlines()
+    assert local[0].startswith(request_id + "\tmessage.send/v")
+    assert local[-1] == proof
+    assert len(sent) == 1
+    assert [f["operation"] for f in frames] == ["identity", "message.send", "request.show"]
+
+
+@pytest.mark.parametrize(("argv", "terms"), [
+    (["message", "send"], ("request pending", "original UUID", "Do not resend")),
+    (["request", "show"], ("recording_proof", "data.message.confirmed", "integrity=delivered")),
+    (["request", "pending"], ("without a host or fleet selector", "empty list cannot prove delivery")),
+])
+def test_recovery_help_is_offline(capsys, monkeypatch, argv, terms):
+    monkeypatch.setattr(remote_operator, "_ssh", lambda *_: pytest.fail("help contacted destination"))
+    with pytest.raises(SystemExit) as exc:
+        main([*argv, "--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert all(term in help_text for term in terms)

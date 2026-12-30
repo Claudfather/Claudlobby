@@ -16,7 +16,9 @@
 # that was the measured failure mode; a send whose TAIL was lost carries no
 # trailer and is an honest UNCONFIRMED. A prompt with no trailer is not a
 # tracked message and is recorded as nothing — the zero-fork prefilter below
-# exits before any python spawn, so an ordinary prompt pays almost nothing.
+# exits before any python spawn, so an ordinary prompt pays almost nothing. Only
+# one that holds the word pasted_content, as a long paste does in Claude Code's
+# tags, costs that spawn as well.
 #
 # THE STRIP BOUNDARY IS THE CRUX (chunk P fold F1). The sender records a WIRE
 # proof: the sha256 + byte length of the EXACT bytes bot_tmux_send put on the
@@ -68,9 +70,10 @@ PAYLOAD="$(cat 2>/dev/null || true)"
 # matches both the literal-UTF-8 and the \u-escaped forms; the python decider
 # below sees the DECODED prompt (json.loads restores the bracket either way) and
 # validates the msg-id grammar and the end-anchor. Loose ON PURPOSE: a false
-# positive only spends one python spawn.
+# positive only spends one python spawn. A framed paste goes through as well: its
+# closing tag can fall inside `plane:msg_`, and only the decider takes it out.
 case "$PAYLOAD" in
-  *'plane:msg_'*) ;;
+  *'plane:msg_'*|*'pasted_content'*) ;;
   *) exit 0 ;;
 esac
 
@@ -110,9 +113,11 @@ prompt = re.sub(r"<\\(/?pasted_content)", r"<\1", prompt)
 m = re.search(r"⟦plane:(msg_[0-9a-f]{32})⟧\s*$", prompt)
 if not m:
     # A marker-shaped tail that is not a valid trailer is disclosed, never
-    # recorded — the quiet-drop seam telegram-in learned to speak at.
-    print("plane-dispatch-in: a plane marker at the prompt tail did not parse"
-          " as a minted trailer — not recorded", file=sys.stderr)
+    # recorded — the quiet-drop seam telegram-in learned to speak at. A long
+    # paste without a marker is an ordinary prompt.
+    if "plane:msg_" in prompt:
+        print("plane-dispatch-in: a plane marker at the prompt tail did not parse"
+              " as a minted trailer — not recorded", file=sys.stderr)
     sys.exit(0)
 msg_id = m.group(1)
 # fold F1: strip ONLY the trailer and its own-line separator (rstrip \r\n — a
@@ -138,10 +143,10 @@ event = {
 print(json.dumps({"events": [event]}, ensure_ascii=False))
 PYEOF
 
-# One python3 (-S -E, the plane-emit.sh spawn discipline) parses the hook JSON
+# One python3 (-I -S, the plane-emit.sh spawn discipline) parses the hook JSON
 # from STDIN and builds the single `received` event. Stdout is captured for the
 # pipe only; empty when nothing matched (rc 0). A nonzero rc is real breakage.
-BATCH="$(printf '%s' "$PAYLOAD" | python3 -S -E -c "$PYPROG" "$FLEET_NAME" "$BOT_ID")"
+BATCH="$(printf '%s' "$PAYLOAD" | python3 -I -S -c "$PYPROG" "$FLEET_NAME" "$BOT_ID")"
 if [ $? -ne 0 ]; then
   echo "plane-dispatch-in: parser failed (payload ${#PAYLOAD}B) — receipt not recorded" >&2
   exit 0

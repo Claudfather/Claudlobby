@@ -29,8 +29,7 @@
 # check is on the PATH rather than on the operator having remembered which
 # instance they meant. A harness that silently fell back to the production
 # plane would pass by coincidence and destroy the estate's only record; that is
-# the one failure here with no recovery. The `rehearse-env-cascade.sh`
-# convention: assert the isolation HELD, never assume it.
+# the one failure here with no recovery. Verify isolation before proceeding.
 #
 # Usage: CLAUDLOBBY_ROOT=<checkout> bash harness/rehearse-plane-durability.sh [--seconds N]
 #        [--no-reader | --release-after S]   (run it from anywhere: it enters the checkout)

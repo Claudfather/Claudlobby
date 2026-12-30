@@ -64,7 +64,7 @@
 # than asserted-about: the pane dumps its own environment before exec'ing
 # `claude`, and a dump carrying anything from the forbidden set REFUSES (rc 3).
 # An UNREADABLE dump refuses too. A canary that silently fell back to the real
-# environment would pass by coincidence (rehearse-env-cascade.sh's rule), and a
+# environment would pass by coincidence, and a
 # dump the probe could not read is exactly that fallback wearing a green tick.
 # `ps eww` was measured and rejected: on macOS it prints the command and no
 # environment at all, so a check built on it reads clean by construction.
@@ -115,7 +115,7 @@
 #                    Default "500 900 1100 1500 2100 3100 4200" — two below the
 #                    1024 cliff, five above it.
 #   --deadline SECS  per-send wait for the user record. Default 25.
-#   --filler F       varied (default), repeat or ident2. See probe_payload:
+#   --filler F       varied (default), repeat or ident2. See send_size_probe.py:
 #                    `repeat` and `ident2` both build a payload whose adjacent
 #                    900-byte chunks are BYTE-IDENTICAL, which trips a separate,
 #                    recipient-side defect — so they measure the TUI rather than
@@ -149,7 +149,7 @@ usage() {
     return 0
 }
 
-# probe_payload <bytes> <token> [filler]
+# send_size_probe.py builds and scores the payload. The original measurements follow.
 # A payload of EXACTLY <bytes> bytes: "<token>H" + filler + "T<token>".
 # ASCII throughout so the byte length the caller asked for is also the character
 # length jq reports, and so a truncation can be read off a length directly.
@@ -201,119 +201,6 @@ usage() {
 # chunks are ever identical (one byte shorter breaks the tie), so the splitter
 # prevents the trigger from arising. The three fillers stay so the finding can be
 # re-measured against a future binary rather than becoming folklore.
-probe_payload() {
-    local bytes="$1" token="$2" filler="${3:-varied}"
-    local head="${token}H" tail="T${token}"
-    local fill_n=$(( bytes - ${#head} - ${#tail} ))
-    [ "$fill_n" -ge 0 ] || return 2
-    local fill=""
-    if [ "$fill_n" -gt 0 ]; then
-        if [ "$filler" = "repeat" ]; then
-            # One printf, not a per-byte loop: this builds a 4 KB string.
-            fill=$(printf "%${fill_n}s" "" | tr ' ' 'z')
-        elif [ "$filler" = "ident2" ]; then
-            # A 900-byte block that STARTS AT THE PAYLOAD'S FIRST BYTE, repeated.
-            # The head marker has to be inside the block or the repeat would be
-            # offset by its length and no two chunks would align — the alignment
-            # is the whole point, so the block is built as head + body and the
-            # filler emitted as body, block, block, ... The payload is then
-            # block-periodic from byte 0, and at cap 900 chunk 0 and chunk 1 are
-            # byte-identical, which is the failing shape.
-            #
-            # NO NEWLINE in the unit, and that is not cosmetic: send-keys -l
-            # types a newline as a newline, so the TUI SUBMITS there and the
-            # payload arrives as several turns. Caught by the positive control
-            # on the first real run of this filler — it reported `tail-lost` on
-            # a 100-byte payload, which is a shape no pty queue can produce.
-            local blk="" ln i=0
-            while [ "${#blk}" -lt 900 ]; do
-                printf -v ln '%s%04d ordinary numbered line of dispatch-like text | ' "$token" "$i"
-                blk="$blk$ln"
-                i=$(( i + 1 ))
-            done
-            blk="${head}${blk}"
-            blk=${blk:0:900}
-            fill=${blk:${#head}}
-            while [ "${#fill}" -lt "$fill_n" ]; do fill="$fill$blk"; done
-            fill=${fill:0:$fill_n}
-        else
-            local blk i=0
-            while [ "${#fill}" -lt "$fill_n" ]; do
-                printf -v blk '%s%04d_' "$token" "$i"
-                fill="$fill$blk"
-                i=$(( i + 1 ))
-            done
-            fill=${fill:0:$fill_n}
-        fi
-    fi
-    printf '%s%s%s' "$head" "$fill" "$tail"
-    return 0
-}
-
-# classify_arrival <payload> <arrived>
-# The four-way verdict, on bytes alone. Prints exactly one of
-# whole / head-lost / tail-lost / other. "absent" is the CALLER's verdict — it
-# is the state of having no record at all, which this function cannot be handed.
-#
-# Strictness matters in both directions. A suffix that is also the whole string
-# is `whole`, not head-lost; and a record that is neither prefix nor suffix is
-# `other` rather than being forced into the nearest bucket, because a shape
-# nobody predicted is the interesting row and rounding it off would hide it.
-classify_arrival() {
-    local payload="$1" arrived="$2"
-    if [ "$arrived" = "$payload" ]; then
-        printf 'whole'
-    elif [ "${payload%"$arrived"}" != "$payload" ]; then
-        printf 'head-lost'
-    elif [ "${payload#"$arrived"}" != "$payload" ]; then
-        printf 'tail-lost'
-    else
-        printf 'other'
-    fi
-    return 0
-}
-
-# paste_unwrap <record>
-# The record with the receiver's paste framing removed: every
-# <pasted_content id="…"> and </pasted_content id="…"> tag, and every newline.
-# That is the receiver hook's rule (plane-dispatch-in.sh drops the tags with
-# their adjacent newlines) specialised to a probe payload, which never holds a
-# newline — send-keys would SUBMIT on one — so every newline in a record is
-# framing the TUI added.
-paste_unwrap() {
-    local s="$1" open='<pasted_content id="????">' close='</pasted_content id="????">'
-    # Keep the wildcard in one pattern variable: macOS Bash 3.2 treats the
-    # quoted literal pieces around ???? as literal in ${s//pattern/}.
-    s=${s//$open/}
-    s=${s//$close/}
-    printf '%s' "${s//$'\n'/}"
-    return 0
-}
-
-# paste_spans <payload> <record>
-# Which bytes of <payload> arrived inside a <pasted_content> block: start-end
-# byte offsets (end exclusive), comma-separated in arrival order, or "-" when
-# none did. The id is not matched between tags: it is one per SESSION, not per
-# block (measured, #1876). A block whose text the payload does not hold prints
-# as ?+<bytes> — disclosed, never dropped.
-paste_spans() {
-    local payload="$1" rest="$2" out="" inner pre LC_ALL=C
-    while [[ "$rest" == *'<pasted_content id="'????'">'* ]]; do
-        rest=${rest#*'<pasted_content id="'????'">'}
-        inner=${rest%%'</pasted_content id="'*}
-        rest=${rest#*'</pasted_content id="'}
-        inner=${inner//$'\n'/}
-        if [ -n "$inner" ] && [[ "$payload" == *"$inner"* ]]; then
-            pre=${payload%%"$inner"*}
-            out="$out,${#pre}-$(( ${#pre} + ${#inner} ))"
-        else
-            out="$out,?+${#inner}"
-        fi
-    done
-    out=${out#,}
-    printf '%s' "${out:--}"
-    return 0
-}
 
 # --- chunk P (#1501): the receiver-hook cross-check (--via-hook) --------------
 # via_hook_agrees <verdict> <payload_sha> <payload_bytes> <received_sha> <received_bytes>
@@ -391,58 +278,6 @@ PYQ
 # parse_sizes <string> — space- or comma-separated byte sizes, one per line.
 parse_sizes() {
     printf '%s' "$1" | tr ',' ' ' | tr -s ' ' '\n' | grep -E '^[0-9]+$' || true
-    return 0
-}
-
-# render_table <arm> <rows_file>
-# The per-arm table. Rows are TSV: arm<TAB>size<TAB>rep<TAB>verdict<TAB>arrived
-# <TAB>pasted (#1876; a five-column row reads as "-"). `wrapped` counts rows
-# with any framed span; `pasted` is the commonest span string for the size.
-# One awk pass rather than a shell loop per cell, and sizes are sorted
-# NUMERICALLY: the whole question is where the cliff is, and a hash-order table
-# hides it.
-render_table() {
-    local arm="$1" rows="$2"
-    printf '  %-6s %4s %6s %10s %10s %7s %6s %16s %8s  %s\n' \
-        size n whole head-lost tail-lost absent other "median arrived" \
-        wrapped pasted
-    awk -F'\t' -v arm="$arm" '
-        $1 == arm {
-            n[$2]++
-            if ($4 == "whole")     w[$2]++
-            if ($4 == "tail-lost") t[$2]++
-            if ($4 == "absent")    a[$2]++
-            if ($4 == "other")     o[$2]++
-            if ($4 == "head-lost") { h[$2]++; arr[$2] = arr[$2] " " $5 }
-            if (!($2 in seen)) { seen[$2] = 1; order[++k] = $2 }
-            sp = ($6 == "") ? "-" : $6
-            if (sp != "-") p[$2]++
-            ps[$2 SUBSEP sp]++
-        }
-        END {
-            for (i = 1; i <= k; i++) for (j = i + 1; j <= k; j++)
-                if (order[j] + 0 < order[i] + 0) { s = order[i]; order[i] = order[j]; order[j] = s }
-            for (i = 1; i <= k; i++) {
-                sz = order[i]; med = "-"
-                if (h[sz] > 0) {
-                    # A single blank as the separator is the default-whitespace
-                    # form, so the leading one this string starts with is not a
-                    # field.
-                    c = split(arr[sz], v, " ")
-                    for (x = 1; x <= c; x++) for (y = x + 1; y <= c; y++)
-                        if (v[y] + 0 < v[x] + 0) { s = v[x]; v[x] = v[y]; v[y] = s }
-                    med = v[int((c + 1) / 2)] + 0
-                }
-                best = 0; mode = "-"
-                for (key in ps) {
-                    split(key, kk, SUBSEP)
-                    if (kk[1] == sz && ps[key] > best) { best = ps[key]; mode = kk[2] }
-                }
-                printf "  %-6s %4d %6d %10d %10d %7d %6d %16s %8d  %s\n",
-                    sz, n[sz], w[sz] + 0, h[sz] + 0, t[sz] + 0, a[sz] + 0, o[sz] + 0, med,
-                    p[sz] + 0, mode
-            }
-        }' "$rows"
     return 0
 }
 
@@ -638,6 +473,67 @@ probe_cleanup() {
     return 0
 }
 
+# A logged-out Claude can leave a resend prompt after one turn. Use a fresh
+# process for every row so this prompt cannot prevent the next trial (#1493).
+start_receiver() {
+    local trial="$1" claude_bin="$2" cwd="$3" cfg="$4" home="$5"
+    local envdump="$PROBE_BASE/child-env-$trial.txt" cmd box
+    cmd=$(probe_child_command "$claude_bin" "$cwd" "$cfg" "$home" "$envdump") || return 3
+    if [ "$trial" = control ]; then
+        bot_tmux "$PROBE_SOCK" new-session -d -s "$PROBE_SESSION" -x 200 -y 50 "$cmd" || return 3
+    else
+        bot_tmux "$PROBE_SOCK" respawn-pane -k -t "$PROBE_SESSION" "$cmd" || return 3
+    fi
+
+    # ── isolation, ASSERTED (chunk O fold, F4) ────────────────────────────
+    # The pane writes its own environment before exec'ing `claude`, so this is
+    # what the child GOT rather than what the ladder above intended. Read it
+    # back, or refuse: a dump the probe cannot read is indistinguishable from an
+    # isolation that silently did not happen, and only one of those two readings
+    # is safe to act on.
+    local waited=0
+    while [ "$waited" -lt 10 ] && [ ! -s "$envdump" ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    local child_env leaks
+    child_env=$(cat "$envdump" 2>/dev/null || printf '')
+    case "$child_env" in
+        *ANTHROPIC_BASE_URL=*) ;;
+        *)  echo "REFUSED (rc 3): could not read the probe child's environment." >&2
+            echo "  The pane writes it to $envdump before exec'ing claude, and after" >&2
+            echo "  ${waited}s it is absent or carries none of the variables the ladder sets." >&2
+            echo "  Without it the isolation is a claim, not a measurement — and an" >&2
+            echo "  unverified claim here is exactly the fallback it exists to catch." >&2
+            return 3 ;;
+    esac
+    leaks=$(probe_env_leaks "$child_env")
+    if [ -n "$leaks" ]; then
+        echo "REFUSED (rc 3): the caller's environment reached the probe child." >&2
+        echo "  Leaked: $(printf '%s' "$leaks" | tr '\n' ' ')" >&2
+        echo "  This probe claims it cannot spend and cannot touch a fleet, and both" >&2
+        echo "  claims rest on the constructed env in probe_child_command. A key or a" >&2
+        echo "  CLAUDE_CODE_USE_* routing variable getting through makes the first" >&2
+        echo "  false; a BOT_DIR or CLAUDLOBBY_ROOT makes the second." >&2
+        return 3
+    fi
+    echo "isolation: constructed child env verified, no caller variables leaked"
+
+    box=$(pane_await_input_box "$PROBE_SOCK" "$PROBE_SESSION")
+    # Kept on disk, because the state that explains a refusal is the state at
+    # READINESS and by then the session may be gone: a first-run wizard whose
+    # default option is "exit" takes the whole tmux server with it when the
+    # control's Enter lands, so a refusal that captures the pane afterwards
+    # prints "no server running" and names nothing.
+    ready_pane=$(bot_tmux "$PROBE_SOCK" capture-pane -t "$PROBE_SESSION" -p 2>/dev/null)
+    printf '%s\n' "$ready_pane" > "$PROBE_BASE/pane-at-ready-$trial.txt"
+    if [ "$box" != "drawn" ]; then
+        echo "send-size-probe: the TUI never drew an input box (verdict: $box) — cannot measure" >&2
+        printf '%s\n' "$ready_pane" | tail -20 >&2
+        return 3
+    fi
+}
+
 # send_one <socket> <session> <payload> <chunk_cap>
 # One send through the REAL primitive. Not a reimplementation and not a wrapper
 # that "does what it does": whatever pane_send_verified does — the readiness
@@ -647,7 +543,13 @@ probe_cleanup() {
 # bash but POSIX-permanent, and the arm identity of a run must not rest on that.
 send_one() {
     local PANE_SEND_CHUNK_BYTES="$4"
-    pane_send_verified "$1" "$2" "$3" >>"$PROBE_BASE/send.log" 2>&1
+    local rc=0
+    pane_send_verified "$1" "$2" "$3" >>"$PROBE_BASE/send.log" 2>&1 || rc=$?
+    # A refusal before typing supplies no trial. Keep measuring uncertain sends.
+    if [ "$rc" = 4 ] || [ "$rc" = 75 ]; then
+        echo "REFUSED (rc 3): sender declined before typing any bytes" >&2
+        return 3
+    fi
     return 0
 }
 
@@ -740,7 +642,7 @@ main() {
     local src="${CLAUDLOBBY_SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
     local claude_bin="${CLAUDE_BIN:-claude}"
     local dep miss=""
-    for dep in tmux jq "$claude_bin"; do
+    for dep in tmux jq "$claude_bin" python3; do
         command -v "$dep" >/dev/null 2>&1 || miss="$miss $dep"
     done
     [ -z "$miss" ] || { echo "send-size-probe: missing dependencies:$miss" >&2; return 3; }
@@ -767,6 +669,9 @@ main() {
     fi
     ver="$CLAUDE_VERSION"
 
+    local scorer
+    scorer="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/send_size_probe.py"
+    local -a score=(python3 -I -S "$scorer")
     PROBE_MARKER="sendprobe.$$"
     PROBE_SOCK="sendprobe$$"
     PROBE_BASE=$(mktemp -d "${TMPDIR:-/tmp}/${PROBE_MARKER}.XXXXXX") || {
@@ -777,7 +682,7 @@ main() {
     trap probe_cleanup EXIT INT TERM HUP
 
     local cwd="$PROBE_BASE/cwd" cfg="$PROBE_BASE/config" rows="$PROBE_BASE/rows.tsv"
-    local home="$PROBE_BASE/home" envdump="$PROBE_BASE/child-env.txt"
+    local home="$PROBE_BASE/home"
     mkdir -p "$cwd" "$cfg" "$home" || return 3
     # Resolved, because the trust key is matched against the resolved form; see
     # probe_canonical_dir. The config dir is not trust-keyed and stays as-is.
@@ -811,58 +716,8 @@ main() {
     echo "  chunking: cap=$_PANE_SEND_CHUNK_BYTES_DEFAULT settle=${PANE_SEND_CHUNK_SETTLE_S:-$_PANE_SEND_CHUNK_SETTLE_DEFAULT}s"
     echo ""
 
-    bot_tmux "$PROBE_SOCK" new-session -d -s "$PROBE_SESSION" -x 200 -y 50 \
-        "$(probe_child_command "$claude_bin" "$cwd" "$cfg" "$home" "$envdump")" \
-        || { echo "send-size-probe: could not start the probe session" >&2; return 3; }
-
-    # ── isolation, ASSERTED (chunk O fold, F4) ────────────────────────────
-    # The pane writes its own environment before exec'ing `claude`, so this is
-    # what the child GOT rather than what the ladder above intended. Read it
-    # back, or refuse: a dump the probe cannot read is indistinguishable from an
-    # isolation that silently did not happen, and only one of those two readings
-    # is safe to act on.
-    local waited=0
-    while [ "$waited" -lt 10 ] && [ ! -s "$envdump" ]; do
-        sleep 1
-        waited=$((waited + 1))
-    done
-    local child_env leaks
-    child_env=$(cat "$envdump" 2>/dev/null || printf '')
-    case "$child_env" in
-        *ANTHROPIC_BASE_URL=*) ;;
-        *)  echo "REFUSED (rc 3): could not read the probe child's environment." >&2
-            echo "  The pane writes it to $envdump before exec'ing claude, and after" >&2
-            echo "  ${waited}s it is absent or carries none of the variables the ladder sets." >&2
-            echo "  Without it the isolation is a claim, not a measurement — and an" >&2
-            echo "  unverified claim here is exactly the fallback it exists to catch." >&2
-            return 3 ;;
-    esac
-    leaks=$(probe_env_leaks "$child_env")
-    if [ -n "$leaks" ]; then
-        echo "REFUSED (rc 3): the caller's environment reached the probe child." >&2
-        echo "  Leaked: $(printf '%s' "$leaks" | tr '\n' ' ')" >&2
-        echo "  This probe claims it cannot spend and cannot touch a fleet, and both" >&2
-        echo "  claims rest on the constructed env in probe_child_command. A key or a" >&2
-        echo "  CLAUDE_CODE_USE_* routing variable getting through makes the first" >&2
-        echo "  false; a BOT_DIR or CLAUDLOBBY_ROOT makes the second." >&2
-        return 3
-    fi
-    echo "isolation: constructed child env verified, no caller variables leaked"
-
-    local box ready_pane
-    box=$(pane_await_input_box "$PROBE_SOCK" "$PROBE_SESSION")
-    # Kept on disk, because the state that explains a refusal is the state at
-    # READINESS and by then the session may be gone: a first-run wizard whose
-    # default option is "exit" takes the whole tmux server with it when the
-    # control's Enter lands, so a refusal that captures the pane afterwards
-    # prints "no server running" and names nothing.
-    ready_pane=$(bot_tmux "$PROBE_SOCK" capture-pane -t "$PROBE_SESSION" -p 2>/dev/null)
-    printf '%s\n' "$ready_pane" > "$PROBE_BASE/pane-at-ready.txt"
-    if [ "$box" != "drawn" ]; then
-        echo "send-size-probe: the TUI never drew an input box (verdict: $box) — cannot measure" >&2
-        printf '%s\n' "$ready_pane" | tail -20 >&2
-        return 3
-    fi
+    local ready_pane
+    start_receiver control "$claude_bin" "$cwd" "$cfg" "$home" || return 3
     # The transcript directory is derived from the cwd the way Claude Code
     # derives it, but it is GLOBBED rather than computed: the slug rule is the
     # binary's, not ours, and a probe that hard-codes it would report a
@@ -874,8 +729,8 @@ main() {
     # turn is not recorded then the instrument cannot see arrivals on this host,
     # and every verdict below would be a fabricated "absent". Refuse.
     local ctl_tok="SPCTL$$" ctl_pay ctl_got ctl_verdict
-    ctl_pay=$(probe_payload 100 "$ctl_tok" "$FILLER")
-    send_one "$PROBE_SOCK" "$PROBE_SESSION" "$ctl_pay" "$_PANE_SEND_CHUNK_BYTES_DEFAULT"
+    ctl_pay=$("${score[@]}" payload 100 "$ctl_tok" "$FILLER") || return 3
+    send_one "$PROBE_SOCK" "$PROBE_SESSION" "$ctl_pay" "$_PANE_SEND_CHUNK_BYTES_DEFAULT" || return 3
     ctl_got=$(await_record "$proj" "$ctl_tok" "$DEADLINE")
     if [ -z "$ctl_got" ]; then
         local hint
@@ -892,7 +747,8 @@ main() {
         printf '%s\n' "$ready_pane" | grep -v '^[[:space:]]*$' | tail -20 >&2
         return 3
     fi
-    ctl_verdict=$(classify_arrival "$ctl_pay" "$ctl_got")
+    # The positive control must match the raw record, including any framing.
+    ctl_verdict=$(printf '%s' "$ctl_got" | "${score[@]}" control "$ctl_pay") || return 3
     echo "positive control: 100-byte payload recorded, verdict=$ctl_verdict"
     if [ "$ctl_verdict" != "whole" ]; then
         echo "REFUSED (rc 3): the positive control did not arrive whole ($ctl_verdict)." >&2
@@ -909,40 +765,40 @@ main() {
         *)    arms=$(printf ' %s ' "$ARM" | tr ',' ' ' | sed 's/ both / chunked unchunked /g') ;;
     esac
 
-    local rep=1 size arm tok payload got verdict arrived cap pasted unframed
+    local rep=1 trial=0 size arm tok payload got verdict arrived cap pasted measurement rc
     local vh_msgid vh_root vh_fact vh_psha vh_rsha vh_rbytes vh_agree
     local via_hook_disagree=0 via_hook_checked=0
     while [ "$rep" -le "$REPS" ]; do
         for size in $sizes; do
-            # Arms inner: the two share the same minute of host conditions.
+            # Interleave arms to keep each pair close in time.
             for arm in $arms; do
-                tok="SP${size}${arm}${rep}z$$"
-                payload=$(probe_payload "$size" "$tok" "$FILLER") || {
-                    echo "  skip size=$size (too small for the markers)" >&2; continue; }
+                # Repeated sizes and arms still need distinct transcripts and dumps.
+                trial=$((trial + 1))
+                tok="SP${size}${arm}n${trial}z$$"
+                payload=$("${score[@]}" payload "$size" "$tok" "$FILLER") || {
+                    rc=$?
+                    [ "$rc" = 2 ] || return 3
+                    echo "  skip size=$size (too small for the markers)" >&2
+                    continue
+                }
                 case "$arm" in
                     unchunked) cap=0 ;;
                     cap*)      cap=${arm#cap} ;;
                     *)         cap="$_PANE_SEND_CHUNK_BYTES_DEFAULT" ;;
                 esac
-                send_one "$PROBE_SOCK" "$PROBE_SESSION" "$payload" "$cap"
+                start_receiver "$tok" "$claude_bin" "$cwd" "$cfg" "$home" || return 3
+                send_one "$PROBE_SOCK" "$PROBE_SESSION" "$payload" "$cap" || return 3
                 got=$(await_record "$proj" "$tok" "$DEADLINE")
                 pasted=-
                 if [ -z "$got" ]; then
                     verdict=absent
                     arrived=0
-                    # Nothing was submitted, so the payload may still be sitting
-                    # in the box; clear it, or the next send concatenates onto it
-                    # and BOTH rows become `other`.
-                    bot_tmux "$PROBE_SOCK" send-keys -t "$PROBE_SESSION" C-c 2>/dev/null
-                    sleep 0.5
                 else
                     # The hook below gets the record as recorded, framing and
                     # all: that is what production hands it, and it strips the
                     # framing itself.
-                    pasted=$(paste_spans "$payload" "$got")
-                    unframed=$(paste_unwrap "$got")
-                    verdict=$(classify_arrival "$payload" "$unframed")
-                    arrived=$(printf '%s' "$unframed" | LC_ALL=C wc -c | tr -d ' ')
+                    measurement=$(printf '%s' "$got" | "${score[@]}" measure "$payload") || return 3
+                    IFS=$'\t' read -r verdict arrived pasted <<< "$measurement" || return 3
                 fi
                 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$arm" "$size" "$rep" "$verdict" "$arrived" "$pasted" >> "$rows"
                 printf '  rep %d  %-9s %5s bytes -> %-9s arrived %-5s pasted %s\n' \
@@ -973,7 +829,7 @@ main() {
     echo ""
     for arm in $arms; do
         echo "=== arm: $arm ==="
-        render_table "$arm" "$rows"
+        "${score[@]}" table "$arm" "$rows" || return 3
         echo ""
     done
     # A column of nothing but "-" has two readings and only one is a result: no

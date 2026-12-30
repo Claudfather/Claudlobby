@@ -35,8 +35,9 @@ FLEETS = (
 )  # sorted, so slots 0-3; host jobs take slot 4
 ACCURACY_S = 1  # every anchored timer's AccuracySec=
 # job: (interval, OnCalendar= of fleet-a .. fleet-d) as composed on this four-fleet host. A band
-# is 12 s; in each fleet's band keepalive takes +0 s, the pulse +2, check-in +4, summary export +6,
-# recheck +8 and log rotation +10. A job longer than a minute runs one minute after the previous fleet's copy.
+# is 12 s; in each fleet's band keepalive takes +0 s, the pulse +1, check-in +2, summary export +3,
+# the key check +4, recheck +5 and log rotation +6. A job longer than a minute runs one minute after
+# the previous fleet's copy.
 EXPECTED = {
     "keepalive": (
         60,
@@ -50,52 +51,62 @@ EXPECTED = {
     "fleet-pulse": (
         300,
         [
-            "*-*-* *:00/5:02 UTC",
-            "*-*-* *:01/5:14 UTC",
-            "*-*-* *:02/5:26 UTC",
-            "*-*-* *:03/5:38 UTC",
+            "*-*-* *:00/5:01 UTC",
+            "*-*-* *:01/5:13 UTC",
+            "*-*-* *:02/5:25 UTC",
+            "*-*-* *:03/5:37 UTC",
         ],
     ),
     "manager-checkin": (
         900,
         [
-            "*-*-* *:10/15:04 UTC",
-            "*-*-* *:11/15:16 UTC",
-            "*-*-* *:12/15:28 UTC",
-            "*-*-* *:13/15:40 UTC",
+            "*-*-* *:10/15:02 UTC",
+            "*-*-* *:11/15:14 UTC",
+            "*-*-* *:12/15:26 UTC",
+            "*-*-* *:13/15:38 UTC",
         ],
     ),
     "session-export": (
         900,
         [
-            "*-*-* *:12/15:06 UTC",
-            "*-*-* *:13/15:18 UTC",
-            "*-*-* *:14/15:30 UTC",
-            "*-*-* *:00/15:42 UTC",
+            "*-*-* *:12/15:03 UTC",
+            "*-*-* *:13/15:15 UTC",
+            "*-*-* *:14/15:27 UTC",
+            "*-*-* *:00/15:39 UTC",
+        ],
+    ),
+    "creds-check": (
+        3600,
+        [
+            "*-*-* *:25:04 UTC",
+            "*-*-* *:26:16 UTC",
+            "*-*-* *:27:28 UTC",
+            "*-*-* *:28:40 UTC",
         ],
     ),
     "task-recheck": (
         21600,
         [
-            "*-*-* 00/6:15:08 UTC",
-            "*-*-* 00/6:16:20 UTC",
-            "*-*-* 00/6:17:32 UTC",
-            "*-*-* 00/6:18:44 UTC",
+            "*-*-* 00/6:15:05 UTC",
+            "*-*-* 00/6:16:17 UTC",
+            "*-*-* 00/6:17:29 UTC",
+            "*-*-* 00/6:18:41 UTC",
         ],
     ),
     "log-rotation": (
         86400,
         [
-            "*-*-* 00:20:10 UTC",
-            "*-*-* 00:21:22 UTC",
-            "*-*-* 00:22:34 UTC",
-            "*-*-* 00:23:46 UTC",
+            "*-*-* 00:20:06 UTC",
+            "*-*-* 00:21:18 UTC",
+            "*-*-* 00:22:30 UTC",
+            "*-*-* 00:23:42 UTC",
         ],
     ),
 }
-# reload-fleet declares `slot: true`: each fleet's copy of its calendar runs one minute after the
-# previous fleet's, at the declared second, with the default accuracy.
+# reload-fleet and connector-copies declare `slot: true`: each fleet's copy of its calendar runs one
+# minute after the previous fleet's, at the declared second, with the default accuracy.
 RELOAD = ["*-*-* 03:30:00", "*-*-* 03:31:00", "*-*-* 03:32:00", "*-*-* 03:33:00"]
+COPIES = ["*-*-* 03:45:00", "*-*-* 03:46:00", "*-*-* 03:47:00", "*-*-* 03:48:00"]
 HOST_PROBE = "claudlobby-plane-host-probe"
 ANCHORED = "# Anchored to the clock at this unit's own second on the host."
 
@@ -274,7 +285,9 @@ def test_no_two_interval_units_on_the_host_start_in_the_same_second(host):
         for directory in timers.values()
         for unit, lines in _interval_units(directory)
     ]
-    assert len(units) == 4 * len(EXPECTED) + 1, [unit for unit, _ in units]
+    host_jobs = [unit for unit, _ in _interval_units(timers["host"])]
+    assert host_jobs == ["claudlobby-disk-monitor", "claudlobby-host-health-check", HOST_PROBE]
+    assert len(units) == 4 * len(EXPECTED) + len(host_jobs), [unit for unit, _ in units]
     for unit, lines in units:
         for second in _seconds_of_minute(_value(lines, "OnCalendar")):
             owners.setdefault(second, []).append(unit)
@@ -305,7 +318,7 @@ def test_an_anchored_unit_says_so(host):
 
 def test_calendar_jobs_without_a_slot_are_left_as_declared(host):
     _, timers = host
-    for job in ("creds-check", "data-sweep", "weekly-worker-restart"):
+    for job in ("data-sweep", "weekly-worker-restart"):
         sections = {tuple(_timer(timers[name], f"com.{name}.{job}")) for name in FLEETS}
         assert len(sections) == 1, (job, sections)
         (section,) = sections
@@ -315,11 +328,12 @@ def test_calendar_jobs_without_a_slot_are_left_as_declared(host):
         )
 
 
-def test_each_fleet_s_reload_runs_a_minute_after_the_previous_fleet_s(host):
+@pytest.mark.parametrize(("job", "calendar"), [("reload-fleet", RELOAD), ("connector-copies", COPIES)])
+def test_each_fleet_s_daily_job_runs_a_minute_after_the_previous_fleet_s(host, job, calendar):
     """Each copy is due in its own minute, so the default 60 s accuracy keeps every start apart."""
     _, timers = host
-    sections = [_timer(timers[name], f"com.{name}.reload-fleet") for name in FLEETS]
-    assert [_value(lines, "OnCalendar") for lines in sections] == RELOAD
+    sections = [_timer(timers[name], f"com.{name}.{job}") for name in FLEETS]
+    assert [_value(lines, "OnCalendar") for lines in sections] == calendar
     for lines in sections:
         assert _value(lines, "AccuracySec") == "60", lines
         assert not any(
@@ -392,6 +406,31 @@ def test_launchd_keeps_its_interval_and_has_no_slot(host):
         assert "RunAtLoad" not in plist and "StartCalendarInterval" not in plist
 
 
+@pytest.mark.parametrize(
+    "job,seconds,timer",
+    [
+        # The host's 12 s band begins at :48. Its four jobs share it, the probe first.
+        ("host-health-check", 3600, ["OnCalendar=*-*-* *:19:57 UTC"]),
+        # Early in the hour, so that what it measures once a day after 05:00 begins before the jobs of 05:15 on.
+        ("disk-monitor", 3600, ["OnCalendar=*-*-* *:05:54 UTC"]),
+        # Two computers share the vault's remote, and a slot tells only one computer's units apart.
+        ("vault-sync", 900, ["OnCalendar=*-*-* *:04/15:51 UTC", "RandomizedDelaySec=120"]),
+    ],
+)
+def test_the_host_jobs_that_repeat_within_a_day_do_so_on_both_systems(
+    tmp_path, monkeypatch, job, seconds, timer
+):
+    """launchd takes one time of day from a `schedule`, so with one these would run there once a day."""
+    policy = tmp_path / "system.yaml"
+    policy.write_text("host: {jobs: {vault-sync: {enroll: true}}}\n")
+    monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(policy))
+    timers = _compose_host(_host_root(tmp_path), tmp_path / "out")
+    lines = [line for line in _timer(timers, f"claudlobby-{job}") if line[0] != "#"]
+    assert lines == [timer[0], f"AccuracySec={ACCURACY_S}", *timer[1:]]
+    plist = plistlib.loads((timers / f"claudlobby-{job}.plist").read_bytes())
+    assert plist["StartInterval"] == seconds and "StartCalendarInterval" not in plist
+
+
 def test_a_fleet_composes_the_same_units_alone_and_again(host, tmp_path):
     root, timers = host
     again = _compose_fleet(
@@ -422,7 +461,7 @@ def test_a_fleet_with_no_place_under_local_takes_slot_0(tmp_path, where):
     ]
     assert _timer(timers, "com.outside.task-recheck") == [
         ANCHORED,
-        "OnCalendar=*-*-* 00/6:15:08 UTC",
+        "OnCalendar=*-*-* 00/6:15:05 UTC",
         "AccuracySec=1",
     ]
 

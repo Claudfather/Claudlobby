@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from claudlobby import composer, validator
-from claudlobby.config import McpEntry, load_fleet
+from claudlobby.config import ConnectorEntry, load_fleet
 from tests.conftest import load_test_fleet, make_paths
 
 
@@ -42,9 +42,9 @@ def scene(fleet_dir, tmp_path, monkeypatch):
 @pytest.mark.parametrize("door", ["render", "permissions", "integrations", "validate"])
 def test_collision_names_both_sources_in_each_consumer(scene, reverse, door):
     fleet, bot, paths = scene
-    bot.mcp = [McpEntry("audit", ["work"]), McpEntry("audit-work")]
+    bot.connectors = [ConnectorEntry("audit", ["work"]), ConnectorEntry("audit-work")]
     if reverse:
-        bot.mcp.reverse()
+        bot.connectors.reverse()
     if door == "validate":
         errors = validator.validate(fleet, paths).errors
         collisions = [error for error in errors if "collision" in error]
@@ -64,7 +64,7 @@ def test_collision_names_both_sources_in_each_consumer(scene, reverse, door):
 @pytest.mark.parametrize("existing", [False, True])
 def test_compose_rejects_before_creating_or_touching_runtime(scene, existing):
     fleet, bot, paths = scene
-    bot.mcp = [McpEntry("audit", ["work"]), McpEntry("audit-work")]
+    bot.connectors = [ConnectorEntry("audit", ["work"]), ConnectorEntry("audit-work")]
     runtime = paths.bot_runtime(bot.bot_id)
     if existing:
         (runtime / ".claude").mkdir(parents=True)
@@ -94,7 +94,7 @@ def test_inherited_collision_is_reported_after_loader_merge(scene):
 
 def test_repeated_instance_is_refused(scene):
     _, bot, paths = scene
-    bot.mcp = [McpEntry("audit", ["work", "work"])]
+    bot.connectors = [ConnectorEntry("audit", ["work", "work"])]
     with pytest.raises(ValueError, match="collision"):
         composer.compose_mcp_json(bot, paths)
 
@@ -102,7 +102,7 @@ def test_repeated_instance_is_refused(scene):
 def test_validator_collects_collision_and_independent_errors_for_multiple_bots(scene):
     fleet, _, paths = scene
     for bot in fleet.bots.values():
-        bot.mcp = [McpEntry("audit", ["work", "work"])]
+        bot.connectors = [ConnectorEntry("audit", ["work", "work"])]
         bot.expertise = []
     report = validator.validate(fleet, paths)
     for name in fleet.bots:
@@ -112,16 +112,19 @@ def test_validator_collects_collision_and_independent_errors_for_multiple_bots(s
 
 def test_noncolliding_names_env_grants_and_trust_are_unchanged(scene):
     fleet, bot, paths = scene
-    bot.mcp = [McpEntry("audit", ["default", "work"]), McpEntry("other-name", ["prod-east"])]
+    bot.connectors = [ConnectorEntry("audit", ["default", "work"]), ConnectorEntry("other-name", ["prod-east"])]
     expected = {
         "audit": "AUDIT_TOKEN", "audit-work": "AUDIT_WORK_TOKEN",
         "other-name-prod-east": "OTHER_NAME_PROD_EAST_TOKEN",
     }
     rendered = composer.compose_mcp_json(bot, paths)
     assert list(rendered["mcpServers"]) == list(expected)
+    launcher = str(paths.package.runtime_native / "connector-launch.py")
     for name, token in expected.items():
+        # A fleet's own fragment: its keys are named, none is required (#3399, 1d).
         assert rendered["mcpServers"][name] == {
-            "command": "fixture-command", "args": ["--fixture"],
+            "command": launcher,
+            "args": [name, "--needs", f"{token},SHARED", "--", "fixture-command", "--fixture"],
             "env": {"TOKEN": "${" + token + "}", "SHARED": "${SHARED}"},
         }
     grants = [f"mcp__{name}__read" for name in expected]
@@ -144,14 +147,14 @@ def test_loader_first_seen_fragment_and_explicit_empty_instances_stay_unchanged(
     source.write_text(yaml.safe_dump(raw))
     fleet, _ = load_fleet(source)
     bot = fleet.bots["lead"]
-    assert [(entry.name, entry.instances) for entry in bot.mcp] == [("audit", []), ("other-name", ["default"])]
+    assert [(entry.name, entry.instances) for entry in bot.connectors] == [("audit", []), ("other-name", ["default"])]
     assert list(composer.compose_mcp_json(bot, paths)["mcpServers"]) == ["other-name"]
     assert composer._resolve_integration_grants(bot, paths) == ["mcp__other-name__read"]
 
 
 def test_explicit_empty_instances_still_validate_fragment_syntax(scene):
     _, bot, paths = scene
-    bot.mcp = [McpEntry("audit", [])]
+    bot.connectors = [ConnectorEntry("audit", [])]
     (paths.root / "library/mcp/audit.json").write_text("{malformed")
     with pytest.raises(ValueError, match="invalid JSON"):
         composer.compose_mcp_json(bot, paths)
@@ -159,7 +162,7 @@ def test_explicit_empty_instances_still_validate_fragment_syntax(scene):
 
 def test_direct_duplicate_fragment_uses_first_declaration_consistently(scene):
     fleet, bot, paths = scene
-    bot.mcp = [McpEntry("audit", ["work"]), McpEntry("audit", ["default"])]
+    bot.connectors = [ConnectorEntry("audit", ["work"]), ConnectorEntry("audit", ["default"])]
     assert list(composer.compose_mcp_json(bot, paths)["mcpServers"]) == ["audit-work"]
     assert composer._resolve_mcp_permissions(bot, paths) == ["mcp__audit-work__read"]
     settings = composer.compose_settings_local(bot, fleet, paths, ["audit-work"])

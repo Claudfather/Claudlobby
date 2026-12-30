@@ -22,7 +22,8 @@ The native state is the supervisor adapter's one read (``svc_inventory_failed``)
   reloading), or launchd runs the job again after a non-zero exit. A reader
   keeps an open episode open through it and opens none.
 
-Any other owned unit is in neither list. Nothing here changes a unit.
+Only a readable sweep can close an episode. A failed unit's exit status
+alone cannot attribute the failure to maintenance. Nothing here changes a unit.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from pathlib import Path
 import os
 
 from .supervision_inventory import (Adapter, InventoryError, launchd_list_rows, systemd_show_blocks,
-                                    template_of_instance, UnitDeclaration, _catalog)
+                                    template_of_instance, UnitDeclaration, _catalog, _SYSTEMD_NAME)
 
 _STATE = {"failed": "failed", "activating": "running", "deactivating": "running", "reloading": "running"}
 _SYSTEMD_FIELDS = ("ActiveState", "SubState", "Result", "ExecMainStatus")
@@ -71,11 +72,12 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
     if (manager != placement["manager"] or domain != placement["domain"]
             or Path(placement["directory"]) not in directories):
         raise InventoryError("failed-unit adapter differs from committed native placement")
-    head, _, body = adapter.read("svc_inventory_failed").partition("\n")
-    manager = head.removeprefix("manager\t")
-    if manager not in ("Linux", "Darwin"):
+    head, newline, body = adapter.read("svc_inventory_failed").partition("\n")
+    if not newline or head not in ("manager\tLinux", "manager\tDarwin"):
         raise InventoryError("the supervision adapter named no manager")
-    if manager != placement["manager"]:
+    if body and not body.endswith("\n"):
+        raise InventoryError("incomplete failed-unit output")
+    if head != f"manager\t{manager}":
         raise InventoryError("failed-unit native manager changed during observation")
     # read_current_config already validates every metadata/installation
     # binding. As with planned_units, this diagnostic does not require all
@@ -91,13 +93,18 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
         for block in systemd_show_blocks(body):
             if not block.get("Id") or not block.get("ActiveState"):
                 raise InventoryError("a systemctl show block has no Id or ActiveState")
-            name, state = block["Id"], _STATE.get(block["ActiveState"])
+            name, active = block["Id"], block["ActiveState"]
+            if not _SYSTEMD_NAME.fullmatch(name):
+                raise InventoryError("invalid systemd unit name")
             template = template_of_instance(name)
             declaration = declared.get(name) or declared.get(template or "")
-            if declaration is not None and state is not None:
-                units.append(_row(name, declaration, "systemd", state,
-                                  " ".join(f"{key}={block[key]}" for key in _SYSTEMD_FIELDS if key in block),
-                                  declaration.source.name if declaration.source.name != name else None))
+            if declaration is None or active in ("active", "inactive"):
+                continue
+            if active not in _STATE:
+                raise InventoryError("unknown systemd ActiveState for an owned unit")
+            units.append(_row(name, declaration, "systemd", _STATE[active],
+                              " ".join(f"{key}={block[key]}" for key in _SYSTEMD_FIELDS if key in block),
+                              declaration.source.name if declaration.source.name != name else None))
     else:
         for pid, status, label in launchd_list_rows(body):
             declaration = declared.get(label + ".plist")

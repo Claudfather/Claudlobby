@@ -239,9 +239,7 @@ def _paths(tmp_path: Path, lib: Path = LIB):
 
     root = tmp_path / "proot"
     root.mkdir(exist_ok=True)
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(lib)
-    return Paths(root=root, package=replace(source_package(), native=root / "lib"))
+    return Paths(root=root, package=replace(source_package(), native=lib))
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
@@ -688,6 +686,9 @@ def test_no_other_script_reads_a_claude_version():
             # The sealed Linux setup checks systemd and apt compatibility.
             for argv in ('native([SYSTEMCTL, "--version"])', 'native(["/usr/bin/apt-get", "--version"])'):
                 source = source.replace(argv, "", 1)
+        if relative == Path("doctor.py"):
+            # The doctor asks jq for its version.
+            source = source.replace('subprocess.run(["jq", "--version"]', "", 1)
         if '"--version"' in source:
             py.append(path.relative_to(REPO))
     assert py == [], py

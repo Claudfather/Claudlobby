@@ -31,8 +31,10 @@ mode and enables the respawn (orphan) split:
 
   dispatch-overdue.py --all [<now_epoch>] [--fleet F] [--root R] [--bots-dir D]
       "<bot_id> <dispatched_at> <expected_by> <elapsed_seconds> <assignment_id>
-      <verdict> <task_id>" per open row past its deadline (task_id is "-" for a
-      dispatch with no legacy id). The verdict is the watchdog's: `overdue`, or
+      <verdict> <task_id>" per open row past its deadline. task_id is the task's
+      own ID for an assignment made with `task assign` (#2115); a row of the
+      retired dispatch log keeps its legacy id, and "-" where it had none. The
+      verdict is the watchdog's: `overdue`, or
       deferred: `orphaned` (with --bots-dir: see --orphans), `progress_grace`
       or `max_age_cap`. A deferred row is listed too, so a caller can tell it
       from one that closed (#2457).
@@ -281,6 +283,15 @@ def open_dispatches(
         return p.pr.open_rows(p.conn, p.fleet, bot, entry=entry) if entry else []
 
 
+def _task_of(p: _Plane, asg: str) -> str:
+    """The task of an assignment that carries no legacy task id: its own ID, or
+    "-" for an id-less row of the retired dispatch log (a ``sha:`` ref)."""
+    row = p.pr.assignment_by_id(p.conn, asg, open_only=False) or {}
+    if (row.get("source_ref") or "").startswith(p.pr.IDLESS):
+        return "-"
+    return row.get("work_item_id") or "-"
+
+
 def _classify_all(
     now: int,
     max_age: int = DEFAULT_OVERDUE_MAX_AGE_S,
@@ -296,25 +307,34 @@ def _classify_all(
     cap), then the SAME orphan split the watchdog has always applied: an
     overdue dispatch older than the bot's `.spawn` is `orphaned`, never paged as
     overdue (#835). Each row is (dispatched_at, expected_by, elapsed,
-    assignment_id, verdict, task_id or "-"), the --all line's order. THE
-    in-process door; the contracts live on overdue_all / orphaned_all and on
-    the --all grammar.
+    assignment_id, verdict, task_id), the --all line's order, the task_id as
+    the --all grammar says. THE in-process door; the contracts live on
+    overdue_all / orphaned_all and on the --all grammar.
     """
     grace = _resolve_progress_grace()
     spawn_cache: dict[str, int | None] = {}
     with _session(plane, fleet, root) as p:
         out: dict[str, list[tuple[int, int, int, str, str, str]]] = {}
+        # A previously registered actor may still have a folder. Only the
+        # admitted pulse may narrow this scan, before even reading .spawn.
+        published = None
+        if os.environ.get("CLAUDLOBBY_PRIVATE_PULSE_RUNTIME") == "1" and os.environ.get("CLAUDLOBBY_SWEEP_GENERATION"):
+            published = set(os.environ["CLAUDLOBBY_SWEEP_BOTS"].splitlines())
         for bot, entry in sorted(p.roster.items()):
+            if published is not None and bot not in published:
+                continue
             for da, exp, elapsed, tid, asg, verdict in p.pr.past_due_rows(
                     p.conn, p.fleet, bot, now=now, max_age=max_age, progress_grace=grace, entry=entry):
-                # Orphan split (#835). Only id'd rows can orphan: an id-less
-                # dispatch closes on ANY later terminal report, so a respawned
-                # worker's next report still retires it.
+                # Orphan split (#835). Only a row with a legacy id can orphan: an
+                # id-less dispatch closes on ANY later terminal report, so a
+                # respawned worker's next report still retires it, and an
+                # assignment made with `task assign` is in its worker's brief
+                # after a restart, so it stays overdue and pages (#2115).
                 if verdict == "overdue" and tid and bots_dir:
                     spawn = _cached_spawn(bots_dir, bot, spawn_cache)
                     if spawn is not None and spawn > da:
                         verdict = "orphaned"
-                out.setdefault(bot, []).append((da, exp, elapsed, asg, verdict, tid if tid else "-"))
+                out.setdefault(bot, []).append((da, exp, elapsed, asg, verdict, tid or _task_of(p, asg)))
         return out
 
 
@@ -400,7 +420,9 @@ def assignment_attention(plane: _Plane, tasks, *, now: int, max_age: int,
                 item["spawn_at"] = spawn
                 if spawn is None:
                     item["reason"] = "spawn_unavailable"
-                elif spawn > dispatched:
+                elif spawn > dispatched and spawn > (
+                        p.pr.instructions_typed_epoch(p.conn, task.task_id, aid) or dispatched):
+                    # The session that got the instructions has ended. One that started before they went in has them (#3578).
                     item.update(status="orphaned", reason="respawned_after_dispatch")
                 else:
                     item.update(status="overdue", reason="none")
@@ -418,9 +440,9 @@ def overdue_all(
 ) -> dict[str, list[tuple[int, int, int, str]]]:
     """Overdue dispatches for ALL bots of the fleet, one plane read.
 
-    Each entry is (dispatched_at, expected_by, elapsed_past_deadline, task_id)
-    — task_id is "-" for an id-less dispatch, so shell consumers can always
-    read a stable 4th field.
+    Each entry is (dispatched_at, expected_by, elapsed_past_deadline, task_id),
+    the task_id as the --all grammar says: "-" for an id-less dispatch, so a
+    consumer can always read a stable 4th field.
 
     Join matrix (goal-aware plan P4): an id'd dispatch is closed ONLY by a
     terminal task event on its own assignment — an id-less terminal report
@@ -573,9 +595,9 @@ def _refuse_undeterminable_orphans(bots_dir: str | None) -> bool:
     — a dir that stats but cannot be listed — was found in review, #1227).
     `orphaned_all` itself keeps returning {} without a bots dir (brief calls
     it directly and labels the gap its own way); the refusal lives in the CLI
-    mode, on STDERR because this mode's stdout is parsed (fleet-pulse reads it
-    into an orphan cache). rc 3, not 2: the flag is optional in the grammar,
-    so this is not a malformed call — it is a question this run cannot answer.
+    mode, on STDERR because every mode's stdout is rows only. rc 3, not 2: the
+    flag is optional in the grammar, so this is not a malformed call — it is a
+    question this run cannot answer.
     """
     if bots_dir is None:
         print(

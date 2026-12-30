@@ -26,15 +26,20 @@ WORDS = ("zephyr", "quillon")
 
 @pytest.fixture
 def env(tmp_path):
-    terms = tmp_path / "terms"
-    terms.write_text(TERMS)
-    return {
+    env = {
         "HOME": str(tmp_path),
         "PATH": "/usr/bin:/bin",
         "LANG": "C.UTF-8",
-        "PUBLIC_WRITE_GUARD_TERMS": str(terms),
         "PLANE_EMIT_DISABLED": "1",
     }
+    terms_file(env).parent.mkdir(parents=True)
+    terms_file(env).write_text(TERMS)
+    return env
+
+
+def terms_file(env):
+    """The one place the guard looks for the list."""
+    return Path(env["HOME"]) / ".config" / "claudlobby" / "public-write-terms"
 
 
 def count(env, *files, stdin=""):
@@ -64,7 +69,7 @@ def test_a_regex_line_counts_a_text_a_literal_reader_misses(env, tmp_path):
 
 
 def test_a_comment_line_counts_nothing(env):
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text("# quillon media\nzephyr[ ._-]?widgets\n")
+    terms_file(env).write_text("# quillon media\nzephyr[ ._-]?widgets\n")
     rc, out, _ = count(env, stdin="notes on quillon media\n# quillon media\n")
     assert (rc, out) == (0, "standard input: 0 line(s) with a hit\n")
 
@@ -75,13 +80,13 @@ def test_a_comment_line_counts_nothing(env):
 def test_an_absent_list_exits_2_before_reading_an_input(env, tmp_path, text):
     """An input that cannot be read would count as a hit (exit 1): the list's state
     comes first."""
-    terms = Path(env["PUBLIC_WRITE_GUARD_TERMS"])
+    terms = terms_file(env)
     if text is None:
         terms.unlink()
     else:
         terms.write_text(text)
     rc, out, err = count(env, tmp_path / "not-there.txt")
-    assert (rc, out, err) == (2, "", f"{terms}: absent\n")
+    assert (rc, out, err) == (2, "", "~/.config/claudlobby/public-write-terms: absent\n")
 
 
 @pytest.mark.parametrize(
@@ -93,7 +98,7 @@ def test_an_absent_list_exits_2_before_reading_an_input(env, tmp_path, text):
     ids=["does-not-compile", "matches-empty"],
 )
 def test_a_broken_list_exits_2_naming_the_line_not_its_text(env, line, why):
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text(f"zephyr[ ._-]?widgets\n{line}\n")
+    terms_file(env).write_text(f"zephyr[ ._-]?widgets\n{line}\n")
     rc, out, err = count(env, stdin="notes on Zephyr-Widgets\n")
     assert (rc, out) == (2, "") and why in err
 
@@ -130,7 +135,7 @@ def test_a_hit_of_no_width_at_a_line_start_counts_its_line(env):
     """A list line that is only a lookahead matches with no width. A match of no width
     at the start of a line still touches that line, so each line here that starts
     with the term counts, as the hook finds a hit in each."""
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text("(?=zephyr[ ._-]?widgets)\n")
+    terms_file(env).write_text("(?=zephyr[ ._-]?widgets)\n")
     rc, out, _ = count(env, stdin="Zephyr widgets\nplain words\nzephyr-widgets too\n")
     assert (rc, out) == (1, "standard input: 2 line(s) with a hit\n")
 
@@ -170,7 +175,7 @@ def test_no_output_holds_a_term(env, tmp_path):
     named.write_text("Zephyr widgets\nquillon media\n" * 50)
     rc, out, err = count(env, named)
     assert (rc, out, err) == (1, "input 1: 100 line(s) with a hit\n", "")
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text("zephyr[ ._-]?widgets\nquillon(\n")
+    terms_file(env).write_text("zephyr[ ._-]?widgets\nquillon(\n")
     rc, out, err = count(env, named)
     assert (rc, out) == (2, "") and "line 2 does not compile" in err
 

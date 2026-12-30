@@ -1,0 +1,3 @@
+### Fixed — keepalive names a compacting bot by its ID
+
+While a bot compacts, a message to it and a stop of it wait: both ask the host's compaction slot for the bot's ID. `keepalive.sh` took the slot under the bot's `name`, so for a bot whose `name` in `fleet.yaml` is another word than its ID they did not find it there. keepalive now takes the slot and gives it back under the ID, and asks by the ID before a later Enter and before a restart for a new sign-in. It also looks by the ID for instructions that were delivered after the bot asked for its compaction. For such a bot it found none; now they drop the request, as for every other bot. For a bot whose name is its ID nothing changes.

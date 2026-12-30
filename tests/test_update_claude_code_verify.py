@@ -36,6 +36,7 @@ Hermetic by construction, because this module FIRES the alert path:
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import shutil
@@ -182,6 +183,19 @@ class Host:
     def events(self) -> str:
         return read_fleet_events(self.root)
 
+    def record(self) -> dict | None:
+        return read_record(self.root)
+
+
+def read_record(root: Path) -> dict | None:
+    """The job's own record of its last run (#1639), or None."""
+    path = root / "state" / "claude-update.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def outcome(record: dict) -> tuple:
+    return record["outcome"], record["from"], record["to"]
+
 
 def _event_types(events: str) -> list[str]:
     return re.findall(r'"type":"([a-z_]+)"', events)
@@ -327,6 +341,55 @@ def test_a_reinstall_that_does_not_repair_raises_both_alerts(tmp_path, *, scratc
     assert "UPDATE repaired" not in h.log()
 
 
+# --- the record `host doctor` reads (#1639) ---------------------------------------
+
+
+@pytest.mark.parametrize("installed,staged,expected", [
+    (healthy("2.1.278"), healthy("2.1.281"), ("updated", "2.1.278", "2.1.281")),
+    (healthy("2.1.281"), None, ("unchanged", "2.1.281", "2.1.281")),
+    (broken_stub("stderr"), healthy("2.1.281"), ("updated", None, "2.1.281")),
+], ids=["updated", "unchanged", "repaired"])
+def test_a_run_leaves_a_record_of_how_it_ended(tmp_path, installed, staged, expected, *, scratch_plane_env):
+    h = Host(tmp_path, installed=installed, staged=staged, scratch_plane_env=scratch_plane_env)
+    r = h.run()
+    assert r.returncode == 0, (r.stderr, h.log())
+    record = h.record()
+    assert outcome(record) == expected and record["why"] is None, record
+    assert datetime.datetime.fromisoformat(record["at"]).tzinfo is not None, record
+
+
+def test_a_failed_run_records_why_in_a_few_words(tmp_path, *, scratch_plane_env):
+    h = Host(tmp_path, installed=healthy("2.1.278"), npm_rc=1, scratch_plane_env=scratch_plane_env)
+    assert h.run().returncode == 1
+    record = h.record()
+    assert outcome(record) == ("failed", "2.1.278", None), record
+    assert record["why"] == "npm install returned 1", record
+
+
+# `mv` as the job finds it first on its PATH: it refuses to move the record into
+# place, and moves everything else.
+_MV_REFUSES_THE_RECORD = (
+    "#!/bin/bash\n"
+    'for arg in "$@"; do\n'
+    '    case "$arg" in *claude-update.json) echo "$*" >> "$HOME/mv.refused"; exit 1 ;; esac\n'
+    "done\n"
+    'exec /bin/mv "$@"\n'
+)
+
+
+@pytest.mark.parametrize("npm_rc", [0, 1])
+def test_a_record_that_cannot_be_written_changes_nothing_else(tmp_path, npm_rc, *, scratch_plane_env):
+    h = Host(tmp_path, installed=healthy("2.1.278"), staged=healthy("2.1.281"), npm_rc=npm_rc, scratch_plane_env=scratch_plane_env)
+    _write_exec(h.home / ".local" / "bin" / "mv", _MV_REFUSES_THE_RECORD)
+    r = h.run()
+    assert (h.home / "mv.refused").exists(), "precondition: the job tried to put its record in place"
+    # The run ends as it would have: npm's failure still fails it, success still passes.
+    assert r.returncode == npm_rc, (r.stderr, h.log())
+    assert ("UPDATE verified" if npm_rc == 0 else "npm install returned 1") in h.log()
+    assert list((h.root / "state").glob("claude-update.json*")) == []
+    _assert_alert_path_ran_clean(h)
+
+
 # --- stamps --------------------------------------------------------------------
 
 
@@ -412,7 +475,7 @@ def test_updater_precondition_accepts_only_safe_version_bounder(tmp_path):
     binary = _stub(tmp_path, "fixture-provider", healthy("2.1.281"))
     prefix = (f'. "{LIB}/lib-common.sh"; _OS=Darwin; _TIMEOUT_BIN=""; '
               'BOTS_DIR=""; log() { printf "LOG:%s\\n" "$*"; }; '
-              'emit_fleet_notice() { :; }; ')
+              'emit_fleet_notice() { :; }; record_run() { :; }; ')
     tail = f'if measure_claude_version "{binary}"; then printf "MEASURED:%s" "$CLAUDE_VERSION"; fi'
     result = _run(tmp_path, ["bash", "-c", prefix + gate + tail], **context)
     assert result.returncode == 0, result.stderr
@@ -481,4 +544,5 @@ def test_a_browser_installations_pinned_binary_is_skipped_quietly(tmp_path):
     assert not sudo_calls.exists(), sudo_calls.read_text()
     assert "UPDATE skipped" in log and str(pinned) in log, log
     assert "UPDATE FAILED" not in log and "ALERT" not in log, log
+    assert read_record(root)["outcome"] == "skipped"
     assert _captured(tmp_path) == ""

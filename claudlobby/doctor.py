@@ -1,7 +1,9 @@
 """claudlobby host doctor — pre-flight fleet health diagnostic.
 
-Consolidates checks from creds-check.sh, check-npx-cache.sh, and
-reconcile-fleet.sh into a single Python entry point with structured output.
+Consolidates credential, npx-cache and supervision checks (check-npx-cache.sh,
+reconcile-fleet.sh) into a single Python entry point with structured output.
+It contacts no provider to test a key unless asked: the `credentials` rung reads the key
+check's recorded answers, and `--live` runs that check now (#3400).
 """
 
 from __future__ import annotations
@@ -9,13 +11,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shlex
 import shutil
+import stat
 import subprocess
+import sys
+import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import dotenv
+from . import connectors
 from .claudron_compat import (
     CLAUDRON_INTEGRATION_URL,
     CLAUDRON_DOCTOR_TIMEOUT_S,
@@ -31,6 +38,7 @@ from .claudron_compat import (
 from .config import FleetConfig, declared_project_source, derived_project_sources
 from .context import native_environment
 from .paths import Paths, tmux_socket_for_bot, vault_api_available
+from .reference_hints import APPLY_SETTINGS
 from .validator import validate, warning_summary
 
 log = logging.getLogger(__name__)
@@ -77,43 +85,186 @@ class DoctorReport:
 # ----------------------------------------------------------------------
 
 
-def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """Verify all contracted env vars are present and non-empty."""
-    from .composer import collect_env_contracts
+def _shown(items: list[str], n: int, sep: str = ", ") -> str:
+    """The first ``n`` items, and how many more there are."""
+    return sep.join(items[:n]) + (f" (+{len(items) - n} more)" if len(items) > n else "")
 
-    env_vars = collect_env_contracts(fleet, paths)
-    effective_env = dict(os.environ)
 
-    # Merge fleet-level .env
-    if paths.env_file and paths.env_file.is_file():
-        for k, v in dotenv.read(paths.env_file).items():
-            if k not in effective_env:
-                effective_env[k] = v
+def _listed(label: str, found: dict[str, list[str]]) -> str:
+    """``N label: A (for x, y), B (for z)``, the first five named."""
+    named = [f"{what} (for {', '.join(bots)})" for what, bots in sorted(found.items())]
+    return f"{len(named)} {label}: {_shown(named, 5)}"
 
-    missing = []
-    empty = []
-    for ev in env_vars:
-        val = effective_env.get(ev.name)
-        if val is None:
-            missing.append(f"{ev.name} ({ev.source})")
-        elif val == "":
-            empty.append(f"{ev.name} ({ev.source})")
 
-    if missing:
-        report.add(
-            "env-vars",
-            "fail",
-            f"{len(missing)} missing: {', '.join(missing[:5])}"
-            + (f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""),
-        )
-    elif empty:
-        report.add(
-            "env-vars",
-            "warn",
-            f"{len(empty)} empty: {', '.join(empty[:5])}",
-        )
+@dataclass(frozen=True)
+class _Declared:
+    """Each bot's declarations and resolved `.env` levels
+    (`credentials.declared_and_resolved`), or why they could not be read. One
+    doctor run reads them once, for `env-vars` and `credentials`."""
+
+    read: dict | None
+    why: str = ""
+
+
+def _read_declared(fleet: FleetConfig, paths: Paths) -> _Declared:
+    from .credentials import DeclarationsUnreadable, declared_and_resolved
+    from .env_tiers import ResolverUnavailable
+
+    try:
+        return _Declared(declared_and_resolved(fleet, paths))
+    except DeclarationsUnreadable as exc:
+        # Named, rather than read as a bot that declares nothing (#2968).
+        return _Declared(None, f"{exc}, so no key was read")
+    except ResolverUnavailable as exc:
+        # Nor is an unreadable level an empty one.
+        return _Declared(None, f"the .env levels cannot be read, so no key was read: {exc}")
+
+
+def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
+                   declared: _Declared | None = None) -> None:
+    """Every value each bot declares it needs, resolved through the four `.env`
+    levels its session starts with, host, root, fleet and the bot's own, and
+    what fleet.yaml gives the bot itself.
+
+    Missing and empty keys are reported in the same run (#1661, #1662), and
+    either fails the rung: a bot runs without an empty key as without a missing
+    one (`credentials.unset`, the key check's own rule). The operator's shell
+    is not a level, since no bot reads it, so a value only there is still
+    missing and the line says where it is.
+
+    A channel bot's `token_env` token that no level sets counts as present
+    when the channel's own `.env` holds one, since the channel and the key
+    check both read it there (`key_checks.channel_token`). The line names that
+    source, never the value. A tool that cannot be read is named and warns,
+    since what it needs is not known.
+    """
+    from .credentials import unset
+    from .env_tiers import IN_FLEET_YAML, place
+    from .key_checks import channel_token
+
+    declared = declared if declared is not None else _read_declared(fleet, paths)
+    if declared.read is None:
+        report.add("env-vars", "warn", declared.why)
+        return
+    names: set[str] = set()
+    found: dict[str, dict[str, list[str]]] = {"missing": {}, "empty": {}}
+    from_channel: dict[str, list[str]] = {}
+    tools: dict[str, list[str]] = {}
+    for bot_id, (declarations, values) in declared.read.items():
+        for why in getattr(declarations, "unread", {}).values():
+            tools.setdefault(why, []).append(bot_id)
+        for decl in declarations:
+            names.add(decl.name)
+            res = values.get(decl.name)
+            state = unset(res)
+            unread = ""
+            if state and decl.origin == f"telegram/{bot_id}" and bot_id in fleet.bots:
+                token = channel_token(fleet.bots[bot_id])
+                if token:
+                    from_channel.setdefault(decl.name, []).append(bot_id)
+                    continue
+                unread = ", its channel's .env cannot be read" if token is None else ""
+            if state == "missing":
+                shell = ", set only in your shell" if os.environ.get(decl.name) else ""
+                found[state].setdefault(f"{decl.name} ({decl.origin}{shell}{unread})", []).append(bot_id)
+            elif state == "empty":
+                where = place(res.tier, bot_id)
+                where = f"under {where}" if res.tier in IN_FLEET_YAML else f"at the {where} level"
+                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty {where}{unread})", []).append(bot_id)
+    listed = [_listed(state, keys) for state, keys in found.items() if keys]
+    besides = [_listed("tool(s) that cannot be read, so which keys they need is not known", tools)] if tools else []
+    besides += [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
+    report.add("env-vars", "fail" if listed else "warn" if tools else "pass", "; ".join(
+        (listed or [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"]) + besides))
+
+
+# ----------------------------------------------------------------------
+# Check: .env file modes
+# ----------------------------------------------------------------------
+
+
+def check_env_modes(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Each `.env` the fleet's bots read as they start is for its owner only.
+
+    A file the product writes is 0600. One made by hand has the mode the shell
+    gives a new file, so this rung names each that group or others can use.
+    It reads modes only, never what a file holds.
+    """
+    from .env_tiers import ResolverUnavailable
+
+    try:
+        levels = paths.env_tiers()
+    except ResolverUnavailable as exc:
+        report.add("env-modes", "warn",
+                   f"the .env levels cannot be read, so no file mode was checked: {exc}")
+        return
+    files = [level.path for level in levels if level.exists]
+    files += [paths.bot_runtime(bot) / ".env" for bot in fleet.bots]
+    looked, wider, unseen = 0, [], []
+    for path in dict.fromkeys(files):
+        try:
+            found = path.stat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            unseen.append(f"{path} ({exc.strerror})")
+            continue
+        if not stat.S_ISREG(found):
+            continue  # a start reads regular files only
+        looked += 1
+        mode = stat.S_IMODE(found)
+        if mode & 0o077:
+            wider.append(f"{path} (mode {mode:04o})")
+    said = []
+    if wider:
+        said.append(f"{len(wider)} of {looked} .env file(s) not for the owner only: "
+                    f"{_shown(wider, 5)}; run `chmod 600` on each")
+    if unseen:
+        said.append(f"{len(unseen)} .env file(s) could not be checked: {_shown(unseen, 5)}")
+    if said:
+        report.add("env-modes", "warn", "; ".join(said))
     else:
-        report.add("env-vars", "pass", f"{len(env_vars)} contracted vars present")
+        report.add("env-modes", "pass",
+                   f"{looked} .env file(s), each for its owner only" if looked else "no .env file to check")
+
+
+# ----------------------------------------------------------------------
+# Check: jq
+# ----------------------------------------------------------------------
+
+
+#: The oldest jq the hooks work with.
+_JQ_FLOOR = (1, 6)
+
+
+def check_jq(paths: Paths, report: DoctorReport) -> None:
+    """The `jq` the hooks find is 1.6 or newer, which they need.
+
+    A bot's session, and every hook in it, gets the PATH that its start builds, so `jq` is looked
+    for and asked there, not on the caller's PATH. Adds no row where that PATH has no `jq`."""
+    from .composer import _scheduler_tool_path
+
+    bots_path = _scheduler_tool_path(paths)
+    jq = shutil.which("jq", path=bots_path)
+    if jq is None:
+        return
+    needs = "the hooks need jq {}.{} or newer".format(*_JQ_FLOOR)
+    try:
+        result = subprocess.run(["jq", "--version"], capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "PATH": bots_path})
+        said = result.stdout if result.returncode == 0 else ""
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        said = ""
+    found = re.match(r"jq-(\d+)\.(\d+)", said.strip())
+    if found is None:
+        report.add("jq", "warn", f"the version of {jq} could not be read; {needs}")
+        return
+    version = (int(found[1]), int(found[2]))
+    named = f"jq {found[1]}.{found[2]} at {jq}"
+    if version < _JQ_FLOOR:
+        report.add("jq", "warn", f"{named}: {needs}")
+    else:
+        report.add("jq", "pass", named)
 
 
 # ----------------------------------------------------------------------
@@ -127,23 +278,21 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
     missing_cmds = []
 
     for bot in fleet.bots.values():
-        for entry in bot.mcp:
-            frag_path = paths.find_library_file("mcp", entry.name, ".json")
-            if frag_path is None:
-                if entry.name not in missing_frags:
-                    missing_frags.append(entry.name)
+        for entry in bot.connectors:
+            if not entry.server:  # a guide alone. A name that no library has is said by ``config validate``
                 continue
+            server = connectors.find_server(paths, entry.name)
             try:
-                frag = json.loads(frag_path.read_text())
-            except (json.JSONDecodeError, OSError):
+                entries = {} if server is None and connectors.guides(paths, [entry.name]) else server and server.entries
+            except ValueError:
+                entries = None
+            if entries is None:
                 if entry.name not in missing_frags:
                     missing_frags.append(entry.name)
                 continue
             # Check that the command binary exists
-            for k, v in frag.items():
-                if k.startswith("_") or not isinstance(v, dict):
-                    continue
-                cmd = v.get("command")
+            for wired in entries.values():
+                cmd = wired.get("command")
                 if cmd and cmd != "npx" and shutil.which(cmd) is None:
                     key = f"{entry.name}/{cmd}"
                     if key not in missing_cmds:
@@ -153,7 +302,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
         report.add(
             "mcp-configs",
             "fail",
-            f"missing fragments: {', '.join(missing_frags)}",
+            f"missing or unreadable connectors: {', '.join(missing_frags)}",
         )
     elif missing_cmds:
         report.add(
@@ -162,7 +311,7 @@ def check_mcp_configs(fleet: FleetConfig, paths: Paths, report: DoctorReport) ->
             f"commands not found: {', '.join(missing_cmds)}",
         )
     else:
-        total = sum(len(b.mcp) for b in fleet.bots.values())
+        total = sum(len(connectors.wired(paths, b.connectors)) for b in fleet.bots.values())
         report.add("mcp-configs", "pass", f"{total} MCP entries resolve")
 
 
@@ -214,12 +363,12 @@ def check_mcp_packages(fleet: FleetConfig, paths: Paths, report: DoctorReport) -
 def _npx_cache_detail(result: subprocess.CompletedProcess) -> str:
     """What the probe actually SAID, never a default standing in for it.
 
-    `check-npx-cache.sh` writes its missing-package list to stdout, but both of
-    its refusals — no MCP library, and the shared grammar unreachable — exit 2
-    and write the reason to STDERR ONLY. A stdout-only reader therefore renders
-    an incomplete install as the routine "packages missing", sending an operator
-    to `warm-cache` for a condition `warm-cache` cannot fix: the estate's
-    unreachable-is-not-empty rule (`source_state.py`) inverted inside the rung
+    `check-npx-cache.sh` writes its missing-package list to stdout, but its
+    refusal — the connector launcher or the grammar beside it unreachable —
+    exits 2 and writes the reason to STDERR ONLY. A stdout-only reader
+    therefore renders an incomplete install as the routine "packages missing",
+    sending an operator to `host cache warm` for a condition it cannot fix: the
+    estate's unreachable-is-not-empty rule (`source_state.py`) inverted inside the rung
     that reports it.
 
     The refusal's own words are the detail, because they name the path that is
@@ -244,9 +393,12 @@ def _npx_cache_detail(result: subprocess.CompletedProcess) -> str:
 
 
 def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
-    """Check that the MCP servers' packages are cached — npx AND uvx, since
-    #1577 taught the probe both runtimes. The rung keeps its `npx-cache` key
-    so an operator's muscle memory and any log grep still work."""
+    """Check that what the bots' MCP servers start from is downloaded: the
+    pinned copies, and the npx or uvx cache for a server with none. The rung
+    keeps its `npx-cache` key so an operator's muscle memory and any log grep
+    still work."""
+    from .composer import _scheduler_tool_path
+
     script = paths.lib / "check-npx-cache.sh"
     if not script.is_file():
         report.add("npx-cache", "warn", "check-npx-cache.sh not found")
@@ -261,12 +413,14 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
             env={
                 **os.environ,
                 **native_environment(paths),
+                # The jobs' PATH, where npm and uv are: the managed tools' own holds neither.
+                "PATH": _scheduler_tool_path(paths),
                 "FLEET_NAME": paths.fleet_name or "",
                 "BOT_DIR": "",
             },
         )
         if result.returncode == 0:
-            report.add("npx-cache", "pass", "all MCP packages cached (npx + uvx)")
+            report.add("npx-cache", "pass", "every MCP server's package is downloaded (npx + uvx)")
         else:
             # Missing packages land on stdout; a refusal (exit 2) lands on
             # stderr, so the detail cannot be read from one stream alone.
@@ -280,91 +434,270 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
 # ----------------------------------------------------------------------
 
 
-def _check_composed_launches(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """What each bot WILL launch: its composed `.mcp.json` (#1991 review).
+def _copy_attempts(fleet: FleetConfig, paths: Paths) -> dict[str, str]:
+    """What the last try at a pinned copy came to, by its label: the managed
+    update's own record of each copy it could not install (``step`` when it got
+    to none), and the daily job's while it is at one."""
+    from .commands.host_env_cache import running_download
 
-    A `node` entry inside a `state/mcp/npm/` copy whose script is gone is a
-    server that will not start at the bot's next session, and nothing else says
-    so: the plan below reads what config staging would compose NOW, which is the npx
-    fallback. Every bot is read, armed or not, because a bot disarmed without a
-    new activation still launches whatever its file names. A fleet with no composed
-    direct launch adds no line."""
+    tried: dict[str, str] = {}
+    if paths.package.installation is not None:
+        from .git_update import UpdateError, read_update
+
+        try:
+            rows = (read_update(paths.package.installation) or {}).get("connectors") or {}
+        except UpdateError:
+            rows = {}  # `host update status` says what is wrong with it
+        tried = {label: f"the last update: {' '.join(said.split())}" for label, said in rows.items()
+                 if said not in ("present", "installed", "waiting", "installing")}
+    running = running_download(paths.root, fleet.name)
+    if "step" in running:
+        tried[running["step"]] = (f"the daily job has been installing it since {running['started']}"
+                                  f" (pid {running['pid']})")
+    return tried
+
+
+def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """How each bot's local servers will start (#3399, 1d and 1e).
+
+    It reads each bot's composed `.mcp.json`, because that is what the bot
+    launches, and asks the connector launcher itself, through `mcp_direct`, how
+    each server would start on this computer now: one that would keep npx or
+    uvx is named with the reason, and a missing copy with why its last install
+    failed, one composed before the launcher is named too, and so is an npx or
+    uvx server with no date (a fleet's own fragment with no `_resolve_as_of`,
+    or a file composed before 1e), whose dependencies resolve as of whatever
+    day they install."""
     from . import mcp_direct
+    from .mcp_grammar import GrammarUnavailable, grammar
 
-    marker = mcp_direct.INSTALL_ROOT
-    seen = 0
-    dead: list[str] = []
+    try:
+        launch = mcp_direct.launcher(paths)
+        g = grammar(paths)
+    except (mcp_direct.LauncherUnavailable, GrammarUnavailable) as exc:
+        report.add("mcp-launch", "fail", str(exc))
+        return
+    local = 0
+    npx: list[str] = []
+    before: list[str] = []
+    undated: list[str] = []
+    missing: set[str] = set()
     for bot in fleet.bots.values():
         try:
             composed = json.loads((paths.bot_runtime(bot.bot_id) / ".mcp.json").read_text())
         except FileNotFoundError:
             continue  # never generated: there is nothing to launch yet
         except (OSError, ValueError) as exc:
-            report.add("mcp-launch-composed", "warn",
+            report.add("mcp-launch", "warn",
                        f"{bot.bot_id}: .mcp.json unreadable ({exc.__class__.__name__})")
             continue
-        for name, server in (composed.get("mcpServers") or {}).items():
-            args = server.get("args") or []
-            if server.get("command") != "node" or not args:
+        for name, entry, why in launch.local_servers(composed.get("mcpServers")):
+            if why == launch.COMPOSED_BEFORE:
+                before.append(f"{bot.bot_id}/{name}")
                 continue
-            entry = Path(str(args[0]))
-            # By its path SEGMENTS, not a prefix of this run's root: a file
-            # composed under another spelling of the root is still a copy.
-            parts = entry.parts
-            if not any(parts[i:i + len(marker)] == marker for i in range(len(parts))):
+            if entry is None:
+                report.add("mcp-launch", "warn", f"{bot.bot_id}/{name}: {why}")
                 continue
-            seen += 1
-            if not entry.is_file():
-                dead.append(f"{bot.bot_id}/{name} ({entry})")
-    if dead:
-        shown = ", ".join(dead[:4]) + (f" (+{len(dead) - 4} more)" if len(dead) > 4 else "")
-        report.add("mcp-launch-composed", "fail",
-                   f"{len(dead)} composed MCP server(s) will not start: the state/mcp copy"
-                   f" they launch is gone: {shown} — inspect the owned copy;"
-                   " `host cache warm` may report it unusable, so stage and activate"
-                   " a config plan to publish the npx fallback if it cannot be restored")
-    elif seen:
-        report.add("mcp-launch-composed", "pass",
-                   f"{seen} composed direct launch(es): every entry point exists")
+            local += 1
+            how = launch.resolve(entry.command, entry.args, paths.root, g, entry.binary,
+                                 as_of=entry.as_of)
+            if how.how in g.WARM_RUNTIMES:
+                npx.append(f"{bot.bot_id}/{name} ({how.how} {how.spec or 'no package'}:"
+                           f" {how.reason})")
+                if how.reason in launch.WARM_FIXES:
+                    missing.add(launch.copy_label(how.spec, entry.as_of))
+            if entry.command in g.WARM_RUNTIMES and not entry.as_of:
+                undated.append(f"{bot.bot_id}/{name}")
 
-
-def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """#1604: an armed bot's npx servers launch directly, or this names each one
-    still carrying an npm wrapper and why.
-
-    It reads the composer's own plan (`mcp_launch_plan`), so doctor and
-    config staging cannot disagree. No armed bot adds no line: off is the shipped
-    default, and the switches rung already names it with its arm line. The
-    composed files are read first and separately (`mcp-launch-composed`),
-    because the plan cannot see a copy removed after compose."""
-    from . import mcp_direct
-    from .composer import mcp_launch_plan
-    from .mcp_grammar import GrammarUnavailable
-
-    _check_composed_launches(fleet, paths, report)
-    armed = [b for b in fleet.bots.values() if b.mcp_direct_launch]
-    if not armed:
-        return
-    left: list[str] = []
-    fixable = False
-    try:
-        for bot in armed:
-            _merged, fallbacks = mcp_launch_plan(bot, paths)
-            for name, _spec, why in fallbacks:
-                left.append(f"{bot.bot_id}/{name} ({why})")
-                fixable = fixable or why == mcp_direct.NOT_INSTALLED
-    except (GrammarUnavailable, ValueError, OSError) as exc:
-        report.add("mcp-launch", "warn", f"could not read the launch plan: {exc}")
-        return
-    if not left:
+    if before:
+        report.add("mcp-launch", "warn",
+                   f"{len(before)} server(s) composed before the connector launcher start as"
+                   f" before until the next activation: {_shown(before, 6)}")
+    if npx:
+        fix = ""
+        if missing:
+            tried = _copy_attempts(fleet, paths)
+            why = ((label, tried.get(label) or tried.get("step")) for label in sorted(missing))
+            fix = ("".join(f"; {label}: {said}" for label, said in why if said)
+                   + " — run `claudlobby --fleet <fleet> host cache warm` (the daily"
+                   " connector-copies job also runs it)")
+        report.add("mcp-launch", "warn",
+                   f"{len(npx)} server(s) will start through npx or uvx, which keeps an npm or"
+                   f" uv process resident beside each: {_shown(npx, 6)}{fix}")
+    if undated:
+        report.add("mcp-launch", "warn",
+                   f"{len(undated)} npx or uvx server(s) have no date, so a new install"
+                   f" resolves their dependencies as of that day: {_shown(undated, 6)} — give"
+                   " the fragment a `_resolve_as_of` (library/connectors/README.md), or for a shipped"
+                   " one apply the update that dates it")
+    if local and not npx and not undated:
         report.add("mcp-launch", "pass",
-                   f"{len(armed)} armed bot(s): every npx server launches directly")
-        return
-    shown = ", ".join(left[:6]) + (f" (+{len(left) - 6} more)" if len(left) > 6 else "")
-    fix = (" — run `claudlobby --fleet <fleet> host cache warm`, then stage and activate"
-           " a new config plan" if fixable else "")
-    report.add("mcp-launch", "warn",
-               f"{len(left)} server(s) on armed bot(s) still launch through npx: {shown}{fix}")
+                   f"{local} local server(s) start through the connector launcher, none through"
+                   " npx or uvx")
+
+
+def _never_added(fleet: FleetConfig, paths: Paths) -> list[str]:
+    """Bots the team's fleet.yaml names that the applied configuration does not hold, without the one an
+    unfinished update is adding now. Raises when fleet.yaml cannot be read."""
+    from .config import load_fleet
+    from .git_update import added_bot
+    from .planned_restart import _running_update
+
+    declared, _ = load_fleet(paths.fleet_yaml)
+    adding = added_bot(_running_update(paths.root)) or {}
+    return [bot for bot in declared.bots if bot not in fleet.bots
+            and (fleet.name, bot) != (adding.get("fleet"), adding.get("name"))]
+
+
+def _never_added_remedy(fleet: FleetConfig, added: list[str]) -> str:
+    """What to do about a bot written into fleet.yaml by hand: an update refuses it, `bot add` adds it."""
+    them, each = ("it", "") if len(added) == 1 else ("them", " for each")
+    return (f"written in fleet.yaml but never added: {', '.join(added)} — an update refuses a bot written in "
+            f"by hand; take {them} out of fleet.yaml and every team list, run `{APPLY_SETTINGS}` if anything "
+            f"else there changed, then `claudlobby --fleet {fleet.name} bot add --config FILE`{each}, "
+            f"where FILE holds the new bot's name and settings")
+
+
+def _start_verdict(paths: Paths, label: str) -> str | None:
+    """What the watchdogs' own predicates (lib-common.sh ``service_is_crash_looping`` and
+    ``service_is_starting``) say of one unit: "looping", "starting", "overdue" (a start past its time),
+    "over" or "none"; None when it cannot be asked."""
+    from .supervision_inventory import Adapter, InventoryError
+
+    try:
+        result = Adapter(paths.package).call("svc_bot_start_loop", f"{label}.service", timeout=10)
+    except (OSError, subprocess.SubprocessError, InventoryError):
+        return None
+    word = result.stdout.strip()
+    return word if result.returncode == 0 and word in {"looping", "starting", "overdue", "over", "none"} else None
+
+
+# What the service check finds, in the order it says it: each finding's level and first words.
+_SERVICE_FINDINGS = (
+    ("unknown", "warn", "native binding/state unverified, so whether it runs is not known: "),
+    ("unreadable", "warn", "stop record cannot be read, so whether the stop was meant is not known: "),
+    ("open", "warn", "bot(s) not enrolled, with a session open: "),
+    ("unwritten", "fail", "bot(s) whose bot.conf is gone: "),
+    ("unset", "warn", "bot(s) not enrolled: "),
+    ("cannot_start", "fail", "bot(s) not starting: "),
+    ("unjudged", "warn", "starting, or failing to start (which is not known): "),
+    ("beside", "fail", "bot(s) enrolled but not running, beside an open session: "),
+    ("down", "fail", "bot(s) enrolled but not running: "),
+    ("stopping", "pass", "stopping now: "),
+    ("starting", "pass", "starting now: "),
+    ("restarting", "pass", "restarting for an update: "),
+    ("stopped", "pass", "stopped on purpose: "),
+)
+
+
+def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Every bot that should run and does not, each with the command for its case (#944). Reads only."""
+    import platform
+
+    from . import planned_restart
+    from .status import (_SVC_UNDETERMINED, _check_tmux_sessions, _current_service_observations,
+                         _read_service_label, _recorded_stop, service_running)
+
+    bots = list(fleet.bots)
+    observed = _current_service_observations(fleet, paths, bots)
+    unanswered: set[str] = set()
+    live = _check_tmux_sessions(fleet, paths, bots, unanswered)
+    linux = platform.system() == "Linux"
+    found: dict[str, list[str]] = {}
+
+    def say(finding: str, bot: str, *verbs: str, why: str = "") -> None:
+        """One bot of a finding, with its commands in their order; a flag in a verb goes after the bot."""
+        commands = []
+        for verb in verbs:
+            name, *flags = verb.split()
+            commands.append(" ".join([f"`claudlobby --fleet {fleet.name} bot {name} {bot}", *flags]) + "`")
+        said = f" ({', then '.join(commands)})" if commands else ""
+        found.setdefault(finding, []).append(f"{bot}{why}{said}")
+
+    # `bot start` asks an enrolled bot's session first and refuses "unknown" (bot_operations.py), which a
+    # running unit and a Mac's job answer. `bot stop --now` does not ask, and nor does the start after it.
+    stop_then_start = ("stop --now", "start")
+
+    for bot in bots:
+        seen = observed[bot]
+        _, state, enrolled = seen
+        bot_dir = paths.bot_runtime(bot)
+        if planned_restart.active(bot_dir, paths.root):
+            say("restarting", bot)
+        elif state == _SVC_UNDETERMINED or enrolled is None or bot in unanswered:
+            # A tmux that gave no answer is not a missing session: the bot may be at work, and a stop would cut it off.
+            say("unknown", bot)
+        elif not enrolled:
+            if bot in live:
+                say("open", bot, "status")
+                continue
+            recorded, record = _recorded_stop(bot_dir, False)
+            if recorded == "stopped":
+                reason = f": {record['reason']}" if record.get("reason") else ""
+                say("stopped", bot, why=f" (by {record['by']} since {record['stopped_at']}{reason})")
+            elif recorded == "unknown":
+                say("unreadable", bot, "status")
+            elif not (bot_dir / "bot.conf").is_file():
+                say("unwritten", bot)
+            else:
+                say("unset", bot, "start")
+        elif state == "deactivating":  # a stop or a restart runs, and `bot start` refuses until it ends
+            say("stopping", bot)
+        elif bot not in live and not (bot_dir / "bot.conf").is_file():
+            say("unwritten", bot)
+        else:
+            # A unit that failed, waits to be relaunched, or reads active with no session may be failing
+            # its start. On Linux the watchdogs' predicate tells a boot in progress from a loop.
+            verdict = None
+            if linux and (state == "activating" or (state == "active" and bot not in live)):
+                verdict = _start_verdict(paths, _read_service_label(bot_dir) or f"{fleet.service_prefix}.{bot}")
+            failing = (" is failing to start" if verdict == "looping"
+                       else " has been starting longer than a start gets"
+                       if verdict == "overdue" and state in {"activating", "active"}
+                       else "" if bot in live
+                       else " failed to start" if state == "failed"
+                       else " ended and launchd waits to try again" if not linux and state == "activating"
+                       else "")
+            look = "logs" if (bot_dir / "logs" / "startup.log").is_file() else "status"
+            if failing:
+                # Past its time in a unit that reads active: after its log, the bot is stopped and started.
+                again = stop_then_start if verdict == "overdue" and state == "active" else ()
+                say("cannot_start", bot, look, *again, why=failing)
+            elif verdict == "starting":
+                say("starting", bot)
+            elif (linux and state == "activating"
+                  # launchd's launcher runs and no session is there yet: a start looks like a fault.
+                  or not linux and state == "active" and bot not in live):
+                say("unjudged", bot, look)
+            elif bot not in live:
+                # A Linux unit that is only stopped is the case `bot start` takes by itself.
+                say("down", bot, *(("start",) if linux and state == "inactive" else stop_then_start))
+            elif not service_running(seen, True):
+                # `bot restart` takes a unit that is only stopped, and saves the session's handoff first.
+                say("beside", bot, "restart" if linux and state == "inactive" else "status")
+
+    for finding, level, words in _SERVICE_FINDINGS:
+        if finding not in found:
+            continue
+        text = words + ", ".join(found[finding])
+        if finding == "unwritten":
+            text += f" — `{APPLY_SETTINGS}` writes it again"
+        report.add("services", level, text)
+    try:
+        added = _never_added(fleet, paths)
+    except Exception:  # noqa: BLE001 — a health command says what it cannot read and goes on
+        report.add("services", "warn", "fleet.yaml cannot be loaded, so whether it names a bot that was "
+                                       "never added is not known")
+        added = []
+    if added:
+        report.add("services", "warn", _never_added_remedy(fleet, added))
+
+    if all(check.status == "pass" for check in report.checks if check.name == "services"):
+        away = sum(len(found.get(key, ())) for key in ("stopping", "starting", "restarting", "stopped"))
+        stopped = len(found.get("stopped", ()))
+        note = f", {stopped} stopped on purpose" if stopped else ""
+        report.add("services", "pass",
+                   f"{len(bots) - away} bot(s) observed enrolled and running{note}; process source revision unobserved")
 
 
 def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
@@ -372,26 +705,7 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
     import platform
 
     if paths.package.installation is not None:
-        from .status import _current_service_observations, _check_tmux_sessions, _SVC_UNDETERMINED
-        bots = list(fleet.bots)
-        observed = _current_service_observations(fleet, paths, bots)
-        live = _check_tmux_sessions(fleet, paths, bots)
-        unknown = [bot for bot, (_, state, enrolled) in observed.items()
-                   if state == _SVC_UNDETERMINED or enrolled is None]
-        absent = [bot for bot, (_, _, enrolled) in observed.items() if enrolled is False]
-        # launchd's launcher may exit while its private bot session survives;
-        # the lifecycle owner's _confirm_running accepts this same native case.
-        down = [bot for bot, (active, state, enrolled) in observed.items()
-                if enrolled and (bot not in live or not active and not (
-                    platform.system() == "Darwin" and state == "inactive"))]
-        if unknown:
-            report.add("services", "warn", "native binding/state unverified: " + ", ".join(unknown))
-        if absent:
-            report.add("services", "warn", "bot(s) not enrolled: " + ", ".join(absent))
-        if down:
-            report.add("services", "fail", "bot(s) enrolled but not running: " + ", ".join(down))
-        if not unknown and not absent and not down:
-            report.add("services", "pass", f"{len(bots)} bot(s) observed enrolled and running; process source revision unobserved")
+        _check_installed_services(fleet, paths, report)
         return
 
     is_linux = platform.system() == "Linux"
@@ -457,13 +771,13 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
             "fail",
             f"{len(down)} bot(s) enrolled but not running: {', '.join(down)}",
         )
-    elif not_enrolled:
+    if not_enrolled:
         report.add(
             "services",
             "warn",
             f"{len(not_enrolled)} bot(s) not enrolled: {', '.join(not_enrolled)}",
         )
-    else:
+    if not down and not not_enrolled:
         report.add("services", "pass", f"{len(fleet.bots)} bot(s) enrolled and running")
 
     if misconfigured:
@@ -477,292 +791,383 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
 
 
 # ----------------------------------------------------------------------
-# Check: credentials valid (lightweight probe)
+# Check: the fleet's keys, as the key check answered
 # ----------------------------------------------------------------------
 
 
-def _curl_with_config(
-    headers: dict[str, str], extra_args: list[str]
-) -> subprocess.CompletedProcess:
-    """Run curl with auth headers in a tmpfile to avoid leaking tokens in ps output."""
-    import tempfile
+def _key_rung(groups) -> tuple[str, str]:
+    """The rung's status and what it names, from the key check's answers
+    grouped as the job groups them (`key_problems.group_results`): each failing
+    key with its bots, each key with no answer, and how many work or have no
+    check, which is another thing than a key that no test has covered yet
+    (`_not_recorded`). A failing key fails the rung; a key with no answer warns,
+    since no answer is no evidence the key is dead."""
+    def line(g) -> str:
+        return f"{g.named}: {g.result}" + (f", {g.detail}" if g.detail else "")
 
-    fd, cfg_path = tempfile.mkstemp(suffix=".cfg")
+    failing = [g for g in groups if g.state == "failing"]
+    unverified = [g for g in groups if g.state == "unverified"]
+    parts = []
+    if failing:
+        parts.append(f"{len(failing)} failing: " + "; ".join(
+            f"{line(g)} [{', '.join(g.affected)}]" for g in failing))
+    if unverified:
+        parts.append(f"{len(unverified)} without an answer: " + "; ".join(map(line, unverified)))
+    parts.append(f"{sum(g.state == 'works' for g in groups)} work, "
+                 f"{sum(g.state == 'unchecked' for g in groups)} without a check")
+    return ("fail" if failing else "warn" if unverified else "pass"), "; ".join(parts)
+
+
+def _plan_keys(fleet: FleetConfig, paths: Paths, declared: _Declared | None):
+    """The key check's plan (`key_checks.plan_fleet`), which sends nothing, or
+    None and why it could not be made."""
+    from .key_checks import plan_fleet
+
+    declared = declared if declared is not None else _read_declared(fleet, paths)
+    if declared.read is None:
+        return None, declared.why
     try:
-        with os.fdopen(fd, "w") as f:
-            for k, v in headers.items():
-                f.write(f'header = "{k}: {v}"\n')
-        return subprocess.run(
-            ["curl", "-sS", "--config", cfg_path, "--max-time", "10"] + extra_args,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-    finally:
-        os.unlink(cfg_path)
+        return plan_fleet(paths, fleet, declared=declared.read), ""
+    except Exception as exc:  # noqa: BLE001 - a health command never crashes
+        return None, f"the key check could not be planned ({type(exc).__name__})"
 
 
-#: Probes, keyed by the env-var name a fleet DECLARES. Membership here is what
-#: makes a credential probeable; it is never what makes it probed. A var reaches
-#: a probe only by being declared AND resolving to a value through the .env
-#: cascade -- see `check_credentials`.
-#:
-#: Each entry names the host it contacts, because a diagnostic that opens a
-#: network connection should be able to say where to (#1377).
-_CREDENTIAL_PROBES: dict[str, tuple[str, str]] = {
-    "GITHUB_PAT": ("github", "api.github.com"),
-    "GITHUB_PERSONAL_ACCESS_TOKEN": ("github", "api.github.com"),
-    "RAILWAY_PERSONAL_TOKEN": ("railway", "backboard.railway.app"),
-    "RAILWAY_PERSONAL_PROJECT_TOKEN": ("railway", "backboard.railway.app"),
-}
+def _not_recorded(planned, run) -> str:
+    """The plan's (bot, key) pairs the record has no answer for, as ``N not in
+    this record: KEY (for bots)``, or "". The alert chat, which only a whole
+    check asks about, is one of them, and no key."""
+    from .key_checks import key_label
 
-#: The query each Railway token is DEFINITIONALLY able to answer:
-#: (graphql query, scope).
-#:
-#: ONE PROBE FOR ALL TOKENS IS THE BUG. Railway issues two kinds of token and
-#: they answer different questions -- a workspace-scoped token is not bound to
-#: an account, so it cannot answer `me` BY CONSTRUCTION, and probing it that
-#: way reports a working credential as dead.
-#:
-#: A CREDENTIAL HAS AN IDENTITY AND A REACH; THEY ARE INDEPENDENT. An identity
-#: endpoint answers nothing about access -- probe the OPERATION you need. The
-#: GitHub App branch in `claudlobby/_runtime_scripts/creds-check.sh` already embodies this (it probes
-#: `/installation/repositories` because a `ghs_` token 403s on `/user`, D13).
-#: Durable home for the rule: Claudlobby#1400.
-#:
-#: KNOWN DUPLICATION, named rather than left to be rediscovered. This table
-#: also exists in bash, as `_railway_token_specs` in `claudlobby/_runtime_scripts/creds-check.sh`, and
-#: the two cannot share a literal across languages. A previous version carried
-#: the comment "matches creds-check.sh" -- a copy kept in sync by hand, which
-#: went stale the moment the bash side was fixed, and that is how `doctor` came
-#: to probe a retired variable. Change one, change both.
-#:
-#: `TestRailwayProbesMatchTheDeclaredContract` is the part that EXECUTES: it
-#: fails when this table and `library/integrations/railway.md` stop naming the
-#: same variables.
-#:
-#: It exists because the two are changed by DIFFERENT PRs and nothing watched
-#: the pair. #1381 (661e4db, taking fork (a) of #1377) moved this block from a
-#: direct `os.environ` read to a declaration-keyed registry and carried
-#: `RAILWAY_API_TOKEN` into it -- correct at the time, since the contract still
-#: declared that name. The change that retires the name is a different PR. So
-#: neither is wrong alone, and together they leave the registry and the contract
-#: naming different variables, with Railway declared but never probed.
-#:
-#: Measured in exactly that state, on a fleet declaring both integrations and
-#: holding every declared token in the cascade:
-#:
-#:     [pass] 1 probed OK (GITHUB_PAT via mcp/github); contacted api.github.com;
-#:            2 declared var(s) have no probe: RAILWAY_PERSONAL_PROJECT_TOKEN,
-#:            RAILWAY_PERSONAL_TOKEN
-#:
-#: One outbound call. Railway declared, credentials stored, never contacted --
-#: and the verdict is PASS. The loss is disclosed, but in a trailing clause
-#: under a green headline, so it is not silent and not loud either. On a fleet
-#: declaring ONLY railway the primary clause reads "no probeable credential
-#: declared by this fleet", which is false for a fleet that declares two.
-#:
-#: That `else` branch is main's and is tracked separately (#1513); what this
-#: table fixes is the drift that reaches it. The test is what keeps it fixed:
-#: a comment saying "change one, change both" cannot see a second PR.
-_RAILWAY_QUERIES: dict[str, tuple[str, str]] = {
-    "RAILWAY_PERSONAL_TOKEN": ("me{email}", "account"),
-    "RAILWAY_PERSONAL_PROJECT_TOKEN": ("projects{edges{node{id}}}", "workspace"),
-}
+    by_key: dict[str, list[str]] = {}
+    for bot, key in sorted(planned.pairs - {(r.bot, r.key) for r in run.results}):
+        by_key.setdefault(key_label(key), []).append(bot)
+    return _listed("not in this record", by_key) if by_key else ""
 
 
-def _probe_github(token: str, _var: str) -> str | None:
-    """None on success, else a short failure reason."""
-    try:
-        result = _curl_with_config(
-            {
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-            },
-            ["-o", "/dev/null", "-w", "%{http_code}", "https://api.github.com/user"],
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return "timeout"
-    code = result.stdout.strip()
-    return None if code == "200" else f"HTTP {code}"
-
-
-def _probe_railway(token: str, var: str) -> str | None:
-    """None on success, else a short failure reason.
-
-    Railway answers an auth failure with HTTP 200 and an ``errors`` body, so the
-    code alone is not the verdict.
-
-    The query is chosen by SCOPE (`_RAILWAY_QUERIES`), never fixed: probing a
-    workspace token with `me` reports a working credential as dead.
-    """
-    query, _scope = _RAILWAY_QUERIES[var]
-    try:
-        result = _curl_with_config(
-            {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            [
-                "-X",
-                "POST",
-                "-w",
-                "\n%{http_code}",
-                "-d",
-                f'{{"query":"query{{{query}}}"}}',
-                "https://backboard.railway.app/graphql/v2",
-            ],
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return "timeout"
-    lines = result.stdout.strip().rsplit("\n", 1)
-    body = lines[0] if len(lines) == 2 else ""
-    code = lines[-1]
-    if code != "200":
-        return f"HTTP {code}"
-    if body:
-        try:
-            resp = json.loads(body)
-            if "errors" in resp:
-                return "graphql error: " + resp["errors"][0].get("message", "unknown")[:120]
-        except (json.JSONDecodeError, IndexError, KeyError):
-            pass
-    return None
-
-
-_PROBE_FNS = {"github": _probe_github, "railway": _probe_railway}
-
-
-def check_credentials(
-    fleet: FleetConfig, paths: Paths, report: DoctorReport
-) -> None:
-    """Probe the credentials THIS FLEET DECLARES, resolved through the .env cascade.
-
-    Two opposite defects used to live here, and fixing either alone makes the
-    other worse, which is why they move together (#1377).
-
-    **It read `os.environ` directly.** A `RAILWAY_API_TOKEN` in the operator's
-    shell was probed -- a live authenticated call to a third party -- and its
-    result reported as *this fleet's* health, on a fleet declaring no Railway
-    anything. So a fleet's verdict depended on what happened to be exported in
-    the shell that ran the command, and a stranger following the README made an
-    outbound call they were never told about. Measured: a clean seed fleet
-    reported `[FAIL] credentials -- invalid: RAILWAY_API_TOKEN`.
-
-    **It also never read the .env cascade**, which is where the runtime actually
-    resolves credentials. So the mirror case reported `no credential env vars
-    found to probe` on all four fleets of this estate, every one of which
-    declares `GITHUB_PAT` and stores it in a tier. Gating on declaration WITHOUT
-    fixing this would have turned "probes the wrong thing" into "probes
-    nothing" -- a check that had stopped working while reading as clean.
-
-    So: declarations come from `credentials.declared_for_fleet` (which routes to
-    `mcp_resolve.required_vars` and covers both the MCP and integration
-    surfaces) and values from `credentials.resolved_view` (the same four-tier
-    cascade `Paths.env_resolved` gives the runtime). Neither is re-derived here
-    -- a private copy is how the two disagree, and a checker disagreeing with
-    the runtime is the bug class this function is an instance of.
-
-    **The process environment is deliberately NOT a value source.** A bot
-    resolves from the cascade, never from the operator's interactive shell, so
-    an ambient-only value says nothing about whether the fleet works. It is
-    detected and REPORTED rather than silently probed or silently dropped: that
-    state is real, confusing, and worth naming.
-
-    Coverage is stated on every outcome. "Nothing was probed" has three causes
-    with different remedies -- nothing probeable is declared, a declared var has
-    no value, or a value exists only in the shell -- and collapsing them into
-    one reassuring line is the defect this function already shipped once.
-    """
-    from .credentials import DeclarationsUnreadable, declared_for_fleet, resolved_view
-
-    try:
-        declarations, _ = declared_for_fleet(fleet, paths)
-    except DeclarationsUnreadable as exc:
-        # Named, rather than read as a bot that declares nothing (#2968).
-        report.add("credentials", "warn",
-                   f"could not read fleet declarations, so nothing was probed: {exc}")
-        return
-    except Exception:  # noqa: BLE001 - a broken manifest must not crash doctor
-        report.add("credentials", "warn", "could not read fleet declarations")
-        return
-    # ResolverUnavailable is RAISED by design and must not be folded into an
-    # empty mapping: "the cascade could not be read" and "the cascade holds no
-    # value" have opposite remedies, and collapsing them would report every
-    # declared credential as unset — a fresh instance of the unreachable-vs-empty
-    # defect, inside a fix for its sibling. Caught by this function's own
-    # positive control, which is the only test here that asserts a probe FIRES.
-    from .env_tiers import ResolverUnavailable
-
-    try:
-        _, values, _ = resolved_view(paths)
-    except ResolverUnavailable as exc:
-        report.add(
-            "credentials",
-            "warn",
-            f"cannot read the .env cascade, so nothing was probed: {exc}",
-        )
-        return
-    except Exception:  # noqa: BLE001 - an unreadable tier file must not crash doctor
-        report.add("credentials", "warn", "cannot read the .env cascade, so nothing was probed")
-        return
-
-    declared_names = {d.var for d in declarations}
-    source_of = {d.var: f"{d.kind}/{d.source}" for d in declarations}
-
-    probed_ok: list[str] = []
-    failures: list[str] = []
-    shell_only: list[str] = []
-    no_value: list[str] = []
-    hosts: set[str] = set()
-
-    for var in sorted(declared_names & set(_CREDENTIAL_PROBES)):
-        kind, host = _CREDENTIAL_PROBES[var]
-        value = values.get(var)
-        if value:
-            hosts.add(host)
-            reason = _PROBE_FNS[kind](value, var)
-            if reason:
-                failures.append(f"{var} ({reason})")
-            else:
-                probed_ok.append(f"{var} via {source_of.get(var, kind)}")
-        elif os.environ.get(var):
-            shell_only.append(var)
-        else:
-            no_value.append(var)
-
-    # Declared, but nothing here knows how to probe it. Named so a pass cannot
-    # be read as "every declared credential was checked".
-    unprobeable = sorted(declared_names - set(_CREDENTIAL_PROBES))
-
-    scope: list[str] = []
-    if hosts:
-        scope.append("contacted " + ", ".join(sorted(hosts)))
-    if shell_only:
-        scope.append(
-            f"{', '.join(shell_only)} set in your shell but absent from every "
-            f".env tier, so a bot would not see it — not probed"
-        )
-    if no_value:
-        scope.append(f"declared with no value: {', '.join(no_value)} (see env-vars)")
-    if unprobeable:
-        scope.append(f"{len(unprobeable)} declared var(s) have no probe: {', '.join(unprobeable)}")
-    tail = ("; " + "; ".join(scope)) if scope else ""
-
-    if failures:
-        report.add("credentials", "fail", f"invalid: {', '.join(failures)}{tail}")
-    elif probed_ok:
-        report.add(
-            "credentials", "pass", f"{len(probed_ok)} probed OK ({', '.join(probed_ok)}){tail}"
-        )
-    elif shell_only or no_value:
-        report.add("credentials", "warn", f"nothing probed{tail}")
+def _off_and_on(name: str, several: bool = False) -> str:
+    """The documented way back for a job that is gone from the scheduler: an update installs one that is turned on."""
+    off, on = "turn it off in fleet.yaml", "turn it on again"
+    if name == "code-audit-sweep":
+        off += " (`fleet.sweep.enabled: false`)"
+    elif name.startswith("briefing-"):
+        off, on = "take its slot out of the bot's `briefing` in fleet.yaml", "put it back"
     else:
-        # Correct-and-complete silence: this fleet declares nothing this check
-        # knows how to probe, so there was never anything to do. Says so, rather
-        # than implying credentials were validated.
-        report.add(
-            "credentials",
-            "pass",
-            f"no probeable credential declared by this fleet{tail}",
-        )
+        off += f" (`defaults.jobs.{'NAME' if several else name}.enroll: false`)"
+    return f"{off}, `{APPLY_SETTINGS}`, {on}, `{APPLY_SETTINGS}`"
+
+
+def _job_state(units: list, linux: bool) -> str:
+    """How a timed job stands in the scheduler. `units` are its observed units: a service and its timer on Linux."""
+    shown = [dict(unit.properties) for unit in units]
+    masks = {item.get("UnitFileState") for item in shown if item.get("LoadState") == "masked"}
+    if masks:
+        return "masked" if masks == {"masked-runtime"} else "masked_for_good"
+    if any(not unit.installed for unit in units):
+        return "missing"
+    if any(saved.content != unit.generated.content for unit in units for saved in unit.installed):
+        return "differs"
+    main = dict(next((unit for unit in units if unit.declaration.source.suffix == ".timer"), units[0]).properties)
+    if linux:
+        enabled = main.get("UnitFileState") in {"enabled", "enabled-runtime"}
+        return "scheduled" if enabled and main.get("ActiveState") == "active" else "off"
+    if main.get("EnabledState") == "disabled":
+        return "off"
+    return "unloaded" if main.get("LoadState") == "unloaded" else "scheduled"
+
+
+def _job_line(state: str, names: list[str], observed: dict) -> str:
+    """The warning for the jobs that stand like this, with the command for it."""
+    if state in ("missing", "masked"):
+        ways: dict[str, list[str]] = {}
+        for name in names:
+            ways.setdefault(_off_and_on(name, len(names) > 1), []).append(name)
+        words = ("timed job(s) not scheduled: {0} — to get one back: {1}" if state == "missing"
+                 else "timed job(s) paused by a runtime mask: {0} — to lift it: {1}")
+        return "; ".join(words.format(", ".join(same), way) for way, same in ways.items())
+    if state == "masked_for_good":
+        return "timed job(s) masked on this computer: " + ", ".join(
+            f"{name} (`systemctl --user unmask "
+            f"{' '.join(sorted(unit.declaration.source.name for unit in observed[name]))}`, then {_off_and_on(name)})"
+            for name in names)
+    if state in ("off", "unloaded"):
+        each = []
+        for name in names:
+            main = next((unit for unit in observed[name] if unit.declaration.source.suffix == ".timer"),
+                        observed[name][0])
+            if state == "unloaded":
+                command = (f"`launchctl bootstrap {main.target.rsplit('/', 1)[0]} "
+                           f"{shlex.quote(main.installed[0].path)}`")
+            elif main.declaration.source.suffix == ".plist":
+                command = f"`launchctl enable {main.target}`, from the next login"
+            else:
+                command = f"`systemctl --user enable --now {main.declaration.source.name}`"
+            each.append(f"{name} ({command})")
+        words = "switched off on this computer" if state == "off" else "installed and not loaded"
+        return f"timed job(s) {words}: " + ", ".join(each)
+    files = [f"{name} (`diff {shlex.quote(saved.path)} {shlex.quote(str(unit.declaration.source))}`)"
+             for name in names for unit in observed[name] for saved in unit.installed
+             if saved.content != unit.generated.content]  # "differs": the state that is left
+    return ("timed job(s) whose installed file differs from the generated one, which an update with changes "
+            f"refuses: {', '.join(files)} — a person decides which is right")
+
+
+_NO_INSTALLED_BYTES = "loaded consumer lacks installed source bytes"  # the inventory's words for a file that is gone
+
+
+def _way_out(units: list) -> str:
+    """For a job whose file is gone while systemd still has it: what lets go of it, so that it reads as gone."""
+    timers = sorted(unit.declaration.source.name for unit in units if unit.declaration.source.suffix == ".timer")
+    failed = sorted(unit.declaration.source.name for unit in units
+                    if dict(unit.properties).get("ActiveState") == "failed")
+    steps = [f"`systemctl --user stop {' '.join(timers)}`"] if timers else []
+    steps += [f"`systemctl --user reset-failed {' '.join(failed)}`"] if failed else []
+    return ", ".join([*steps, "`systemctl --user daemon-reload`", "then run the doctor again"])
+
+
+def _gone_before(record: dict) -> set[str]:
+    """The unit files the unfinished update in ``record`` did not take away: gone or masked before it began.
+    Its `intent` for such a unit carries the kept mask, or has no installed file and is not an addition."""
+    consumers = record.get("consumers")
+    gone = set()
+    for item in consumers.values() if isinstance(consumers, dict) else ():
+        intent = item.get("intent") if isinstance(item, dict) else None
+        if not isinstance(intent, dict) or intent.get("kind") == "added":
+            continue
+        declaration = intent.get("declaration")
+        source = declaration.get("source") if isinstance(declaration, dict) else None
+        if isinstance(source, str) and (intent.get("preserved_mask") or not intent.get("installed")):
+            gone.add(Path(source).name)
+    return gone
+
+
+_UPDATE_OPEN_S = 3600  # one hour, as long as the fleet digest reads a stretch that names an update as normal
+
+
+def _began_stopping(record: dict) -> int | None:
+    """When the unfinished update in ``record`` began to stop the bots, in epoch seconds, by the updater's
+    own mark (`coverage.fenced`, which `host update history` reads too). None when that is not on record."""
+    coverage = record.get("coverage")
+    coverage = coverage if isinstance(coverage, dict) else {}
+    fenced = coverage.get("fenced") if coverage.get("request_id") == record.get("request_id") else None
+    at = fenced.get("at") if isinstance(fenced, dict) else None
+    return at if type(at) is int else None
+
+
+def check_update(paths: Paths, report: DoctorReport) -> None:
+    """One line for an update that has not finished: information for an hour from when it began to stop the
+    bots, then a warning. One that stopped half way keeps bots and jobs paused (#1003). Reads only."""
+    if paths.package.installation is None:
+        return
+    from . import planned_restart
+
+    record = planned_restart._running_update(paths.root)
+    if not record:
+        return
+    status = "`claudlobby host update status`"
+    began = _began_stopping(record)
+    if began is None:
+        if record.get("phase") == "prepare":
+            report.add("update", "pass", f"an update has not begun to stop the bots: {status}")
+        else:
+            report.add("update", "warn", f"an update has not finished, since when is not on record: {status}")
+        return
+    when = datetime.fromtimestamp(began, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = time.time() - began < _UPDATE_OPEN_S
+    report.add("update", "pass" if recent else "warn",
+               f"an update that began at {when} {'is under way' if recent else 'has not finished'}: {status}")
+
+
+def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Every timed job of this team that should run and does not, each with the command for its case (#1003, #839).
+
+    Judged on the settings that are applied: `manifest` says when fleet.yaml has changed since. Reads only.
+    """
+    if paths.package.installation is None:
+        return
+    import platform
+
+    from . import active_config, failed_units, planned_restart, supervision_inventory
+    from .config import _load_system_defaults
+    from .config_units import unit_declaration
+
+    prefix = f"{fleet.service_prefix}."
+    try:
+        snapshot = active_config.read_current_config(
+            paths.root, installation=paths.package.installation, revision=paths.package.source_revision)
+        placement = snapshot.get("supervision")
+        manager = placement["manager"] if placement else platform.system()
+        rows = [row for row in snapshot["units"] if row["platform"] == manager]
+        jobs: dict[str, list[dict]] = {}
+        for row in rows:
+            unit = Path(row["source"]).name
+            if (row["scope"] == "fleet" and row["fleet"] == fleet.name and not row["bot"]
+                    and not supervision_inventory.is_unit_template(unit)):
+                jobs.setdefault(Path(unit).stem.removeprefix(prefix), []).append(row)
+        declarations = tuple(unit_declaration(row) for row in rows)
+        shipped = set(_load_system_defaults()["defaults"]["jobs"])
+    except Exception:  # noqa: BLE001 — a health command says what it cannot read and goes on
+        report.add("jobs", "warn", "which timed jobs this team has, and whether they are scheduled, is not known: "
+                                   "the applied settings cannot be read")
+        return
+
+    on = sorted(name for name, units in jobs.items() if any(row["enroll"] for row in units))
+    off = ", ".join(sorted((shipped | set(jobs)) - set(on)))
+    try:
+        names = frozenset(Path(row["source"]).name for name in on for row in jobs[name])
+        units, issues = (), ()
+        if names:
+            adapter = supervision_inventory.Adapter(paths.package)
+            inventory = supervision_inventory.collect_enrollment(
+                paths.root, declarations, package=paths.package, only_names=names,
+                adapter=adapter.one_pass(adapter.read("svc_inventory_catalog")))  # the same reads, fewer processes
+            if inventory.manager != manager:
+                raise supervision_inventory.InventoryError("another service manager answered")
+            units, issues = inventory.units, tuple(str(issue) for issue in inventory.issues)
+    except Exception:  # noqa: BLE001
+        report.add("jobs", "warn", f"whether {len(on)} timed job(s) are scheduled is not known: "
+                                   "the scheduler cannot be read")
+        if off:
+            report.add("jobs", "pass", f"off in the settings: {off}")
+        return
+
+    failed: set[str] = set()
+    failed_timers: set[str] = set()
+    failures_unread = False
+    try:
+        listed = failed_units.read_failed_units(paths.root, adapter=supervision_inventory.Adapter(paths.package))
+        for unit in listed["units"]:
+            if (unit["scope"] == "fleet" and unit["fleet"] == fleet.name and unit["state"] == "failed"
+                    and unit["template"] is None):
+                stem = Path(unit["unit"]).stem if unit["surface"] == "systemd" else unit["unit"]
+                failed.add(stem.removeprefix(prefix))
+                if unit["surface"] == "systemd" and unit["unit"].endswith(".timer"):
+                    failed_timers.add(stem.removeprefix(prefix))
+    except Exception:  # noqa: BLE001
+        failures_unread = bool(on)
+
+    record = planned_restart._running_update(paths.root)
+    updating = bool(record) and record.get("phase") != "prepare"  # before that it has stopped nothing
+    gone_before = _gone_before(record) if updating else set()
+    observed, found, reasons, scheduled = {}, {}, {}, 0
+    for name in on:
+        members = {Path(row["source"]).name for row in jobs[name]}
+        observed[name] = [unit for unit in units if unit.declaration.source.name in members]
+        refused = [issue.split(": ", 1)[1] for issue in issues if issue.split(": ", 1)[0] in members]
+        state = (_job_state(observed[name], manager == "Linux")
+                 if len(observed[name]) == len(members) else "unjudged")
+        # An open update parks, masks, unloads and writes units itself: its doing until it ends, whatever
+        # the inventory says of them meanwhile. A job that was gone or masked before it began is not its doing.
+        paused = updating and state in {"masked", "unloaded", "differs", "missing"} and not members & gone_before
+        # Else a job that looks gone or parked may be one that systemd still has, which an update refuses:
+        # with an objection from the inventory it is not judged.
+        if refused and not paused and state in {"scheduled", "missing", "masked"}:
+            if state == "missing" and manager == "Linux" and _NO_INSTALLED_BYTES in refused:
+                refused = [f"its file is gone while systemd still has it: {_way_out(observed[name])}"]
+            state = "unjudged"
+        if paused:
+            found.setdefault("paused", []).append(name)
+        elif state == "scheduled":
+            scheduled += 1
+        elif not (state == "off" and name in failed_timers):  # a failed timer is named by its failure
+            found.setdefault(state, []).append(name)
+            if state == "unjudged":
+                reasons[name] = refused[0] if refused else "its generated file cannot be read"
+
+    if failed & set(on):
+        report.add("jobs", "warn", f"timed job(s) whose last run failed: {', '.join(sorted(failed & set(on)))} "
+                                   "(`claudlobby host supervision failed`)")
+    if failures_unread:
+        report.add("jobs", "warn", "whether the last run of a timed job failed is not known")
+    for state in ("missing", "off", "unloaded", "masked", "masked_for_good", "differs"):
+        if state in found:
+            report.add("jobs", "warn", _job_line(state, found[state], observed))
+    if "unjudged" in found:
+        report.add("jobs", "warn", "timed job(s) not judged: " + ", ".join(
+            f"{name} ({reasons[name]})" for name in found["unjudged"]))
+    # "0 scheduled" is no good news when some should run: then only what is off.
+    good = [f"{scheduled} timed job(s) scheduled"] if scheduled or not on else []
+    good += [f"off in the settings: {off}"] if off else []
+    if good:
+        report.add("jobs", "pass", "; ".join(good))
+    if "paused" in found:
+        report.add("jobs", "pass", f"paused for an update: {', '.join(found['paused'])} "
+                                   "(`claudlobby host update status`)")
+
+
+def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
+                      live: bool = False, declared: _Declared | None = None) -> None:
+    """The fleet's keys, as the one key check answers them (#3400, part 2c).
+
+    By default this reads what the Plane has of the newest check, the hourly
+    `creds-check` job's or a `host credentials check` run by hand, and of each
+    key tested alone since, as `connector keys set` does; before the first
+    check, of those keys only (`key_problems.last_run`). It contacts no
+    provider. The rung shows those answers, grouped as the job groups them, and
+    the time that none of them is older than. It also reads the check's plan,
+    which sends nothing: a declared key the record has no answer for warns,
+    naming it, however recent the record. With no record a fleet with no key to
+    check passes and any other warns.
+
+    With `live` it runs the key check now. It first prints the addresses it
+    may contact to stderr, then tests only the keys the fleet's bots declare,
+    never a value that is only in the operator's shell (#1377). Nothing is
+    recorded and no one is told: `host credentials check` is the door that
+    records.
+    """
+    from .key_problems import RecordUnusable, _when, group_results, last_run
+    from .uptime import _fmt_duration
+
+    if live:
+        planned, why = _plan_keys(fleet, paths, declared)
+        if planned is None:
+            report.add("credentials", "warn", why)
+            return
+        hosts = planned.hosts
+        print(f"host doctor --live: testing the keys fleet {fleet.name} declares; "
+              + (f"contacting {', '.join(hosts)}" if hosts
+                 else "no key has a check to run, so no provider is contacted"),
+              file=sys.stderr, flush=True)
+        try:
+            found = planned.run()
+        except Exception as exc:  # noqa: BLE001 - a health command never crashes
+            report.add("credentials", "warn", f"the key check could not run ({type(exc).__name__})")
+            return
+        status, detail = _key_rung(group_results(found.results))
+        report.add("credentials", status,
+                   f"checked now, {found.requests} request(s) to {', '.join(hosts) or 'no provider'} "
+                   f"in {found.seconds:.1f} s, not recorded: {detail}")
+        return
+
+    try:
+        run, why = last_run(paths.root, fleet.name), ""
+    except RecordUnusable as exc:
+        run, why = None, f"the key check's record cannot be read ({exc})"
+    except Exception as exc:  # noqa: BLE001 - a health command never crashes
+        run, why = None, f"the key check's record cannot be read ({type(exc).__name__})"
+    planned, unplanned = _plan_keys(fleet, paths, declared)
+    if run is not None:
+        status, detail = _key_rung(group_results(run.results))
+        age = _fmt_duration(max(0.0, (datetime.now(timezone.utc) - run.at).total_seconds()))
+        detail = f"recorded {_when(run.at)} ({age} ago): {detail}"
+        gap = _not_recorded(planned, run) if planned is not None else (
+            f"whether it covers the fleet's current keys cannot be told: {unplanned}")
+        if gap:
+            # A bot or key added since that run, no whole run yet, or the hourly
+            # job off: the record cannot vouch for what it never asked (no time
+            # threshold).
+            status = "fail" if status == "fail" else "warn"
+            detail += (f"; {gap}; `claudlobby --fleet {fleet.name} host doctor --live` checks now, "
+                       "`host credentials check` checks and records")
+        report.add("credentials", status, detail)
+        return
+    if planned is not None and planned.answers_nothing:
+        report.add("credentials", "pass", "no bot of this fleet needs a key the key check answers, "
+                                          "and the fleet names no alert chat")
+        return
+    why = why or "no key answer is recorded for this fleet: the hourly creds-check job records one"
+    report.add("credentials", "warn",
+               f"{why}; " + (f"{unplanned}; " if unplanned else "")
+               + f"`claudlobby --fleet {fleet.name} host doctor --live` checks now")
 
 
 # ----------------------------------------------------------------------
@@ -772,6 +1177,8 @@ def check_credentials(
 
 #: A hook degradation older than this is history, not a live symptom.
 _LOOP_DEGRADATION_WINDOW_DAYS = 7
+#: Changes in the vault that no commit holds warn from here on. Until then somebody may still be writing.
+_WAITING_CHANGES_AFTER_S = 24 * 3600
 
 
 def _run(argv: list[str], timeout: float = 10.0) -> tuple[int, str]:
@@ -796,11 +1203,10 @@ def _claudron_doctor(vault: str, state: VaultMigrationState) -> list[tuple[str, 
     if state.status == "unknown":
         rows = [(name, "warn", state.detail + tail)]
     elif state.status == "pending":
-        shown = ", ".join(f"{ident} ({title})" for ident, title in state.pending[:4])
-        more = f" (+{len(state.pending) - 4} more)" if len(state.pending) > 4 else ""
+        shown = _shown([f"{ident} ({title})" for ident, title in state.pending], 4)
         count = len(state.pending) or len(of("D001"))
         rows = [(name, "warn", (
-            f"{vault}: {fmt}: {count} migration(s) pending: {shown or 'see D001'}{more} — a "
+            f"{vault}: {fmt}: {count} migration(s) pending: {shown or 'see D001'} — a "
             f"human applies them with `claudron doctor --vault {vault} --fix`; claudlobby "
             f"never runs it{tail}"
         ))]
@@ -844,11 +1250,114 @@ def _floor_row_state(cap, cli_present: bool) -> tuple[str, str]:
     )
 
 
-def _loop_evidence(vault: str) -> tuple[str, str]:
+def _why_uncounted(root: Path) -> tuple[str, bool]:
+    """Why git has no count of unpushed commits here, and whether somebody has to act.
+
+    Off its branch the vault has no upstream to count against, however well its
+    pushes are configured. Each way back can lose commits that no branch holds,
+    so the line first says how to keep them. A bot then reports it: the vault
+    guard refuses it the rest.
+    """
+    git = ["git", "-C", str(root)]
+    if _run([*git, "symbolic-ref", "-q", "HEAD"], 5.0)[0] != 1:
+        return "no upstream — pushes are not configured", False
+    git_dir = Path(_run([*git, "rev-parse", "--absolute-git-dir"], 5.0)[1].strip())
+    at = shlex.join(git)
+    if (git_dir / "rebase-merge").is_dir() or (git_dir / "rebase-apply" / "rebasing").is_file():
+        return (f"a rebase is part-way (stopped, or still running) — `{at} branch NAME` keeps its commits."
+                f" Then a bot reports it, and a person finishes it: `{at} status` says how,"
+                " and an abort drops what is not committed"), True
+    return (f"HEAD is detached, on no branch — `{at} branch NAME` keeps the commits that only it holds."
+            f" Then a bot reports it, and a person goes back to a branch with `{at} switch BRANCH`"), True
+
+
+def _last_sync(root: Path) -> tuple[str, bool]:
+    """How the last try to sync this vault ended, and whether it reported a problem.
+
+    `claudron sync` notes in `.claudron/sync.json` how a try ended: its time, `ok` or `refused`, and the time
+    of the last `ok`. It notes `refused` whenever it had a problem to report, also when the notes went through,
+    so the line says no more than that. A push that gets no answer in time leaves no note, and the one before
+    it stands. `claudron sync --check` tells neither the last try nor the reason.
+
+    The note is read only where it is a plain file, as `hooks.log` is.
+    """
+    from .uptime import _fmt_duration
+
+    def ago(stamp: str) -> str:
+        return _fmt_duration(max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds()))
+
+    note = root / ".claudron" / "sync.json"
+    try:
+        record = json.loads(note.read_text(encoding="utf-8")) if stat.S_ISREG(note.stat().st_mode) else {}
+        state, tried = record["last_state"], ago(record["last_attempt_at"])
+        worked = ago(record["last_ok_at"]) if "last_ok_at" in record else None
+    except (FileNotFoundError, NotADirectoryError):
+        return "no sync is on record here", False
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        state = None
+    if state == "ok":
+        return f"the last sync was recorded as ok {tried} ago", False
+    if state != "refused":
+        return "the record of the last sync cannot be read", False
+    return (f"the last try to sync the notes reported a problem {tried} ago, "
+            + (f"the last recorded as ok was {worked} ago" if worked else "and none is recorded as ok")), True
+
+
+def _waiting_changes(git: dict) -> tuple[str, bool]:
+    """What no commit holds yet, by the engine's count and its age of the oldest file, and whether that is too long.
+
+    Without an age, as for a deleted note, the count stands alone. An answer in another form says nothing.
+    """
+    from .uptime import _fmt_duration
+
+    count, age = git.get("uncommitted"), git.get("uncommitted_oldest_age_s", "")
+    if type(count) is not int or count < 1 or not (age is None or type(age) is int) or not isinstance(git.get("state"), str):
+        return "", False
+    said = "1 change is in no commit" if count == 1 else f"{count} changes are in no commit"
+    if age is None:
+        return said, False
+    if age < _WAITING_CHANGES_AFTER_S:
+        return "", False
+    return f"{said}, the {'file' if count == 1 else 'oldest file'} is dated {_fmt_duration(age)} ago", True
+
+
+def _side_branch(root: Path, git: dict) -> str | None:
+    """That the vault stands on another branch than the one it syncs on, where `claudron sync` refuses, and the way back.
+
+    The engine takes the name of that branch from the remote, else from Git's settings on this computer. Those can
+    name one that the vault does not have, so the way back is given only for a branch that is there, and a vault
+    without a remote gets nothing: its notes are kept on one computer, on whichever branch.
+    """
+    branch, home = git.get("branch"), git.get("default_branch", 0)
+    if git.get("state") != "side-branch" or not isinstance(branch, str) or not (home is None or isinstance(home, str)):
+        return None
+    at = ["git", "-C", str(root)]
+    refs = set(_run([*at, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"], 5.0)[1].split())
+    if not any(ref.startswith("refs/remotes/") for ref in refs):
+        return None
+    if home is None:
+        return f"the vault is on branch `{branch}`, and which one it syncs on is not known, so `claudron sync` refuses"
+    said = f"the vault is on branch `{branch}`, not on `{home}`, so `claudron sync` refuses"
+    if refs.isdisjoint((f"refs/heads/{home}", f"refs/remotes/origin/{home}")):
+        return said
+    return (f"{said} — a person goes back with `{shlex.join([*at, 'switch', home])}`, unless a changed file is in the way"
+            f" (what was committed on `{branch}` stays there)")
+
+
+def _loop_evidence(vault: str, git: dict | None = None) -> tuple[str, str]:
     """Loop-execution evidence for one vault: is a wired loop actually running?
 
-    Two independent signals, neither of which needs the network:
+    Independent signals, none of which needs the network:
 
+    * **the last sync** — what the engine noted of it (`_last_sync`). It comes
+      first. A problem warns, with the command that tries again, where the
+      branch has an upstream. Elsewhere `_why_uncounted` says why and sets the
+      level: off its branch the way back, and without an upstream no warning,
+      since notes kept on one computer have none.
+    * **the engine's account of the repository** — `git`, from `claudron doctor`.
+      Changes that no commit holds (`_waiting_changes`), and a vault left on a
+      side branch (`_side_branch`). Without an answer the line says nothing of
+      them; the engine's own row says why there is none.
     * **git** — SessionEnd pushes. Commits piling up unpushed is the silent
       push-loss symptom the program's risk table names; a stale HEAD is a loop
       that stopped capturing.
@@ -867,6 +1376,9 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
     if rc != 0:
         bits.append("not a git repo — no sync evidence")
     else:
+        last_sync, trouble = _last_sync(root)
+        git = git or {}
+        side = _side_branch(root, git)
         rc, out = _run(["git", "-C", str(root), "log", "-1", "--format=%cI"], 5.0)
         bits.append(
             f"last commit {out.strip()}"
@@ -877,12 +1389,31 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
             ["git", "-C", str(root), "rev-list", "--count", "@{upstream}..HEAD"], 5.0
         )
         if rc != 0:
-            bits.append("no upstream — pushes are not configured")
+            if side is None:
+                why, degraded = _why_uncounted(root)
+                bits.append(why)
         elif out.strip() not in ("0", ""):
             bits.append(f"{out.strip()} commit(s) unpushed")
             degraded = True
         else:
             bits.append("in sync with upstream")
+        first = [last_sync]
+        if side is not None:
+            first.append(side)
+            degraded = True
+        elif rc == 0:
+            waiting, too_long = _waiting_changes(git)
+            sync = f" — `{shlex.join(['claudron', 'sync', '--vault', str(root)])}`"
+            if trouble:
+                first[0] += f"{sync} tries again, which commits and pushes, and names what is still wrong"
+            elif too_long:
+                # An open merge, for one, makes a sync refuse before it writes anything.
+                waiting += sync + (" commits what it may, pushes, and names what a person commits with git"
+                                   if git["state"] in ("dirty", "stale-lock") else " names what is in the way")
+            if waiting:
+                first.append(waiting)
+            degraded = degraded or trouble or too_long
+        bits[:0] = first
 
     log_path = root / ".claudron" / "hooks.log"
     if not log_path.is_file():
@@ -961,13 +1492,31 @@ def check_claudron(
         report.add(f"claudron-floor: {cap.feature}", status, detail)
 
     for vault in sorted(set(wired.values())):
-        status, detail = _loop_evidence(vault)
-        report.add("claudron-loop", status, detail)
         # A vault this host does not hold is the loop row's to report; the
         # engine is only asked about one it can reach.
-        if cli_present and Path(vault).expanduser().is_dir():
-            for row in _claudron_doctor(vault, migration_reader(vault)):
+        state = migration_reader(vault) if cli_present and Path(vault).expanduser().is_dir() else None
+        status, detail = _loop_evidence(vault, state.git if state else None)
+        report.add("claudron-loop", status, detail)
+        if state:
+            for row in _claudron_doctor(vault, state):
                 report.add(*row)
+
+
+def check_vault_key_files(fleet: FleetConfig, report: DoctorReport) -> None:
+    """Key and credential file names in the repository of a vault that the fleet's bots are wired to (#1968)."""
+    from . import vault_key_files
+
+    wired = {bot.claudron_vault_path for bot in fleet.bots.values() if bot.claudron_vault_path}
+    held = sorted(str(path) for path in {Path(vault).expanduser() for vault in wired} if path.is_dir())
+
+    def engine(vault: str):
+        if shutil.which("claudron") is None:
+            return None
+        _, _, data = _claudron_probe(vault, run=_run, timeout=10.0)
+        return (data or {}).get("engine_version")
+
+    for row in vault_key_files.rows(held, engine):
+        report.add("vault key files", *row)
 
 
 # ----------------------------------------------------------------------
@@ -1034,7 +1583,7 @@ def check_workstream_residual(fleet: FleetConfig, paths: Paths, report: DoctorRe
             "workstream registry",
             "fail",
             f"{len(missing)} row(s) in {resid.name} the plane does not hold"
-            f" ({', '.join(missing[:3])}{', ...' if len(missing) > 3 else ''})"
+            f" ({_shown(missing, 3)})"
             f" -- run `claudlobby --fleet {fleet.name} migration workstreams --apply`",
         )
     else:
@@ -1252,7 +1801,7 @@ def check_delivery(
             not_clean.append(repo)
         if not f.checked:
             unreached += 1
-        elif f.unchecked:
+        elif not f.complete:
             partial += 1
         else:
             full += 1
@@ -1270,9 +1819,7 @@ def check_delivery(
     detail = coverage + " — " + "; ".join(bounds)
     if findings:
         report.add("delivery", "warn",
-                   f"{len(findings)} undelivered: " + " | ".join(findings[:4])
-                   + (f" (+{len(findings) - 4} more)" if len(findings) > 4 else "")
-                   + f" — bounds: {detail}")
+                   f"{len(findings)} undelivered: {_shown(findings, 4, ' | ')} — bounds: {detail}")
     elif not_clean:
         # NO FINDINGS IS NOT A PASS WHEN COVERAGE WAS SHORT. An earlier version
         # reported `pass` here on the reasoning that "no findings is still a
@@ -1284,9 +1831,8 @@ def check_delivery(
         report.add("delivery", "warn",
                    f"nothing undelivered IN WHAT WAS CHECKED, but "
                    f"{len(not_clean)} repo(s) were not fully checked "
-                   f"({', '.join(sorted(not_clean)[:3])}"
-                   + (", …" if len(not_clean) > 3 else "")
-                   + f") — this is not a clean answer for those — bounds: {detail}")
+                   f"({_shown(sorted(not_clean), 3)}) — this is not a clean answer for those"
+                   f" — bounds: {detail}")
     else:
         report.add("delivery", "pass", f"nothing undelivered — bounds: {detail}")
 
@@ -1324,13 +1870,13 @@ def check_manifest_provenance(
     prov = read_manifest_provenance(paths)
     if prov is None:
         report.add("manifest-provenance", "warn",
-                   "composed by a claudlobby without provenance — apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record its source")
+                   f"composed by a claudlobby without provenance — apply the configuration with `{APPLY_SETTINGS}` to record its source")
         return
     if prov.get("schema") != MANIFEST_PROVENANCE_SCHEMA:
         report.add("manifest-provenance", "warn",
                    f"provenance schema {prov.get('schema')!r} is not the "
                    f"{MANIFEST_PROVENANCE_SCHEMA} this build reads — not "
-                   "interpreting it; apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record it again")
+                   f"interpreting it; apply the configuration with `{APPLY_SETTINGS}` to record it again")
         return
 
     changed = changed_manifest_inputs(fleet, paths, prov)
@@ -1338,11 +1884,16 @@ def check_manifest_provenance(
         # HOW it changed, asked of the tree NOW — the compose-time record is a
         # snapshot and cannot answer this once the git state has been repaired.
         how = manifest_change_attribution(fleet, paths)
+        try:
+            added = _never_added(fleet, paths) if "fleet.yaml" in changed else []
+        except Exception:  # noqa: BLE001 — the service check says that fleet.yaml cannot be read
+            added = []
+        remedy = (_never_added_remedy(fleet, added) if added else
+                  f"apply it with `{APPLY_SETTINGS}`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
         report.add("manifest-provenance", "warn",
                    f"manifest changed since the running fleet was composed "
                    f"({', '.join(changed)}; composed {prov.get('composed_at')})"
-                   + (f"; {how}" if how else "") +
-                   " — apply it with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
+                   + (f"; {how}" if how else "") + f" — {remedy}")
         return
 
     # Compose-time conditions are reported even when nothing has changed since:
@@ -1444,9 +1995,26 @@ def check_goal_binding(
 # ----------------------------------------------------------------------
 
 
+def check_job_runs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Whether the computer's and this team's daily and weekly jobs ran when they were planned (#1597)."""
+    if paths.package.installation is None:
+        return
+    from . import job_runs
+
+    try:
+        line = job_runs.summary(job_runs.survey(paths.root, paths.package, fleet.name))
+    except Exception:  # noqa: BLE001 — a health command says what it cannot read and goes on
+        line = ("warn", "whether timed jobs were missed is not known: the applied settings cannot be read")
+    if line:
+        report.add("job runs", *line)
+
+
 def run_doctor(fleet: FleetConfig, paths: Paths, *,
-               delivery: bool = True) -> DoctorReport:
-    """Run all doctor checks and return the report."""
+               delivery: bool = True, live: bool = False, claude=None) -> DoctorReport:
+    """Run all doctor checks and return the report. Only ``live`` lets the
+    `credentials` rung contact a provider (`check_credentials`). ``claude`` is
+    the run's `claude_doctor.ClaudeCode`; without one, nothing about Claude
+    Code is checked and no program is started for it."""
     report = DoctorReport()
     # Resolved ONCE for the three rungs that ask the same question (#1680):
     # ignition_doors goes through the switch cascade, which shells out to
@@ -1470,15 +2038,25 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_switches(fleet, paths, report)
     check_session_export(fleet, paths, report)
     check_ignition(fleet, paths, report, doors=doors)
-    check_env_vars(fleet, paths, report)
+    # Each bot's declarations and levels, read once for both rungs that need them.
+    declared = _read_declared(fleet, paths)
+    check_env_vars(fleet, paths, report, declared)
+    check_env_modes(fleet, paths, report)
+    check_jq(paths, report)
     check_mcp_configs(fleet, paths, report)
     check_mcp_packages(fleet, paths, report)
     check_npx_cache(paths, report)
     check_mcp_launch(fleet, paths, report)
     check_services(fleet, paths, report)
-    check_credentials(fleet, paths, report)
+    check_update(paths, report)
+    check_jobs(fleet, paths, report)
+    check_job_runs(fleet, paths, report)
+    check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
+    check_vault_key_files(fleet, report)
     check_workstream_residual(fleet, paths, report)
+    if claude is not None:
+        claude.check_fleet(fleet, report, paths)
     return report
 
 

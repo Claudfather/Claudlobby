@@ -1,7 +1,7 @@
 """Per-serving-process finite read ownership; streams and mutations stay separate.
 
 Finite /api/ data GET/HEAD responses share this owner; streams are separate.
-Root/static assets retain their existing authorization and response gates.
+Everything else keeps its own authorization and response gates.
 A response deadline abandons delivery, not accepted synchronous work. The slot
 remains held until the shielded ASGI operation (including its threadpool work)
 settles. SQL progress deadlines remain an independent cooperative inner bound.

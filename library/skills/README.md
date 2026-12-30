@@ -25,7 +25,7 @@ library/skills/
 ---
 name: status
 description: "Use when the human asks a manager what's the latest, what moved, or what is waiting on them. Manager readout for the human: what moved, and what is waiting on their decision."
-argument-hint: "[24h|7d|since <ISO>]"
+argument-hint: "[<N>h|7d|since <ISO>]"
 ---
 
 # Status
@@ -80,6 +80,8 @@ Two more lists in the same frontmatter, `ask_grants:` and `deny_grants:`, take C
 
 A rule matches the command's text, so it stops the plain form of a call and not every way of making it (another client, an absolute path, `bash <script>`). Do not present one as the only gate on a change.
 
+A fleet's own copy of a skill, `library/skills/<name>/` in the fleet's folder, replaces the shared one whole, these three lists included. A grant or a rule that the copy does not repeat reaches none of its bots. `claudlobby config validate` names each copy that lacks entries of the shared skill's lists (`skill-grants`).
+
 ## Shared partials (leading underscore)
 
 A flat `_<name>.md` file (leading underscore, no directory) at the top of `library/skills/` is a shared partial — prose meant to be pulled in by reference from inside one or more `SKILL.md` bodies or composed protocols, not an invocable skill itself. Partials use the library-wide `title:`/`description:` frontmatter (unlike their `SKILL.md` siblings). A skill references one via a relative markdown link, e.g. in `status/SKILL.md`: `` [_telegram-formatting.md](../_telegram-formatting.md) ``. A protocol, which is composed into CLAUDE.md, names its path in the bot's copy instead: `decision-fork-lifecycle` keeps its rules and points to its examples at `$BOT_DIR/.claude/skills/_decision-fork-examples.md`, and `pr-comment-hygiene` to its sample comments at `$BOT_DIR/.claude/skills/_pr-comment-examples.md`. Staging puts every shared partial at the top of each bot's `.claude/skills/`, beside the copied skills, so that link resolves in a bot's copy as it does in `library/skills/`. `fleet.yaml` never lists a partial: every bot's copy holds them all. A partial is not a skill, so it adds no line to a bot's skill listing.
@@ -97,7 +99,7 @@ library/skills/printify/
 └── fixtures/           # synthetic data backing the hermetic assertions
 ```
 
-Invoke it through the bot's skill directory, never a library path — the symlink resolves the same whether the skill is a fleet overlay or shared library content:
+Invoke it through the bot's skill directory, never a library path — the installed path is the same whether the skill is a fleet overlay or shared library content:
 
 ```bash
 "$BOT_DIR/.claude/skills/<name>/<helper>.sh" <args>
@@ -107,7 +109,7 @@ Invoke it through the bot's skill directory, never a library path — the symlin
 
 Two things `tools/` does for free that a skill-dir helper owns itself:
 
-**Execute bit.** `tools/` chmods its rendered output 0755; a skill is *symlinked*, so the helper runs at whatever mode git recorded — checked in 100644 it cannot run on a fresh clone. Verify with `git ls-files -s library/skills/<name>/`, fix with `git update-index --chmod=+x <path>`, and pin it in a test so the next author does not have to remember.
+**Execute bit.** `tools/` chmods its rendered output 0755; a skill is *copied* as committed, so the helper runs at whatever mode git recorded — checked in 100644 it cannot run on a fresh clone. Verify with `git ls-files -s library/skills/<name>/`, fix with `git update-index --chmod=+x <path>`, and pin it in a test so the next author does not have to remember.
 
 **Audit surface.** `claudlobby config validate --runtime` audits rendered `tools/`; a skill-dir helper sits outside that sweep. If `SKILL.md` declares `tool_grants` for the helper, scope them (`Bash(<cmd> *)`, never bare `Bash`) and re-run `claudlobby --fleet <f> config validate --runtime` to confirm no `orphan_grant` or over-grant finding. If the helper is the intended route to a service, the skill can also declare `deny_grants` that refuse a hand-written call around it, as `gitguardian` does (see Grant contract above).
 

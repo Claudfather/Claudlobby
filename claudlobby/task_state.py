@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from typing import Iterable, Literal
 
 from .plane.queries import TERMINAL_TASK_EVENTS
+from .plane.time import instant_key
 from .runtime_versions import SQL_SCHEMA_VERSION
 
 TASK_EMITTER = "claudlobby.tasks.v1"
@@ -352,19 +353,67 @@ def workstream_task_ids(conn: sqlite3.Connection, *, fleet_uid: str, workstream_
     Its tasks are the ones admitted into it that no move has taken elsewhere,
     and the ones whose newest move joined it. The second answer lets a reader
     tell a workstream a move emptied from one that never held a task."""
+    return tasks_by_workstream(conn, fleet_uid=fleet_uid, workstream_ids=(workstream_id,), moves=moves)[workstream_id]
+
+
+def tasks_by_workstream(conn: sqlite3.Connection, *, fleet_uid: str, workstream_ids: Iterable[str],
+                        moves: Iterable[TaskMove] | None = None) -> dict[str, tuple[tuple[str, ...], bool]]:
+    """``workstream_task_ids`` for each of these workstreams, from one look over the fleet's tasks."""
+    wanted = tuple(workstream_ids)
     moves = read_moves(conn, fleet_uid=fleet_uid) if moves is None else tuple(moves)
     newest = newest_moves(moves)
-    ids = [row[0] for row in conn.execute(
-        "SELECT work_item_id FROM work_items WHERE workstream_id=? AND fleet_uid=?"
-        " ORDER BY ingest_seq", (workstream_id, fleet_uid))
-        if row[0] not in newest or newest[row[0]].joined == workstream_id]
-    ids += [tid for tid, move in newest.items() if move.joined == workstream_id and tid not in ids]
-    return tuple(ids), any(move.left == workstream_id for move in moves)
+    ids: dict[str, list[str]] = {wid: [] for wid in wanted}
+    for tid, wid in conn.execute(
+            "SELECT work_item_id, workstream_id FROM work_items WHERE workstream_id IN ("
+            + ",".join("?" * len(wanted)) + ") AND fleet_uid=? ORDER BY ingest_seq", (*wanted, fleet_uid)):
+        if tid not in newest or newest[tid].joined == wid:
+            ids[wid].append(tid)
+    for tid, move in newest.items():
+        if move.joined in ids and tid not in ids[move.joined]:
+            ids[move.joined].append(tid)
+    left = {move.left for move in moves}
+    return {wid: (tuple(held), wid in left) for wid, held in ids.items()}
+
+
+def _as_of(moment, tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, moves):
+    """The rows as they stood at *moment* (an ``instant_key``): each goes by its own time, as the fact has it.
+
+    A task or assignment that a kept row names is kept whatever its own time: clocks differ, and without
+    it the task would drop out of the answer. A time that cannot be read counts, and is named."""
+    untimed = []
+
+    def then(rows, key=None, named=frozenset()):
+        kept = []
+        for row in rows:
+            at = instant_key(row["occurred_at"])
+            if at is None:
+                untimed.append(TaskIssue("unreadable_time", row["work_item_id"], row.get("assignment_id"),
+                                         row["event_id"], False))
+            if at is None or at <= moment or (key and row[key] in named):
+                kept.append(row)
+        return kept
+
+    events = then(events)
+    assignments = then(assignments, "assignment_id", {row["assignment_id"] for row in events})
+    tasks = then(tasks, "work_item_id", {row["work_item_id"] for row in (*events, *assignments)})
+    orphan_events, orphan_history = then(orphan_events), then(orphan_history)
+    orphan_assignments = then(orphan_assignments, "assignment_id",
+                              {row["assignment_id"] for row in (*orphan_events, *orphan_history)})
+    kept_moves = []
+    for move in moves:
+        at = instant_key(move.occurred_at)
+        if at is None:
+            untimed.append(TaskIssue("unreadable_time", move.task_id, event_id=move.event_id, blocking=False))
+        if at is None or at <= moment:
+            kept_moves.append(move)
+    return (tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, kept_moves,
+            tuple(untimed))
 
 
 def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
                task_ids: Iterable[str] | None = None,
-               moves: Iterable[TaskMove] | None = None) -> TaskSnapshot:
+               moves: Iterable[TaskMove] | None = None,
+               as_of: str | None = None) -> TaskSnapshot:
     """Read one fleet's work, or an explicit task-ID projection, in one snapshot.
 
     No assigner/name/source-prefix ownership inference. Fetch histories by
@@ -375,7 +424,8 @@ def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
     siblings needed for faithful selected-task state. Issues in the returned
     projection name selected tasks; only whole-fleet reads audit unrelated
     orphan history. *moves* is the fleet's ``read_moves`` that a caller
-    already holds in the same snapshot; None reads them here.
+    already holds in the same snapshot; None reads them here. *as_of* (an
+    ``instant_key``) reads the work as it stood then, from the same reducer.
     """
     if not fleet_uid:
         raise ValueError("fleet_uid is required")
@@ -447,10 +497,15 @@ def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
                                       [r["assignment_id"] for r in orphan_assignments], task_events=True)
         else:
             orphan_assignments = orphan_events = orphan_history = []
-        moves = (newest_moves(read_moves(conn, fleet_uid=fleet_uid) if moves is None else moves)
-                 if tasks else {})
+        moves = (read_moves(conn, fleet_uid=fleet_uid) if moves is None else moves) if tasks else ()
+        untimed = ()
+        if as_of is not None:
+            tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, moves, untimed = _as_of(
+                as_of, tasks, assignments, events, orphan_assignments, orphan_events, orphan_history, moves)
         result = _reduce(version, fleet_uid, tasks, assignments, known_assignments,
-                         events, orphan_assignments, orphan_events, orphan_history, moves)
+                         events, orphan_assignments, orphan_events, orphan_history, newest_moves(moves))
+        if untimed:
+            result = replace(result, issues=result.issues + untimed)
         if selected is None:
             return result
         return replace(result,
@@ -459,6 +514,31 @@ def read_tasks(conn: sqlite3.Connection, *, fleet_uid: str,
     finally:
         if own_snapshot:
             conn.rollback()
+
+
+def read_raised_tasks(conn: sqlite3.Connection, *, fleet_uid: str) -> TaskSnapshot:
+    """The tasks of one fleet that were ever raised for a person, each with its whole history, and their issues.
+
+    No other task is read, so a break in one is not named here: the read of the whole fleet names it. A raise
+    counts for the task it names and for the task of the assignment it names, whoever recorded it, so that a
+    broken link is an issue and never a question that is silently missing. So is a raise whose task is not on
+    record. Once a raised task is on record, a task move that cannot be read still refuses this read, whatever
+    task it moved (``read_moves``).
+    """
+    raises = _rows(conn, "SELECT work_item_id, assignment_id FROM events WHERE kind='task' AND event='escalated'")
+    linked = _related(conn, "assignments", "assignment_id", {row["assignment_id"] for row in raises} - {None})
+    named = {row["work_item_id"] for row in (*raises, *linked)}
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids=named)
+    missing = named - {row["work_item_id"] for row in _related(conn, "work_items", "work_item_id", named)}
+    if not missing:
+        return snapshot
+    # What the read of the whole fleet audits of a task that is not on record: its events, its assignments and theirs.
+    events = [row for row in _related(conn, "events", "work_item_id", missing, task_events=True)
+              if row["fleet_uid"] == fleet_uid]
+    assigned = [row for row in _related(conn, "assignments", "work_item_id", missing) if row["fleet_uid"] == fleet_uid]
+    history = _related(conn, "events", "assignment_id", [row["assignment_id"] for row in assigned], task_events=True)
+    return replace(snapshot, issues=snapshot.issues + _reduce(
+        snapshot.schema_version, fleet_uid, [], [], {}, [], assigned, events, history).issues)
 
 
 def _reduce(version, fleet, rows, assignment_rows, known_assignments,

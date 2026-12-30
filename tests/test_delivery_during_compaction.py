@@ -5,8 +5,9 @@ lease naming a bot, a compaction is in flight there. The pane alone cannot tell:
 on Claude Code 2.1.319 its footer draws "esc to interrupt" while the box is empty
 or shows queued messages, but not while a message sits typed in the box. Three readers now ask the slot: bot_is_busy and the CLI's repair Enter
 (which presses nothing while the lease lives) through lib-common's
-compaction_lease_left, and the CLI's send (which waits for the lease to end, at
-most 60 s, then sends as to any busy bot) by running the same reader itself.
+compaction_lease_left, and the CLI's send by running the same reader itself. It waits
+for the lease to end, at most 60 s. Past that a send its caller can run again types
+nothing (#3041), and any other goes in as to any busy bot.
 
 The reader asks the slot's own status(), so most tests here run it against a
 stand-in slot whose status() returns what each test wrote, in the real one's
@@ -303,9 +304,10 @@ def _native_call(events):
     return runner
 
 
-def test_a_send_waits_for_the_lease_to_end_then_sends_once(destination, clock, capsys):
+@pytest.mark.parametrize("repeatable", [False, True])
+def test_a_send_waits_for_the_lease_to_end_then_sends_once(destination, clock, capsys, repeatable):
     events = clock.events
-    result = transport.send(source_package(), destination, message_id=MSG, body="hello",
+    result = transport.send(source_package(), destination, message_id=MSG, body="hello", repeatable=repeatable,
                             runner=_native_call(events), lease=_reads(events, [300.0, 298.0, None]))
     assert result == transport.TransportOutcome("submitted", HASH, 42, 0)
     assert events == [("lease", "tf", "mgr"), ("sleep", 2), ("lease", "tf", "mgr"), ("sleep", 2),
@@ -323,6 +325,15 @@ def test_a_lease_that_outlives_the_wait_sends_after_60_s(destination, clock, cap
     assert [e[0] for e in events].count("lease") == 31
     assert events[-1] == ("send", "mgr") and [e[0] for e in events].count("send") == 1
     assert "waited 60 s for tf/mgr; its compaction is still in flight" in capsys.readouterr().err
+
+
+def test_a_send_that_can_be_repeated_types_nothing_when_the_lease_outlives_the_wait(destination, clock, capsys):
+    events = clock.events
+    result = transport.send(source_package(), destination, message_id=MSG, body="hello", repeatable=True,
+                            runner=_native_call(events), lease=_reads(events, [300.0] * 200 + [None]))
+    assert result == transport.TransportOutcome("failed", reason=transport.COMPACTING)
+    assert sum(clock.sleeps) == 60 and "send" not in [e[0] for e in events]
+    assert "waited 60 s for tf/mgr; its compaction is still in flight, so nothing was sent" in capsys.readouterr().err
 
 
 def test_a_lease_about_to_end_is_waited_out_not_polled_past(destination, clock):

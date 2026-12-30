@@ -20,7 +20,7 @@ UNRECOVERABLE -- a new file has no copy anywhere until it is added -- and
 40-65% of the last fortnight of commits per repo add at least one file. So the
 tracked/untracked split rides the payload as a FACT and never as a gate.
 
-The real script is run end to end (no tmux needed: a missing session emits
+The real fleet-pulse.sh is run end to end (no tmux needed: a missing session emits
 session_missing and the sweep carries on to check 4), and every assertion reads
 the row the plane actually holds.
 """
@@ -192,7 +192,7 @@ def test_how_long_the_condition_has_been_true_is_reported_and_RESETS(wip_root, *
     # untouched and real: it is what decides whether this stamp counts at all.
     state = root / "state" / "pulse"
     stamps = list(state.glob("*.wip_ts"))
-    assert len(stamps) == 1, [p.name for p in stamps]
+    assert [p.name for p in stamps] == [f"{FLEET}.{BOT}.demo.wip_ts"]
     stamps[0].write_text(str(int(time.time()) - 7200))
 
     held = _one_row(root, scratch_plane_env=scratch_plane_env)

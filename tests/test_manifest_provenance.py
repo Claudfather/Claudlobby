@@ -13,7 +13,6 @@ import json
 import subprocess
 from pathlib import Path
 
-import pytest
 
 from claudlobby.composer import (
     MANIFEST_PROVENANCE_SCHEMA,
@@ -120,33 +119,16 @@ class TestTheRecord:
         assert manifest_warnings(manifest_provenance(_fleet(), paths)) == []
 
 
-class TestTheStampInBotConf:
-    def _bot(self):
-        return BotConfig(bot_id="worker", name="worker", expertise=[])
-
-    def test_bot_conf_carries_only_the_manifest_hash(self, tmp_path):
-        """Nothing VOLATILE may land here: diff compares bot.conf as exact text,
-        so a timestamp or a commit id would read as permanent drift on every bot
-        on every run. The hash changes only when the manifest does."""
+class TestBotConfSaysNothingAboutTheManifest:
+    def test_an_edit_that_changes_nothing_for_a_bot_leaves_its_bot_conf_as_it_is(self, tmp_path):
+        """diff compares bot.conf as exact text, and an update restarts the bots whose
+        files change. composed.json is where the manifest's state is told."""
         paths = _paths(tmp_path, in_git=True)
-        conf = compose_bot_conf(self._bot(), _fleet(), paths)
-        assert "export FLEET_MANIFEST_SHA256=" in conf
-        for volatile in ("composed_at", "FLEET_MANIFEST_COMMIT",
-                         "FLEET_MANIFEST_BRANCH", "FLEET_COMPOSED_AT"):
-            assert volatile not in conf, volatile
-
-    def test_the_stamp_is_stable_across_composes(self, tmp_path):
-        paths = _paths(tmp_path, in_git=True)
-        a = compose_bot_conf(self._bot(), _fleet(), paths)
-        b = compose_bot_conf(self._bot(), _fleet(), paths)
-        assert a == b, "an unchanged manifest must compose byte-identically"
-
-    def test_the_stamp_moves_when_the_manifest_does(self, tmp_path):
-        paths = _paths(tmp_path, in_git=True)
-        before = compose_bot_conf(self._bot(), _fleet(), paths)
+        bot = BotConfig(bot_id="worker", name="worker", expertise=[])
+        before = compose_bot_conf(bot, _fleet(), paths)
+        assert "MANIFEST" not in before and "COMPOSED" not in before
         paths.fleet_yaml.write_text(FLEET_YAML + "# an edit\n")
-        after = compose_bot_conf(self._bot(), _fleet(), paths)
-        assert before != after, "a changed manifest MUST move the stamp"
+        assert compose_bot_conf(bot, _fleet(), paths) == before
 
 
 class TestChangeDetection:
@@ -246,43 +228,6 @@ class TestTheDoctorRung:
         assert self._run(_fleet(), paths).status != "fail"
 
 
-class TestTheDiffHeader:
-    def _header(self, fleet, paths):
-        from claudlobby.diff import manifest_header
-
-        return manifest_header(fleet, paths)
-
-    def test_unchanged_says_so_with_the_compose_age(self, tmp_path):
-        paths = _paths(tmp_path)
-        prov = write_manifest_provenance(_fleet(), paths)
-        h = self._header(_fleet(), paths)
-        assert h.startswith("manifest: unchanged since compose")
-        assert prov["composed_at"] in h
-
-    def test_changed_says_the_INPUTS_moved(self, tmp_path):
-        """The distinction the header exists for: a diff body alone cannot say
-        whether the runtime drifted or the manifest did."""
-        paths = _paths(tmp_path)
-        write_manifest_provenance(_fleet(), paths)
-        paths.fleet_yaml.write_text(FLEET_YAML + "# moved\n")
-        h = self._header(_fleet(), paths)
-        assert "manifest: CHANGED" in h and "fleet.yaml" in h
-        assert "inputs moved" in h
-
-    def test_no_record_is_said_rather_than_assumed_clean(self, tmp_path):
-        h = self._header(_fleet(), _paths(tmp_path))
-        assert "NO PROVENANCE RECORDED" in h
-
-    def test_a_newer_schema_is_not_interpreted(self, tmp_path):
-        paths = _paths(tmp_path)
-        write_manifest_provenance(_fleet(), paths)
-        f = paths.runtime / "composed.json"
-        d = json.loads(f.read_text())
-        d["schema"] = MANIFEST_PROVENANCE_SCHEMA + 99
-        f.write_text(json.dumps(d))
-        assert "not interpreting" in self._header(_fleet(), paths).lower()
-
-
 class TestTheRungStaysQuietWhereItHasNothingToSay:
     def _checks(self, fleet, paths):
         from claudlobby.doctor import DoctorReport, check_manifest_provenance
@@ -358,16 +303,6 @@ class TestDirtyIsLoadBearing:
         check_manifest_provenance(_fleet(), paths, report)
         c = report.checks[-1]
         assert c.status == "warn" and "uncommitted" in c.detail
-
-    def test_the_diff_header_carries_the_attribution(self, tmp_path):
-        from claudlobby.diff import manifest_header
-
-        paths = _paths(tmp_path, in_git=True)
-        write_manifest_provenance(_fleet(), paths)
-        paths.fleet_yaml.write_text(FLEET_YAML + "# changed\n")
-        h = manifest_header(_fleet(), paths)
-        assert "manifest: CHANGED" in h and "uncommitted" in h
-
 
 class TestTheBoundIsWrittenDownWhereAReaderMeetsIt:
     """vera: 'a recorded fact that silently stops discriminating is worse than

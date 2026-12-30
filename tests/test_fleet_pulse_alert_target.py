@@ -38,6 +38,9 @@ def _marker(root):
 
 def test_a_refused_escalation_chat_is_loud(tmp_path, *, scratch_plane_env):
     root, paths, wi, asg = _scene(tmp_path)
+    stale = root / "local" / F / "runtime/bots/alpha"
+    stale.mkdir(parents=True)
+    (stale / "bot.conf").write_text(f"TELEGRAM_GROUP_CHAT_ID={CHAT_ESC}\nMANAGER_TMUX=stale\n")
     capture = tmp_path / "tg.log"
     libdir = _pulse_lib(tmp_path, capture)
     refused = {

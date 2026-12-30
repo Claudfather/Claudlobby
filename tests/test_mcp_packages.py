@@ -99,6 +99,21 @@ class TestIsPinned:
     def test_classification(self, runtime, spec, pinned):
         assert g.is_pinned(runtime, spec) is pinned
 
+    @pytest.mark.parametrize(
+        "runtime,spec,version",
+        [
+            ("npx", "@notionhq/notion-mcp-server@2.2.1", "2.2.1"),
+            ("npx", "pkg@1.0.0-beta.1", "1.0.0-beta.1"),
+            ("uvx", "pkg[extra]==1.0", "1.0"),
+            ("uvx", "pkg === 1.0", "1.0"),
+            ("npx", "pkg@^2.0.0", None),
+            ("uvx", "pkg==1.2.*", None),
+        ],
+    )
+    def test_the_pinned_version_is_the_one_is_pinned_found(self, runtime, spec, version):
+        # The connector launcher names a copy by this version (#3399, 1e).
+        assert g.pinned_version(runtime, spec) == version
+
     def test_a_floating_tag_classifies_exactly_like_a_bare_name(self):
         """The property behind the parametrize block, stated once.
 
@@ -145,12 +160,12 @@ class TestProbeVerdicts:
         monkeypatch.setattr(mp.subprocess, "run", fake)
 
     def test_clean_exit_is_a_pass_and_yields_no_finding(self, monkeypatch):
-        self._fake_run(monkeypatch, rc=0, out="Usage: ...")
-        assert mp._probe(["npx", "-y", "real-pkg", "--help"]) == ("", "")
+        self._fake_run(monkeypatch, rc=0)
+        assert mp._probe(g.download_argv("npx", "real-pkg")) == ("", "")
 
     def test_e404_is_missing(self, monkeypatch):
         self._fake_run(monkeypatch, rc=1, err="npm error code E404\nnot in this registry")
-        kind, _detail = mp._probe(["npx", "-y", "ghost-pkg", "--help"])
+        kind, _detail = mp._probe(g.download_argv("npx", "ghost-pkg"))
         assert kind == mp.MISSING
 
     def test_nonzero_without_a_not_found_signature_is_UNCHECKED_not_missing(
@@ -158,23 +173,22 @@ class TestProbeVerdicts:
     ):
         """The false positive this rule exists to prevent.
 
-        A real package whose --help is unsupported exits nonzero. Reading that
-        as "missing" sends an operator to replace a fragment that was fine.
+        A download also fails when the network does. Reading that as "missing"
+        sends an operator to replace a fragment that was fine.
         """
-        self._fake_run(monkeypatch, rc=1, err="Error: unknown option '--help'")
-        kind, detail = mp._probe(["npx", "-y", "real-pkg", "--help"])
+        self._fake_run(monkeypatch, rc=1, err="npm error network ETIMEDOUT")
+        kind, detail = mp._probe(g.download_argv("npx", "real-pkg"))
         assert kind == mp.UNCHECKED
         assert "not evidence it is missing" in detail
 
     def test_timeout_is_UNCHECKED(self, monkeypatch):
-        """Measured for real: `uvx workspace-mcp --help` exceeded 120s on a
-        live host and the package exists. A timeout is not a verdict."""
+        """A slow download of a package that exists. A timeout is not a verdict."""
 
         def fake(argv, **kw):
             raise subprocess.TimeoutExpired(argv, mp.PROBE_TIMEOUT_S)
 
         monkeypatch.setattr(mp.subprocess, "run", fake)
-        kind, detail = mp._probe(["npx", "-y", "slow-pkg", "--help"])
+        kind, detail = mp._probe(g.download_argv("npx", "slow-pkg"))
         assert kind == mp.UNCHECKED
         assert "did not answer" in detail
 
@@ -183,7 +197,7 @@ class TestProbeVerdicts:
             raise FileNotFoundError(argv[0])
 
         monkeypatch.setattr(mp.subprocess, "run", fake)
-        kind, detail = mp._probe(["npx", "-y", "pkg", "--help"])
+        kind, detail = mp._probe(g.download_argv("npx", "pkg"))
         assert kind == mp.UNCHECKED
         assert "not installed" in detail
 
@@ -198,7 +212,7 @@ class TestProbeVerdicts:
             raise AssertionError("the probe ran for a runtime with no signature")
 
         monkeypatch.setattr(mp.subprocess, "run", explode)
-        kind, detail = mp._probe(["uvx", "workspace-mcp", "--help"])
+        kind, detail = mp._probe(g.download_argv("uvx", "workspace-mcp"))
         assert kind == mp.UNCHECKED
         assert "uvx" in detail
 
@@ -249,39 +263,39 @@ class TestFindingMessages:
 class TestAgainstTheShippedLibrary:
     """Structural, plus the one guard the module docstring names."""
 
+    @staticmethod
+    def _rows():
+        from claudlobby import connectors
+        from claudlobby.paths import Paths
+        from tests.package_fixtures import source_package
+
+        found = connectors.servers(Paths(root=REPO_ROOT, package=source_package()))
+        return g.declared_packages([(server.file, server.entries) for server in found])
+
     def test_no_shipped_fragment_launches_an_unpinned_npx_package(self):
         # #1890: an unversioned `npx -y <pkg>` runs whatever the registry serves
         # at boot on every bot equipping the fragment, and an unscoped name
         # nobody owns can be claimed by anyone (printify-mcp was one). #1058's
         # own predicate, over the whole shipped library.
-        rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])
+        rows = self._rows()
         unpinned = {f.fragment for f in mp.pinning_findings(rows) if f.runtime == "npx"}
-        # One allowance: spotify.json names a package npm does not have
-        # (@modelcontextprotocol/server-spotify, E404), so there is no version
-        # to pin, and the scope is npm-owned, so the name cannot be claimed.
-        # A SUBSET, so removing or replacing it passes.
-        assert unpinned <= {"spotify.json"}, sorted(unpinned)
+        # No allowance: the one exception, spotify.json, named a package npm
+        # does not have and was removed under fork F15 (#3495).
+        assert unpinned == set(), sorted(unpinned)
 
     def test_every_shipped_fragment_is_readable_by_the_grammar(self):
-        rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])
+        rows = self._rows()
         assert rows, "positive control: the shared library declares packages"
         for frag, server, runtime, spec, bare, pinned, argv in rows:
-            assert Path(frag).is_file()
+            assert frag == f"{server}/connector.yaml"
             assert runtime in g.WARM_RUNTIMES
             assert spec and bare
             assert isinstance(pinned, bool)
 
-    def test_probe_targets_still_narrows_the_same_walk(self):
-        """`probe_targets` is parsed by check-npx-cache.sh; it must stay the
-        deduped projection of the shared walk."""
-        base = [str(REPO_ROOT / "library" / "mcp")]
-        expected = sorted({(r[2], r[3], r[4]) for r in g.declared_packages(base)})
-        assert g.probe_targets(base) == expected
-
 
 class TestTheRungIsAWarningNeverAnError:
     def _fleet(self, tmp_path, fragments: dict[str, dict]):
-        from claudlobby.config import BotConfig, FleetConfig, McpEntry
+        from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
 
         mcp_dir = tmp_path / "library" / "mcp"
         mcp_dir.mkdir(parents=True)
@@ -291,7 +305,7 @@ class TestTheRungIsAWarningNeverAnError:
             bot_id="alpha",
             name="alpha",
             expertise=["software-engineering"],
-            mcp=[McpEntry(name=n) for n in fragments],
+            connectors=[ConnectorEntry(name=n) for n in fragments],
         )
         return FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}
@@ -343,7 +357,7 @@ class TestTheRungIsAWarningNeverAnError:
         from claudlobby.paths import Paths
 
         # No native directory or library — the grammar cannot load at all.
-        bot = BotConfig(bot_id="alpha", name="alpha", expertise=["x"], mcp=[])
+        bot = BotConfig(bot_id="alpha", name="alpha", expertise=["x"], connectors=[])
         fleet = FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}
         )
@@ -359,7 +373,7 @@ class TestTheRungIsAWarningNeverAnError:
     def test_the_grammar_warning_carries_no_absolute_path(self, tmp_path):
         """Declaring MCP with no reachable grammar DOES warn — and the warning
         must not interpolate a filesystem path (see the regression above)."""
-        from claudlobby.config import BotConfig, FleetConfig, McpEntry
+        from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
         from claudlobby import validator
         from tests.package_fixtures import source_package
         from claudlobby.paths import Paths
@@ -370,7 +384,7 @@ class TestTheRungIsAWarningNeverAnError:
             json.dumps({"ghost": {"command": "npx", "args": ["-y", "ghost-pkg"]}})
         )
         bot = BotConfig(
-            bot_id="alpha", name="alpha", expertise=["x"], mcp=[McpEntry(name="ghost")]
+            bot_id="alpha", name="alpha", expertise=["x"], connectors=[ConnectorEntry(name="ghost")]
         )
         fleet = FleetConfig(manager="alpha",
             name="probe", service_prefix="com.example.probe", bots={"alpha": bot}
@@ -410,8 +424,8 @@ class TestTheRungIsAWarningNeverAnError:
         monkeypatch.setattr(mp, "_probe", fake_probe)
         validator._validate_mcp_packages(fleet, paths, report)
 
-        assert seen == [["npx", "-y", "ghost-pkg", "--help"]], (
-            "the probe must run the EXACT argv the fragment would run"
+        assert seen == [g.download_argv("npx", "ghost-pkg")], (
+            "the probe downloads as the warm does, and starts no server"
         )
         assert report.errors == [], "a dead package must NOT block a compose"
         assert any("DEAD server" in w for w in report.warnings)

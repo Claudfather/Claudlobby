@@ -1,0 +1,935 @@
+{
+  "door": "The website's `link` run with `link_claude: \"signin\"`: Claude's sign-in over the run itself",
+  "about": "`frames` is every line between the page and the computer, in order. The first word of each line says who sent it. No session takes part, and nothing in setup/signin applies. The website doesn't send this word yet. A stand-in for the page answered, and a stand-in for Claude gave the link and took the code.",
+  "command_line": "None.",
+  "guesses": {},
+  "cases": {
+    "the-person-stops-before-a-code": {
+      "about": "The card names who the yes is for; `earlier` is null, as there was no such sign-in before. The page sent `cancel` when the link was there. Nothing is saved.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000001",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000001"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "proposal": {
+              "action": "link_provider",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "app_user_id": "00000000-0000-4000-8000-000000000001",
+                "earlier": null,
+                "effects": [
+                  "sign in to Claude on this computer for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000002 and website user 00000000-0000-4000-8000-000000000001; one sign-in, several tries"
+                ],
+                "host_uid": "host_00000000000000000000000000000002",
+                "issuer": "https://accounts.example.test",
+                "operational_origin": "https://plane.example.test",
+                "principal": {
+                  "namespace": "tailscale:controlplane.tailscale.com",
+                  "subject": "1001"
+                },
+                "provider_signin": {
+                  "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+                  "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+                  "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env",
+                  "home": "/home/claudlobby",
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                  "version": "2.1.325"
+                },
+                "seconds": 1500,
+                "source_revision": "0000000000000000000000000000000000000001",
+                "unused_seconds": 900,
+                "workspace_id": "00000000-0000-4000-8000-000000000002"
+              }
+            },
+            "proposal_id": "00000000000000000000000000000003",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000001",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000003",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "approve": true,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000001"
+          }
+        },
+        {
+          "computer": {
+            "seq": 3,
+            "session_id": "00000000000000000000000000000001",
+            "state": "signin_starting",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000580,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000001",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "cancel",
+            "version": 1,
+            "seq": 3,
+            "session_id": "00000000000000000000000000000001"
+          }
+        },
+        {
+          "computer": {
+            "code": "cancelled",
+            "code_sent": false,
+            "retry": false,
+            "seq": 5,
+            "session_id": "00000000000000000000000000000001",
+            "state": "stopped",
+            "type": "error",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "a-link-that-ran-out-and-another": {
+      "about": "`expires_at` passed with no code, so the try ended; `new_code` began another under the same yes. `earlier` on the card is the sign-in the person stopped before. The times are short because the test made them so.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000004",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000004"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000003",
+            "proposal": {
+              "action": "link_provider",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "app_user_id": "00000000-0000-4000-8000-000000000001",
+                "earlier": {
+                  "attempt_id": "00000000-0000-4000-8000-000000000003",
+                  "code_sent": false,
+                  "reason": "effect_uncertain",
+                  "state": "cancelled"
+                },
+                "effects": [
+                  "sign in to Claude on this computer for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000002 and website user 00000000-0000-4000-8000-000000000001; one sign-in, several tries"
+                ],
+                "host_uid": "host_00000000000000000000000000000002",
+                "issuer": "https://accounts.example.test",
+                "operational_origin": "https://plane.example.test",
+                "principal": {
+                  "namespace": "tailscale:controlplane.tailscale.com",
+                  "subject": "1001"
+                },
+                "provider_signin": {
+                  "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+                  "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+                  "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env",
+                  "home": "/home/claudlobby",
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                  "version": "2.1.325"
+                },
+                "seconds": 1500,
+                "source_revision": "0000000000000000000000000000000000000001",
+                "unused_seconds": 900,
+                "workspace_id": "00000000-0000-4000-8000-000000000002"
+              }
+            },
+            "proposal_id": "00000000000000000000000000000005",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000004",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000005",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000003",
+            "approve": true,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000004"
+          }
+        },
+        {
+          "computer": {
+            "seq": 3,
+            "session_id": "00000000000000000000000000000004",
+            "state": "signin_starting",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000002,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000004",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "reason": "timeout",
+            "seq": 5,
+            "session_id": "00000000000000000000000000000004",
+            "state": "signin_ended",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "new_code",
+            "version": 1,
+            "seq": 3,
+            "session_id": "00000000000000000000000000000004"
+          }
+        },
+        {
+          "computer": {
+            "seq": 6,
+            "session_id": "00000000000000000000000000000004",
+            "state": "signin_starting",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000002,
+            "seq": 7,
+            "session_id": "00000000000000000000000000000004",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "cancel",
+            "version": 1,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000004"
+          }
+        },
+        {
+          "computer": {
+            "code": "cancelled",
+            "code_sent": false,
+            "retry": false,
+            "seq": 8,
+            "session_id": "00000000000000000000000000000004",
+            "state": "stopped",
+            "type": "error",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "another-one-is-being-checked": {
+      "about": "Another run's code was sent and Claude still checks it. Refused with no card: that one is never ended from here.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000006",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000006"
+          }
+        },
+        {
+          "computer": {
+            "code": "signin_live",
+            "retry": false,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000006",
+            "state": "stopped",
+            "type": "error",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "a-yes-ends-one-that-waits-for-its-code": {
+      "about": "Another run waits for its code, and the card says so in `earlier`. This yes ends that one, and the sign-in goes on here.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000007",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000007"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000004",
+            "proposal": {
+              "action": "link_provider",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "app_user_id": "00000000-0000-4000-8000-000000000001",
+                "earlier": {
+                  "attempt_id": "00000000-0000-4000-8000-000000000004",
+                  "code_sent": false,
+                  "reason": null,
+                  "state": "waiting"
+                },
+                "effects": [
+                  "sign in to Claude on this computer for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000002 and website user 00000000-0000-4000-8000-000000000001; one sign-in, several tries"
+                ],
+                "host_uid": "host_00000000000000000000000000000002",
+                "issuer": "https://accounts.example.test",
+                "operational_origin": "https://plane.example.test",
+                "principal": {
+                  "namespace": "tailscale:controlplane.tailscale.com",
+                  "subject": "1001"
+                },
+                "provider_signin": {
+                  "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+                  "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+                  "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env",
+                  "home": "/home/claudlobby",
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                  "version": "2.1.325"
+                },
+                "seconds": 1500,
+                "source_revision": "0000000000000000000000000000000000000001",
+                "unused_seconds": 900,
+                "workspace_id": "00000000-0000-4000-8000-000000000002"
+              }
+            },
+            "proposal_id": "00000000000000000000000000000008",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000007",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000008",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000004",
+            "approve": true,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000007"
+          }
+        },
+        {
+          "computer": {
+            "seq": 3,
+            "session_id": "00000000000000000000000000000007",
+            "state": "signin_starting",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000580,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000007",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "cancel",
+            "version": 1,
+            "seq": 3,
+            "session_id": "00000000000000000000000000000007"
+          }
+        },
+        {
+          "computer": {
+            "code": "cancelled",
+            "code_sent": false,
+            "retry": false,
+            "seq": 5,
+            "session_id": "00000000000000000000000000000007",
+            "state": "stopped",
+            "type": "error",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "every-frame-of-a-sign-in": {
+      "about": "Half a code is refused and the link stays good; then the whole code. A code is never sent back.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000009",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000009"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000005",
+            "proposal": {
+              "action": "link_provider",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "app_user_id": "00000000-0000-4000-8000-000000000001",
+                "earlier": {
+                  "attempt_id": "00000000-0000-4000-8000-000000000005",
+                  "code_sent": false,
+                  "reason": "effect_uncertain",
+                  "state": "cancelled"
+                },
+                "effects": [
+                  "sign in to Claude on this computer for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000002 and website user 00000000-0000-4000-8000-000000000001; one sign-in, several tries"
+                ],
+                "host_uid": "host_00000000000000000000000000000002",
+                "issuer": "https://accounts.example.test",
+                "operational_origin": "https://plane.example.test",
+                "principal": {
+                  "namespace": "tailscale:controlplane.tailscale.com",
+                  "subject": "1001"
+                },
+                "provider_signin": {
+                  "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+                  "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+                  "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env",
+                  "home": "/home/claudlobby",
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                  "version": "2.1.325"
+                },
+                "seconds": 1500,
+                "source_revision": "0000000000000000000000000000000000000001",
+                "unused_seconds": 900,
+                "workspace_id": "00000000-0000-4000-8000-000000000002"
+              }
+            },
+            "proposal_id": "00000000000000000000000000000010",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000009",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000010",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000005",
+            "approve": true,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000009"
+          }
+        },
+        {
+          "computer": {
+            "seq": 3,
+            "session_id": "00000000000000000000000000000009",
+            "state": "signin_starting",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000580,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000009",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "submit_code",
+            "code": "only-a-part",
+            "version": 1,
+            "seq": 3,
+            "session_id": "00000000000000000000000000000009"
+          }
+        },
+        {
+          "computer": {
+            "reason": "signin_code_invalid",
+            "seq": 5,
+            "session_id": "00000000000000000000000000000009",
+            "state": "signin_code_refused",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "submit_code",
+            "code": "accepted#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000009"
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000580,
+            "seq": 6,
+            "session_id": "00000000000000000000000000000009",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "seq": 7,
+            "session_id": "00000000000000000000000000000009",
+            "state": "signin_checking",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "generation": "00000000-0000-4000-8000-000000000006",
+            "seq": 8,
+            "session_id": "00000000000000000000000000000009",
+            "state": "claude_linked",
+            "type": "result",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "signed-in-already": {
+      "about": "Refused with no card. After a line that broke behind a code, this is how the page learns that it worked.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000011",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000011"
+          }
+        },
+        {
+          "computer": {
+            "code": "already_linked",
+            "retry": false,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000011",
+            "state": "stopped",
+            "type": "error",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "nobody-knows-how-the-last-one-ended": {
+      "about": "The start says `signin_replace` and a sign-in is saved, so the card says `replaces: true`. The last run was killed while Claude checked its code: `unknown`.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin_replace"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000012",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin_replace",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000012"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000006",
+            "proposal": {
+              "action": "link_provider",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "app_user_id": "00000000-0000-4000-8000-000000000001",
+                "earlier": {
+                  "attempt_id": "00000000-0000-4000-8000-000000000007",
+                  "code_sent": false,
+                  "reason": "interrupted",
+                  "state": "unknown"
+                },
+                "effects": [
+                  "sign in to Claude on this computer, in place of the saved sign-in, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000002 and website user 00000000-0000-4000-8000-000000000001; one sign-in, several tries"
+                ],
+                "host_uid": "host_00000000000000000000000000000002",
+                "issuer": "https://accounts.example.test",
+                "operational_origin": "https://plane.example.test",
+                "principal": {
+                  "namespace": "tailscale:controlplane.tailscale.com",
+                  "subject": "1001"
+                },
+                "provider_signin": {
+                  "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+                  "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+                  "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env",
+                  "home": "/home/claudlobby",
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                  "version": "2.1.325"
+                },
+                "replaces": true,
+                "seconds": 1500,
+                "source_revision": "0000000000000000000000000000000000000001",
+                "unused_seconds": 900,
+                "workspace_id": "00000000-0000-4000-8000-000000000002"
+              }
+            },
+            "proposal_id": "00000000000000000000000000000013",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000012",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000013",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000006",
+            "approve": true,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000012"
+          }
+        },
+        {
+          "computer": {
+            "seq": 3,
+            "session_id": "00000000000000000000000000000012",
+            "state": "signin_starting",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000520,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000012",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "cancel",
+            "version": 1,
+            "seq": 3,
+            "session_id": "00000000000000000000000000000012"
+          }
+        },
+        {
+          "computer": {
+            "code": "cancelled",
+            "code_sent": false,
+            "retry": false,
+            "seq": 5,
+            "session_id": "00000000000000000000000000000012",
+            "state": "stopped",
+            "type": "error",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "an-update-ends-one-with-no-code": {
+      "about": "An update began while the link waited for its code. `busy`: offer the sign-in again after the update. One whose code was sent goes first, and the update waits for it.",
+      "world": "link_over_run",
+      "request": {
+        "link_claude": "signin_replace"
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000014",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "finish_setup": null,
+            "update_record": null,
+            "link_claude": "signin_replace",
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000014"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000007",
+            "proposal": {
+              "action": "link_provider",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "app_user_id": "00000000-0000-4000-8000-000000000001",
+                "earlier": {
+                  "attempt_id": "00000000-0000-4000-8000-000000000008",
+                  "code_sent": true,
+                  "reason": null,
+                  "state": "connected"
+                },
+                "effects": [
+                  "sign in to Claude on this computer, in place of the saved sign-in, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000002 and website user 00000000-0000-4000-8000-000000000001; one sign-in, several tries"
+                ],
+                "host_uid": "host_00000000000000000000000000000002",
+                "issuer": "https://accounts.example.test",
+                "operational_origin": "https://plane.example.test",
+                "principal": {
+                  "namespace": "tailscale:controlplane.tailscale.com",
+                  "subject": "1001"
+                },
+                "provider_signin": {
+                  "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+                  "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+                  "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env",
+                  "home": "/home/claudlobby",
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                  "version": "2.1.325"
+                },
+                "replaces": true,
+                "seconds": 1500,
+                "source_revision": "0000000000000000000000000000000000000001",
+                "unused_seconds": 900,
+                "workspace_id": "00000000-0000-4000-8000-000000000002"
+              }
+            },
+            "proposal_id": "00000000000000000000000000000015",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000014",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000015",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000007",
+            "approve": true,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000014"
+          }
+        },
+        {
+          "computer": {
+            "seq": 3,
+            "session_id": "00000000000000000000000000000014",
+            "state": "signin_starting",
+            "type": "state",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "expires_at": 1800000520,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000014",
+            "state": "signin_waiting",
+            "type": "state",
+            "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "code": "busy",
+            "code_sent": false,
+            "retry": false,
+            "seq": 5,
+            "session_id": "00000000000000000000000000000014",
+            "state": "stopped",
+            "type": "error",
+            "version": 1
+          }
+        }
+      ]
+    }
+  }
+}

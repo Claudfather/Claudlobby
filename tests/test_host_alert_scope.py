@@ -47,7 +47,9 @@ SCRIPTS_REACHING_DOOR = {
     "vault-sync",
     # #1771: a REFUSED alert target is raised through emit_failure_alert (a plane
     # event and the manager's pane, the channels that do not need the target).
-    "fleet-pulse", "creds-check",
+    # The key check raised it here too until it moved into Python (#3400):
+    # key_problems now records it as a key problem of the alert chat.
+    "fleet-pulse",
     # #1826: a missed briefing slot is raised through emit_fleet_notice.
     "briefing-trigger",
     # #1645: swap thrash, once an episode, through emit_failure_alert.
@@ -80,7 +82,7 @@ CORRECT = {
     "keepalive", "keepalive-all", "reload-fleet", "rolling-restart",
     "start-bot", "weekly-worker-restart",
     # fleet jobs: each takes its fleet positionally and resolves in its own bots dir
-    "fleet-pulse", "creds-check", "briefing-trigger",
+    "fleet-pulse", "briefing-trigger",
 }
 
 def _callers() -> set[str]:

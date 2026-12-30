@@ -1,0 +1,5 @@
+### Fixed — a usage-limit stop on a forked slash command keeps its record, so keepalive reads `LIMIT` (#3589)
+
+When a usage limit stops a forked slash command (a skill with `context: fork`, as `/checkin` is since #3319), Claude Code can run `Stop` hooks as well as `StopFailure`. `usage-limit-hook.sh` writes `data/.usage-limit` on `StopFailure` and removed it on any `Stop`, so the record of a stop that still held the bot could go at once, and `keepalive.sh` read that bot as `IDLE` until its next prompt: no `usage_limit_held` page and no resume. A `Stop` now removes the record only when input reached the session after it was written, which `data/.turn-input` dates (`turn-marker.sh`, on `UserPromptSubmit`). The look at the record with its removal, and the write, each hold one lock on `data/`, so a `Stop` that judged an older record cannot remove a newer one, in whatever order the two hooks run.
+
+A turn that ends normally with no such input since the stop now leaves the record too: `keepalive.sh` passes over it after the next tool call, and the next prompt ends it.

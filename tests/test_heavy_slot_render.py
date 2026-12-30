@@ -158,8 +158,8 @@ def _of(rs, kind: str) -> list:
 
 def _record(rs) -> dict:
     """The slot's record, read as the module's own _read reads it (#2125, #2866): an
-    empty or half-written file is no record yet. _acquire creates the file empty and
-    _write truncates it before writing, so a poll can land between."""
+    empty or half-written file is no record yet. _acquire creates the file empty
+    before its first record is written, so a poll can land between."""
     try:
         rec = json.loads((rs.state / "slot-0.lock").read_text() or "{}")
     except ValueError:
@@ -224,8 +224,8 @@ def _refused_at(rs) -> list:
 # --- the tests' own reader of the slot's record -----------------------------------
 
 def test_a_poll_between_the_lock_and_its_record_reads_no_record_yet(rs):
-    """_acquire creates the lock file empty and _write truncates it before
-    writing, so a poll can read it in between (#2125, #2866). CI hit that in the
+    """_acquire creates the lock file empty before its first record is written, so
+    a poll can read it in between (#2125, #2866). CI hit an empty record in the
     scope test's poll (run 42850852913: JSONDecodeError). The tests read it as the
     module's own _read does, as no record yet, and poll on."""
     lock = rs.state / "slot-0.lock"
@@ -244,6 +244,44 @@ def test_a_poll_between_the_lock_and_its_record_reads_no_record_yet(rs):
 
     _wait_for(poll)
     assert reads == [{}, {}, {"state": "released"}]
+
+
+KILLED_WRITER = """
+import importlib.util, os, signal, sys
+script, path, step, record = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("heavy_slot", script)
+hs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hs)
+real = getattr(os, step)
+def last(*args):
+    real(*args)
+    os.kill(os.getpid(), signal.SIGKILL)
+setattr(os, step, last)
+hs._write(os.open(path, os.O_RDWR), hs.json.loads(record))
+"""
+
+
+@pytest.mark.parametrize("step", ["ftruncate", "pwrite"])
+@pytest.mark.parametrize("cgroup", ["", "/a/much/longer/path" * 5], ids=["shorter", "longer"])
+def test_a_writer_killed_in_the_middle_leaves_a_whole_record(tmp_path, step, cgroup):
+    """The keeper closes the record of a runner killed while it rewrote it. An
+    emptied one named no unit, so the kill was recorded nowhere (#2845)."""
+    hs = load_lib_module("heavy-slot")
+    old = {"state": "held", "unit": "heavy-render-x-1", "cgroup": "/a/path"}
+    new = {**old, "cgroup": cgroup}
+    path = tmp_path / "slot-0.lock"
+    path.write_text(json.dumps(old, sort_keys=True) + "\n")
+    writer = subprocess.run([sys.executable, "-I", "-c", KILLED_WRITER, str(WRAPPER), str(path),
+                             step, json.dumps(new)], capture_output=True, text=True, timeout=60)
+    assert writer.returncode == -signal.SIGKILL, writer.stderr
+    fd = os.open(path, os.O_RDWR)
+    try:
+        assert hs._read(fd) in (old, new), path.read_text()
+        assert _record(SimpleNamespace(state=tmp_path)) in (old, new)  # and any other reader
+        hs._write(fd, {"state": "released"})  # the keeper's own write leaves nothing of it
+        assert path.read_text() == '{"state": "released"}\n'
+    finally:
+        os.close(fd)
 
 
 # --- the lines themselves ---------------------------------------------------------
@@ -592,7 +630,6 @@ def test_the_scope_dies_with_its_runner(rs, user_scope):
             p.kill()
 
 
-@pytest.mark.quarantine(issue=2845)
 @needs_linux
 def test_the_keepers_events_reach_the_door_before_its_scope_dies(rs, user_scope):
     """The keeper's events go through the real door, emit_fleet_event in a shell
@@ -1493,6 +1530,7 @@ def ppid(pid):
     return int(stat[stat.rindex(")") + 2:].split()[1])
 
 
+kills = []
 if os.environ.get("STUB_KILL_PROXY"):
     near = {os.getppid(), ppid(os.getppid())}
     for name in os.listdir("/proc"):
@@ -1500,12 +1538,17 @@ if os.environ.get("STUB_KILL_PROXY"):
             try:
                 cmd = open("/proc/%s/cmdline" % name, "rb").read().split(b"\0")
                 if ppid(int(name)) in near and b"_proxy" in cmd:  # the step's own word
-                    os.kill(int(name), signal.SIGKILL)
-                    said["killed"] = int(name)
+                    kills.append(int(name))
             except OSError:
                 pass
-with open(os.path.join(out, "stub.json"), "w") as f:
+said["kills"] = kills
+# Whole and in place before the kill: the runner stops this stub once its proxy ends.
+note = os.path.join(out, "stub.json")
+with open(note + ".part", "w") as f:
     json.dump(said, f)
+os.replace(note + ".part", note)
+for pid in kills:
+    os.kill(pid, signal.SIGKILL)
 time.sleep(float(os.environ.get("STUB_SLEEP") or 1))  # a render reads it before it ends
 """
 # the stub under the browser's own name, with `extra` switches before the composed ones
@@ -1753,7 +1796,9 @@ def test_a_render_whose_proxy_ends_early_is_stopped(rs, pages):
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_KILL_PROXY="1",
                STUB_SLEEP="60")
     assert r.returncode == EX_STOPPED, r.stderr
-    assert "killed" in _stub_said(rs)
+    assert len(_stub_said(rs)["kills"]) == 1
+    # What the stub did, as the runner saw it: the proxy ended while the browser ran,
+    # and without the counts it sends when it is told to end.
     assert _record(rs)["stop"] == {"line": "proxy",
                                    "reading": "the run's proxy ended before its browser did"}
     assert _record(rs)["refused"] == [] and _record(rs)["malformed"] == "unknown"

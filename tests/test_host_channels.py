@@ -5,13 +5,32 @@ from __future__ import annotations
 import json
 import os
 import stat
+from types import SimpleNamespace
+
+import pytest
 
 from claudlobby.__main__ import main
+from claudlobby.command_result import CommandFailure
 
 
 def _call(tmp_path, capsys, action):
     code = main(["--root", str(tmp_path), "host", "channels", action, "--json"])
     return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("platform, folder", [
+    ("darwin", "/Library/Application Support/ClaudeCode"), ("linux", "/etc/claude-code"), ("win32", None)])
+def test_where_the_managed_settings_are(monkeypatch, platform, folder):
+    from claudlobby import paths
+    from claudlobby.commands import host_channels
+
+    monkeypatch.setattr(paths, "sys", SimpleNamespace(platform=platform))
+    if folder:
+        assert str(host_channels._managed_path()) == f"{folder}/managed-settings.json"
+    else:
+        assert paths.managed_settings_path() is None
+        with pytest.raises(CommandFailure, match="macOS and Linux only"):
+            host_channels._managed_path()
 
 
 def test_managed_approvals_preserve_policy_and_are_idempotent(tmp_path, monkeypatch, capsys):

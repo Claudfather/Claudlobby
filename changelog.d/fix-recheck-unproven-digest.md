@@ -1,0 +1,3 @@
+### Fixed — the task recheck's timer no longer fails when only the receipt of its digest is missing
+
+The timer of the task recheck ended as failed whenever its digest had no receipt after a short wait, also when the digest had gone in. Now the run ends well if the digest was submitted and one look afterwards finds the manager's input box empty, or holding text that fleet-pulse pages as `input_held`; its line names the request, the message and what the look saw. Nothing typed, an uncertain send, an altered digest and a box that the look cannot name stay failures. The failure line, by hand and with `--json` too, now names the request and the message. When a task is asked about again does not change.

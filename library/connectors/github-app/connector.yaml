@@ -1,0 +1,41 @@
+title: GitHub MCP (App identity)
+
+server:
+  command: npx
+  args: [-y, '@modelcontextprotocol/server-github@2025.4.8']
+  as_of: 2026-05-09
+  wrapper: github-app-mcp-wrapper.py
+  keys:
+    GITHUB_APP_ID:
+      description: >-
+        GitHub App ID (numeric, top of the App settings page). One of the three inputs the use-time helper
+        (claudlobby/_runtime_scripts/git-credential-github-app) mints ~1h installation tokens from. Human-supplied —
+        deliberately no source: the mint:github-app resolver arm stays RESERVED for the #252 per-bot sidecar, because
+        a boot-time resolver would put 1h tokens at rest in the launch env.
+      level: fleet
+      secret: true
+    GITHUB_APP_INSTALLATION_ID:
+      description: >-
+        GitHub App installation ID for the org/account this fleet commits to. Without it the JWT exchange has no
+        target, so it is secret under the authenticate-without test even though the value itself is not confidential.
+      level: fleet
+      secret: true
+    GITHUB_APP_PRIVATE_KEY_PATH:
+      description: >-
+        Path to the App private-key .pem on this host (the key file itself must be 0600 and is never composed
+        anywhere). claudlobby host github-app setup validates all three values end to end and prints these lines for
+        the fleet .env.
+      level: fleet
+      secret: true
+      check:
+        kind: github
+        login: app
+        reads: [GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID]
+        needs: sign as the App and reach the repositories its installation covers
+  tools:
+    all:
+      [search_code, search_issues, search_repositories, search_users, get_file_contents, get_issue, get_pull_request,
+       get_pull_request_comments, get_pull_request_files, get_pull_request_reviews, get_pull_request_status,
+       list_commits, list_issues, list_pull_requests, create_branch, create_issue, create_or_update_file,
+       create_pull_request, create_pull_request_review, create_repository, fork_repository, push_files,
+       add_issue_comment, update_issue, update_pull_request_branch, merge_pull_request]

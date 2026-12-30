@@ -9,7 +9,7 @@ Both modes share the same backend. Always:
   1. Builds a BotConfig stanza
   2. Walks through @BotFather + chat-id setup if needed
   3. Edits fleet.yaml (in-place, preserving comments) after confirmation
-  4. Prints selected configuration staging and activation next steps
+  4. Prints the operator's next command, which depends on whether the computer runs already
 
 YAML editing: text-based, not round-tripped through PyYAML. Inserts
 the new stanza as a properly-indented block at the end of `bots:`.
@@ -26,9 +26,12 @@ import yaml
 
 log = logging.getLogger(__name__)
 
+from . import connectors
 from .config import _check_token_env, load_fleet
+from .dotenv import name_refusal
 from .paths import INSTRUCTION_FILE_NAMES, Paths
 from .prompts import ask as _ask, ask_yn as _ask_yn, ask_pick as _ask_pick
+from .shown_text import file_of, shown_error
 
 
 # ----------------------------------------------------------------------
@@ -48,13 +51,12 @@ class NewBotInputs:
     model: str | None = None
     effort: str | None = None
     account: str | None = None
-    mcp: list[str] | None = None
+    connectors: list[str] | None = None
     skills: list[str] | None = None
     guardrails: list[str] | None = None
     protocols: list[str] | None = None
     resources: list[str] | None = None
     lessons: list[str] | None = None
-    integrations: list[str] | None = None
     remote_control: bool | None = None
     dangerously_skip_permissions: bool | None = None
     extra_flags: list[str] | None = None
@@ -123,8 +125,7 @@ def render_stanza(inp: NewBotInputs) -> str:
         lines.append(f"      extra_flags: {_yaml_list(inp.extra_flags)}")
     for label, vals in [
         ("skills", inp.skills),
-        ("mcp", inp.mcp),
-        ("integrations", inp.integrations),
+        ("connectors", inp.connectors),
         ("guardrails", inp.guardrails),
         ("protocols", inp.protocols),
         ("resources", inp.resources),
@@ -314,36 +315,15 @@ def token_env_refusal(token_env: str | None, name: str) -> str | None:
 
 
 # ----------------------------------------------------------------------
-# .env management — token write
-# ----------------------------------------------------------------------
-
-
-def env_text_with_token(text: str, token_env: str, token: str) -> str:
-    """Return a .env file's ``text`` with TOKEN_ENV=token set: every line for the key
-    replaced, or the line appended. The caller writes the result to a new owner-only
-    file and renames it into place (``commands/scaffolding.py``), so the token never
-    reaches a file another account can read, even through a descriptor opened earlier.
-    """
-    pattern = re.compile(rf"^{re.escape(token_env)}=.*$", re.MULTILINE)
-    line = f"{token_env}={token}"
-    if pattern.search(text):
-        # A function, so a backslash in the token is written as is, never read as a group reference.
-        return pattern.sub(lambda _match: line, text)
-    if text and not text.endswith("\n"):
-        text += "\n"
-    return text + line + "\n"
-
-
-# ----------------------------------------------------------------------
 # Interactive prompts
 # ----------------------------------------------------------------------
 
 
-def _list_dir(p: Path, ext: str = ".md") -> list[str]:
+def _list_dir(p: Path) -> list[str]:
     if not p.is_dir():
         return []
     return sorted(
-        f.stem for f in p.glob(f"*{ext}") if not f.name.lower().startswith("readme")
+        f.stem for f in p.glob("*.md") if not f.name.lower().startswith("readme")
     )
 
 
@@ -424,11 +404,12 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
 
     mission = _ask("Mission (one-paragraph charter)")
     model = _ask("Model (opus/sonnet/haiku)", default="opus") or None
-    effort = _ask("Effort (max/default)", default="max") or None
+    effort = _ask("Effort (low/medium/high/xhigh/max)", default="xhigh") or None
     account = _ask("Account key (default/work/etc)", default="default")
 
     print()
-    mcp = _ask_pick("MCP servers:", _list_dir(paths.base_mcp, ".json"))
+    chosen = _ask_pick("Connectors:", sorted(
+        {found.name for found in (*connectors.servers(paths), *connectors.all_guides(paths)) if found.shipped}))
     skills = _ask_pick("Skills:", _list_skills(paths.base_skills))
     guardrails = _ask_pick("Guardrails:", _list_dir(paths.base_guardrails))
     protocols = _ask_pick("Protocols:", _list_dir(paths.base_protocols))
@@ -450,7 +431,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
         fleet, _md = load_fleet(paths.fleet_yaml)
         team_options = list(fleet.teams.keys())
     except (FileNotFoundError, ValueError, yaml.YAMLError) as e:
-        log.warning("could not load fleet.yaml for team listing: %s", e)
+        log.warning("could not load %s for team listing: %s", Path(file_of(e, "fleet.yaml")).name, shown_error(e))
         team_options = []
     if team_options:
         print()
@@ -464,7 +445,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
     handle = _ask("Telegram bot @handle (without @)", default=handle_default)
     token_env_default = f"TELEGRAM_TOKEN_{name.upper().replace('-', '_')}"
     token_env = _ask("Env var name for the token", default=token_env_default)
-    while (refusal := token_env_refusal(token_env, name)) is not None:
+    while (refusal := token_env_refusal(token_env, name) or name_refusal(token_env)) is not None:
         print(f"  ({refusal})")
         token_env = _ask("Env var name for the token", default=token_env_default)
     require_mention = _ask_yn("Require @-mention to respond?", default=True)
@@ -497,7 +478,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
         model=model,
         effort=effort,
         account=account,
-        mcp=mcp or None,
+        connectors=chosen or None,
         skills=skills or None,
         guardrails=guardrails or None,
         protocols=protocols or None,

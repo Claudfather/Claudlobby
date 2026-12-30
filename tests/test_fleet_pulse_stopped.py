@@ -211,9 +211,9 @@ class Fleet:
 
     def markers(self, bot):
         return sorted(
-            p.name.split(".", 1)[1]
-            for p in (self.root / "state/pulse").glob(f"{bot}.*")
-            if not p.name.endswith(("pane_hash", "pane_ts"))
+            p.name.split(".", 2)[2]
+            for p in (self.root / "state/pulse").glob(f"f.{bot}.*")
+            if not p.name.endswith(("pane_hash", "pane_ts", ".since"))
         )
 
     def pages(self):
@@ -239,9 +239,15 @@ def test_a_recorded_stop_is_silent_and_the_summary_says_stopped_since_and_by(
     tmp_path, *, scratch_plane_env
 ):
     f = Fleet(tmp_path)
-    f.bot("s", record=3600)
+    stopped = f.bot("s", record=3600) / "data/.stopped"
+    saved = stopped.read_bytes()
     f.bot("c", service=False)  # the control: no service, no session
+    stale = f.bots_dir / "alpha"
+    stale.mkdir()
+    (stale / "bot.conf").write_text("BOT_SERVICE=com.t.s\n")
     f.sweep(scratch_plane_env)
+    assert stopped.read_bytes() == saved
+    assert not f.rows("alpha", "unit_missing")
     assert f.rows("c", "session_missing", at_least=1), (
         "control: the sweep's rows did not reach the plane"
     )
@@ -390,6 +396,18 @@ def test_the_reminder_is_off_at_zero_days(tmp_path, *, scratch_plane_env):
     f.bot("old", record=40 * 86400)
     f.sweep(scratch_plane_env, FLEET_PULSE_STOPPED_REMIND_DAYS="0")
     assert f.markers("old") == [], f.markers("old")
+
+
+@pytest.mark.parametrize("days, reminded", [("0120", False), ("090", True)])
+def test_a_leading_zero_in_the_reminder_days_is_read_in_base_10(
+    tmp_path, days, reminded, *, scratch_plane_env
+):
+    f = Fleet(tmp_path)
+    f.bot("old", record=100 * 86400)
+    f.bot("z", service=False)  # judged after "old": its row shows the sweep got there
+    f.sweep(scratch_plane_env, FLEET_PULSE_STOPPED_REMIND_DAYS=days)
+    assert f.rows("z", "session_missing", at_least=1), "the sweep stopped before z"
+    assert f.markers("old") == (["stopped_reminded"] if reminded else []), f.markers("old")
 
 
 # --- F7 (b): every cause over its threshold in one sweep is one message ----------------------

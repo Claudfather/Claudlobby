@@ -14,14 +14,16 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
-from .canary_agent import WORKER_EXIT, WORKER_IDLE
+from .canary_agent import MANAGER_CONTROLS, WORKER_EXIT, WORKER_IDLE
 from .canary_fixture import BOTS, FLEET, prepare
 from .installation import Installation, native_start_fence
 from .resources import get_resources
@@ -96,6 +98,11 @@ class Canary:
     @property
     def marker(self):
         return self.base / ".canary"
+
+    @property
+    def removal(self):
+        """Holds the command that removes this canary, for a person: nothing here runs it."""
+        return self.base / ".remove-with"
 
     def binding(self):
         info = self.base.lstat()
@@ -240,7 +247,7 @@ class Native:
                     endpoint.unlink()
 
 
-def _start(canary, adapter, native):
+def _start(canary, adapter, native, *, bots=BOTS):
     from .plane.daemon import probe_daemon_info
 
     files = tuple(native.files(canary))
@@ -257,7 +264,7 @@ def _start(canary, adapter, native):
         time.sleep(0.2)
     # Sequential starts keep the two cold-start observations independent.
     starts = {}
-    for bot in BOTS:
+    for bot in bots:
         started = time.monotonic()
         outcome = canary.command("--fleet", FLEET, "bot", "start", bot)
         if outcome["state"] != "running":
@@ -372,7 +379,7 @@ def _stop_bot(canary, adapter, publication, native, bot, file):
     # Only an exact pre-effect refusal permits a second stop.
     for delay in (1, None):
         try:
-            canary.command("--fleet", FLEET, "bot", "stop", bot)
+            canary.command("--fleet", FLEET, "bot", "stop", bot, "--now")
             return
         except _Refusal as exc:
             if native.manager != "Darwin" or delay is None or not exc.transient_bot_inventory(bot, file.name):
@@ -385,6 +392,13 @@ def _stop_bot(canary, adapter, publication, native, bot, file):
             # particular definition must still be present after the read.
             if not file.is_file() or file.is_symlink():
                 raise
+
+
+def _removal_command(identifier):
+    """`canary down` with the CLI that is running now, as a person types it. An environment can name another one."""
+    program = Path(sys.argv[0]).absolute()
+    cli = [sys.executable, "-m", "claudlobby"] if program.name == "__main__.py" else [str(program)]
+    return shlex.join([*cli, "canary", "down", identifier])
 
 
 def _teardown(canary, adapter):
@@ -432,15 +446,21 @@ def _teardown(canary, adapter):
 
 
 def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
-       with_legacy_pulse=False, with_projects=False):
+       with_legacy_pulse=False, with_projects=False, with_env_tiers=False, slow_manager=False,
+       tokenless_bridge=False):
     from .active_config import publish_current_config
 
-    # Original pulse keeps episode and pane clocks per bot name, even
-    # across fleets in one installation. Keep the legacy check standalone.
-    if with_legacy_pulse and (with_undeclared_dir or worker_activity or manager_dialog or with_projects):
-        raise CanaryError("legacy pulse needs a separate canary with no other fixture options")
+    other_options = any((with_undeclared_dir, worker_activity, manager_dialog, with_projects, with_env_tiers))
+    if tokenless_bridge and (other_options or slow_manager or with_legacy_pulse):
+        raise CanaryError("tokenless bridge needs a separate canary")
+    # The legacy check counts the alerts in the manager's pane, and every
+    # roster's pulse sends its own there. Only the prompt delay can be
+    # combined with the otherwise standalone legacy check.
+    if with_legacy_pulse and other_options:
+        raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
+    removal = _removal_command(canary.id)
     canary.base.mkdir(mode=0o700)
     try:
         canary.mark()
@@ -453,6 +473,7 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
         adapter = Adapter(resources)
         try:
             (canary.base / "tmp").mkdir()
+            canary.removal.write_bytes(os.fsencode(removal))
             config = Path.home() / ".config/claudlobby"
             config.mkdir(parents=True)
             (config / "system.yaml").write_text(f"host:\n  unit_prefix: {canary.prefix}\n")
@@ -462,19 +483,22 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
                 raise CanaryError("unit directory belongs to another user")
             snapshot = prepare(canary.base, canary.prefix, resources, native.placement(),
                                with_undeclared_dir=with_undeclared_dir, worker_activity=worker_activity,
-                               manager_dialog=manager_dialog,
-                               with_legacy_pulse=with_legacy_pulse, with_projects=with_projects)
+                               manager_dialog=manager_dialog, slow_manager=slow_manager,
+                               with_legacy_pulse=with_legacy_pulse, with_projects=with_projects,
+                               with_env_tiers=with_env_tiers, tokenless_bridge=tokenless_bridge)
             native.absent(canary, adapter, before=True)
             publish_current_config(snapshot, installation=canary.install, expected_previous=None,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))
-            starts = _start(canary, adapter, native)
-            return {**canary.describe(), "manager": native.manager, "start_seconds": starts}
+            # The missing-token scenario must observe the failed worker start itself.
+            starts = _start(canary, adapter, native, bots=("manager",) if tokenless_bridge else BOTS)
+            return {**canary.describe(), "manager": native.manager, "start_seconds": starts,
+                    "remove": removal}
         except BaseException as exc:
             try:
                 _teardown(canary, adapter)
             except Exception as cleanup:
                 raise CanaryError(f"canary {canary.id} retained after {type(exc).__name__}, "
-                                  f"teardown unproved: {cleanup}") from exc
+                                  f"teardown unproved: {cleanup}. Remove with: {removal}") from exc
             raise
 
 
@@ -482,6 +506,11 @@ def down(identifier):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked(), _isolated(canary):
+        if Path(__file__).resolve().is_relative_to(canary.base):
+            # The canary's own CLI holds its runtime lock for as long as this command runs, and the removal needs
+            # that lock for itself. It would stop both bots and the recorder first and refuse then.
+            raise CanaryError("a canary's own CLI cannot remove it. Nothing was stopped. "
+                              f"Run: {os.fsdecode(canary.removal.read_bytes())}")
         _teardown(canary, Adapter(resources))
     return {"id": identifier, "removed": True}
 
@@ -496,13 +525,18 @@ def listing():
             continue
 
 
-def _request_worker(canary, control, *, repeat=False):
+def _request_control(canary, control, *, repeat=False, missing=None):
     pipe = canary.base / control.name
-    fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        if missing is None:
+            raise
+        raise CanaryError(missing) from exc
     try:
         info = os.fstat(fd)
         if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise CanaryError("invalid offline worker control")
+            raise CanaryError("invalid offline agent control")
         fault = canary.base / "repeat-exit"
         if repeat:
             fault.touch(mode=0o600, exist_ok=False)
@@ -665,13 +699,13 @@ def _stop_worker_server(canary, adapter, files):
     # The fixture lock excludes sweeps and other canary operations. The
     # private CLI uses the bot lifecycle lock for starts, stops and restarts.
     # Hold both from the first live observation through the adapter effect.
-    with _operation_lock(canary.install.data_root):
+    with _operation_lock(canary.install.data_root, "canary server stop"):
         _, binding = _servers(canary, adapter, files, require_current=True)
         if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
             raise CanaryError("private server stop was not confirmed")
 
 
-def exercise(identifier, action, *, repeat=False, server=False, activity=False):
+def exercise(identifier, action, *, repeat=False, server=False, activity=False, control=None):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked() as lock, _isolated(canary):
@@ -683,6 +717,12 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False):
         if action == "servers":
             servers, _ = _servers(canary, adapter, files)
             return {"id": identifier, "servers": servers}
+        if action == "manager":
+            if control not in MANAGER_CONTROLS:
+                raise CanaryError("unknown offline manager control")
+            _request_control(canary, MANAGER_CONTROLS[control],
+                             missing="manager control requires --with-legacy-pulse")
+            return {"id": identifier, "outcome": f"manager {control} requested"}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
@@ -690,10 +730,8 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False):
             if activity:
                 if os.path.lexists(fault):
                     raise CanaryError("clear the recurring fault before resetting activity")
-                try:
-                    _request_worker(canary, WORKER_IDLE)
-                except FileNotFoundError as exc:
-                    raise CanaryError("activity reset requires a held or stalled worker") from exc
+                _request_control(canary, WORKER_IDLE,
+                                 missing="activity reset requires a held or stalled worker")
                 return {"id": identifier, "outcome": "worker idle requested"}
             from .canary_agent import locked_fault
             with locked_fault(fault) as (_, count):
@@ -705,7 +743,7 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False):
                     raise CanaryError("clear the recurring fault before stopping a server")
                 _stop_worker_server(canary, adapter, files)
                 return {"id": identifier, "outcome": "worker server stop requested"}
-            _request_worker(canary, WORKER_EXIT, repeat=repeat)
+            _request_control(canary, WORKER_EXIT, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")

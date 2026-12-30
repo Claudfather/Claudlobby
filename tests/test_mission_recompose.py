@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,9 +28,8 @@ def test_mission_grant_leaves_an_interrupted_team_start_intact(tmp_path, monkeyp
     assert manifest.read_bytes() == declaration and host.dispatches == dispatches
 
 
-@pytest.mark.parametrize("carrier", ["cli", "owner"])
 @pytest.mark.parametrize("target", [None, "bot:sample-manager", "bot:sample-worker", "team"])
-def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsys, carrier, target):
+def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsys, target):
     from claudlobby import resources
     from claudlobby.__main__ import main
     from claudlobby.git_update import read_update
@@ -75,45 +73,15 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
         return result["data"] if success else result["error"]
 
     def action(op, fields=None, *, success=True, selected=target):
-        if op == "status":
-            selected = None
-        if carrier == "cli":
-            flags = [part for key, value in (fields or {}).items()
-                     for part in ("--" + key.replace("_", "-"), value)]
-            if selected:
-                flags += ["--team"] if selected == "team" else ["--bot", selected[4:]]
-            return cli(op, *flags, success=success)
-        body = {"room": "sample", **(fields or {})}
-        if selected:
-            body["target"] = selected
-        route = "mission-" + op
-        response = gateway.client.post("/api/owner/actions/" + route, json=body, headers={
-            "Origin": HOST, "X-Claudlobby-Owner": "1", "Cookie": COOKIE_NAME + "=" + session.token})
-        assert response.status_code in ([200] if success else [403, 409]), response.text
-        return response.json()
-
-    if carrier != "cli":
-        from claudlobby.operation_context import resolve_task_mutation_context
-        from claudlobby.plane import owner_mission
-        from claudlobby.plane.owner_browser import COOKIE_NAME
-        from tests.test_message_write_cli import _human
-        from tests.test_plane_owner_connected_actions_http import HOST, allow, connected_gateway
-        from tests.test_plane_owner_workspace import OWNER
-
-        _human(monkeypatch, host.installation)
-        # The stand-in user manager supplies the enrolled browser process proof.
-        monkeypatch.setattr(owner_mission, "enrolled_action_process", lambda root, pkg: root == host.root and pkg == package)
-        ctx = resolve_task_mutation_context(root=host.root, fleet="sample", operator_alias="human:sample", package=package)
-        gateway = connected_gateway(SimpleNamespace(root=host.root, package=package, access=host.access), ctx)
-        session = host.access.open_session(OWNER)
-        assert action("read", success=False)["state"] == "denied"
-        grant = allow(gateway, "mission")
+        flags = [part for key, value in (fields or {}).items()
+                 for part in ("--" + key.replace("_", "-"), value)]
+        if selected and op != "status":
+            flags += ["--team"] if selected == "team" else ["--bot", selected[4:]]
+        return cli(op, *flags, success=success)
 
     assert action("read")["mission"] == "Check samples"
     if target:
-        if carrier != "cli":
-            action("read", selected=None, success=False)
-        choices = action("read", selected=None if carrier == "cli" else "team")
+        choices = action("read", selected=None)
         assert choices["target"] == "team"
         assert set(choices["targets"]) == {"team", "bot:sample-manager", "bot:sample-worker"}
     action("read", success=False, selected="bot:missing")
@@ -132,15 +100,7 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
     other = "bot:sample-manager" if target == "team" else "team"
     assert "changed" in action("recompose", fields, success=False, selected=other)["message"]
     assert read_update(host.installation) == first
-    if carrier != "cli":
-        host.access.revoke_mission(expected_owner=gateway.owner, fleet_uid=ctx.fleet_uid, expected_grant=grant)
-        assert action("recompose", fields, success=False)["state"] == "denied"
-        allow(gateway, "mission")
-        assert "approval changed" in action("recompose", fields, success=False)["message"]
-        assert read_update(host.installation) == first and paths.fleet_yaml.read_bytes() == original
-        fresh = action("preview", {"mission": mission})
-        fields.update(request_id=fresh["request_id"], review=fresh["review"])
-    if carrier == "cli" and target == "bot:sample-manager":
+    if target == "bot:sample-manager":
         # A mission grant must never sweep up a local change on a different member.
         unselected = paths.bot_runtime(worker) / "CLAUDE.md"
         local = before[worker] + b"\nLocal draft\n"
@@ -156,8 +116,6 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
     result = action("recompose", fields)
     assert result["request_id"] == request and result["phase"] == "quiesce"
     assert paths.fleet_yaml.read_bytes() == original and instructions() == before
-    if carrier == "owner":
-        session = host.access.open_session(OWNER)
     host.run_job()
     completed = cli("status", "--request-id", request)
     assert completed["config_committed"] and not completed["failed_stage"] and not completed["health_errors"]

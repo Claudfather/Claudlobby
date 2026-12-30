@@ -29,9 +29,11 @@ from uuid import uuid4
 import pytest
 
 from claudlobby import assignment_delivery, message_operations, message_queries, message_transport
+from claudlobby.__main__ import main
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
+from claudlobby.plane.emit_api import emit_batch
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
 from tests.package_fixtures import source_package
 from tests.plane_fixtures import F as SCENE_FLEET, _scene
@@ -49,13 +51,14 @@ class _Box:
     press stands in for message_transport.press_held_enter (the native look),
     receipt for message_queries.receipt, which reads what the receiver submitted."""
 
-    def __init__(self, *, needs=1, verdict="text", match="text", before="empty"):
+    def __init__(self, *, needs=1, verdict="text", match="text", before="empty", comes_with=None):
         self.needs, self.verdict, self.match, self.before = needs, verdict, match, before
+        self.comes_with = comes_with  # the receipt is late: only this read of it finds it
         self.enters, self.expects, self.befores, self.waits = 0, [], [], []
 
     @property
     def submitted(self):
-        return self.verdict in ("text", "chip") and self.enters >= self.needs
+        return self.verdict in ("text", "chip", "tail") and self.enters >= self.needs
 
     def read_box(self, package, destination, *, timeout=5, runner=None):
         return self.before
@@ -64,7 +67,7 @@ class _Box:
               runner=None):
         self.expects.append(expect)
         self.befores.append(before)
-        if self.verdict not in ("text", "chip"):
+        if self.verdict not in ("text", "chip", "tail"):
             return SimpleNamespace(verdict=self.verdict, pressed=False, match=None, reason=None)
         if self.submitted:
             return SimpleNamespace(verdict="not-held", pressed=False, match=None, reason=None)
@@ -79,20 +82,22 @@ class _Box:
         sender = MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid)
         peer = ctx.bots["worker"]
         recipient = MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid)
-        if self.submitted:
+        came = self.submitted if self.comes_with is None else len(self.waits) >= self.comes_with
+        if came:
             return ReceiptObservation(message_id, str(ctx.root), sender, recipient, "received",
                                       "delivered", 0, None, None)
         return ReceiptObservation(message_id, str(ctx.root), sender, recipient, "missing",
                                   "unconfirmed", 8, "timeout", None)
 
 
-def _held(monkeypatch, box, *, rc=0):
-    """The send is submitted (rc 0) or withheld (rc 3, #1236); the box decides the rest."""
+def _held(monkeypatch, box, *, rc=0, reason=None):
+    """The send is submitted (rc 0), withheld (rc 3, #1236), or pressed Enter and could not read the pane after it
+    (rc 0 with a reason); the box decides the rest."""
     real = message_operations.send_message
     def wrapped(*args, **kwargs):
         def transport(*_, **native):
-            status = "submitted" if rc == 0 else "unknown"
-            return TransportOutcome(status, "sha256:" + "a" * 64, 99, rc)
+            status = "submitted" if rc == 0 and reason is None else "unknown"
+            return TransportOutcome(status, "sha256:" + "a" * 64, 99, rc, reason)
         return real(*args, transport=transport,
                     notify=lambda *a, **k: RecordingAlertOutcome(
                         ChannelOutcome("submitted", True), ChannelOutcome("unconfigured", True)),
@@ -131,6 +136,8 @@ def test_the_recipe_a_second_enter_only_for_the_same_match(active, monkeypatch, 
     out = _send(capsys, root, expected=0)
     assert box.enters == 2 and box.expects == [None, "chip#1"]
     # The receipt wait between the looks is the owner's 12 s, asked for after each press.
+    # The first look already waited for the receipt.
+    assert box.waits[0] == 10
     assert box.waits[1:] == [message_operations._REPAIR_RECHECK_S] * 2 == [12, 12]
     assert box.befores == ["empty", "empty"]
     assert out["data"]["delivery"] == "received"
@@ -161,6 +168,49 @@ def test_no_enter_when_the_box_is_busy_menued_or_holds_other_text(active, monkey
     assert repair["recording"] == "not_requested"
 
 
+@pytest.mark.parametrize("verdict", ["busy", "not-held"])
+def test_a_message_that_may_be_in_gets_a_second_wait_for_its_receipt(active, monkeypatch, capsys, verdict):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(verdict=verdict, comes_with=2)
+    _held(monkeypatch, box)
+    out = _send(capsys, root, expected=0)
+    assert out["data"]["delivery"] == "received"
+    assert box.waits == [10, 12] and box.enters == 0 and len(box.expects) == 1
+    repair = out["data"]["enter_repair"]
+    assert (repair["pressed"], repair["recording"]) == (0, "not_requested")
+    assert [look["verdict"] for look in repair["attempts"]] == [verdict]
+
+
+def test_a_message_that_went_in_with_the_first_enter_gets_it_too(active, monkeypatch, capsys):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(comes_with=3)
+    _held(monkeypatch, box)
+    out = _send(capsys, root, expected=0)
+    assert out["data"]["delivery"] == "received"
+    assert box.enters == 1 and len(box.expects) == 2
+    # As long as two Enters take, and no longer: the time a send from another computer gets counts on it.
+    assert box.waits == [10, 12, 12]
+
+
+@pytest.mark.parametrize("verdict", sorted(message_transport._VERDICTS - {"text", "chip", "tail"}))
+def test_only_a_message_that_may_be_in_is_waited_for_again(verdict):
+    waits, looks = [], []
+    missing = SimpleNamespace(receipt_observation="missing")
+
+    def press(package, destination, **options):
+        looks.append(options)
+        return SimpleNamespace(verdict=verdict, pressed=False, match=None, reason=None)
+
+    repair, observed = message_operations.repair_held_delivery(
+        SimpleNamespace(peer_destination=None), None, "msg_" + "e" * 32, first=missing, press=press,
+        observe=lambda wait: waits.append(wait) or missing,
+        record=lambda *args: pytest.fail("no Enter was pressed, so there is nothing to record"))
+    assert waits == ([message_operations._REPAIR_RECHECK_S] if verdict in ("busy", "not-held") else [])
+    assert len(looks) == 1 and repair.pressed == 0 and observed is missing
+
+
 def test_no_look_while_the_receipt_proof_is_still_queued(active, monkeypatch, capsys):
     root, host = active
     _generated(monkeypatch, root, host.installation)
@@ -183,6 +233,67 @@ def test_a_withheld_enter_rc3_is_repaired_once_the_box_holds_it(active, monkeypa
     _held(monkeypatch, box, rc=3)
     out = _send(capsys, root, expected=0)
     assert box.enters == 1 and out["data"]["delivery"] == "received"
+
+
+WITHHELD = "the box never showed the end of the text"
+UNSEEN = "recipient pane could not be read after Enter was pressed; whether it took the text is not known"
+
+
+without_a_receipt = pytest.mark.parametrize(("code", "why", "box", "said"), [
+    (3, WITHHELD, {"verdict": "chips"}, f"was typed, but the send did not submit it: {WITHHELD}"),
+    (3, WITHHELD, {"needs": 99}, "was typed, and Enter was pressed on a second look"),
+    (0, UNSEEN, {"verdict": "unknown"}, f"was typed, but the send did not see it go in: {UNSEEN}"),
+    (0, UNSEEN, {"needs": 99}, "was typed, and Enter was pressed on a second look"),
+], ids=["withheld", "withheld-then-pressed", "unseen", "unseen-then-pressed"])
+
+
+@without_a_receipt
+def test_a_message_that_nobody_saw_go_in_is_not_answered_as_submitted(active, monkeypatch, capsys, code, why, box, said):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    _held(monkeypatch, _Box(**box), rc=code, reason=why)
+    out = _send(capsys, root, expected=5)
+    assert out["data"]["transport_reason"] == why
+    assert out["error"]["message"].endswith(f". message {said}; final receiver proof is incomplete")
+
+
+def test_a_receipt_read_that_fails_after_the_repairs_enter_blames_only_the_send(active, monkeypatch, capsys):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(needs=99)
+    _held(monkeypatch, box, rc=3, reason=WITHHELD)
+    def receipt(ctx, message_id, **kwargs):
+        if box.enters:
+            raise sqlite3.OperationalError("database is locked")
+        return box.receipt(ctx, message_id, **kwargs)
+    monkeypatch.setattr(message_queries, "receipt", receipt)
+    out = _send(capsys, root, expected=5)
+    assert box.enters == 1
+    assert out["error"]["message"].endswith(
+        f". message was typed, but the send did not submit it: {WITHHELD}; final receipt proof is unavailable")
+
+
+@without_a_receipt
+def test_an_assignment_that_nobody_saw_go_in_is_not_answered_as_submitted(
+        active, monkeypatch, capsys, tmp_path, code, why, box, said):  # noqa: F811
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    ctx, task, assigned = _assigned(root)
+    body = tmp_path / "assignment.txt"
+    body.write_text("Private assignment delivery", encoding="utf-8")
+    box = _Box(**box)
+    real = assignment_delivery.deliver
+    def injected(*args, **kwargs):
+        return real(*args, transport=lambda *_, **__: TransportOutcome(
+            "unknown", "sha256:" + "a" * 64, 99, code, why), **kwargs)
+    monkeypatch.setattr(assignment_delivery, "deliver", injected)
+    monkeypatch.setattr(message_transport, "press_held_enter", box.press, raising=False)
+    monkeypatch.setattr(message_transport, "read_box", box.read_box, raising=False)
+    monkeypatch.setattr(message_queries, "receipt", box.receipt)
+    out = _delivery_call(capsys, root, assigned.assignment_id, "--file", str(body),
+                         "--request-id", str(uuid4()), expected=5)
+    assert out["data"]["reason"] == why
+    assert out["error"]["message"].endswith(f". assignment {said}; final receiver proof is incomplete")
 
 
 def test_an_assignment_delivery_held_in_the_box_is_repaired(active, monkeypatch, capsys, tmp_path):  # noqa: F811
@@ -260,6 +371,22 @@ def test_the_repair_is_a_fleet_event_with_its_match_and_every_look(active, monke
     assert data["receipt"] == "received"
 
 
+def test_a_tail_press_is_recorded_with_its_own_match(active, monkeypatch, capsys):
+    """A box taller than the pane (#3041): the repair is recorded as "tail", not as text."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(verdict="tail", match="tail")
+    _held(monkeypatch, box)
+    out = _send(capsys, root, expected=0)
+    repair = out["data"]["enter_repair"]
+    assert (repair["pressed"], repair["match"], repair["recording"]) == (1, "tail", "committed")
+    with sqlite3.connect(db_file(root)) as conn:
+        [(detail,)] = conn.execute("SELECT detail FROM events WHERE event = 'delivery_enter_repaired'"
+                                   ).fetchall()
+    data = json.loads(detail)["data"]
+    assert (data["match"], data["enters"]) == ("tail", 1)
+
+
 def test_the_repair_fact_is_listed_where_an_operator_looks(tmp_path):
     """`event list --type delivery_enter_repaired` shows the fact on the recipient,
     with its match and both looks. The door reads the plane through the active
@@ -305,7 +432,21 @@ OTHER = _frame("[Claudlobby ordinary message] Message: msg_" + "d" * 32 + " body
 LIVE_BUSY = _frame(f"[Claudlobby ordinary message] Message: {MSG} body", f"⟦plane:{MSG}⟧",
                    above=("✻ Transmogrifying…",))
 CHIP3 = _frame("[Pasted text #3 +2 lines]")
+CHIP3_WRAPPED = _frame("[Pasted", "text #3 +1 line]")
 EMPTY = _frame("")
+
+# A box taller than the pane (#3041): a "↑ N more" border stands in place of its first
+# rows, the prompt line among them; the rows in view are the message's tail.
+MARK = "─── ↑ 22 more " + "─" * 30 + " NAME-20261126-1600 ─"
+
+
+def _marked(*rows, above=("● Done.", "")):
+    return "\n".join([*above, MARK, *(f"  {row}" for row in rows), RULE, "",
+                      "  ⏵⏵ auto mode on · 3 shells"]) + "\n"
+
+
+TAIL = _marked("xxxx xxxx xx xxx.", f"the rest of the message ⟦plane:{MSG}⟧")
+TAIL_UNDER_PROMPT = _marked("xxxx", f"end ⟦plane:{MSG}⟧", above=(f"❯{NBSP}", ""))
 
 
 @contextmanager
@@ -419,9 +560,10 @@ def test_the_native_look_waits_for_the_recipients_send_lock():
         assert log.read_bytes() == b"\r"
 
 
-def test_the_native_look_names_the_chip_it_presses():
+@pytest.mark.parametrize("frame", [CHIP3, CHIP3_WRAPPED], ids=["one-row", "broken-over-two-rows"])
+def test_the_native_look_names_the_chip_it_presses(frame):
     """vera's (a): the match names the chip's own number, the one a second look must see."""
-    with _stub_pane(CHIP3) as (destination, log, package):
+    with _stub_pane(frame) as (destination, log, package):
         outcome = message_transport.press_held_enter(package, destination(), message_id=MSG,
                                                      before="empty", timeout=10)
         time.sleep(0.5)
@@ -441,6 +583,30 @@ def test_a_lone_chip_is_pressed_only_when_the_box_was_empty_before_the_send(befo
         assert log.read_bytes() == b""
 
 
+@pytest.mark.parametrize("expect", [None, "tail"], ids=["first-look", "second-look"])
+def test_the_native_look_presses_the_tail_of_a_box_taller_than_the_pane(expect):
+    """Its first rows out of view, the box ends with this message's trailer, the only
+    one in view, and was empty before the send: one Enter, the match "tail"."""
+    with _stub_pane(TAIL) as (destination, log, package):
+        outcome = message_transport.press_held_enter(package, destination(), message_id=MSG,
+                                                     expect=expect, before="empty", timeout=10)
+        time.sleep(0.5)
+        assert (outcome.verdict, outcome.pressed, outcome.match) == ("tail", True, "tail"), outcome
+        assert log.read_bytes() == b"\r"
+
+
+@pytest.mark.parametrize("before", ["held", "unknown", None])
+def test_a_tail_is_pressed_only_when_the_box_was_empty_before_the_send(before):
+    """The rows above the border are out of view, so, as for a chip, the look presses
+    only when the owner's read just before its send found the box empty."""
+    with _stub_pane(TAIL) as (destination, log, package):
+        outcome = message_transport.press_held_enter(package, destination(), message_id=MSG,
+                                                     before=before, timeout=10)
+        time.sleep(0.5)
+        assert (outcome.verdict, outcome.pressed) == ("tail-unproven", False), outcome
+        assert log.read_bytes() == b""
+
+
 def test_the_native_look_reads_only_the_exact_session():
     """vera's (b): asked for `work` while only `worker` exists, the look reads and
     presses nothing; a target matched by prefix would read the other pane."""
@@ -452,11 +618,50 @@ def test_the_native_look_reads_only_the_exact_session():
         assert log.read_bytes() == b""
 
 
-@pytest.mark.parametrize(("frame", "state"), [(HELD, "held"), (EMPTY, "empty")], ids=["held", "empty"])
+@pytest.mark.parametrize(("frame", "state"), [
+    (HELD, "held"), (EMPTY, "empty"), (TAIL, "held"), (TAIL_UNDER_PROMPT, "held"),
+], ids=["held", "empty", "tall-box", "tall-box-under-an-empty-prompt-line"])
 def test_read_box_says_whether_the_box_holds_text_before_a_send(frame, state):
     with _stub_pane(frame) as (destination, log, package):
         assert message_transport.read_box(package, destination(), timeout=10) == state
         assert message_transport.read_box(package, destination("absent"), timeout=10) == "unknown"
+        assert log.read_bytes() == b""
+
+
+@pytest.mark.parametrize(("screen", "place"), [
+    ("usage-limit-menu", "menu"), ("menu-option", "menu"), ("compact-question-menu", "menu"),
+    ("idle-permission", "none"), ("predraw-empty", "none"), ("unknown-blank", "none"), ("unknown-output", "none"),
+    ("compact-idle-before-turn", "empty"), ("idle-placeholder", "empty"), ("usage-limit-menu-closed", "empty"),
+    ("signed-out-idle", "empty"), ("input-typed-unsubmitted", "held"), ("input-stuck-wrapped", "held"),
+    ("compact-running-turn", "empty"),
+])
+def test_a_recorded_screen_is_a_place_for_a_message_only_with_an_empty_input_box(screen, place):
+    """Screens recorded from Claude Code. The look at the box before a send calls a menu and a blank screen empty."""
+    frame = (Path(__file__).parent / "fixtures/pane-states" / f"{screen}.txt").read_text()
+    assert _place(frame) == place
+
+
+@pytest.mark.parametrize("prompt", ["user@host ~ % ", "user@host:~$ ", "❯ ", "> "])
+def test_a_shell_is_no_place_for_a_message(prompt):
+    assert _place(f"Last login: Mon Dec 21 09:00:00 on ttys001\n{prompt}\n") == "none"
+
+
+def _place(frame):
+    """place_for_a_message's real script, with only the capture replaced."""
+    def runner(command, *, env, **kwargs):
+        script = command[4].replace('pane=$(pane_capture "$2" "=$3:" 2>/dev/null)', 'pane=$FRAME')
+        assert script != command[4]
+        return subprocess.run([*command[:4], script, *command[5:]], env={**env, "FRAME": frame}, capture_output=True)
+    root = Path(__file__).resolve().parents[1]
+    return message_transport.place_for_a_message(
+        replace(source_package(), native=root / "claudlobby/_runtime_scripts"),
+        message_transport.TransportDestination(root, "fleet", "socket", "worker", root), runner=runner)
+
+
+def test_the_place_for_a_message_is_read_from_the_exact_session():
+    with _stub_pane(EMPTY) as (destination, log, package):
+        assert message_transport.place_for_a_message(package, destination(), timeout=10) == "empty"
+        assert message_transport.place_for_a_message(package, destination("absent"), timeout=10) == "unknown"
         assert log.read_bytes() == b""
 
 
@@ -532,6 +737,206 @@ def test_the_box_is_read_before_the_send_and_handed_to_every_look_on_assignment_
     )
     assert events == ["read", "send"], "the box is read once, before the send"
     assert box.befores == ["empty", "empty"] and out["data"]["delivery"] == "received"
+
+
+# --- a repeated request that sends nothing itself ------------------------------------
+
+_WAYS = ["report", "unlinked-report", "message", "assignment-delivery"]
+
+
+class _Repeated:
+    """One command, run again under its own request ID. The transport is a stand-in and no receipt comes unless ``received``;
+    the box reads empty before each run. ``look`` answers a look at the box, else it holds nothing to submit."""
+
+    def __init__(self, way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+        self.root, host = active
+        self.capsys, self.sends, self.befores, self.look = capsys, [], [], None
+        self.received, self.waits = False, []
+        self.comes_with = None  # the receipt is late: only this read of it finds it
+        self.outcomes = [TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)] * 2
+        self.native_look = message_transport.press_held_enter
+        monkeypatch.setattr(message_transport, "read_box", self.read_box)
+        monkeypatch.setattr(message_transport, "press_held_enter", self.press)
+        monkeypatch.setattr(message_queries, "receipt", self.receipt)
+        quiet = {"notify": lambda *a, **k: RecordingAlertOutcome(
+                     ChannelOutcome("submitted", True), ChannelOutcome("unconfigured", True)),
+                 "clear": lambda *a, **k: None}
+        _generated(monkeypatch, self.root, host.installation)
+        request = ("--request-id", str(uuid4()))
+        if way == "message":
+            self.native(monkeypatch, message_operations, "send_message", **quiet)
+            self.command = ("message", "send", "--to", "worker", "--text", "Private body", *request)
+            return
+        _ctx, _task, assigned = _assigned(self.root)
+        if way == "assignment-delivery":
+            self.native(monkeypatch, assignment_delivery, "deliver")
+            body = tmp_path / "assignment.txt"
+            body.write_text("Private assignment delivery", encoding="utf-8")
+            self.command = ("assignment", "deliver", assigned.assignment_id, "--file", str(body), *request)
+            return
+        _generated(monkeypatch, self.root, host.installation, bot="worker")
+        if way == "report":
+            self.native(monkeypatch, message_operations, "send_committed_native_attempt")
+            self.command = ("assignment", "progress", assigned.assignment_id, "--summary", "Half done", *request)
+        else:
+            self.native(monkeypatch, message_operations, "send_unlinked_report", **quiet)
+            self.command = ("fleet", "reports", "submit", "--status", "completed", "--summary", "Done", *request)
+
+    def native(self, monkeypatch, owner, name, **extra):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda *a, **k: real(*a, transport=self.transport, **extra, **k))
+
+    def transport(self, package, destination, *, message_id, body, **options):
+        self.sends.append(message_id)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    def read_box(self, package, destination, **options):
+        return "empty"
+
+    def press(self, package, destination, *, before=None, **options):
+        self.befores.append(before)
+        if self.look is not None:
+            return self.look(before=before, **options)
+        return SimpleNamespace(verdict="not-held", pressed=False, match=None, reason=None)
+
+    def receipt(self, ctx, message_id, *, destination, wait):
+        self.waits.append(wait)
+        peer = ctx.bots[destination.rsplit("/", 1)[1]]
+        return ReceiptObservation(message_id, str(ctx.root),
+                                  MessageIdentity(ctx.caller.uid, ctx.caller.alias, ctx.caller_fleet_uid),
+                                  MessageIdentity(peer.uid, peer.alias, ctx.fleet_uid),
+                                  *(("received", "delivered", 0, None, None)
+                                    if self.received or len(self.waits) == self.comes_with else
+                                    ("missing", "unconfirmed", 8, "timeout", None)))
+
+    def run(self, *more, expected=5):
+        """Without a receipt a run answers that the delivery is not confirmed."""
+        assert main(["--root", str(self.root), "--json", *self.command, *more]) == expected
+        return json.loads(self.capsys.readouterr().out)["data"]
+
+
+class _Ended(BaseException):
+    """The process ends here."""
+
+
+def _unseen():
+    """The text was typed and Enter pressed; then the pane could not be read."""
+    return TransportOutcome("unknown", "sha256:" + "a" * 64, 99, 0, UNSEEN)
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_a_send_that_could_not_read_the_pane_after_its_enter_waits_for_the_receipt(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, _unseen())
+    asked.received = True
+    said = asked.run(expected=0)
+    assert (said["transport"], said["notification" if way == "report" else "delivery"]) == ("unknown", "received")
+    assert asked.waits == [10] and asked.befores == []
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_without_that_receipt_it_looks_at_the_box_again_and_names_the_reason(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, _unseen())
+    said = asked.run()
+    assert (said["transport"], said["notification" if way == "report" else "delivery"]) == ("unknown", "unknown")
+    assert said["reason" if way == "assignment-delivery" else "transport_reason"] == UNSEEN
+    assert asked.waits == [10, 12] and asked.befores == ["empty"]
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_a_late_receipt_counts_for_every_command_that_looks_at_the_box(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.comes_with = 2
+    said = asked.run(expected=0)
+    assert said["notification" if way == "report" else "delivery"] == "received"
+    assert asked.waits == [10, 12] and asked.befores == ["empty"] and len(asked.sends) == 1
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_a_retry_of_such_a_send_types_nothing_once_its_receipt_is_on_record(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, _unseen())
+    first = asked.run()["message_id"]
+    emit_batch(asked.root, [{"event_type": "transmission", "fleet": "example", "emitter": "receiver-test",
+                             "payload": {"msg_id": first, "attempt_no": 1, "carrier": "tmux", "state": "received",
+                                         "destination": "bot:example/" + ("manager" if "report" in way else "worker"),
+                                         "received_sha256": "sha256:" + "a" * 64, "received_bytes": 99}}],
+               require_commit=True)
+    asked.run("--retry-uncertain", expected=4)
+    assert asked.sends == [first]
+
+
+@pytest.mark.parametrize(("status", "code"), [("submitted", 0), ("unknown", 3), ("unknown", 0)],
+                         ids=["submitted", "typed-without-enter", "typed-and-not-seen-after-enter"])
+@pytest.mark.parametrize("way", _WAYS)
+def test_only_a_run_that_sends_hands_on_what_the_box_showed_before(way, status, code, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, TransportOutcome(status, "sha256:" + "a" * 64, 99, code))
+    asked.run()
+    asked.run()
+    assert len(asked.sends) == 1 and asked.befores == ["empty", None]
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_an_allowed_retry_sends_and_hands_it_on_like_a_first_send(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, TransportOutcome("failed", reason="recipient pane showed a menu; nothing was sent"))
+    asked.run()
+    assert asked.befores == [], "a refused send has nothing to look for"
+    asked.run("--retry-uncertain")
+    assert len(asked.sends) == 2 and asked.befores == ["empty"]
+
+
+@pytest.mark.parametrize("way", _WAYS)
+def test_a_repeat_of_a_run_that_ended_in_its_send_sends_nothing_and_presses_nothing(way, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """The first run ended before it could record whether it sent. The repeat doesn't send either, so it has nothing to look for."""
+    asked = _Repeated(way, active, monkeypatch, capsys, tmp_path)
+    asked.outcomes.insert(0, _Ended())
+    with pytest.raises(_Ended):
+        asked.run()
+    capsys.readouterr()
+    again = asked.run()
+    assert again["replayed"] is True and again["transport"] == "unknown"
+    assert len(asked.sends) == 1 and asked.befores == []
+
+
+def test_a_report_recorded_by_a_run_that_ended_before_its_send_is_sent_like_a_first_one(active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """The report was recorded and its notice never tried: the repeat is the first run that sends."""
+    asked = _Repeated("report", active, monkeypatch, capsys, tmp_path)
+
+    def ends(*args, **options):
+        raise _Ended
+
+    with monkeypatch.context() as patch:
+        patch.setattr(message_transport, "read_box", ends)
+        with pytest.raises(_Ended):
+            asked.run()
+    capsys.readouterr()
+    again = asked.run()
+    assert again["replayed"] is True and len(asked.sends) == 1 and asked.befores == ["empty"]
+
+
+@pytest.mark.parametrize(("frame", "verdict", "keys"), [
+    (lambda own: _frame(f"[Claudlobby linked report] Message: {own} body", f"⟦plane:{own}⟧"), "text", b"\r\r"),
+    (lambda own: _frame("[Pasted text #3 +1 lines]"), "chip-unproven", b""),
+    (lambda own: _marked("xxxx xxxx xx xxx.", f"the rest of the report ⟦plane:{own}⟧"), "tail-unproven", b""),
+], ids=["its-own-message-id", "a-collapsed-block", "taller-than-the-window"])
+def test_a_repeat_that_sends_nothing_presses_enter_only_on_its_own_message_id(
+        frame, verdict, keys, active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """In a real window, which goes on showing the same box: two looks, so two Enters at most. The answer names what the look found."""
+    asked = _Repeated("report", active, monkeypatch, capsys, tmp_path)
+    asked.run()
+    with _stub_pane(frame(asked.sends[0])) as (destination, log, package):
+        asked.look = lambda **options: asked.native_look(package, destination(), **options)
+        again = asked.run()
+        time.sleep(0.5)
+        assert log.read_bytes() == keys
+    assert again["enter_repair"]["attempts"][0]["verdict"] == verdict
+    assert again["enter_repair"]["pressed"] == len(keys) and again["notification"] == "submitted"
 
 
 def test_read_box_answers_unknown_on_every_failure(tmp_path):  # noqa: F811

@@ -1,0 +1,3 @@
+### Fixed — a refused mission or project change no longer stops the next setup run
+
+A change that was refused changed nothing, but its record counted as an unfinished update. On a computer updated since it was prepared, every later run refused `installation_changed`: linking Claude, starting or finishing a team, and answering a question. On any computer, a run that a page starts without reading the computer first refused `use_full_guide`. Both now go on when the record the change replaced was a clean finish at the installed revision. A change refused over anything else, or before this version, still counts as unfinished until an update ends healthy. The goal of a running team waits in the same cases.

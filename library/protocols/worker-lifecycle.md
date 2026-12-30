@@ -89,7 +89,9 @@ A leading `set +H; ` on the first line is framework wire format too. Skip it: it
 
 For legacy `cancel`: stop current work and seek the manager's decision on the
 current assignment; do not discard WIP or claim the task was withdrawn merely
-because a note arrived. For `compact`: run `/compact`. For `restart`: wrap up,
+because a note arrived. For `compact`: ask for your own compaction with
+`claudlobby --json bot compact {{BOT_ID}} --request-id UUID`, using a fresh
+UUID (`context-management`). For `restart`: wrap up,
 record current progress if assigned, and expect session restart. For `query`:
 answer inline without branching or PRs. Report a lifecycle note without an
 assignment through `fleet reports submit`; never attach an unrelated old ID.
@@ -167,9 +169,11 @@ Record the terminal result:
 claudlobby --json assignment complete ASSIGNMENT_ID --summary "<summary>" --pr <pr-url> --pr-role authored --request-id COMPLETE_UUID
 ```
 
-Use `--pr-role authored` only for a PR you authored; use `reviewed` for a
-reviewed PR, and add `--artifact <the verdict's URL>` so the verdict joins your
-report (`same-identity-fallback`). Omit these flags when neither applies.
+Use `--pr-role authored` only for a PR you authored, and omit these flags when
+there is none. For a PR you reviewed, run `claudlobby --json task review` with
+`--assignment ASSIGNMENT_ID` instead: it posts the verdict and files your report,
+so file no second one. The task stays open for your manager; add `--ends-task`
+only when your review ends the whole task.
 
 If no assignment exists, use `fleet reports submit` as in `/fleet-ops`.
 
@@ -208,5 +212,5 @@ current assignment.
 | Assignment received | — | `assignment accept ASSIGNMENT_ID --request-id UUID` |
 | Planning start (if applicable) | "Planning: ..." | — |
 | Scope surprise | "Scope note: ..." | `assignment progress ASSIGNMENT_ID --summary "Scope: ..." --request-id UUID` |
-| Completion | "Done: ... PR: <url>" | `assignment complete ASSIGNMENT_ID --summary "..." --pr URL --pr-role ROLE --request-id UUID` (choose authored or reviewed; a reviewed report adds `--artifact <verdict URL>`) |
+| Completion | "Done: ... PR: <url>" | `assignment complete ASSIGNMENT_ID --summary "..." --pr URL --pr-role authored --request-id UUID` (a review: `task review … --assignment ASSIGNMENT_ID`, which leaves the task open) |
 | Blocked | "Blocked: ..." | `assignment block ASSIGNMENT_ID --reason "..." --request-id UUID` |

@@ -523,8 +523,10 @@ def test_a_gate_and_a_cue_run_the_one_checker():
     assert (cue["runs-on"], cue["timeout-minutes"]) == (gate["runs-on"], gate["timeout-minutes"])
     assert "strategy" not in gate and "strategy" not in cue
     assert gate["concurrency"]["group"] != cue["concurrency"]["group"], \
-        "a new event's run must replace a waiting gate, not the cue"
-    assert gate["concurrency"]["cancel-in-progress"] is True
+        "the cue must not wait for a gate that waits for an edit"
+    # A newer check waits for the one going; a cancelled one would leave a red mark.
+    for job in (gate, cue):
+        assert job["concurrency"]["queue"] == "max" and "cancel-in-progress" not in job["concurrency"]
     (step,) = gate["steps"]
     assert step["env"]["EVENT_ACTION"] == "${{ github.event.action }}"
 
@@ -611,7 +613,7 @@ def test_a_body_with_no_harness_section_fails(tmp_path):
 
 @pytest.mark.parametrize("answer", [
     "- **CI:** the harness job's validate-bot-change scenarios, which source the changed script",
-    "- **Live:** `harness/rehearse-held-push.sh` in a scratch root: PASS, 3 of 3 checks",
+    "- **Live:** `claudlobby --json canary list` confirmed removal of the test installation",
     "N/A: a typo in a comment, which no scenario, instrument or live test reads",
 ], ids=["a-what-ci-ran", "b-a-live-run-and-its-result", "c-why-none-applies"])
 def test_each_harness_answer_alone_passes(tmp_path, answer):
@@ -650,12 +652,12 @@ def test_the_harness_section_ends_at_the_next_heading_and_may_follow_the_rollout
     run = run_check(tmp_path / "split", split, harness=None)
     assert run.rc == 1
     assert any('"## Harness" names nothing' in e for e in run.errors), run.out
-    after = FILLED + "\n## Harness\n- **Live:** the held-push rehearsal: PASS\n"
+    after = FILLED + "\n## Harness\n- **Live:** the held-input scenario passed\n"
     assert run_check(tmp_path / "after", after, harness=None).rc == 0
 
 
 def test_a_live_run_given_as_a_fenced_command_passes(tmp_path):
-    harness = "## Harness\n- **Live:**\n  ```bash\n  harness/rehearse-held-push.sh\n  ```\n\n"
+    harness = "## Harness\n- **Live:**\n  ```bash\n  claudlobby --json canary list\n  ```\n\n"
     assert run_check(tmp_path, FILLED, harness=harness).rc == 0
 
 

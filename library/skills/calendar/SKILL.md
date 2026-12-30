@@ -22,7 +22,7 @@ Query each connected Google Calendar account. Currently using built-in MCP; will
 
 Personal:
 ```
-Tool: mcp__claude_ai_Google_Calendar__gcal_list_events
+Tool: mcp__claude_ai_Google_Calendar__list_events
 timeMin: <range_start> (ISO 8601, America/New_York)
 timeMax: <range_end> (ISO 8601, America/New_York)
 timeZone: America/New_York

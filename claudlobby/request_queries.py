@@ -86,6 +86,17 @@ class RecordedTransmission:
 
 
 @dataclass(frozen=True)
+class RecordedRecipient:
+    """How one recipient of a message to several bots stands, by its own request."""
+    to: str
+    request_id: str
+    message_id: str | None
+    delivery: str  # not_started, held, submitted, received, failed, unknown
+    recording: str | None
+    transport_reason: str | None
+
+
+@dataclass(frozen=True)
 class RequestView:
     request_id: str
     format_version: int
@@ -104,8 +115,9 @@ class RequestView:
     stages: tuple[RecordedStage, ...]
     transmissions: tuple[RecordedTransmission, ...]
     # The receipt's provenance: the connected session that sent it, the setup
-    # finish, or None (a direct session, the computer, or an older receipt).
+    # finish, or None (the computer, or an older receipt).
     provenance: dict | None = None
+    recipients: tuple[RecordedRecipient, ...] | None = None  # of a message to several bots only
 
 
 def _scope(root: Path, fleet_uid: str, request_id: str, prefix: bool = False) -> Path:
@@ -199,6 +211,29 @@ def _read_receipt(root: Path, fleet_uid: str, request_id: str):
         raise RequestQueryError("retained request record is invalid or unsafe") from exc
 
 
+def recorded_recipient(root: Path, fleet_uid: str, alias: str, request_id: str) -> RecordedRecipient:
+    """Read one recipient's own request. ``not_started``: its request and its attempt are on disk before anything is
+    typed, so without them nothing was. ``held``: it waits for a free recipient, or for the end of an update."""
+    from .planned_restart import held_message_ids
+    from .waiting_messages import find
+
+    try:
+        receipt = _read_receipt(root, fleet_uid, request_id)
+    except RequestNotFoundError:
+        return RecordedRecipient(alias, request_id, None, "not_started", None, None)
+    except RequestQueryError:
+        return RecordedRecipient(alias, request_id, None, "unknown", None, "its request record cannot be read")
+    message_id = receipt.intent.message_id
+    standing = {plan.kind: outcome.status for plan, outcome in zip(receipt.intent.stages, receipt.stages)}
+    delivery, last = standing.get("delivery", "unknown"), receipt.message_attempts[-1:]
+    reason = last[0].observation.reason if last and last[0].observation is not None else None
+    if (delivery in ("prepared", "failed") and message_id is not None
+            and (find(root, message_id) is not None or message_id in held_message_ids(root))):
+        delivery, reason = "held", None
+    return RecordedRecipient(alias, request_id, message_id, "not_started" if delivery == "prepared" else delivery,
+                             standing.get("recording"), reason)
+
+
 def _proof(conn: sqlite3.Connection | None, facts: tuple[ExpectedFact, ...]) -> FactProof | None:
     if not facts:
         return None
@@ -242,8 +277,10 @@ def read_request(root: Path, fleet_uid: str, request_id: str, *, prefix: bool = 
         if conn is not None:
             conn.close()
     intent = receipt.intent
+    recipients = None if intent.recipients is None else tuple(
+        recorded_recipient(root, fleet_uid, alias, own) for alias, _uid, own in intent.recipients)
     return RequestView(request_id, receipt.format_version, intent.operation, intent.operation_version,
                        intent.host_uid, intent.fleet_uid, intent.caller_uid, intent.recipient_uid,
                        intent.task_id, intent.assignment_id, intent.message_id,
                        intent.semantic_sha256, intent.route, receipt.attempt, stages, transmissions,
-                       receipt.provenance)
+                       receipt.provenance, recipients)

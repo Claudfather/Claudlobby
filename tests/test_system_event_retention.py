@@ -30,7 +30,7 @@ from claudlobby.plane.retention import (
 def _db(rows):
     """(kind, event, ingested_at) -> a plane-shaped events table + a ledger."""
     c = sqlite3.connect(":memory:")
-    c.execute("CREATE TABLE events (event_id TEXT, kind TEXT, event TEXT,"
+    c.execute("CREATE TABLE events (ingest_seq INTEGER, event_id TEXT, kind TEXT, event TEXT,"
               " ingested_at TEXT)")
     c.execute("CREATE TABLE ingest_ledger (ingest_seq INTEGER PRIMARY KEY,"
               " event_id TEXT, family TEXT, ingested_at TEXT)")
@@ -39,11 +39,16 @@ def _db(rows):
     c.execute("CREATE TABLE prune_watermarks (family TEXT PRIMARY KEY,"
               " pruned_before TEXT NOT NULL, pruned_at TEXT NOT NULL)")
     for i, (kind, ev, at) in enumerate(rows):
-        c.execute("INSERT INTO events VALUES (?,?,?,?)", (f"e{i}", kind, ev, at))
+        c.execute("INSERT INTO events VALUES (?,?,?,?,?)", (i + 1, f"e{i}", kind, ev, at))
         c.execute("INSERT INTO ingest_ledger (event_id, family, ingested_at)"
                   " VALUES (?,?,?)", (f"e{i}", kind, at))
     c.commit()
     return c
+
+
+def _prune(c, **how):
+    """One whole pass; the lane yields what each small step deleted."""
+    return sum(prune_system_events(c, **how))
 
 
 def _ago(days):
@@ -58,7 +63,7 @@ class TestTheLaneDeletesOnlyItsAllowlist:
     def test_it_ages_out_the_two_that_are_98_percent_of_the_volume(self):
         c = _db([("system", "tool_call", _ago(40)),
                  ("system", "wip_uncommitted", _ago(40))])
-        assert prune_system_events(c, days=30) == 2
+        assert _prune(c) == 2
         assert _events(c) == []
 
     def test_a_type_NOT_on_the_allowlist_survives_however_old(self):
@@ -67,7 +72,7 @@ class TestTheLaneDeletesOnlyItsAllowlist:
         no-receipt, so pruning one is worse than keeping a year of them."""
         c = _db([("system", "fleet_rescue", _ago(4000)),
                  ("system", "tool_call", _ago(4000))])
-        assert prune_system_events(c, days=30) == 1
+        assert _prune(c) == 1
         assert _events(c) == ["fleet_rescue"]
 
     @pytest.mark.parametrize("ev", [
@@ -81,7 +86,7 @@ class TestTheLaneDeletesOnlyItsAllowlist:
         parameter is the point: a type that does not exist yet is protected by
         the DIRECTION of the allowlist, not by anyone remembering it."""
         c = _db([("system", ev, _ago(9999))])
-        assert prune_system_events(c, days=30) == 0
+        assert _prune(c) == 0
         assert _events(c) == [ev]
 
     def test_a_caller_cannot_widen_the_lane_by_passing_a_set(self):
@@ -90,8 +95,8 @@ class TestTheLaneDeletesOnlyItsAllowlist:
         sites somebody checked — which is the enumerate-what-you-checked
         failure this design exists to avoid."""
         c = _db([("system", "fleet_rescue", _ago(40))])
-        with pytest.raises(ValueError, match="not allowlisted"):
-            prune_system_events(c, days=30, events={"fleet_rescue"})
+        with pytest.raises(TypeError):
+            _prune(c, events={"fleet_rescue"})
         assert _events(c) == ["fleet_rescue"]
 
     def test_the_allowlist_is_small_and_every_member_is_named(self):
@@ -107,23 +112,18 @@ class TestTheHardEdgesItInheritsFromTheSampleLane:
         which is a deliberate half-measure stated as one."""
         c = _db([("system", "tool_call", _ago(40))])
         before = c.execute("SELECT COUNT(*) FROM ingest_ledger").fetchone()[0]
-        prune_system_events(c, days=30)
+        _prune(c)
         assert c.execute("SELECT COUNT(*) FROM ingest_ledger").fetchone()[0] == before
 
     def test_rows_inside_the_window_are_kept(self):
         c = _db([("system", "tool_call", _ago(5))])
-        assert prune_system_events(c, days=30) == 0
+        assert _prune(c) == 0
 
     def test_it_never_reaches_a_non_system_kind(self):
         """Scoped by kind AND event: a `task` row that happened to share a name
         is not this lane's to delete."""
         c = _db([("task", "tool_call", _ago(40))])
-        assert prune_system_events(c, days=30) == 0
-        assert _events(c) == ["tool_call"]
-
-    def test_an_empty_allowlist_deletes_nothing(self):
-        c = _db([("system", "tool_call", _ago(40))])
-        assert prune_system_events(c, days=30, events=frozenset()) == 0
+        assert _prune(c) == 0
         assert _events(c) == ["tool_call"]
 
 
@@ -210,15 +210,15 @@ class TestAPrunedEventReplaysAsADuplicate:
         wider prune already explained."""
         c = _db([("system", "tool_call", _ago(400)),
                  ("system", "tool_call", _ago(40))])
-        prune_system_events(c, days=100)
-        wide = c.execute("SELECT pruned_before FROM prune_watermarks").fetchone()[0]
-        prune_system_events(c, days=30)
-        narrow = c.execute("SELECT pruned_before FROM prune_watermarks").fetchone()[0]
+        _prune(c, days=100)
+        wide = c.execute("SELECT pruned_before FROM prune_watermarks WHERE family = 'system'").fetchone()[0]
+        _prune(c)
+        narrow = c.execute("SELECT pruned_before FROM prune_watermarks WHERE family = 'system'").fetchone()[0]
         assert narrow >= wide, (wide, narrow)
 
     def test_a_prune_that_deleted_nothing_writes_no_watermark(self):
         """A watermark asserts rows were removed behind it. Writing one for a
         no-op prune would excuse an absence this lane never caused."""
         c = _db([("system", "tool_call", _ago(1))])
-        assert prune_system_events(c, days=30) == 0
-        assert c.execute("SELECT COUNT(*) FROM prune_watermarks").fetchone()[0] == 0
+        assert _prune(c) == 0
+        assert c.execute("SELECT COUNT(*) FROM prune_watermarks WHERE family = 'system'").fetchone()[0] == 0
