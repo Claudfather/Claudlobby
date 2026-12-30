@@ -1549,6 +1549,55 @@ def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_pa
     assert read_current_config(case.root, installation=case.installation)["fleets"] == previous["fleets"]
 
 
+def test_worker_predating_restart_notices_checks_the_published_job_without_replay(tmp_path, monkeypatch, capsys):
+    from claudlobby import update_entry, update_job
+    from tests.test_update_addition import _boots_again, _computer
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _recorded_source(case, tmp_path)
+    last, runs = read_update(case.installation), list(case.dispatches)
+    monkeypatch.setattr(git_update, "_fetch_prepared_target", lambda *a, **kw: last["target"])
+
+    def previous(store, **options):
+        jobs, installation, _ = case._jobs(store)
+        del jobs.observe_restart_notice, jobs.set_restart_notice
+        return jobs, installation, object()  # the old adapter cannot inspect the new job
+
+    # As with the other application stages in Case, use the installation's own native stand-in.
+    monkeypatch.setattr(git_update, "_retained_job", previous)
+    monkeypatch.setattr(git_update, "_installed_notice",
+                        lambda store, record: update_entry._observe_notice(store, record, case.native))
+    case.job_state = "running"
+    with pytest.raises(UpdateError, match="inspect the original"):
+        git_update.apply_or_continue(case.installation, from_prepared_remote=True)
+    case.job_state = "inactive"
+    for answer in (None, not last["restart_notice"]["on"]):
+        with monkeypatch.context() as patch:
+            patch.setattr(update_job, "observe_restart_notice", lambda *a: answer)
+            code, refused = _settings_command(case, monkeypatch, capsys, "update")
+            assert code == 6 and refused["reason"] == "notice_unverified"
+    code, result = _settings_command(case, monkeypatch, capsys, "update")
+    assert code == 0 and result["outcome"] == "current"
+    assert read_update(case.installation) == last and case.dispatches == runs
+
+    # A lost acknowledgment can only be recovered if the exact enrollment is already present.
+    with UpdateStore(case.installation) as store:
+        cut = store.load()
+        cut["restart_notice"]["job"] = "failed: interrupted"
+        store.save(cut)
+    with monkeypatch.context() as patch:
+        patch.setattr(update_job, "observe_restart_notice", lambda *a: not last["restart_notice"]["on"])
+        with pytest.raises(UpdateError, match="restart notice"):
+            git_update.apply_or_continue(case.installation, expected_request_id=last["request_id"])
+        assert read_update(case.installation) == cut
+    recovered = git_update.apply_or_continue(case.installation, expected_request_id=last["request_id"])
+    assert recovered["dispatch"] == "notice_completed" and case.dispatches == runs
+    assert recovered["update"]["request_id"] == last["request_id"]
+    assert recovered["update"]["restart_notice"] == last["restart_notice"]
+
+
 @pytest.mark.parametrize("signal_saved", [True, False])
 def test_failed_worker_after_restore_can_be_verified_without_replay(tmp_path, monkeypatch, capsys, signal_saved):
     import signal

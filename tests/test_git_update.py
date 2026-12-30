@@ -4756,6 +4756,29 @@ def test_software_selection_requires_a_verified_main_line_pointer(update, tmp_pa
     assert updater._fetch_prepared_target(installation, None, tested_only=True) == commits["merge"]
 
 
+def test_only_an_advanced_official_installation_can_follow_main_from_a_fixed_bootstrap(update, tmp_path, monkeypatch):
+    from claudlobby import git_update as updater
+
+    install, commits, name, fetches = _own_source(update, tmp_path, monkeypatch)
+    remote = tmp_path / "trusted-remote"
+    _run(["git", "-C", remote, "update-ref", "refs/heads/main", commits["last"]], tmp_path)
+    path = install.directory / "preparation.json"
+    receipt = json.loads(path.read_text())
+    receipt["ref"] = receipt["revision"]
+    path.write_text(json.dumps(receipt))
+    name(commits["last"] + "\n")
+    with pytest.raises(UpdateError, match="main line"):
+        updater._fetch_prepared_target(install, None, tested_only=True)
+    assert fetches[-1] == receipt["ref"]
+    _run(["git", "-C", install.source, "fetch", str(remote), commits["first"]], tmp_path)
+    _run(["git", "-C", install.source, "checkout", "--quiet", commits["first"]], tmp_path)
+    assert updater._fetch_prepared_target(install, None, tested_only=True) == commits["last"]
+    assert fetches[-1] == "refs/heads/main" and json.loads(path.read_text()) == receipt
+    name(commits["inner"] + "\n")
+    with pytest.raises(UpdateError, match="main line"):
+        updater._fetch_prepared_target(install, None, tested_only=True)
+
+
 NO_BRANCH = "Which version passed every test could not be read from the source."
 NONE_NAMED = "No newer version is known to have passed every test."
 

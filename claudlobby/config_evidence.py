@@ -458,7 +458,7 @@ def account_settings_digest(rendered, package):
     return _digest(_json(accounts))
 
 
-def _input_digest(builder, package, declarations):
+def _input_digest(builder, package, declarations, contexts=()):
     """What a render finds outside its own package, whose files change with every version. Where a mount leads
     belongs to the computer too."""
     root = Path(config.__file__).resolve().parents[1]
@@ -482,6 +482,21 @@ def _input_digest(builder, package, declarations):
                 return None
             continue
         external[path] = [observed["follow_links"], state]
+    # File modes and the rest of each overlay must still match. Keep the
+    # actual disk observations intact for check_inputs() before publication.
+    for context in contexts:
+        paths = context.paths
+        if paths.published_resources:
+            from copy import deepcopy
+            entry = external[str(paths.overlay_library)]
+            entry[1] = deepcopy(entry[1])
+            for path, content in paths.published_resources.items():
+                node = entry[1]["node"]
+                for part in path.relative_to(paths.overlay_library).parts:
+                    node = node["entries"][part]
+                if node["kind"] != "file":
+                    return None
+                node["sha256"] = _digest(content)
     return _digest(_json([external, builder.effects.get("mount_sources", {})]))
 
 
@@ -564,7 +579,7 @@ def settings_proof(builder, contexts, package, host_jobs, tier_order):
                for context in contexts for name, bot in context.fleet.bots.items()
                for entry, server in wired(context.paths, bot.connectors) if not server.shipped for instance in entry.instances}
         proof["connectors"] = _connector_digest(Paths(builder.root, package=package), files, gaps, own=own)
-        proof["inputs"] = _input_digest(builder, package, declarations)
+        proof["inputs"] = _input_digest(builder, package, declarations, contexts)
         proof["outputs"] = _output_digest(builder, contexts, package, content)
     except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
         # An unsupported historical or authored configuration is never a basis

@@ -313,6 +313,23 @@ def _publication_facts(store, snapshot, adapter):
     return result
 
 
+def _observe_notice(store, record, adapter):
+    """Read the notice at the exact published placement for an older retained worker."""
+    from .active_config import read_current_config
+    from .supervision_inventory import _catalog
+    from .update_job import observe_restart_notice
+
+    current = read_current_config(store.root, installation=store.installation, revision=record["target"])
+    placement = current.get("supervision")
+    if (not (healthy_done(record) or _notice_incomplete(record)) or record.get("candidate_config") != current
+            or not placement or record["native_install_directory"] != placement["directory"]):
+        raise UpdateError("restart notice differs from the committed generation")
+    manager, domain, *_ = _catalog(adapter.read("svc_inventory_catalog"))
+    if (manager, domain) != (placement["manager"], placement["domain"]):
+        raise UpdateError("restart notice manager differs from the committed placement")
+    return observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
+
+
 def _authorize(store, installation, package, record, proposed, args):
     """The authorization this request needs. The updater shows one line of a refusal, cut to a length,
     so what to do next comes first in it and the reason after."""
@@ -357,6 +374,43 @@ def _render_paths(store, record, package):
     return paths
 
 
+def _untyped_upgrade(store, record):
+    """This coordinator marks every public version selection. An older one may
+    omit the marker. Only identical coordinator code establishes the same
+    private operation contract for an unmarked request."""
+    from .git_update import _git
+
+    if record.get("update_intent") or record.get("mission_edit") or not unfinalized_update(record):
+        return False
+    before, target = record["before"], record["target"]
+    return before != target and _git(
+        store.installation, "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+        before, target, "--", "claudlobby/git_update.py", check=False).returncode != 0
+
+
+def _require_published_inputs(store, record, rendered):
+    """An explicit apply accepts the version's own changes. Local inputs such as a team's
+    library and templates need settings review even when its declarations are unchanged."""
+    from .active_config import read_current_config
+    from .config_evidence import compare_settings
+    from .update_operation import _require_published_declarations
+
+    current = read_current_config(store.root, installation=store.installation, revision=record["before"])
+    # Older coordinators never set require_clean or check declarations at prepare.
+    if not record.get("require_clean"):
+        _require_published_declarations(rendered, current)
+    basis = record.get("publication_basis")
+    if (isinstance(basis, dict) and basis.get("publication") == current["fingerprint"]
+            and basis.get("revision") == current["revision"]):
+        inputs = compare_settings(basis.get("settings"), rendered.effects.get("settings_proof"))["inputs"]
+        if inputs == "same":
+            return
+        if inputs == "changed" and record.get("require_clean"):
+            raise UpdateError("local files changed since publication. Review them with claudlobby config apply")
+    raise UpdateError("cannot verify local inputs for the current publication. "
+                      "Check claudlobby host update status --full")
+
+
 def _render_candidate(store, record, package):
     """Render the candidate for this record with the computer's own root and package.
 
@@ -394,6 +448,8 @@ def _render_candidate(store, record, package):
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
+    if record.get("require_clean") or _untyped_upgrade(store, record):
+        _require_published_inputs(store, record, rendered)
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
@@ -475,7 +531,7 @@ def main(argv=None):
         return _switches(argv)
     parser = argparse.ArgumentParser(description="Private updater application stage")
     parser.add_argument("installation")
-    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])
+    parser.add_argument("stage", choices=["authorize", "observe-notice", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])
     parser.add_argument("lock_fd", type=int)
     parser.add_argument("parent_pid", type=int)
     parser.add_argument("request_id")
@@ -518,9 +574,18 @@ def main(argv=None):
                       or args.stage == "retire-render" and record["phase"] in {"prepare", "quiesce"})
             expected = (_head(installation) if args.stage == "authorize" else
                         record["before"] if before else record["target"])
-            if source != installation.source or _head(installation) != expected:
-                raise UpdateError("application stage source differs from required Git revision")
-            expected_python = installation.environment / "bin/python"
+            if (before and record["before"] == "5da37808d4341e4f85f1c6231ce50f4e42a045cf" and record.get("update_intent") == "software"
+                    and args.stage != "conversion-check"):
+                if (source != store.work / ("candidate-" + record["request_id"])
+                        or record.get("candidate_source") != str(source)
+                        or _head(installation) != expected):
+                    raise UpdateError("upgrade differs from its bound predecessor")
+                _candidate_revision(store, source)
+                expected_python = Path(record["candidate_python"])
+            else:
+                if source != installation.source or _head(installation) != expected:
+                    raise UpdateError("application stage source differs from required Git revision")
+                expected_python = installation.environment / "bin/python"
         if Path(sys.executable).absolute() != expected_python:
             raise UpdateError("application stage interpreter differs from prepared environment")
         if args.stage in {"quiet", "publish"}:
@@ -539,6 +604,9 @@ def main(argv=None):
             _retire_closed_update(store)
             return 0
         from .supervision_inventory import Adapter
+        if args.stage == "observe-notice":
+            print(json.dumps(_observe_notice(store, record, Adapter(get_resources(limit=None, installation=installation)))))
+            return 0
         if args.stage == "retire-render":
             from .update_services import retire_native_parking
             _retire_completed_render(store, Adapter(get_resources(limit=None, installation=installation)),

@@ -497,7 +497,11 @@ def _fetch_prepared_target(installation, target, *, tested_only=False):
     if tested_only and not own:
         raise UpdateError("custom source requires host update apply with a reviewed full commit")
     named = _named_tested(installation, remote) if own else None
-    _git(installation, *_FETCH, remote, target or ref)
+    # An official installation may already have advanced by a reviewed commit
+    # beyond its immutable bootstrap revision. Only the explicit software
+    # command selects the tested line. Never reinterpret a branch or custom ref.
+    advanced = tested_only and ref == receipt["revision"] and before != ref
+    _git(installation, *_FETCH, remote, "refs/heads/main" if advanced else target or ref)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
         raise UpdateError("trusted remote did not resolve the exact full update commit")
@@ -508,7 +512,7 @@ def _fetch_prepared_target(installation, target, *, tested_only=False):
         if not named:
             raise UpdateError("tested version unavailable")
         history = _git(installation, "rev-list", "--first-parent", resolved).stdout.decode().splitlines()
-        if named not in history or before not in history:
+        if named not in history or before not in history or (advanced and ref not in history):
             raise UpdateError("tested version or installation outside the prepared main line")
         return named if history.index(named) < history.index(before) else before
     if own:
@@ -2393,6 +2397,15 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     if stage not in _STAGES:
         raise UpdateError("unknown application update stage")
     record = store.load()
+    # One installed predecessor has no reader for separate selected and observed bytes.
+    if record and record.get("before") == "5da37808d4341e4f85f1c6231ce50f4e42a045cf" and record.get("update_intent") == "software" and (
+            stage in {"prepare", "check-inputs", "quiesce", "quiet"}
+            or stage == "retire-render" and record["phase"] in {"prepare", "quiesce"}):
+        source = _plain(store.work / ("candidate-" + record["request_id"]))
+        if record.get("candidate_source") != str(source) or _head(store.installation) != record["before"]:
+            raise UpdateError("upgrade needs the original installation and candidate")
+        _candidate_revision(store, source)
+        python = _candidate_python(store, record)
     source = _plain(source if source is not None else store.installation.source)
     python = python if python is not None else store.installation.environment / "bin/python"
     clean = _application_environment(store.installation, python)
@@ -2401,7 +2414,15 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     if require_basis:
         if stage != "retire-render":
             raise UpdateError("publication proof is captured only at retirement")
-        args.append(f"--require-basis={require_basis}")
+        if record["target"] == "5da37808d4341e4f85f1c6231ce50f4e42a045cf":
+            basis = record.get("retired_basis") or {}
+            if (require_basis != "software" or basis.get("revision") != record["target"]
+                    or basis.get("request_id") != record["request_id"]
+                    or basis.get("render") != record["config_fingerprint"]
+                    or basis.get("publication") != record["candidate_config"]["fingerprint"]):
+                raise UpdateError("first upgrade requires verified prior settings")
+        else:
+            args.append(f"--require-basis={require_basis}")
     if runtime_fd is not None:
         _verify_inherited_lock(store.state / "runtime-use.lock", runtime_fd)
         inherited.append(runtime_fd)
@@ -4190,9 +4211,30 @@ def _original_worker(store, record):
     return jobs, installation, adapter, directory, observed
 
 
-def _verify_notice_enrollment(record, jobs, installation, adapter, directory):
+def _installed_notice(store, record):
+    """A worker retained before restart notices has neither their reader nor their adapter.
+    Ask the committed application to observe only, under the same request and update lock."""
+    store._assert_locked()
+    installation = store.installation
+    python = installation.environment / "bin/python"
+    try:
+        result = subprocess.run(
+            [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(installation.source),
+             str(installation.directory), "observe-notice", str(store._fd), str(os.getpid()), record["request_id"]],
+            cwd=store.root, env=_application_environment(installation, python), pass_fds=(store._fd,),
+            capture_output=True, text=True, timeout=_LOOK_TIMEOUT, check=True)
+        on = json.loads(result.stdout)
+    except _READ_ERRORS as exc:
+        raise UpdateError("restart notice enrollment unverified") from exc
+    if store.load() != record:
+        raise UpdateError("the original update changed during restart notice verification")
+    return on
+
+
+def _verify_notice_enrollment(store, record, jobs, installation, adapter, directory):
     notice = record.get("restart_notice") or {}
-    on = jobs.observe_restart_notice(installation, adapter, directory)
+    on = (jobs.observe_restart_notice(installation, adapter, directory)
+          if hasattr(jobs, "observe_restart_notice") else _installed_notice(store, record))
     if (type(on) is not bool or notice.get("on") is not on
             or notice.get("job") != ("in place" if on else "off")):
         raise UpdateError("restart notice enrollment unverified")
@@ -4210,7 +4252,7 @@ def _require_previous_worker(store, record, *, verify_notice=False):
     if progress_view(record, observation, now)["state"] != "healthy":
         raise UpdateError("previous update outcome unverified")
     if verify_notice:
-        _verify_notice_enrollment(record, jobs, previous, adapter, directory)
+        _verify_notice_enrollment(store, record, jobs, previous, adapter, directory)
 
 
 def _completion_attempt(record):
@@ -4244,7 +4286,7 @@ def _verify_completion(store, record):
     jobs, installation, adapter, directory, latest = _original_worker(store, record)
     if latest["state"] != observed["state"] or latest["state"] not in _INACTIVE:
         raise UpdateError("the original worker changed during verification")
-    _verify_notice_enrollment(record, jobs, installation, adapter, directory)
+    _verify_notice_enrollment(store, record, jobs, installation, adapter, directory)
     # Keep the original evidence. This records the operator's independent check.
     record["completion_verified"] = {"attempt": record["job_dispatch"]["attempt"], "at": _epoch()}
     store.save(record)
@@ -4261,8 +4303,15 @@ def _continue_notice(store, record):
     if observed["state"] not in {"inactive", "failed"} or not record.get("git_complete"):
         raise UpdateError("inspect the original updater before continuing its restart notice")
     notice = record["restart_notice"]
-    result = jobs.set_restart_notice(installation, adapter, directory, on=notice["on"],
-                                     preserve=record.get("update_intent") == "software")
+    if hasattr(jobs, "observe_restart_notice"):
+        result = jobs.set_restart_notice(installation, adapter, directory, on=notice["on"],
+                                         preserve=record.get("update_intent") == "software")
+    else:
+        # An older worker can acknowledge a completed effect, never gain a new native write.
+        on = _installed_notice(store, record)
+        if type(on) is not bool or on is not notice["on"]:
+            raise UpdateError("restart notice enrollment unverified")
+        result = "in place" if on else "off"
     record["notice_reconciled"] = {"prior": notice.get("job"), "at": _epoch()}
     if record.get("stage_error"):
         record["notice_reconciled"]["error"] = record.pop("stage_error")

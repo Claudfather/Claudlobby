@@ -171,6 +171,122 @@ def test_update_stops_at_a_changed_default_and_apply_takes_it(case, monkeypatch,
     assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == case.later
 
 
+@pytest.mark.parametrize("source,installed", [
+    (TEMPLATE, "CLAUDE.md"), (SKILL, ".claude/skills/_decision-fork-examples.md"),
+])
+def test_apply_after_a_changed_default_leaves_local_edits_for_review(case, monkeypatch, capsys, source, installed):
+    before, runs = read_update(case.installation), list(case.dispatches)
+    published = read_current_config(case.root, installation=case.installation)
+    team = Path(published["fleets"]["web-app"]["manifest"]).parent
+    files = {bot / installed: (bot / installed).read_bytes() for bot in (team / "runtime/bots").iterdir()}
+    local = team / source
+    local.parent.mkdir(parents=True, exist_ok=True)
+    edit = (case.tree / source).read_bytes() + b"\nAn unpublished local change.\n"
+    local.write_bytes(edit)
+    assert files and updater._pending_files(published) == 0
+    _later(case, monkeypatch, "time")
+    code, said = _update(case, monkeypatch, capsys, "--json")
+    assert code == 6 and json.loads(said)["outcome"] == "refused"
+    with pytest.raises(updater.UpdateError, match="local files.*claudlobby config apply"):
+        _apply(case, target=case.later)
+    assert case.dispatches == runs and read_update(case.installation)["request_id"] == before["request_id"]
+    assert read_current_config(case.root, installation=case.installation) == published
+    assert local.read_bytes() == edit and all(path.read_bytes() == content for path, content in files.items())
+
+
+def test_preserved_schedule_keeps_an_explicit_override_and_does_not_enable_a_new_job(tmp_path, monkeypatch):
+    path = tmp_path / "system.yaml"
+    jobs = {"report": {"script": "report", "schedule": "hourly"}, "update-restart-notice": {}}
+    monkeypatch.setattr(config, "_load_system_defaults", lambda: {"host": {"jobs": jobs}})
+    original = {"report": {"interval": 600, "startup_delay": 30}, "update-restart-notice": None}
+    policy = b"host:\n  jobs:\n    report:\n      interval: 900\n"
+    selected, _ = config.host_jobs_snapshot(path, policy, published_times=original)
+    assert selected == {"report": {"script": "report", "interval": 900, "startup_delay": 30}}
+    assert config.host_jobs_snapshot(path, None)[0] == jobs
+    with pytest.raises(RuntimeError, match="published host schedules"):
+        config.host_jobs_snapshot(path, policy, published_times={"report": {"script": "other"}})
+
+
+def test_only_verified_resource_bytes_replace_pending_text_in_the_render(tmp_path):
+    from claudlobby.config_evidence import _input_digest
+    from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder
+    from claudlobby.config_staging import _published_resources
+    from claudlobby.loader import load_library_items_overlay
+    from claudlobby.paths import Paths
+
+    paths = Paths(tmp_path, package=source_package())
+    resource = paths.overlay_library / "resources/team/guide.md"
+    resource.parent.mkdir(parents=True)
+    resource.write_text("Published.\n")
+    no_team_start._run(["git", "init", "-q"], paths.root)
+    no_team_start._run(["git", "add", "."], paths.root)
+    no_team_start._run(["git", "-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+                        "commit", "-qm", "Published"], paths.root)
+    commit = no_team_start._run(["git", "rev-parse", "--short", "HEAD"], paths.root).strip()
+    row = {"sha256": _file("Published.\n")["sha256"], "commit": commit}
+
+    def observed():
+        builder = ConfigPlanBuilder(paths.root, effects={"bot_paths": {}})
+        builder.input(paths.overlay_library)
+        return builder
+
+    before = _input_digest(observed(), paths.package, set())
+    resource.write_text("Unpublished.\n")
+    pending = observed()
+    selected, = _published_resources([paths], {str(resource): row})
+    assert load_library_items_overlay(["team/"], selected, "resources")[0].body == "Published."
+    assert load_library_items_overlay(["team/guide"], paths, "resources")[0].body == "Unpublished."
+    assert before and _input_digest(pending, paths.package, set(), [SimpleNamespace(paths=selected)]) == before
+    assert pending.inputs == observed().inputs and resource.read_text() == "Unpublished.\n"
+    with pytest.raises(ConfigInputChanged, match="cannot recover"):
+        _published_resources([paths], {str(resource): dict(row, sha256="0" * 64)})
+
+
+@pytest.mark.parametrize("declaration", [True, False])
+def test_a_version_request_without_a_clean_marker_cannot_publish_edits(case, declaration):
+    # Two real Git revisions with different coordinators. A change only to
+    # package text would keep the current private operation contract.
+    installed = updater._head(case.installation)
+    with (case.installation.source / "claudlobby/git_update.py").open("a") as source:
+        source.write("\n# Later coordinator\n")
+    later = no_team_start._commit(case.installation, "Change the coordinator")
+    no_team_start._run(["git", "-C", case.installation.source, "checkout", "--quiet", installed], case.root)
+    before, runs = read_update(case.installation), list(case.dispatches)
+    current = read_current_config(case.root, installation=case.installation)
+    manifest = Path(current["fleets"]["web-app"]["manifest"])
+    path = manifest if declaration else manifest.parent / TEMPLATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = (manifest if declaration else case.tree / TEMPLATE).read_bytes() + b"\n# still pending\n"
+    path.write_bytes(content)
+    # A preselected target reserves the same untyped operation as a legacy
+    # coordinator after fetching either a named commit or the tracking ref.
+    reason = "pending declarations" if declaration else "cannot verify local inputs"
+    with pytest.raises(updater.UpdateError, match=reason):
+        updater.apply_or_continue(case.installation, target=later)
+    assert case.dispatches == runs and read_update(case.installation)["request_id"] == before["request_id"]
+    assert read_current_config(case.root, installation=case.installation) == current
+    assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("lost", ["basis", "publication", "revision", "inputs"])
+def test_apply_needs_local_input_evidence_for_this_publication(case, lost):
+    runs = list(case.dispatches)
+    with updater.UpdateStore(case.installation) as store:
+        case.stage(store, "retire-render")
+        previous = store.load()
+        basis = previous["retired_basis"]
+        if lost == "basis":
+            del previous["retired_basis"]
+        elif lost == "inputs":
+            del basis["settings"]["inputs"]
+        else:
+            basis[lost] = "0" * len(basis[lost])
+        store.save(previous)
+    with pytest.raises(updater.UpdateError, match="cannot verify local inputs"):
+        _apply(case, target=case.later)
+    assert read_update(case.installation)["request_id"] == previous["request_id"] and case.dispatches == runs
+
+
 def test_an_update_cut_off_before_a_changed_default_does_not_stand_in_the_way(case, monkeypatch):
     _later(case, monkeypatch, "time")
     stage = updater._application_stage
