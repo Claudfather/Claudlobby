@@ -144,18 +144,24 @@ def original(store, rec, current, package):
 def require_release(source, target):
     """Inspect the checkout that supplies this script and the imported application."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
 
     def git(*words):
         return subprocess.check_output(
             ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", source, *words], env=env
-        ).strip()
+        )
 
     require(
-        Path(os.fsdecode(git("rev-parse", "--show-toplevel"))) == source
-        and git("rev-parse", "HEAD").decode() == target
+        Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))) == source
+        and git("rev-parse", "HEAD").decode().strip() == target
         and not git("status", "--porcelain", "--ignored"),
         "Need the exact clean release checkout",
     )
+    # The updater is copied outside the checkout. Verify the actual bytes against the reviewed object.
+    updater = source / "claudlobby/git_update.py"
+    expected = git("cat-file", "blob", f"{target}:claudlobby/git_update.py")
+    require(not updater.is_symlink() and updater.read_bytes() == expected, "Updater differs from the reviewed release")
+    return expected
 
 
 def verify_closed_worker(store, rec, request, target, adapter):
@@ -309,9 +315,9 @@ def main():
         )
         u._application_stage(store, "check-inputs")
         u._check_dispatch_decision(store, request)
-        require_release(source, args.target)
+        reviewed = require_release(source, args.target)
         updater = u._plain(inst.bin / "claudlobby-update")
-        expected = f"#!{auth['interpreter']}\n".encode() + (source / "claudlobby/git_update.py").read_bytes()
+        expected = f"#!{auth['interpreter']}\n".encode() + reviewed
         require(
             os.access(updater, os.X_OK) and updater.read_bytes() == expected,
             "The first-upgrade worker changed. Inspect the original request.",

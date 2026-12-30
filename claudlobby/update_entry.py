@@ -422,6 +422,13 @@ def _render_candidate(store, record, package):
     """
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
+    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+
+    # The old coordinator retires the published render before this stage gets control.
+    if record.get("before") == _FIRST_UPGRADE_PREDECESSOR and _untyped_upgrade(store, record):
+        raise UpdateError("The old updater retired the published settings evidence. Do not run host update continue "
+                          "or apply. Keep pending edits and recover the complete pre-update snapshot before using "
+                          "the first-upgrade installer.")
     options, warnings = {}, []
     if intent := record.get("update_intent"):
         options["update_intent"] = intent
