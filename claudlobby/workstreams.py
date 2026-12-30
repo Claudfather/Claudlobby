@@ -91,7 +91,7 @@ def format_list(workstreams: dict) -> str:
         lines.append(
             f"{w.get('id', ''):<35} {w.get('status', ''):<9} "
             f"{(w.get('owner_bot') or '—'):<10} {_day(w.get('lease_expires_ts')):<10} "
-            f"{shortened(visible(w.get('title')), LIST_TITLE):<{LIST_TITLE}} {w.get('next') or ''}"
+            f"{visible(shortened(w.get('title'), LIST_TITLE)):<{LIST_TITLE}} {w.get('next') or ''}"
         )
     return "\n".join(map(visible, lines))
 
