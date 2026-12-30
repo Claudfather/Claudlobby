@@ -100,7 +100,9 @@ def _search(ctx, words: str) -> Found:
         return Found((), "the vault search found nothing")
     from .handover_history import _written  # that module reads this one's heading
 
-    return Found(tuple(f'- "{shortened(_written(title), TITLE)}" ({_dated(vault, path)})' for title, path in notes))
+    # Cut first, then write out: a cut must not fall inside a written-out code.
+    return Found(tuple(f'- "{_written(shortened(" ".join(title.split()), TITLE))}" ({_dated(vault, path)})'
+                       for title, path in notes))
 
 
 def _run(argv: list[str]) -> tuple[int, bytes]:

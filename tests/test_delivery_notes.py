@@ -115,6 +115,12 @@ def test_three_notes_at_most_each_on_one_line_with_nothing_that_acts_on_a_screen
     assert lines[0].count('"') == 2 and len(lines[1]) < 160 and "fourth" not in team.typed[0]
 
 
+def test_a_cut_never_falls_inside_a_written_out_character(team, vault):  # noqa: F811
+    vault.finds(("a" * 118 + "\x1b" + "b" * 9, "x.md"))
+    result = team.assign("worker").deliver(notes="export")
+    assert result.notes["lines"] == ['- "' + "a" * 118 + '\\u001b…" (no date)']
+
+
 @pytest.mark.parametrize("case, note", [
     ("no_vault", "no vault is set for your bot, so no note went along"),
     ("no_claudron", "Claudron is not installed, so no note went along"),
