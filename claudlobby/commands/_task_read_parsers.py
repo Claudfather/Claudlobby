@@ -13,6 +13,18 @@ def _route(children, verb, command, help, description=None):
     return parser
 
 
+def register_recap_parser(fleet_children):
+    recap = _route(fleet_children, "recap", "fleet.recap", "What the team finished, what is blocked and what is open",
+                   description="What the team's record says ended since a moment, newest first, and which tasks are "
+                               "blocked or open now, oldest first: at most 20 a section, with the totals. Only work "
+                               "recorded as a task is here, and a pull request link is what a report named, not what "
+                               "GitHub has done with it since.")
+    since_value(recap)
+    recap.add_argument("--since", metavar="TIME", default="7d",
+                       help="Endings from this time on: a time with its zone (2026-12-23T00:00:00+01:00), or a number "
+                            "of minutes, hours or days back from now (30m, 24h, 7d; default 7d)")
+
+
 def register_task_read_subparsers(sub, task_children):
     listing = _route(task_children, "list", "task.list", "List canonical tasks in the active fleet",
                      description="List canonical tasks in the active fleet: each task's state and "
