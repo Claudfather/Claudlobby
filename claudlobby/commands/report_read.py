@@ -12,19 +12,26 @@ import sqlite3
 from ..command_result import CommandFailure, CommandOutput
 from ..finished_tasks import shortened
 from ..plain_words import visible
+from ..plane.time import SINCE_FORMS, moment_back
+from ..task_queries import cursor_since
 from .task_read import _recorded_clock
 
 
-def _since(raw: str | None) -> str | None:
+def _since(raw: str | None, cursor: str | None = None) -> str | None:
+    """The moment *raw* names, in UTC. A time back from now is counted on the first page only: a later page takes the
+    moment from its cursor, whose scope then says whether it was made for the same window."""
     if raw is None:
         return None
+    back = moment_back(raw)
+    if back is not None:
+        return cursor_since(cursor) or back.isoformat()
     try:
         instant = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if instant.tzinfo is None or instant.utcoffset() is None:
             raise ValueError
         return instant.astimezone(timezone.utc).isoformat()
     except (AttributeError, ValueError, OverflowError) as exc:
-        raise CommandFailure("invalid_argument", "--since requires an RFC3339 instant with an offset") from exc
+        raise CommandFailure("invalid_argument", SINCE_FORMS) from exc
 
 
 def _cursor(scope: dict, after: tuple[int, str]) -> str:
@@ -218,7 +225,7 @@ def _read(args) -> CommandOutput:
             raise CommandFailure("invalid_argument", "--status requires one exact status")
         if args.workstream is not None and (not args.workstream or args.workstream != args.workstream.strip()):
             raise CommandFailure("invalid_argument", "--workstream requires one exact workstream ID")
-        since = _since(args.since)
+        since = _since(args.since, args.cursor)
         destination, origin = resolve_operation_scope(root=args.root, fleet=args.fleet)
         if destination.paths.seed:
             raise CommandFailure("conflict", "seed configuration has no report history")
@@ -274,6 +281,8 @@ def _read(args) -> CommandOutput:
             scope = {"fleet_uid": bindings["fleet_uid"], "viewer_uid": viewer_uid,
                      "release_id": release_id, **selected.provenance, "author": args.bot, "status": args.status,
                      "since": since, "workstream": args.workstream, "unacknowledged": args.unacknowledged}
+            if moment_back(args.since) is not None:
+                scope["window"] = args.since
             if args.unacknowledged:
                 # Only an unacknowledged read's rows depend on the viewer's read
                 # position: it starts there, so its next page is served only at

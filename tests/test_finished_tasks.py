@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
-from claudlobby import finished_tasks, task_operations as tasks
+from claudlobby import finished_tasks, task_operations as tasks, task_queries
 from claudlobby.plane import view
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve_party
@@ -246,3 +246,12 @@ def test_the_next_page_is_found_however_many_teams_the_computer_has(team):
     fleets["fleet_" + "f" * 32] = "a team that came between the pages"
     second = finished_tasks.list_finished(team.conn, fleets=fleets, since="2026-01-01T00:00:00Z", limit=1, cursor=first.next_cursor)
     assert [first.items[0]["task_title"], second.items[0]["task_title"]] == ["Two", "One"] and second.next_cursor is None
+
+
+def test_the_moment_a_list_began_at_is_read_back_from_its_cursor():
+    moment = "2026-02-01T00:00:00.000000Z"
+    made = task_queries._cursor({"query": "finished-v1", "since": moment}, (3, "ev_1"))
+    assert task_queries.cursor_since(made) == moment
+    for cursor in (None, "", "x", "!" * 5000, task_queries._cursor({"since": "today"}, (3, "ev_1")),
+                   task_queries._cursor({"query": "finished-v1"}, (3, "ev_1"))):
+        assert task_queries.cursor_since(cursor) is None

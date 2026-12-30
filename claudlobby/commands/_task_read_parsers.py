@@ -1,6 +1,6 @@
 """Dependency-light registration for canonical task and assignment reads."""
 
-from . import lazy
+from . import lazy, since_value
 
 _dispatch = lazy(".task_read")
 _review_dispatch = lazy(".task_reviews")
@@ -27,9 +27,11 @@ def register_task_read_subparsers(sub, task_children):
     listing.add_argument("--state", default="open", choices=(
         "open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"))
     listing.add_argument("--bot", metavar="BOT", help="Only assignments for this active bot")
+    since_value(listing)
     listing.add_argument("--since", metavar="TIME",
                          help="With --state completed, failed or cancelled: ended at or after this time, "
-                              "which needs its zone (2026-12-23T00:00:00+01:00)")
+                              "which needs its zone (2026-12-23T00:00:00+01:00), or a number of minutes, hours or "
+                              "days back from now (30m, 24h, 7d)")
     listing.add_argument("--as-of", metavar="TIME",
                          help="The tasks as they stood at TIME, which needs its zone and has passed: --state and "
                               "--bot read that moment. It comes from this computer's record and its writers' clocks, "
