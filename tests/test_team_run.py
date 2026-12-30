@@ -126,7 +126,7 @@ def test_the_start_card_is_the_plans_whole_card(started, monkeypatch):
     computer = started
     plans = []
     plan_team = team_start.plan_team
-    monkeypatch.setattr(team_start, "plan_team", lambda access, goal: plans.append(plan_team(access, goal)) or plans[-1])
+    monkeypatch.setattr(team_start, "plan_team", lambda *args, **kwargs: plans.append(plan_team(*args, **kwargs)) or plans[-1])
     goal = "Write the README in Català, 日本語 and emoji 🙂, then stop"
     channel = Channel(decline=True)
     with pytest.raises(StdioRefused, match="^declined$"):
