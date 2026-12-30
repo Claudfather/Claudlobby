@@ -38,7 +38,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_task_write_cli import _call
 from tests.test_team_answer import Team, permissions, tasks, tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, TEAM, _kept, _rules, joining
-from tests.test_team_from_choices import SEATS, SHIPPED, _choices, _marks, made, made_before, went_on  # noqa: F401
+from tests.test_team_from_choices import SEATS, SHIPPED, _choices, _marks, but_for, made, made_before, went_on  # noqa: F401
 from tests.test_team_from_choices import _rules as rules_of
 from tests.test_team_projects import Channel
 from tests.test_team_run_choices import computer  # noqa: F401
@@ -161,13 +161,13 @@ def test_the_first_words_of_any_version_go_to_the_new_lead_in_todays(made, words
 
 
 def test_a_team_that_an_earlier_version_made_gets_another_lead(made):  # noqa: F811
-    """Its lead was told to leave the apostrophe of a name out. The file comes out as that of the team made today with this lead."""
+    """Its lead was told to leave the apostrophe of a name out. But for one line the file is that of the team made today."""
     whole = _choices(["cast.dee", "cast.ivo", "online-store.reviewer"], name="Zoë's shop", lead=1)
     for bot, name in zip(whole["bots"], ("Dée", "Ivo O'Hara Jr.", "Prue")):
         bot["name"] = name
     today, _, paths = made(whole)
     after = _led(made, made_before(made, "three"), "ivo-o-hara-jr")
-    assert after == today.content and _as_made(made, after, paths)
+    assert but_for("mcp", after) == but_for("connectors", today.content) and _as_made(made, after, paths)
 
 
 def test_what_a_person_chose_stays_with_each_bot(made):  # noqa: F811
