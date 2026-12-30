@@ -164,6 +164,18 @@ def _kind(row: dict) -> str:
         "needs_a_person": "unknown", "idle_with_work": "idle with open work"}.get(row["group"], row["group"])
 
 
+def _behind_the_menu(row: dict) -> str | None:
+    """What else is known of a bot at a menu, None where it is nothing. No time: the line's time is the menu's."""
+    turn = row["turn"] or {}
+    if turn.get("state") == "quiet":
+        return "in the middle of a turn"
+    if turn.get("state") == "failed":
+        return f"its last turn ended on an error ({_reason(turn['error'])})"
+    if row["state"] == "blocked":
+        return "its tasks are blocked" if (row["open"] or 0) > 1 else "its task is blocked"
+    return _WINDOW_WAITS.get(row["pane_state"]) if row["state"] == "unknown" else None
+
+
 def _stands(row: dict) -> str:
     """How one bot stands, in words."""
     turn, seconds = row["turn"] or {}, row["seconds"]
@@ -177,7 +189,7 @@ def _stands(row: dict) -> str:
     if state == "first_use":
         return "at one of Claude's first-use screens"
     if row["menu"]:
-        return f"at a menu or a question on its screen, seen for {ago}"
+        return "; ".join(filter(None, (f"at a menu or a question on its screen, seen for {ago}", _behind_the_menu(row))))
     if turn.get("state") == "quiet":
         return f"in the middle of a turn, no tool call for {ago}"
     if turn.get("state") == "failed":

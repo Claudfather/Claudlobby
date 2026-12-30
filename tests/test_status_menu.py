@@ -227,8 +227,23 @@ def test_the_brief_puts_a_bot_at_a_menu_with_those_that_need_a_person():
     assert rows[0]["unreadable"] == {} and rows[1]["turn"]["state"] == "quiet"
     assert "2 at a menu or a question" in lines[0]
     assert lines[1].split(None, 1)[1].startswith("at a menu or a question on its screen, seen for 4m; 1 open: Draw the start page")
-    assert lines[2].split(None, 1)[1].startswith("at a menu or a question on its screen, seen for 20m; 1 open: Test it")
+    assert lines[2].split(None, 1)[1].startswith("at a menu or a question on its screen, seen for 20m; in the middle of a turn")
     assert all("menu" not in line for line in lines[3:]) and {row["bot"]: row["menu"] for row in rows}["brook"] is None
+
+
+@pytest.mark.parametrize("state, facts, behind", [
+    ("unknown", {"pane_state": "LIMIT"}, "its usage limit is reached; "),
+    ("unknown", {"pane_state": "HELD"}, "a text in its input box was never sent; "),
+    ("idle", {"turn": _turn("failed", 40 * MIN, "server_error")}, "its last turn ended on an error (server_error); "),
+    ("working", {"turn": _turn("quiet", 130 * MIN)}, "in the middle of a turn; "),
+    ("blocked", {}, "its task is blocked; "),
+    ("idle", {"pane_state": "IDLE"}, "")],
+    ids=["usage limit", "unsent text", "failed turn", "quiet turn", "blocked task", "nothing else"])
+def test_the_brief_says_behind_the_menu_what_else_it_knows(state, facts, behind):
+    (row,), lines = _team(_bot("pixel", state, "Draw the start page", screen=_seen(4), **facts))
+    assert (row["group"], row["seconds"]) == ("needs_a_person", 240)
+    assert lines[1] == (f"  pixel  at a menu or a question on its screen, seen for 4m; {behind}"
+                        "1 open: Draw the start page; context 40k")
 
 
 def test_the_brief_keeps_the_words_of_a_missing_sign_in():
