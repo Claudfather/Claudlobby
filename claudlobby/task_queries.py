@@ -160,6 +160,19 @@ def _cursor(scope: dict, after: tuple[int, str]) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
+def cursor_since(cursor: str | None) -> str | None:
+    """The ``since`` that a page's cursor was made with, so that the next page reads the same window when ``--since``
+    was a time back from now. None where the cursor holds none: ``_after`` then says what is wrong with it."""
+    if not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096:
+        return None
+    try:
+        payload = json.loads(base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True))
+    except (ValueError, TypeError):
+        return None
+    since = payload.get("since") if isinstance(payload, dict) else None
+    return since if instant_key(since) is not None else None
+
+
 def _after(cursor: str | None, scope: dict) -> tuple[int, str] | None:
     if cursor is None:
         return None
