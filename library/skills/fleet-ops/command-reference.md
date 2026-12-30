@@ -458,4 +458,6 @@ compose that fails reads `unknown` with its reason.
 `project list` and
 `project show PROJECT` read the fleet's declared projects: key, title, repos,
 validation tier (how work in them is closed) and mission file. A manager's
-CLAUDE.md carries that table; a worker reads it here.
+CLAUDE.md carries that table; a worker reads it here. `project show` also says
+how the project stands, in `work`: what waits for a person, its open goals, its
+open tasks with who has them, and the last that ended.
