@@ -1,0 +1,81 @@
+fleet:
+  name: zoe-s-shop
+  manager: max-o-hara-jr
+  service_prefix: com.claudlobby.zoe-s-shop
+  accounts:
+    default: /home/example/account
+  plugins:
+    include_defaults: false
+    additional: []
+    startup_policy: verify-existing
+  defaults:
+    account: default
+    model: sonnet
+    channels: []
+    mcp: []
+    account_connectors: false
+    remote_control: false
+    permission_mode: auto
+    dangerously_skip_permissions: false
+    guardrails:
+    - pii-protection
+    - no-fabrication
+    - confirm-before-send
+    protocols:
+    - context-management
+    tool_permissions:
+      deny:
+      - Bash(gh auth *)
+      - Read(/HOME/.config/gh/**)
+      - Edit(/HOME/.config/gh/**)
+    jobs:
+      manager-checkin:
+        enroll: false
+      task-recheck:
+        enroll: false
+      reload-fleet:
+        enroll: false
+  teams:
+    team:
+      manager: max-o-hara-jr
+      workers: []
+  bots:
+    max-o-hara-jr:
+      expertise:
+      - chief-of-staff
+      startup_prompt: 'Read current CLAUDE.md and /fleet-ops, confirm context and
+        read your brief once. Wait for an explicit delivered human request. Do not
+        admit work from a mission or seek work. Your person calls you "Max O''Hara
+        Jr.". You work alone, as the team "Zoë''s shop". Its mission is in your instructions.
+        Do not start on it by yourself. Before you wait, once: greet the person who
+        started the team in one or two short, plain sentences in your own words. Say
+        who you are, name the team, and ask them what they want you to do first. If
+        a name has an apostrophe or a quote mark, leave that mark out. Send it with
+        claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000
+        ms), where TEXT is your greeting on one line, under 500 characters, in single
+        quotes, with no apostrophes or quote marks inside it (write what is, not the
+        short form). If the command answers opening_format, rewrite the greeting by
+        that rule and run it once more. If a message from them has already reached
+        you, or the command answers already_opened or not_a_goalless_start, skip this.
+        Their answer reaches you as an explicit delivered human request; acknowledge
+        it and admit only what they ask for, as your rules say.'
+      protocols:
+      - inbound-acknowledgment
+      tool_permissions:
+        deny:
+        - Edit
+        - Write
+        - NotebookEdit
+        - CronCreate
+        - ScheduleWakeup
+        - Bash(claudlobby message send *)
+        - Bash(claudlobby * message send *)
+        allow:
+        - Bash(claudlobby --json message open --text *)
+      mission: Help the owner plan the day, sort what they paste, and draft what they
+        need to write.
+      display_name: Max O'Hara Jr.
+      made_from: cast.max
+      model: sonnet
+  display_name: Zoë's shop
+  mission: Sell tea.

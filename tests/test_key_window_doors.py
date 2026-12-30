@@ -1,4 +1,5 @@
-"""The key window's doors (#3404): who gets a pass, what opens a window, what a window may ask, and what is left of it all.
+"""The key window's doors (#3404): who gets a pass, what opens a window, what a window may ask, and what is left of it all. Also
+how the page that gives a team its GitHub App goes to GitHub and comes back (#3403). There is no real GitHub here.
 
 The owner, the link to the website and the session are the store's own, under a disposable root. Whom Tailscale names comes
 from the test: a tagged computer, Funnel and another host's proxy are refused by the verifier itself (test_owner_ingress.py).
@@ -21,12 +22,13 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 pytest.importorskip("fastapi")
+from claudlobby.github_window import GithubWindow
 from claudlobby.key_window import KeyWindow
 from claudlobby.plane import key_page, owner_key_window as keys
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.key_process import KeyProcess
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess
-from claudlobby.plane.owner_key_window import OPEN_PATH, PASS_PATH, WINDOW_PATH, Row
+from claudlobby.plane.owner_key_window import OPEN_PATH, PASS_PATH, RETURN_PATH, WINDOW_PATH, Row
 from claudlobby.plane.owner_source import bind_source
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
 from tests.connected_session import (HOST, ISSUER, NEXT_OWNER, ORIGIN, OWNER, change_connection, connect, issue, owner_service,
@@ -39,8 +41,21 @@ from tests.test_key_process import WAIT_S, _until, start  # noqa: F401 - a fixtu
 from tests.test_plane_two_fleets import _seed
 
 ROW = {"fleet": FLEET, "bot": None, "key": KEY}
+#: For the window that gives a team its GitHub App.
+LINK = {"fleet": FLEET, "link": "github"}
 ANOTHER = "https://another.example.test"
-CLOSED_PAGE = (Path(keys.__file__).with_name("key_window") / "window.html").read_text().replace("@TOKEN@", "")
+_PAGE = (Path(keys.__file__).with_name("key_window") / "window.html").read_text()
+
+
+def page_with(token: str = "", link: str = "", account: str = "") -> str:
+    return _PAGE.replace("@TOKEN@", token).replace("@LINK@", link).replace("@ACCOUNT@", account)
+
+
+def token_in(page: str) -> str:
+    return page.partition('name="key-window" content="')[2].partition('"')[0]
+
+
+CLOSED_PAGE = page_with()
 
 
 class Process:
@@ -99,10 +114,8 @@ class Service:
     def open(self, value: str | None = None, **row) -> str:
         """A new window's token."""
         answer = self.send(value or self.a_pass(**row))
-        assert answer.status_code == 200, answer.text
-        token = answer.text.partition('name="key-window" content="')[2].partition('"')[0]
-        assert answer.text == CLOSED_PAGE.replace('content=""', f'content="{token}"')
-        return token
+        assert (answer.status_code, answer.text) == (200, page_with(token_in(answer.text)))
+        return token_in(answer.text)
 
     def ask(self, token: str, step: str = "open", *, method: str = "POST", path: str = WINDOW_PATH,
             content: bytes | None = None, headers: dict | None = None, **given):
@@ -115,6 +128,28 @@ class Service:
         token = self.open(**row)
         assert self.ask(token).json() == {"state": "started", "step": "open", "at": 1}
         return token, self.made[-1]
+
+    def link(self, fleet: str = FLEET) -> tuple[str, Process]:
+        """The same for GitHub."""
+        answer = self.send(self.ask_for_a_pass({**LINK, "fleet": fleet}).json()["pass"])
+        assert (answer.status_code, answer.text) == (200, page_with(token_in(answer.text), "github"))
+        assert self.ask(token_in(answer.text), again=False).json() == {"state": "started", "step": "open", "at": 1}
+        return token_in(answer.text), self.made[-1]
+
+    def go_to_github(self, fleet: str = FLEET, account: str = "Acme") -> str:
+        """What the page of a new window takes along to GitHub. Its window ends, as every one does whose page goes away."""
+        token, process = self.link(fleet)
+        answer = self.ask(token, "away", account=account).json()
+        assert answer.keys() == {"state", "back"} and answer["state"] == "away"
+        assert process.asked == [{"step": "open", "again": False}]
+        self.ask(token, "end")
+        return answer["back"]
+
+    def come_back(self, back: str, *, method: str = "GET", query: str = "code=made-up-code&state={}", **headers):
+        """GitHub sends the browser back."""
+        return self.client.request(method, f"{RETURN_PATH}?{query.format(back)}", headers=_named({
+            "Content-Type": None, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "cross-site",
+            **headers}))
 
 
 def _named(headers: dict) -> list[tuple[str, str]]:
@@ -145,16 +180,20 @@ def _is_closed(answer) -> bool:
 # --- from the app's button to the window -----------------------------------------------
 
 
-@pytest.mark.parametrize("row", [ROW, {**ROW, "bot": "writer"}, {**ROW, "key": None}], ids=["the team", "one bot", "several"])
+@pytest.mark.parametrize("row", [ROW, {**ROW, "bot": "writer"}, {**ROW, "key": None}, LINK],
+                         ids=["the team", "one bot", "several", "GitHub"])
 def test_a_pass_opens_a_window_for_its_row(service, row):
     answer = service.ask_for_a_pass(row)
     assert answer.json().keys() == {"version", "pass", "expires_in"} and answer.json()["expires_in"] == 120
     assert answer.headers["access-control-allow-origin"] == ORIGIN
-    token = service.open(answer.json()["pass"])
+    page = service.send(answer.json()["pass"])
+    assert (page.status_code, page.text) == (200, page_with(token_in(page.text), row.get("link", "")))
     assert service.made == []  # no process before the page asks
-    assert service.ask(token).json()["state"] == "started"
+    given = {"again": False} if row == LINK else {}
+    assert service.ask(token_in(page.text), **given).json()["state"] == "started"
     [process] = service.made
-    assert (process.root, process.row, process.asked) == (service.store.root, row, [{"step": "open"}])
+    assert (process.root, process.row, process.asked) == (
+        service.store.root, {"bot": None, "key": None, "link": None, **row}, [{"step": "open", **given}])
 
 
 STEPS = [{"step": "enter", "values": {KEY: NEW_KEY}, "shown": ["api.linear.app"]}, {"step": "paste", "text": f"{KEY}: {NEW_KEY}"},
@@ -172,11 +211,14 @@ def test_the_window_hands_each_step_to_its_process(service):
     assert service.ask(token, "state", seen=1).json() == {"state": "saved", "at": 8}
 
 
-def test_the_steps_are_those_of_the_window_with_what_each_takes():
-    assert {name: [*takes] for name, takes in key_page.STEPS.items()} == {
-        name: [*inspect.signature(getattr(KeyWindow, name)).parameters][1:] for name in vars(KeyWindow) if not name.startswith("_")}
-    # What the app names can't say that the process is admitted, or open the window for GitHub, which has no page yet.
-    assert {*inspect.signature(KeyProcess).parameters} - {*Row._fields} == {"root", "is_admitted", "link"}
+@pytest.mark.parametrize("window, link", [(KeyWindow, None), (GithubWindow, "github")])
+def test_the_steps_are_those_of_the_window_with_what_each_takes(window, link):
+    assert {name: [*takes] for name, takes in key_page.STEPS[link].items()} == {
+        name: [*inspect.signature(step).parameters][1:] for name, step in vars(window).items()
+        if inspect.isfunction(step) and not name.startswith("_")}
+    assert key_page.BEGIN[link] < {*key_page.STEPS[link]}
+    # What the app names can't say that the process is admitted.
+    assert {*inspect.signature(KeyProcess).parameters} - {*Row._fields} == {"root", "is_admitted"}
 
 
 # --- who gets a pass ---------------------------------------------------------------------
@@ -199,7 +241,9 @@ def test_no_pass_for_a_session_over_the_websites_page(service):
 
 @pytest.mark.parametrize("row", [
     {}, {"fleet": FLEET, "bot": None}, {**ROW, "address": "https://x"}, {**ROW, "fleet": None}, {**ROW, "fleet": "../crew"},
-    {**ROW, "fleet": "crew\n"}, {**ROW, "bot": ""}, {**ROW, "bot": 1}, {**ROW, "key": "A KEY"}, {**ROW, "key": ["A"]}], ids=str)
+    {**ROW, "fleet": "crew\n"}, {**ROW, "bot": ""}, {**ROW, "bot": 1}, {**ROW, "key": "A KEY"}, {**ROW, "key": ["A"]},
+    {**ROW, "link": "github"}, {**LINK, "link": None}, {**LINK, "link": "linear"}, {**LINK, "link": ["github"]},
+    {**LINK, "fleet": "../crew"}, {**LINK, "bot": "writer"}], ids=str)
 def test_no_pass_for_what_is_no_row(service, row):
     answer = service.ask_for_a_pass(row)
     assert (answer.status_code, answer.json()) == (400, {"state": "invalid_request"}) and service.windows._passes == {}
@@ -246,9 +290,8 @@ def test_a_cookie_of_another_web_app_on_this_computer_changes_nothing(service, c
     value = service.a_pass()
     answer, usual = sent(value), service.send(service.a_pass(bot="writer"))
     assert (answer.status_code, answer.headers) == (200, usual.headers)
-    token = answer.text.partition('name="key-window" content="')[2].partition('"')[0]
-    assert answer.text == CLOSED_PAGE.replace('content=""', f'content="{token}"')
-    assert service.ask(token).json()["state"] == "started" and service.made[-1].row == ROW
+    assert answer.text == page_with(token_in(answer.text))
+    assert service.ask(token_in(answer.text)).json()["state"] == "started" and service.made[-1].row == {**ROW, "link": None}
     assert "".join(capsys.readouterr()) == ""
     for wrong in (value, "x"):  # spent, and none
         assert _is_closed(sent(wrong))
@@ -383,7 +426,8 @@ def test_a_window_reaches_its_own_process_alone(service):
     {"step": "enter", "values": [KEY], "shown": []}, {"step": "enter", "values": {KEY: NEW_KEY}, "shown": [1]},
     {"step": "paste", "text": None}, {"step": "check"}, {"step": "check", "number": "1"}, {"step": "check", "number": True},
     {"step": "save", "number": 1.0}, {"step": "save", "number": 1, "by": "x"}, {"step": "choose", "number": 1, "option": "0"},
-    {"step": "state"}, {"step": "state", "seen": True}, {"step": "end", "seen": 1}], ids=str)
+    {"step": "state"}, {"step": "state", "seen": True}, {"step": "end", "seen": 1},
+    {"step": "away", "account": "acme"}, {"step": "look"}, {"step": "open", "again": False}], ids=str)
 def test_what_is_no_step_is_refused_before_the_process_hears_of_it(service, asked):
     token, process = service.begin()
     answer = service.ask(token, content=asked if isinstance(asked, bytes) else json.dumps(asked).encode())
@@ -394,7 +438,7 @@ def test_what_is_no_step_is_refused_before_the_process_hears_of_it(service, aske
 def test_no_name_in_a_request_becomes_one_in_the_program(service):
     """The process takes the step by its name."""
     token, process = service.begin()
-    others = {*dir(KeyWindow(service.store.root, FLEET)), *dir(process), *dir(KeyProcess)} - {*key_page.STEPS, "end", "state"}
+    others = {*dir(KeyWindow(service.store.root, FLEET)), *dir(process), *dir(KeyProcess)} - {*key_page.STEPS[None], "end", "state"}
     assert len(others) > 40
     for step in others:
         for given in ({}, {"number": 1}):
@@ -412,6 +456,109 @@ def test_a_list_above_the_fixed_size_is_refused_whole(service, monkeypatch, too_
         assert process.asked == [{"step": "open"}]
     else:
         assert process.asked[-1] == {"step": "paste", "text": text}
+
+
+# --- to GitHub and back ---------------------------------------------------------------------------
+
+
+def test_the_page_goes_to_github_and_comes_back_to_a_window_of_its_own(service, capsys):
+    """Its window and its process end meanwhile, and what it brings back opens the next one: for the same team, once."""
+    token, before = service.link()
+    asked = {"step": "go", "account": "acme", "workflows": True, "kind": None}
+    assert service.ask(token, **asked).json()["state"] == "started" and before.asked[-1] == asked
+    back = service.ask(token, "away", account="Acme").json()["back"]
+    assert len(back) == 43 and back != token and before.end_as == []
+    assert service.ask(token, "end").json() == {"state": "ended"} and before.end_as == ["end"]
+    assert service.windows._windows == {}
+    page = service.come_back(back, Cookie="a=b")  # which another web app on this computer has left
+    new = token_in(page.text)
+    assert (page.status_code, page.text) == (200, page_with(new, "github", "Acme")) and new not in ("", token, back)
+    assert len(service.made) == 1  # no process before the page asks
+    made = {"step": "made", "code": "made-up-code", "account": "Acme"}
+    assert service.ask(new, **made).json()["state"] == "started"
+    after = service.made[-1]
+    assert after is not before and after.row == before.row == {**LINK, "bot": None, "key": None} and after.asked == [made]
+    assert service.ask(token, "look").status_code == 403
+    assert "".join(capsys.readouterr()) == "key-window: window refused (AccessDenied)\n"
+    # A page that is loaded again has the same address, or the one that the page's program made of it.
+    assert _is_closed(service.come_back(back)) and _is_closed(service.client.get(RETURN_PATH))
+    assert after.end_as == [] and service.ask(new, "look").json()["state"] == "started"
+    assert "".join(capsys.readouterr()) == "key-window: return refused (AccessDenied)\n" * 2
+
+
+@pytest.mark.parametrize("change, status", [
+    ({"back": "A" * 43}, 403), ({"back": "x"}, 403), ({"back": ""}, 403), ({"method": "POST"}, 403), ({"method": "HEAD"}, 403),
+    ({"Host": "another.example.test"}, 403), ({"Authorization": "Bearer x"}, 403), ({"Sec-Fetch-Dest": "iframe"}, 403),
+    ({"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}, 403), ({"query": "state={}"}, 400), ({"query": "code=x"}, 400),
+    ({"query": "state={}&else=x"}, 400),
+    ({"query": "code=x&state={0}&state={0}"}, 400), ({"query": "code=x&state={}&account=else"}, 400), ({"query": "{}"}, 400),
+    ({"query": "code=x&state={}&"}, 400), ({"query": "code=x&state={}é"}, 403)], ids=str)
+def test_what_does_not_bring_back_what_the_page_took_along_opens_nothing(service, change, status):
+    """That is checked before the code beside it goes to any process, and a wrong one does not spend the right one."""
+    back = service.go_to_github()
+    more = dict(change)
+    answer = service.come_back(more.pop("back", back), **more)
+    assert (answer.status_code, answer.text) == (status, "" if change == {"method": "HEAD"} else CLOSED_PAGE)
+    assert len(service.made) == 1 and service.windows._windows == {}
+    assert service.come_back(back).status_code == 200
+
+
+def test_what_a_page_took_along_is_for_its_own_window_alone(service):
+    one, other = service.go_to_github(), service.go_to_github("other-team", "else")
+    for back, fleet, account in ((other, "other-team", "else"), (one, FLEET, "Acme")):
+        page = service.come_back(back)
+        assert page.text == page_with(token_in(page.text), "github", account)
+        service.ask(token_in(page.text), "look")  # nothing begins with that
+        assert len(service.made) in (2, 3) and service.ask(token_in(page.text), again=False).status_code == 200
+        assert service.made[-1].row["fleet"] == fleet
+    # Neither does it stand for a pass or a token, nor one of these for it.
+    back, value, (token, process) = service.go_to_github(), service.a_pass(), service.begin()
+    assert _is_closed(service.send(back)) and service.ask(back).status_code == 403
+    assert _is_closed(service.come_back(value)) and _is_closed(service.come_back(token)) and len(process.asked) == 1
+
+
+def test_a_page_can_be_at_github_for_an_hour(service):
+    early, late = service.go_to_github(), service.go_to_github()  # a second try ends none from before
+    service.clock[0] += 3599.9
+    assert service.come_back(early).status_code == 200
+    service.clock[0] += 0.1
+    assert _is_closed(service.come_back(late))
+
+
+@pytest.mark.parametrize("change", ["the same person", "another person", "someone else asks", "the service stops"])
+def test_the_way_back_ends_with_the_owner_or_the_link_that_it_was_for(service, change):
+    back, begun = service.go_to_github(), len(service.made)
+    if change == "the service stops":
+        service.windows.stop()
+    elif change == "someone else asks":
+        service.person[0] = NEXT_OWNER
+    else:
+        service.person[0] = change_connection(service.store, change).reader.principal
+    assert _is_closed(service.come_back(back)) and len(service.made) == begun
+
+
+@pytest.mark.parametrize("asked", [
+    {"step": "open"}, {"step": "open", "again": 0}, {"step": "go", "account": "acme", "workflows": False},
+    {"step": "go", "account": "acme", "workflows": 1, "kind": None},
+    {"step": "go", "account": None, "workflows": True, "kind": None},
+    {"step": "go", "account": "acme", "workflows": True, "kind": ["person"]}, {"step": "made", "code": "x"},
+    {"step": "made", "code": None, "account": "acme"}, {"step": "keep", "number": 1}, {"step": "enter", "values": {}, "shown": []},
+    {"step": "away"}, {"step": "away", "account": 1}, {"step": "away", "account": ""}, {"step": "away", "account": 'x" y'},
+    {"step": "away", "account": "a" * 101}, {"step": "away", "account": "acme\n"}], ids=str)
+def test_what_is_no_step_of_the_window_for_github_is_refused(service, asked):
+    token, process = service.link()
+    assert service.ask(token, content=json.dumps(asked).encode()).status_code == 400
+    assert len(process.asked) == 1 and service.windows._away == {}
+
+
+def test_nobody_waits_for_a_page_that_is_at_github(service):
+    """Its process is not among those at work. When there are too many on its way back, the page has the code still."""
+    back, held = service.go_to_github(), [service.begin(bot=bot) for bot in ("a", "b", "c")]
+    token = token_in(service.come_back(back).text)
+    made = {"code": "made-up-code", "account": "Acme"}
+    assert service.ask(token, "made", **made).json() == {"state": "busy"}
+    service.ask(held[0][0], "end")
+    assert service.ask(token, "made", **made).json()["state"] == "started" and service.made[-1].asked == [{"step": "made", **made}]
 
 
 # --- its processes ------------------------------------------------------------------------------
@@ -471,9 +618,10 @@ def test_a_step_that_was_on_its_way_when_the_window_ended_starts_nothing(service
         newer = service.open()
     else:
         windows.stop()
-    with pytest.raises(AccessDenied):
-        windows.ask(window, "open", {})
-    assert service.made == [] and windows._processes == {}
+    for late in (lambda: windows.ask(window, "open", {}), lambda: windows.away(window, "acme")):
+        with pytest.raises(AccessDenied):
+            late()
+    assert service.made == [] and windows._processes == windows._away == {}
     if newer:
         assert service.ask(newer).json()["state"] == "started"
 
@@ -485,19 +633,19 @@ def test_no_request_holds_up_the_others_while_a_process_starts(service, monkeypa
     def watched(name: str):
         method = getattr(service.windows, name)
 
-        def call(*given):
+        def call(*given, **more):
             try:
                 asyncio.get_running_loop()
                 on_the_loop[name] = True
             except RuntimeError:
                 on_the_loop.setdefault(name, False)
-            return method(*given)
+            return method(*given, **more)
         return call
 
-    names = ("new_pass", "open", "of", "ask", "end")
+    names = ("new_pass", "open", "of", "ask", "end", "away")
     for name in names:
         monkeypatch.setattr(service.windows, name, watched(name))
-    service.ask(service.begin()[0], "end")
+    service.come_back(service.go_to_github())
     assert on_the_loop == dict.fromkeys(names, False)
     del on_the_loop["end"]
     token, _process = service.begin()
@@ -506,16 +654,18 @@ def test_no_request_holds_up_the_others_while_a_process_starts(service, monkeypa
 
 
 def test_the_service_itself_keeps_no_pass_and_no_token(service):
-    value, (token, _process) = service.a_pass(bot="writer"), service.begin()
-    kept = repr((service.windows._passes, service.windows._windows, service.windows._processes))
-    assert len(service.windows._passes) == len(service.windows._windows) == 1
-    assert value not in kept and token not in kept
+    value, back, (token, _process) = service.a_pass(bot="writer"), service.go_to_github(), service.begin()
+    windows = service.windows
+    kept = repr((windows._passes, windows._away, windows._windows, windows._processes))
+    assert len(windows._passes) == len(windows._away) == len(windows._windows) == 1
+    assert [one for one in (value, back, token) if one in kept] == []
 
 
 def test_the_service_ends_them_all_when_it_stops(service):
     with service.client:
-        value, (token, process) = service.a_pass(bot="writer"), service.begin()
-    assert process.end_as == ["stop"] and service.windows._passes == service.windows._windows == {}
+        value, _back, (token, process) = service.a_pass(bot="writer"), service.go_to_github(), service.begin()
+    assert process.end_as == ["stop"]
+    assert service.windows._passes == service.windows._windows == service.windows._away == {}
     assert service.windows.open(service.windows.new_pass(Row(**ROW), service.connected.binding), service.connected.binding) is None
     assert service.ask(token).status_code == 503 and service.send(value).status_code == 503
 
@@ -614,6 +764,22 @@ def test_every_answer_of_the_window_has_the_same_strict_headers(service):
     assert {name: value for name, value in key_page.HEADERS.items() if name != "Content-Security-Policy"} == {
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
+
+
+def test_the_page_for_github_alone_may_send_a_form_there_and_says_no_more_than_where_it_comes_from(service):
+    first = service.send(service.ask_for_a_pass(LINK).json()["pass"])
+    back = service.ask(token_in(first.text), "away", account="acme").json()["back"]
+    after = service.come_back(back)
+    for page in (first, after):
+        assert page.status_code == 200 and page.headers["referrer-policy"] == "strict-origin"
+        assert page.headers["content-security-policy"] == key_page.HEADERS["Content-Security-Policy"].replace(
+            "form-action 'none'", "form-action https://github.com")
+        assert {name: page.headers[name] for name in key_page.HEADERS if name[:3] not in ("Ref", "Con")} == {
+            name: value for name, value in key_page.HEADERS.items() if name[:3] not in ("Ref", "Con")}
+        assert {"set-cookie", "location", "access-control-allow-origin"}.isdisjoint(page.headers)
+    # Not one that opens nothing, nor what a page asks for, nor a page for a key.
+    for other in (service.come_back(back), service.ask(token_in(after.text), again=False), service.send(service.a_pass())):
+        assert {name: other.headers.get(name) for name in key_page.HEADERS} == key_page.HEADERS
 
 
 def test_an_installed_copy_has_every_file_of_the_page():

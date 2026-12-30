@@ -80,7 +80,7 @@ def _look(case):
 
 def _bots(case):
     """The second half of the look alone, without the render."""
-    return nothing_to_do._bots(directory.published_directory(case.root))
+    return next((why for _bot, why in nothing_to_do.behind(directory.published_directory(case.root))), None)
 
 
 def _apply(case, target=None):

@@ -1,4 +1,5 @@
-"""`connector link github --existing`: give a team the GitHub App that somebody made for it (#3403).
+"""`connector link github --existing`: give a team the GitHub App that somebody made for it (#3403). Without ``--existing`` a
+window makes one (``connector_link_window``).
 
 It asks for the App's number and its key file. GitHub says the rest (``github_app``), one yes saves it (``github_link``), and
 the terminal, the save and the restarts are those of `connector keys set`. Enter keeps what is saved already, so the same
@@ -27,8 +28,9 @@ def link(args) -> CommandOutput:
     from ..github_link import begin_link
 
     if not args.existing:
-        raise CommandFailure("invalid_argument", "this command can't make an App at GitHub yet; nothing was changed", hint=(
-            "make one by documentation/runbooks/github-app-setup.md, then run it again with --existing"))
+        from .connector_link_window import link_in_a_window
+
+        return link_in_a_window(args)
     return at_a_terminal(args, begin_link, _link, again="run the command again to see how the App stands")
 
 
