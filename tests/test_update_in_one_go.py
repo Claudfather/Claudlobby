@@ -376,6 +376,20 @@ def test_a_start_that_was_cut_off_is_made_once_more_for_each_unit(computer, whic
     computer.is_back()
 
 
+def test_one_unit_whose_record_changed_does_not_hold_up_the_others(computer):
+    computer.stop()
+    computer.calls()
+    wrong, *others = JOBS
+    computer.record["scope"][wrong] = "0" * 64
+    services.restore_together(computer, list(JOBS), computer.adapter, SNAPSHOT)
+    assert not computer.calls("unmask", "start") and not any(computer.record["consumers"][key].get("restore") for key in JOBS)
+    for key in others:
+        services.restore_consumer(computer, key, computer.adapter, SNAPSHOT)
+    assert {computer.record["consumers"][key]["restore"] for key in others} == {"done"}
+    with pytest.raises(services.UpdateError, match="differs from frozen scope"):
+        services.restore_consumer(computer, wrong, computer.adapter, SNAPSHOT)
+
+
 @pytest.mark.parametrize("cut", ["before", "after"])
 def test_a_release_that_was_cut_off_leaves_no_hold(computer, cut):
     computer.stop()

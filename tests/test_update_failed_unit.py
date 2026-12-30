@@ -375,7 +375,7 @@ def watched(tmp_path, monkeypatch):
         rows = [bot(name, **row) for name in NAMES]
         rows += [unit(key, team=key.split(".")[2]) for key in JOBS]
         path.write_text(json.dumps({"phase": "restore", "config_committed": True, "candidate_config": {"fleets": {}},
-                                    "target": "a" * 40,
+                                    "target": "a" * 40, "scope": {},
                                     "request_id": REQUEST, "consumers": dict(rows), "runner_progress": AT_WORK}))
         store = SimpleNamespace(load=lambda: json.loads(path.read_text()))
         try:

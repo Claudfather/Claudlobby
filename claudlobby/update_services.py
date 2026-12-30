@@ -1362,16 +1362,16 @@ def _publish(row, declaration, candidate, parked):
 def restore_together(store, keys, adapter, snapshot):
     """Put these timers back, or the services that they start, in one go on Linux, each as ``restore_consumer`` does it.
     A unit that is not seen back keeps its own turn there, which decides and says why. So does every unit left when a step
-    for all of them fails."""
+    for all of them fails, and every one when one of them is not as it was frozen."""
     store._assert_locked()
     record = store.load()
     rows = {key: record["consumers"][key]["intent"] for key in keys if record["consumers"][key].get("restore") is None}
-    chosen = [(key, *_frozen(record, key)) for key, row in rows.items() if row.get("switch") != "off" and _in_one_go(row)]
-    if len(chosen) > 1:
-        try:
+    try:
+        chosen = [(key, *_frozen(record, key)) for key, row in rows.items() if row.get("switch") != "off" and _in_one_go(row)]
+        if len(chosen) > 1:
             _restore_together(store, record, chosen, adapter, snapshot)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            pass
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
 
 
 @dataclass
