@@ -392,9 +392,9 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
             for bot, paths in copies.items():
                 try:
                     bot_dir = selected.paths.bot_runtime(bot)
-                    stopped = stop_record.read_stop(bot_dir) is not None
-                    ended = {path: f"{bot} was stopped" if stopped else "its time was up"
-                             for path in paths if stopped or now() >= items[path]["until"]}
+                    left = (f"{bot} isn't on the team any more" if bot not in selected.fleet.bots else
+                            f"{bot} was stopped" if stop_record.read_stop(bot_dir) is not None else None)
+                    ended = {path: left or "its time was up" for path in paths if left or now() >= items[path]["until"]}
                     for path in paths:
                         if path not in ended and path not in asked:
                             asked.add(path)
