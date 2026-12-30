@@ -151,7 +151,7 @@ The note is for one session. It is over at its end, when somebody takes it away 
 
 It does not hold everything back:
 
-- **A host update restarts the bot**, as every other one, and the note is over then.
+- **A host update restarts the bot**, as every other one, and the note is over then. `update` and `host update apply` [name each such note](fleet-update-lifecycle.md#notes-an-update-ends) before any bot is stopped.
 - **A stop of the whole team on the website stops it too,** and takes the note away.
 - **Alerts go on.** When its session is gone or its service is down, the alert says that the bot is left alone and until when.
 - **Messages still reach the bot,** and Claude Code still compacts a full conversation by itself.
