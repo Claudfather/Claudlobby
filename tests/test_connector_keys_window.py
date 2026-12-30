@@ -141,8 +141,12 @@ class Page:
         connection.close()
         return said
 
-    def let_in(self) -> None:
+    def opens(self) -> None:
+        """The program in place of ``open`` makes its file first and writes the address after that: wait for the address."""
         self.until(lambda: self._opened.exists() and self.address, "that a browser opens")
+
+    def let_in(self) -> None:
+        self.opens()
         status, said = self.ask(OPEN_PATH, {"code": self.code})
         assert status == 200 and json.loads(said)["state"] == "open"
         self.token = json.loads(said)["token"]
@@ -242,7 +246,7 @@ def test_a_key_goes_from_the_browser_to_the_file_and_stands_nowhere_else(crew, w
     (tmp_path / "update").touch()  # with which the stand-in for the service's proof refuses each step
 
     def person(page: Page) -> None:
-        page.until(window.opened.exists, "that a browser opens")
+        page.opens()
         assert [page.ask(path)[0] for path in (OPEN_PATH, "/key/window.js", "/key/window.css")] == [200] * 3
         assert page.saves(NEW_KEY, fake)["state"] == "saved"
         assert next(one for one in page.seen if one["state"] == "ready")["key"] == KEY
@@ -436,7 +440,7 @@ def test_no_address_for_it_is_said(window, stand_in, monkeypatch):
 
 
 def _up_to(where: str, page: Page) -> None:
-    page.until(lambda: page._opened.exists() and page.address, "that a browser opens")
+    page.opens()
     if where != "the code":
         page.let_in()
         page.go("open")
