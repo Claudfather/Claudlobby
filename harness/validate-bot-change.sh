@@ -761,10 +761,10 @@ _rb_prompt_as_written() {  # <pane>: the session shows the prompt as it was writ
 }
 val_scenario "validate-bot-change: fresh native startup"
 mkdir -p "$RB_DIR/data"
-for _m997 in .held .unknown .limit; do printf '1700000000\n' > "$RB_DIR/data/$_m997"; done
+for _m997 in .held .unknown .menu .limit; do printf '1700000000\n' > "$RB_DIR/data/$_m997"; done
 pane_fresh="$(_run_startbot fresh)"
-[ ! -e "$RB_DIR/data/.held" ] && [ ! -e "$RB_DIR/data/.unknown" ] && [ -e "$RB_DIR/data/.limit" ] && r=yes || r=no
-harness_check "#997 start-bot.sh starts a session without the last one's pane markers (.held, .unknown), keeping .limit" "$r"
+[ ! -e "$RB_DIR/data/.held" ] && [ ! -e "$RB_DIR/data/.unknown" ] && [ ! -e "$RB_DIR/data/.menu" ] && [ -e "$RB_DIR/data/.limit" ] && r=yes || r=no
+harness_check "#997 start-bot.sh starts a session without the last one's pane markers (.held, .unknown, .menu), keeping .limit" "$r"
 rm -f "$RB_DIR/data/.limit"
 printf '%s' "$pane_fresh" | grep -q 'ZZZ_STARTUPMARK' && r=yes || r=no
 harness_check "fresh native session receives the authored STARTUP_PROMPT" "$r"

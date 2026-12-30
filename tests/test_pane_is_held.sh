@@ -141,6 +141,32 @@ for loc in "" C; do
 done
 PREDICATE=pane_is_menu check "empty pane (no menu)" 1 ""
 
+
+echo "=== pane_menu_waits: a numbered menu or question waits, so a person is told ==="
+# It asks more than pane_is_menu: a neighbouring number, and no input box closing below the last option.
+rule='────────────────────────────────────────'
+for loc in "" C; do
+    for f in "$FIXTURE_DIR"/*.txt; do
+        f=$(basename "$f" .txt)
+        case "$f" in
+            menu-option|usage-limit-menu|compact-question-menu) want=0 ;;
+            *) want=1 ;;
+        esac
+        PREDICATE=pane_menu_waits check "$f, whole frame" "$want" "$(cat "$FIXTURE_DIR/$f.txt")" "$loc"
+    done
+    PREDICATE=pane_menu_waits check "the last option under the pointer (yes)" 0 \
+        "$(printf ' Do you want to proceed?\n   1. Yes\n ❯ 2. No\n\n Esc to cancel · Tab to amend\n')" "$loc"
+    PREDICATE=pane_menu_waits check "a rule between two options (yes)" 0 \
+        "$(printf ' Which one?\n\n  1. One\n     first\n  2. Two\n%s\n❯ 3. Chat about this\n\nEnter to select · Esc to cancel\n' "$rule")" "$loc"
+    PREDICATE=pane_menu_waits check "typed text that begins like an option (no)" 1 \
+        "$(printf '● Done.\n\n%s\n❯ 1. Fix the page 2. Test it\n%s\n  ⏵⏵ auto mode on\n' "$rule" "$rule")" "$loc"
+    PREDICATE=pane_menu_waits check "a typed list (no)" 1 \
+        "$(printf '● Done.\n\n%s\n❯ 1. Fix the page\n  2. Test it\n%s\n  ⏵⏵ auto mode on\n' "$rule" "$rule")" "$loc"
+    PREDICATE=pane_menu_waits check "a sent list above an empty box (no)" 1 \
+        "$(printf '❯ 1. Fix the page\n  2. Test it\n\n● Reading.\n\n%s\n❯ \n%s\n' "$rule" "$rule")" "$loc"
+done
+PREDICATE=pane_menu_waits check "empty pane" 1 ""
+
 echo ""
 echo "=== $passed/$total passed, $failed failed ==="
 
