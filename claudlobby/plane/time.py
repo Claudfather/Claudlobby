@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+import re
 import sqlite3
 
 
@@ -21,6 +22,24 @@ def instant_key(value: object) -> str | None:
             return None
         return at.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     except (ValueError, OverflowError):
+        return None
+
+
+#: What `--since` on a list takes, said without the value that was typed (#4230).
+SINCE_FORMS = ("--since needs a time with its zone, such as 2026-12-23T00:00:00+01:00, or a number of minutes, "
+               "hours or days such as 30m, 24h or 7d")
+_BACK = re.compile(r"([1-9][0-9]{0,5})([mhd])")
+_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+
+
+def moment_back(value: object) -> datetime | None:
+    """The moment that ``30m``, ``24h`` or ``7d`` names, counted back from now; None for anything else."""
+    found = _BACK.fullmatch(value) if isinstance(value, str) else None
+    if found is None:
+        return None
+    try:
+        return datetime.now(timezone.utc) - timedelta(**{_UNITS[found[2]]: int(found[1])})
+    except OverflowError:
         return None
 
 

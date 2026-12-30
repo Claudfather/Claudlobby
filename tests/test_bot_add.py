@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -71,6 +72,14 @@ def test_the_command_shows_every_setting_then_starts_that_plan(tmp_path, monkeyp
     started = _command(case, tmp_path, monkeypatch, start=plan.data["review"])
     assert started.lines[-1] == "Started. Follow it with host update status."
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 4
+
+
+def test_the_lines_shown_for_a_missing_file_make_a_bot(tmp_path, monkeypatch):
+    from claudlobby.commands._setup_parsers import BOT_FILE
+    case = _in_use(tmp_path, monkeypatch)
+    lines = re.findall("`([^`]+)`", BOT_FILE)
+    plan = bot_add.plan_bot(case.package(case.target), "web-app", "\n".join(lines).encode())
+    assert (plan["bot"], plan["lead"]) == ("designer", "lead") and len(lines) == 3
 
 
 def test_bot_create_sends_a_running_team_to_bot_add(tmp_path, monkeypatch):

@@ -4,7 +4,8 @@ The library's own titles and descriptions are written for bots and builders, and
 have none, so the workspace reads these lines instead: one sentence each, no code, no paths. They
 cover the parts the starter team a computer starts (``examples/teams/project-team``) is equipped with,
 those of today's typed guide's (``examples/teams/local-project``) and those of the other ready-made
-teams (``tests/test_ready_made_teams.py``).
+teams (``tests/test_ready_made_teams.py``). ``claudlobby library list`` prints a job's line behind its
+name, so the jobs for a team written by hand have theirs here too (``tests/test_library_commands.py``).
 A part with no line here is named in title case and counted with the team's routines.
 
 The team-level lines (``CAN`` and ``ASKS_FIRST``) each name the rule they rest on. The read shows
@@ -67,6 +68,20 @@ PARTS = {
     ("expertise", "solo-project"): ("Knows how to work on your project alone and ask for your OK.", None),
     ("expertise", "chief-of-staff"): ("Plans your day, sorts what you paste and drafts what you need to write. You send it.", "knows"),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
+    # Jobs for a team written by hand: no ready-made team has one of them.
+    ("expertise", "advertising"): ("Writes ads, plans tests for them and reads the results. Every change to a campaign needs your OK.", "knows"),
+    ("expertise", "business-operations"): ("Watches orders and suppliers, makes small catalog edits and sums up each day.", "knows"),
+    ("expertise", "code-review"): ("Checks each change and gives a verdict. It commits no code and merges nothing.", "knows"),
+    ("expertise", "content-marketing"): ("Drafts emails and social posts in your brand's voice for you to review.", "knows"),
+    ("expertise", "copywriting"): ("Drafts product pages, headlines and other page text for you to review.", "knows"),
+    ("expertise", "customer-service"): ("Drafts replies to customers, and sends one only after your OK.", "knows"),
+    ("expertise", "data-engineering"): ("Builds and tests the models in your data warehouse, and traces wrong numbers to their cause.", "knows"),
+    ("expertise", "frontend-design"): ("Builds and changes how your pages look, and shows each change before and after.", "knows"),
+    ("expertise", "performance-engineering"): ("Finds what is slow, makes it faster and measures the difference.", "knows"),
+    ("expertise", "pipeline-engineering"): ("Builds the steps that bring data in, and finds out why one failed.", "knows"),
+    ("expertise", "product-strategy"): ("Works on how people find your product and why they pay: launches, pages and prices.", "knows"),
+    ("expertise", "seo"): ("Checks how search engines read your pages, and what people search for.", "knows"),
+    ("expertise", "software-engineering"): ("Builds features and fixes faults on its own branch, and runs the tests before it hands over.", "knows"),
     ("skills", "dispatch"): ("Hands work to the other bots, and follows it up.", "can"),
     ("skills", "fleet-status"): ("Checks how each bot on the team is doing.", None),
     ("skills", "fleet-ops"): ("Follows the team's shared operating guide.", None),

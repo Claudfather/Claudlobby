@@ -304,6 +304,9 @@ class ResultArgumentParser(argparse.ArgumentParser):
     argparse's own sentence can repeat what was typed, and its words differ between Python versions, so it is never
     read. Each step that can refuse a line notes beforehand what would be wrong, and `error` puts that into words."""
 
+    #: What to do next, by reason, where a command knows more than its help page. Fixed words: nothing typed goes in.
+    hints: dict[str, str] = {}
+
     def parse_args(self, args=None, namespace=None):
         tokens = list(sys.argv[1:] if args is None else args)
         reset = _invocation.set(_Reading(self, tokens))
@@ -411,6 +414,6 @@ class ResultArgumentParser(argparse.ArgumentParser):
         reason = message if isinstance(message, _Reason) else self._reason(reading, words, stray)
         result = CommandResult(False, command, None, None, {}, CommandError(
             "invalid_argument", f"invalid argument: {reason}",
-            hint=f"inspect claudlobby {' '.join(words)} --help"))
+            hint=self.hints.get(reason, f"inspect claudlobby {' '.join(words)} --help")))
         emit(result, json_output=json_output)
         self.exit(2)

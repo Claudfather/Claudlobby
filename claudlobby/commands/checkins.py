@@ -85,7 +85,7 @@ def _join_dispatches(conn, fleet: str, refs: list[str]) -> dict[str, list[dict]]
 def _since(text: str) -> datetime:
     """Check-in `--since`: 24h, 7d, 30m, or an ISO instant.
 
-    Fleet report listing has its own RFC3339-with-offset contract.
+    Fleet report listing reads its own: a time with its zone, or 30m, 24h or 7d.
     """
     raw = (text or "").strip()
     now = datetime.now(timezone.utc)
