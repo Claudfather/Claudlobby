@@ -2891,6 +2891,22 @@ def _limits(monkeypatch):
     return seen
 
 
+def test_checkout_and_update_use_the_original_git_objects(update, monkeypatch):
+    installation, before, _, _ = update
+    monkeypatch.setenv("GIT_NO_REPLACE_OBJECTS", "0")
+    started = []
+    launch = subprocess.Popen
+
+    def observe(*args, **kwargs):
+        started.append(kwargs["env"]["GIT_NO_REPLACE_OBJECTS"])
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    assert installation.preflight() == git_update._head(installation) == before
+    assert git_update._git(installation, "rev-parse", "HEAD").stdout.decode().strip() == before
+    assert set(started) == {"1"}
+
+
 def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
     """#3529: a slow computer is not a broken checkout. Every Git command shares one set of flags."""
     from claudlobby import git_update as updater

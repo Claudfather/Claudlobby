@@ -323,6 +323,8 @@ def _git_command(installation):
             env = policy._managed_environment(profile)
     except policy.InstallationError as exc:
         raise UpdateError(str(exc)) from None
+    # Before cutover the standalone worker can still be using the previous launcher's Git flags.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     command = ["git", *policy._GIT_FLAGS] if profile is None else [str(profile.git), *policy._managed_git_flags()]
     return [*command, "-C", str(installation.source)], env
 
