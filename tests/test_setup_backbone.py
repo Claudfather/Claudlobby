@@ -318,7 +318,7 @@ def test_reconcile_leaves_orphan_sessions_for_public_adoption(h, flags):
     assert "claudlobby " not in h.stub_log()
 
 
-def test_a_bot_without_a_folder_is_skipped_with_what_helps(self, h):
+def test_a_bot_without_a_folder_is_skipped_with_what_helps(h):
     h.use_real_reconcile()
     f = h.fleet("f1", bots=("o1",))
     h.tmux_healthy.write_text("o1\n")
