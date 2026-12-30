@@ -183,6 +183,8 @@ def verify_closed_worker(store, rec, request, target, adapter):
     require(
         closed.get("stands") == rec["request_id"] and closed.get("target") == target
         and closed.get("update_intent") == "software" and closed.get("first_worker") == rec["updater_job"]
+        and type(closed.get("first_attempt")) is int
+        and rec.get("first_worker_refusal") == {"request_id": request, "attempt": closed["first_attempt"]}
         and (closed.get("refused") or closed.get("by_itself")) and u._can_verify_completion(rec),
         "No matching first-upgrade refusal for this installation and release",
     )

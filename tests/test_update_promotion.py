@@ -721,11 +721,16 @@ def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch
     previous = read_update(case.installation)
     assert previous["restart_notice"]["on"] is False
     target = case.add_target()
-    with pytest.raises(UpdateError, match="canary approval"):
-        git_update.apply_or_continue(case.installation, target=target, update_intent="software")
-    held = read_update(case.installation)
-    _review(directory, held, effects=held["review_effects"])
-    git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])
+
+    def dispatch():
+        with pytest.raises(UpdateError, match="canary approval"):
+            git_update.apply_or_continue(case.installation, target=target, update_intent="software")
+        pending = read_update(case.installation)
+        _review(directory, pending, effects=pending["review_effects"])
+        git_update.apply_or_continue(case.installation, expected_request_id=pending["request_id"])
+        return pending
+
+    held = dispatch()
     monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", held["before"])
 
     def withdraw(*args):
@@ -735,6 +740,12 @@ def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch
     with monkeypatch.context() as patch:
         patch.setattr(update_operation, "_at_work", withdraw)
         if interrupted:
+            # The same unit and target can have an older, normally closed refusal.
+            earlier = held["request_id"]
+            git_update._run_native_update(case.installation)
+            held = dispatch()
+            assert held["request_id"] != earlier
+
             def lost(store, request_id):
                 assert request_id == held["request_id"] and not Path(held["candidate_source"]).exists()
                 raise KeyboardInterrupt
@@ -753,6 +764,13 @@ def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch
             verify = script["verify_closed_worker"]
             with pytest.raises(ValueError, match="refusal"):
                 verify(store, restored, previous["request_id"], target, case.native)
+            with pytest.raises(ValueError, match="refusal"):
+                verify(store, restored, earlier, target, case.native)
+            binding = restored["first_worker_refusal"]
+            wrong_attempt = dict(binding, attempt=binding["attempt"] + 1)
+            with pytest.raises(ValueError, match="refusal"):
+                verify(store, dict(restored, first_worker_refusal=wrong_attempt), held["request_id"], target, case.native)
+            assert store.load() == restored
             case.job_state = "running"
             with pytest.raises(ValueError):
                 verify(store, restored, held["request_id"], target, case.native)

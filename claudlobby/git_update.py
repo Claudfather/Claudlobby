@@ -3759,6 +3759,7 @@ def _check_predecessor(store, record):
     if (not previous or _pending(previous) or previous["request_id"] == record["request_id"]
             or previous.get("retired_basis", previous.get("publication_basis")) != record["publication_basis"]):
         raise UpdateError("cannot verify the previous publication; keep this request for inspection")
+    return previous
 
 
 def _put_back_replaced(store, request_id):
@@ -3766,7 +3767,14 @@ def _put_back_replaced(store, request_id):
     kept, standing = replaced_record(store, request_id), store.state / "update.json"
     current = store.load()
     if current.get("update_intent"):
-        _check_predecessor(store, current)
+        previous = _check_predecessor(store, current)
+        if (_first_upgrade_candidate_stage(current, "retire-render") and untouched_update(current)
+                and current["job_dispatch"]["state"] in {"entered", "finished"}):
+            # The unit is shared. Restore the predecessor and the identity of the
+            # last worker together, even if the process dies during this close.
+            previous["first_worker_refusal"] = {"request_id": request_id, "attempt": current["job_dispatch"]["attempt"]}
+            previous.pop("completion_verified", None)
+            _write(kept, json.dumps(previous, sort_keys=True).encode())
     if kept.is_file() and kept.read_bytes() != b"null":
         os.replace(kept, standing)
     else:
@@ -4020,7 +4028,8 @@ def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(),
         "request_id": record["request_id"], "target": record["target"],
         "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
         "by_itself": by_itself, "down": list(down), "refused": refused,
-        **({"first_worker": record["updater_job"]} if first_worker else {}),
+        **({"first_worker": record["updater_job"], "first_attempt": record["job_dispatch"]["attempt"]}
+           if first_worker else {}),
         **({"update_intent": record["update_intent"]} if record.get("update_intent") else {}),
         **({"edit": True, "busy": (record.get("waited_out") or {}).get("busy", [])} if edits else
            {"stands": stands and stands["request_id"]})}, sort_keys=True).encode())
