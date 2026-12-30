@@ -29,6 +29,8 @@ From a local operator shell, the stable launcher (`INSTALL/bin/claudlobby`) sele
 
 A separate clean checkout of that exact release supplies the reader the old updater lacks. Set `RELEASE` to the checkout and `FIRST` to the reviewed full commit. The first call checks the publication and may fetch Git objects. The second starts the managed update.
 
+**Check the first preview for a retention change.** Where scheduled cleanup previously kept system events, this release can start deleting `tool_call` and `wip_uncommitted` events after 30 days. Other events and the ledger stay. Only an existing backlog triggers a one-time checked copy. If the preview reports this change, `--apply` stops before replacing the updater. Keep the current version to retain the old policy. To accept the change for this installation and release, add `--accept-30-day-event-retention` to the initial apply command. On hosts with canary review, check `publication_basis.event_retention_change` with the other approved effects. A new request requires fresh consent. The option belongs only to this first installer.
+
 ```bash
 "$INSTALL/env/bin/python" -IB "$RELEASE/bin/first-upgrade.py" "$INSTALL" "$FIRST"
 "$INSTALL/env/bin/python" -IB "$RELEASE/bin/first-upgrade.py" "$INSTALL" "$FIRST" --apply

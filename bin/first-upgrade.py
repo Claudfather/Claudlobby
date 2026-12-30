@@ -35,6 +35,23 @@ def changed_resources(directory, entries, git):
             yield str(file), {"sha256": node["sha256"], "commit": git["commit"]}
 
 
+def retention_change(job, switches):
+    # The job fields stayed the same when the separate event opt-in was removed.
+    if (job.get("enroll") is False or switches.get("PLANE_PRUNE_ENABLED") == "0"
+            or switches.get("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED") == "1"):
+        return None
+    require(job["script"] == "$CLAUDLOBBY_NATIVE_DIR/plane-prune.sh", "Cannot verify custom retention policy")
+    return ("Scheduled cleanup will start deleting tool_call and wip_uncommitted events after 30 days. "
+            "Only an existing backlog triggers a one-time checked copy. Other events and the ledger stay.")
+
+
+def review_retention(basis, args):
+    if change := basis["event_retention_change"]:
+        print(change, flush=True)
+        require(not args.apply or args.accept_30_day_event_retention,
+                "Keep the current installation. Only add --accept-30-day-event-retention if you approve this change.")
+
+
 def original(store, rec, current, package):
     from claudlobby import config, config_evidence as evidence, config_staging as staging
     from claudlobby.active_config import context_from_plan, snapshot_from_plan
@@ -146,6 +163,7 @@ def original(store, rec, current, package):
         restart_notice=False,
         request_id=rec["request_id"],
         host_defaults=times,
+        event_retention_change=retention_change(host_jobs["plane-prune"], prior.effects["switches"]["host"]),
         resources=resources,
         account_settings=evidence.account_settings_digest(prior, package),
     )
@@ -200,10 +218,12 @@ def verify_closed_worker(store, rec, request, target, adapter):
 
 
 def main():
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument("installation", type=Path)
     p.add_argument("target")
     p.add_argument("--apply", action="store_true")
+    p.add_argument("--accept-30-day-event-retention", action="store_true",
+                   help="accept the disclosed event cleanup change for this first upgrade")
     p.add_argument("--resume", metavar="REQUEST", help="resume preparation or verify a closed first-upgrade worker")
     args = p.parse_args()
     if not sys.flags.isolated or not sys.dont_write_bytecode or sys.platform != "linux":
@@ -295,8 +315,9 @@ def main():
                 published_review=basis,
                 update_intent="software",
             )
+            review_retention(basis, args)
             print(
-                "Verified published settings, schedules, source and previous worker. Dispatch approval is checked at apply.",
+                "Verified published team settings, schedules, source and previous worker. Dispatch approval is checked at apply.",
                 "Published resources restored:",
                 len(basis["resources"]),
                 flush=True,

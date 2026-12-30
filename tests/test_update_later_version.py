@@ -195,6 +195,30 @@ def test_apply_after_a_changed_default_leaves_local_edits_for_review(case, monke
     assert local.read_bytes() == edit and all(path.read_bytes() == content for path, content in files.items())
 
 
+def test_first_upgrade_must_disclose_and_bind_new_scheduled_event_deletion(capsys):
+    script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))
+    change, review = script["retention_change"], script["review_retention"]
+    job = {"script": "$CLAUDLOBBY_NATIVE_DIR/plane-prune.sh"}
+    basis = {"event_retention_change": change(job, {})}
+    args = SimpleNamespace(apply=False, accept_30_day_event_retention=False)
+    review(basis, args)
+    notice = capsys.readouterr().out
+    assert "tool_call and wip_uncommitted" in notice and "30 days" in notice and "backlog" in notice
+    args.apply = True
+    with pytest.raises(ValueError, match="--accept-30-day-event-retention"):
+        review(basis, args)
+    args.accept_30_day_event_retention = True
+    review(basis, args)
+    record = dict(update_intent="software", publication_basis=basis, source_receipt={}, service_order=[])
+    effects = updater._review_effects(record, "render", {})
+    assert updater._review_effects(dict(record, publication_basis={}), "render", {}) != effects
+    assert change(dict(job, enroll=False), {}) is None
+    assert change(job, {"PLANE_PRUNE_ENABLED": "0"}) is None
+    assert change(job, {"PLANE_PRUNE_SYSTEM_EVENTS_ENABLED": "1"}) is None
+    with pytest.raises(ValueError, match="custom retention"):
+        change(dict(job, script=job["script"] + " --days 1"), {})
+
+
 def test_first_upgrade_refusal_does_not_recommend_the_old_apply(case, monkeypatch):
     previous, runs = read_update(case.installation), list(case.dispatches)
     monkeypatch.setattr(updater, "_FIRST_UPGRADE_PREDECESSOR", previous["target"])
