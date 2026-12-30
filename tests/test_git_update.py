@@ -4756,6 +4756,22 @@ def test_software_selection_requires_a_verified_main_line_pointer(update, tmp_pa
     assert updater._fetch_prepared_target(installation, None, tested_only=True) == commits["merge"]
 
 
+def test_first_upgrade_checks_its_own_checkout_despite_git_environment(update, tmp_path, monkeypatch):
+    import runpy
+
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))["require_release"]
+    installation, before, target, receipt = _prepared_update_remote(update, tmp_path)
+    release = Path(receipt["remote"])
+    monkeypatch.setenv("GIT_DIR", str(installation.source / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(installation.source))
+    check(release, target)
+    with pytest.raises(ValueError, match="exact clean release"):
+        check(release, before)
+    (release / "unexpected.py").write_text("# local file")
+    with pytest.raises(ValueError, match="exact clean release"):
+        check(release, target)
+
+
 def test_only_an_advanced_official_installation_can_follow_main_from_a_fixed_bootstrap(update, tmp_path, monkeypatch):
     from claudlobby import git_update as updater
 

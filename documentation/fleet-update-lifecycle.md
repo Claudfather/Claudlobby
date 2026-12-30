@@ -26,8 +26,8 @@ From a local operator shell, the stable launcher (`INSTALL/bin/claudlobby`) sele
 **First managed Linux upgrade from `5da37808`.** This is a one-use path for an official installation originally prepared at the fixed commit `73339db2`. Use it only with an explicitly approved first release and a healthy completed request. A separate clean checkout of that exact release supplies the reader the old updater lacks. Set `RELEASE` to the checkout and `FIRST` to the reviewed full commit. The first call checks the publication and may fetch Git objects. The second starts the managed update.
 
 ```bash
-"$INSTALL/env/bin/python" -IB "$RELEASE/bin/first-upgrade.py" "$INSTALL" "$RELEASE" "$FIRST"
-"$INSTALL/env/bin/python" -IB "$RELEASE/bin/first-upgrade.py" "$INSTALL" "$RELEASE" "$FIRST" --apply
+"$INSTALL/env/bin/python" -IB "$RELEASE/bin/first-upgrade.py" "$INSTALL" "$FIRST"
+"$INSTALL/env/bin/python" -IB "$RELEASE/bin/first-upgrade.py" "$INSTALL" "$FIRST" --apply
 ```
 
 If a local connector, historical input or policy cannot be verified, keep the current installation and pending files intact. Never use a named apply to get around that refusal. After an interruption, inspect the original request. Only for a prepared request with no dispatch, no worker binding and no pending review, rerun the same installer with `--apply --resume UUID`. For a dispatched request follow the recovery instructions below. If the older launcher cannot interpret that request, retain it for inspection. Retire the installer and its special pre-cutover reader once supported installations have crossed this boundary.

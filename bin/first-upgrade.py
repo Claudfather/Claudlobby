@@ -9,9 +9,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-OLD = "5da37808d4341e4f85f1c6231ce50f4e42a045cf"
 BOOT = "73339db2b2ecd442ae28a28d3027916200bc89a7"
-TIME = {"schedule", "interval", "startup_delay", "persistent", "randomized_delay"}
 
 
 def require(ok, message):
@@ -23,6 +21,7 @@ def original(store, rec, current, package):
     from claudlobby import config, config_evidence as evidence, config_staging as staging
     from claudlobby.active_config import context_from_plan, snapshot_from_plan
     from claudlobby.config_plan import _digest, path_state, read_rendered
+    from claudlobby.git_update import _FIRST_UPGRADE_PREDECESSOR
     from claudlobby.update_job import observe_restart_notice
     from claudlobby.supervision_inventory import Adapter
     import yaml
@@ -30,10 +29,10 @@ def original(store, rec, current, package):
     inst = store.installation
     prior = read_rendered(store.root, rec["config_fingerprint"])
     require(
-        prior.revision == OLD
+        prior.revision == _FIRST_UPGRADE_PREDECESSOR
         and rec["candidate_config"] == current
         and snapshot_from_plan(
-            prior, inst, OLD, identities=current["identities"], supervision=current["supervision"]
+            prior, inst, prior.revision, identities=current["identities"], supervision=current["supervision"]
         )
         == current,
         "No matching committed render",
@@ -61,14 +60,15 @@ def original(store, rec, current, package):
         "Other package defaults changed",
     )
     times = {"update-restart-notice": None}
+    timing_fields = config._HOST_JOB_TIMING_FIELDS
     for name, job in jobs.items():
         if proposed[name] != job:
             require(
-                {k: v for k, v in job.items() if k not in TIME}
-                == {k: v for k, v in proposed[name].items() if k not in TIME},
+                {k: v for k, v in job.items() if k not in timing_fields}
+                == {k: v for k, v in proposed[name].items() if k not in timing_fields},
                 "Job behavior changed",
             )
-            times[name] = {k: v for k, v in job.items() if k in TIME}
+            times[name] = {k: v for k, v in job.items() if k in timing_fields}
     policy = config.host_override_path()
     require(path_state(policy, source=True) == prior.inputs[str(policy)]["state"], "Host policy changed")
     text = policy.read_text() if policy.exists() else ""
@@ -129,7 +129,7 @@ def original(store, rec, current, package):
     proof["inputs"] = evidence._input_digest(data, package, declarations)
     evidence.compare_settings(proof, proof, require_same=True)
     return dict(
-        revision=OLD,
+        revision=prior.revision,
         publication=current["fingerprint"],
         render=prior.fingerprint,
         settings=proof,
@@ -141,25 +141,34 @@ def original(store, rec, current, package):
     )
 
 
+def require_release(source, target):
+    """Inspect the checkout that supplies this script and the imported application."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+    def git(*words):
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", source, *words], env=env
+        ).strip()
+
+    require(
+        Path(os.fsdecode(git("rev-parse", "--show-toplevel"))) == source
+        and git("rev-parse", "HEAD").decode() == target
+        and not git("status", "--porcelain", "--ignored"),
+        "Need the exact clean release checkout",
+    )
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("installation", type=Path)
-    p.add_argument("source", type=Path)
     p.add_argument("target")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--resume", metavar="REQUEST", help="resume an interrupted, undispatched preparation")
     args = p.parse_args()
     if not sys.flags.isolated or not sys.dont_write_bytecode or sys.platform != "linux":
         p.error("Use the installed Linux environment with -IB")
-    source = args.source.resolve(strict=True)
-
-    def git(*words):
-        return subprocess.check_output(["git", "--no-optional-locks", "-C", source, *words]).strip()
-
-    require(
-        git("rev-parse", "HEAD").decode() == args.target and not git("status", "--porcelain", "--ignored"),
-        "Need the exact clean release",
-    )
+    source = Path(__file__).resolve(strict=True).parents[1]
+    require_release(source, args.target)
     sys.path.insert(0, str(source))
     from claudlobby import installation, git_update as u, config_staging as staging
     from claudlobby.active_config import read_current_config
@@ -167,6 +176,7 @@ def main():
     from claudlobby.config_plan import ConfigPlanBuilder
     from claudlobby.update_entry import _render_paths
 
+    predecessor = u._FIRST_UPGRADE_PREDECESSOR
     inst = installation.read_installation(args.installation)
     os.environ["CLAUDLOBBY_INSTALLATION"] = str(inst.directory)
     require(Path(sys.executable) == inst.environment / "bin/python", "Use this installation's interpreter")
@@ -178,9 +188,9 @@ def main():
             require(
                 args.apply
                 and rec.get("update_intent") == "software"
-                and rec["before"] == OLD
+                and rec["before"] == predecessor
                 and rec["target"] == args.target
-                and u._head(inst) == OLD
+                and u._head(inst) == predecessor
                 and rec["phase"] in {"prepare", "quiesce"}
                 and not rec.get("job_dispatch")
                 and not rec.get("job_support")
@@ -192,11 +202,11 @@ def main():
             request = u._prepare_update_locked(store, expected_request_id=args.resume)
         else:
             require(
-                u.healthy_done(rec) and rec["target"] == OLD and u._head(inst) == OLD,
+                u.healthy_done(rec) and rec["target"] == predecessor and u._head(inst) == predecessor,
                 "Use the original completed installation",
             )
             auth = u._authorize_operator(store)
-            current = read_current_config(store.root, installation=inst, revision=OLD)
+            current = read_current_config(store.root, installation=inst, revision=predecessor)
             auth["publication"] = current["fingerprint"]
             u._require_previous_worker(store, rec, verify_notice=False)
             u._installed_software(store, rec, auth)
@@ -207,9 +217,9 @@ def main():
             )
             u._source_receipt(inst)
             require(u._fetch_prepared_target(inst, args.target) == args.target, "Target differs")
-            u._require_fast_forward(inst, OLD, args.target)
+            u._require_fast_forward(inst, predecessor, args.target)
             require(
-                u._lock_bytes(inst, OLD, "requirements-runtime.lock")
+                u._lock_bytes(inst, predecessor, "requirements-runtime.lock")
                 == u._lock_bytes(inst, args.target, "requirements-runtime.lock"),
                 "Dependency lock changed",
             )
@@ -217,7 +227,7 @@ def main():
                 basis = rec.get("retired_basis") or {}
                 require(
                     basis.get("publication") == current["fingerprint"]
-                    and basis.get("revision") == OLD
+                    and basis.get("revision") == predecessor
                     and basis.get("render") == rec["config_fingerprint"]
                     and basis.get("request_id") == rec["request_id"]
                     and rec["render_retirement"]["fingerprint"] == basis["render"],
@@ -239,7 +249,7 @@ def main():
                 update_intent="software",
             )
             print(
-                "Verified published settings, schedules, source, approval scope and previous worker.",
+                "Verified published settings, schedules, source and previous worker. Dispatch approval is checked at apply.",
                 "Published resources restored:",
                 len(basis["resources"]),
                 flush=True,
@@ -250,7 +260,7 @@ def main():
             store.save(rec)
             request = u._prepare_update_locked(store, target=args.target, update_intent="software")
         require(
-            request["before"] == OLD
+            request["before"] == predecessor
             and request["target"] == args.target
             and request["update_intent"] == "software",
             "Original request changed",
@@ -265,10 +275,7 @@ def main():
         )
         u._application_stage(store, "check-inputs")
         u._check_dispatch_decision(store, request)
-        require(
-            git("rev-parse", "HEAD").decode() == args.target and not git("status", "--porcelain", "--ignored"),
-            "Release checkout changed",
-        )
+        require_release(source, args.target)
         installation.install_updater(inst, interpreter=Path(auth["interpreter"]))
     outcome = u.apply_or_continue(inst, expected_request_id=request["request_id"])
     state = outcome["update"]

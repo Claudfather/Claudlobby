@@ -16,7 +16,7 @@ import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _legacy_notice_failed, _notice_incomplete, _pending_files, healthy_done, settled_update,
-                         _initialization_scope, _check_initialization_intent, _pending, _plain,
+                         _first_upgrade_candidate_stage, _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .installation import read_installation
 
@@ -568,24 +568,22 @@ def main(argv=None):
                 raise UpdateError("candidate rendering differs from prepared source")
             _candidate_revision(store, source)
             expected_python = Path(record["candidate_python"])
+        elif _first_upgrade_candidate_stage(record, args.stage):
+            if (source != store.work / ("candidate-" + record["request_id"])
+                    or record.get("candidate_source") != str(source)
+                    or _head(installation) != record["before"]):
+                raise UpdateError("upgrade differs from its bound predecessor")
+            _candidate_revision(store, source)
+            expected_python = Path(record["candidate_python"])
         else:
             # A candidate's retirement runs before its cutover, at `before`.
             before = (args.stage in {"prepare", "conversion-check", "check-inputs", "quiesce", "quiet"}
                       or args.stage == "retire-render" and record["phase"] in {"prepare", "quiesce"})
             expected = (_head(installation) if args.stage == "authorize" else
                         record["before"] if before else record["target"])
-            if (before and record["before"] == "5da37808d4341e4f85f1c6231ce50f4e42a045cf" and record.get("update_intent") == "software"
-                    and args.stage != "conversion-check"):
-                if (source != store.work / ("candidate-" + record["request_id"])
-                        or record.get("candidate_source") != str(source)
-                        or _head(installation) != expected):
-                    raise UpdateError("upgrade differs from its bound predecessor")
-                _candidate_revision(store, source)
-                expected_python = Path(record["candidate_python"])
-            else:
-                if source != installation.source or _head(installation) != expected:
-                    raise UpdateError("application stage source differs from required Git revision")
-                expected_python = installation.environment / "bin/python"
+            if source != installation.source or _head(installation) != expected:
+                raise UpdateError("application stage source differs from required Git revision")
+            expected_python = installation.environment / "bin/python"
         if Path(sys.executable).absolute() != expected_python:
             raise UpdateError("application stage interpreter differs from prepared environment")
         if args.stage in {"quiet", "publish"}:

@@ -37,6 +37,7 @@ import uuid
 PHASES = ("prepare", "quiesce", "git", "environment", "publish", "migrate", "commit", "restore", "done")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_FIRST_UPGRADE_PREDECESSOR = "5da37808d4341e4f85f1c6231ce50f4e42a045cf"
 
 
 class UpdateError(ValueError):
@@ -2390,6 +2391,14 @@ def _application_environment(installation, python):
     return clean
 
 
+def _first_upgrade_candidate_stage(record, stage):
+    """Run these stages in the candidate because the exact predecessor cannot read its render."""
+    return (record is not None and record.get("before") == _FIRST_UPGRADE_PREDECESSOR
+            and record.get("update_intent") == "software"
+            and (stage in {"prepare", "check-inputs", "quiesce", "quiet"}
+                 or stage == "retire-render" and record["phase"] in {"prepare", "quiesce"}))
+
+
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
                        mission_owner=False, require_basis=None):
     """One fixed private stage in a fresh verified application process."""
@@ -2397,10 +2406,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     if stage not in _STAGES:
         raise UpdateError("unknown application update stage")
     record = store.load()
-    # One installed predecessor has no reader for separate selected and observed bytes.
-    if record and record.get("before") == "5da37808d4341e4f85f1c6231ce50f4e42a045cf" and record.get("update_intent") == "software" and (
-            stage in {"prepare", "check-inputs", "quiesce", "quiet"}
-            or stage == "retire-render" and record["phase"] in {"prepare", "quiesce"}):
+    if _first_upgrade_candidate_stage(record, stage):
         source = _plain(store.work / ("candidate-" + record["request_id"]))
         if record.get("candidate_source") != str(source) or _head(store.installation) != record["before"]:
             raise UpdateError("upgrade needs the original installation and candidate")
@@ -2414,7 +2420,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     if require_basis:
         if stage != "retire-render":
             raise UpdateError("publication proof is captured only at retirement")
-        if record["target"] == "5da37808d4341e4f85f1c6231ce50f4e42a045cf":
+        if record["target"] == _FIRST_UPGRADE_PREDECESSOR:
             basis = record.get("retired_basis") or {}
             if (require_basis != "software" or basis.get("revision") != record["target"]
                     or basis.get("request_id") != record["request_id"]
