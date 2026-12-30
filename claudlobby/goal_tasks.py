@@ -115,12 +115,14 @@ def _requests(conn, tasks, *, root, host_uid, fleet_uid) -> dict[str, tuple[list
 
 
 def _merges(conn, root, tasks) -> dict[str, list[dict]]:
-    """What was merged for these tasks in projects that are kept on this computer."""
+    """What was merged for these tasks in projects that are kept on this computer. A record that doesn't name all
+    three of a merge is no merge that can be shown."""
+    named = ("project", "branch", "commit")
     ids, merges = {task.task_id for task in tasks}, {}
     if ids:
         for one in recorded_merges(conn, root, after=min(task.ingest_seq for task in tasks) - 1,
-                                   wanted=lambda merge: merge["task_id"] in ids):
-            merges.setdefault(one["task_id"], []).append({key: one[key] for key in ("project", "branch", "commit")})
+                                   wanted=lambda merge: merge["task_id"] in ids and {*named} <= merge.keys()):
+            merges.setdefault(one["task_id"], []).append({key: one[key] for key in named})
     return merges
 
 
