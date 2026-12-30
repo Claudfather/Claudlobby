@@ -206,7 +206,7 @@ def test_a_recorded_text_stays_on_its_own_line_with_nothing_that_acts_on_a_scree
 
 
 @pytest.mark.parametrize("left, state, ending", [
-    (400, "no_room", "## An earlier bot held this task; its history has no room here. More: claudlobby --json task show {}"),
+    (250, "no_room", "## An earlier bot held this task; its history has no room here. More: claudlobby --json task show {}"),
     (20, "no_room", None)])
 def test_long_words_of_the_lead_are_never_cut_for_it(team, left, state, ending):
     words = "w" * (cap_for("communication", "body") - left)

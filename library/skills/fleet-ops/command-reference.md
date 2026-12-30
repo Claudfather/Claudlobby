@@ -333,6 +333,13 @@ task to the engineer instead of admitting a duplicate. A completed task cannot
 be reassigned; when all tasks in a workstream have ended, it refuses new tasks
 joining it.
 
+When the task had an earlier assignment, the first delivery of the new one also
+carries the task's history, under your words and under a heading of its own: the
+title, the first request, the reason of the handoff, and the earlier reports with
+their links, the newest first. It is at most 2,000 characters long, and its last
+line counts what was left out and names the command that shows the task.
+`data.history` says how much went along; without it, none did.
+
 ## Delivering a review
 
 ```bash
