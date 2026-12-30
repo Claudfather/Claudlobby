@@ -17,10 +17,9 @@ import time
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _legacy_notice_failed, _notice_incomplete, _pending_files, healthy_done, settled_update,
                          _first_upgrade_candidate_stage, _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
+                         added_bot, closing_update, protect_declaration_links, unconsented_candidate,
+                         unfinalized_addition, unfinalized_update)
 from .installation import read_installation
-
-_WEBSITE_PREDECESSOR = "2502c6a6aef47bd8d83ff297c7b0065f3024f33f"
 
 
 def _retire_completed_render(store, adapter=None, *, require_basis=None):
@@ -186,6 +185,12 @@ def _retire_render(store, record, fingerprint, kind):
             raise UpdateError(f"{kind} render cleanup file changed")
     if not directory.exists():
         return
+    # A declaration can be relinked during review or interrupted cleanup. Even
+    # a decline or an apply without a settings proof must preserve its target.
+    from .active_config import config_absent, read_current_config
+    if not config_absent(store.root):
+        current = read_current_config(store.root, installation=store.installation)
+        protect_declaration_links(current, directory)
     if any(path.name not in {"render.json", "files"} for path in directory.iterdir()):
         raise UpdateError(f"{kind} render includes unknown scratch; retained")
     files = directory / "files"
@@ -430,13 +435,13 @@ def _render_candidate(store, record, package):
     """
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
-    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+    from .git_update import _FIRST_UPGRADE_PREDECESSOR, _WEBSITE_PREDECESSOR, _WEBSITE_RECOVERY, _website_translation
 
     # Both old coordinators retire the published render before this stage gets control.
-    if record.get("before") == _WEBSITE_PREDECESSOR and _untyped_upgrade(store, record):
-        raise UpdateError("2502c6a6 needs a reviewed first upgrade from the original publication. "
-                          "Ignore any retry advice below. Keep pending edits and recover the complete pre-update "
-                          "snapshot. Going through 08be6e86 can publish pending edits.")
+    if record.get("before") == _WEBSITE_PREDECESSOR and (
+            _untyped_upgrade(store, record) or record.get("update_intent") == "software"
+            and not _website_translation(record.get("publication_basis"))):
+        raise UpdateError(_WEBSITE_RECOVERY)
     if record.get("before") == _FIRST_UPGRADE_PREDECESSOR and _untyped_upgrade(store, record):
         raise UpdateError("The old updater retired the published settings evidence. Do not run host update continue "
                           "or apply. Keep pending edits and recover the complete pre-update snapshot before using "

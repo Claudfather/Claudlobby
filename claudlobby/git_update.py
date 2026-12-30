@@ -38,6 +38,24 @@ PHASES = ("prepare", "quiesce", "git", "environment", "publish", "migrate", "com
 _SHA = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _FIRST_UPGRADE_PREDECESSOR = "5da37808d4341e4f85f1c6231ce50f4e42a045cf"
+_WEBSITE_PREDECESSOR = "2502c6a6aef47bd8d83ff297c7b0065f3024f33f"
+_WEBSITE_RECOVERY = (
+    "2502c6a6 needs a reviewed first upgrade from the original publication. "
+    "Do not run host update continue or apply. Ignore any retry advice below. Keep pending edits and "
+    "verify the complete pre-update snapshot in isolation. After approved recovery, use only the "
+    "first-upgrade installer. Going through 08be6e86 can publish pending edits."
+)
+
+
+def _first_upgrade_source(revision):
+    return revision in (_FIRST_UPGRADE_PREDECESSOR, _WEBSITE_PREDECESSOR)
+
+
+def _website_translation(basis):
+    """Older software requests retained a package-dependent proof without inherited timings."""
+    return (isinstance(basis, dict) and basis.get("revision") == _WEBSITE_PREDECESSOR
+            and basis.get("resources") == {} and "event_retention_change" not in basis
+            and isinstance(basis.get("host_defaults"), dict) and "disk-monitor" in basis["host_defaults"])
 
 
 class UpdateError(ValueError):
@@ -490,10 +508,15 @@ class SourceChanged(UpdateError):
 def _source_receipt(installation, *, expected=None):
     """A selection must stay on the source and lock this installation reviewed."""
     receipt = prepared_source(installation)
+    digest = _receipt_digest(receipt, expected=expected)
+    _verify_origin(installation, receipt, _head(installation))
+    return digest
+
+
+def _receipt_digest(receipt, *, expected=None):
     digest = _digest(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode())
     if expected is not None and digest != expected:
         raise SourceChanged("installation source changed since review")
-    _verify_origin(installation, receipt, _head(installation))
     return digest
 
 
@@ -503,7 +526,7 @@ def _verify_origin(installation, receipt, before):
         raise UpdateError("prepared source history or original dependency lock differs")
 
 
-def _fetch_prepared_target(installation, target, *, tested_only=False):
+def _fetch_prepared_target(installation, target, *, tested_only=False, expected_source=None):
     """Resolve only the preparation's trusted source, before freezing a new update.
 
     Without ``target``, Claudlobby's own repository gives the newest version that passed every test, never one that
@@ -512,6 +535,8 @@ def _fetch_prepared_target(installation, target, *, tested_only=False):
     receipt = prepared_source(installation)
     remote, ref = receipt["remote"], receipt["ref"]
     # Bootstrap provenance stays the initial revision after later updates.
+    if expected_source is not None:
+        _receipt_digest(receipt, expected=expected_source)
     _verify_origin(installation, receipt, before)
     # No limit in all: Git itself ends an HTTP transfer in which nothing has moved for a minute.
     # The named version first, so that the ref fetched after it has it.
@@ -2428,7 +2453,7 @@ def _application_environment(installation, python):
 
 def _first_upgrade_candidate_stage(record, stage):
     """Run these stages in the candidate because the exact predecessor cannot read its render."""
-    return (record is not None and record.get("before") == _FIRST_UPGRADE_PREDECESSOR
+    return (record is not None and _first_upgrade_source(record.get("before"))
             and record.get("update_intent") == "software"
             and (stage in {"prepare", "check-inputs", "quiesce", "quiet"}
                  or stage == "retire-render" and record["phase"] in {"prepare", "quiesce"}))
@@ -2455,13 +2480,17 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     if require_basis:
         if stage != "retire-render":
             raise UpdateError("publication proof is captured only at retirement")
-        if record["target"] == _FIRST_UPGRADE_PREDECESSOR:
+        if _first_upgrade_source(record["target"]):
             basis = record.get("retired_basis") or {}
             if (require_basis != "software" or basis.get("revision") != record["target"]
                     or basis.get("request_id") != record["request_id"]
                     or basis.get("render") != record["config_fingerprint"]
                     or basis.get("publication") != record["candidate_config"]["fingerprint"]):
                 raise UpdateError("first upgrade requires verified prior settings")
+            if record["target"] == _WEBSITE_PREDECESSOR:
+                if not record.get("render_retirement"):
+                    raise UpdateError("first upgrade requires the original verified retirement")
+                args.append("--require-basis")  # The installed reader accepts the boolean form.
         else:
             args.append(f"--require-basis={require_basis}")
     if runtime_fd is not None:
@@ -2532,7 +2561,7 @@ def _candidate_revision(store, source):
     result = _git(store.installation, "-C", source, "rev-parse", "--verify", "HEAD^{commit}")
     if result.stdout.decode().strip() != record["target"]:
         raise UpdateError("candidate checkout differs from frozen target")
-    extra = ["--ignored"] if record.get("before") == _FIRST_UPGRADE_PREDECESSOR else []
+    extra = ["--ignored"] if _first_upgrade_source(record.get("before")) else []
     dirty = _git(store.installation, "-C", source, "status", "--porcelain=v1", "--untracked-files=all", *extra)
     if dirty.stdout:
         raise UpdateError("candidate checkout has changed; leave its files intact")
@@ -3354,6 +3383,27 @@ def away_words(record):
             f"for {bot} to finish its turn.")
 
 
+def links_into(resolved: Path, directory: Path) -> bool:
+    """Compare a resolved declaration target, including aliases on case-insensitive volumes."""
+    if resolved.is_relative_to(directory):
+        return True
+    if len(resolved.parts) < len(directory.parts):
+        return False
+    try:
+        return Path(*resolved.parts[:len(directory.parts)]).samefile(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def protect_declaration_links(publication, directory):
+    """An authored link into owned scratch can appear even after a decision or interrupted cleanup."""
+    for item in publication["fleets"].values():
+        manifest = Path(item["manifest"])
+        for path in (manifest, manifest.with_name("projects.yaml")):
+            if path.is_symlink() and links_into(path.resolve(), directory):
+                raise UpdateError("linked declaration depends on files being retired")
+
+
 def _remove_candidate_checkout(store, record):
     """Remove this operation's own clean registered checkout of its target, if it is still there."""
     source = _plain(store.work / ("candidate-" + record["request_id"]))
@@ -3361,6 +3411,14 @@ def _remove_candidate_checkout(store, record):
         raise UpdateError("candidate cleanup ownership differs; files retained")
     if source.exists():
         _candidate_revision(store, source)
+        publication = record.get("candidate_config")
+        if _first_upgrade_candidate_stage(record, "retire-render"):
+            # A refusal may resume here with no candidate render left to inspect.
+            publication = _check_predecessor(store, record).get("candidate_config")
+            if publication is None:
+                raise UpdateError("cannot verify the original declaration paths")
+        if publication is not None:
+            protect_declaration_links(publication, source)
         _git(store.installation, "worktree", "remove", str(source))
     # Absence covers an interrupted successful removal; never prune unrelated
     # worktrees or force removal of a dirty/unrecognized checkout.
@@ -4316,12 +4374,20 @@ def _verify_notice_enrollment(store, record, jobs, installation, adapter, direct
         raise UpdateError("restart notice enrollment unverified")
 
 
+def _unverified_refusal_after_notice(record):
+    """The predecessor's notice check cannot vouch for a later user of the same unit."""
+    refusal = record.get("first_worker_refusal")
+    if not record.get("notice_reconciled") or refusal is None:
+        return False
+    return not isinstance(refusal, dict) or type(refusal.get("verified_at")) is not int
+
+
 def _require_previous_worker(store, record, *, verify_notice=False):
     """Check the original job under the update lock before replacing its record."""
     jobs, previous, adapter, directory, observed = _original_worker(store, record)
     state = observed["state"]
-    if state != "inactive" and not (state == "failed" and (
-            record.get("notice_reconciled") or record.get("completion_verified"))):
+    verified = (record.get("notice_reconciled") or record.get("completion_verified"))
+    if state != "inactive" and not (state == "failed" and verified and not _unverified_refusal_after_notice(record)):
         raise UpdateError("inspect the original update worker before another operation")
     now = _point()
     observation = {"key": _observation_key(record), "state": state, "deadline": now["monotonic"]}
@@ -4452,7 +4518,7 @@ def _installed_software(store, record, authorized, *, first_updater=None):
         if content == header + _plain(source).read_bytes():
             continue
         # Only the pinned installer can recognize its own entry after a pre-cutover close.
-        if not (revision == _FIRST_UPGRADE_PREDECESSOR and name == "git_update.py"
+        if not (_first_upgrade_source(revision) and name == "git_update.py"
                 and first_updater is not None and content == header + _plain(first_updater).read_bytes()):
             raise UpdateError("installed launcher or updater differs from the managed revision")
     return revision
@@ -4474,7 +4540,7 @@ def _check_selection(record, intent, target, expected, *, continuing):
 
 def _prepare_update_locked(store, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
                            from_prepared_remote=False, convert_sealed=False, reserve_mission=None, mission_owner=False,
-                           update_intent=None, bind_request=None):
+                           update_intent=None, bind_request=None, expected_source=None):
     """Use the held update lock for canonical preparation; never dispatch native work."""
     store._assert_locked()
     installation = store.installation
@@ -4575,7 +4641,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             replacing = target is not None and record and record.get("job_dispatch")
             if (update_intent or fleet_apply or replacing) and record and record.get("config_committed"):
                 _require_previous_worker(store, record, verify_notice=software or fleet_apply)
-            receipt = _source_receipt(installation) if update_intent else None
+            receipt = _source_receipt(installation, expected=expected_source) if update_intent else None
             if update_intent == "settings":
                 target = _head(installation)
             if from_prepared_remote:
@@ -6217,7 +6283,7 @@ def _observe_progress(store, record):
     repeated = False
     recheck = record["job_dispatch"]["state"] == "entered" or record.get("update_intent")
     if (state in _INACTIVE and recheck and not record.get("job_outcome")
-            or state == "failed" and _can_verify_completion(record)):
+            or state == "failed" and (_can_verify_completion(record) or _unverified_refusal_after_notice(record))):
         time.sleep(0.2)
         repeated = observe() == state
         if not repeated:
@@ -6583,6 +6649,8 @@ def _progress_state(frame, record, observation, now):
         if _notice_incomplete(record) or _legacy_notice_failed(record):
             return "health_issues", "continue"
         if record.get("notice_reconciled") and worker in {"inactive", "failed"} and healthy_done(record):
+            if worker == "failed" and _unverified_refusal_after_notice(record):
+                return "interrupted", "continue"
             return "healthy", "verify_schedules"
         if errors:
             _require_continuable(record, frame["request_id"])
@@ -6857,6 +6925,14 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
             frame.update(state="interrupted", next="continue")
     if frame["next"] == "continue" and _preparation_may_be_active(installation, record, stamp):
         frame.update(state="unknown", next="inspect", stopped=None)
+    if frame["state"] == "interrupted" and frame["worker"] == "failed" and _unverified_refusal_after_notice(record):
+        # The current record names the restored predecessor. Only the installer
+        # can check the later worker against the refused request.
+        frame.update(next="inspect", stopped=None)
+        refusal = record["first_worker_refusal"]
+        if isinstance(refusal, dict) and _canonical_request_id(refusal.get("request_id")):
+            frame["stopped"] = ("Verify the failed worker with the same first-upgrade installer and release "
+                                f"using --apply --resume {refusal['request_id']}.")
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
     if settings and frame["state"] == "health_issues":

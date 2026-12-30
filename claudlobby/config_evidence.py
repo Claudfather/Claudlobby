@@ -272,9 +272,9 @@ _CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "con
 
 
 def version_advice(revision):
-    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+    from .git_update import _first_upgrade_source
 
-    if revision == _FIRST_UPGRADE_PREDECESSOR:
+    if _first_upgrade_source(revision):
         return ("Keep the original publication and pending edits. Check host update status --full "
                 "and use only the reviewed first-upgrade installer.")
     return ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
